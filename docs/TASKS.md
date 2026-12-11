@@ -12,7 +12,7 @@ drafts. Format numbers 1.1–1.3 below refer to those drafts.
 
 Status: ✅ done · 🔶 partly done · 🔜 next · ⬜ later
 
-## Unreleased renderer fixes
+## Renderer fixes in 1.8.4 (1.7.7)
 
 - **Stored page PDF layouts:** JS server rendering composes `package.pages[].pdf` or the visible directory page's
   `page.pdf` above attachment defaults and below script/caller settings, using the final shown page. `server.test.js`
