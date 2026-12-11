@@ -14,9 +14,9 @@
     <Description>JAZMIN (Javascript Secure Zipped Multi Index Notation): compact, indexed, optionally encrypted tabular file format with JSON/CSV/XML conversion and a Newtonsoft-style serializer API.</Description>
     <Authors>SmithSoft Pty Ltd</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/SmithSoft-Studios/JAZMIN</PackageProjectUrl>
+    <PackageProjectUrl>https://jazmin.smithsoft.co.za/</PackageProjectUrl>
     <RepositoryUrl>https://github.com/SmithSoft-Studios/JAZMIN</RepositoryUrl>
-    <PackageTags>jazmin;file-format;tabular;columnar;index;encryption;json;csv;serializer</PackageTags>
+    <PackageTags>jazmin;file-format;tabular;columnar;index;encryption;json;csv;serializer;data-format;indexed;encrypted;access-control;linq</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
     <IncludeSymbols>true</IncludeSymbols>

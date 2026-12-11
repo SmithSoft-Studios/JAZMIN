@@ -2,6 +2,9 @@
 
 ASP.NET Core endpoints for [JAZMIN](https://github.com/SmithSoft-Studios/JAZMIN) (`.jzm`) files.
 
+**[Website](https://jazmin.smithsoft.co.za/)** · **[Try it in your browser](https://jazmin.smithsoft.co.za/#playground)** · **[Demos](https://jazmin.smithsoft.co.za/demos.html)** ·
+**[Developers](https://jazmin.smithsoft.co.za/developers.html)** · **[JAZMIN Scout for VS Code](https://jazmin.smithsoft.co.za/scout.html)**
+
 ```csharp
 using Jazmin;
 using Jazmin.AspNetCore;

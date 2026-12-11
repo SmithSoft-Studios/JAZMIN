@@ -4,6 +4,9 @@
 .NET 10, shaped like Newtonsoft.Json and with no third-party dependencies. It reads and writes the same files as the
 JavaScript library (npm: `@smithsoft-studios/jazmin`).
 
+**[Website](https://jazmin.smithsoft.co.za/)** · **[Try it in your browser](https://jazmin.smithsoft.co.za/#playground)** · **[Demos](https://jazmin.smithsoft.co.za/demos.html)** ·
+**[Developers](https://jazmin.smithsoft.co.za/developers.html)** · **[JAZMIN Scout for VS Code](https://jazmin.smithsoft.co.za/scout.html)**
+
 ```bash
 dotnet add package Jazmin
 ```

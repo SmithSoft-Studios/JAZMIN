@@ -10,9 +10,17 @@
     "index",
     "encryption",
     "json",
-    "csv"
+    "csv",
+    "data-format",
+    "indexed",
+    "encrypted",
+    "access-control",
+    "offline",
+    "browser",
+    "typescript",
+    "dotnet"
   ],
-  "homepage": "https://github.com/SmithSoft-Studios/JAZMIN#readme",
+  "homepage": "https://jazmin.smithsoft.co.za/",
   "bugs": "https://github.com/SmithSoft-Studios/JAZMIN/issues",
   "repository": {
     "type": "git",
