@@ -43,6 +43,15 @@ test('the owner sees every row and column, with indexes and the grant list', () 
   assert.equal(r.explain({ id: 7 }).strategy, 'index');
 });
 
+test('a grant label is the owner\'s note: a key holder\'s access carries none (spec 7.6.5)', () => {
+  const r = open(file, { key: bob.toString() });
+  assert.equal(r.access.isOwner, false);
+  assert.equal(r.access.label, undefined);
+  assert.equal(r.access.grants, undefined);
+  assert.ok(!JSON.stringify(r.access).includes('Bob'));
+  r.close();
+});
+
 test('Bob sees only his rows, and not the restricted columns', () => {
   const r = open(file, { key: bob.toString() });
   const visible = ['id', 'country', 'name'];
