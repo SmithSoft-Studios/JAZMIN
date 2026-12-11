@@ -14,7 +14,7 @@
     <Description>ASP.NET Core endpoints for JAZMIN (.jzm) files: MapJazminFiles serves a file's embedded files (invoices, photos, videos) per key, with byte ranges, ETags and a sandbox for stored pages.</Description>
     <Authors>SmithSoft Pty Ltd</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/SmithSoft-Studios/JAZMIN</PackageProjectUrl>
+    <PackageProjectUrl>https://jazmin.smithsoft.co.za/</PackageProjectUrl>
     <RepositoryUrl>https://github.com/SmithSoft-Studios/JAZMIN</RepositoryUrl>
     <PackageTags>jazmin;aspnetcore;file-format;embedded-files;range-requests</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>

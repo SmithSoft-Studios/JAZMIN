@@ -5,6 +5,9 @@
 **JAZMIN** is a compact, indexed, optionally encrypted file format for lists of records. This is the library for
 Node.js 22+ and TypeScript. It reads and writes the same files as the .NET library (NuGet: `Jazmin`).
 
+**[Website](https://jazmin.smithsoft.co.za/)** · **[Try it in your browser](https://jazmin.smithsoft.co.za/#playground)** · **[Demos](https://jazmin.smithsoft.co.za/demos.html)** ·
+**[Developers](https://jazmin.smithsoft.co.za/developers.html)** · **[JAZMIN Scout for VS Code](https://jazmin.smithsoft.co.za/scout.html)**
+
 ```bash
 npm install @smithsoft-studios/jazmin
 ```

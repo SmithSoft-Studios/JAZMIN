@@ -3,6 +3,13 @@
 Both libraries share a version number. File format versions are listed separately and
 are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
 
+## Unreleased
+
+### Changed
+- **Where to find JAZMIN:** the READMEs (the repository's, npm's and both NuGet packages') link to the website, the
+  browser playground, the demos and JAZMIN Scout; the packages' home page is https://jazmin.smithsoft.co.za/
+  (the repository link stays), and they carry more search keywords. No code or file-format change.
+
 ## 1.8.4 - 2026-10-31 (file format 1.0)
 A fix to PDF rendering in the JavaScript server renderer; no change to the file format.
 

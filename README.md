@@ -6,6 +6,14 @@
 optionally encrypted file format for lists of records, with libraries for
 **JavaScript/TypeScript** and **.NET** that read and write the same files.
 
+[![npm](https://img.shields.io/npm/v/@smithsoft-studios/jazmin?label=npm)](https://www.npmjs.com/package/@smithsoft-studios/jazmin)
+[![NuGet](https://img.shields.io/nuget/v/Jazmin?label=NuGet)](https://www.nuget.org/packages/Jazmin)
+[![CI](https://github.com/SmithSoft-Studios/JAZMIN/actions/workflows/ci.yml/badge.svg)](https://github.com/SmithSoft-Studios/JAZMIN/actions/workflows/ci.yml)
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
+
+**[Website](https://jazmin.smithsoft.co.za/)** · **[Try it in your browser](https://jazmin.smithsoft.co.za/#playground)** · **[Demos](https://jazmin.smithsoft.co.za/demos.html)** ·
+**[Developers](https://jazmin.smithsoft.co.za/developers.html)** · **[JAZMIN Scout for VS Code](https://jazmin.smithsoft.co.za/scout.html)**
+
 ```js
 // JavaScript
 const bytes = JAZMIN.stringify(rows, { key });
