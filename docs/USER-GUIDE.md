@@ -2106,6 +2106,9 @@ view.access;           // { isOwner: false, visiblePartitions: ['ACC000123'], vi
 // release; .NET JazminGrantInfo.Files), so a tool can change a grant without losing them: a new grant replaces it whole.
 // grantAccess() for a key already granted changes only what it is given: Carol keeps her expiry, online mode and file
 // groups below. A key not granted before gets every partition and column group unless given.
+// A label is the owner's note: it is kept in the owner's part of the file, so only the owner key reads it. A key
+// holder's reader, and a document's `jazmin.access`, carry no label; a page that names a role works it out from
+// visibleColumnGroups or visiblePartitions.
 
 grantAccess('statements.jzm', owner, carol, { rows: '*', columns: ['*', 'pii'], label: 'Auditor' });
 revokeAccess('statements.jzm', owner, bob);  // Bob cannot open the new version
