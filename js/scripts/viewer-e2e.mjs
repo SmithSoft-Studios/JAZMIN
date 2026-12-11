@@ -686,11 +686,23 @@ async function launchSafari(exe, simulator = false) {
       throw new Error(`Timed out opening ${url}`);
     },
     async evaluate(expression) {
-      const r = await call('POST', `${session}/execute/async`, {
-        script: `const done = arguments[arguments.length - 1];
-          (async () => JSON.stringify(await (${expression})))().then((json) => done({ json }), (e) => done({ error: String(e) + ' ' + ((e && e.stack) || '') }));`,
-        args: [],
-      });
+      let r;
+      try {
+        r = await call('POST', `${session}/execute/async`, {
+          script: `const done = arguments[arguments.length - 1];
+            (async () => JSON.stringify(await (${expression})))().then((json) => done({ json }), (e) => done({ error: String(e) + ' ' + ((e && e.stack) || '') }));`,
+          args: [],
+        });
+      } catch (error) {
+        // The driver's own failure (a script that never answered, #335) names no step: say which expression it was,
+        // and what the page and the browser's windows looked like, so the log shows where a run stuck.
+        const state = await call('POST', `${session}/execute/sync`, { script: `return JSON.stringify({ url: location.href, readyState: document.readyState,
+          visibility: document.visibilityState, focused: document.hasFocus(), unlockForm: (document.getElementById('jz-unlock') || {}).hidden === false,
+          lockDialog: Boolean((document.getElementById('jz-lock') || {}).open), status: ((document.getElementById('jz-data-status') || {}).textContent || '').slice(0, 120),
+          error: ((document.getElementById('jz-error') || {}).textContent || '').slice(0, 200) })`, args: [] }).catch((e) => `not read (${e.message})`);
+        const windows = await call('GET', `${session}/window/handles`).then((handles) => handles.length, (e) => `not read (${e.message})`);
+        throw new Error(`${error.message}\n       while evaluating: ${expression.replace(/\s+/g, ' ').slice(0, 400)}\n       page: ${state}\n       windows open: ${windows}`);
+      }
       if (r.error) throw new Error(r.error);
       return r.json === undefined ? undefined : JSON.parse(r.json);
     },
