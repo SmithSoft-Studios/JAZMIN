@@ -40,6 +40,9 @@ const removeProfile = (profile) => {
 // address in window.jzSaved instead, and the checks read the file from that address (SAVED_TEXT).
 const NO_DOWNLOADS = `(HTMLAnchorElement.prototype.click = ((click) => function () { if (!this.download) return click.call(this); window.jzSaved = { name: this.download, href: this.href }; })(HTMLAnchorElement.prototype.click), true)`;
 const SAVED_TEXT = `window.jzSaved && fetch(window.jzSaved.href).then((r) => r.text()).then((text) => ({ name: window.jzSaved.name, text }))`;
+// A 24 x 16 black PNG (greyscale, 71 bytes): the photo chosen in the send-back sample.
+const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAAAAAApT+BJAAAADklEQVR42mNgGAWDCQAAAZAAAc7TXogAAAAASUVORK5CYII=';
+const TINY_PNG_BYTES = 71;
 
 // What each key sees in the files fixtures (mirrors FILES_VIEWS in js/test/fixture-helpers.js).
 const FILES = {
@@ -1566,13 +1569,13 @@ for (const name of chosen) {
     const nested = await waitFor(page, `/orders ·/.test(document.getElementById('json-took').textContent) && { nested: document.getElementById('nested-took').textContent, json: document.getElementById('json-took').textContent, rows: document.querySelectorAll('#orders tbody tr').length, saved: document.getElementById('size-saved').textContent }`, 'the nested filter');
     await page.navigate(sample('send-back.html'));
     await waitFor(page, `!document.getElementById('form').hidden`, 'the inspection form');
-    // A small PNG as the photo (made here, as a camera's file would be chosen), then the file written in the browser.
+    // A small PNG as the photo (as a camera's file would be chosen), then the file written in the browser. Its bytes
+    // are given here, not made by a canvas: canvas.toBlob may answer null (Safari did, now and then: #333), and
+    // new File([null]) is a file of the four letters "null", which the filing service rightly refuses.
     await page.evaluate(`(async () => {
-      const canvas = Object.assign(document.createElement('canvas'), { width: 24, height: 16 });
-      canvas.getContext('2d').fillRect(0, 0, 24, 16);
-      const blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+      const png = Uint8Array.from(atob(${JSON.stringify(TINY_PNG)}), (ch) => ch.charCodeAt(0));
       const files = new DataTransfer();
-      files.items.add(new File([blob], 'exit.png', { type: 'image/png' }));
+      files.items.add(new File([png], 'exit.png', { type: 'image/png' }));
       document.getElementById('photo').files = files.files;
       document.getElementById('photo').dispatchEvent(new Event('change'));
       document.getElementById('note').value = 'Fire exit partly blocked by pallets: cleared while there.';
@@ -1580,7 +1583,7 @@ for (const name of chosen) {
     })()`);
     await waitFor(page, `!document.getElementById('preview').hidden`, 'the photo');
     await page.evaluate(`(document.getElementById('form').requestSubmit(), true)`);
-    const sent = await waitFor(page, `!document.getElementById('result').hidden && written.blob.arrayBuffer().then((b) => ({ name: written.name, checked: document.getElementById('checked').textContent, bytes: btoa(String.fromCharCode(...new Uint8Array(b))) }))`, 'the file written in the browser');
+    const sent = await waitFor(page, `!document.getElementById('result').hidden && written.blob.arrayBuffer().then((b) => ({ name: written.name, checked: document.getElementById('checked').textContent, photo: document.getElementById('photo-size').textContent, bytes: btoa(String.fromCharCode(...new Uint8Array(b))) }))`, 'the file written in the browser');
     // The owner's side: the filing service's checks (fileSubmission), without writing (dryRun).
     let filing;
     try {
@@ -1594,8 +1597,8 @@ for (const name of chosen) {
       && JSON.stringify(bakeries) === JSON.stringify({ natural: ['Bakery 7', 'Bakery 21', 'Sunrise Bakery'], plain: ['Bakery 21', 'Bakery 7', 'Sunrise Bakery'] })
       && nested.nested.startsWith(`${SAMPLE.gallery.ledPanels} orders · `) && nested.json.startsWith(`${SAMPLE.gallery.ledPanels} orders · `) && nested.rows === Math.min(12, SAMPLE.gallery.ledPanels) && /^\d+%$/.test(nested.saved)
       && sent.name.startsWith(`${SAMPLE.gallery.fieldKeys[0].keyId}.`) && /^Checked: it opens with the submission key: 1 record .* and 1 file \(DUR-W\d+\/photo\.png, image\/png\)\.$/.test(sent.checked)
-      && filing.filed === 1 && filing.files === 1 && filing.sender === SAMPLE.gallery.fieldKeys[0].keyId;
-    results.push({ browser: name, label: `the demo gallery: text orders (nocase, natural) against plain, nested columns against JSON, an inspection written in the browser that the filing service accepts${fromDisk ? ', from disk' : ' (over HTTP)'}`, ok: moreOk, problems: moreOk ? [] : [JSON.stringify({ ordered, bakeries, nested, sent: { name: sent.name, checked: sent.checked }, filing, expected: { natural: SAMPLE.gallery.natural.slice(0, 5), ledPanels: SAMPLE.gallery.ledPanels } })] });
+      && sent.photo === `${TINY_PNG_BYTES} bytes` && filing.filed === 1 && filing.files === 1 && filing.sender === SAMPLE.gallery.fieldKeys[0].keyId;
+    results.push({ browser: name, label: `the demo gallery: text orders (nocase, natural) against plain, nested columns against JSON, an inspection written in the browser that the filing service accepts${fromDisk ? ', from disk' : ' (over HTTP)'}`, ok: moreOk, problems: moreOk ? [] : [JSON.stringify({ ordered, bakeries, nested, sent: { name: sent.name, checked: sent.checked, photo: sent.photo }, filing, expected: { natural: SAMPLE.gallery.natural.slice(0, 5), ledPanels: SAMPLE.gallery.ledPanels } })] });
 
     // Over HTTP, where the test can reach into the viewer in the page: the client file's pages as tabs (its own files
     // and pages out of the Files tab), the report's Files tab without its own files, and the contracts' lock naming
