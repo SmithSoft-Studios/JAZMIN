@@ -365,4 +365,19 @@ public sealed class VerifyTests
         reader.Dispose();
         Assert.Throws<JazminValidationException>(() => reader.Verify());
     }
+
+    /// <summary>
+    /// The package settings are part of the file: a whole-file check reads them, as JavaScript's does (#339). The damaged
+    /// fixture's settings repeat a name; every row of it reads, so only this check or asking for the settings finds it.
+    /// </summary>
+    [Fact]
+    public void Package_settings_that_cannot_be_read_fail_the_check()
+    {
+        var file = Path.Combine(Fixtures, "damaged", "package-duplicate-name.jzm");
+        using var reader = JazminReader.Open(file);
+        Assert.Equal(reader.RowCount, reader.Rows().LongCount());
+        var error = Assert.Throws<JazminFormatException>(() => reader.Verify());
+        Assert.Contains("Package settings", error.Message);
+        Assert.Throws<JazminFormatException>(() => reader.Verify(quick: true));
+    }
 }
