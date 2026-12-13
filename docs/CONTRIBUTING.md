@@ -9,6 +9,7 @@ helps, and two implementations that must always read each other's files.
 docs/rfc/          The format specification (normative)
 docs/              User guide, research, backlog, this file
 spec/fixtures/     Shared interop dataset + files written by each implementation
+spec/conformance/   The conformance suite: cases any implementation runs against the fixtures
 js/src/            JavaScript library (no runtime dependencies)
 js/test/           node:test suites (interop.test.js reads spec/fixtures)
 js/examples/       Runnable JS and TypeScript examples used in the guide
@@ -30,6 +31,7 @@ npm run bench:proposals        # bytes read, rows and time per query (see below)
 npm run test:viewer            # the viewer in every browser found (Safari: run "sudo safaridriver --enable" once)
 npm run test:viewer -- --browser ios   # Safari in the iPhone simulator (a Mac with Xcode; boot a simulator first)
 node scripts/build-browser.mjs # after changing js/browser/src: writes jazmin-browser.js, the core and its add-ons
+node scripts/make-conformance.mjs   # after changing the suite's cases: writes spec/conformance (see below)
 node examples/quickstart.mjs
 
 # .NET (in dotnet/)
@@ -42,6 +44,20 @@ dotnet run -c Release -f net10.0 --project bench/Jazmin.Benchmarks
 When you change the format, run `JAZMIN_WRITE_FIXTURES=1 dotnet test` before
 `npm test`, so that the JavaScript side reads fresh .NET files. CI always does
 this.
+
+## The conformance suite
+
+[spec/conformance](../spec/conformance/README.md) holds cases that any implementation of the format can run: a
+fixture, how to open it, one thing to do, and the result. Both libraries run every case in their ordinary tests
+(`conformance.test.js`, `ConformanceTests`).
+
+- **The cases are listed in `js/scripts/make-conformance.mjs`**, which writes each expected result from the JavaScript
+  library. The .NET tests then run the written files, so a case the two libraries answer differently fails the build.
+- **To add or change a case,** edit the list, run the script, then `npm test` and `dotnet test`. Never edit the files
+  under `spec/conformance/cases` and `rows` by hand: `npm test` fails when they are not what the script writes.
+- **A change in what readers return** (a new operator, a new type) gets a case here, beside its tests in both
+  libraries.
+- **Where the libraries disagree,** the spec decides; where the spec does not say, add the missing sentence to it.
 
 ## Measuring what a query reads
 

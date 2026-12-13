@@ -1,0 +1,12 @@
+{
+  "level": "query",
+  "about": "A filter with an offset, a limit and the last rows first: offset and limit count the rows that match.",
+  "cases": [
+    {"id":"query/paging/limit","spec":["9.4"],"files":["js-plain.jzm","dotnet-plain.jzm","js-paged-compact.jzm","dotnet-paged-compact.jzm"],"do":{"op":"find","filter":{"country":"BW"},"select":["id"],"limit":4},"expect":{"rows":[{"id":"2"},{"id":"7"},{"id":"12"},{"id":"17"}]}},
+    {"id":"query/paging/offset-and-limit","spec":["9.4"],"files":["js-plain.jzm","dotnet-plain.jzm","js-paged-compact.jzm","dotnet-paged-compact.jzm"],"do":{"op":"find","filter":{"country":"BW"},"select":["id"],"offset":95,"limit":10},"expect":{"rows":[{"id":"477"},{"id":"482"},{"id":"487"},{"id":"492"},{"id":"497"}]}},
+    {"id":"query/paging/reverse","spec":["9.4"],"files":["js-plain.jzm","dotnet-plain.jzm","js-paged-compact.jzm","dotnet-paged-compact.jzm"],"do":{"op":"find","filter":{"country":"BW"},"select":["id"],"reverse":true,"limit":4},"expect":{"rows":[{"id":"497"},{"id":"492"},{"id":"487"},{"id":"482"}]}},
+    {"id":"query/paging/reverse-offset","spec":["9.4"],"files":["js-plain.jzm","dotnet-plain.jzm","js-paged-compact.jzm","dotnet-paged-compact.jzm"],"do":{"op":"find","filter":{"name":{"icontains":"smith"}},"select":["id"],"reverse":true,"offset":2,"limit":3},"expect":{"rows":[{"id":"489"},{"id":"485"},{"id":"481"}]}},
+    {"id":"query/paging/whole-rows","spec":["9.4"],"files":["js-plain.jzm","dotnet-plain.jzm","js-paged-compact.jzm","dotnet-paged-compact.jzm"],"do":{"op":"find","filter":{"id":{"in":[1,250,"9007199254740993"]}}},"expect":{"rows":[{"id":"1","name":"Person 1 Smith","country":"NA","score":-39.75,"balance":"1.01","joined":"2015-01-01T07:00:00.000Z","active":false,"blob":"AQAH","extra":{"i":1,"tags":["x",false]}},{"id":"250","name":"Person 250 Ndlovu","country":null,"score":22.5,"balance":"250.50","joined":"2015-03-14T22:00:00.000Z","active":null,"blob":"+gAH","extra":{"i":250,"tags":["x",true]}},{"id":"9007199254740993","name":"Person 499 Zoë 👋","country":"Côte d’Ivoire","score":84.75,"balance":"499.99","joined":"2015-05-26T13:00:00.000Z","active":false,"blob":"8wEH","extra":{"i":499,"tags":["x",false]}}]}},
+    {"id":"query/paging/select","spec":["9.4"],"files":["js-plain.jzm","dotnet-plain.jzm","js-paged-compact.jzm","dotnet-paged-compact.jzm"],"do":{"op":"find","filter":{"id":7},"select":["balance","joined","blob","extra"]},"expect":{"rows":[{"balance":"7.07","joined":"2015-01-03T01:00:00.000Z","blob":"BwAH","extra":{"i":7,"tags":["x",false]}}]}}
+  ]
+}

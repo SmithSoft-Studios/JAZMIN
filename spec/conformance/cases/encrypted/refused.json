@@ -1,0 +1,15 @@
+{
+  "level": "encrypted",
+  "about": "What does not open a file: no key, another key, the wrong kind of key or a wrong password. Each is a key error, and never a format error (spec 7.5).",
+  "cases": [
+    {"id":"encrypted/refused/key-file-without-a-key","spec":["7.5"],"files":["js-key.jzm","dotnet-key.jzm","browser-key.jzm","js-paged-key.jzm","dotnet-paged-key.jzm"],"do":{"op":"open"},"expect":{"error":"key"}},
+    {"id":"encrypted/refused/key-file-with-another-key","spec":["7.5"],"files":["js-key.jzm","dotnet-key.jzm","browser-key.jzm","js-paged-key.jzm","dotnet-paged-key.jzm"],"open":{"key":{"$ref":"fixtures/publisher/expected.json#/secrets/key"}},"do":{"op":"open"},"expect":{"error":"key"}},
+    {"id":"encrypted/refused/key-file-with-an-access-key","spec":["7.5","7.6"],"files":["js-key.jzm","dotnet-key.jzm","browser-key.jzm","js-paged-key.jzm","dotnet-paged-key.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/bob"}},"do":{"op":"open"},"expect":{"error":"key"}},
+    {"id":"encrypted/refused/key-file-with-a-password","spec":["7.5"],"files":["js-key.jzm","dotnet-key.jzm","browser-key.jzm","js-paged-key.jzm","dotnet-paged-key.jzm"],"open":{"password":{"$ref":"fixtures/keys.json#/password"}},"do":{"op":"open"},"expect":{"error":"key"}},
+    {"id":"encrypted/refused/password-file-without-a-password","spec":["7.5"],"files":["js-password.jzm","dotnet-password.jzm","browser-password.jzm"],"do":{"op":"open"},"expect":{"error":"key"}},
+    {"id":"encrypted/refused/password-file-with-a-wrong-password","spec":["7.5"],"files":["js-password.jzm","dotnet-password.jzm","browser-password.jzm"],"open":{"password":"not-the-password"},"do":{"op":"open"},"expect":{"error":"key"}},
+    {"id":"encrypted/refused/password-file-with-a-key","spec":["7.5"],"files":["js-password.jzm","dotnet-password.jzm","browser-password.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/key"}},"do":{"op":"open"},"expect":{"error":"key"}},
+    {"id":"encrypted/refused/plain-file-with-a-key","spec":["7.5"],"files":["js-plain.jzm","dotnet-plain.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/key"}},"do":{"op":"open"},"expect":{"error":"key"}},
+    {"id":"encrypted/refused/plain-file-with-a-password","spec":["7.5"],"files":["js-plain.jzm","dotnet-plain.jzm"],"open":{"password":{"$ref":"fixtures/keys.json#/password"}},"do":{"op":"open"},"expect":{"error":"key"}}
+  ]
+}

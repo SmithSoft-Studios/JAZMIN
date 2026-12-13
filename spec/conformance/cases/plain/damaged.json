@@ -1,0 +1,28 @@
+{
+  "level": "plain",
+  "about": "Damaged files (fixtures/damaged), each of which once made a reader fail the wrong way. Reading everything in the file ends in a format error: never another error, a hang or a crash (spec 11).",
+  "cases": [
+    {"id":"plain/damaged/catalog-bytes","spec":["11"],"files":["damaged/catalog-bytes.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/catalog-integer","spec":["11"],"files":["damaged/catalog-integer.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/catalog-tag","spec":["11"],"files":["damaged/catalog-tag.jzm"],"do":{"op":"read-all"},"expect":{"errorIfAny":"format"}},
+    {"id":"plain/damaged/catalog-text","spec":["11"],"files":["damaged/catalog-text.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/column-datetime","spec":["11"],"files":["damaged/column-datetime.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/column-dictionary-size","spec":["11"],"files":["damaged/column-dictionary-size.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/column-json","spec":["11"],"files":["damaged/column-json.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/compressed-section","spec":["11"],"files":["damaged/compressed-section.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/compressed-size-large","spec":["11"],"files":["damaged/compressed-size-large.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/compressed-size","spec":["11"],"files":["damaged/compressed-size.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/file-directory-duplicate-name","spec":["11"],"files":["damaged/file-directory-duplicate-name.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/file-directory","spec":["11"],"files":["damaged/file-directory.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/index-directory-overflow","spec":["11"],"files":["damaged/index-directory-overflow.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/metadata-json","spec":["11"],"files":["damaged/metadata-json.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/package-duplicate-name","spec":["11"],"files":["damaged/package-duplicate-name.jzm"],"do":{"op":"read-all"},"expect":{"errorIfAny":"format"}},
+    {"id":"plain/damaged/package-settings-types","spec":["11"],"files":["damaged/package-settings-types.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/postings-count","spec":["11"],"files":["damaged/postings-count.jzm"],"do":{"op":"read-all"},"expect":{"errorIfAny":"format"}},
+    {"id":"plain/damaged/postings-delta","spec":["11"],"files":["damaged/postings-delta.jzm"],"do":{"op":"read-all"},"expect":{"errorIfAny":"format"}},
+    {"id":"plain/damaged/read-count","spec":["11"],"files":["damaged/read-count.jzm"],"do":{"op":"read-all"},"expect":{"errorIfAny":"format"}},
+    {"id":"plain/damaged/section-offset","spec":["11"],"files":["damaged/section-offset.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/section-reference","spec":["11"],"files":["damaged/section-reference.jzm"],"do":{"op":"read-all"},"expect":{"errorIfAny":"format"}},
+    {"id":"plain/damaged/verify-section-length","spec":["11"],"files":["damaged/verify-section-length.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}}
+  ]
+}

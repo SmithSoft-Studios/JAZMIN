@@ -1,0 +1,145 @@
+// Runs the cases of the conformance suite (spec/conformance) with this library. conformance.test.js compares each
+// result with the case's `expect`; scripts/make-conformance.mjs uses the same code to write what this library gives.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  JazminAccessExpiredError, JazminAccessKey, JazminError, JazminFileLockedError, JazminFormatError, JazminKey, JazminKeyError,
+  JazminSubmissionRejectedError, JazminUnlockRequiredError, JazminValidationError, open,
+} from '../src/index.js';
+
+export const SPEC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../spec');
+export const SUITE = path.join(SPEC, 'conformance');
+export const FIXTURES = path.join(SPEC, 'fixtures');
+
+/** Every case file of the suite: `{ path, level, about, cases }`, by path. */
+export function loadSuite(dir = path.join(SUITE, 'cases')) {
+  const out = [];
+  for (const level of fs.readdirSync(dir).sort()) {
+    const folder = path.join(dir, level);
+    if (!fs.statSync(folder).isDirectory()) continue;
+    for (const name of fs.readdirSync(folder).filter((f) => f.endsWith('.json')).sort()) {
+      out.push({ path: `${level}/${name}`, ...JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8')) });
+    }
+  }
+  return out;
+}
+
+const documents = new Map();
+
+/** The value a `{ "$ref": "fixtures/keys.json#/key" }` names: a file under spec/, and a JSON Pointer into it. */
+export function resolve(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.$ref !== 'string') return value;
+  const [file, pointer = ''] = value.$ref.split('#');
+  if (!documents.has(file)) documents.set(file, JSON.parse(fs.readFileSync(path.join(SPEC, file), 'utf8')));
+  let at = documents.get(file);
+  for (const part of pointer.split('/').slice(1)) {
+    at = at?.[part.replaceAll('~1', '/').replaceAll('~0', '~')];
+    if (at === undefined) throw new Error(`${value.$ref}: nothing at ${part}`);
+  }
+  return at;
+}
+
+/** A value in the form cases use (spec/conformance/README.md, "Values"). */
+export function canonical(column, value) {
+  if (value === null || value === undefined) return null;
+  switch (column.type) {
+    case 'int': return String(value);
+    case 'float': return Number.isFinite(value) ? value : String(value);
+    case 'datetime': return value.toISOString();
+    case 'binary': return Buffer.from(value).toString('base64');
+    case 'list': return value.map((item) => canonical(column.item, item));
+    case 'object': return Object.fromEntries(column.fields.map((f) => [f.name, canonical(f, value[f.name])]));
+    default: return value; // bool, string, decimal (its text), json
+  }
+}
+
+const rowOf = (columns, row) => Object.fromEntries(columns.filter((c) => c.name in row).map((c) => [c.name, canonical(c, row[c.name])]));
+
+function columnOf(c) {
+  const out = { name: c.name, type: c.type, nullable: c.nullable };
+  if (c.item) out.item = columnOf(c.item);
+  if (c.fields) out.fields = c.fields.map(columnOf);
+  return out;
+}
+
+function describe(reader) {
+  return {
+    tables: reader.tables,
+    table: reader.table,
+    columns: reader.columns.map(columnOf),
+    indexes: reader.indexes.map((i) => `${i.column}:${i.kind}`).sort(),
+    sortedBy: reader.sortedBy ?? [],
+    rowCount: reader.rowCount,
+    metadata: reader.metadata,
+    readerFeatures: [...reader.readerFeatures].sort(),
+    writerFeatures: [...reader.writerFeatures].sort(),
+    encrypted: reader.encrypted,
+  };
+}
+
+const KINDS = [ // the most specific class first
+  [JazminAccessExpiredError, 'access-expired'], [JazminUnlockRequiredError, 'unlock-required'], [JazminFileLockedError, 'file-locked'],
+  [JazminSubmissionRejectedError, 'submission-rejected'], [JazminFormatError, 'format'], [JazminKeyError, 'key'], [JazminValidationError, 'validation'],
+];
+
+/** The kind of a library error, as cases name it; any other error is passed on (a case never expects one). */
+export function errorKind(error) {
+  if (!(error instanceof JazminError)) throw error;
+  return KINDS.find(([type]) => error instanceof type)?.[1] ?? 'other';
+}
+
+function openOptions(given = {}) {
+  const options = {};
+  const key = resolve(given.key);
+  if (key !== undefined) options.key = key.startsWith('jza1-') ? JazminAccessKey.parse(key) : JazminKey.parse(key);
+  if (given.password !== undefined) options.password = resolve(given.password);
+  return options;
+}
+
+const queryOptions = ({ select, offset, limit, reverse }) => Object.fromEntries(Object.entries({ select, offset, limit, reverse }).filter(([, v]) => v !== undefined));
+
+function perform(reader, action) {
+  const columns = reader.columns;
+  switch (action.op) {
+    case 'open': return {};
+    case 'describe': return { describe: describe(reader) };
+    case 'rows': return { rows: [...reader.rows(queryOptions(action))].map((r) => rowOf(columns, r)) };
+    case 'find': return { rows: [...reader.find(action.filter, queryOptions(action))].map((r) => rowOf(columns, r)) };
+    case 'count': return { count: reader.count(action.filter ?? null) };
+    case 'get': return { row: rowOf(columns, reader.get(action.row)) };
+    case 'verify': return { verify: { checkedBy: reader.verify().checkedBy } };
+    case 'read-all': {
+      // Everything a reader can be asked of a file: each table's description and rows, then the whole-file check.
+      for (const name of reader.tables) {
+        const table = reader.tables.length > 1 ? reader.openTable(name) : reader;
+        describe(table);
+        for (const row of table.rows()) rowOf(table.columns, row);
+      }
+      reader.verify();
+      return {};
+    }
+    default: throw new Error(`Unknown op ${action.op}`);
+  }
+}
+
+/** What this library gives for a case: its result in the form of `expect`, or `{ error: kind }`. */
+export function run(testCase) {
+  let reader;
+  try {
+    reader = open(path.join(FIXTURES, testCase.file), openOptions(testCase.open));
+    const table = testCase.table === undefined ? reader : reader.openTable(testCase.table);
+    return perform(table, testCase.do);
+  } catch (error) {
+    return { error: errorKind(error) };
+  } finally {
+    reader?.close();
+  }
+}
+
+/** A case's `expect` with its references resolved, for comparing with run(). */
+export function expected(testCase) {
+  const out = { ...testCase.expect };
+  if ('rows' in out) out.rows = resolve(out.rows);
+  return out;
+}

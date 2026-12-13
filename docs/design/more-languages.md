@@ -1,8 +1,10 @@
 # More languages: Python first, on one shared core, proved by a conformance suite
 
-Status: **proposal (2026-12-13), waiting for the owner's decisions** (listed at the end). Task L-1 in
-[TASKS.md](../TASKS.md). Nothing here changes the file format, the JavaScript library or the .NET library. No code is
-written until the decisions are made.
+Status: **step 1 approved by the owner (2026-12-14) and started:** the conformance suite is in
+[spec/conformance](../../spec/conformance/README.md), with the levels `plain`, `query` and `encrypted`, and both
+libraries pass it. **The other decisions (listed at the end) are still open**: nothing of the core or of Python is
+built before them. Task L-1 in [TASKS.md](../TASKS.md). Nothing here changes the file format, the JavaScript library or
+the .NET library.
 
 No figure for Rust or Python appears in this note, because nothing has been built or measured. Each step below says
 what it must measure.
@@ -91,43 +93,36 @@ The fixtures stay where they are, in `spec/fixtures`. The suite adds no copies o
 
 ### A case
 
-This one is real: the JavaScript library gave this result for `dotnet-key.jzm` and for `js-key.jzm` on 2026-12-13.
-The .NET library has not been run against it yet; that check is step 1.
+As built (the full description is in [spec/conformance/README.md](../../spec/conformance/README.md)):
 
 ```json
 {
-  "id": "encrypted/find-country-and-score",
-  "level": "encrypted",
+  "id": "encrypted/key/find",
   "spec": ["7.3", "9.2"],
-  "file": "dotnet-key.jzm",
-  "open": { "key": "@keys.key" },
-  "do": { "find": { "country": "ZA", "score": { "gte": 50 } }, "columns": ["id"] },
-  "expect": {
-    "rows": [
-      { "id": "360" }, { "id": "365" }, { "id": "370" }, { "id": "380" }, { "id": "390" },
-      { "id": "395" }, { "id": "405" }, { "id": "410" }, { "id": "415" }, { "id": "420" },
-      { "id": "430" }, { "id": "435" }, { "id": "445" }, { "id": "455" }, { "id": "460" },
-      { "id": "465" }, { "id": "470" }, { "id": "480" }, { "id": "485" }, { "id": "490" }
-    ]
-  }
+  "files": ["js-key.jzm", "dotnet-key.jzm", "browser-key.jzm", "js-paged-key.jzm", "dotnet-paged-key.jzm"],
+  "open": { "key": { "$ref": "fixtures/keys.json#/key" } },
+  "do": { "op": "find", "filter": { "country": "ZA", "score": { "gte": 50 } }, "select": ["id"] },
+  "expect": { "rows": [{ "id": "360" }, { "id": "365" }, { "id": "370" }] }
 }
 ```
 
-And a refusal (also read with the JavaScript library: it answers with a key error):
+(The real case expects 20 rows; three are shown.) And a refusal:
 
 ```json
 {
-  "id": "encrypted/access-key-on-a-file-that-is-not-shared",
-  "level": "encrypted",
-  "spec": ["7.3"],
-  "file": "dotnet-key.jzm",
-  "open": { "key": "@keys.bob" },
+  "id": "encrypted/refused/key-file-with-an-access-key",
+  "spec": ["7.5", "7.6"],
+  "files": ["js-key.jzm", "dotnet-key.jzm"],
+  "open": { "key": { "$ref": "fixtures/keys.json#/bob" } },
+  "do": { "op": "open" },
   "expect": { "error": "key" }
 }
 ```
 
-- **`@keys.key`** points into `spec/fixtures/keys.json` (made-up keys, published on purpose). No secret is repeated
-  in a case.
+- **`files`**: the case runs once for each file, and each must give the same result. This is how the suite says
+  "the same from either writer".
+- **`$ref`** points into a file under `spec/` (here the made-up keys, published on purpose), so no case repeats a
+  secret.
 - **`spec`** lists the sections a case proves. A section with no case is a visible gap.
 - **`do`** is one of a small fixed list, described below.
 - **`expect.error`** is a *kind* of error, never its wording. The kinds are the error classes both libraries already
@@ -135,12 +130,15 @@ And a refusal (also read with the JavaScript library: it answers with a key erro
 
 ### What a case can do
 
+Built so far: `open`, `describe`, `rows`, `find`, `count`, `get`, `verify` and `read-all` (for damaged files). The
+others come with their levels.
+
 | `do` | Result compared |
 |---|---|
-| `describe` | Tables, columns (name, type, nullable, indexes), row counts, sort order, the header's features, package settings |
+| `describe` | Tables, columns (name, type, nullable), indexes, row count, sort order, metadata, the header's features |
 | `rows` | Every row the key may see, in file order, and the count of hidden rows |
-| `find` | The rows a filter selects (spec 9), with `columns`, `orderBy`, `limit`, `reverse` |
-| `get` | One row by position or by id |
+| `find`, `count` | The rows a filter selects (spec 9), and how many, with `select`, `offset`, `limit`, `reverse` |
+| `get` | One row by its number |
 | `files` | The embedded files the key may see: path, actions, size, and the SHA-256 of the bytes |
 | `shape` | The JSON an export shape gives (spec 10.4) |
 | `verify` | The result of checking a whole file, and for signed files the answer of spec 6.9.8 |

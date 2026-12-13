@@ -5,6 +5,13 @@ are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
 
 ## Unreleased
 
+### Added
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 223 cases that any
+  implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
+  to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
+  operator) and `encrypted` (a key or a password, and what does not open a file). Both libraries run every case on
+  every build. No code or file-format change.
+
 ### Changed
 - **Where to find JAZMIN:** the READMEs (the repository's, npm's and both NuGet packages') link to the website, the
   browser playground, the demos and JAZMIN Scout; the packages' home page is https://jazmin.smithsoft.co.za/
