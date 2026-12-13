@@ -1,0 +1,197 @@
+# JAZMIN conformance suite
+
+Cases that any implementation of the format can run to prove it reads JAZMIN files correctly. A case names a file in
+[`../fixtures`](../fixtures), how to open it, one thing to do, and the result that must come back. The cases are JSON,
+so every language reads them with its own test tools.
+
+The JavaScript and .NET libraries both pass every case, on every build
+(`js/test/conformance.test.js`, `dotnet/tests/Jazmin.Tests/ConformanceTests.cs`).
+
+The format itself is specified in [`docs/rfc`](../../docs/rfc/draft-jazmin-format-03.md). The `spec` member of each
+case lists the sections it proves.
+
+## Layout
+
+```
+spec/conformance/
+  README.md           this page
+  case.schema.json    a JSON Schema (draft 2020-12) for the case files
+  cases/<level>/*.json    the cases, in groups
+  rows/*.json         rows that several cases expect
+spec/fixtures/        the files the cases read (not copied here)
+```
+
+## Levels
+
+An implementation claims levels. It passes a level when it passes every case in that level's folder.
+
+| Level | Covers | Spec |
+|---|---|---|
+| `plain` | Files with no key: layout, sections, both codecs, every type, chunks, nested columns, several tables, appended and deleted rows, damaged files | 4, 5, 6.1-6.7, 11, 12 |
+| `query` | Filters: every operator, counts, paging, filters on lists and objects, filters a reader must refuse | 8, 9 |
+| `encrypted` | Files with a key or a password; what does not open them | 7.1-7.5 |
+
+Levels to come, in the same form: `shared` (access-controlled files, spec 7.6-7.8), `files` (embedded files, package
+settings, export shapes), `signed` (publisher signatures, spec 6.9) and the writing levels.
+
+## A case file
+
+```json
+{
+  "level": "encrypted",
+  "about": "What the group is about.",
+  "cases": [
+    {
+      "id": "encrypted/key/find",
+      "spec": ["7.3", "9.2"],
+      "files": ["js-key.jzm", "dotnet-key.jzm"],
+      "open": { "key": { "$ref": "fixtures/keys.json#/key" } },
+      "do": { "op": "find", "filter": { "country": "ZA", "score": { "gte": 50 } }, "select": ["id"] },
+      "expect": { "rows": [{ "id": "360" }, { "id": "365" }] }
+    }
+  ]
+}
+```
+
+| Member | Meaning |
+|---|---|
+| `id` | The case's name: `level/group/name`. Unique in the suite |
+| `spec` | The sections of the specification the case proves |
+| `files` | Files under `spec/fixtures`. The case is run once for each, and **each must give the same result** |
+| `table` | The table to use, by name, in a file with several. Left out: the first table |
+| `open` | How to open the file: `key` (a master key `jzk1-...` or an access key `jza1-...`) or `password`. Left out: no key |
+| `do` | What to do: one operation (below) |
+| `expect` | The result (below) |
+
+**`{ "$ref": "<file>#<pointer>" }`** stands for a value kept elsewhere: a file under `spec/`, and a JSON Pointer
+(RFC 6901) into it. It is used for keys and passwords (so that no case repeats one) and for the expected `rows`.
+All keys in `fixtures` are made up and published on purpose.
+
+## Operations
+
+| `do.op` | Other members of `do` | Result in `expect` |
+|---|---|---|
+| `open` | | `{}`: the file opened |
+| `describe` | | `describe`: what the file says about the table (below) |
+| `rows` | `select`, `offset`, `limit`, `reverse` | `rows`: the table's rows, in file order |
+| `find` | `filter` (spec 9), and the same four | `rows`: the rows the filter selects, in file order |
+| `count` | `filter` (left out: every row) | `count`: how many rows the filter selects |
+| `get` | `row`: a row number, from 0 | `row`: that row |
+| `verify` | | `verify.checkedBy`: how the whole file was checked: `checksum` (a file with no key) or `encryption` |
+| `read-all` | | `{}`: every table was described and read to its last row, and the whole file was checked |
+
+- **`select`** names the columns to return. A row then has those columns only.
+- **`offset`** and **`limit`** count the rows that match, after deleted rows are left out.
+- **`reverse: true`** gives the last row first; `offset` and `limit` then count from the end.
+- **A row number** (`get`) counts every row ever written, deleted ones included. Asking for a deleted row, or a
+  number past the end, is a `validation` error.
+
+### What `describe` gives
+
+| Member | Meaning |
+|---|---|
+| `tables` | The names of the file's tables, in order. A file with one unnamed table gives `[""]` |
+| `table` | The name of the table described |
+| `columns` | Each column in order: `name`, `type`, `nullable`, and for a list its `item`, for an object its `fields` |
+| `indexes` | Each index as `column:kind`, sorted as text |
+| `sortedBy` | The table's sort columns (spec 6.7); `[]` when it has none |
+| `rowCount` | The rows the key may see, deleted rows left out |
+| `metadata` | The file's metadata (spec 6.6) |
+| `readerFeatures`, `writerFeatures` | The header's feature lists (spec 12), sorted as text |
+| `encrypted` | `true` when the file needs a key or a password |
+
+Only the members a case lists are compared. A case leaves one out when it depends on which release wrote the file:
+a table sorted by a column has no sorted index on that column when written since 1.2.0, and has one when written
+before (spec 6.7), and both files are right.
+
+## Results
+
+Exactly one of these is in `expect`:
+
+| `expect` | The case passes when |
+|---|---|
+| a result (`rows`, `row`, `count`, `describe`, `verify`, or `{}`) | The operation gives exactly this |
+| `{ "error": "<kind>" }` | Opening the file or the operation is refused with an error of this kind |
+| `{ "errorIfAny": "<kind>" }` | The operation ends without an error, **or** is refused with an error of this kind. Any other error, a hang or a crash fails the case. Used for damaged files that a reader may or may not notice (below) |
+
+**Kinds of error.** Only the kind is compared, never the wording.
+
+| Kind | Meaning | JavaScript | .NET |
+|---|---|---|---|
+| `format` | The file is damaged or is not a JAZMIN file | `JazminFormatError` | `JazminFormatException` |
+| `key` | No key, the wrong key or the wrong kind of key | `JazminKeyError` | `JazminKeyException` |
+| `validation` | The request is wrong: an unknown column, table or operator, a row number out of range | `JazminValidationError` | `JazminValidationException` |
+
+The levels to come add `access-expired`, `unlock-required`, `file-locked` and `submission-rejected`.
+
+**Nothing in a result depends on the bytes of a file.** Two writers never produce the same bytes (nonces and salts
+are random, compressors differ), so sizes, offsets and section counts are never expected.
+
+## Values
+
+Rows are objects, one member per column. Members are compared by name: their order does not matter (the order of
+columns is checked by `describe`). Numbers are compared by value.
+
+| Type | In a case | Why |
+|---|---|---|
+| `int` | A string of digits: `"360"`, `"-7"` | Values beyond 2^53 survive every JSON parser |
+| `decimal` | A string, the canonical text of spec 5.1: `"250.50"` | The scale is part of the value |
+| `float` | A JSON number; `"NaN"`, `"Infinity"`, `"-Infinity"` as strings | JSON has no such numbers |
+| `datetime` | `"YYYY-MM-DDTHH:mm:ss.sssZ"` | Spec 10.1 |
+| `binary` | base64, with padding | Spec 10.1 |
+| `bool`, `string` | As JSON | |
+| `json` | The value as it is | |
+| `list` | An array of its items, each in the form of the item's type | |
+| `object` | An object with **every** field, each in the form of its type | |
+| null | `null` | |
+
+This is the JSON mapping of spec 10.1 with one change: an `int` and a `decimal` are strings, not numbers.
+
+## Damaged files
+
+`cases/plain/damaged.json` reads everything in each file of `fixtures/damaged` (`read-all`). Each of these files once
+made a reader fail in the wrong way. Spec 11 says what must happen: a format error, never a crash, a hang, an
+over-read or another kind of error.
+
+- Where the damage is met by reading every row, the case expects `{ "error": "format" }`.
+- Where it is not (the damage sits in an index or in statistics that a plain read does not use), the case expects
+  `{ "errorIfAny": "format" }`: a reader that notices and a reader that does not are both right.
+
+## Adding an implementation
+
+1. Read the case files with your language's JSON parser. Resolve each `$ref`.
+2. For each case and each of its `files`: open the file, do the operation, put the result in the forms above, and
+   compare it with `expect`. Map your library's errors to the kinds.
+3. A case with an `op` your runner does not know fails: do not skip it.
+4. Say in your README which levels you pass.
+
+Both existing runners are short and can be used as a model: `js/test/conformance-helpers.js` (about 150 lines) and
+`dotnet/tests/Jazmin.Tests/ConformanceTests.cs`.
+
+## Where the expected results come from
+
+A result is in the suite only when the JavaScript and .NET libraries each give it:
+
+- `js/scripts/make-conformance.mjs` lists the cases and writes each `expect` from the JavaScript library.
+- It fails if two files of one case give different results, or if rows differ from the data the fixtures were
+  written from (`fixtures/dataset.json`, `fixtures/nested-filters.json`).
+- The .NET tests then run the written files unchanged. A case the .NET library answers differently fails the build.
+
+Where the two libraries disagree, the specification decides. Where the specification does not say, that is a gap in
+it, to be closed in `docs/rfc`.
+
+## Changing the suite
+
+Edit the list in `js/scripts/make-conformance.mjs`, then in `js/`:
+
+```bash
+node scripts/make-conformance.mjs           # writes cases/ and rows/
+node scripts/make-conformance.mjs --check   # fails if a file would change (npm test runs this)
+```
+
+Then run `npm test` and `dotnet test`. Do not edit the files under `cases/` and `rows/` by hand.
+
+## Not in the suite
+
+Speed, memory and how many bytes a query reads (the benchmarks check those for the two libraries); the shape of each
+library's API; writing files (to come); the viewer.

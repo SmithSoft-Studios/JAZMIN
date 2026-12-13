@@ -1,0 +1,12 @@
+{
+  "level": "query",
+  "about": "Filters a reader must refuse (spec 9.2): an unknown column or operator, and an operator the column's type does not take.",
+  "cases": [
+    {"id":"query/refused/unknown-column","spec":["9.2"],"files":["js-plain.jzm","dotnet-plain.jzm"],"do":{"op":"find","filter":{"nobody":1},"select":["id"]},"expect":{"error":"validation"}},
+    {"id":"query/refused/unknown-operator","spec":["9.2"],"files":["js-plain.jzm","dotnet-plain.jzm"],"do":{"op":"find","filter":{"id":{"near":1}},"select":["id"]},"expect":{"error":"validation"}},
+    {"id":"query/refused/contains-on-an-int","spec":["9.2"],"files":["js-plain.jzm","dotnet-plain.jzm"],"do":{"op":"find","filter":{"id":{"contains":"1"}},"select":["id"]},"expect":{"error":"validation"}},
+    {"id":"query/refused/text-for-an-int","spec":["9.2"],"files":["js-plain.jzm","dotnet-plain.jzm"],"do":{"op":"find","filter":{"id":"forty"},"select":["id"]},"expect":{"error":"validation"}},
+    {"id":"query/refused/in-without-a-list","spec":["9.2"],"files":["js-plain.jzm","dotnet-plain.jzm"],"do":{"op":"find","filter":{"country":{"in":"BW"}},"select":["id"]},"expect":{"error":"validation"}},
+    {"id":"query/refused/any-on-a-column-that-is-not-a-list","spec":["9.2"],"files":["js-plain.jzm","dotnet-plain.jzm"],"do":{"op":"find","filter":{"name":{"any":"x"}},"select":["id"]},"expect":{"error":"validation"}}
+  ]
+}

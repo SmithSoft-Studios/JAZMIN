@@ -1,0 +1,281 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Jazmin.Query;
+using Xunit;
+
+namespace Jazmin.Tests;
+
+/// <summary>
+/// The conformance suite (spec/conformance): every case, with this library. The cases are data that any implementation
+/// of the format reads; each one's expected result was written from the JavaScript library
+/// (js/scripts/make-conformance.mjs), so a case that passes here is one both libraries answer alike. Mirrors
+/// js/test/conformance.test.js.
+/// </summary>
+[Collection("Fixture files")] // reads the fixtures, which InteropTests writes: not at the same time (Windows refuses)
+public sealed class ConformanceTests
+{
+    private static readonly string Spec = FindSpec();
+    private static readonly Dictionary<string, JsonNode> Documents = new();
+
+    private static string FindSpec()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "spec");
+            if (Directory.Exists(Path.Combine(candidate, "conformance", "cases"))) return candidate;
+        }
+        throw new DirectoryNotFoundException("spec/conformance/cases not found");
+    }
+
+    /// <summary>Every case file, as "level/name.json".</summary>
+    private static List<string> CaseFileNames()
+    {
+        var root = Path.Combine(Spec, "conformance", "cases");
+        return Directory.EnumerateFiles(root, "*.json", SearchOption.AllDirectories)
+            .Select(file => Path.GetRelativePath(root, file).Replace('\\', '/')).Order(StringComparer.Ordinal).ToList();
+    }
+
+    public static TheoryData<string> CaseFiles()
+    {
+        var data = new TheoryData<string>();
+        foreach (var file in CaseFileNames()) data.Add(file);
+        return data;
+    }
+
+    [Fact]
+    public void TheSuiteHasCases_EachWithAnIdOfItsOwn()
+    {
+        var ids = CaseFileNames().SelectMany(file => Load(file)["cases"]!.AsArray().Select(c => (string)c!["id"]!)).ToList();
+        Assert.True(ids.Count >= 200, $"{ids.Count} cases");
+        Assert.Equal(ids.Count, ids.Distinct().Count());
+    }
+
+    [Theory]
+    [MemberData(nameof(CaseFiles))]
+    public void EveryCaseGivesItsExpectedResult(string caseFile)
+    {
+        var failures = new List<string>();
+        foreach (var testCase in Load(caseFile)["cases"]!.AsArray().Select(c => c!.AsObject()))
+        {
+            var expect = testCase["expect"]!.DeepClone().AsObject();
+            if (expect["rows"] is JsonObject) expect["rows"] = Resolve(expect["rows"])!.DeepClone();
+            foreach (var file in testCase["files"]!.AsArray().Select(f => (string)f!))
+            {
+                var got = Run(testCase, file);
+                // A description is compared member by member: a case leaves out what depends on the writer.
+                if (expect["describe"] is JsonObject wanted && got["describe"] is JsonObject described)
+                    foreach (var name in described.Select(m => m.Key).Where(name => !wanted.ContainsKey(name)).ToList()) described.Remove(name);
+                var difference = expect["errorIfAny"] is { } allowed
+                    ? got["error"] is null || (string)got["error"]! == (string)allowed! ? null : $"error {got["error"]}"
+                    : Difference(expect, got, "");
+                if (difference is not null) failures.Add($"{(string)testCase["id"]!} ({file}): {difference}");
+            }
+        }
+        Assert.True(failures.Count == 0, string.Join("\n", failures.Take(20)) + (failures.Count > 20 ? $"\n... and {failures.Count - 20} more" : ""));
+    }
+
+    private static JsonObject Load(string caseFile) =>
+        JsonNode.Parse(File.ReadAllText(Path.Combine(Spec, "conformance", "cases", caseFile)))!.AsObject();
+
+    /// <summary>The value a <c>{ "$ref": "fixtures/keys.json#/key" }</c> names: a file under spec/, and a JSON Pointer into it.</summary>
+    private static JsonNode? Resolve(JsonNode? value)
+    {
+        if (value is not JsonObject o || o["$ref"] is not { } reference) return value;
+        var parts = ((string)reference!).Split('#');
+        if (!Documents.TryGetValue(parts[0], out var at))
+            Documents[parts[0]] = at = JsonNode.Parse(File.ReadAllText(Path.Combine(Spec, parts[0])))!;
+        foreach (var part in (parts.Length > 1 ? parts[1] : "").Split('/').Skip(1))
+            at = at[part.Replace("~1", "/").Replace("~0", "~")] ?? throw new InvalidOperationException($"{(string)reference!}: nothing at {part}");
+        return at;
+    }
+
+    // ---- running a case ----
+
+    private static JazminReadOptions OpenOptions(JsonNode? given)
+    {
+        var options = new JazminReadOptions();
+        if (Resolve(given?["key"]) is { } key)
+        {
+            var text = (string)key!;
+            if (text.StartsWith("jza1-", StringComparison.Ordinal)) options.AccessKey = JazminAccessKey.Parse(text);
+            else options.Key = JazminKey.Parse(text);
+        }
+        if (Resolve(given?["password"]) is { } password) options.Password = (string)password!;
+        return options;
+    }
+
+    /// <summary>What this library gives for a case and one of its files: its result in the form of <c>expect</c>, or <c>{ "error": kind }</c>.</summary>
+    private static JsonObject Run(JsonObject testCase, string file)
+    {
+        try
+        {
+            using var reader = JazminReader.Open(Path.Combine(Spec, "fixtures", file), OpenOptions(testCase["open"]));
+            if (testCase["table"] is null) return Perform(reader, testCase["do"]!.AsObject());
+            using var table = reader.OpenTable((string)testCase["table"]!);
+            return Perform(table, testCase["do"]!.AsObject());
+        }
+        catch (JazminException error)
+        {
+            return new JsonObject { ["error"] = ErrorKind(error) };
+        }
+    }
+
+    /// <summary>The kind of a library error, as cases name it (the most specific class first).</summary>
+    private static string ErrorKind(JazminException error) => error switch
+    {
+        JazminAccessExpiredException => "access-expired",
+        JazminUnlockRequiredException => "unlock-required",
+        JazminFileLockedException => "file-locked",
+        JazminSubmissionRejectedException => "submission-rejected",
+        JazminFormatException => "format",
+        JazminKeyException => "key",
+        JazminValidationException => "validation",
+        _ => "other",
+    };
+
+    private static JazminQueryOptions QueryOptions(JsonObject action) => new()
+    {
+        Select = action["select"]?.AsArray().Select(c => (string)c!).ToList(),
+        Offset = (long?)action["offset"] ?? 0,
+        Limit = (long?)action["limit"],
+        Reverse = (bool?)action["reverse"] ?? false,
+    };
+
+    private static JazminFilter? Filter(JsonObject action) => action["filter"] is { } filter ? JazminFilter.Parse(filter.ToJsonString()) : null;
+
+    private static JsonObject Perform(JazminReader reader, JsonObject action)
+    {
+        var columns = reader.Columns;
+        JsonArray Rows(IEnumerable<JazminRow> rows) => new(rows.Select(r => (JsonNode?)RowOf(columns, r)).ToArray());
+        switch ((string)action["op"]!)
+        {
+            case "open": return new JsonObject();
+            case "describe": return new JsonObject { ["describe"] = Describe(reader) };
+            case "rows": return new JsonObject { ["rows"] = Rows(reader.Rows(QueryOptions(action))) };
+            case "find": return new JsonObject { ["rows"] = Rows(reader.Find(Filter(action), QueryOptions(action))) };
+            case "count": return new JsonObject { ["count"] = reader.Count(Filter(action)) };
+            case "get": return new JsonObject { ["row"] = RowOf(columns, reader.Get((long)action["row"]!)) };
+            case "verify": return new JsonObject { ["verify"] = new JsonObject { ["checkedBy"] = reader.Verify().CheckedBy } };
+            case "read-all":
+                // Everything a reader can be asked of a file: each table's description and rows, then the whole-file check.
+                foreach (var name in reader.Tables)
+                {
+                    using var other = reader.Tables.Count > 1 ? reader.OpenTable(name) : null;
+                    var table = other ?? reader;
+                    Describe(table);
+                    foreach (var row in table.Rows()) RowOf(table.Columns, row);
+                }
+                reader.Verify();
+                return new JsonObject();
+            default: throw new InvalidOperationException($"Unknown op {(string)action["op"]!}");
+        }
+    }
+
+    private static JsonObject ColumnOf(JazminColumn c)
+    {
+        var column = new JsonObject { ["name"] = c.Name, ["type"] = TypeNames.ToName(c.Type), ["nullable"] = c.Nullable };
+        if (c.Item is not null) column["item"] = ColumnOf(c.Item);
+        if (c.Fields is not null) column["fields"] = new JsonArray(c.Fields.Select(f => (JsonNode?)ColumnOf(f)).ToArray());
+        return column;
+    }
+
+    private static JsonArray Texts(IEnumerable<string> values) => new(values.Order(StringComparer.Ordinal).Select(v => (JsonNode?)v).ToArray());
+
+    private static JsonObject Describe(JazminReader reader) => new()
+    {
+        ["tables"] = new JsonArray(reader.Tables.Select(t => (JsonNode?)t).ToArray()),
+        ["table"] = reader.TableName,
+        ["columns"] = new JsonArray(reader.Columns.Select(c => (JsonNode?)ColumnOf(c)).ToArray()),
+        ["indexes"] = Texts(reader.Indexes.Select(i => $"{i.Column}:{TypeNames.IndexName(i.Kind)}")),
+        ["sortedBy"] = new JsonArray((reader.SortedBy ?? []).Select(c => (JsonNode?)c).ToArray()),
+        ["rowCount"] = reader.RowCount,
+        ["metadata"] = reader.Metadata,
+        ["readerFeatures"] = Texts(reader.ReaderFeatures),
+        ["writerFeatures"] = Texts(reader.WriterFeatures),
+        ["encrypted"] = reader.IsEncrypted,
+    };
+
+    // ---- values in the form cases use (spec/conformance/README.md, "Values") ----
+
+    private static JsonObject RowOf(IReadOnlyList<JazminColumn> columns, JazminRow row)
+    {
+        var result = new JsonObject();
+        foreach (var c in columns)
+            if (row.ContainsKey(c.Name)) result[c.Name] = Canonical(c, row[c.Name]);
+        return result;
+    }
+
+    private static JsonNode? Canonical(JazminColumn column, object? value)
+    {
+        if (value is null) return null;
+        if (value is JsonNode node && column.Type != JazminType.Json) return FromJsonOutput(column, node);
+        return value switch
+        {
+            long l => l.ToString(CultureInfo.InvariantCulture),
+            double d => double.IsFinite(d) ? d : double.IsNaN(d) ? "NaN" : d > 0 ? "Infinity" : "-Infinity",
+            bool b => b,
+            DateTime at => at.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+            byte[] bytes => Convert.ToBase64String(bytes),
+            JsonNode json => json.DeepClone(),
+            string text => text,
+            _ => throw new InvalidOperationException($"Column '{column.Name}': a value of type {value.GetType().Name}"),
+        };
+    }
+
+    /// <summary>
+    /// A list or object, which this library gives as its JSON output (spec 10.1: an int and a decimal as numbers), in the
+    /// form cases use (an int and a decimal as text, so that every JSON parser keeps their digits).
+    /// </summary>
+    private static JsonNode? FromJsonOutput(JazminColumn column, JsonNode? node)
+    {
+        if (node is null) return null;
+        switch (column.Type)
+        {
+            case JazminType.List:
+                return new JsonArray(node.AsArray().Select(item => FromJsonOutput(column.Item!, item)).ToArray());
+            case JazminType.Object:
+                var result = new JsonObject();
+                foreach (var field in column.Fields!) result[field.Name] = FromJsonOutput(field, node[field.Name]);
+                return result;
+            case JazminType.Int:
+            case JazminType.Decimal:
+                return node.GetValueKind() == JsonValueKind.String ? (string)node! : node.ToJsonString();
+            default:
+                return node.DeepClone();
+        }
+    }
+
+    // ---- comparing ----
+
+    /// <summary>Where two JSON values differ (null when they are equal): members in any order, numbers by their value.</summary>
+    private static string? Difference(JsonNode? want, JsonNode? got, string at)
+    {
+        if (want is null || got is null) return want is null && got is null ? null : $"{at}: expected {Show(want)}, got {Show(got)}";
+        var kind = want.GetValueKind();
+        if (kind == JsonValueKind.Object && got.GetValueKind() == kind)
+        {
+            var (a, b) = (want.AsObject(), got.AsObject());
+            if (a.Count != b.Count || a.Any(m => !b.ContainsKey(m.Key))) return $"{at}: expected members {string.Join(",", a.Select(m => m.Key))}, got {string.Join(",", b.Select(m => m.Key))}";
+            return a.Select(m => Difference(m.Value, b[m.Key], $"{at}/{m.Key}")).FirstOrDefault(d => d is not null);
+        }
+        if (kind == JsonValueKind.Array && got.GetValueKind() == kind)
+        {
+            var (a, b) = (want.AsArray(), got.AsArray());
+            if (a.Count != b.Count) return $"{at}: expected {a.Count} items, got {b.Count}";
+            return a.Select((item, i) => Difference(item, b[i], $"{at}/{i}")).FirstOrDefault(d => d is not null);
+        }
+        if (kind == JsonValueKind.Number && got.GetValueKind() == kind)
+        {
+            var same = double.Parse(want.ToJsonString(), CultureInfo.InvariantCulture) == double.Parse(got.ToJsonString(), CultureInfo.InvariantCulture);
+            return same ? null : $"{at}: expected {Show(want)}, got {Show(got)}";
+        }
+        return kind == got.GetValueKind() && want.ToJsonString() == got.ToJsonString() ? null : $"{at}: expected {Show(want)}, got {Show(got)}";
+    }
+
+    private static string Show(JsonNode? node)
+    {
+        var text = node?.ToJsonString() ?? "null";
+        return text.Length > 200 ? text[..200] + "..." : text;
+    }
+}
