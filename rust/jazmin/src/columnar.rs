@@ -55,10 +55,34 @@ fn read_plain(r: &mut ByteReader, column_type: Type) -> Result<Value> {
     })
 }
 
+/// Passes over one plain value without building it: no text is checked or copied, no JSON is parsed.
+fn skip_plain(r: &mut ByteReader, column_type: Type) -> Result<()> {
+    match column_type {
+        Type::Bool => drop(r.byte()?),
+        Type::Int | Type::DateTime => drop(r.var_int()?),
+        Type::Float => drop(r.bytes(8)?),
+        Type::Binary | Type::Json | Type::String => drop(r.blob()?),
+        Type::Decimal => {
+            r.var_uint()?; // the scale, then a varint of any size
+            while r.byte()? & 0x80 != 0 {}
+        }
+        Type::List | Type::Object => return Err(bad("A list or object has no plain encoding")),
+    }
+    Ok(())
+}
+
 /// Decodes a chunk part: `columns` are the columns of its column group in position order, and `wanted[j]` says
 /// whether column j is decoded (the others are passed over). Gives one list of `row_count` values per wanted column,
-/// and `None` for the others.
-pub(crate) fn decode_columnar(raw: &[u8], columns: &[&ColumnDef], row_count: usize, ordinal: u64, wanted: &[bool]) -> Result<Vec<Option<Vec<Value>>>> {
+/// and `None` for the others. With `keep`, one entry per row, only the rows it marks are needed: the value of any
+/// other row may come back as null, and is passed over where that saves work.
+pub(crate) fn decode_columnar(
+    raw: &[u8],
+    columns: &[&ColumnDef],
+    row_count: usize,
+    ordinal: u64,
+    wanted: &[bool],
+    keep: Option<&[bool]>,
+) -> Result<Vec<Option<Vec<Value>>>> {
     // Every column stream holds at least one bit per row (a null bitmap or values): a larger row count is damage,
     // caught before anything is allocated for it.
     if row_count > 0 && row_count as u64 > raw.len() as u64 * 8 {
@@ -69,7 +93,7 @@ pub(crate) fn decode_columnar(raw: &[u8], columns: &[&ColumnDef], row_count: usi
     for (j, column) in columns.iter().enumerate() {
         let end = part_end(&mut r, raw.len(), ordinal)?;
         out.push(if wanted[j] {
-            Some(decode_stream(raw, r.pos(), end, column, row_count, ordinal)?)
+            Some(decode_stream(raw, r.pos(), end, column, row_count, ordinal, keep)?)
         } else {
             None
         });
@@ -91,7 +115,8 @@ fn part_end(r: &mut ByteReader, end: usize, ordinal: u64) -> Result<usize> {
 }
 
 /// One stream, `raw[start..end]`, of `entries` entries: rows for a column, or the entries of a part of a nested column.
-fn decode_stream(raw: &[u8], start: usize, end: usize, column: &ColumnDef, entries: usize, ordinal: u64) -> Result<Vec<Value>> {
+/// `keep`: see [`decode_columnar`].
+fn decode_stream(raw: &[u8], start: usize, end: usize, column: &ColumnDef, entries: usize, ordinal: u64, keep: Option<&[bool]>) -> Result<Vec<Value>> {
     // Every entry takes at least one bit.
     if entries as u64 > (end - start) as u64 * 8 + 8 {
         return Err(bad(format!(
@@ -117,12 +142,25 @@ fn decode_stream(raw: &[u8], start: usize, end: usize, column: &ColumnDef, entri
         Some(_) => (0..entries).filter(|&e| !is_null(nulls, e)).count(),
         None => entries,
     };
+    // Which of the entries that are not null are needed.
+    let needed: Option<Vec<bool>> = keep.map(|keep| {
+        (0..entries)
+            .filter(|&e| !is_null(nulls, e))
+            .map(|e| keep.get(e).copied().unwrap_or(true))
+            .collect()
+    });
+    let is_needed = |i: usize| needed.as_ref().is_none_or(|needed| needed[i]);
     let mut values: Vec<Value> = Vec::with_capacity(count);
     match encoding {
         NESTED => values = decode_nested(raw, &mut r, end, column, count, ordinal)?,
         PLAIN => {
-            for _ in 0..count {
-                values.push(read_plain(&mut r, column_type)?);
+            for i in 0..count {
+                if is_needed(i) {
+                    values.push(read_plain(&mut r, column_type)?);
+                } else {
+                    skip_plain(&mut r, column_type)?;
+                    values.push(Value::Null);
+                }
             }
         }
         DELTA => {
@@ -150,10 +188,11 @@ fn decode_stream(raw: &[u8], start: usize, end: usize, column: &ColumnDef, entri
             for _ in 0..k {
                 dictionary.push(read_plain(&mut r, column_type)?);
             }
-            for _ in 0..count {
+            for i in 0..count {
                 let id = r.var_uint()?;
                 let entry = dictionary.get(usize::try_from(id).unwrap_or(usize::MAX));
-                values.push(entry.ok_or_else(|| bad(format!("Chunk {ordinal}: dictionary index out of range")))?.clone());
+                let entry = entry.ok_or_else(|| bad(format!("Chunk {ordinal}: dictionary index out of range")))?;
+                values.push(if is_needed(i) { entry.clone() } else { Value::Null });
             }
         }
         BITMAP => {
@@ -241,7 +280,7 @@ fn decode_nested(raw: &[u8], r: &mut ByteReader, end: usize, column: &ColumnDef,
             return Err(bad(format!("Chunk {ordinal}: too many list items")));
         }
         let items_end = part_end(r, end, ordinal)?;
-        let mut items = decode_stream(raw, r.pos(), items_end, item, total as usize, ordinal)?.into_iter();
+        let mut items = decode_stream(raw, r.pos(), items_end, item, total as usize, ordinal, None)?.into_iter();
         r.set_pos(items_end);
         for n in lengths {
             out.push(Value::List(items.by_ref().take(n).collect()));
@@ -258,7 +297,7 @@ fn decode_nested(raw: &[u8], r: &mut ByteReader, end: usize, column: &ColumnDef,
                 continue;
             }
             let part_end_at = part_end(r, end, ordinal)?;
-            parts.push(Some(decode_stream(raw, r.pos(), part_end_at, field, present, ordinal)?.into_iter()));
+            parts.push(Some(decode_stream(raw, r.pos(), part_end_at, field, present, ordinal, None)?.into_iter()));
             r.set_pos(part_end_at);
         }
         for _ in 0..present {
@@ -302,7 +341,7 @@ mod tests {
         let raw = [
             0x17, 0x15, 0x02, 0x03, 0x00, 0x04, 0x00, 0x10, 0x05, 0x04, 0x10, 0x02, 0x01, 0x41, 0x09, 0x05, 0x03, 0x00, 0x02, 0x00, 0x03, 0x00, 0x01, 0x78,
         ];
-        let decoded = decode_columnar(&raw, &[&staff], 3, 0, &[true]).unwrap();
+        let decoded = decode_columnar(&raw, &[&staff], 3, 0, &[true], None).unwrap();
         let text = |s: &str| Value::String(s.into());
         assert_eq!(
             decoded[0].as_ref().unwrap(),
@@ -316,9 +355,49 @@ mod tests {
             ]
         );
         // The same bytes with one more, with one fewer, and with a row count they cannot hold.
-        assert!(decode_columnar(&[&raw[..], &[0]].concat(), &[&staff], 3, 0, &[true]).is_err());
-        assert!(decode_columnar(&raw[..raw.len() - 1], &[&staff], 3, 0, &[true]).is_err());
-        assert!(decode_columnar(&raw, &[&staff], 1_000_000, 0, &[true]).is_err());
+        assert!(decode_columnar(&[&raw[..], &[0]].concat(), &[&staff], 3, 0, &[true], None).is_err());
+        assert!(decode_columnar(&raw[..raw.len() - 1], &[&staff], 3, 0, &[true], None).is_err());
+        assert!(decode_columnar(&raw, &[&staff], 1_000_000, 0, &[true], None).is_err());
+    }
+
+    /// With `keep`, the rows it marks are what a full decode gives, and the others are passed over: here the value of
+    /// row 0 is not valid UTF-8, which only a decode of that row notices.
+    #[test]
+    fn only_the_rows_wanted_are_built() {
+        let text = column("s", Type::String);
+        // Plain, with nulls (row 1): \xff, null, "bc", "d".
+        let raw = [0x09, 0x10, 0b0010, 0x01, 0xff, 0x02, b'b', b'c', 0x01, b'd'];
+        assert!(decode_columnar(&raw, &[&text], 4, 0, &[true], None).is_err());
+        let kept = decode_columnar(&raw, &[&text], 4, 0, &[true], Some(&[false, true, true, false])).unwrap();
+        assert_eq!(
+            kept[0].as_ref().unwrap(),
+            &vec![Value::Null, Value::Null, Value::String("bc".into()), Value::Null]
+        );
+        // A stream that ends early is still refused.
+        assert!(decode_columnar(
+            &[&[0x08u8][..], &raw[1..9]].concat(),
+            &[&text],
+            4,
+            0,
+            &[true],
+            Some(&[false, false, false, false])
+        )
+        .is_err());
+        // A dictionary: "x", "yy"; rows 1, 0, 1.
+        let raw = [0x0a, 0x02, 0x02, 0x01, b'x', 0x02, b'y', b'y', 0x01, 0x00, 0x01];
+        let all = decode_columnar(&raw[..], &[&text], 3, 0, &[true], None);
+        let kept = decode_columnar(&raw[..], &[&text], 3, 0, &[true], Some(&[true, false, true]));
+        let (all, kept) = (all.unwrap().remove(0).unwrap(), kept.unwrap().remove(0).unwrap());
+        assert_eq!((&kept[0], &kept[2]), (&all[0], &all[2]));
+        assert_eq!(all[1], Value::String("x".into()));
+        // A decimal of several bytes, an int and a float are passed over by their own lengths.
+        let decimal = column("d", Type::Decimal);
+        let raw = [0x07, 0x00, 0x02, 0x80, 0x80, 0x01, 0x00, 0x02];
+        let kept = decode_columnar(&raw, &[&decimal], 2, 0, &[true], Some(&[false, true])).unwrap();
+        assert_eq!(
+            kept[0].as_ref().unwrap()[1],
+            decode_columnar(&raw, &[&decimal], 2, 0, &[true], None).unwrap()[0].as_ref().unwrap()[1]
+        );
     }
 
     #[test]
@@ -327,25 +406,33 @@ mod tests {
         // delta: 5, 7, 4 as zigzag 10, 4, 5; with a null in the middle row of four.
         let raw = [0x05, 0x11, 0b0100, 0x0a, 0x04, 0x05];
         assert_eq!(
-            decode_columnar(&raw, &[&int], 4, 0, &[true]).unwrap()[0].as_ref().unwrap(),
+            decode_columnar(&raw, &[&int], 4, 0, &[true], None).unwrap()[0].as_ref().unwrap(),
             &vec![Value::Int(5), Value::Int(7), Value::Null, Value::Int(4)]
         );
         let float = column("f", Type::Float);
         // scaled: 12.5 as s = 1, m = 125 (zigzag 250); then -0 stored whole.
         let mut raw = vec![0x0d, 0x04, 0x01, 0xfa, 0x01, 0xff];
         raw.extend_from_slice(&(-0.0f64).to_le_bytes());
-        let values = decode_columnar(&raw, &[&float], 2, 0, &[true]).unwrap().remove(0).unwrap();
+        let values = decode_columnar(&raw, &[&float], 2, 0, &[true], None).unwrap().remove(0).unwrap();
         assert_eq!(values[0], Value::Float(12.5));
         assert!(matches!(values[1], Value::Float(v) if v == 0.0 && v.is_sign_negative()));
         let text = column("s", Type::String);
         // dictionary of 2: "a", "bc"; values 1, 0, 1. Then an index out of range.
         let raw = [0x0a, 0x02, 0x02, 0x01, b'a', 0x02, b'b', b'c', 0x01, 0x00, 0x01];
-        let values = decode_columnar(&raw, &[&text], 3, 0, &[true]).unwrap().remove(0).unwrap();
+        let values = decode_columnar(&raw, &[&text], 3, 0, &[true], None).unwrap().remove(0).unwrap();
         assert_eq!(values, vec![Value::String("bc".into()), Value::String("a".into()), Value::String("bc".into())]);
-        assert!(decode_columnar(&[0x0a, 0x02, 0x02, 0x01, b'a', 0x02, b'b', b'c', 0x01, 0x00, 0x02], &[&text], 3, 0, &[true]).is_err());
+        assert!(decode_columnar(
+            &[0x0a, 0x02, 0x02, 0x01, b'a', 0x02, b'b', b'c', 0x01, 0x00, 0x02],
+            &[&text],
+            3,
+            0,
+            &[true],
+            None
+        )
+        .is_err());
         // An encoding that is not a string's, a reserved flag, and a column that is passed over.
-        assert!(decode_columnar(&[0x02, 0x03, 0x00], &[&text], 1, 0, &[true]).is_err());
-        assert!(decode_columnar(&[0x03, 0x20, 0x01, b'a'], &[&text], 1, 0, &[true]).is_err());
-        assert!(decode_columnar(&[0x03, 0x00, 0x01, b'a'], &[&text], 1, 0, &[false]).unwrap()[0].is_none());
+        assert!(decode_columnar(&[0x02, 0x03, 0x00], &[&text], 1, 0, &[true], None).is_err());
+        assert!(decode_columnar(&[0x03, 0x20, 0x01, b'a'], &[&text], 1, 0, &[true], None).is_err());
+        assert!(decode_columnar(&[0x03, 0x00, 0x01, b'a'], &[&text], 1, 0, &[false], None).unwrap()[0].is_none());
     }
 }
