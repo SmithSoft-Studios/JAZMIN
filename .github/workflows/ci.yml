@@ -139,7 +139,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     defaults:
       run:
         working-directory: rust
@@ -155,6 +155,21 @@ jobs:
         run: cargo test --locked
       - name: Progress on the levels it does not pass yet (a report, not a check)
         run: cargo test --locked --test conformance -- --ignored --nocapture
+
+  # The Rust core's dependencies (rust/Cargo.lock) against the RustSec advisory database: a known vulnerability in
+  # one of them, the cryptography library above all, fails the build.
+  rust-advisories:
+    name: Rust core (dependency advisories)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Check Cargo.lock for known vulnerabilities
+        run: cargo audit
 
   # The next .NET release, while it is a preview: the .NET 10 build runs on the newer runtime, so problems show up
   # before it ships. It does not block pull requests.

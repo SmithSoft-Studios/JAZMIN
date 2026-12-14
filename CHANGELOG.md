@@ -13,8 +13,9 @@ are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
   every build. No code or file-format change.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
   format, which the Python package and later languages will be built on. It reads
-  files that need no key and passes the conformance suite's levels `plain` (64 cases, damaged files included) and
-  `query` (136 cases: the whole filter language, answered by reading rows). Not published. The JavaScript and .NET libraries are unchanged and stay the reference.
+  files with no key and files encrypted with a key or a password, and passes the conformance suite's levels `plain`
+  (64 cases, damaged files included), `query` (136 cases: the whole filter language, answered by reading rows) and
+  `encrypted` (23 cases). Its cryptography is aws-lc-rs, not its own. Not published. The JavaScript and .NET libraries are unchanged and stay the reference.
 
 ### Fixed
 - **.NET: `Verify()` passed a file whose package settings cannot be read (#339).** A file whose package settings repeat

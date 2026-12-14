@@ -2,7 +2,7 @@
 name = "jazmin"
 version = "0.1.0"
 edition = "2021"
-description = "Reader for JAZMIN, a compact, indexed, optionally encrypted tabular file format. This version reads files with no key."
+description = "Reader for JAZMIN, a compact, indexed, optionally encrypted tabular file format."
 license = "MIT"
 readme = "README.md"
 homepage = "https://jazmin.smithsoft.co.za/"
@@ -12,7 +12,9 @@ categories = ["encoding", "parser-implementations"]
 authors = ["SmithSoft Pty Ltd"]
 include = ["src/**", "README.md", "LICENSE", "Cargo.toml"]
 
-# The whole list of dependencies (docs/design/more-languages.md, decision 5): decompression only.
+# The whole list of dependencies (docs/design/more-languages.md, decision 5): decompression, and the cryptography
+# library the owner chose (docs/design/core-cryptography.md). Only src/crypto.rs names aws-lc-rs.
 [dependencies]
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 brotli-decompressor = "6.4.2"
 miniz_oxide = "0.9.1"

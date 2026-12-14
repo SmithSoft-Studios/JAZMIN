@@ -10,10 +10,12 @@ use crate::catalog::{
     decode_chunk_directory, decode_delta, decode_header, decode_index_directory, decode_partition_table, ColumnDef, Header, SectionRef, TableDef,
 };
 use crate::columnar::decode_columnar;
+use crate::crypto;
 use crate::error::{bad, Error, Result};
 use crate::filter::Filter;
 use crate::json::Json;
-use crate::section::{decode_section, payload_length, ENVELOPE_SIZE};
+use crate::keys::{self, FileKeys, Group};
+use crate::section::{decode_section, payload_length, Seal, ENVELOPE_SIZE};
 use crate::source::{FileSource, Source};
 use crate::value::{Column, Value};
 
@@ -26,6 +28,8 @@ const FLAG_PASSWORD: u16 = 2;
 const FLAG_ACCESS: u16 = 4;
 const FLAG_APPENDED: u16 = 8;
 const KNOWN_FLAGS: u16 = 0x000f;
+/// The password iterations a reader accepts (spec 7.2): a file asking for more would hold the reader for minutes.
+const KDF_ITERATIONS: std::ops::RangeInclusive<u32> = 1000..=10_000_000;
 /// The reader features (spec 12) this library reads.
 const READER_FEATURES: [&str; 2] = ["index-deltas", "nested-columns"];
 const PUBLISHER_FOOTER_SIZE: u64 = 16;
@@ -62,6 +66,9 @@ struct Inner {
     source: Box<dyn Source>,
     size: u64,
     flags: u16,
+    file_id: [u8; 16],
+    /// The keys of a file encrypted with a key or a password; `None` for a file with no key.
+    keys: Option<FileKeys>,
     header: Header,
     header_ref: SectionRef,
     /// Where the version that was opened ends: the end of the file, unless an append did not finish.
@@ -93,9 +100,11 @@ impl Inner {
         Ok(section)
     }
 
-    /// A section's raw payload.
-    fn section(&self, r: SectionRef, id: &str) -> Result<Vec<u8>> {
-        decode_section(&self.stored(r, id)?, id)
+    /// A section's raw payload. `group` is the keyring group that keys it in an encrypted file.
+    fn section(&self, r: SectionRef, id: &str, group: Group) -> Result<Vec<u8>> {
+        let key = self.keys.as_ref().map(|keys| keys.section_key(group, id)).transpose()?;
+        let seal = key.as_ref().map(|key| Seal { key, file_id: &self.file_id });
+        decode_section(&self.stored(r, id)?, id, seal)
     }
 }
 
@@ -112,11 +121,49 @@ pub struct Reader {
 pub enum CheckedBy {
     /// Each section's CRC-32: accidental damage is found. A file with no key has no stronger check.
     Checksum,
+    /// Each section opened with its key (AES-256-GCM): any change to the file is found.
+    Encryption,
 }
 
 impl CheckedBy {
     pub fn name(self) -> &'static str {
-        "checksum"
+        match self {
+            CheckedBy::Checksum => "checksum",
+            CheckedBy::Encryption => "encryption",
+        }
+    }
+}
+
+/// What opens a file. The default, nothing, opens a file with no key.
+#[derive(Clone, Default)]
+pub struct OpenOptions {
+    /// The file's key as text: `jzk1-...` (spec 7.2).
+    pub key: Option<String>,
+    /// The file's password.
+    pub password: Option<String>,
+}
+
+impl OpenOptions {
+    pub fn key(text: impl Into<String>) -> OpenOptions {
+        OpenOptions {
+            key: Some(text.into()),
+            password: None,
+        }
+    }
+
+    pub fn password(text: impl Into<String>) -> OpenOptions {
+        OpenOptions {
+            key: None,
+            password: Some(text.into()),
+        }
+    }
+}
+
+/// Says which secrets are set, never what they are.
+impl std::fmt::Debug for OpenOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let set = |secret: &Option<String>| if secret.is_some() { "set" } else { "none" };
+        write!(f, "OpenOptions {{ key: {}, password: {} }}", set(&self.key), set(&self.password))
     }
 }
 
@@ -135,18 +182,35 @@ pub struct Verified {
 }
 
 impl Reader {
-    /// Opens the file at `path`.
+    /// Opens the file at `path`, which has no key.
     pub fn open_path(path: impl AsRef<Path>) -> Result<Reader> {
-        Reader::open(FileSource::new(File::open(path)?)?)
+        Reader::open_path_with(path, &OpenOptions::default())
     }
 
-    /// Opens a file from its bytes, wherever they are: [`FileSource`], a `Vec<u8>`, or a [`Source`] of your own.
+    /// Opens the file at `path` with its key or password.
+    pub fn open_path_with(path: impl AsRef<Path>, options: &OpenOptions) -> Result<Reader> {
+        Reader::open_with(FileSource::new(File::open(path)?)?, options)
+    }
+
+    /// Opens a file with no key from its bytes, wherever they are: [`FileSource`], a `Vec<u8>`, or a [`Source`] of
+    /// your own.
     pub fn open(source: impl Source + 'static) -> Result<Reader> {
+        Reader::open_with(source, &OpenOptions::default())
+    }
+
+    /// Opens a file from its bytes with its key or password. The wrong one, none for a file that needs one, or one
+    /// for a file that has none, is [`Error::Key`] (spec 7.5).
+    pub fn open_with(source: impl Source + 'static, options: &OpenOptions) -> Result<Reader> {
+        if options.key.is_some() && options.password.is_some() {
+            return Err(Error::Validation("Give a key or a password, not both".into()));
+        }
         let size = source.len();
         let mut inner = Inner {
             source: Box::new(source),
             size,
             flags: 0,
+            file_id: [0; 16],
+            keys: None,
             header: Header::default(),
             header_ref: SectionRef { offset: 0, length: 0 },
             valid_end: size,
@@ -169,13 +233,58 @@ impl Reader {
         }
         let trailer = locate_trailer(&mut inner)?;
         inner.header_ref = trailer.header;
-        if inner.flags & (FLAG_ENCRYPTED | FLAG_ACCESS) != 0 {
-            return Err(Error::Key(
-                "This file is encrypted - this version of the library reads files with no key only".into(),
-            ));
+        inner.file_id.copy_from_slice(&preamble[8..24]);
+        let given = options.key.is_some() || options.password.is_some();
+        if inner.flags & FLAG_ACCESS != 0 {
+            return Err(if given {
+                Error::Unsupported("This file is access-controlled: this version of the library does not read such files yet".into())
+            } else {
+                Error::Key("This file is encrypted - supply a key".into())
+            });
+        }
+        // A key's text is checked before anything is tried with it, whatever the file is.
+        let key = options.key.as_deref().map(keys::parse_key).transpose()?;
+        if inner.flags & FLAG_ENCRYPTED != 0 {
+            let master = match (key, &options.password) {
+                (Some(key), _) => key,
+                (None, Some(password)) => {
+                    if inner.flags & FLAG_PASSWORD == 0 {
+                        return Err(Error::Key("This file was encrypted with a key, not a password".into()));
+                    }
+                    // Checked before the key is derived: a hostile file could otherwise hold the reader for hours.
+                    let iterations = u32_at(&preamble, 56);
+                    let accepted = std::num::NonZeroU32::new(iterations).filter(|_| KDF_ITERATIONS.contains(&iterations));
+                    let iterations = accepted.ok_or_else(|| {
+                        bad(format!(
+                            "The file asks for {iterations} password iterations; readers accept {} to {}",
+                            KDF_ITERATIONS.start(),
+                            KDF_ITERATIONS.end()
+                        ))
+                    })?;
+                    crypto::password_key(password, &preamble[24..56], iterations)
+                }
+                (None, None) => return Err(Error::Key("This file is encrypted - supply a key or password".into())),
+            };
+            let mut salt = [0u8; 32];
+            salt.copy_from_slice(&preamble[24..56]);
+            inner.keys = Some(FileKeys::new(master, salt));
+        } else if given {
+            // Refused, not read: the caller believes the file is protected, and it is not (spec 7.5).
+            return Err(Error::Key("A key was supplied but the file is not encrypted".into()));
         }
         // The trailer was checked to lie inside the file; the header's own length is checked as for any section.
-        inner.header = decode_header(&inner.section(inner.header_ref, "header")?)?;
+        let header = {
+            let seal = inner.keys.as_ref().map(|keys| Seal {
+                key: keys.header_key(),
+                file_id: &inner.file_id,
+            });
+            decode_section(&inner.stored(inner.header_ref, "header")?, "header", seal)?
+        };
+        inner.header = decode_header(&header)?;
+        if let Some(keys) = &mut inner.keys {
+            let keyring = &inner.header.keyring;
+            keys.set_keyring(&keyring.data, &keyring.index, &keyring.files);
+        }
         for feature in &inner.header.reader_features {
             if !READER_FEATURES.contains(&feature.as_str()) {
                 return Err(bad(format!(
@@ -250,12 +359,19 @@ impl Reader {
         }
         let preamble = inner.read(0, PREAMBLE_SIZE)?;
         let trailer = inner.read(inner.valid_end - TRAILER_SIZE, TRAILER_SIZE)?;
-        // Fields no checksum covers, checked for the values the format allows in a file with no key (4.1, 4.2, 11.2).
+        // Fields no checksum or tag covers, checked for the values the format allows (4.1, 4.2, 11.2): reserved bytes;
+        // no salt in a file with no key; PASSWORD only on an encrypted file, with an iteration count readers accept,
+        // and iterations only then.
+        let encrypted = inner.keys.is_some();
+        let iterations = u32_at(&preamble, 56);
         let fixed = u16_at(&preamble, 6) == 0
             && u32_at(&preamble, 60) == 0
-            && preamble[24..56].iter().all(|b| *b == 0)
-            && inner.flags & FLAG_PASSWORD == 0
-            && u32_at(&preamble, 56) == 0
+            && (encrypted || preamble[24..56].iter().all(|b| *b == 0))
+            && if inner.flags & FLAG_PASSWORD != 0 {
+                encrypted && KDF_ITERATIONS.contains(&iterations)
+            } else {
+                iterations == 0
+            }
             && (inner.header.append_count == 0 || inner.flags & FLAG_APPENDED != 0)
             && trailer[12..36].iter().all(|b| *b == 0);
         if !fixed {
@@ -263,20 +379,21 @@ impl Reader {
         }
 
         let end = inner.valid_end - TRAILER_SIZE; // sections lie between the preamble and the trailer
-        let mut sections: BTreeMap<u64, (SectionRef, String)> = BTreeMap::new(); // each once, however often it is named
-        let mut add = |r: SectionRef, id: String| -> Result<()> {
+                                                  // Each section once, however often it is named, with what keys it in an encrypted file.
+        let mut sections: BTreeMap<u64, (SectionRef, String, KeyedBy)> = BTreeMap::new();
+        let mut add = |r: SectionRef, id: String, keyed_by: KeyedBy| -> Result<()> {
             if r.length == 0 || sections.contains_key(&r.offset) {
                 return Ok(());
             }
             if r.offset < PREAMBLE_SIZE || r.offset + u64::from(r.length) > end {
                 return Err(bad(format!("Section '{id}' lies outside the file")));
             }
-            sections.insert(r.offset, (r, id));
+            sections.insert(r.offset, (r, id, keyed_by));
             Ok(())
         };
-        add(inner.header_ref, "header".into())?;
+        add(inner.header_ref, "header".into(), KeyedBy::Header)?;
         for (i, r) in inner.header.deltas.iter().enumerate() {
-            add(*r, format!("delta/{i}"))?;
+            add(*r, format!("delta/{i}"), KeyedBy::Group(Group::Data))?;
         }
         if let Some(files) = &inner.header.files {
             let id = if files.segment == 0 {
@@ -285,10 +402,10 @@ impl Reader {
                 format!("files/dir/{}", files.segment)
             };
             for r in &files.directories {
-                add(*r, id.clone())?;
-                for (content, blocks) in file_directory(&inner.section(*r, &id)?)? {
+                add(*r, id.clone(), KeyedBy::Group(Group::Files))?;
+                for (content, content_key, blocks) in file_directory(&inner.section(*r, &id, Group::Files)?)? {
                     for (b, block) in blocks.into_iter().enumerate() {
-                        add(block, format!("file/{content}/{b}"))?;
+                        add(block, format!("file/{content}/{b}"), KeyedBy::Content(content_key.clone()))?;
                     }
                 }
             }
@@ -300,21 +417,29 @@ impl Reader {
             let table = Table::open(Arc::clone(inner), t)?;
             let def = table.def();
             if let Some(r) = def.partition_table {
-                add(r, format!("{t}/partitions"))?;
+                add(r, format!("{t}/partitions"), KeyedBy::Group(Group::Data))?;
             }
             if let Some(r) = def.deletes {
-                add(r, format!("{t}/deletes/{}", def.deleted_count))?;
+                add(r, format!("{t}/deletes/{}", def.deleted_count), KeyedBy::Group(Group::Data))?;
             }
             let chunks = table.chunks()?;
             for segment in &chunks.segments {
-                add(segment.section, format!("{t}/dir/{}{}", segment.partition, segment.suffix))?;
+                add(
+                    segment.section,
+                    format!("{t}/dir/{}{}", segment.partition, segment.suffix),
+                    KeyedBy::Group(Group::Data),
+                )?;
                 for (b, r) in segment.statistics.iter().enumerate() {
-                    add(*r, format!("{t}/stats/{}/{b}{}", segment.partition, segment.suffix))?;
+                    add(
+                        *r,
+                        format!("{t}/stats/{}/{b}{}", segment.partition, segment.suffix),
+                        KeyedBy::Group(Group::Data),
+                    )?;
                 }
             }
             for o in 0..chunks.row_count.len() {
                 for (g, group) in def.column_groups.iter().enumerate() {
-                    add(chunks.part(o, g), format!("{t}/chunk/{o}/{}", group.name))?;
+                    add(chunks.part(o, g), format!("{t}/chunk/{o}/{}", group.name), KeyedBy::Group(Group::Data))?;
                 }
             }
             for ix in &def.indexes {
@@ -323,29 +448,55 @@ impl Reader {
                 } else {
                     format!("{t}/index/{}/{}/{}", ix.column, ix.kind, ix.segment)
                 };
-                add(ix.section, base.clone())?;
+                add(ix.section, base.clone(), KeyedBy::Group(Group::Index))?;
                 if ix.kind != "sorted" {
                     continue;
                 }
-                let directory = decode_index_directory(&inner.section(ix.section, &base)?)?;
+                let directory = decode_index_directory(&inner.section(ix.section, &base, Group::Index)?)?;
                 for (n, page) in directory.pages.iter().enumerate() {
-                    add(*page, format!("{base}/page/{n}"))?;
+                    add(*page, format!("{base}/page/{n}"), KeyedBy::Group(Group::Index))?;
                 }
                 if let Some(r) = directory.nulls {
-                    add(r, format!("{base}/nulls"))?;
+                    add(r, format!("{base}/nulls"), KeyedBy::Group(Group::Index))?;
                 }
             }
         }
 
         let mut bytes = 0u64;
-        for (r, id) in sections.values() {
+        for (r, id, keyed_by) in sections.values() {
             let section = inner.stored(*r, id)?;
-            // The CRC-32 covers the payload, not the envelope: its fixed bytes are checked here, and its codec and
-            // lengths by decoding the section.
-            if section[1] != 0 || section[2] != 0 || section[3] != 0 {
-                return Err(bad(format!("Section '{id}' has an invalid envelope")));
+            match &inner.keys {
+                None => {
+                    // The CRC-32 covers the payload, not the envelope: its fixed bytes are checked here, and its
+                    // codec and lengths by decoding the section.
+                    if section[1] != 0 || section[2] != 0 || section[3] != 0 {
+                        return Err(bad(format!("Section '{id}' has an invalid envelope")));
+                    }
+                    decode_section(&section, id, None)?;
+                }
+                Some(keys) => {
+                    // Opened with its key: the tag covers the payload and, as associated data, the envelope.
+                    let changed = || bad(format!("Section '{id}' failed its authentication check - the file was modified"));
+                    let derived;
+                    let key = match keyed_by {
+                        KeyedBy::Header => keys.header_key(),
+                        KeyedBy::Group(group) => {
+                            derived = keys.section_key(*group, id)?;
+                            &derived
+                        }
+                        KeyedBy::Content(Some(content_key)) => {
+                            derived = keys.content_key(content_key, id);
+                            &derived
+                        }
+                        // A file behind a lock: its key is not in the file, so this reader cannot check its blocks.
+                        KeyedBy::Content(None) => return Err(changed()),
+                    };
+                    match decode_section(&section, id, Some(Seal { key, file_id: &inner.file_id })) {
+                        Err(Error::Key(_)) => return Err(changed()),
+                        other => other?,
+                    };
+                }
             }
-            decode_section(&section, id)?;
             bytes += u64::from(r.length);
         }
         let publisher_bytes = self.publisher_block_bytes()?;
@@ -358,7 +509,7 @@ impl Reader {
             ));
         }
         Ok(Verified {
-            checked_by: CheckedBy::Checksum,
+            checked_by: if inner.keys.is_some() { CheckedBy::Encryption } else { CheckedBy::Checksum },
             sections: sections.len(),
             bytes,
             unused_bytes: all - used,
@@ -441,7 +592,18 @@ fn locate_trailer(inner: &mut Inner) -> Result<Trailer> {
 }
 
 /// Checks an embedded-file directory (spec 6.8), a JSON section, and gives each content's id and blocks.
-fn file_directory(raw: &[u8]) -> Result<Vec<(u64, Vec<SectionRef>)>> {
+/// What keys a section of an encrypted file, for the whole-file check.
+enum KeyedBy {
+    Header,
+    Group(Group),
+    /// An embedded file's block: the file's content key from its directory, or `None` for a file behind a lock.
+    Content(Option<Vec<u8>>),
+}
+
+/// A stored file's content, from a directory: its id, its content key if the directory holds it, and its blocks.
+type FileContent = (u64, Option<Vec<u8>>, Vec<SectionRef>);
+
+fn file_directory(raw: &[u8]) -> Result<Vec<FileContent>> {
     let malformed = || bad("An embedded-file directory is malformed");
     let text = std::str::from_utf8(raw).map_err(|_| malformed())?;
     let directory = Json::parse_unique(text).ok_or_else(|| bad("An embedded-file directory is not valid JSON, or repeats a name in one object"))?;
@@ -472,7 +634,11 @@ fn file_directory(raw: &[u8]) -> Result<Vec<(u64, Vec<SectionRef>)>> {
             }
             refs.push(SectionRef { offset, length });
         }
-        contents.push((id, refs));
+        let content_key = match key.and_then(Json::as_str) {
+            Some(text) => Some(keys::base64(text).ok_or_else(malformed)?),
+            None => None,
+        };
+        contents.push((id, content_key, refs));
     }
     for f in directory.get("files").and_then(Json::as_array).ok_or_else(malformed)? {
         let content = f.get("content").and_then(Json::as_count).ok_or_else(malformed)?;
@@ -485,7 +651,7 @@ fn file_directory(raw: &[u8]) -> Result<Vec<(u64, Vec<SectionRef>)>> {
         {
             return Err(malformed());
         }
-        if !contents.iter().any(|(id, _)| *id == content) {
+        if !contents.iter().any(|(id, ..)| *id == content) {
             return Err(bad(format!("Embedded file '{path}' refers to missing content")));
         }
     }
@@ -691,12 +857,12 @@ impl Table {
             merge(&p.id, &p.segments);
         }
         if let Some(r) = def.partition_table {
-            for p in decode_partition_table(&inner.section(r, &format!("{index}/partitions"))?)? {
+            for p in decode_partition_table(&inner.section(r, &format!("{index}/partitions"), Group::Data)?)? {
                 merge(&p.id, &p.segments);
             }
         }
         for (i, r) in inner.header.deltas.iter().enumerate() {
-            for (table, added) in decode_delta(&inner.section(*r, &format!("delta/{i}"))?)? {
+            for (table, added) in decode_delta(&inner.section(*r, &format!("delta/{i}"), Group::Data)?)? {
                 if table == index as u64 {
                     for p in &added {
                         merge(&p.id, &p.segments);
@@ -705,7 +871,10 @@ impl Table {
             }
         }
         let deleted = match def.deletes {
-            Some(r) => decode_postings(&inner.section(r, &format!("{index}/deletes/{}", def.deleted_count))?, "Deleted rows")?,
+            Some(r) => decode_postings(
+                &inner.section(r, &format!("{index}/deletes/{}", def.deleted_count), Group::Data)?,
+                "Deleted rows",
+            )?,
             None => Vec::new(),
         };
         Ok(Table {
@@ -743,7 +912,10 @@ impl Table {
         for (partition, segments) in &self.partitions {
             for (k, section) in segments.iter().enumerate() {
                 let suffix = if k == 0 { String::new() } else { format!("/{k}") };
-                let d = decode_chunk_directory(&self.inner.section(*section, &format!("{}/dir/{partition}{suffix}", self.index))?, g)?;
+                let d = decode_chunk_directory(
+                    &self.inner.section(*section, &format!("{}/dir/{partition}{suffix}", self.index), Group::Data)?,
+                    g,
+                )?;
                 for (i, ordinal) in d.ordinals.iter().enumerate() {
                     let o = usize::try_from(*ordinal)
                         .ok()
@@ -817,7 +989,7 @@ impl Table {
         for (g, positions) in self.groups.iter().enumerate() {
             parts.push(if positions.iter().any(|p| wanted[*p]) {
                 let id = format!("{}/chunk/{ordinal}/{}", self.index, self.def().column_groups[g].name);
-                Some(self.inner.section(chunks.part(ordinal, g), &id)?)
+                Some(self.inner.section(chunks.part(ordinal, g), &id, Group::Data)?)
             } else {
                 None
             });

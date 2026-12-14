@@ -234,6 +234,7 @@ pub(crate) struct FilesInfo {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Header {
+    pub keyring: Keyring,
     pub reader_features: Vec<String>,
     pub writer_features: Vec<String>,
     pub created: i64,
@@ -243,6 +244,21 @@ pub(crate) struct Header {
     pub tables: Vec<TableDef>,
     pub files: Option<FilesInfo>,
     pub deltas: Vec<SectionRef>,
+}
+
+/// The keyring of a file encrypted with a key or a password (spec 7.3): a random secret per group, empty when the
+/// file has none. Never printed.
+#[derive(Clone, Default)]
+pub(crate) struct Keyring {
+    pub data: Vec<u8>,
+    pub index: Vec<u8>,
+    pub files: Vec<u8>,
+}
+
+impl std::fmt::Debug for Keyring {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Keyring(..)")
+    }
 }
 
 /// The header message (spec 6.1).
@@ -257,9 +273,15 @@ pub(crate) fn decode_header(buf: &[u8]) -> Result<Header> {
             5 => h.append_count = v.num()?,
             6 => h.metadata = v.text()?,
             7 => h.tables.push(read_table(v.bytes()?)?),
-            8 => {
-                v.bytes()?; // keyring: files with a key or password
-            }
+            8 => read_message(v.bytes()?, |kf, kv| {
+                match kf {
+                    1 => h.keyring.data = kv.bytes()?.to_vec(),
+                    2 => h.keyring.index = kv.bytes()?.to_vec(),
+                    3 => h.keyring.files = kv.bytes()?.to_vec(),
+                    _ => {}
+                }
+                Ok(())
+            })?,
             9 => {
                 let mut files = FilesInfo::default();
                 read_message(v.bytes()?, |ff, fv| {
