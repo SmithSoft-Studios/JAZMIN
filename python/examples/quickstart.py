@@ -7,6 +7,7 @@ purpose: never use them for real data.
 """
 
 import json
+import sys
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -15,6 +16,10 @@ import jazmin
 
 FIXTURES = Path(__file__).resolve().parents[2] / "spec" / "fixtures"
 SECRETS = json.loads((FIXTURES / "keys.json").read_text(encoding="utf-8"))
+
+# The test data has names in many scripts. A console that cannot show a character (an older Windows console, or
+# output sent to a file there) prints its code instead of stopping the program.
+sys.stdout.reconfigure(errors="backslashreplace")
 
 print("1. Open a file and see what is in it")
 with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
