@@ -92,6 +92,29 @@ Two, for decompression only, with what they need themselves. Versions are fixed 
 The Protocol Buffers reader, CRC-32, the JSON parser and the decimal arithmetic are the crate's own, as in the
 JavaScript and .NET libraries.
 
+## Speed and memory
+
+Measured on every change that could move them, against the JavaScript and .NET libraries, several runs each, and
+improved where a profile shows how. The figures of each change are in its pull request.
+
+```bash
+node rust/bench/make-file.mjs big.jzm          # 200,000 rows, 9 columns, the same every time (from the repository root)
+cd rust
+cargo run --release --example read_all -- ../big.jzm                                           # every row
+cargo run --release --example read_all -- ../big.jzm '{"country":"ZA","score":{"gt":100}}'     # the rows of a filter
+```
+
+The example prints the time and, on Linux, the most memory the process held. To see where the time goes on Linux:
+build with `CARGO_PROFILE_RELEASE_DEBUG=1`, then `perf record -g target/release/examples/read_all ../big.jzm` and
+`perf report --no-children`.
+
+What a reader does to stay small and fast: one chunk of a table in memory at a time; a filter's columns are decoded
+first, and the other columns only for the rows that match (text is not checked or copied, JSON not parsed, for the
+rest); a page of rows, or one row by its number, is built the same way.
+
+Known and not done yet: a file's indexes and chunk statistics are not used, so a filter reads every chunk; lists and
+objects are decoded for every row of a chunk.
+
 ## Working on it
 
 In `rust/` (the toolchain is fixed by `rust-toolchain.toml`):

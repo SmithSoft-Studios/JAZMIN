@@ -810,24 +810,46 @@ impl Table {
             .ok_or_else(|| Error::Validation(format!("Unknown column '{name}'")))
     }
 
-    /// A chunk's columns by position: `None` where `wanted` leaves a column out. A column group none of whose
-    /// columns is wanted is not read at all.
-    fn chunk(&self, chunks: &Chunks, ordinal: usize, wanted: &[bool]) -> Result<Vec<Option<Vec<Value>>>> {
-        let mut columns: Vec<Option<Vec<Value>>> = vec![None; self.columns.len()];
+    /// A chunk's column groups as they are stored, decompressed: `None` for a group none of whose columns is wanted,
+    /// which is not read at all.
+    fn chunk_parts(&self, chunks: &Chunks, ordinal: usize, wanted: &[bool]) -> Result<Vec<Option<Vec<u8>>>> {
+        let mut parts = Vec::with_capacity(self.groups.len());
         for (g, positions) in self.groups.iter().enumerate() {
+            parts.push(if positions.iter().any(|p| wanted[*p]) {
+                let id = format!("{}/chunk/{ordinal}/{}", self.index, self.def().column_groups[g].name);
+                Some(self.inner.section(chunks.part(ordinal, g), &id)?)
+            } else {
+                None
+            });
+        }
+        Ok(parts)
+    }
+
+    /// Decodes the `wanted` columns of a chunk from its parts into `columns`, by position. With `keep`, one entry
+    /// per row of the chunk, only the rows it marks are needed (see `decode_columnar`).
+    fn decode_parts(
+        &self,
+        parts: &[Option<Vec<u8>>],
+        row_count: usize,
+        ordinal: usize,
+        wanted: &[bool],
+        keep: Option<&[bool]>,
+        columns: &mut [Option<Vec<Value>>],
+    ) -> Result<()> {
+        for (positions, part) in self.groups.iter().zip(parts) {
             let group_wanted: Vec<bool> = positions.iter().map(|p| wanted[*p]).collect();
-            if !group_wanted.contains(&true) {
+            let Some(raw) = part.as_ref().filter(|_| group_wanted.contains(&true)) else {
                 continue;
-            }
-            let id = format!("{}/chunk/{ordinal}/{}", self.index, self.def().column_groups[g].name);
-            let raw = self.inner.section(chunks.part(ordinal, g), &id)?;
+            };
             let defs: Vec<&ColumnDef> = positions.iter().map(|p| &self.defs[*p]).collect();
-            let decoded = decode_columnar(&raw, &defs, chunks.row_count[ordinal] as usize, ordinal as u64, &group_wanted)?;
+            let decoded = decode_columnar(raw, &defs, row_count, ordinal as u64, &group_wanted, keep)?;
             for (position, values) in positions.iter().zip(decoded) {
-                columns[*position] = values;
+                if values.is_some() {
+                    columns[*position] = values;
+                }
             }
         }
-        Ok(columns)
+        Ok(())
     }
 
     /// The deleted rows among the row ids `start..end`, as a range of `self.deleted`.
@@ -847,10 +869,16 @@ impl Table {
             None => (0..self.columns.len()).collect(),
         };
         let filter = query.filter.as_ref().map(|f| Filter::compile(f, &self.columns)).transpose()?;
-        let mut wanted = vec![false; self.columns.len()];
-        for position in selected.iter().copied().chain(filter.iter().flat_map(Filter::columns)) {
-            wanted[position] = true;
+        // The filter's columns are decoded for every row of a chunk; the others, only for the rows to give.
+        let mut for_filter = vec![false; self.columns.len()];
+        for position in filter.iter().flat_map(Filter::columns) {
+            for_filter[position] = true;
         }
+        let mut for_rows = vec![false; self.columns.len()];
+        for position in &selected {
+            for_rows[*position] = !for_filter[*position];
+        }
+        let wanted: Vec<bool> = for_filter.iter().zip(&for_rows).map(|(a, b)| *a || *b).collect();
         let chunks = self.chunks()?;
         let n = chunks.row_count.len();
         let mut skip = query.offset;
@@ -880,9 +908,17 @@ impl Table {
                     continue;
                 }
             }
-            let mut columns = self.chunk(chunks, o, &wanted)?;
-            for i in 0..count as usize {
-                let r = if query.reverse { count as usize - 1 - i } else { i };
+            let rows = count as usize;
+            let parts = self.chunk_parts(chunks, o, &wanted)?;
+            let mut columns: Vec<Option<Vec<Value>>> = vec![None; self.columns.len()];
+            if filter.is_some() {
+                self.decode_parts(&parts, rows, o, &for_filter, None, &mut columns)?;
+            }
+            // The rows of this chunk to give.
+            let mut keep = vec![false; rows];
+            let mut taken = 0u64;
+            for i in 0..rows {
+                let r = if query.reverse { rows - 1 - i } else { i };
                 if deleted.binary_search(&(start + r as u64)).is_ok() {
                     continue;
                 }
@@ -893,6 +929,22 @@ impl Table {
                 }
                 if skip > 0 {
                     skip -= 1;
+                    continue;
+                }
+                keep[r] = true;
+                taken += 1;
+                if taken == left {
+                    break;
+                }
+            }
+            if taken == 0 {
+                continue;
+            }
+            left -= taken;
+            self.decode_parts(&parts, rows, o, &for_rows, Some(&keep), &mut columns)?;
+            for i in 0..rows {
+                let r = if query.reverse { rows - 1 - i } else { i };
+                if !keep[r] {
                     continue;
                 }
                 // A row is read once, so its values are moved out of the chunk. A column selected twice is copied.
@@ -906,10 +958,6 @@ impl Table {
                     });
                 }
                 each(row);
-                left -= 1;
-                if left == 0 {
-                    break;
-                }
             }
         }
         Ok(())
@@ -969,7 +1017,13 @@ impl Table {
             return Err(Error::Validation(format!("Row {row} was deleted")));
         }
         let r = (row - chunks.row_start[o]) as usize;
-        let columns = self.chunk(chunks, o, &vec![true; self.columns.len()])?;
+        // Every column, built for this row only.
+        let all = vec![true; self.columns.len()];
+        let rows = chunks.row_count[o] as usize;
+        let mut keep = vec![false; rows];
+        keep[r] = true;
+        let mut columns: Vec<Option<Vec<Value>>> = vec![None; self.columns.len()];
+        self.decode_parts(&self.chunk_parts(chunks, o, &all)?, rows, o, &all, Some(&keep), &mut columns)?;
         Ok(columns
             .into_iter()
             .map(|values| values.map_or(Value::Null, |mut values| values.swap_remove(r)))
