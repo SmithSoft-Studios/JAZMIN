@@ -1,0 +1,4 @@
+# The same toolchain as the core (rust/rust-toolchain.toml): keep the two in step.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

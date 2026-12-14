@@ -40,6 +40,10 @@ let page = table.rows(&Query { select: Some(vec!["id".into(), "name".into()]), l
 // Every row of a large table, one chunk in memory at a time.
 table.for_each_row(&Query::default(), |row| { /* ... */ })?;
 
+// The same, for a caller that pulls rows (an iterator in another language): the rows of one chunk at a time.
+let mut cursor = table.cursor(&Query::default())?;
+while let Some(rows) = table.next_rows(&mut cursor)? { /* ... */ }
+
 // A filter (spec 9), as JSON: the same language as the JavaScript and .NET libraries.
 let filter = Json::parse(r#"{"country":"ZA","or":[{"name":{"icontains":"smith"}},{"score":{"gt":80}}]}"#);
 let how_many = table.count(filter.as_ref())?;

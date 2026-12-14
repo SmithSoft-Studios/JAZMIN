@@ -1,0 +1,268 @@
+"""What the Python package adds to the core: Python values, exceptions, closing, threads and pandas.
+
+    python -m unittest discover -s tests -v        (in python/, with the package installed)
+"""
+
+import json
+import os
+import shutil
+import tempfile
+import threading
+import unittest
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+
+import jazmin
+
+FIXTURES = Path(__file__).resolve().parents[2] / "spec" / "fixtures"
+PLAIN = FIXTURES / "js-plain.jzm"
+SECRETS = json.loads((FIXTURES / "keys.json").read_text(encoding="utf-8"))  # made up, and published on purpose
+
+
+class Values(unittest.TestCase):
+    def test_each_type_is_the_python_type(self):
+        with jazmin.open(PLAIN) as reader:
+            row = next(r for r in reader if all(v is not None for v in r.values()))
+        self.assertIs(type(row["id"]), int)
+        self.assertIs(type(row["name"]), str)
+        self.assertIs(type(row["score"]), float)
+        self.assertIs(type(row["balance"]), Decimal)
+        self.assertIs(type(row["joined"]), datetime)
+        self.assertEqual(row["joined"].utcoffset(), timedelta(0))
+        self.assertIs(type(row["active"]), bool)
+        self.assertIs(type(row["blob"]), bytes)
+        self.assertEqual(list(row), ["id", "name", "country", "score", "balance", "joined", "active", "blob", "extra"])
+
+    def test_a_decimal_keeps_its_digits_and_a_datetime_its_milliseconds(self):
+        written = {row["id"]: row for row in json.loads((FIXTURES / "dataset.json").read_text(encoding="utf-8"))["rows"]}
+        with jazmin.open(PLAIN) as reader:
+            checked = 0
+            for row in reader:
+                source = written[str(row["id"])]
+                if row["balance"] is not None:
+                    self.assertEqual(str(row["balance"]), source["balance"])  # '250.50', not '250.5'
+                    checked += 1
+                if row["joined"] is not None:
+                    self.assertEqual(row["joined"], datetime.fromisoformat(source["joined"].replace("Z", "+00:00")))
+        self.assertGreater(checked, 100)
+
+    def test_lists_and_objects_are_lists_and_dicts(self):
+        with jazmin.open(FIXTURES / "js-nested.jzm") as reader:
+            rows = [row for row in reader if row["staff"] and row["head"]]
+        self.assertTrue(rows)
+        self.assertIs(type(rows[0]["staff"]), list)
+        self.assertIs(type(rows[0]["head"]), dict)
+
+
+class Opening(unittest.TestCase):
+    def test_the_version_is_the_package_version(self):
+        from importlib.metadata import PackageNotFoundError, version
+
+        try:
+            installed = version("jazmin")
+        except PackageNotFoundError:
+            self.skipTest("the package is not installed: the tests run from the source folder")
+        self.assertEqual(jazmin.__version__, installed)
+
+    def test_a_path_as_text_a_path_object_and_bytes_give_the_same_rows(self):
+        with jazmin.open(PLAIN) as reader:
+            expected = list(reader)
+        data = PLAIN.read_bytes()
+        for file in (str(PLAIN), data, bytearray(data)):
+            with jazmin.open(file) as reader:
+                self.assertEqual(list(reader), expected)
+
+    def test_a_key_and_a_password(self):
+        with jazmin.open(PLAIN) as reader:
+            expected = list(reader)
+        with jazmin.open(FIXTURES / "js-key.jzm", key=SECRETS["key"]) as reader:
+            self.assertTrue(reader.encrypted)
+            self.assertEqual(list(reader), expected)
+            self.assertEqual(reader.verify()["checked_by"], "encryption")
+        with jazmin.open(FIXTURES / "dotnet-password.jzm", password=SECRETS["password"]) as reader:
+            self.assertEqual(list(reader), expected)
+
+    def test_what_does_not_open_a_file(self):
+        with self.assertRaises(jazmin.JazminKeyError):
+            jazmin.open(FIXTURES / "js-key.jzm")
+        with self.assertRaises(jazmin.JazminKeyError):
+            jazmin.open(FIXTURES / "js-password.jzm", password="not the password")
+        with self.assertRaises(jazmin.JazminKeyError):
+            jazmin.open(PLAIN, key=SECRETS["key"])  # the caller believes the file is protected
+        with self.assertRaises(jazmin.JazminFormatError):
+            jazmin.open(b"not a JAZMIN file")
+        with self.assertRaises(jazmin.JazminValidationError):
+            jazmin.open(PLAIN, table="nobody")
+        with self.assertRaises(FileNotFoundError):
+            jazmin.open(FIXTURES / "no-such-file.jzm")
+        with self.assertRaises(TypeError):
+            jazmin.open(42)
+
+    def test_every_error_of_the_library_is_a_jazmin_error(self):
+        for kind in (jazmin.JazminFormatError, jazmin.JazminKeyError, jazmin.JazminValidationError, jazmin.JazminUnsupportedError):
+            self.assertTrue(issubclass(kind, jazmin.JazminError))
+        self.assertTrue(issubclass(jazmin.JazminError, Exception))
+
+    def test_a_secret_is_not_in_an_error_or_a_repr(self):
+        wrong = "jzk1-" + "A" * 47
+        with self.assertRaises(jazmin.JazminKeyError) as raised:
+            jazmin.open(FIXTURES / "js-key.jzm", key=wrong)
+        self.assertNotIn("AAAA", str(raised.exception))
+        with jazmin.open(FIXTURES / "js-key.jzm", key=SECRETS["key"]) as reader:
+            self.assertNotIn(SECRETS["key"][5:], repr(reader))
+
+
+class Closing(unittest.TestCase):
+    def test_a_with_block_closes_and_a_closed_reader_says_so(self):
+        with jazmin.open(PLAIN) as reader:
+            self.assertFalse(reader.closed)
+            rows = reader.rows()
+            next(rows)
+        self.assertTrue(reader.closed)
+        self.assertEqual(repr(reader), "<jazmin.Reader closed>")
+        for use in (lambda: reader.row_count, lambda: reader.get(1), lambda: reader.count(), lambda: reader.rows(), lambda: reader.verify()):
+            with self.assertRaisesRegex(ValueError, "closed"):
+                use()
+        with self.assertRaisesRegex(ValueError, "closed"):
+            for _ in rows:  # the rows already read may still come; the next chunk is not read
+                pass
+        reader.close()  # closing twice is not an error
+
+    def test_closing_one_reader_of_a_file_closes_them_all(self):
+        reader = jazmin.open(FIXTURES / "js-tables.jzm")
+        other = reader.table(reader.tables[-1])
+        self.assertNotEqual(other.name, reader.name)
+        other.close()
+        self.assertTrue(reader.closed)
+
+    def test_the_file_can_be_removed_after_close(self):
+        # On Windows an open file cannot be removed: this fails there if anything still holds it.
+        folder = tempfile.mkdtemp()
+        try:
+            copy = Path(folder) / "copy.jzm"
+            shutil.copyfile(PLAIN, copy)
+            reader = jazmin.open(copy)
+            rows = reader.rows()
+            next(rows)
+            reader.close()
+            os.remove(copy)
+            self.assertFalse(copy.exists())
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+class Queries(unittest.TestCase):
+    def setUp(self):
+        self.reader = jazmin.open(PLAIN)
+        self.addCleanup(self.reader.close)
+        self.all = list(self.reader)
+
+    def test_len_iteration_count_and_get_agree(self):
+        self.assertEqual(len(self.reader), 500)
+        self.assertEqual(len(self.all), 500)
+        self.assertEqual(self.reader.count(), 500)
+        self.assertEqual(self.reader.get(250), self.all[250])
+        with self.assertRaises(jazmin.JazminValidationError):
+            self.reader.get(500)
+        with self.assertRaises(OverflowError):
+            self.reader.get(-1)
+
+    def test_select_offset_limit_and_reverse(self):
+        rows = self.reader.rows(select=["name", "id"], offset=10, limit=5, reverse=True)
+        self.assertEqual(rows.columns, ["name", "id"])
+        self.assertEqual(list(rows), [{"name": r["name"], "id": r["id"]} for r in self.all[::-1][10:15]])
+        self.assertEqual(list(self.reader.rows(limit=0)), [])
+
+    def test_a_filter_takes_python_values(self):
+        def ids(filter):
+            return [row["id"] for row in self.reader.find(filter, select=["id"])]
+
+        def expect(test):
+            return [row["id"] for row in self.all if test(row)]
+
+        some = next(row for row in self.all if row["balance"] is not None and row["joined"] is not None)
+        self.assertEqual(ids({"balance": some["balance"]}), expect(lambda r: r["balance"] == some["balance"]))
+        self.assertEqual(ids({"balance": {"gt": Decimal("1E+2")}}), expect(lambda r: r["balance"] is not None and r["balance"] > 100))
+        self.assertEqual(ids({"joined": {"gte": some["joined"]}}), expect(lambda r: r["joined"] is not None and r["joined"] >= some["joined"]))
+        # A moment is the same moment in any time zone.
+        elsewhere = some["joined"].astimezone(timezone(timedelta(hours=2)))
+        self.assertEqual(ids({"joined": elsewhere}), ids({"joined": some["joined"]}))
+        day = some["joined"].date()
+        midnight = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+        self.assertEqual(ids({"joined": {"lt": day}}), expect(lambda r: r["joined"] is not None and r["joined"] < midnight))
+        self.assertIs(type(day), date)
+        self.assertEqual(ids({"id": {"in": (3, 5, 8)}}), [3, 5, 8])
+        self.assertEqual(ids({"id": {"in": [3, 5, 8]}, "active": True}), expect(lambda r: r["id"] in (3, 5, 8) and r["active"] is True))
+        self.assertEqual(ids(None), expect(lambda r: True))
+        self.assertEqual(self.reader.count({"id": {"lt": 10}}), 10)
+
+    def test_a_filter_that_cannot_be_used_is_refused(self):
+        naive = datetime(2024, 1, 1)
+        with self.assertRaisesRegex(jazmin.JazminValidationError, "time zone"):
+            self.reader.count({"joined": {"gt": naive}})
+        with self.assertRaises(jazmin.JazminValidationError):
+            self.reader.count({"score": float("nan")})
+        with self.assertRaises(jazmin.JazminValidationError):
+            self.reader.count({"nobody": 1})
+        with self.assertRaises(jazmin.JazminValidationError):
+            self.reader.count({1: 1})
+        with self.assertRaises(TypeError):
+            self.reader.count("country = 'ZA'")
+        with self.assertRaises(TypeError):
+            self.reader.count({"id": object()})
+        itself = {}
+        itself["and"] = [itself]
+        with self.assertRaisesRegex(jazmin.JazminValidationError, "deeply"):
+            self.reader.count(itself)
+
+    def test_several_threads_read_one_file_at_once(self):
+        results, errors = [], []
+
+        def read():
+            try:
+                results.append(list(self.reader.find({"id": {"gte": 0}})))
+            except Exception as error:  # noqa: BLE001 - reported below
+                errors.append(error)
+
+        threads = [threading.Thread(target=read) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        self.assertTrue(all(rows == self.all for rows in results))
+        self.assertEqual(len(results), 8)
+
+    def test_columns_as_lists(self):
+        lists = self.reader.to_columns({"id": {"lt": 20}}, select=["id", "balance"])
+        self.assertEqual(list(lists), ["id", "balance"])
+        self.assertEqual(lists["id"], list(range(20)))
+        self.assertEqual(lists["balance"], [row["balance"] for row in self.all[:20]])
+
+
+class Pandas(unittest.TestCase):
+    def test_a_frame_holds_the_rows(self):
+        try:
+            import pandas  # noqa: F401
+        except ImportError:
+            # Without pandas the package still works, and says what to install.
+            with jazmin.open(PLAIN) as reader:
+                with self.assertRaisesRegex(ImportError, r"pip install jazmin\[pandas\]"):
+                    reader.to_pandas()
+            self.skipTest("pandas is not installed")
+        with jazmin.open(PLAIN) as reader:
+            rows = list(reader)
+            frame = reader.to_pandas()
+            few = reader.to_pandas({"country": "ZA"}, select=["id", "score"], limit=7)
+        self.assertEqual(list(frame.columns), list(rows[0]))
+        self.assertEqual(len(frame), 500)
+        self.assertEqual(frame["id"].tolist(), [row["id"] for row in rows])
+        self.assertEqual(str(frame["joined"].dtype.tz), "UTC")
+        self.assertEqual([None if v != v else v for v in frame["name"].tolist()], [row["name"] for row in rows])
+        self.assertEqual(few["id"].tolist(), [row["id"] for row in rows if row["country"] == "ZA"][:7])
+        self.assertEqual(list(few.columns), ["id", "score"])
+
+
+if __name__ == "__main__":
+    unittest.main()

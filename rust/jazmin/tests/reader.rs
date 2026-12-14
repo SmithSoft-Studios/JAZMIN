@@ -358,3 +358,47 @@ fn a_changed_byte_of_an_encrypted_file_is_always_found() {
     }
     println!("{} bytes: {format} changes are a format error, {key} a key error, none is read", original.len());
 }
+
+#[test]
+fn a_cursor_gives_the_rows_a_chunk_at_a_time() {
+    let table = Reader::open_path(fixture("js-plain.jzm")).unwrap().table(None).unwrap();
+    for query in [
+        Query::default(),
+        Query {
+            reverse: true,
+            offset: 7,
+            limit: Some(130),
+            ..Query::default()
+        },
+        Query {
+            filter: Json::parse(r#"{"id":{"gte":95,"lt":310}}"#),
+            select: Some(vec!["name".into(), "id".into()]),
+            offset: 3,
+            ..Query::default()
+        },
+        Query {
+            limit: Some(0),
+            ..Query::default()
+        },
+    ] {
+        let all = table.rows(&query).unwrap();
+        let mut cursor = table.cursor(&query).unwrap();
+        assert_eq!(cursor.columns(), &all.columns[..]);
+        let (mut rows, mut calls) = (Vec::new(), 0);
+        while let Some(more) = table.next_rows(&mut cursor).unwrap() {
+            assert!(!more.is_empty());
+            rows.extend(more);
+            calls += 1;
+        }
+        assert_eq!(rows, all.rows);
+        assert!(all.rows.len() < 200 || calls > 1, "{} rows came in {calls} call(s)", all.rows.len());
+        assert_eq!(table.next_rows(&mut cursor).unwrap(), None); // and stays at the end
+    }
+    assert!(matches!(
+        table.cursor(&Query {
+            select: Some(vec!["nobody".into()]),
+            ..Query::default()
+        }),
+        Err(Error::Validation(_))
+    ));
+}

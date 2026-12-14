@@ -1,0 +1,223 @@
+"""Runs the format's conformance suite (spec/conformance): each case names a fixture, how to open it, one thing to do
+and the result. A case with an operation this runner does not know fails; none is skipped.
+
+    python -m unittest discover -s tests -v        (in python/, with the package installed)
+"""
+
+import base64
+import json
+import math
+import unittest
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+
+import jazmin
+
+SPEC = Path(__file__).resolve().parents[2] / "spec"
+
+# The levels of the suite this package passes.
+LEVELS = ["plain", "query", "encrypted"]
+
+KINDS = {
+    jazmin.JazminFormatError: "format",
+    jazmin.JazminKeyError: "key",
+    jazmin.JazminValidationError: "validation",
+    jazmin.JazminUnsupportedError: "unsupported",
+}
+
+
+def read_json(path):
+    with open(path, encoding="utf-8") as file:
+        return json.load(file)
+
+
+def resolve(value):
+    """Replaces {"$ref": "<file>#<pointer>"} by the value it stands for (RFC 6901)."""
+    if isinstance(value, dict):
+        if list(value) == ["$ref"]:
+            file, _, pointer = value["$ref"].partition("#")
+            found = read_json(SPEC / file)
+            for token in pointer.split("/")[1:]:
+                token = token.replace("~1", "/").replace("~0", "~")
+                found = found[int(token)] if isinstance(found, list) else found[token]
+            return found
+        return {name: resolve(member) for name, member in value.items()}
+    if isinstance(value, list):
+        return [resolve(item) for item in value]
+    return value
+
+
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def canonical(column, value):
+    """A value in the form the suite writes it (README, "Values")."""
+    kind = column["type"]
+    if value is None:
+        return None
+    if kind == "int":
+        assert type(value) is int, value
+        return str(value)
+    if kind == "float":
+        assert type(value) is float, value
+        if math.isnan(value):
+            return "NaN"
+        if math.isinf(value):
+            return "Infinity" if value > 0 else "-Infinity"
+        return value
+    if kind == "decimal":
+        assert type(value) is Decimal, value
+        return format(value, "f")
+    if kind == "datetime":
+        assert value.utcoffset() == timedelta(0), value
+        return value.strftime("%Y-%m-%dT%H:%M:%S.") + f"{value.microsecond // 1000:03d}Z"
+    if kind == "binary":
+        assert type(value) is bytes, value
+        return base64.b64encode(value).decode("ascii")
+    if kind == "list":
+        return [canonical(column["item"], item) for item in value]
+    if kind == "object":
+        assert list(value) == [field["name"] for field in column["fields"]], value
+        return {field["name"]: canonical(field, value[field["name"]]) for field in column["fields"]}
+    if kind == "bool":
+        assert type(value) is bool, value
+    if kind == "string":
+        assert type(value) is str, value
+    return value  # bool, string, json
+
+
+def rows_of(reader, rows):
+    columns = {column["name"]: column for column in reader.columns}
+    return [{name: canonical(columns[name], value) for name, value in row.items()} for row in rows]
+
+
+def column_of(column):
+    out = {"name": column["name"], "type": column["type"], "nullable": column["nullable"]}
+    if "item" in column:
+        out["item"] = column_of(column["item"])
+    if "fields" in column:
+        out["fields"] = [column_of(field) for field in column["fields"]]
+    return out
+
+
+def describe(reader):
+    return {
+        "tables": reader.tables,
+        "table": reader.name,
+        "columns": [column_of(column) for column in reader.columns],
+        "indexes": sorted(f"{index['column']}:{index['kind']}" for index in reader.indexes),
+        "sortedBy": reader.sorted_by,
+        "rowCount": reader.row_count,
+        "metadata": reader.metadata,
+        "readerFeatures": sorted(reader.reader_features),
+        "writerFeatures": sorted(reader.writer_features),
+        "encrypted": reader.encrypted,
+    }
+
+
+def perform(case, file):
+    """Opens the file and does the case's one operation: the result as the suite writes it."""
+    action = case["do"]
+    paging = {name: action[name] for name in ("select", "offset", "limit", "reverse") if name in action}
+    with jazmin.open(SPEC / "fixtures" / file, table=case.get("table"), **resolve(case.get("open", {}))) as reader:
+        op = action["op"]
+        if op == "open":
+            return {}
+        if op == "describe":
+            return {"describe": describe(reader)}
+        if op == "rows":
+            return {"rows": rows_of(reader, reader.rows(**paging))}
+        if op == "find":
+            return {"rows": rows_of(reader, reader.find(action.get("filter"), **paging))}
+        if op == "count":
+            return {"count": reader.count(action.get("filter"))}
+        if op == "get":
+            return {"row": rows_of(reader, [reader.get(action["row"])])[0]}
+        if op == "verify":
+            return {"verify": {"checkedBy": reader.verify()["checked_by"]}}
+        if op == "read-all":
+            # Everything a reader can be asked of a file: each table's description and rows, then the whole-file check.
+            for name in reader.tables:
+                table = reader.table(name)
+                describe(table)
+                rows_of(table, table)
+            reader.verify()
+            return {}
+        raise AssertionError(f"Unknown op {op}")
+
+
+def same(expected, actual):
+    """Whether two values are the same: numbers by value (never a bool for a number), objects by name."""
+    if isinstance(expected, bool) or isinstance(actual, bool) or expected is None or actual is None:
+        return expected is actual
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and expected.keys() == actual.keys() and all(same(v, actual[k]) for k, v in expected.items())
+    if isinstance(expected, list):
+        return isinstance(actual, list) and len(expected) == len(actual) and all(same(x, y) for x, y in zip(expected, actual))
+    if isinstance(expected, (int, float)):
+        return isinstance(actual, (int, float)) and expected == actual
+    return type(expected) is type(actual) and expected == actual
+
+
+def short(value):
+    text = json.dumps(value, default=str)
+    return text if len(text) <= 600 else text[:600] + "..."
+
+
+def failure(case, file):
+    """Why a case fails for one file, or None when it passes."""
+    expected = resolve(case["expect"])
+    kind = expected.get("error", expected.get("errorIfAny"))
+    try:
+        actual = perform(case, file)
+    except jazmin.JazminError as error:
+        got = KINDS.get(type(error), type(error).__name__)
+        if got == kind:
+            return None
+        return f"{got} error: {error}" + (f" (expected a {kind} error)" if kind else "")
+    if "errorIfAny" in expected:
+        return None
+    if kind:
+        return f"expected a {kind} error, got {short(actual)}"
+    if "describe" in expected:
+        # 'describe' is compared on the members the case lists (README, "What describe gives").
+        given = actual.get("describe", {})
+        matches = all(name in given and same(value, given[name]) for name, value in expected["describe"].items())
+    else:
+        matches = same(expected, actual)
+    return None if matches else f"expected {short(expected)}, got {short(actual)}"
+
+
+def run_level(level):
+    """Runs every case of a level: (cases, failures as text)."""
+    cases, failures = 0, []
+    for path in sorted((SPEC / "conformance" / "cases" / level).glob("*.json")):
+        group = read_json(path)
+        assert group["level"] == level, path
+        for case in group["cases"]:
+            cases += 1
+            for file in case["files"]:
+                why = failure(case, file)
+                if why:
+                    failures.append(f"{case['id']} [{file}]: {why}")
+    return cases, failures
+
+
+class Conformance(unittest.TestCase):
+    def test_the_levels_this_package_passes(self):
+        for level in LEVELS:
+            with self.subTest(level=level):
+                cases, failures = run_level(level)
+                self.assertGreater(cases, 0, f"level {level} has no cases")
+                self.assertEqual(failures, [], f"level {level}: {len(failures)} failures in its {cases} cases:\n" + "\n".join(failures))
+                print(f"level {level}: {cases} cases pass")
+
+    def test_every_level_of_the_suite_is_known(self):
+        # A new level in the suite must be claimed here or named as not passed yet: none goes unnoticed.
+        levels = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
+        self.assertEqual(levels, sorted(LEVELS))
+
+
+if __name__ == "__main__":
+    unittest.main()
