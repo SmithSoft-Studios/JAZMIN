@@ -1,8 +1,8 @@
 # Cryptography for the Rust core: which library to trust
 
-Status: **for the owner to decide** (decision 4 of [more-languages.md](more-languages.md), issue #337). Nothing is
-built on it until then: the core reads files with no key only, and the level `encrypted` of the conformance suite
-waits for this decision. Facts below were checked on 2026-12-14; the sources are at the end.
+Status: **decided by the owner on 2026-12-14: aws-lc-rs** (choice B below), for the levels `encrypted` and `shared`.
+This was decision 4 of [more-languages.md](more-languages.md), issue #337. The level `signed` is not decided here.
+Facts below were checked on 2026-12-14; the sources are at the end.
 
 The rule does not change: **no cryptography of our own.** The JavaScript library uses Node's `crypto` and the
 browser's Web Crypto, the .NET library uses `System.Security.Cryptography`. Rust has no cryptography in its standard
@@ -84,9 +84,9 @@ What B costs, plainly:
 
 ## For the owner
 
-1. **A or B** for the levels `encrypted` and `shared`? Recommended: B.
-2. If B: is a C compiler as a build requirement of the Rust crate acceptable?
-3. Agree that the level `signed` (X.509, time stamps) gets its own note before it is built?
+1. **A or B** for the levels `encrypted` and `shared`? Recommended: B. **Decided (owner, 2026-12-14): B, aws-lc-rs.**
+2. If B: is a C compiler as a build requirement of the Rust crate acceptable? It comes with B; say so if it is not.
+3. Agree that the level `signed` (X.509, time stamps) gets its own note before it is built? Still open.
 
 ## Sources
 
