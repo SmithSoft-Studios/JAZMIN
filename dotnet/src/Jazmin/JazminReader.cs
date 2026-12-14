@@ -687,8 +687,8 @@ public sealed class JazminReader : IDisposable, IIndexProvider
     /// Checks every section of the file's current version, not only those queries read (issue #275): in a shared file
     /// each section's SHA-256 against the owner's signature, in a file with a key or password each section's CRC-32 and
     /// authentication tag (a change to any section is caught), in a plain file each CRC-32 and its decoding (accidental damage only).
-    /// One section at a time. Also the preamble and trailer values no checksum covers, and a publisher signature block (whole,
-    /// not who signed it). Throws a <see cref="JazminFormatException"/> naming the first section that fails.
+    /// One section at a time. Also the preamble and trailer values no checksum covers, the package settings (that they can
+    /// be read), and a publisher signature block (whole, not who signed it). Throws a <see cref="JazminFormatException"/> naming the first section that fails.
     /// Bytes the current version doesn't use (replaced by appends) are counted, not checked: compacting removes them.
     /// Needs the whole file: an owner key, or the key or password of a file that isn't shared.
     /// <paramref name="quick"/> (a plain file only; other files are checked the same either way): each section's CRC-32 and
@@ -770,6 +770,9 @@ public sealed class JazminReader : IDisposable, IIndexProvider
         for (var i = 0; i < _header.Deltas.Count; i++) Add(_header.Deltas[i], $"delta/{i}", KeyOf(FormatConstants.KeyringData, $"delta/{i}"));
         if (_header.Files is { } files)
         {
+            // The package settings are stored with the header, so the header's own check passes whatever they hold: they
+            // are read here, so that settings no reader can use fail the check, as in JavaScript (#339).
+            _ = PackageJson;
             var suffix = files.Segment > 0 ? $"/{files.Segment}" : "";
             foreach (var (_, section) in files.Directories) Add(section, $"files/dir{suffix}", KeyOf(FormatConstants.KeyringFiles, $"files/dir{suffix}"));
             foreach (var content in FileIndex().Contents.Values)

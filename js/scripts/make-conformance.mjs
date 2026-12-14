@@ -42,11 +42,6 @@ function group(level, name, about, build) {
 
 const ids = (filter, options = {}) => ({ op: 'find', filter, select: ['id'], ...options });
 
-// Damaged files the two libraries answer differently when everything is read: allowed to read, allowed to refuse.
-// package-duplicate-name: the package settings repeat a name. Both libraries refuse it when the settings are asked for;
-// only this library's verify() reads the settings, so only this library refuses it here (#339).
-const EITHER_WAY = new Set(['package-duplicate-name']);
-
 // ---- plain: files with no key ----
 
 const PLAIN = [...both('plain'), 'browser-plain.jzm', ...both('brotli'), ...both('paged-compact')];
@@ -119,7 +114,7 @@ group('plain', 'nested', 'Lists and objects (spec 5.4), and fields added to them
 group('plain', 'damaged', 'Damaged files (fixtures/damaged), each of which once made a reader fail the wrong way. Reading everything '
   + 'in the file ends in a format error: never another error, a hang or a crash (spec 11).', (add) => {
   for (const name of fs.readdirSync(path.join(FIXTURES, 'damaged')).filter((f) => f.endsWith('.jzm')).sort()) {
-    add(name.replace(/\.jzm$/, ''), ['11'], [`damaged/${name}`], { op: 'read-all' }, { damaged: true, eitherWay: EITHER_WAY.has(name.replace(/\.jzm$/, '')) });
+    add(name.replace(/\.jzm$/, ''), ['11'], [`damaged/${name}`], { op: 'read-all' }, { damaged: true });
   }
 });
 
@@ -280,12 +275,12 @@ const sets = new Map(); // name -> rows written under spec/conformance/rows
 const files = new Map(); // path under spec/conformance -> text
 
 for (const g of groups) {
-  const cases = g.cases.map(({ id, spec, files: fixtures, table, open, rows: set, ids: expectIds, damaged, eitherWay, omit = [], do: action }) => {
+  const cases = g.cases.map(({ id, spec, files: fixtures, table, open, rows: set, ids: expectIds, damaged, omit = [], do: action }) => {
     const results = fixtures.map((file) => run({ file, table, open, do: action }));
     for (const result of results) for (const member of omit) delete result.describe[member];
     for (let i = 1; i < results.length; i++) assert.deepEqual(results[i], results[0], `${id}: ${fixtures[i]} and ${fixtures[0]} differ`);
     // A damaged file whose damage this read does not meet: reading it is allowed, and so is refusing it.
-    const expect = damaged && (eitherWay || !results[0].error) ? { errorIfAny: 'format' } : results[0];
+    const expect = damaged && !results[0].error ? { errorIfAny: 'format' } : results[0];
     if (damaged) assert.ok(!results[0].error || results[0].error === 'format', `${id}: ${results[0].error}`);
     if (expectIds) assert.deepEqual(expect.rows.map((r) => Number(r.id)), expectIds, `${id}: not the ids the fixture lists`);
     if (set) {

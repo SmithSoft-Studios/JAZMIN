@@ -12,6 +12,12 @@ are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
   operator) and `encrypted` (a key or a password, and what does not open a file). Both libraries run every case on
   every build. No code or file-format change.
 
+### Fixed
+- **.NET: `Verify()` passed a file whose package settings cannot be read (#339).** A file whose package settings repeat
+  a name in one object read its rows and passed `Verify()`, and failed only when the settings were asked for. The
+  whole-file check now reads the settings and fails with a `JazminFormatException`, as `verify()` in JavaScript
+  already did. Found by the conformance suite. No file-format change.
+
 ### Changed
 - **Where to find JAZMIN:** the READMEs (the repository's, npm's and both NuGet packages') link to the website, the
   browser playground, the demos and JAZMIN Scout; the packages' home page is https://jazmin.smithsoft.co.za/
