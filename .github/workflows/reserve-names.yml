@@ -1,0 +1,102 @@
+name: Reserve package names
+
+# Holds the name "jazmin" on PyPI and on crates.io with an honest, empty first version (0.0.0), so that nobody can
+# publish a look-alike before the real packages exist (docs/design/more-languages.md, decision 7; #337). The two
+# placeholders are in packaging/name-placeholders; its README has the steps for the owner.
+#
+# A pull request that touches the placeholders only builds and checks them. Nothing is published unless the owner
+# starts this workflow by hand, from main, and chooses a registry:
+#   PyPI       trusted publishing: PyPI trusts this workflow (a "pending publisher" set up on pypi.org), so no key is
+#              stored anywhere.
+#   crates.io  a first upload needs a key: the CARGO_REGISTRY_TOKEN secret of the "registry-names" environment, made
+#              for this one upload and deleted afterwards.
+# Running it again is safe: a registry that already has the name is skipped.
+on:
+  workflow_dispatch:
+    inputs:
+      registry:
+        description: Where to publish the placeholder
+        type: choice
+        options: ['check only', 'PyPI', 'crates.io']
+        default: 'check only'
+  pull_request:
+    paths:
+      - packaging/name-placeholders/**
+      - .github/workflows/reserve-names.yml
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Build and check the placeholders
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Python placeholder builds, passes PyPI's checks and installs
+        run: |
+          python -m pip install --disable-pip-version-check build==1.6.1 twine==7.0.0
+          python -m build packaging/name-placeholders/pypi --outdir dist
+          python -m twine check --strict dist/*
+          python -m pip install --disable-pip-version-check --no-index dist/*.whl
+          test "$(cd / && python -c 'import jazmin; print(jazmin.__version__)')" = "0.0.0"
+
+      - name: Rust placeholder builds as a package
+        run: |
+          cargo --version
+          cargo package --manifest-path packaging/name-placeholders/crates/jazmin/Cargo.toml
+          cargo package --manifest-path packaging/name-placeholders/crates/jazmin/Cargo.toml --list
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pypi-placeholder
+          path: dist/
+
+  pypi:
+    name: Publish the placeholder to PyPI
+    needs: check
+    if: github.event_name == 'workflow_dispatch' && inputs.registry == 'PyPI' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: registry-names
+    permissions:
+      id-token: write # trusted publishing: PyPI gives this run a key that lasts a few minutes
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pypi-placeholder
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          skip-existing: true
+
+  crates:
+    name: Publish the placeholder to crates.io
+    needs: check
+    if: github.event_name == 'workflow_dispatch' && inputs.registry == 'crates.io' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: registry-names
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish, unless crates.io already has the name
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          status=$(curl -s -o /dev/null -w '%{http_code}' -A 'jazmin-name-check' https://crates.io/api/v1/crates/jazmin)
+          if [ "$status" = "200" ]; then
+            echo "::notice::crates.io already has a crate named jazmin: nothing published."
+            exit 0
+          fi
+          if [ "$status" != "404" ]; then
+            echo "::error::crates.io answered $status when asked about the name: not published. Try again later."
+            exit 1
+          fi
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "::error::The CARGO_REGISTRY_TOKEN secret of the registry-names environment is not set."
+            exit 1
+          fi
+          cargo publish --manifest-path packaging/name-placeholders/crates/jazmin/Cargo.toml

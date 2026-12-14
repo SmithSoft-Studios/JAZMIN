@@ -1,0 +1,14 @@
+[package]
+name = "jazmin"
+version = "0.0.0"
+edition = "2021"
+description = "Name held for the Rust library of JAZMIN, a compact, indexed, optionally encrypted tabular file format. Nothing to use yet."
+license = "MIT"
+readme = "README.md"
+homepage = "https://jazmin.smithsoft.co.za/"
+repository = "https://github.com/SmithSoft-Studios/JAZMIN"
+keywords = ["jazmin", "file-format", "tabular", "encryption"]
+authors = ["SmithSoft Pty Ltd"]
+
+# This folder is one package on its own, not part of a workspace.
+[workspace]
