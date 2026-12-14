@@ -15,16 +15,18 @@ implementation runs against the shared fixtures.
 | Level | Cases | This crate |
 |---|---|---|
 | `plain`: files with no key, damaged files included | 64 | **passes all** |
-| `query`: every filter operator | 136 | not yet (comparisons on `bool`, `int`, `float` and `string` columns, and `isNull`, work) |
+| `query`: every filter operator | 136 | **passes all** |
 | `encrypted`: a key or a password | 23 | not yet (such a file is refused with a key error) |
 
-A file or a request this version does not handle is refused with an error that says so
-(`Error::Key`, `Error::Unsupported`), never answered wrongly.
+A file this version does not handle is refused with an error that says so (`Error::Key`), never answered wrongly.
+
+**Filters are answered by reading rows.** This version does not use a file's indexes or chunk statistics yet: a
+filter gives the right rows, one chunk in memory at a time, but every chunk of the table is read.
 
 ## Use
 
 ```rust
-use jazmin::{Query, Reader};
+use jazmin::{Json, Query, Reader};
 
 let reader = Reader::open_path("people.jzm")?;
 let table = reader.table(None)?; // the first table; Some("name") for another
@@ -35,6 +37,11 @@ let page = table.rows(&Query { select: Some(vec!["id".into(), "name".into()]), l
 
 // Every row of a large table, one chunk in memory at a time.
 table.for_each_row(&Query::default(), |row| { /* ... */ })?;
+
+// A filter (spec 9), as JSON: the same language as the JavaScript and .NET libraries.
+let filter = Json::parse(r#"{"country":"ZA","or":[{"name":{"icontains":"smith"}},{"score":{"gt":80}}]}"#);
+let how_many = table.count(filter.as_ref())?;
+let found = table.rows(&Query { filter, ..Query::default() })?;
 
 let row = table.get(250)?;  // one row by its number
 reader.verify()?;           // every section of the file, not only those that were read
@@ -52,6 +59,20 @@ reader.verify()?;           // every section of the file, not only those that we
 | `json` | `Json`: the value, with numbers kept as their text |
 | `list`, `object` | `List(Vec<Value>)`; `Object(Vec<Value>)`, one value per field in the order of `Column::fields` |
 | a null cell | `Null` |
+
+## Filters
+
+The whole language of spec 9: `eq`, `ne`, `in`, `gt`, `gte`, `lt`, `lte`, `contains`, `icontains`, `startsWith`,
+`isNull`, `and`, `or`, `not`, and `any`, `all` and `match` on lists and objects. A filter that does not fit the table
+(an unknown column or operator, an operator that does not fit the column's type, a value that cannot be converted)
+is `Error::Validation`.
+
+Three things to know about values in a filter:
+
+- **A date and time needs `Z` or an offset** (`2015-03-14T22:00:00Z`, `2015-03-14T22:00+02:00`), or is a date alone
+  (`2015-03-14`, midnight UTC). One with neither is refused: what it means depends on the computer's time zone.
+- **A whole number is taken as written**, also beyond 2^53 (`{"id": 9007199254740993}`).
+- **`icontains` compares in lower case** by Unicode's rules, as the JavaScript library does.
 
 ## Untrusted files
 

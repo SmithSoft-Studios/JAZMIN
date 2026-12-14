@@ -1,5 +1,7 @@
 //! Decimal values (spec 5.1): a scale and a "big zigzag varint" of any size, read as canonical text.
 
+use std::cmp::Ordering;
+
 use crate::bytes::ByteReader;
 use crate::error::{bad, Result};
 
@@ -110,6 +112,43 @@ fn format_decimal(negative: bool, digits: &str, scale: usize) -> String {
     text
 }
 
+/// Whether text is a decimal a filter may give (spec 5.1): `-12.50`, with at most 255 digits after the point and 256
+/// significant digits.
+pub(crate) fn is_decimal_text(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, "0"));
+    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let significant = whole.trim_start_matches('0').len() + if digits.contains('.') { fraction.len() } else { 0 };
+    all_digits(whole) && all_digits(fraction) && fraction.len() <= 255 && significant <= 256
+}
+
+/// The order of two decimals given as text, by value: `12.5` equals `12.50`, and `-0` equals `0`.
+pub(crate) fn compare_text(a: &str, b: &str) -> Ordering {
+    /// Whether it is below zero, its whole digits without leading zeros, its fraction without trailing zeros.
+    fn parts(text: &str) -> (bool, &str, &str) {
+        let digits = text.strip_prefix('-').unwrap_or(text);
+        let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+        let (whole, fraction) = (whole.trim_start_matches('0'), fraction.trim_end_matches('0'));
+        (text.starts_with('-') && !(whole.is_empty() && fraction.is_empty()), whole, fraction)
+    }
+    let (a_negative, a_whole, a_fraction) = parts(a);
+    let (b_negative, b_whole, b_fraction) = parts(b);
+    if a_negative != b_negative {
+        return if a_negative { Ordering::Less } else { Ordering::Greater };
+    }
+    // More whole digits is larger; with as many, digit by digit, and so for the fractions.
+    let size = a_whole
+        .len()
+        .cmp(&b_whole.len())
+        .then_with(|| a_whole.cmp(b_whole))
+        .then_with(|| a_fraction.cmp(b_fraction));
+    if a_negative {
+        size.reverse()
+    } else {
+        size
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,5 +198,52 @@ mod tests {
         assert!(read(&[0, 0x80]).is_err()); // cut short
         assert!(read(&[&[0u8][..], &[0x80u8; 132][..], &[0x00][..]].concat()).is_err());
         // too long
+    }
+
+    #[test]
+    fn order_of_decimal_texts() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        for (a, b, order) in [
+            ("12.5", "12.50", Equal),
+            ("0", "-0.00", Equal),
+            ("012", "12", Equal),
+            ("12.5", "12.49", Greater),
+            ("12.5", "12.51", Less),
+            ("9", "10", Less),
+            ("-9", "-10", Greater),
+            ("-0.5", "0.5", Less),
+            ("0.5", "-0.5", Greater),
+            ("-1.25", "-1.3", Greater),
+            ("100", "99.999", Greater),
+            ("0.05", "0.5", Less),
+            ("250.50", "250.5", Equal),
+            ("123456789012345678901234567890.1", "123456789012345678901234567890.09", Greater),
+        ] {
+            assert_eq!(compare_text(a, b), order, "{a} and {b}");
+            assert_eq!(compare_text(b, a), order.reverse(), "{b} and {a}");
+        }
+    }
+
+    #[test]
+    fn what_is_decimal_text() {
+        for text in ["0", "-12.50", "007", "1.0", &"9".repeat(256), &format!("0.{}", "1".repeat(255))] {
+            assert!(is_decimal_text(text), "{text}");
+        }
+        for text in [
+            "",
+            "-",
+            "1.",
+            ".5",
+            "1e3",
+            "+1",
+            "1,5",
+            " 1",
+            "--1",
+            "1.2.3",
+            &"9".repeat(257),
+            &format!("0.{}", "1".repeat(256)),
+        ] {
+            assert!(!is_decimal_text(text), "{text}");
+        }
     }
 }

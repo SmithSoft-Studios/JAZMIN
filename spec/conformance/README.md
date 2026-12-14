@@ -166,7 +166,7 @@ over-read or another kind of error.
 4. Say in your README which levels you pass.
 
 The existing runners are short and can be used as a model: `js/test/conformance-helpers.js` (about 150 lines),
-`dotnet/tests/Jazmin.Tests/ConformanceTests.cs` and, for an implementation that passes one level so far,
+`dotnet/tests/Jazmin.Tests/ConformanceTests.cs` and, for an implementation that does not pass every level yet,
 `rust/jazmin/tests/conformance.rs`.
 
 ## Where the expected results come from

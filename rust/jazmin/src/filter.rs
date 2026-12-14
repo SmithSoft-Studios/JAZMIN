@@ -1,12 +1,15 @@
-//! Filters (spec 9). This version knows the comparisons of whole columns (`eq`, `ne`, `gt`, `gte`, `lt`, `lte`) on
-//! `bool`, `int`, `float` and `string` columns, and `isNull` on any column, combined with AND. The rest of the
-//! filter language is refused as not supported yet, never answered wrongly.
+//! Filters (spec 9): the whole language. A filter is checked against the table's columns once (an unknown column, an
+//! unknown operator or an operator that does not fit the column's type is a validation error), then against each row.
+//!
+//! This version answers every filter by reading rows: it does not use a file's indexes or chunk statistics yet, so
+//! it gives the right rows but reads more of the file than the other libraries do.
 
 use std::cmp::Ordering;
 
+use crate::decimal;
 use crate::error::{Error, Result};
 use crate::json::Json;
-use crate::value::{Column, Type, Value};
+use crate::value::{Column, Type, Value, MAX_DATE_MS};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Op {
@@ -18,157 +21,757 @@ enum Op {
     Lte,
 }
 
-#[derive(Debug)]
-enum Operand {
+/// A filter's value, converted to the column's type (spec 9.2).
+#[derive(Debug, Clone, PartialEq)]
+enum Key {
     Bool(bool),
     Int(i64),
     Float(f64),
     Text(String),
+    /// Decimal text: `-12.50`.
+    Decimal(String),
+    DateTime(i64),
 }
 
 #[derive(Debug)]
 enum Test {
     IsNull(bool),
-    Compare(Op, Operand),
+    Compare(Op, Key),
+    In(Vec<Key>),
+    Contains(String),
+    /// The text to find, in lower case.
+    ContainsAnyCase(String),
+    StartsWith(String),
 }
 
-/// A filter made ready for a table: every condition must hold.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum NestedOp {
+    Any,
+    All,
+    Match,
+}
+
+#[derive(Debug)]
+enum Node {
+    And(Vec<Node>),
+    Or(Vec<Node>),
+    Not(Box<Node>),
+    /// A condition on the column (or the object's field) at this position.
+    Leaf(usize, Test),
+    /// `any`, `all` or `match` on the list or object at this position. `inner` is about an object's fields by
+    /// position (`objects`), or about a list's item itself, at position 0.
+    Nested {
+        position: usize,
+        op: NestedOp,
+        inner: Box<Node>,
+        objects: bool,
+    },
+}
+
+/// A filter made ready for a table.
 #[derive(Debug)]
 pub(crate) struct Filter {
-    /// Each condition: the position of its column, and the test.
-    conditions: Vec<(usize, Test)>,
+    root: Node,
 }
 
-fn invalid(message: String) -> Error {
-    Error::Validation(message)
-}
+static NULL: Value = Value::Null;
 
-fn later(what: &str) -> Error {
-    Error::Unsupported(format!("{what} is not supported by this version of the library yet"))
-}
-
-fn operand(column: &Column, value: &Json) -> Result<Operand> {
-    let wrong = || {
-        invalid(format!(
-            "The value {value} does not fit the {} column '{}'",
-            column.column_type.name(),
-            column.name
-        ))
-    };
-    match column.column_type {
-        Type::Bool => value.as_bool().map(Operand::Bool).ok_or_else(wrong),
-        Type::Int => {
-            let text = match value {
-                Json::Number(n) => n.as_str(),
-                Json::String(s) => s.as_str(),
-                _ => return Err(wrong()),
-            };
-            if let Ok(v) = text.parse::<i64>() {
-                return Ok(Operand::Int(v));
-            }
-            // A number written another way (1e3, 5.0) that is a whole number every library holds exactly.
-            match value.as_f64() {
-                Some(v) if v.fract() == 0.0 && v.abs() < 9_007_199_254_740_992.0 => Ok(Operand::Int(v as i64)),
-                _ => Err(wrong()),
-            }
-        }
-        Type::Float => match value {
-            Json::Number(_) => value.as_f64().map(Operand::Float).ok_or_else(wrong),
-            Json::String(_) => Err(later("A float given as text in a filter")),
-            _ => Err(wrong()),
-        },
-        Type::String => value.as_str().map(|s| Operand::Text(s.to_owned())).ok_or_else(wrong),
-        Type::Decimal | Type::DateTime => Err(later(&format!("A filter on a {} column", column.column_type.name()))),
-        Type::Binary | Type::Json | Type::List | Type::Object => Err(invalid(format!(
-            "A {} column ('{}') cannot be compared",
-            column.column_type.name(),
-            column.name
-        ))),
-    }
+fn invalid(message: impl AsRef<str>) -> Error {
+    Error::Validation(format!("Invalid filter: {}", message.as_ref()))
 }
 
 impl Filter {
-    /// Reads a filter for a table with these columns. An unknown column, an unknown operator or an operator that
-    /// does not fit the column's type is a validation error (spec 9.2).
+    /// Reads a filter for a table with these columns.
     pub(crate) fn compile(filter: &Json, columns: &[Column]) -> Result<Filter> {
-        let members = filter.as_object().ok_or_else(|| invalid("A filter is a JSON object".into()))?;
-        let mut conditions = Vec::new();
-        for (name, value) in members {
-            if matches!(name.as_str(), "and" | "or" | "not") {
-                return Err(later(&format!("'{name}' in a filter")));
-            }
-            let position = columns
-                .iter()
-                .position(|c| c.name == *name)
-                .ok_or_else(|| invalid(format!("Unknown column '{name}' in a filter")))?;
-            let column = &columns[position];
-            match value {
-                Json::Null => conditions.push((position, Test::IsNull(true))),
-                Json::Object(operators) => {
-                    for (operator, value) in operators {
-                        let op = match operator.as_str() {
-                            "eq" => Op::Eq,
-                            "ne" => Op::Ne,
-                            "gt" => Op::Gt,
-                            "gte" => Op::Gte,
-                            "lt" => Op::Lt,
-                            "lte" => Op::Lte,
-                            "isNull" => {
-                                let wanted = value.as_bool().ok_or_else(|| invalid("isNull takes true or false".into()))?;
-                                conditions.push((position, Test::IsNull(wanted)));
-                                continue;
-                            }
-                            "in" | "contains" | "icontains" | "startsWith" | "any" | "all" | "match" => {
-                                return Err(later(&format!("The filter operator '{operator}'")));
-                            }
-                            _ => return Err(invalid(format!("Unknown filter operator '{operator}'"))),
-                        };
-                        if *value == Json::Null {
-                            return Err(invalid(format!("The filter operator '{operator}' needs a value")));
-                        }
-                        conditions.push((position, Test::Compare(op, operand(column, value)?)));
-                    }
-                }
-                _ => conditions.push((position, Test::Compare(Op::Eq, operand(column, value)?))),
-            }
-        }
-        Ok(Filter { conditions })
+        Ok(Filter { root: node(filter, columns)? })
     }
 
     /// The positions of the columns the filter reads.
-    pub(crate) fn columns(&self) -> impl Iterator<Item = usize> + '_ {
-        self.conditions.iter().map(|(position, _)| *position)
+    pub(crate) fn columns(&self) -> Vec<usize> {
+        fn walk(node: &Node, found: &mut Vec<usize>) {
+            match node {
+                Node::And(items) | Node::Or(items) => items.iter().for_each(|item| walk(item, found)),
+                Node::Not(item) => walk(item, found),
+                Node::Leaf(position, _) | Node::Nested { position, .. } => found.push(*position),
+            }
+        }
+        let mut found = Vec::new();
+        walk(&self.root, &mut found);
+        found
     }
 
     /// Whether a row matches: `value_of` gives the row's value in a column, by position.
     pub(crate) fn matches<'v>(&self, value_of: impl Fn(usize) -> &'v Value) -> bool {
-        self.conditions.iter().all(|(position, test)| {
-            let value = value_of(*position);
-            match test {
-                Test::IsNull(wanted) => (*value == Value::Null) == *wanted,
-                // As in SQL, a null cell matches no comparison (spec 9.3).
-                Test::Compare(op, operand) => compare(value, operand).is_some_and(|order| match op {
-                    Op::Eq => order == Some(Ordering::Equal),
-                    Op::Ne => order != Some(Ordering::Equal),
-                    Op::Gt => order == Some(Ordering::Greater),
-                    Op::Gte => matches!(order, Some(Ordering::Greater | Ordering::Equal)),
-                    Op::Lt => order == Some(Ordering::Less),
-                    Op::Lte => matches!(order, Some(Ordering::Less | Ordering::Equal)),
-                }),
-            }
-        })
+        evaluate(&self.root, &value_of)
     }
 }
 
-/// The order of a cell and an operand (spec 5.2): `None` for a null cell, `Some(None)` for values with no order
-/// between them (a NaN).
-fn compare(value: &Value, operand: &Operand) -> Option<Option<Ordering>> {
-    Some(match (value, operand) {
-        (Value::Bool(a), Operand::Bool(b)) => Some(a.cmp(b)),
-        (Value::Int(a), Operand::Int(b)) => Some(a.cmp(b)),
-        (Value::Float(a), Operand::Float(b)) => a.partial_cmp(b),
+/// One filter object: its members are combined with AND (spec 9.1).
+fn node(filter: &Json, columns: &[Column]) -> Result<Node> {
+    let members = filter.as_object().ok_or_else(|| invalid("expected an object"))?;
+    let mut items = Vec::new();
+    for (key, value) in members {
+        match key.as_str() {
+            "and" | "or" => {
+                let filters = value.as_array().ok_or_else(|| invalid(format!("'{key}' must be an array")))?;
+                let nodes = filters.iter().map(|f| node(f, columns)).collect::<Result<Vec<_>>>()?;
+                items.push(if key == "and" { Node::And(nodes) } else { Node::Or(nodes) });
+            }
+            "not" => items.push(Node::Not(Box::new(node(value, columns)?))),
+            name => {
+                let position = columns
+                    .iter()
+                    .position(|c| c.name == name)
+                    .ok_or_else(|| invalid(format!("unknown column '{name}'")))?;
+                conditions(position, &columns[position], value, &mut items)?;
+            }
+        }
+    }
+    Ok(one_or_all(items))
+}
+
+fn one_or_all(mut items: Vec<Node>) -> Node {
+    if items.len() == 1 {
+        items.remove(0)
+    } else {
+        Node::And(items)
+    }
+}
+
+/// What a filter says of one column: an object of operators, or a value as shorthand for `eq`.
+fn conditions(position: usize, column: &Column, condition: &Json, items: &mut Vec<Node>) -> Result<()> {
+    match condition {
+        Json::Object(operators) => {
+            if operators.is_empty() {
+                return Err(invalid(format!("empty condition for '{}'", column.name)));
+            }
+            for (operator, value) in operators {
+                items.push(leaf(position, column, operator, value)?);
+            }
+        }
+        value => items.push(leaf(position, column, "eq", value)?),
+    }
+    Ok(())
+}
+
+fn leaf(position: usize, column: &Column, operator: &str, value: &Json) -> Result<Node> {
+    let kind = column.column_type;
+    let test = match operator {
+        "any" | "all" | "match" => return nested(position, column, operator, value),
+        "isNull" => Test::IsNull(value.as_bool().ok_or_else(|| invalid("'isNull' needs true or false"))?),
+        // { "col": null } means isNull, for every type (spec 9.1).
+        "eq" | "ne" if *value == Json::Null => Test::IsNull(operator == "eq"),
+        "contains" | "icontains" | "startsWith" => {
+            if kind != Type::String {
+                return Err(invalid(format!("'{operator}' only applies to string columns")));
+            }
+            let text = value.as_str().ok_or_else(|| invalid(format!("'{operator}' needs a string")))?;
+            match operator {
+                "contains" => Test::Contains(text.to_owned()),
+                "icontains" => Test::ContainsAnyCase(text.to_lowercase()),
+                _ => Test::StartsWith(text.to_owned()),
+            }
+        }
+        "eq" | "ne" | "in" | "gt" | "gte" | "lt" | "lte" => {
+            if matches!(kind, Type::Binary | Type::Json | Type::List | Type::Object) {
+                return Err(invalid(format!("'{operator}' is not supported on {} column '{}'", kind.name(), column.name)));
+            }
+            if operator == "in" {
+                let values = value.as_array().ok_or_else(|| invalid("'in' needs an array"))?;
+                // A null in the list equals nothing.
+                let keys = values
+                    .iter()
+                    .filter(|v| **v != Json::Null)
+                    .map(|v| key(column, v))
+                    .collect::<Result<Vec<_>>>()?;
+                Test::In(keys)
+            } else {
+                if *value == Json::Null {
+                    return Err(invalid(format!("'{operator}' cannot compare with null")));
+                }
+                let op = match operator {
+                    "eq" => Op::Eq,
+                    "ne" => Op::Ne,
+                    "gt" => Op::Gt,
+                    "gte" => Op::Gte,
+                    "lt" => Op::Lt,
+                    _ => Op::Lte,
+                };
+                Test::Compare(op, key(column, value)?)
+            }
+        }
+        _ => return Err(invalid(format!("unknown operator '{operator}'"))),
+    };
+    Ok(Node::Leaf(position, test))
+}
+
+/// `any` and `all` on a list, `match` on an object (spec 9.2): the operand is a filter of the fields, or a condition
+/// on the item itself for a list whose items are not objects.
+fn nested(position: usize, column: &Column, operator: &str, value: &Json) -> Result<Node> {
+    let (op, wanted) = match operator {
+        "any" => (NestedOp::Any, Type::List),
+        "all" => (NestedOp::All, Type::List),
+        _ => (NestedOp::Match, Type::Object),
+    };
+    if column.column_type != wanted {
+        return Err(invalid(format!(
+            "'{operator}' only applies to {} columns, and '{}' is a {}",
+            wanted.name(),
+            column.name,
+            column.column_type.name()
+        )));
+    }
+    let part = if op == NestedOp::Match { Some(column) } else { column.item.as_deref() };
+    let part = part.ok_or_else(|| invalid(format!("the list '{}' has no item type", column.name)))?;
+    let objects = part.column_type == Type::Object;
+    let inner = if objects {
+        if *value == Json::Null {
+            return Err(invalid(format!("'{operator}' needs a filter")));
+        }
+        node(value, &part.fields)?
+    } else {
+        let mut items = Vec::new();
+        conditions(0, part, value, &mut items)?;
+        one_or_all(items)
+    };
+    Ok(Node::Nested {
+        position,
+        op,
+        inner: Box::new(inner),
+        objects,
+    })
+}
+
+/// A filter's value as the column's type (spec 9.2): `"42"` for an int column, text for a datetime and so on.
+fn key(column: &Column, value: &Json) -> Result<Key> {
+    let wrong = |expected: &str| invalid(format!("column '{}': expected {expected}, got {value}", column.name));
+    match column.column_type {
+        Type::Bool => match value {
+            Json::Bool(b) => Ok(Key::Bool(*b)),
+            Json::String(s) if s == "true" || s == "false" => Ok(Key::Bool(s == "true")),
+            _ => Err(wrong("true or false")),
+        },
+        Type::Int => {
+            let wrong = || wrong("a whole number of at most 64 bits");
+            match value {
+                Json::String(s) => {
+                    let digits = s.strip_prefix('-').unwrap_or(s);
+                    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(wrong());
+                    }
+                    s.parse().map(Key::Int).map_err(|_| wrong())
+                }
+                Json::Number(n) => {
+                    if let Ok(v) = n.parse::<i64>() {
+                        return Ok(Key::Int(v));
+                    }
+                    // A whole number written another way: 1e3, 5.0.
+                    match value.as_f64() {
+                        Some(v) if v.fract() == 0.0 && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&v) => Ok(Key::Int(v as i64)),
+                        _ => Err(wrong()),
+                    }
+                }
+                _ => Err(wrong()),
+            }
+        }
+        Type::Float => match value {
+            Json::Number(_) => value.as_f64().map(Key::Float).ok_or_else(|| wrong("a number")),
+            Json::String(s) => number_text(s.trim()).map(Key::Float).ok_or_else(|| wrong("a number")),
+            _ => Err(wrong("a number")),
+        },
+        Type::String => match value {
+            Json::String(s) => Ok(Key::Text(s.clone())),
+            Json::Number(_) => value.as_f64().map(|v| Key::Text(number_as_text(v))).ok_or_else(|| wrong("text")),
+            _ => Err(wrong("text")),
+        },
+        Type::Decimal => {
+            let text = match value {
+                Json::String(s) => s.clone(),
+                // A number written as a decimal is taken as written; one written with an exponent, as its value.
+                Json::Number(n) if decimal::is_decimal_text(n) => n.clone(),
+                Json::Number(_) => value.as_f64().map(number_as_text).unwrap_or_default(),
+                _ => String::new(),
+            };
+            if decimal::is_decimal_text(&text) {
+                Ok(Key::Decimal(text))
+            } else {
+                Err(wrong("a decimal like '-12.50'"))
+            }
+        }
+        Type::DateTime => {
+            let ms = match value {
+                Json::String(s) => parse_datetime(s).ok_or_else(|| wrong("a date and time in ISO 8601 with Z or an offset (or a date alone)"))?,
+                Json::Number(_) => match value.as_f64() {
+                    Some(v) if v.fract() == 0.0 && v.abs() <= MAX_DATE_MS as f64 => v as i64,
+                    _ => return Err(wrong("a whole number of milliseconds")),
+                },
+                _ => return Err(wrong("a date and time as text, or milliseconds")),
+            };
+            Ok(Key::DateTime(ms))
+        }
+        Type::Binary | Type::Json | Type::List | Type::Object => Err(wrong("a column that can be compared")),
+    }
+}
+
+/// A number written in the usual way: digits, a point, an exponent. (`str::parse` also takes "inf" and "nan".)
+fn number_text(text: &str) -> Option<f64> {
+    let plain = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'e' | b'E'));
+    if plain {
+        text.parse().ok()
+    } else {
+        None
+    }
+}
+
+/// A number as text, the way JavaScript writes it: the shortest digits that give the same number back, with an
+/// exponent only for very large and very small numbers. A filter `{ "code": 5 }` on a string column looks for "5".
+fn number_as_text(v: f64) -> String {
+    if v == 0.0 {
+        return "0".into();
+    }
+    if !v.is_finite() {
+        return if v.is_nan() {
+            "NaN".into()
+        } else if v > 0.0 {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        };
+    }
+    if (1e-6..1e21).contains(&v.abs()) {
+        return format!("{v}");
+    }
+    let text = format!("{v:e}");
+    match text.split_once('e') {
+        Some((digits, exponent)) if !exponent.starts_with('-') => format!("{digits}e+{exponent}"),
+        _ => text,
+    }
+}
+
+/// A date and time in ISO 8601, as milliseconds since 1970: `2015-03-14T22:00:00.000Z`, `2015-03-14T22:00+02:00`,
+/// or a date alone (`2015-03-14`, `2015-03`, `2015`), which is midnight UTC. A date and time with no `Z` and no
+/// offset is not accepted: what it means depends on the computer's time zone.
+pub(crate) fn parse_datetime(text: &str) -> Option<i64> {
+    fn number(s: &str, digits: usize) -> Option<i64> {
+        (s.len() == digits && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten()
+    }
+    let (date, time) = match text.split_once('T') {
+        Some((date, time)) => (date, Some(time)),
+        None => (text, None),
+    };
+    let mut parts = date.split('-');
+    let year = number(parts.next()?, 4)?;
+    let month = parts.next().map_or(Some(1), |m| number(m, 2))?;
+    let day = parts.next().map_or(Some(1), |d| number(d, 2))?;
+    if parts.next().is_some() || !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][(month - 1) as usize];
+    if !(1..=days_in_month).contains(&day) {
+        return None;
+    }
+    // Days since 1970-01-01 (the civil-from-days arithmetic, with March as the first month of the year).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let year_of_era = y.rem_euclid(400);
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719_468;
+    let mut ms = days * 86_400_000;
+    if let Some(time) = time {
+        let (clock, offset_minutes) = if let Some(clock) = time.strip_suffix('Z') {
+            (clock, 0)
+        } else {
+            let at = time.rfind(['+', '-'])?;
+            let (hours, minutes) = time[at + 1..].split_once(':')?;
+            let (hours, minutes) = (number(hours, 2)?, number(minutes, 2)?);
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            (
+                &time[..at],
+                if time.as_bytes()[at] == b'-' {
+                    -(hours * 60 + minutes)
+                } else {
+                    hours * 60 + minutes
+                },
+            )
+        };
+        let (clock, fraction) = match clock.split_once('.') {
+            Some((clock, fraction)) => (clock, Some(fraction)),
+            None => (clock, None),
+        };
+        let mut fields = clock.split(':');
+        let hour = number(fields.next()?, 2)?;
+        let minute = number(fields.next()?, 2)?;
+        let second = fields.next().map_or(Some(0), |s| number(s, 2))?;
+        if fields.next().is_some() || hour > 23 || minute > 59 || second > 59 {
+            return None;
+        }
+        let millis = match fraction {
+            // Digits after the third are dropped: a value in a file has whole milliseconds.
+            Some(f) if !f.is_empty() && f.len() <= 9 && f.bytes().all(|b| b.is_ascii_digit()) => format!("{f:0<3}")[..3].parse().ok()?,
+            Some(_) => return None,
+            None => 0,
+        };
+        ms += ((hour * 60 + minute - offset_minutes) * 60 + second) * 1000 + millis;
+    }
+    (ms.abs() <= MAX_DATE_MS).then_some(ms)
+}
+
+fn evaluate<'v>(node: &Node, value_of: &dyn Fn(usize) -> &'v Value) -> bool {
+    match node {
+        Node::And(items) => items.iter().all(|item| evaluate(item, value_of)),
+        Node::Or(items) => items.iter().any(|item| evaluate(item, value_of)),
+        Node::Not(item) => !evaluate(item, value_of),
+        Node::Leaf(position, test) => holds(test, value_of(*position)),
+        Node::Nested { position, op, inner, objects } => evaluate_nested(*op, inner, *objects, value_of(*position)),
+    }
+}
+
+/// A list's or object's condition (spec 9.2). A null list or object matches nothing; an empty list fails `any` and
+/// passes `all`; an item that is a null object matches no filter of its fields.
+fn evaluate_nested(op: NestedOp, inner: &Node, objects: bool, value: &Value) -> bool {
+    let part_matches = |part: &Value| match part {
+        Value::Object(fields) if objects => evaluate(inner, &|position| fields.get(position).unwrap_or(&NULL)),
+        _ if objects => false,
+        item => evaluate(inner, &|_| item),
+    };
+    match (op, value) {
+        (NestedOp::Match, object @ Value::Object(_)) => part_matches(object),
+        (NestedOp::Any, Value::List(items)) => items.iter().any(part_matches),
+        (NestedOp::All, Value::List(items)) => items.iter().all(part_matches),
+        _ => false,
+    }
+}
+
+fn holds(test: &Test, value: &Value) -> bool {
+    if let Test::IsNull(wanted) = test {
+        return (*value == Value::Null) == *wanted;
+    }
+    // As in SQL, a null cell matches no other operator (spec 9.3).
+    match (test, value) {
+        (_, Value::Null) => false,
+        (Test::Compare(op, key), value) => match (op, order(value, key)) {
+            (_, None) => false, // a value of another type: the decoder never gives one
+            (Op::Eq, Some(order)) => order == Some(Ordering::Equal),
+            // Not equal, and so true of a NaN, which equals nothing.
+            (Op::Ne, Some(order)) => order != Some(Ordering::Equal),
+            (Op::Gt, Some(order)) => order == Some(Ordering::Greater),
+            (Op::Gte, Some(order)) => matches!(order, Some(Ordering::Greater | Ordering::Equal)),
+            (Op::Lt, Some(order)) => order == Some(Ordering::Less),
+            (Op::Lte, Some(order)) => matches!(order, Some(Ordering::Less | Ordering::Equal)),
+        },
+        (Test::In(keys), value) => keys.iter().any(|key| order(value, key) == Some(Some(Ordering::Equal))),
+        (Test::Contains(text), Value::String(s)) => s.contains(text.as_str()),
+        (Test::ContainsAnyCase(lower), Value::String(s)) => s.to_lowercase().contains(lower.as_str()),
+        (Test::StartsWith(text), Value::String(s)) => s.starts_with(text.as_str()),
+        _ => false,
+    }
+}
+
+/// The order of a cell and a filter's value (spec 5.2): `None` when they are not of one type, `Some(None)` for values
+/// with no order between them (a NaN).
+fn order(value: &Value, key: &Key) -> Option<Option<Ordering>> {
+    Some(match (value, key) {
+        (Value::Bool(a), Key::Bool(b)) => Some(a.cmp(b)),
+        (Value::Int(a), Key::Int(b)) => Some(a.cmp(b)),
+        (Value::Float(a), Key::Float(b)) => a.partial_cmp(b),
         // Text is ordered by its UTF-16 code units, as the other libraries order it.
-        (Value::String(a), Operand::Text(b)) => Some(a.encode_utf16().cmp(b.encode_utf16())),
+        (Value::String(a), Key::Text(b)) => Some(if a == b { Ordering::Equal } else { a.encode_utf16().cmp(b.encode_utf16()) }),
+        (Value::Decimal(a), Key::Decimal(b)) => Some(decimal::compare_text(a, b)),
+        (Value::DateTime(a), Key::DateTime(b)) => Some(a.cmp(b)),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn column(name: &str, column_type: Type) -> Column {
+        Column {
+            name: name.into(),
+            column_type,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        }
+    }
+
+    fn list(name: &str, item: Column) -> Column {
+        Column {
+            item: Some(Box::new(item)),
+            ..column(name, Type::List)
+        }
+    }
+
+    fn object(name: &str, fields: Vec<Column>) -> Column {
+        Column {
+            fields,
+            ..column(name, Type::Object)
+        }
+    }
+
+    /// Whether one row matches a filter.
+    fn matches(columns: &[Column], row: &[Value], filter: &str) -> bool {
+        Filter::compile(&Json::parse(filter).unwrap(), columns)
+            .unwrap_or_else(|e| panic!("{filter}: {e}"))
+            .matches(|position| &row[position])
+    }
+
+    fn refused(columns: &[Column], filter: &str) -> bool {
+        matches!(Filter::compile(&Json::parse(filter).unwrap(), columns), Err(Error::Validation(_)))
+    }
+
+    #[test]
+    fn dates_and_times() {
+        assert_eq!(parse_datetime("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(parse_datetime("2015-03-14T22:00:00.000Z"), Some(1_426_370_400_000));
+        assert_eq!(parse_datetime("2015-03-15T00:00+02:00"), Some(1_426_370_400_000));
+        assert_eq!(parse_datetime("2015-03-14T17:00:00-05:00"), Some(1_426_370_400_000));
+        assert_eq!(parse_datetime("2015-03-14"), Some(1_426_291_200_000));
+        assert_eq!(parse_datetime("2015-03"), Some(1_425_168_000_000));
+        assert_eq!(parse_datetime("2015"), Some(1_420_070_400_000));
+        assert_eq!(parse_datetime("1969-12-31T23:59:59.999Z"), Some(-1));
+        assert_eq!(parse_datetime("2024-02-29T12:30:15.5Z"), Some(1_709_209_815_500));
+        assert_eq!(parse_datetime("2024-02-29T12:30:15.123456Z"), Some(1_709_209_815_123));
+        assert_eq!(parse_datetime("0001-01-01T00:00:00Z"), Some(-62_135_596_800_000));
+        for wrong in [
+            "",
+            "yesterday",
+            "2015-3-14",
+            "2015-13-01",
+            "2015-02-29",
+            "2015-03-14T22:00:00",
+            "2015-03-14 22:00:00Z",
+            "2015-03-14T25:00Z",
+            "2015-03-14T22:00:00.Z",
+            "2015-03-14T22:00+2",
+            "15-03-14",
+        ] {
+            assert_eq!(parse_datetime(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn numbers_as_text() {
+        for (v, text) in [
+            (5.0, "5"),
+            (-0.0, "0"),
+            (1.5, "1.5"),
+            (0.1, "0.1"),
+            (1e21, "1e+21"),
+            (1.5e-7, "1.5e-7"),
+            (123456789012345680000.0, "123456789012345680000"),
+            (0.000001, "0.000001"),
+            (-2.5e22, "-2.5e+22"),
+        ] {
+            assert_eq!(number_as_text(v), text);
+        }
+    }
+
+    #[test]
+    fn values_are_converted_to_the_columns_type() {
+        let columns = [
+            column("n", Type::Int),
+            column("f", Type::Float),
+            column("d", Type::Decimal),
+            column("t", Type::DateTime),
+            column("s", Type::String),
+            column("b", Type::Bool),
+        ];
+        let row = [
+            Value::Int(42),
+            Value::Float(2.5),
+            Value::Decimal("12.50".into()),
+            Value::DateTime(1_426_370_400_000),
+            Value::String("5".into()),
+            Value::Bool(true),
+        ];
+        for filter in [
+            r#"{"n":"42"}"#,
+            r#"{"n":42.0}"#,
+            r#"{"n":4.2e1}"#,
+            r#"{"n":{"in":[1,"42"]}}"#,
+            r#"{"f":"2.5"}"#,
+            r#"{"f":{"gt":2}}"#,
+            r#"{"d":12.5}"#,
+            r#"{"d":"12.500"}"#,
+            r#"{"d":{"gt":"12.49","lt":13}}"#,
+            r#"{"d":{"in":["1","012.5"]}}"#,
+            r#"{"t":"2015-03-14T22:00:00.000Z"}"#,
+            r#"{"t":1426370400000}"#,
+            r#"{"t":{"gte":"2015-03-14","lt":"2015-03-15"}}"#,
+            r#"{"s":5}"#,
+            r#"{"b":"true"}"#,
+            r#"{"b":{"gt":false}}"#,
+            r#"{"n":{"ne":41},"f":{"ne":null}}"#,
+            r#"{}"#,
+        ] {
+            assert!(matches(&columns, &row, filter), "{filter}");
+        }
+        for filter in [
+            r#"{"n":"43"}"#,
+            r#"{"d":"12.51"}"#,
+            r#"{"n":{"in":[]}}"#,
+            r#"{"n":{"in":[null]}}"#,
+            r#"{"s":{"gt":"5"}}"#,
+            r#"{"b":false}"#,
+            r#"{"f":null}"#,
+        ] {
+            assert!(!matches(&columns, &row, filter), "{filter}");
+        }
+        for filter in [
+            r#"{"n":"4 2"}"#,
+            r#"{"n":4.5}"#,
+            r#"{"n":true}"#,
+            r#"{"n":"9223372036854775808"}"#,
+            r#"{"n":{"gt":null}}"#,
+            r#"{"f":"fast"}"#,
+            r#"{"f":true}"#,
+            r#"{"d":"1e3"}"#,
+            r#"{"d":"12,5"}"#,
+            r#"{"t":"soon"}"#,
+            r#"{"t":"2015-03-14T22:00:00"}"#,
+            r#"{"t":1.5}"#,
+            r#"{"s":true}"#,
+            r#"{"b":1}"#,
+            r#"{"n":{}}"#,
+            r#"{"n":{"isNull":1}}"#,
+            r#"{"s":{"contains":1}}"#,
+            r#"{"n":{"startsWith":"4"}}"#,
+            r#"{"and":{"n":1}}"#,
+            r#"{"or":"n"}"#,
+            r#"{"not":[]}"#,
+            r#"{"n":{"in":5}}"#,
+            r#"{"n":{"any":1}}"#,
+            r#"{"x":1}"#,
+            r#"[]"#,
+        ] {
+            assert!(refused(&columns, filter), "{filter}");
+        }
+    }
+
+    #[test]
+    fn nulls_match_only_is_null() {
+        let columns = [column("n", Type::Int), column("s", Type::String), column("j", Type::Json)];
+        let row = [Value::Null, Value::Null, Value::Null];
+        for filter in [
+            r#"{"n":null}"#,
+            r#"{"n":{"isNull":true}}"#,
+            r#"{"j":null}"#,
+            r#"{"j":{"eq":null}}"#,
+            r#"{"not":{"n":1}}"#,
+            r#"{"not":{"n":{"ne":1}}}"#,
+        ] {
+            assert!(matches(&columns, &row, filter), "{filter}");
+        }
+        for filter in [
+            r#"{"n":{"ne":1}}"#,
+            r#"{"n":{"lt":1}}"#,
+            r#"{"n":{"in":[1]}}"#,
+            r#"{"s":{"contains":""}}"#,
+            r#"{"s":{"startsWith":""}}"#,
+            r#"{"j":{"ne":null}}"#,
+            r#"{"n":{"isNull":false}}"#,
+        ] {
+            assert!(!matches(&columns, &row, filter), "{filter}");
+        }
+        assert!(refused(&columns, r#"{"j":1}"#));
+    }
+
+    #[test]
+    fn a_nan_equals_nothing() {
+        let columns = [column("f", Type::Float)];
+        let row = [Value::Float(f64::NAN)];
+        assert!(!matches(&columns, &row, r#"{"f":1}"#));
+        assert!(matches(&columns, &row, r#"{"f":{"ne":1}}"#));
+        assert!(!matches(&columns, &row, r#"{"f":{"gt":1}}"#) && !matches(&columns, &row, r#"{"f":{"lte":1}}"#));
+        assert!(matches(&columns, &[Value::Float(-0.0)], r#"{"f":0}"#));
+    }
+
+    #[test]
+    fn text() {
+        let columns = [column("s", Type::String)];
+        let row = [Value::String("Zoë Ndlovu 👋".into())];
+        for filter in [
+            r#"{"s":{"contains":"ë N"}}"#,
+            r#"{"s":{"icontains":"ZOË nd"}}"#,
+            r#"{"s":{"startsWith":"Zo"}}"#,
+            r#"{"s":{"contains":""}}"#,
+            r#"{"s":{"contains":"👋"}}"#,
+            r#"{"s":{"gt":"Zoe"}}"#,
+            r#"{"s":{"lt":"a"}}"#,
+        ] {
+            assert!(matches(&columns, &row, filter), "{filter}");
+        }
+        assert!(!matches(&columns, &row, r#"{"s":{"contains":"zoë"}}"#));
+        assert!(!matches(&columns, &row, r#"{"s":{"startsWith":"oë"}}"#));
+        // UTF-16 order: a character outside the first plane (two code units, from D800) sorts before U+FF5E.
+        assert!(matches(&columns, &[Value::String("👋".into())], r#"{"s":{"lt":"～"}}"#));
+    }
+
+    #[test]
+    fn lists_and_objects() {
+        let line = object("", vec![column("sku", Type::String), column("qty", Type::Int)]);
+        let columns = [
+            list("lines", line),
+            list("tags", column("", Type::String)),
+            object("head", vec![column("city", Type::String), object("at", vec![column("lat", Type::Float)])]),
+            list("grid", list("", column("", Type::Int))),
+        ];
+        let lines = Value::List(vec![
+            Value::Object(vec![Value::String("A".into()), Value::Int(2)]),
+            Value::Object(vec![Value::String("B".into()), Value::Int(9)]),
+            Value::Null,
+        ]);
+        let tags = Value::List(vec![Value::String("vip".into()), Value::Null]);
+        let head = Value::Object(vec![Value::String("Durban".into()), Value::Object(vec![Value::Float(-29.8)])]);
+        let grid = Value::List(vec![Value::List(vec![Value::Int(1), Value::Int(2)]), Value::List(Vec::new())]);
+        let row = [lines, tags, head, grid];
+        for filter in [
+            r#"{"lines":{"any":{"sku":"B","qty":{"gt":5}}}}"#,
+            r#"{"tags":{"any":"vip"}}"#,
+            r#"{"tags":{"any":null}}"#,
+            r#"{"tags":{"any":{"startsWith":"v"}}}"#,
+            r#"{"head":{"match":{"city":"Durban","at":{"match":{"lat":{"lt":0}}}}}}"#,
+            r#"{"grid":{"any":{"any":{"gte":2}}}}"#,
+            r#"{"grid":{"any":{"all":{"gte":100}}}}"#,
+            r#"{"grid":{"all":{"all":{"lt":3}}}}"#,
+            r#"{"lines":{"any":{"or":[{"sku":"Z"},{"qty":2}]}}}"#,
+            r#"{"lines":{"any":{}}}"#,
+            r#"{"lines":{"isNull":false}}"#,
+        ] {
+            assert!(matches(&columns, &row, filter), "{filter}");
+        }
+        for filter in [
+            // The conditions of one filter are about the same item.
+            r#"{"lines":{"any":{"sku":"A","qty":{"gt":5}}}}"#,
+            // An item that is a null object matches no filter of its fields, so not every item does.
+            r#"{"lines":{"all":{}}}"#,
+            r#"{"tags":{"all":"vip"}}"#,
+            r#"{"head":{"match":{"city":"Durban","at":{"match":{"lat":{"gt":0}}}}}}"#,
+            r#"{"grid":{"all":{"any":{"gte":1}}}}"#,
+        ] {
+            assert!(!matches(&columns, &row, filter), "{filter}");
+        }
+        let nulls = [Value::Null, Value::List(Vec::new()), Value::Null, Value::Null];
+        assert!(!matches(&columns, &nulls, r#"{"lines":{"all":{}}}"#) && !matches(&columns, &nulls, r#"{"head":{"match":{}}}"#));
+        assert!(matches(&columns, &nulls, r#"{"tags":{"all":"x"}}"#) && !matches(&columns, &nulls, r#"{"tags":{"any":"x"}}"#));
+        assert!(matches(&columns, &nulls, r#"{"head":null,"not":{"lines":{"any":{}}}}"#));
+        for filter in [
+            r#"{"lines":{"match":{}}}"#,
+            r#"{"head":{"any":{}}}"#,
+            r#"{"lines":{"any":null}}"#,
+            r#"{"lines":{"any":{"nobody":1}}}"#,
+            r#"{"lines":{"any":"A"}}"#,
+            r#"{"grid":{"any":5}}"#,
+            r#"{"lines":1}"#,
+        ] {
+            assert!(refused(&columns, filter), "{filter}");
+        }
+    }
 }
