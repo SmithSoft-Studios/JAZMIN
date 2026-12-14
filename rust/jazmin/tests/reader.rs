@@ -75,27 +75,80 @@ fn requests_that_are_wrong_are_validation_errors() {
     assert_eq!(kind(filter(r#"{"id":{"near":1}}"#)), "validation");
     assert_eq!(kind(filter(r#"{"id":"abc"}"#)), "validation");
     assert_eq!(kind(filter(r#"{"blob":{"gt":1}}"#)), "validation");
+    assert_eq!(kind(filter(r#"{"name":{"any":"x"}}"#)), "validation");
+    assert_eq!(kind(filter(r#"{"joined":"2015-01-02T12:00:00"}"#)), "validation"); // no Z, no offset
     assert_eq!(kind(filter("[]")), "validation");
     assert_eq!(reader.table(Some("nobody")).err().map(|e| e.kind()), Some("validation"));
 }
 
+/// Whether a row, read with no filter, is one a filter should select.
+type Check = Box<dyn Fn(&Vec<Value>) -> bool>;
+
+/// The filter language against a real file: each answer is worked out here from the rows themselves, read with no
+/// filter, so the filter code is not checked against itself.
 #[test]
-fn the_part_of_the_filter_language_not_built_yet_is_refused_not_answered() {
+fn a_filter_selects_the_rows_it_describes() {
     let table = Reader::open_path(fixture("js-plain.jzm")).unwrap().table(None).unwrap();
-    for text in [
-        r#"{"or":[{"id":1},{"id":2}]}"#,
-        r#"{"name":{"contains":"Smith"}}"#,
-        r#"{"id":{"in":[1,2]}}"#,
-        r#"{"balance":{"gt":"1.50"}}"#,
-        r#"{"joined":{"lt":"2016-01-01"}}"#,
-    ] {
-        let error = table
-            .rows(&Query {
-                filter: Some(Json::parse(text).unwrap()),
-                ..Query::default()
-            })
-            .unwrap_err();
-        assert!(matches!(error, Error::Unsupported(_)), "{text}: {error}");
+    let all = table.rows(&Query::default()).unwrap();
+    let at = |name: &str| all.columns.iter().position(|c| c.name == name).unwrap();
+    let (id, name, country, score, balance, joined) = (at("id"), at("name"), at("country"), at("score"), at("balance"), at("joined"));
+    let text = |v: &Value| if let Value::String(s) = v { Some(s.clone()) } else { None };
+    let number = |v: &Value| if let Value::Float(f) = v { Some(*f) } else { None };
+    let checks: Vec<(&str, Check)> = vec![
+        (
+            r#"{"or":[{"country":"ZA"},{"score":{"gt":80}}]}"#,
+            Box::new(move |r| text(&r[country]).as_deref() == Some("ZA") || number(&r[score]).is_some_and(|s| s > 80.0)),
+        ),
+        (r#"{"not":{"country":"ZA"}}"#, Box::new(move |r| text(&r[country]).as_deref() != Some("ZA"))),
+        (r#"{"country":{"ne":"ZA"}}"#, Box::new(move |r| text(&r[country]).is_some_and(|c| c != "ZA"))),
+        (
+            r#"{"name":{"icontains":"SMITH"},"id":{"in":[1,"6",11,9999]}}"#,
+            Box::new(move |r| text(&r[name]).is_some_and(|n| n.contains("Smith")) && matches!(r[id], Value::Int(1 | 6 | 11))),
+        ),
+        (
+            r#"{"name":{"startsWith":"Person 4"},"score":{"isNull":false}}"#,
+            Box::new(move |r| text(&r[name]).is_some_and(|n| n.starts_with("Person 4")) && r[score] != Value::Null),
+        ),
+        (
+            r#"{"balance":{"gte":"100","lt":101.5}}"#,
+            Box::new(move |r| matches!(&r[balance], Value::Decimal(d) if (100.0..101.5).contains(&d.parse::<f64>().unwrap()))),
+        ),
+        (
+            r#"{"joined":{"lt":"2015-01-02T12:00+02:00"}}"#,
+            Box::new(move |r| matches!(r[joined], Value::DateTime(ms) if ms < 1_420_192_800_000)),
+        ),
+        (
+            r#"{"and":[{"id":{"gte":10}},{"id":{"lt":20}},{"not":{"or":[{"id":12},{"id":"13"}]}}]}"#,
+            Box::new(move |r| matches!(r[id], Value::Int(10 | 11 | 14..=19))),
+        ),
+    ];
+    for (filter, expected) in checks {
+        let query = Query {
+            filter: Some(Json::parse(filter).unwrap()),
+            ..Query::default()
+        };
+        let found = table.rows(&query).unwrap().rows;
+        let wanted: Vec<&Vec<Value>> = all.rows.iter().filter(|row| expected(row)).collect();
+        assert!(
+            !wanted.is_empty() && wanted.len() < all.rows.len(),
+            "{filter} selects {} of {} rows: not a useful check",
+            wanted.len(),
+            all.rows.len()
+        );
+        assert_eq!(found.iter().collect::<Vec<_>>(), wanted, "{filter}");
+        assert_eq!(table.count(query.filter.as_ref()).unwrap(), wanted.len() as u64, "{filter}");
+        // A page of them, the last first.
+        let page = Query {
+            offset: 1,
+            limit: Some(3),
+            reverse: true,
+            ..query.clone()
+        };
+        assert_eq!(
+            table.rows(&page).unwrap().rows.iter().collect::<Vec<_>>(),
+            wanted.iter().rev().skip(1).take(3).copied().collect::<Vec<_>>(),
+            "{filter}, a page"
+        );
     }
 }
 

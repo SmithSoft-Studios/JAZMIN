@@ -574,8 +574,8 @@ pub struct Index {
 pub struct Query {
     /// The columns to return, by name, in this order. `None`: every column, in the table's order.
     pub select: Option<Vec<String>>,
-    /// A filter (spec 9). `None`: every row. This version knows only part of the filter language: see
-    /// [`Error::Unsupported`].
+    /// A filter (spec 9), such as `{"country":"ZA","age":{"gte":18}}`. `None`: every row. A filter that does not
+    /// fit the table is a validation error.
     pub filter: Option<Json>,
     /// How many matching rows to pass over first.
     pub offset: u64,

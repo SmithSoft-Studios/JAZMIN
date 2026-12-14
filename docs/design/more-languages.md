@@ -3,7 +3,8 @@
 Status: **decided by the owner on 2026-12-14, except the cryptography crates (decision 4).** Step 1: the
 conformance suite is in [spec/conformance](../../spec/conformance/README.md), with the levels `plain`, `query` and
 `encrypted`, and both libraries pass it. Step 2 has started: the core in [rust/jazmin](../../rust/jazmin/README.md)
-passes the level `plain`. The level `encrypted` waits for decision 4. Task L-1 in [TASKS.md](../TASKS.md). Nothing
+passes the levels `plain` and `query` (by reading rows: it does not use indexes or chunk statistics yet). The level
+`encrypted` waits for decision 4. Task L-1 in [TASKS.md](../TASKS.md). Nothing
 here changes the file format, the JavaScript library or the .NET library.
 
 No figure for Rust or Python appears in this note, because nothing has been built or measured. Each step below says

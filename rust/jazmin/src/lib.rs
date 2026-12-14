@@ -1,9 +1,10 @@
 //! A reader for JAZMIN files: a compact, indexed, optionally encrypted file format for tables of data
 //! (<https://jazmin.smithsoft.co.za/>).
 //!
-//! **This version reads files that need no key.** It passes the level `plain` of the format's conformance suite
-//! (`spec/conformance` in the repository). Files with a key or a password, shared files and writing come later; a
-//! file or a request this version does not handle is refused with an error that says so, never answered wrongly.
+//! **This version reads files that need no key.** It passes the levels `plain` and `query` (the whole filter
+//! language) of the format's conformance suite (`spec/conformance` in the repository). Files with a key or a
+//! password, shared files and writing come later; a file this version does not handle is refused with an error that
+//! says so, never answered wrongly.
 //!
 //! ```no_run
 //! use jazmin::{Query, Reader};
