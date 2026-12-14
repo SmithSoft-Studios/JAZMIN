@@ -16,7 +16,7 @@
     {"id":"plain/damaged/file-directory","spec":["11"],"files":["damaged/file-directory.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
     {"id":"plain/damaged/index-directory-overflow","spec":["11"],"files":["damaged/index-directory-overflow.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
     {"id":"plain/damaged/metadata-json","spec":["11"],"files":["damaged/metadata-json.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
-    {"id":"plain/damaged/package-duplicate-name","spec":["11"],"files":["damaged/package-duplicate-name.jzm"],"do":{"op":"read-all"},"expect":{"errorIfAny":"format"}},
+    {"id":"plain/damaged/package-duplicate-name","spec":["11"],"files":["damaged/package-duplicate-name.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
     {"id":"plain/damaged/package-settings-types","spec":["11"],"files":["damaged/package-settings-types.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
     {"id":"plain/damaged/postings-count","spec":["11"],"files":["damaged/postings-count.jzm"],"do":{"op":"read-all"},"expect":{"errorIfAny":"format"}},
     {"id":"plain/damaged/postings-delta","spec":["11"],"files":["damaged/postings-delta.jzm"],"do":{"op":"read-all"},"expect":{"errorIfAny":"format"}},

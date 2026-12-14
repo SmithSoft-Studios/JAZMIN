@@ -313,3 +313,16 @@ test('a closed reader refuses verify()', () => {
   reader.close();
   assert.throws(() => reader.verify(), JazminValidationError);
 });
+
+// The package settings are part of the file: a whole-file check reads them, in both libraries (#339). The damaged
+// fixture's settings repeat a name; every row of it reads, so only this check or asking for the settings finds it.
+test('package settings that cannot be read fail the check', () => {
+  const reader = open(path.join(fixtures, 'damaged', 'package-duplicate-name.jzm'));
+  try {
+    assert.equal([...reader.rows()].length, reader.rowCount);
+    assert.throws(() => reader.verify(), (e) => e instanceof JazminFormatError && /Package settings/.test(e.message));
+    assert.throws(() => reader.verify({ quick: true }), (e) => e instanceof JazminFormatError && /Package settings/.test(e.message));
+  } finally {
+    reader.close();
+  }
+});
