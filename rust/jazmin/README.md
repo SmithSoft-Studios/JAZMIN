@@ -4,7 +4,8 @@ A reader for [JAZMIN](https://jazmin.smithsoft.co.za/) files: a compact, indexed
 for tables of data. This crate is the shared core for the languages that come after JavaScript and .NET (the plan:
 [docs/design/more-languages.md](../../docs/design/more-languages.md)).
 
-**Version 0.1 reads files that need no key.** It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
+**Version 0.1 reads files with no key, and files encrypted with a key or a password.** Files shared with access
+keys are not read yet, and nothing is written. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
 placeholder that holds the name.
 
 ## What it passes
@@ -16,9 +17,10 @@ implementation runs against the shared fixtures.
 |---|---|---|
 | `plain`: files with no key, damaged files included | 64 | **passes all** |
 | `query`: every filter operator | 136 | **passes all** |
-| `encrypted`: a key or a password | 23 | not yet (such a file is refused with a key error) |
+| `encrypted`: a key or a password | 23 | **passes all** |
 
-A file this version does not handle is refused with an error that says so (`Error::Key`), never answered wrongly.
+A file this version does not handle (one shared with access keys) is refused with an error that says so
+(`Error::Unsupported`), never answered wrongly.
 
 **Filters are answered by reading rows.** This version does not use a file's indexes or chunk statistics yet: a
 filter gives the right rows, one chunk in memory at a time, but every chunk of the table is read.
@@ -26,7 +28,7 @@ filter gives the right rows, one chunk in memory at a time, but every chunk of t
 ## Use
 
 ```rust
-use jazmin::{Json, Query, Reader};
+use jazmin::{Json, OpenOptions, Query, Reader};
 
 let reader = Reader::open_path("people.jzm")?;
 let table = reader.table(None)?; // the first table; Some("name") for another
@@ -42,6 +44,10 @@ table.for_each_row(&Query::default(), |row| { /* ... */ })?;
 let filter = Json::parse(r#"{"country":"ZA","or":[{"name":{"icontains":"smith"}},{"score":{"gt":80}}]}"#);
 let how_many = table.count(filter.as_ref())?;
 let found = table.rows(&Query { filter, ..Query::default() })?;
+
+// A file with a key ("jzk1-...") or a password. The wrong one, or none, is Error::Key.
+let secret = Reader::open_path_with("secret.jzm", &OpenOptions::key(key_text))?;
+let locked = Reader::open_path_with("locked.jzm", &OpenOptions::password("correct horse"))?;
 
 let row = table.get(250)?;  // one row by its number
 reader.verify()?;           // every section of the file, not only those that were read
@@ -74,6 +80,20 @@ Three things to know about values in a filter:
 - **A whole number is taken as written**, also beyond 2^53 (`{"id": 9007199254740993}`).
 - **`icontains` compares in lower case** by Unicode's rules, as the JavaScript library does.
 
+## Keys and passwords
+
+- **No cryptography of our own.** AES-256-GCM, HKDF-SHA256, PBKDF2-HMAC-SHA256 and SHA-256 come from
+  [aws-lc-rs](https://github.com/aws/aws-lc-rs) (why: [docs/design/core-cryptography.md](../../docs/design/core-cryptography.md)).
+  One module, `src/crypto.rs`, is the only code that names it.
+- **A key's text is checked before it is used** (its checksum, spec 7.2), and a file with no key is refused when a
+  key or password is given for it (spec 7.5): the caller believes it is protected.
+- **A password file says how many rounds to run.** Fewer than 1,000 or more than 10,000,000 is refused before
+  anything is derived, as the other libraries do.
+- **Every change to an encrypted file is found:** a section that its key does not open is an error, and `verify`
+  opens every section. The tests change every byte of an encrypted fixture in turn; none is read without an error.
+- **Secrets are not printed:** `OpenOptions` and the key types say only whether a secret is set.
+- Keep a key out of command lines and source files. The example program takes it from the environment.
+
 ## Untrusted files
 
 Every length, offset and count in a file is treated as untrusted (spec 11): damage gives `Error::Format`, never a
@@ -82,15 +102,20 @@ everything each time, and run every file of `spec/fixtures/damaged`.
 
 ## Dependencies
 
-Two, for decompression only, with what they need themselves. Versions are fixed by `rust/Cargo.lock`.
+Three, with what they need themselves. Versions are fixed by `rust/Cargo.lock`, and CI checks them against the
+RustSec advisory database on every build.
 
 | Crate | For | Licence |
 |---|---|---|
+| `aws-lc-rs` (and `aws-lc-sys`, `zeroize`; to build them: `cc`, `cmake`, `dunce`, `find-msvc-tools`, `jobserver`, `libc`, `pkg-config`, `shlex`) | Cryptography | ISC and Apache-2.0 (AWS-LC's parts also MIT and BSD-3-Clause); the build helpers MIT OR Apache-2.0 |
 | `miniz_oxide` (and `adler2`) | Deflate | MIT OR Zlib OR Apache-2.0 (`adler2`: 0BSD OR MIT OR Apache-2.0) |
 | `brotli-decompressor` (and `alloc-no-stdlib`, `alloc-stdlib`) | Brotli | BSD-3-Clause/MIT (the two others: BSD-3-Clause) |
 
 The Protocol Buffers reader, CRC-32, the JSON parser and the decimal arithmetic are the crate's own, as in the
 JavaScript and .NET libraries.
+
+**To build:** a Rust compiler and, for `aws-lc-rs`, a C compiler. On Windows it uses the assembled objects it ships
+(the `prebuilt-nasm` feature), so NASM is not needed.
 
 ## Speed and memory
 
@@ -99,6 +124,7 @@ improved where a profile shows how. The figures of each change are in its pull r
 
 ```bash
 node rust/bench/make-file.mjs big.jzm          # 200,000 rows, 9 columns, the same every time (from the repository root)
+node rust/bench/make-file.mjs big-key.jzm 200000 key   # the same, encrypted with the published test key
 cd rust
 cargo run --release --example read_all -- ../big.jzm                                           # every row
 cargo run --release --example read_all -- ../big.jzm '{"country":"ZA","score":{"gt":100}}'     # the rows of a filter

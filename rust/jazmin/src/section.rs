@@ -3,7 +3,8 @@
 use std::io::Read;
 
 use crate::bytes::{crc32, u32_at};
-use crate::error::{bad, Result};
+use crate::crypto::{self, Secret};
+use crate::error::{bad, Error, Result};
 
 pub(crate) const ENVELOPE_SIZE: usize = 16;
 
@@ -12,9 +13,18 @@ pub(crate) fn payload_length(section: &[u8]) -> u32 {
     u32_at(section, 8)
 }
 
-/// The raw payload of a section: its CRC-32 checked, decompressed, and its length checked. Memory is bounded by the
-/// length the envelope gives: a compressed payload that would grow past it is refused.
-pub(crate) fn decode_section(section: &[u8], id: &str) -> Result<Vec<u8>> {
+/// What opens a section of an encrypted file: its key, and the file's id for the associated data.
+pub(crate) struct Seal<'a> {
+    pub key: &'a Secret,
+    pub file_id: &'a [u8; 16],
+}
+
+/// The raw payload of a section: its CRC-32 checked, opened with `seal` in an encrypted file, decompressed, and its
+/// length checked. Memory is bounded by the length the envelope gives: a compressed payload that would grow past it
+/// is refused.
+///
+/// A section that its key does not open is a key error: the wrong key or password, or a file that was changed.
+pub(crate) fn decode_section(section: &[u8], id: &str, seal: Option<Seal>) -> Result<Vec<u8>> {
     if section.len() < ENVELOPE_SIZE {
         return Err(bad(format!("Section '{id}' is truncated")));
     }
@@ -30,10 +40,23 @@ pub(crate) fn decode_section(section: &[u8], id: &str) -> Result<Vec<u8>> {
     if crc32(body) != u32_at(section, 12) {
         return Err(bad(format!("Section '{id}' failed its CRC-32 check")));
     }
-    if encrypted {
-        // Only files with no key are opened, and all their sections are stored as they are: the flag is damage.
-        return Err(bad(format!("Section '{id}' is marked as encrypted but the file is not")));
-    }
+    let opened;
+    let body = match seal {
+        Some(seal) => {
+            if !encrypted {
+                // Refused, or a section of an encrypted file could be swapped for one anybody can write (spec 7.5).
+                return Err(bad(format!("Section '{id}' is not encrypted but the file is")));
+            }
+            // Spec 7.4: the file, the envelope's codec, flags and raw length, and the section's name.
+            let associated = [&seal.file_id[..], &section[..8], id.as_bytes()].concat();
+            opened = crypto::open(seal.key, body, &associated)
+                .ok_or_else(|| Error::Key("Decryption failed - wrong key or password, or the file was changed".into()))?;
+            &opened[..]
+        }
+        // All the sections of a file with no key are stored as they are: the flag is damage.
+        None if encrypted => return Err(bad(format!("Section '{id}' is marked as encrypted but the file is not"))),
+        None => body,
+    };
     let failed = || bad(format!("Section '{id}' could not be decompressed"));
     let raw = match codec {
         0 => body.to_vec(),

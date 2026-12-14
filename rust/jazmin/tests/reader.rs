@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use jazmin::{Error, Json, Query, Reader, Value};
+use jazmin::{CheckedBy, Error, Json, OpenOptions, Query, Reader, Value};
 
 fn fixture(name: &str) -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)
@@ -250,4 +250,111 @@ fn a_changed_byte_never_crashes_the_reader() {
     }
     assert!(expected > 0 && refused > read, "{refused} changes refused, {read} read");
     println!("{} bytes: {refused} changes refused, {read} read without an error", original.len());
+}
+
+/// A test key from `spec/fixtures/keys.json`: made up, and published on purpose.
+fn test_secret(name: &str) -> String {
+    let keys = Json::parse(&fs::read_to_string(fixture("keys.json")).unwrap()).unwrap();
+    keys.get(name)
+        .and_then(Json::as_str)
+        .unwrap_or_else(|| panic!("keys.json has no '{name}'"))
+        .to_owned()
+}
+
+fn every_row(reader: &Reader) -> jazmin::Rows {
+    reader.table(None).unwrap().rows(&Query::default()).unwrap()
+}
+
+#[test]
+fn a_file_with_a_key_or_a_password_holds_the_rows_of_the_plain_file() {
+    let plain = every_row(&Reader::open_path(fixture("js-plain.jzm")).unwrap());
+    for name in ["js-key.jzm", "dotnet-key.jzm", "browser-key.jzm"] {
+        let reader = Reader::open_path_with(fixture(name), &OpenOptions::key(test_secret("key"))).unwrap();
+        assert!(reader.is_encrypted());
+        assert_eq!(every_row(&reader), plain, "{name}");
+        assert_eq!(reader.verify().unwrap().checked_by, CheckedBy::Encryption);
+    }
+    for name in ["js-password.jzm", "dotnet-password.jzm", "browser-password.jzm"] {
+        let reader = Reader::open_path_with(fixture(name), &OpenOptions::password(test_secret("password"))).unwrap();
+        assert_eq!(every_row(&reader), plain, "{name}");
+        assert_eq!(reader.verify().unwrap().checked_by, CheckedBy::Encryption);
+    }
+    // From memory as from disk, and every byte of the file is the preamble, a section or the trailer.
+    let all = bytes("js-key.jzm");
+    let verified = Reader::open_with(all.clone(), &OpenOptions::key(test_secret("key"))).unwrap().verify().unwrap();
+    assert_eq!(verified.bytes + 64 + 44, all.len() as u64);
+}
+
+#[test]
+fn what_does_not_open_a_file_is_a_key_error() {
+    let kind = |name: &str, options: OpenOptions| Reader::open_path_with(fixture(name), &options).err().map(|e| e.kind());
+    let key = test_secret("key");
+    let password = test_secret("password");
+    // A key whose text is right in form, and wrong for the file: the test key with its bytes read backwards.
+    assert_eq!(kind("js-key.jzm", OpenOptions::default()), Some("key"));
+    assert_eq!(kind("js-key.jzm", OpenOptions::password(password.clone())), Some("key"));
+    assert_eq!(kind("js-key.jzm", OpenOptions::key(test_secret("bob"))), Some("key")); // an access key
+    assert_eq!(kind("js-key.jzm", OpenOptions::key(&key[..key.len() - 1])), Some("key")); // cut short
+    assert_eq!(kind("js-key.jzm", OpenOptions::key(key.to_uppercase())), Some("key")); // mistyped
+    assert_eq!(kind("js-key.jzm", OpenOptions::key("")), Some("key"));
+    assert_eq!(kind("js-password.jzm", OpenOptions::default()), Some("key"));
+    assert_eq!(kind("js-password.jzm", OpenOptions::password("not-the-password")), Some("key"));
+    assert_eq!(kind("js-password.jzm", OpenOptions::password("")), Some("key"));
+    assert_eq!(kind("js-password.jzm", OpenOptions::key(key.clone())), Some("key"));
+    // A file with no key is not read with one: the caller believes it is protected (spec 7.5).
+    assert_eq!(kind("js-plain.jzm", OpenOptions::key(key.clone())), Some("key"));
+    assert_eq!(kind("js-plain.jzm", OpenOptions::password(password.clone())), Some("key"));
+    // Both at once is a mistake in the call.
+    assert_eq!(
+        kind(
+            "js-key.jzm",
+            OpenOptions {
+                key: Some(key.clone()),
+                password: Some(password)
+            }
+        ),
+        Some("validation")
+    );
+    // Shared files are not read yet: with a key that is said, without one it is a key error as for any such file.
+    assert_eq!(kind("js-access.jzm", OpenOptions::key(key)), Some("unsupported"));
+    assert_eq!(kind("js-access.jzm", OpenOptions::default()), Some("key"));
+}
+
+#[test]
+fn secrets_are_not_printed() {
+    let options = OpenOptions::key(test_secret("key"));
+    let printed = format!("{options:?}");
+    assert_eq!(printed, "OpenOptions { key: set, password: none }");
+    let error = Reader::open_path_with(fixture("js-plain.jzm"), &options).err().unwrap().to_string();
+    assert!(!error.contains(&test_secret("key")[5..]), "{error}");
+}
+
+/// A file with a key: any changed byte is found. Every byte of a small file is changed in turn, everything is read
+/// with the right key, and nothing may be read without an error: every byte is the preamble (checked by `verify`,
+/// or part of what the keys are derived from), a section (its tag) or the trailer (its CRC-32).
+#[test]
+fn a_changed_byte_of_an_encrypted_file_is_always_found() {
+    let options = OpenOptions::key(test_secret("key"));
+    let read_all = |bytes: Vec<u8>| -> jazmin::Result<()> {
+        let reader = Reader::open_with(bytes, &options)?;
+        for name in reader.tables() {
+            reader.table(Some(name))?.rows(&Query::default())?;
+        }
+        reader.verify().map(|_| ())
+    };
+    let original = bytes("js-key.jzm");
+    read_all(original.clone()).unwrap();
+    let (mut format, mut key) = (0u32, 0u32);
+    for at in 0..original.len() {
+        let change = [0x01u8, 0x80, 0xff][at % 3];
+        let mut damaged = original.clone();
+        damaged[at] ^= change;
+        match read_all(damaged) {
+            Ok(()) => panic!("byte {at} ^ {change:#x}: read with no error"),
+            Err(Error::Format(_)) => format += 1,
+            Err(Error::Key(_)) => key += 1,
+            Err(other) => panic!("byte {at} ^ {change:#x}: a {} error: {other}", other.kind()),
+        }
+    }
+    println!("{} bytes: {format} changes are a format error, {key} a key error, none is read", original.len());
 }

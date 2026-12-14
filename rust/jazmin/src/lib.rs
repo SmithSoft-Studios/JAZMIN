@@ -1,10 +1,12 @@
 //! A reader for JAZMIN files: a compact, indexed, optionally encrypted file format for tables of data
 //! (<https://jazmin.smithsoft.co.za/>).
 //!
-//! **This version reads files that need no key.** It passes the levels `plain` and `query` (the whole filter
-//! language) of the format's conformance suite (`spec/conformance` in the repository). Files with a key or a
-//! password, shared files and writing come later; a file this version does not handle is refused with an error that
-//! says so, never answered wrongly.
+//! **This version reads files with no key, and files encrypted with a key or a password.** It passes the levels
+//! `plain`, `query` (the whole filter language) and `encrypted` of the format's conformance suite
+//! (`spec/conformance` in the repository). Files shared with access keys and writing come later; a file this
+//! version does not handle is refused with an error that says so, never answered wrongly.
+//!
+//! The cryptography is not this crate's own: it comes from `aws-lc-rs`, through one module.
 //!
 //! ```no_run
 //! use jazmin::{Query, Reader};
@@ -25,10 +27,12 @@
 mod bytes;
 mod catalog;
 mod columnar;
+mod crypto;
 mod decimal;
 mod error;
 mod filter;
 mod json;
+mod keys;
 mod proto;
 mod reader;
 mod section;
@@ -37,6 +41,6 @@ mod value;
 
 pub use error::{Error, Result};
 pub use json::Json;
-pub use reader::{CheckedBy, Index, Query, Reader, Rows, Table, Verified};
+pub use reader::{CheckedBy, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
 pub use source::{FileSource, Source};
 pub use value::{datetime_text, Column, Type, Value};

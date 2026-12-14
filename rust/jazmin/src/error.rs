@@ -11,7 +11,7 @@ pub enum Error {
     Key(String),
     /// The request is wrong: an unknown column, table or operator, a row number out of range.
     Validation(String),
-    /// The request is right, but this version of the library does not do it yet. (Nothing gives this error today.)
+    /// The request is right, but this version of the library does not do it yet: a file shared with access keys.
     Unsupported(String),
     /// The file could not be read from where it is stored.
     Io(std::io::Error),

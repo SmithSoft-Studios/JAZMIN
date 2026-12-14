@@ -4,10 +4,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use jazmin::{datetime_text, Column, Error, Json, Query, Reader, Table, Type, Value};
+use jazmin::{datetime_text, Column, Error, Json, OpenOptions, Query, Reader, Table, Type, Value};
 
 /// The levels of the suite this library passes. `the_levels_this_library_passes` fails if any of their cases fails.
-const LEVELS: [&str; 2] = ["plain", "query"];
+const LEVELS: [&str; 3] = ["plain", "query", "encrypted"];
 
 fn spec() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec")
@@ -172,10 +172,16 @@ fn result(name: &str, value: Json) -> Json {
 
 /// Opens the file and does the case's one operation: the result as the suite writes it, or the library's error.
 fn perform(case: &Json, file: &str) -> Result<Json, Error> {
-    if case.get("open").is_some() {
-        return Err(Error::Unsupported("This version of the library opens files with no key only".into()));
-    }
-    let reader = Reader::open_path(spec().join("fixtures").join(file))?;
+    let secret = |name: &str| {
+        case.get("open")
+            .map(resolve)
+            .and_then(|open| open.get(name).and_then(Json::as_str).map(str::to_owned))
+    };
+    let options = OpenOptions {
+        key: secret("key"),
+        password: secret("password"),
+    };
+    let reader = Reader::open_path_with(spec().join("fixtures").join(file), &options)?;
     let table = reader.table(case.get("table").map(|t| t.as_str().expect("table is a name")))?;
     let action = case.get("do").expect("a case has 'do'");
     Ok(match action.get("op").and_then(Json::as_str).expect("'do' has an op") {

@@ -3,15 +3,17 @@
 //! ```text
 //! cargo run --release --example read_all -- people.jzm
 //! cargo run --release --example read_all -- people.jzm '{"country":"ZA","score":{"gt":100}}'
+//! JAZMIN_KEY=jzk1-... cargo run --release --example read_all -- secret.jzm
 //! ```
 //!
-//! With a filter (spec 9) as the second argument, only the rows it selects are read.
+//! With a filter (spec 9) as the second argument, only the rows it selects are read. A file's key or password is
+//! taken from the environment (`JAZMIN_KEY`, `JAZMIN_PASSWORD`), so that it is not left in the shell's history.
 //!
 //! Prints the rows read, the time taken and, on Linux, the most memory the process held.
 
 use std::time::Instant;
 
-use jazmin::{Json, Query, Reader};
+use jazmin::{Json, OpenOptions, Query, Reader};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args().nth(1).ok_or("usage: read_all <file.jzm> [filter]")?;
@@ -20,8 +22,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|text| Json::parse(&text).ok_or("the filter is not JSON"))
         .transpose()?;
     let query = Query { filter, ..Query::default() };
+    let options = OpenOptions {
+        key: std::env::var("JAZMIN_KEY").ok(),
+        password: std::env::var("JAZMIN_PASSWORD").ok(),
+    };
     let started = Instant::now();
-    let reader = Reader::open_path(&path)?;
+    let reader = Reader::open_path_with(&path, &options)?;
+    let opened = started.elapsed();
     let mut rows = 0u64;
     let mut values = 0u64;
     for name in reader.tables() {
@@ -32,7 +39,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let read = started.elapsed();
     let verified = reader.verify()?;
-    println!("{rows} rows, {values} values read in {} ms", read.as_millis());
+    println!(
+        "opened in {} ms; {rows} rows, {values} values read in {} ms",
+        opened.as_millis(),
+        read.as_millis()
+    );
     println!(
         "{} sections ({} bytes) checked by {} in {} ms",
         verified.sections,

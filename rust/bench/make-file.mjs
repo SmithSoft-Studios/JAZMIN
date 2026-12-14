@@ -1,12 +1,16 @@
 // Writes the file the Rust core is measured on: 200,000 rows of the fixture dataset's nine columns, with no
 // indexes, written by the JavaScript library. The same rows every time.
 //
-//   node rust/bench/make-file.mjs big.jzm [rows]
+//   node rust/bench/make-file.mjs big.jzm [rows] [key]
+//
+// With `key` as the third argument the file is encrypted with the test key of spec/fixtures/keys.json (made up, and
+// published on purpose: never a key for real data).
+import fs from 'node:fs';
 import { JazminWriter } from '../../js/src/index.js';
 
-const [file, rows = '200000'] = process.argv.slice(2);
+const [file, rows = '200000', protect] = process.argv.slice(2);
 if (!file) {
-  console.error('usage: node rust/bench/make-file.mjs <file.jzm> [rows]');
+  console.error('usage: node rust/bench/make-file.mjs <file.jzm> [rows] [key]');
   process.exit(1);
 }
 const surnames = ['Smith', 'Ndlovu', 'Zoë 👋', 'van der Merwe', 'Okafor'];
@@ -16,7 +20,8 @@ const columns = [
   { name: 'score', type: 'float' }, { name: 'balance', type: 'decimal' }, { name: 'joined', type: 'datetime' },
   { name: 'active', type: 'bool' }, { name: 'blob', type: 'binary' }, { name: 'extra', type: 'json' },
 ];
-const writer = new JazminWriter(file, { columns });
+const key = protect === 'key' ? JSON.parse(fs.readFileSync(new URL('../../spec/fixtures/keys.json', import.meta.url), 'utf8')).key : undefined;
+const writer = new JazminWriter(file, { columns, key });
 for (let i = 0; i < Number(rows); i++) {
   writer.writeRow({
     id: i,
