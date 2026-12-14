@@ -288,6 +288,8 @@ need no cryptography.
    it, before any Rust? Recommended.
 4. **Cryptography for the core:** agree that the core uses published, reviewed crates (there is no platform
    cryptography in Rust), chosen in a written comparison that you approve before use?
+   **The comparison is written:** [core-cryptography.md](core-cryptography.md). It recommends aws-lc-rs, and waits
+   for the owner's answer.
 5. **Dependencies for the core:** agree to a short, pinned list (cryptography and compression), as an exception to
    "no runtime dependencies"? The JavaScript and .NET libraries keep the rule unchanged.
 6. **Version numbers:** the core and the Python package start their own line at 0.1 and say which levels they pass,
