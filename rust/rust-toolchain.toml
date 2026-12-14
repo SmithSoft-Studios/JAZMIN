@@ -1,0 +1,4 @@
+# The toolchain CI and local builds use, so that the linter and the formatter give everyone the same answer.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

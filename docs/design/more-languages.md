@@ -1,10 +1,10 @@
 # More languages: Python first, on one shared core, proved by a conformance suite
 
-Status: **step 1 approved by the owner (2026-12-14) and started:** the conformance suite is in
-[spec/conformance](../../spec/conformance/README.md), with the levels `plain`, `query` and `encrypted`, and both
-libraries pass it. **The other decisions (listed at the end) are still open**: nothing of the core or of Python is
-built before them. Task L-1 in [TASKS.md](../TASKS.md). Nothing here changes the file format, the JavaScript library or
-the .NET library.
+Status: **decided by the owner on 2026-12-14, except the cryptography crates (decision 4).** Step 1: the
+conformance suite is in [spec/conformance](../../spec/conformance/README.md), with the levels `plain`, `query` and
+`encrypted`, and both libraries pass it. Step 2 has started: the core in [rust/jazmin](../../rust/jazmin/README.md)
+passes the level `plain`. The level `encrypted` waits for decision 4. Task L-1 in [TASKS.md](../TASKS.md). Nothing
+here changes the file format, the JavaScript library or the .NET library.
 
 No figure for Rust or Python appears in this note, because nothing has been built or measured. Each step below says
 what it must measure.
@@ -276,6 +276,10 @@ and it tests the spec.
 | PyPI refuses the name | Check by reserving the name early (decision 7) |
 
 ## Decisions for the owner
+
+Decided by the owner on 2026-12-14: **yes to 1, 2, 3, 5, 6 and 8**, and 7 as written under it. **Decision 4 is
+open**: it is made from a written comparison of the crates, which comes while the core is built for the levels that
+need no cryptography.
 
 1. **Python first, on a Rust core** (option A)? Recommended.
 2. **In this repository** (`rust/`, `python/`), not a new one? Recommended, so one CI run proves all three.

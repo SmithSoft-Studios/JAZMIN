@@ -1,0 +1,978 @@
+//! Opening a file and reading its tables (spec 4, 6, 11).
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+use crate::bytes::{crc32, u16_at, u32_at, u64_at, ByteReader, MAX_SAFE};
+use crate::catalog::{
+    decode_chunk_directory, decode_delta, decode_header, decode_index_directory, decode_partition_table, ColumnDef, Header, SectionRef, TableDef,
+};
+use crate::columnar::decode_columnar;
+use crate::error::{bad, Error, Result};
+use crate::filter::Filter;
+use crate::json::Json;
+use crate::section::{decode_section, payload_length, ENVELOPE_SIZE};
+use crate::source::{FileSource, Source};
+use crate::value::{Column, Value};
+
+const PREAMBLE_SIZE: u64 = 64;
+const TRAILER_SIZE: u64 = 44;
+const MAGIC: &[u8; 4] = b"JZM1";
+const DRAFT_MAGIC: &[u8; 4] = b"JZMN";
+const FLAG_ENCRYPTED: u16 = 1;
+const FLAG_PASSWORD: u16 = 2;
+const FLAG_ACCESS: u16 = 4;
+const FLAG_APPENDED: u16 = 8;
+const KNOWN_FLAGS: u16 = 0x000f;
+/// The reader features (spec 12) this library reads.
+const READER_FEATURES: [&str; 2] = ["index-deltas", "nested-columns"];
+const PUBLISHER_FOOTER_SIZE: u64 = 16;
+const PUBLISHER_MAGIC: &[u8; 4] = b"JZPS";
+
+struct Trailer {
+    header: SectionRef,
+}
+
+/// Reads a trailer's fields when it is valid for a file version that ends at `at + 44` (spec 4.2).
+fn valid_trailer(t: &[u8], at: u64) -> Option<Trailer> {
+    if &t[40..44] != MAGIC || crc32(&t[..36]) != u32_at(t, 36) {
+        return None;
+    }
+    let section = |offset: usize| SectionRef {
+        offset: u64_at(t, offset),
+        length: u32_at(t, offset + 8),
+    };
+    let (header, key_slots, signature) = (section(0), section(12), section(24));
+    let end = |r: &SectionRef| r.offset.checked_add(u64::from(r.length));
+    let inside = |r: &SectionRef| r.offset >= PREAMBLE_SIZE && end(r).is_some_and(|e| e <= at);
+    if !inside(&header) || (key_slots.length != 0 && !inside(&key_slots)) || (signature.length != 0 && !inside(&signature)) {
+        return None;
+    }
+    let last = if signature.length != 0 {
+        end(&header)?.max(end(&signature)?)
+    } else {
+        end(&header)?
+    };
+    (last == at).then_some(Trailer { header })
+}
+
+struct Inner {
+    source: Box<dyn Source>,
+    size: u64,
+    flags: u16,
+    header: Header,
+    header_ref: SectionRef,
+    /// Where the version that was opened ends: the end of the file, unless an append did not finish.
+    valid_end: u64,
+    recovered: bool,
+    metadata: Json,
+}
+
+impl Inner {
+    fn read(&self, offset: u64, length: u64) -> Result<Vec<u8>> {
+        if offset.checked_add(length).is_none_or(|end| end > self.size) {
+            return Err(bad("Unexpected end of file"));
+        }
+        let length = usize::try_from(length).map_err(|_| bad("Unexpected end of file"))?;
+        let mut buf = vec![0u8; length];
+        self.source.read_at(offset, &mut buf)?;
+        Ok(buf)
+    }
+
+    /// A section's bytes as stored, envelope included, checked against the length its reference gives.
+    fn stored(&self, r: SectionRef, id: &str) -> Result<Vec<u8>> {
+        if (r.length as usize) < ENVELOPE_SIZE {
+            return Err(bad(format!("Section '{id}' is truncated")));
+        }
+        let section = self.read(r.offset, u64::from(r.length))?;
+        if u64::from(payload_length(&section)) + ENVELOPE_SIZE as u64 != u64::from(r.length) {
+            return Err(bad(format!("Section '{id}' length mismatch")));
+        }
+        Ok(section)
+    }
+
+    /// A section's raw payload.
+    fn section(&self, r: SectionRef, id: &str) -> Result<Vec<u8>> {
+        decode_section(&self.stored(r, id)?, id)
+    }
+}
+
+/// An open JAZMIN file. Opening reads the trailer and the header only; everything else is read when it is asked for.
+///
+/// This version reads files with no key. A file that needs a key or a password is refused with [`Error::Key`].
+#[derive(Clone)]
+pub struct Reader {
+    inner: Arc<Inner>,
+}
+
+/// How [`Reader::verify`] checked the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckedBy {
+    /// Each section's CRC-32: accidental damage is found. A file with no key has no stronger check.
+    Checksum,
+}
+
+impl CheckedBy {
+    pub fn name(self) -> &'static str {
+        "checksum"
+    }
+}
+
+/// What [`Reader::verify`] found in a file that passed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verified {
+    pub checked_by: CheckedBy,
+    /// The sections of the file's current version: each was read and checked.
+    pub sections: usize,
+    /// Their bytes.
+    pub bytes: u64,
+    /// Bytes the current version does not use: appends leave the headers and lists they replaced.
+    pub unused_bytes: u64,
+    /// The bytes of a publisher signature block, or 0. It is checked to be whole, not who signed it.
+    pub publisher_bytes: u64,
+}
+
+impl Reader {
+    /// Opens the file at `path`.
+    pub fn open_path(path: impl AsRef<Path>) -> Result<Reader> {
+        Reader::open(FileSource::new(File::open(path)?)?)
+    }
+
+    /// Opens a file from its bytes, wherever they are: [`FileSource`], a `Vec<u8>`, or a [`Source`] of your own.
+    pub fn open(source: impl Source + 'static) -> Result<Reader> {
+        let size = source.len();
+        let mut inner = Inner {
+            source: Box::new(source),
+            size,
+            flags: 0,
+            header: Header::default(),
+            header_ref: SectionRef { offset: 0, length: 0 },
+            valid_end: size,
+            recovered: false,
+            metadata: Json::Object(Vec::new()),
+        };
+        if size < PREAMBLE_SIZE + TRAILER_SIZE {
+            return Err(bad("File is too small to be JAZMIN"));
+        }
+        let preamble = inner.read(0, PREAMBLE_SIZE)?;
+        if &preamble[..4] == DRAFT_MAGIC {
+            return Err(bad("This file uses a pre-release JAZMIN draft format. Write it again from its source data."));
+        }
+        if &preamble[..4] != MAGIC {
+            return Err(bad("Not a JAZMIN file (bad magic)"));
+        }
+        inner.flags = u16_at(&preamble, 4);
+        if inner.flags & !KNOWN_FLAGS != 0 {
+            return Err(bad(format!("Unsupported file features (flags 0x{:x})", inner.flags)));
+        }
+        let trailer = locate_trailer(&mut inner)?;
+        inner.header_ref = trailer.header;
+        if inner.flags & (FLAG_ENCRYPTED | FLAG_ACCESS) != 0 {
+            return Err(Error::Key(
+                "This file is encrypted - this version of the library reads files with no key only".into(),
+            ));
+        }
+        // The trailer was checked to lie inside the file; the header's own length is checked as for any section.
+        inner.header = decode_header(&inner.section(inner.header_ref, "header")?)?;
+        for feature in &inner.header.reader_features {
+            if !READER_FEATURES.contains(&feature.as_str()) {
+                return Err(bad(format!(
+                    "This file needs the '{feature}' feature, which this JAZMIN reader does not support"
+                )));
+            }
+        }
+        if !inner.header.metadata.is_empty() {
+            inner.metadata = Json::parse_unique(&inner.header.metadata).ok_or_else(|| bad("Metadata is not valid JSON, or repeats a name in one object"))?;
+        }
+        Ok(Reader { inner: Arc::new(inner) })
+    }
+
+    /// The names of the file's tables, in order. A file with one unnamed table gives `[""]`.
+    pub fn tables(&self) -> Vec<&str> {
+        self.inner.header.tables.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    /// Opens a table by name, or the first table with `None` (spec 6.2).
+    pub fn table(&self, name: Option<&str>) -> Result<Table> {
+        let tables = &self.inner.header.tables;
+        let index = match name {
+            None => 0,
+            Some(name) => tables.iter().position(|t| t.name == name).ok_or_else(|| {
+                let names: Vec<String> = tables.iter().map(|t| format!("'{}'", t.name)).collect();
+                Error::Validation(format!("This file has no table '{name}' (tables: {})", names.join(", ")))
+            })?,
+        };
+        Table::open(Arc::clone(&self.inner), index)
+    }
+
+    /// The file's metadata (spec 6.6): a JSON object for application data; `{}` when the file has none.
+    pub fn metadata(&self) -> &Json {
+        &self.inner.metadata
+    }
+
+    /// The reader features the file uses (spec 12), as the header lists them.
+    pub fn reader_features(&self) -> &[String] {
+        &self.inner.header.reader_features
+    }
+
+    /// The writer features the file uses (spec 12), as the header lists them.
+    pub fn writer_features(&self) -> &[String] {
+        &self.inner.header.writer_features
+    }
+
+    /// Whether the file needs a key or a password. Always `false`: this version opens no such file.
+    pub fn is_encrypted(&self) -> bool {
+        self.inner.flags & FLAG_ENCRYPTED != 0
+    }
+
+    /// When the file was written, in milliseconds since 1970-01-01T00:00Z.
+    pub fn created(&self) -> i64 {
+        self.inner.header.created
+    }
+
+    /// When rows were last appended, in milliseconds since 1970-01-01T00:00Z; 0 when never.
+    pub fn modified(&self) -> i64 {
+        self.inner.header.modified
+    }
+
+    /// Checks every section of the file's current version, not only those a query reads: each CRC-32, each
+    /// envelope, each compressed section by decompressing it, one section at a time. Also the preamble and trailer
+    /// values no checksum covers, the package settings and file directories (that they can be read), and that a
+    /// publisher signature block is whole. A file that fails gives [`Error::Format`], naming the first section.
+    pub fn verify(&self) -> Result<Verified> {
+        let inner = &self.inner;
+        if inner.recovered {
+            return Err(bad(
+                "The file ends in an append that did not finish, or whose end was changed: this reader opened the version before it",
+            ));
+        }
+        let preamble = inner.read(0, PREAMBLE_SIZE)?;
+        let trailer = inner.read(inner.valid_end - TRAILER_SIZE, TRAILER_SIZE)?;
+        // Fields no checksum covers, checked for the values the format allows in a file with no key (4.1, 4.2, 11.2).
+        let fixed = u16_at(&preamble, 6) == 0
+            && u32_at(&preamble, 60) == 0
+            && preamble[24..56].iter().all(|b| *b == 0)
+            && inner.flags & FLAG_PASSWORD == 0
+            && u32_at(&preamble, 56) == 0
+            && (inner.header.append_count == 0 || inner.flags & FLAG_APPENDED != 0)
+            && trailer[12..36].iter().all(|b| *b == 0);
+        if !fixed {
+            return Err(bad("The preamble or trailer has values the format does not allow - the file was modified"));
+        }
+
+        let end = inner.valid_end - TRAILER_SIZE; // sections lie between the preamble and the trailer
+        let mut sections: BTreeMap<u64, (SectionRef, String)> = BTreeMap::new(); // each once, however often it is named
+        let mut add = |r: SectionRef, id: String| -> Result<()> {
+            if r.length == 0 || sections.contains_key(&r.offset) {
+                return Ok(());
+            }
+            if r.offset < PREAMBLE_SIZE || r.offset + u64::from(r.length) > end {
+                return Err(bad(format!("Section '{id}' lies outside the file")));
+            }
+            sections.insert(r.offset, (r, id));
+            Ok(())
+        };
+        add(inner.header_ref, "header".into())?;
+        for (i, r) in inner.header.deltas.iter().enumerate() {
+            add(*r, format!("delta/{i}"))?;
+        }
+        if let Some(files) = &inner.header.files {
+            let id = if files.segment == 0 {
+                "files/dir".to_owned()
+            } else {
+                format!("files/dir/{}", files.segment)
+            };
+            for r in &files.directories {
+                add(*r, id.clone())?;
+                for (content, blocks) in file_directory(&inner.section(*r, &id)?)? {
+                    for (b, block) in blocks.into_iter().enumerate() {
+                        add(block, format!("file/{content}/{b}"))?;
+                    }
+                }
+            }
+            if !files.package.is_empty() {
+                Json::parse_unique(&files.package).ok_or_else(|| bad("Package settings are not valid JSON, or repeat a name in one object"))?;
+            }
+        }
+        for t in 0..inner.header.tables.len() {
+            let table = Table::open(Arc::clone(inner), t)?;
+            let def = table.def();
+            if let Some(r) = def.partition_table {
+                add(r, format!("{t}/partitions"))?;
+            }
+            if let Some(r) = def.deletes {
+                add(r, format!("{t}/deletes/{}", def.deleted_count))?;
+            }
+            let chunks = table.chunks()?;
+            for segment in &chunks.segments {
+                add(segment.section, format!("{t}/dir/{}{}", segment.partition, segment.suffix))?;
+                for (b, r) in segment.statistics.iter().enumerate() {
+                    add(*r, format!("{t}/stats/{}/{b}{}", segment.partition, segment.suffix))?;
+                }
+            }
+            for o in 0..chunks.row_count.len() {
+                for (g, group) in def.column_groups.iter().enumerate() {
+                    add(chunks.part(o, g), format!("{t}/chunk/{o}/{}", group.name))?;
+                }
+            }
+            for ix in &def.indexes {
+                let base = if ix.segment == 0 {
+                    format!("{t}/index/{}/{}", ix.column, ix.kind)
+                } else {
+                    format!("{t}/index/{}/{}/{}", ix.column, ix.kind, ix.segment)
+                };
+                add(ix.section, base.clone())?;
+                if ix.kind != "sorted" {
+                    continue;
+                }
+                let directory = decode_index_directory(&inner.section(ix.section, &base)?)?;
+                for (n, page) in directory.pages.iter().enumerate() {
+                    add(*page, format!("{base}/page/{n}"))?;
+                }
+                if let Some(r) = directory.nulls {
+                    add(r, format!("{base}/nulls"))?;
+                }
+            }
+        }
+
+        let mut bytes = 0u64;
+        for (r, id) in sections.values() {
+            let section = inner.stored(*r, id)?;
+            // The CRC-32 covers the payload, not the envelope: its fixed bytes are checked here, and its codec and
+            // lengths by decoding the section.
+            if section[1] != 0 || section[2] != 0 || section[3] != 0 {
+                return Err(bad(format!("Section '{id}' has an invalid envelope")));
+            }
+            decode_section(&section, id)?;
+            bytes += u64::from(r.length);
+        }
+        let publisher_bytes = self.publisher_block_bytes()?;
+        let used = bytes + publisher_bytes;
+        let all = end - PREAMBLE_SIZE;
+        // Only appends leave bytes behind: in a file never appended to, every byte is a section, the trailer or the block.
+        if used != all && (used > all || inner.header.append_count == 0) {
+            return Err(bad(
+                "Some bytes are not part of the file, which was never appended to, or sections overlap - the file was modified",
+            ));
+        }
+        Ok(Verified {
+            checked_by: CheckedBy::Checksum,
+            sections: sections.len(),
+            bytes,
+            unused_bytes: all - used,
+            publisher_bytes,
+        })
+    }
+
+    /// The length of the publisher signature block just before the header (spec 6.9.1), or 0 without one.
+    fn publisher_block_bytes(&self) -> Result<u64> {
+        let inner = &self.inner;
+        let end = inner.header_ref.offset;
+        if end < PREAMBLE_SIZE + PUBLISHER_FOOTER_SIZE {
+            return Ok(0);
+        }
+        let footer = inner.read(end - PUBLISHER_FOOTER_SIZE, PUBLISHER_FOOTER_SIZE)?;
+        if &footer[12..16] != PUBLISHER_MAGIC {
+            return Ok(0);
+        }
+        let length = u64::from(u32_at(&footer, 0));
+        let damaged = || bad("The publisher signature block before the header is damaged - the file was modified");
+        let start = (end - PUBLISHER_FOOTER_SIZE)
+            .checked_sub(length)
+            .filter(|s| *s >= PREAMBLE_SIZE)
+            .ok_or_else(damaged)?;
+        if u16_at(&footer, 8) != 1 || u16_at(&footer, 10) != 0 || crc32(&inner.read(start, length)?) != u32_at(&footer, 4) {
+            return Err(damaged());
+        }
+        Ok(PUBLISHER_FOOTER_SIZE + length)
+    }
+}
+
+/// Finds the trailer of the latest complete version: normally the last 44 bytes. In a file that was appended to, an
+/// append that did not finish leaves bytes at the end; the version before it is found by looking back for a valid
+/// trailer (spec 4.2, 11.2).
+fn locate_trailer(inner: &mut Inner) -> Result<Trailer> {
+    let size = inner.size;
+    let last = inner.read(size - TRAILER_SIZE, TRAILER_SIZE)?;
+    if let Some(trailer) = valid_trailer(&last, size - TRAILER_SIZE) {
+        return Ok(trailer);
+    }
+    if inner.flags & FLAG_APPENDED == 0 {
+        return Err(bad(if &last[40..44] != MAGIC {
+            "Missing trailer - file is truncated or incomplete"
+        } else if crc32(&last[..36]) != u32_at(&last, 36) {
+            "Trailer failed its CRC-32 check"
+        } else {
+            "Trailer points outside the file"
+        }));
+    }
+    const BLOCK: u64 = 1 << 20;
+    let low = PREAMBLE_SIZE;
+    let mut end = size;
+    while end > low + TRAILER_SIZE {
+        let start = end.saturating_sub(BLOCK).max(low);
+        let block = inner.read(start, end - start)?;
+        let mut i = block.len();
+        while i >= 4 {
+            i -= 1;
+            // `i` is the last byte of a candidate magic.
+            if &block[i - 3..=i] != MAGIC {
+                continue;
+            }
+            let Some(at) = (start + (i as u64 - 3)).checked_sub(40) else { continue };
+            if at < PREAMBLE_SIZE || at + TRAILER_SIZE > size {
+                continue;
+            }
+            let candidate = inner.read(at, TRAILER_SIZE)?;
+            if let Some(trailer) = valid_trailer(&candidate, at) {
+                inner.valid_end = at + TRAILER_SIZE;
+                inner.recovered = true;
+                return Ok(trailer);
+            }
+        }
+        if start == low {
+            break;
+        }
+        end = start + TRAILER_SIZE; // blocks overlap, so a trailer across their edge is seen whole
+    }
+    Err(bad("Missing trailer - file is truncated or incomplete"))
+}
+
+/// Checks an embedded-file directory (spec 6.8), a JSON section, and gives each content's id and blocks.
+fn file_directory(raw: &[u8]) -> Result<Vec<(u64, Vec<SectionRef>)>> {
+    let malformed = || bad("An embedded-file directory is malformed");
+    let text = std::str::from_utf8(raw).map_err(|_| malformed())?;
+    let directory = Json::parse_unique(text).ok_or_else(|| bad("An embedded-file directory is not valid JSON, or repeats a name in one object"))?;
+    let text_or_absent = |v: Option<&Json>| v.is_none_or(|v| v.as_str().is_some());
+    let mut contents = Vec::new();
+    for c in directory.get("contents").and_then(Json::as_array).ok_or_else(malformed)? {
+        let id = c.get("id").and_then(Json::as_count).ok_or_else(malformed)?;
+        let size = c.get("size").and_then(Json::as_count).ok_or_else(malformed)?;
+        let block_size = c.get("blockSize").and_then(Json::as_count).filter(|b| *b > 0).ok_or_else(malformed)?;
+        let blocks = c.get("blocks").and_then(Json::as_array).ok_or_else(malformed)?;
+        let key = c.get("key");
+        if c.get("sha256").and_then(Json::as_str).is_none() || blocks.len() as u64 != size.div_ceil(block_size) || !text_or_absent(key) {
+            return Err(malformed());
+        }
+        if c.get("lock").is_some_and(|lock| lock.as_str().is_none() || key.is_some()) {
+            return Err(malformed());
+        }
+        let mut refs = Vec::with_capacity(blocks.len());
+        for b in blocks {
+            let offset = b.get("offset").and_then(Json::as_count).ok_or_else(malformed)?;
+            let length = b
+                .get("length")
+                .and_then(Json::as_count)
+                .and_then(|l| u32::try_from(l).ok())
+                .ok_or_else(malformed)?;
+            if !text_or_absent(b.get("digest")) {
+                return Err(malformed());
+            }
+            refs.push(SectionRef { offset, length });
+        }
+        contents.push((id, refs));
+    }
+    for f in directory.get("files").and_then(Json::as_array).ok_or_else(malformed)? {
+        let content = f.get("content").and_then(Json::as_count).ok_or_else(malformed)?;
+        let path = f.get("path").and_then(Json::as_str).ok_or_else(malformed)?;
+        if f.get("type").and_then(Json::as_str).is_none() {
+            return Err(malformed());
+        }
+        if f.get("groups")
+            .is_some_and(|g| g.as_array().is_none_or(|g| g.iter().any(|name| name.as_str().is_none())))
+        {
+            return Err(malformed());
+        }
+        if !contents.iter().any(|(id, _)| *id == content) {
+            return Err(bad(format!("Embedded file '{path}' refers to missing content")));
+        }
+    }
+    if let Some(locks) = directory.get("locks") {
+        for l in locks.as_array().ok_or_else(malformed)? {
+            let texts = ["id", "kind", "salt"].iter().all(|name| l.get(name).and_then(Json::as_str).is_some());
+            let keys = l
+                .get("keys")
+                .and_then(Json::as_object)
+                .is_some_and(|keys| keys.iter().all(|(_, k)| k.as_str().is_some()));
+            if !texts || !keys {
+                return Err(malformed());
+            }
+        }
+    }
+    Ok(contents)
+}
+
+/// A section of the kind that lists row ids (deleted rows): an encoding byte, a count, then the ids as differences.
+fn decode_postings(raw: &[u8], what: &str) -> Result<Vec<u64>> {
+    let mut r = ByteReader::new(raw);
+    let encoding = r.byte()?;
+    if encoding != 0 {
+        return Err(bad(format!("{what} uses encoding {encoding}, which this reader does not support")));
+    }
+    let count = r.var_uint()?;
+    // Each id takes at least one byte: a larger count is damage, caught before allocating for it.
+    if count > r.remaining() as u64 {
+        return Err(bad("Postings are truncated"));
+    }
+    let mut ids = Vec::with_capacity(count as usize);
+    let mut previous: u64 = 0;
+    for _ in 0..count {
+        previous = previous
+            .checked_add(r.var_uint()?)
+            .filter(|id| *id <= MAX_SAFE)
+            .ok_or_else(|| bad("A row id is out of range"))?;
+        ids.push(previous);
+    }
+    if !r.eof() {
+        return Err(bad(format!("{what} has trailing bytes")));
+    }
+    Ok(ids)
+}
+
+/// One segment of a partition's chunk directory, as the whole-file check needs it.
+struct Segment {
+    partition: String,
+    /// `/<k>` for the segments an append wrote; empty for the first.
+    suffix: String,
+    section: SectionRef,
+    statistics: Vec<SectionRef>,
+}
+
+/// Where a table's chunks are, by ordinal.
+struct Chunks {
+    groups: usize,
+    row_start: Vec<u64>,
+    row_count: Vec<u32>,
+    /// One part per column group per chunk.
+    part_offset: Vec<u64>,
+    part_length: Vec<u32>,
+    segments: Vec<Segment>,
+}
+
+impl Chunks {
+    fn part(&self, ordinal: usize, group: usize) -> SectionRef {
+        let k = ordinal * self.groups + group;
+        SectionRef {
+            offset: self.part_offset[k],
+            length: self.part_length[k],
+        }
+    }
+}
+
+/// An index of a table (spec 8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Index {
+    pub column: String,
+    /// `sorted` or `trigram`.
+    pub kind: String,
+}
+
+/// Which rows to read, and what of them.
+#[derive(Debug, Clone, Default)]
+pub struct Query {
+    /// The columns to return, by name, in this order. `None`: every column, in the table's order.
+    pub select: Option<Vec<String>>,
+    /// A filter (spec 9). `None`: every row. This version knows only part of the filter language: see
+    /// [`Error::Unsupported`].
+    pub filter: Option<Json>,
+    /// How many matching rows to pass over first.
+    pub offset: u64,
+    /// The most rows to return. `None`: all of them.
+    pub limit: Option<u64>,
+    /// The last row first; `offset` and `limit` then count from the end.
+    pub reverse: bool,
+}
+
+/// Rows of a table: the columns asked for, and each row's values in that order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rows {
+    pub columns: Vec<Column>,
+    pub rows: Vec<Vec<Value>>,
+}
+
+/// One table of an open file.
+pub struct Table {
+    inner: Arc<Inner>,
+    index: usize,
+    /// The columns by position, as the catalog holds them and as callers see them.
+    defs: Vec<ColumnDef>,
+    columns: Vec<Column>,
+    /// The column positions of each column group, in order.
+    groups: Vec<Vec<usize>>,
+    /// The ids of deleted rows, in order.
+    deleted: Vec<u64>,
+    /// Each partition's id as text and its directory segments, oldest first.
+    partitions: Vec<(String, Vec<SectionRef>)>,
+    chunks: OnceLock<Chunks>,
+}
+
+fn public_column(c: &ColumnDef) -> Result<Column> {
+    let attributes = if c.attributes.is_empty() {
+        None
+    } else {
+        Some(
+            Json::parse_unique(&c.attributes)
+                .ok_or_else(|| bad(format!("Column '{}' attributes are not valid JSON, or repeat a name in one object", c.name)))?,
+        )
+    };
+    Ok(Column {
+        name: c.name.clone(),
+        column_type: c.column_type,
+        nullable: !c.required,
+        description: (!c.description.is_empty()).then(|| c.description.clone()),
+        attributes,
+        item: c.item.as_deref().map(public_column).transpose()?.map(Box::new),
+        fields: c.fields.iter().map(public_column).collect::<Result<_>>()?,
+    })
+}
+
+/// A partition's id as section identifiers write it (spec 4.4): `*` for the single partition of a file like these.
+fn id_text(id: &[u8]) -> String {
+    if id.is_empty() {
+        return "*".into();
+    }
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in id.chunks(3) {
+        let n = u32::from(chunk[0]) << 16 | u32::from(*chunk.get(1).unwrap_or(&0)) << 8 | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..=chunk.len() {
+            out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+impl Table {
+    fn open(inner: Arc<Inner>, index: usize) -> Result<Table> {
+        let def = &inner.header.tables[index];
+        // Every column is in exactly one group; a damaged count fails here instead of sizing the lists below.
+        if def.column_groups.iter().any(|g| g.definitions.is_some()) {
+            return Err(bad("Catalog: only access-controlled files keep column definitions in their own section"));
+        }
+        let counted: u64 = def.column_groups.iter().map(|g| g.columns.len() as u64).sum();
+        if counted != def.column_count {
+            return Err(bad("Catalog: the column count does not match the column groups"));
+        }
+        let mut by_position: Vec<Option<&ColumnDef>> = vec![None; counted as usize];
+        let mut groups = Vec::with_capacity(def.column_groups.len());
+        for g in &def.column_groups {
+            let mut positions = Vec::with_capacity(g.columns.len());
+            for c in &g.columns {
+                let slot = usize::try_from(c.position)
+                    .ok()
+                    .and_then(|p| by_position.get_mut(p))
+                    .filter(|slot| slot.is_none());
+                *slot.ok_or_else(|| bad("Column positions are inconsistent"))? = Some(c);
+                positions.push(c.position as usize);
+            }
+            positions.sort_unstable();
+            groups.push(positions);
+        }
+        // Every position was filled: the counts are equal and no position was used twice.
+        let defs: Vec<ColumnDef> = by_position.into_iter().flatten().cloned().collect();
+        let columns = defs.iter().map(public_column).collect::<Result<Vec<_>>>()?;
+        // Each chunk is stored as sections of at least an envelope: a damaged count cannot size the chunk lists.
+        if def.chunk_count.checked_mul(ENVELOPE_SIZE as u64).is_none_or(|bytes| bytes > inner.size) {
+            return Err(bad("Catalog: the chunk count is larger than the file can hold"));
+        }
+
+        // Partitions (spec 6.3): those the header lists, those of the partition table, then what appends added.
+        let mut partitions: Vec<(String, Vec<SectionRef>)> = Vec::new();
+        let mut merge = |id: &[u8], segments: &[SectionRef]| {
+            let text = id_text(id);
+            match partitions.iter_mut().find(|(known, _)| *known == text) {
+                Some((_, known)) => known.extend_from_slice(segments),
+                None => partitions.push((text, segments.to_vec())),
+            }
+        };
+        for p in &def.partitions {
+            merge(&p.id, &p.segments);
+        }
+        if let Some(r) = def.partition_table {
+            for p in decode_partition_table(&inner.section(r, &format!("{index}/partitions"))?)? {
+                merge(&p.id, &p.segments);
+            }
+        }
+        for (i, r) in inner.header.deltas.iter().enumerate() {
+            for (table, added) in decode_delta(&inner.section(*r, &format!("delta/{i}"))?)? {
+                if table == index as u64 {
+                    for p in &added {
+                        merge(&p.id, &p.segments);
+                    }
+                }
+            }
+        }
+        let deleted = match def.deletes {
+            Some(r) => decode_postings(&inner.section(r, &format!("{index}/deletes/{}", def.deleted_count))?, "Deleted rows")?,
+            None => Vec::new(),
+        };
+        Ok(Table {
+            inner,
+            index,
+            defs,
+            columns,
+            groups,
+            deleted,
+            partitions,
+            chunks: OnceLock::new(),
+        })
+    }
+
+    fn def(&self) -> &TableDef {
+        &self.inner.header.tables[self.index]
+    }
+
+    /// The table's chunk directories (spec 6.3), read the first time rows are asked for.
+    fn chunks(&self) -> Result<&Chunks> {
+        if let Some(chunks) = self.chunks.get() {
+            return Ok(chunks);
+        }
+        let n = self.def().chunk_count as usize;
+        let g = self.groups.len();
+        let mut chunks = Chunks {
+            groups: g,
+            row_start: vec![0; n],
+            row_count: vec![0; n],
+            part_offset: vec![0; n * g],
+            part_length: vec![0; n * g],
+            segments: Vec::new(),
+        };
+        let mut loaded = vec![false; n];
+        for (partition, segments) in &self.partitions {
+            for (k, section) in segments.iter().enumerate() {
+                let suffix = if k == 0 { String::new() } else { format!("/{k}") };
+                let d = decode_chunk_directory(&self.inner.section(*section, &format!("{}/dir/{partition}{suffix}", self.index))?, g)?;
+                for (i, ordinal) in d.ordinals.iter().enumerate() {
+                    let o = usize::try_from(*ordinal)
+                        .ok()
+                        .filter(|o| *o < n && !loaded[*o])
+                        .ok_or_else(|| bad("Chunk ordinals are inconsistent"))?;
+                    loaded[o] = true;
+                    chunks.row_start[o] = d.row_starts[i];
+                    chunks.row_count[o] = d.row_counts[i];
+                    chunks.part_offset[o * g..(o + 1) * g].copy_from_slice(&d.offsets[i * g..(i + 1) * g]);
+                    chunks.part_length[o * g..(o + 1) * g].copy_from_slice(&d.lengths[i * g..(i + 1) * g]);
+                }
+                chunks.segments.push(Segment {
+                    partition: partition.clone(),
+                    suffix,
+                    section: *section,
+                    statistics: d.statistics,
+                });
+            }
+        }
+        if let Some(o) = loaded.iter().position(|l| !l) {
+            return Err(bad(format!("Chunk {o} is in no chunk directory")));
+        }
+        Ok(self.chunks.get_or_init(|| chunks))
+    }
+
+    /// The table's name; `""` for the single unnamed table of a file.
+    pub fn name(&self) -> &str {
+        &self.def().name
+    }
+
+    /// The table's columns, in order.
+    pub fn columns(&self) -> &[Column] {
+        &self.columns
+    }
+
+    /// The table's indexes (spec 8), each once.
+    pub fn indexes(&self) -> Vec<Index> {
+        let mut out: Vec<Index> = Vec::new();
+        for ix in &self.def().indexes {
+            if !out.iter().any(|known| known.column == ix.column && known.kind == ix.kind) {
+                out.push(Index {
+                    column: ix.column.clone(),
+                    kind: ix.kind.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    /// The columns the table's rows are sorted by (spec 6.7); empty when it declares no order.
+    pub fn sorted_by(&self) -> &[String] {
+        &self.def().sorted_by
+    }
+
+    /// The table's rows, deleted rows left out.
+    pub fn row_count(&self) -> u64 {
+        self.def().row_count.saturating_sub(self.deleted.len() as u64)
+    }
+
+    fn position(&self, name: &str) -> Result<usize> {
+        self.columns
+            .iter()
+            .position(|c| c.name == name)
+            .ok_or_else(|| Error::Validation(format!("Unknown column '{name}'")))
+    }
+
+    /// A chunk's columns by position: `None` where `wanted` leaves a column out. A column group none of whose
+    /// columns is wanted is not read at all.
+    fn chunk(&self, chunks: &Chunks, ordinal: usize, wanted: &[bool]) -> Result<Vec<Option<Vec<Value>>>> {
+        let mut columns: Vec<Option<Vec<Value>>> = vec![None; self.columns.len()];
+        for (g, positions) in self.groups.iter().enumerate() {
+            let group_wanted: Vec<bool> = positions.iter().map(|p| wanted[*p]).collect();
+            if !group_wanted.contains(&true) {
+                continue;
+            }
+            let id = format!("{}/chunk/{ordinal}/{}", self.index, self.def().column_groups[g].name);
+            let raw = self.inner.section(chunks.part(ordinal, g), &id)?;
+            let defs: Vec<&ColumnDef> = positions.iter().map(|p| &self.defs[*p]).collect();
+            let decoded = decode_columnar(&raw, &defs, chunks.row_count[ordinal] as usize, ordinal as u64, &group_wanted)?;
+            for (position, values) in positions.iter().zip(decoded) {
+                columns[*position] = values;
+            }
+        }
+        Ok(columns)
+    }
+
+    /// The deleted rows among the row ids `start..end`, as a range of `self.deleted`.
+    fn deleted_in(&self, start: u64, end: u64) -> &[u64] {
+        let lo = self.deleted.partition_point(|id| *id < start);
+        let hi = self.deleted.partition_point(|id| *id < end);
+        &self.deleted[lo..hi.max(lo)]
+    }
+
+    /// Calls `each` with the rows a query selects, in file order (the last first with `reverse`), one chunk in
+    /// memory at a time. A row holds the columns `select` names, in that order.
+    fn scan(&self, query: &Query, only_count: bool, mut each: impl FnMut(Vec<Value>)) -> Result<()> {
+        let selected: Vec<usize> = match &query.select {
+            Some(names) if !only_count => names.iter().map(|name| self.position(name)).collect::<Result<_>>()?,
+            Some(_) => Vec::new(),
+            None if only_count => Vec::new(),
+            None => (0..self.columns.len()).collect(),
+        };
+        let filter = query.filter.as_ref().map(|f| Filter::compile(f, &self.columns)).transpose()?;
+        let mut wanted = vec![false; self.columns.len()];
+        for position in selected.iter().copied().chain(filter.iter().flat_map(Filter::columns)) {
+            wanted[position] = true;
+        }
+        let chunks = self.chunks()?;
+        let n = chunks.row_count.len();
+        let mut skip = query.offset;
+        let mut left = query.limit.unwrap_or(u64::MAX);
+        for step in 0..n {
+            if left == 0 {
+                break;
+            }
+            let o = if query.reverse { n - 1 - step } else { step };
+            let start = chunks.row_start[o];
+            let count = u64::from(chunks.row_count[o]);
+            let deleted = self.deleted_in(start, start + count);
+            if filter.is_none() {
+                // Without a filter every row that was not deleted matches: a whole chunk is passed over, or counted,
+                // without reading it.
+                let live = count.saturating_sub(deleted.len() as u64);
+                if skip >= live {
+                    skip -= live;
+                    continue;
+                }
+                if !wanted.contains(&true) {
+                    for _ in 0..(live - skip).min(left) {
+                        each(Vec::new());
+                        left -= 1;
+                    }
+                    skip = 0;
+                    continue;
+                }
+            }
+            let mut columns = self.chunk(chunks, o, &wanted)?;
+            for i in 0..count as usize {
+                let r = if query.reverse { count as usize - 1 - i } else { i };
+                if deleted.binary_search(&(start + r as u64)).is_ok() {
+                    continue;
+                }
+                if let Some(filter) = &filter {
+                    if !filter.matches(|position| columns[position].as_ref().map_or(&Value::Null, |values| &values[r])) {
+                        continue;
+                    }
+                }
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
+                // A row is read once, so its values are moved out of the chunk. A column selected twice is copied.
+                let mut row = Vec::with_capacity(selected.len());
+                for (k, position) in selected.iter().enumerate() {
+                    let values = columns[*position].as_mut().expect("a selected column was decoded");
+                    row.push(if selected[k + 1..].contains(position) {
+                        values[r].clone()
+                    } else {
+                        std::mem::replace(&mut values[r], Value::Null)
+                    });
+                }
+                each(row);
+                left -= 1;
+                if left == 0 {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Calls `each` with every row a query selects, in file order, and keeps none of them: one chunk of the table is
+    /// in memory at a time, however large the table is. A row holds the columns `select` names, in that order
+    /// (every column, in the table's order, without `select`).
+    pub fn for_each_row(&self, query: &Query, each: impl FnMut(Vec<Value>)) -> Result<()> {
+        self.scan(query, false, each)
+    }
+
+    /// The rows a query selects, in file order, all in memory. See [`Query`], and [`Table::for_each_row`] for a
+    /// large table.
+    pub fn rows(&self, query: &Query) -> Result<Rows> {
+        let columns: Vec<Column> = match &query.select {
+            Some(names) => names
+                .iter()
+                .map(|name| self.position(name).map(|p| self.columns[p].clone()))
+                .collect::<Result<_>>()?,
+            None => self.columns.clone(),
+        };
+        let mut rows = Vec::new();
+        self.scan(query, false, |row| rows.push(row))?;
+        Ok(Rows { columns, rows })
+    }
+
+    /// How many rows a filter selects; every row that was not deleted with `None`.
+    pub fn count(&self, filter: Option<&Json>) -> Result<u64> {
+        let Some(filter) = filter else { return Ok(self.row_count()) };
+        let mut count = 0;
+        self.scan(
+            &Query {
+                filter: Some(filter.clone()),
+                ..Query::default()
+            },
+            true,
+            |_| count += 1,
+        )?;
+        Ok(count)
+    }
+
+    /// One row by its number, from 0, with every column in the table's order. Row numbers count every row ever
+    /// written: a deleted row, or a number past the end, is [`Error::Validation`].
+    pub fn get(&self, row: u64) -> Result<Vec<Value>> {
+        if row >= self.def().row_count {
+            return Err(Error::Validation(format!("Row {row} is out of range")));
+        }
+        let chunks = self.chunks()?;
+        // Chunks are in row order (spec 6.3): the last one that starts at or before the row.
+        let after = chunks.row_start.partition_point(|start| *start <= row);
+        let o = after
+            .checked_sub(1)
+            .filter(|o| row - chunks.row_start[*o] < u64::from(chunks.row_count[*o]))
+            .ok_or_else(|| bad(format!("Row {row} is in no chunk")))?;
+        if self.deleted.binary_search(&row).is_ok() {
+            return Err(Error::Validation(format!("Row {row} was deleted")));
+        }
+        let r = (row - chunks.row_start[o]) as usize;
+        let columns = self.chunk(chunks, o, &vec![true; self.columns.len()])?;
+        Ok(columns
+            .into_iter()
+            .map(|values| values.map_or(Value::Null, |mut values| values.swap_remove(r)))
+            .collect())
+    }
+}

@@ -11,6 +11,10 @@ are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator) and `encrypted` (a key or a password, and what does not open a file). Both libraries run every case on
   every build. No code or file-format change.
+- **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
+  format, which the Python package and later languages will be built on. This first
+  part reads files that need no key and passes the 64 cases of the conformance suite's level `plain`, damaged files
+  included. Not published. The JavaScript and .NET libraries are unchanged and stay the reference.
 
 ### Fixed
 - **.NET: `Verify()` passed a file whose package settings cannot be read (#339).** A file whose package settings repeat
