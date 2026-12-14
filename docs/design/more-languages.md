@@ -289,4 +289,6 @@ and it tests the spec.
    joining the shared version number only when they pass every level? Recommended.
 7. **Names:** `jazmin` on PyPI and crates.io. Reserve them now with an empty first version, or wait for step 3?
    Reserving is the owner's action on each index.
+   **Decided (owner, 2026-12-14): reserve now.** The two placeholders (version 0.0.0, no code) are in
+   [packaging/name-placeholders](../../packaging/name-placeholders/README.md); the owner uploads them.
 8. **A read-only first Python release** is acceptable? Recommended: reading is what analysts need first.
