@@ -165,8 +165,9 @@ over-read or another kind of error.
 3. A case with an `op` your runner does not know fails: do not skip it.
 4. Say in your README which levels you pass.
 
-Both existing runners are short and can be used as a model: `js/test/conformance-helpers.js` (about 150 lines) and
-`dotnet/tests/Jazmin.Tests/ConformanceTests.cs`.
+The existing runners are short and can be used as a model: `js/test/conformance-helpers.js` (about 150 lines),
+`dotnet/tests/Jazmin.Tests/ConformanceTests.cs` and, for an implementation that passes one level so far,
+`rust/jazmin/tests/conformance.rs`.
 
 ## Where the expected results come from
 

@@ -1,0 +1,18 @@
+[package]
+name = "jazmin"
+version = "0.1.0"
+edition = "2021"
+description = "Reader for JAZMIN, a compact, indexed, optionally encrypted tabular file format. This version reads files with no key."
+license = "MIT"
+readme = "README.md"
+homepage = "https://jazmin.smithsoft.co.za/"
+repository = "https://github.com/SmithSoft-Studios/JAZMIN"
+keywords = ["jazmin", "file-format", "tabular", "columnar"]
+categories = ["encoding", "parser-implementations"]
+authors = ["SmithSoft Pty Ltd"]
+include = ["src/**", "README.md", "LICENSE", "Cargo.toml"]
+
+# The whole list of dependencies (docs/design/more-languages.md, decision 5): decompression only.
+[dependencies]
+brotli-decompressor = "6.4.2"
+miniz_oxide = "0.9.1"

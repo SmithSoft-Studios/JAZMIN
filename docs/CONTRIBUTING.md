@@ -18,6 +18,7 @@ dotnet/src/Jazmin  .NET library (no third-party dependencies)
 dotnet/tests/      xUnit tests (InteropTests reads AND writes spec/fixtures)
 dotnet/samples/    Runnable .NET examples used in the guide
 dotnet/bench/      Benchmark vs Newtonsoft.Json and System.Text.Json
+rust/jazmin/       Rust core for more languages: reads files with no key (see its README)
 ```
 
 ## Everyday commands
@@ -38,6 +39,10 @@ node examples/quickstart.mjs
 dotnet test                    # all tests (writes its interop files to a temp folder)
 JAZMIN_WRITE_FIXTURES=1 dotnet test   # also refresh spec/fixtures/dotnet-*.jzm (after format changes)
 dotnet run --project samples/Jazmin.Samples
+
+# Rust core (in rust/)
+cargo test --locked            # its tests and the conformance suite's levels it passes
+cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
 dotnet run -c Release -f net10.0 --project bench/Jazmin.Benchmarks
 ```
 

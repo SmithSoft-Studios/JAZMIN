@@ -131,6 +131,31 @@ jobs:
       - name: Pack, then install and run each package in a clean project
         run: bash .github/scripts/check-packages.sh dist
 
+  # The Rust core (docs/design/more-languages.md): its own tests, and the conformance suite's levels it passes, against
+  # the fixtures in the repository. The toolchain is fixed by rust/rust-toolchain.toml.
+  rust:
+    name: Rust core (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Format and lint
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests and the conformance suite
+        run: cargo test --locked
+      - name: Progress on the levels it does not pass yet (a report, not a check)
+        run: cargo test --locked --test conformance -- --ignored --nocapture
+
   # The next .NET release, while it is a preview: the .NET 10 build runs on the newer runtime, so problems show up
   # before it ships. It does not block pull requests.
   next-dotnet:

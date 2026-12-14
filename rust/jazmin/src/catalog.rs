@@ -1,0 +1,461 @@
+//! The catalog (spec 6): the header and the sections that say where the data is, as messages of `spec/jazmin.proto`.
+
+use crate::bytes::MAX_SAFE;
+use crate::error::{bad, Result};
+use crate::proto::read_message;
+use crate::value::Type;
+
+/// Columns may be nested this many levels below their column (spec 5.4).
+const MAX_NESTING_DEPTH: usize = 64;
+
+/// Where a section is: its offset and its length, envelope included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SectionRef {
+    pub offset: u64,
+    pub length: u32,
+}
+
+fn read_ref(buf: &[u8]) -> Result<SectionRef> {
+    let mut r = SectionRef { offset: 0, length: 0 };
+    read_message(buf, |f, v| {
+        match f {
+            1 => r.offset = v.num()?,
+            2 => r.length = v.num32()?,
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok(r)
+}
+
+/// A column as the catalog holds it.
+#[derive(Debug, Clone)]
+pub(crate) struct ColumnDef {
+    pub position: u64,
+    pub name: String,
+    pub column_type: Type,
+    pub required: bool,
+    pub description: String,
+    pub attributes: String,
+    pub fields: Vec<ColumnDef>,
+    pub item: Option<Box<ColumnDef>>,
+}
+
+fn read_column(buf: &[u8], depth: usize) -> Result<ColumnDef> {
+    if depth > MAX_NESTING_DEPTH {
+        return Err(bad(format!("Catalog: columns are nested more than {MAX_NESTING_DEPTH} levels deep")));
+    }
+    let mut c = ColumnDef {
+        position: 0,
+        name: String::new(),
+        column_type: Type::Bool,
+        required: false,
+        description: String::new(),
+        attributes: String::new(),
+        fields: Vec::new(),
+        item: None,
+    };
+    let mut column_type = None;
+    let mut unit = 0;
+    let mut has_fields = false;
+    read_message(buf, |f, v| {
+        match f {
+            1 => c.position = v.num()?,
+            2 => c.name = v.text()?,
+            3 => column_type = Type::from_id(v.num()?),
+            4 => c.required = v.num()? != 0,
+            5 => c.description = v.text()?,
+            6 => c.attributes = v.text()?,
+            7 => unit = v.num()?,
+            8 => {
+                has_fields = true;
+                c.fields.push(read_column(v.bytes()?, depth + 1)?);
+            }
+            9 => c.item = Some(Box::new(read_column(v.bytes()?, depth + 1)?)),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    c.column_type = column_type.ok_or_else(|| bad(format!("Catalog: column '{}' has an unknown type", c.name)))?;
+    if unit != 0 {
+        return Err(bad(format!("Catalog: column '{}' uses an unknown time unit", c.name)));
+    }
+    // Spec 5.4: a list has exactly its item, an object its fields (positions in order, names unique), nothing else.
+    let shaped = match c.column_type {
+        Type::List => c.item.is_some() && !has_fields,
+        Type::Object => {
+            c.item.is_none()
+                && !c.fields.is_empty()
+                && c.fields.iter().enumerate().all(|(i, f)| f.position == i as u64)
+                && c.fields.iter().enumerate().all(|(i, f)| c.fields[..i].iter().all(|g| g.name != f.name))
+        }
+        _ => c.item.is_none() && !has_fields,
+    };
+    if !shaped {
+        return Err(bad(format!("Catalog: column '{}' has an invalid structure", c.name)));
+    }
+    Ok(c)
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Partition {
+    pub id: Vec<u8>,
+    pub segments: Vec<SectionRef>,
+}
+
+fn read_partition(buf: &[u8]) -> Result<Partition> {
+    let mut p = Partition::default();
+    read_message(buf, |f, v| {
+        match f {
+            1 => p.id = v.bytes()?.to_vec(),
+            2 => p.segments.push(read_ref(v.bytes()?)?),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok(p)
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct IndexRef {
+    pub column: String,
+    pub kind: String,
+    pub section: SectionRef,
+    pub segment: u64,
+}
+
+fn read_index_ref(buf: &[u8]) -> Result<IndexRef> {
+    let mut column = String::new();
+    let mut kind = String::new();
+    let mut section = None;
+    let mut segment = 0;
+    read_message(buf, |f, v| {
+        match f {
+            1 => column = v.text()?,
+            2 => kind = v.text()?,
+            3 => section = Some(read_ref(v.bytes()?)?),
+            4 => segment = v.num()?,
+            _ => {}
+        }
+        Ok(())
+    })?;
+    let section = section.ok_or_else(|| bad(format!("Catalog: index on '{column}' has no section")))?;
+    Ok(IndexRef {
+        column,
+        kind,
+        section,
+        segment,
+    })
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ColumnGroup {
+    pub name: String,
+    pub columns: Vec<ColumnDef>,
+    pub column_count: u64,
+    pub definitions: Option<SectionRef>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TableDef {
+    pub name: String,
+    pub column_count: u64,
+    pub column_groups: Vec<ColumnGroup>,
+    pub sorted_by: Vec<String>,
+    pub row_count: u64,
+    pub deleted_count: u64,
+    pub chunk_count: u64,
+    pub partitions: Vec<Partition>,
+    pub partition_table: Option<SectionRef>,
+    pub indexes: Vec<IndexRef>,
+    pub deletes: Option<SectionRef>,
+}
+
+fn read_table(buf: &[u8]) -> Result<TableDef> {
+    let mut t = TableDef::default();
+    read_message(buf, |f, v| {
+        match f {
+            1 => t.name = v.text()?,
+            2 => t.column_count = v.num()?,
+            3 => {
+                let mut g = ColumnGroup::default();
+                read_message(v.bytes()?, |gf, gv| {
+                    match gf {
+                        1 => g.name = gv.text()?,
+                        2 => g.columns.push(read_column(gv.bytes()?, 0)?),
+                        3 => g.column_count = gv.num()?,
+                        4 => g.definitions = Some(read_ref(gv.bytes()?)?),
+                        _ => {}
+                    }
+                    Ok(())
+                })?;
+                t.column_groups.push(g);
+            }
+            4 => t.sorted_by.push(v.text()?),
+            5 => {
+                v.text()?; // partition_by: access-controlled files
+            }
+            6 => t.row_count = v.num()?,
+            7 => t.deleted_count = v.num()?,
+            8 => t.chunk_count = v.num()?,
+            9 => t.partitions.push(read_partition(v.bytes()?)?),
+            10 => t.partition_table = Some(read_ref(v.bytes()?)?),
+            11 => t.indexes.push(read_index_ref(v.bytes()?)?),
+            12 => t.deletes = Some(read_ref(v.bytes()?)?),
+            13 => {
+                // sort: the order with other text comparisons (spec 6.7). Its shape is checked; reading rows in file
+                // order does not use it.
+                read_message(v.bytes()?, |kf, kv| {
+                    match kf {
+                        1 => {
+                            kv.text()?;
+                        }
+                        2 | 3 => {
+                            kv.num()?;
+                        }
+                        _ => {}
+                    }
+                    Ok(())
+                })?;
+            }
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok(t)
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FilesInfo {
+    pub directories: Vec<SectionRef>,
+    pub package: String,
+    pub segment: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Header {
+    pub reader_features: Vec<String>,
+    pub writer_features: Vec<String>,
+    pub created: i64,
+    pub modified: i64,
+    pub append_count: u64,
+    pub metadata: String,
+    pub tables: Vec<TableDef>,
+    pub files: Option<FilesInfo>,
+    pub deltas: Vec<SectionRef>,
+}
+
+/// The header message (spec 6.1).
+pub(crate) fn decode_header(buf: &[u8]) -> Result<Header> {
+    let mut h = Header::default();
+    read_message(buf, |f, v| {
+        match f {
+            1 => h.reader_features.push(v.text()?),
+            2 => h.writer_features.push(v.text()?),
+            3 => h.created = v.int64()?,
+            4 => h.modified = v.int64()?,
+            5 => h.append_count = v.num()?,
+            6 => h.metadata = v.text()?,
+            7 => h.tables.push(read_table(v.bytes()?)?),
+            8 => {
+                v.bytes()?; // keyring: files with a key or password
+            }
+            9 => {
+                let mut files = FilesInfo::default();
+                read_message(v.bytes()?, |ff, fv| {
+                    match ff {
+                        1 => {
+                            let mut section = None;
+                            read_message(fv.bytes()?, |df, dv| {
+                                match df {
+                                    1 => {
+                                        dv.text()?;
+                                    }
+                                    2 => section = Some(read_ref(dv.bytes()?)?),
+                                    _ => {}
+                                }
+                                Ok(())
+                            })?;
+                            files.directories.push(section.ok_or_else(|| bad("Catalog: file directory without a section"))?);
+                        }
+                        2 => {
+                            fv.num()?;
+                        }
+                        3 => files.package = fv.text()?,
+                        4 => files.segment = fv.num()?,
+                        _ => {}
+                    }
+                    Ok(())
+                })?;
+                h.files = Some(files);
+            }
+            10 => {
+                v.bytes()?; // access: shared files
+            }
+            11 => h.deltas.push(read_ref(v.bytes()?)?),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    if h.tables.is_empty() {
+        return Err(bad("Catalog: the header lists no table"));
+    }
+    Ok(h)
+}
+
+/// A `PartitionTable` section (spec 6.3).
+pub(crate) fn decode_partition_table(buf: &[u8]) -> Result<Vec<Partition>> {
+    let mut partitions = Vec::new();
+    read_message(buf, |f, v| {
+        if f == 1 {
+            partitions.push(read_partition(v.bytes()?)?);
+        }
+        Ok(())
+    })?;
+    Ok(partitions)
+}
+
+/// A `Delta` section (spec 11.2): per table number, the partitions an append added or added segments to.
+pub(crate) fn decode_delta(buf: &[u8]) -> Result<Vec<(u64, Vec<Partition>)>> {
+    let mut tables = Vec::new();
+    read_message(buf, |f, v| {
+        if f == 1 {
+            let mut table = 0;
+            let mut partitions = Vec::new();
+            read_message(v.bytes()?, |tf, tv| {
+                match tf {
+                    1 => table = tv.num()?,
+                    2 => partitions.push(read_partition(tv.bytes()?)?),
+                    _ => {}
+                }
+                Ok(())
+            })?;
+            tables.push((table, partitions));
+        }
+        Ok(())
+    })?;
+    Ok(tables)
+}
+
+/// Numbers stored as differences (spec 6): the first as it is, each later one added to the one before.
+fn cumulative(values: &mut [u64]) -> Result<()> {
+    let mut total: u64 = 0;
+    for v in values.iter_mut() {
+        total = total
+            .checked_add(*v)
+            .filter(|t| *t <= MAX_SAFE)
+            .ok_or_else(|| bad("Catalog: value out of range"))?;
+        *v = total;
+    }
+    Ok(())
+}
+
+fn all_u32(values: Vec<u64>) -> Result<Vec<u32>> {
+    values
+        .into_iter()
+        .map(|v| u32::try_from(v).map_err(|_| bad("Catalog: value out of range")))
+        .collect()
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ChunkDirectory {
+    pub ordinals: Vec<u64>,
+    pub row_starts: Vec<u64>,
+    pub row_counts: Vec<u32>,
+    /// One part per column group per chunk, chunk by chunk.
+    pub offsets: Vec<u64>,
+    pub lengths: Vec<u32>,
+    /// The sections of the segment's statistics blocks.
+    pub statistics: Vec<SectionRef>,
+}
+
+/// A `ChunkDirectory` section (spec 6.3) of a table with `group_count` column groups.
+pub(crate) fn decode_chunk_directory(buf: &[u8], group_count: usize) -> Result<ChunkDirectory> {
+    let mut d = ChunkDirectory::default();
+    let mut row_counts = Vec::new();
+    let mut lengths = Vec::new();
+    read_message(buf, |f, v| {
+        match f {
+            1 => v.packed(&mut d.ordinals)?,
+            2 => v.packed(&mut d.row_starts)?,
+            3 => v.packed(&mut row_counts)?,
+            4 => v.packed(&mut d.offsets)?,
+            5 => v.packed(&mut lengths)?,
+            6 => {
+                v.bytes()?; // part digests: shared files
+            }
+            7 => {
+                let mut section = None;
+                read_message(v.bytes()?, |sf, sv| {
+                    match sf {
+                        1 => {
+                            let mut columns = Vec::new();
+                            sv.packed(&mut columns)?;
+                        }
+                        2 => section = Some(read_ref(sv.bytes()?)?),
+                        _ => {}
+                    }
+                    Ok(())
+                })?;
+                d.statistics.push(section.ok_or_else(|| bad("Catalog: statistics block without a section"))?);
+            }
+            _ => {}
+        }
+        Ok(())
+    })?;
+    cumulative(&mut d.ordinals)?;
+    cumulative(&mut d.row_starts)?;
+    cumulative(&mut d.offsets)?;
+    let n = d.ordinals.len();
+    let parts = n.checked_mul(group_count);
+    if d.row_starts.len() != n || row_counts.len() != n || Some(d.offsets.len()) != parts || Some(lengths.len()) != parts {
+        return Err(bad("Catalog: chunk directory lists are inconsistent"));
+    }
+    d.row_counts = all_u32(row_counts)?;
+    d.lengths = all_u32(lengths)?;
+    Ok(d)
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct IndexDirectory {
+    pub pages: Vec<SectionRef>,
+    pub nulls: Option<SectionRef>,
+}
+
+/// An `IndexDirectory` section (spec 8.1): where a sorted index's pages are.
+pub(crate) fn decode_index_directory(buf: &[u8]) -> Result<IndexDirectory> {
+    let mut firsts = 0usize;
+    let mut counts = Vec::new();
+    let mut offsets = Vec::new();
+    let mut lengths = Vec::new();
+    let mut nulls = None;
+    read_message(buf, |f, v| {
+        match f {
+            1 => {
+                v.bytes()?;
+                firsts += 1;
+            }
+            2 => v.packed(&mut counts)?,
+            3 => v.packed(&mut offsets)?,
+            4 => v.packed(&mut lengths)?,
+            5 => {
+                v.bytes()?; // page digests: shared files
+            }
+            6 => nulls = Some(read_ref(v.bytes()?)?),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    cumulative(&mut offsets)?;
+    if counts.len() != firsts || offsets.len() != firsts || lengths.len() != firsts {
+        return Err(bad("Catalog: index directory lists are inconsistent"));
+    }
+    if counts.iter().any(|c| *c > MAX_SAFE) {
+        return Err(bad("Catalog: value out of range"));
+    }
+    let lengths = all_u32(lengths)?;
+    Ok(IndexDirectory {
+        pages: offsets.iter().zip(lengths).map(|(&offset, length)| SectionRef { offset, length }).collect(),
+        nulls,
+    })
+}
