@@ -1,10 +1,10 @@
 # More languages: Python first, on one shared core, proved by a conformance suite
 
-Status: **decided by the owner on 2026-12-14, except the cryptography crates (decision 4).** Step 1: the
+Status: **decided by the owner on 2026-12-14** (the cryptography library, decision 4, included: aws-lc-rs). Step 1: the
 conformance suite is in [spec/conformance](../../spec/conformance/README.md), with the levels `plain`, `query` and
 `encrypted`, and both libraries pass it. Step 2 has started: the core in [rust/jazmin](../../rust/jazmin/README.md)
 passes the levels `plain` and `query` (by reading rows: it does not use indexes or chunk statistics yet). The level
-`encrypted` waits for decision 4. Task L-1 in [TASKS.md](../TASKS.md). Nothing
+`encrypted` is next. Task L-1 in [TASKS.md](../TASKS.md). Nothing
 here changes the file format, the JavaScript library or the .NET library.
 
 No figure for Rust or Python appears in this note, because nothing has been built or measured. Each step below says
@@ -278,9 +278,8 @@ and it tests the spec.
 
 ## Decisions for the owner
 
-Decided by the owner on 2026-12-14: **yes to 1, 2, 3, 5, 6 and 8**, and 7 as written under it. **Decision 4 is
-open**: it is made from a written comparison of the crates, which comes while the core is built for the levels that
-need no cryptography.
+Decided by the owner on 2026-12-14: **yes to 1, 2, 3, 5, 6 and 8**, and 7 as written under it. Decision 4 was made the same day, from a written
+comparison of the crates: see it below.
 
 1. **Python first, on a Rust core** (option A)? Recommended.
 2. **In this repository** (`rust/`, `python/`), not a new one? Recommended, so one CI run proves all three.
@@ -288,6 +287,7 @@ need no cryptography.
    it, before any Rust? Recommended.
 4. **Cryptography for the core:** agree that the core uses published, reviewed crates (there is no platform
    cryptography in Rust), chosen in a written comparison that you approve before use?
+   **Decided (owner, 2026-12-14): aws-lc-rs**, from the comparison in [core-cryptography.md](core-cryptography.md).
 5. **Dependencies for the core:** agree to a short, pinned list (cryptography and compression), as an exception to
    "no runtime dependencies"? The JavaScript and .NET libraries keep the rule unchanged.
 6. **Version numbers:** the core and the Python package start their own line at 0.1 and say which levels they pass,
