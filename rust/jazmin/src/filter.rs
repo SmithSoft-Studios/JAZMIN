@@ -3,14 +3,16 @@
 //!
 //! A chunk's statistics (spec 6.4) can show that none of its rows matches, or that every row does (spec 9.4): the
 //! reader then passes over the chunk, or counts it, without reading it. Every row that is read is still checked
-//! against the whole filter. This version does not use a file's indexes, or the statistics of the fields inside
-//! lists and objects.
+//! against the whole filter. A filter also says what a column's sorted index could be asked to narrow the rows
+//! (`Filter::narrow`). This version does not use trigram indexes, or the statistics of the fields inside lists and
+//! objects.
 
 use std::cmp::Ordering;
 
 use crate::bytes::ByteReader;
 use crate::decimal;
 use crate::error::{Error, Result};
+use crate::index::Lookup;
 use crate::json::Json;
 use crate::value::{Column, Type, Value, MAX_DATE_MS};
 
@@ -112,6 +114,45 @@ impl Filter {
     /// Whether a chunk's statistics prove that every one of its rows matches.
     pub(crate) fn must_match<'b>(&self, rows: u64, bounds_of: impl Fn(usize) -> Option<Bounds<'b>>) -> bool {
         must_match(&self.root, rows, &bounds_of)
+    }
+
+    /// What sorted indexes could be asked to narrow the rows to read (spec 9.4).
+    pub(crate) fn narrow(&self) -> Narrow {
+        narrow(&self.root)
+    }
+
+    /// Whether the rows sorted indexes give for this filter are exactly its rows, so that they can be counted
+    /// without being read: one condition, or ranges on one column, that an index answers with the comparison rows
+    /// are checked with. A value that is not a number (NaN) compares unlike other values, and is left to the rows.
+    pub(crate) fn answered_exactly(&self) -> bool {
+        let leaves: Vec<(usize, &Test)> = match &self.root {
+            Node::Leaf(position, test) => vec![(*position, test)],
+            Node::And(items) => items
+                .iter()
+                .map(|item| {
+                    if let Node::Leaf(position, test) = item {
+                        Some((*position, test))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Option<_>>()
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let number = |key: &Key| !matches!(key, Key::Float(v) if v.is_nan());
+        let exact = |test: &Test| match test {
+            Test::IsNull(_) => true,
+            Test::Compare(op, key) => *op != Op::Ne && number(key),
+            Test::In(keys) => keys.iter().all(number),
+            _ => false,
+        };
+        let range = |test: &Test| matches!(test, Test::Compare(Op::Gt | Op::Gte | Op::Lt | Op::Lte, _));
+        match leaves.as_slice() {
+            [] => false,
+            [(_, test)] => exact(test),
+            [(first, _), ..] => leaves.iter().all(|(position, test)| position == first && range(test) && exact(test)),
+        }
     }
 
     /// Whether a row matches: `value_of` gives the row's value in a column, by position.
@@ -433,6 +474,110 @@ pub(crate) fn parse_datetime(text: &str) -> Option<i64> {
     (ms.abs() <= MAX_DATE_MS).then_some(ms)
 }
 
+/// How sorted indexes could narrow a filter's rows (spec 9.4, step 1).
+#[derive(Debug)]
+pub(crate) enum Narrow {
+    /// Nothing an index can be asked: every row may match.
+    Unknown,
+    /// The rows this lookup gives, on the column at this position.
+    Lookup(usize, Lookup),
+    /// Rows that are in every part's answer. Any part may be left out: the rows are then narrowed less.
+    Both(Vec<Narrow>),
+    /// Rows that are in some part's answer: every part is needed.
+    Either(Vec<Narrow>),
+}
+
+fn narrow(node: &Node) -> Narrow {
+    let is_nan = |key: &Key| matches!(key, Key::Float(v) if v.is_nan());
+    match node {
+        Node::And(items) => {
+            let mut parts = Vec::new();
+            // The ranges on one column become one lookup between the tightest bounds.
+            type End = Option<(Key, bool)>;
+            let mut ranges: Vec<(usize, End, End)> = Vec::new();
+            for item in items {
+                match item {
+                    Node::Leaf(position, Test::Compare(op @ (Op::Gt | Op::Gte | Op::Lt | Op::Lte), key)) if !is_nan(key) => {
+                        let k = ranges.iter().position(|(p, ..)| p == position).unwrap_or_else(|| {
+                            ranges.push((*position, None, None));
+                            ranges.len() - 1
+                        });
+                        let (_, low, high) = &mut ranges[k];
+                        let inclusive = matches!(op, Op::Gte | Op::Lte);
+                        if matches!(op, Op::Gt | Op::Gte) {
+                            let tighter = low.as_ref().is_none_or(|(held, held_inclusive)| match compare(key, held) {
+                                Some(Ordering::Greater) => true,
+                                Some(Ordering::Equal) => *held_inclusive && !inclusive,
+                                _ => false,
+                            });
+                            if tighter {
+                                *low = Some((key.clone(), inclusive));
+                            }
+                        } else {
+                            let tighter = high.as_ref().is_none_or(|(held, held_inclusive)| match compare(key, held) {
+                                Some(Ordering::Less) => true,
+                                Some(Ordering::Equal) => *held_inclusive && !inclusive,
+                                _ => false,
+                            });
+                            if tighter {
+                                *high = Some((key.clone(), inclusive));
+                            }
+                        }
+                    }
+                    item => match narrow(item) {
+                        Narrow::Unknown => {}
+                        part => parts.push(part),
+                    },
+                }
+            }
+            parts.extend(
+                ranges
+                    .into_iter()
+                    .map(|(position, low, high)| Narrow::Lookup(position, Lookup::Range { low, high })),
+            );
+            if parts.is_empty() {
+                Narrow::Unknown
+            } else {
+                Narrow::Both(parts)
+            }
+        }
+        Node::Or(items) => {
+            let parts: Vec<Narrow> = items.iter().map(narrow).collect();
+            if parts.iter().any(|part| matches!(part, Narrow::Unknown)) {
+                Narrow::Unknown // a branch no index narrows: every row may match
+            } else {
+                Narrow::Either(parts)
+            }
+        }
+        Node::Not(_) | Node::Nested { .. } => Narrow::Unknown,
+        Node::Leaf(position, test) => {
+            let lookup = match test {
+                Test::IsNull(true) => Lookup::Nulls,
+                Test::Compare(Op::Ne, _) | Test::IsNull(false) => return Narrow::Unknown,
+                Test::Compare(_, key) if is_nan(key) => Lookup::Nothing,
+                Test::Compare(Op::Eq, key) => Lookup::Eq(key.clone()),
+                Test::Compare(Op::Gt | Op::Gte, key) => Lookup::Range {
+                    low: Some((key.clone(), !matches!(test, Test::Compare(Op::Gt, _)))),
+                    high: None,
+                },
+                Test::Compare(_, key) => Lookup::Range {
+                    low: None,
+                    high: Some((key.clone(), !matches!(test, Test::Compare(Op::Lt, _)))),
+                },
+                Test::In(keys) => {
+                    let mut values: Vec<Key> = keys.iter().filter(|key| !is_nan(key)).cloned().collect();
+                    values.sort_by(|a, b| compare(a, b).unwrap_or(Ordering::Equal));
+                    Lookup::In(values)
+                }
+                Test::StartsWith(text) => Lookup::Prefix(text.clone()),
+                // Searches inside text are a trigram index's to answer: not in this version.
+                Test::Contains(_) | Test::ContainsAnyCase(_) => return Narrow::Unknown,
+            };
+            Narrow::Lookup(*position, lookup)
+        }
+    }
+}
+
 /// A column's statistics in one chunk (spec 6.4).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Bounds<'b> {
@@ -471,7 +616,7 @@ pub(crate) fn bound(column_type: Type, bytes: &[u8]) -> Result<Option<Key>> {
 
 /// The order of two values of one type (spec 5.2): `None` for values with no order between them (a NaN), and for
 /// values of different types.
-fn compare(a: &Key, b: &Key) -> Option<Ordering> {
+pub(crate) fn compare(a: &Key, b: &Key) -> Option<Ordering> {
     match (a, b) {
         (Key::Bool(a), Key::Bool(b)) => Some(a.cmp(b)),
         (Key::Int(a), Key::Int(b)) | (Key::DateTime(a), Key::DateTime(b)) => Some(a.cmp(b)),

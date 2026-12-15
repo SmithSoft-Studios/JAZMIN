@@ -5,7 +5,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use crate::bytes::{crc32, u16_at, u32_at, u64_at, ByteReader, MAX_SAFE};
+use crate::bytes::{crc32, u16_at, u32_at, u64_at};
 use crate::catalog::{
     decode_chunk_directory, decode_delta, decode_header, decode_index_directory, decode_partition_table, decode_statistics, ColumnDef, Header, SectionRef,
     StatisticsBlock, TableDef,
@@ -13,7 +13,8 @@ use crate::catalog::{
 use crate::columnar::decode_columnar;
 use crate::crypto;
 use crate::error::{bad, Error, Result};
-use crate::filter::{bound, Bounds, Filter, Key};
+use crate::filter::{bound, Bounds, Filter, Key, Narrow};
+use crate::index::{decode_postings, intersect, SortedIndex};
 use crate::json::Json;
 use crate::keys::{self, FileKeys, Group};
 use crate::section::{decode_section, payload_length, Seal, ENVELOPE_SIZE};
@@ -671,33 +672,6 @@ fn file_directory(raw: &[u8]) -> Result<Vec<FileContent>> {
     Ok(contents)
 }
 
-/// A section of the kind that lists row ids (deleted rows): an encoding byte, a count, then the ids as differences.
-fn decode_postings(raw: &[u8], what: &str) -> Result<Vec<u64>> {
-    let mut r = ByteReader::new(raw);
-    let encoding = r.byte()?;
-    if encoding != 0 {
-        return Err(bad(format!("{what} uses encoding {encoding}, which this reader does not support")));
-    }
-    let count = r.var_uint()?;
-    // Each id takes at least one byte: a larger count is damage, caught before allocating for it.
-    if count > r.remaining() as u64 {
-        return Err(bad("Postings are truncated"));
-    }
-    let mut ids = Vec::with_capacity(count as usize);
-    let mut previous: u64 = 0;
-    for _ in 0..count {
-        previous = previous
-            .checked_add(r.var_uint()?)
-            .filter(|id| *id <= MAX_SAFE)
-            .ok_or_else(|| bad("A row id is out of range"))?;
-        ids.push(previous);
-    }
-    if !r.eof() {
-        return Err(bad(format!("{what} has trailing bytes")));
-    }
-    Ok(ids)
-}
-
 /// One segment of a partition's chunk directory, as the whole-file check needs it.
 struct Segment {
     partition: String,
@@ -784,8 +758,11 @@ pub struct Cursor {
     wanted: Vec<bool>,
     /// Every column of a row: what is read of a chunk whose rows all match, so that the filter is not asked.
     for_all: Vec<bool>,
+    /// The ids of the rows that may match, in order, when indexes narrowed the filter: only these rows are checked.
+    candidates: Option<Vec<u64>>,
     reverse: bool,
-    /// The chunks passed, the matching rows still to pass over, and the rows still to give.
+    /// The chunks passed (the candidates passed, with candidates), the matching rows still to pass over, and the
+    /// rows still to give.
     step: usize,
     skip: u64,
     left: u64,
@@ -814,7 +791,19 @@ pub struct Table {
     chunks: OnceLock<Chunks>,
     /// Each column's statistics, read the first time a filter names the column.
     stats: Vec<OnceLock<ColumnStats>>,
+    /// Each column's sorted index (`None` where an index would not help), found the first time a filter could use it.
+    sorted: Vec<OnceLock<Option<SortedIndex>>>,
 }
+
+/// The index lookups chosen for a filter, each with the index that answers it.
+enum Chosen<'a> {
+    Lookup(&'a SortedIndex, &'a crate::index::Lookup),
+    Both(Vec<Chosen<'a>>),
+    Either(Vec<Chosen<'a>>),
+}
+
+/// Index lookups this small are always made: the bytes are few, and no row is decoded for them.
+const SMALL_LOOKUP_BYTES: u64 = 8 * 1024;
 
 fn public_column(c: &ColumnDef) -> Result<Column> {
     let attributes = if c.attributes.is_empty() {
@@ -925,6 +914,7 @@ impl Table {
             defs,
             groups,
             stats: columns.iter().map(|_| OnceLock::new()).collect(),
+            sorted: columns.iter().map(|_| OnceLock::new()).collect(),
             columns,
             deleted,
             partitions,
@@ -1042,6 +1032,138 @@ impl Table {
             max: stats.max[ordinal].as_ref(),
             complete: stats.complete,
         })
+    }
+
+    /// A column's sorted index (spec 8.1), every segment of it: only the directories are read here. `None` when the
+    /// column has none, and for the column the table is sorted by, whose chunk statistics already find its rows.
+    fn sorted_index(&self, position: usize) -> Result<Option<&SortedIndex>> {
+        if let Some(index) = self.sorted[position].get() {
+            return Ok(index.as_ref());
+        }
+        let column = &self.columns[position];
+        let def = self.def();
+        let mut index = None;
+        if def.sorted_by.first() != Some(&column.name) {
+            let mut segments: Vec<_> = def.indexes.iter().filter(|ix| ix.kind == "sorted" && ix.column == column.name).collect();
+            segments.sort_by_key(|ix| ix.segment);
+            for ix in segments {
+                let id = match ix.segment {
+                    0 => format!("{}/index/{}/sorted", self.index, ix.column),
+                    segment => format!("{}/index/{}/sorted/{segment}", self.index, ix.column),
+                };
+                let directory = decode_index_directory(&self.inner.section(ix.section, &id, Group::Index)?)?;
+                let deltas = self.inner.header.reader_features.iter().any(|feature| feature == "index-deltas");
+                index.get_or_insert_with(|| SortedIndex::new(column.column_type, deltas)).add(id, directory)?;
+            }
+        }
+        Ok(self.sorted[position].get_or_init(|| index).as_ref())
+    }
+
+    /// The index lookups to make for a filter, and the bytes they read: those that cost no more than `budget`, the
+    /// cheapest first (spec 9.4). `None` when indexes cannot narrow the filter within the budget.
+    fn choose<'a>(&'a self, narrow: &'a Narrow, budget: u64) -> Result<Option<(u64, Chosen<'a>)>> {
+        Ok(match narrow {
+            Narrow::Unknown => None,
+            Narrow::Lookup(position, lookup) => self
+                .sorted_index(*position)?
+                .map(|index| (index.cost(lookup), Chosen::Lookup(index, lookup)))
+                .filter(|(cost, _)| *cost <= budget),
+            Narrow::Both(parts) => {
+                let mut usable = Vec::new();
+                for part in parts {
+                    usable.extend(self.choose(part, budget)?);
+                }
+                usable.sort_by_key(|(cost, _)| *cost);
+                let mut total = 0u64;
+                let mut chosen = Vec::new();
+                for (cost, part) in usable {
+                    if total + cost > budget {
+                        break;
+                    }
+                    total += cost;
+                    chosen.push(part);
+                }
+                (!chosen.is_empty()).then_some((total, Chosen::Both(chosen)))
+            }
+            Narrow::Either(parts) => {
+                let mut total = 0u64;
+                let mut chosen = Vec::with_capacity(parts.len());
+                for part in parts {
+                    // A branch no index narrows: every row may match.
+                    let Some((cost, part)) = self.choose(part, budget)? else { return Ok(None) };
+                    total += cost;
+                    chosen.push(part);
+                }
+                (total <= budget).then_some((total, Chosen::Either(chosen)))
+            }
+        })
+    }
+
+    /// The ids of the rows the chosen lookups give, in order.
+    fn lookup_rows(&self, chosen: &Chosen) -> Result<Vec<u64>> {
+        Ok(match chosen {
+            Chosen::Lookup(index, lookup) => index.rows(lookup, &|id, section| self.inner.section(section, id, Group::Index))?,
+            Chosen::Both(parts) => {
+                let mut rows: Option<Vec<u64>> = None;
+                for part in parts {
+                    if rows.as_ref().is_some_and(Vec::is_empty) {
+                        break;
+                    }
+                    let more = self.lookup_rows(part)?;
+                    rows = Some(match rows {
+                        Some(rows) => intersect(&rows, &more),
+                        None => more,
+                    });
+                }
+                rows.unwrap_or_default()
+            }
+            Chosen::Either(parts) => {
+                let mut rows = Vec::new();
+                for part in parts {
+                    rows.extend(self.lookup_rows(part)?);
+                }
+                rows.sort_unstable();
+                rows.dedup();
+                rows
+            }
+        })
+    }
+
+    /// The ids of the rows that may match a filter, in order, when its indexes can narrow them for less than reading
+    /// the chunks would cost; `None` to read the chunks. Index lookups are weighed against what a scan would read:
+    /// the chunks that statistics do not rule out. Small lookups are always made; costlier ones only while they read
+    /// less than those chunks, less one (an index's answer still reads at least one chunk). Rows are kept only in
+    /// the chunks a scan would read: nowhere else can a row match.
+    fn candidates(&self, filter: &Filter) -> Result<Option<Vec<u64>>> {
+        let narrow = filter.narrow();
+        if matches!(narrow, Narrow::Unknown) {
+            return Ok(None);
+        }
+        let chunks = self.chunks()?;
+        let n = chunks.row_count.len();
+        let mut in_scan = vec![false; n];
+        let (mut scan_bytes, mut smallest) = (0u64, u64::MAX);
+        for (o, scanned) in in_scan.iter_mut().enumerate() {
+            if filter.may_match(u64::from(chunks.row_count[o]), |position| self.bounds(position, o)) {
+                *scanned = true;
+                let bytes: u64 = (0..chunks.groups).map(|g| u64::from(chunks.part(o, g).length)).sum();
+                scan_bytes += bytes;
+                smallest = smallest.min(bytes);
+            }
+        }
+        let budget = if smallest == u64::MAX { 0 } else { scan_bytes - smallest };
+        let Some((_, chosen)) = self.choose(&narrow, budget.max(SMALL_LOOKUP_BYTES))? else {
+            return Ok(None);
+        };
+        let mut rows = self.lookup_rows(&chosen)?;
+        rows.retain(|id| {
+            chunks
+                .row_start
+                .partition_point(|start| start <= id)
+                .checked_sub(1)
+                .is_some_and(|o| in_scan[o] && id - chunks.row_start[o] < u64::from(chunks.row_count[o]))
+        });
+        Ok(Some(rows))
     }
 
     /// The table's name; `""` for the single unnamed table of a file.
@@ -1168,6 +1290,10 @@ impl Table {
                 self.column_stats(position)?;
             }
         }
+        let candidates = match &filter {
+            Some(filter) => self.candidates(filter)?,
+            None => None,
+        };
         Ok(Cursor {
             columns: selected.iter().map(|p| self.columns[*p].clone()).collect(),
             selected,
@@ -1176,6 +1302,7 @@ impl Table {
             for_rows,
             wanted,
             for_all,
+            candidates,
             reverse: query.reverse,
             step: 0,
             skip: query.offset,
@@ -1200,26 +1327,54 @@ impl Table {
             for_rows,
             wanted,
             for_all,
+            candidates,
             reverse,
             step,
             skip,
             left,
             ..
         } = cursor;
-        let (selected, filter, for_filter, for_rows, wanted, for_all, reverse) =
-            (&*selected, &*filter, &*for_filter, &*for_rows, &*wanted, &*for_all, *reverse);
+        let (selected, filter, for_filter, for_rows, wanted, for_all, candidates, reverse) =
+            (&*selected, &*filter, &*for_filter, &*for_rows, &*wanted, &*for_all, &*candidates, *reverse);
         let chunks = self.chunks()?;
         let n = chunks.row_count.len();
-        while *step < n && *left > 0 {
-            let o = if reverse { n - 1 - *step } else { *step };
-            *step += 1;
+        while *left > 0 {
+            // The next chunk: the one that holds the next candidates, with those of them it holds; or the next in turn.
+            let (o, among) = match candidates {
+                Some(ids) => {
+                    let rest = if reverse { &ids[..ids.len() - *step] } else { &ids[*step..] };
+                    let Some(id) = (if reverse { rest.last() } else { rest.first() }) else {
+                        break;
+                    };
+                    // Candidates are kept only when a chunk holds them, so one starts at or before this id.
+                    let o = chunks.row_start.partition_point(|start| start <= id) - 1;
+                    let (from, end) = (chunks.row_start[o], chunks.row_start[o] + u64::from(chunks.row_count[o]));
+                    let run = if reverse {
+                        &rest[rest.partition_point(|id| *id < from)..]
+                    } else {
+                        &rest[..rest.partition_point(|id| *id < end)]
+                    };
+                    *step += run.len();
+                    let mut among = vec![false; chunks.row_count[o] as usize];
+                    for id in run {
+                        among[(id - from) as usize] = true;
+                    }
+                    (o, Some(among))
+                }
+                None if *step >= n => break,
+                None => {
+                    *step += 1;
+                    (if reverse { n - *step } else { *step - 1 }, None)
+                }
+            };
             let start = chunks.row_start[o];
             let count = u64::from(chunks.row_count[o]);
             let deleted = self.deleted_in(start, start + count);
             // What the chunk's statistics prove (spec 9.4): that no row matches, so the chunk is passed over; or that
-            // every row does, so the filter need not be asked.
+            // every row does, so the filter need not be asked. With candidates, only they are checked.
             let every_row = match filter {
                 None => true,
+                Some(_) if among.is_some() => false,
                 Some(filter) => {
                     let bounds_of = |position| self.bounds(position, o);
                     if !filter.may_match(count, bounds_of) {
@@ -1251,14 +1406,14 @@ impl Table {
             let parts = self.chunk_parts(chunks, o, if every_row { for_all } else { wanted })?;
             let mut columns: Vec<Option<Vec<Value>>> = vec![None; self.columns.len()];
             if filter.is_some() {
-                self.decode_parts(&parts, rows, o, for_filter, None, &mut columns)?;
+                self.decode_parts(&parts, rows, o, for_filter, among.as_deref(), &mut columns)?;
             }
             // The rows of this chunk to give.
             let mut keep = vec![false; rows];
             let mut taken = 0u64;
             for i in 0..rows {
                 let r = if reverse { rows - 1 - i } else { i };
-                if deleted.binary_search(&(start + r as u64)).is_ok() {
+                if among.as_ref().is_some_and(|among| !among[r]) || deleted.binary_search(&(start + r as u64)).is_ok() {
                     continue;
                 }
                 if let Some(filter) = filter {
@@ -1335,15 +1490,19 @@ impl Table {
     /// How many rows a filter selects; every row that was not deleted with `None`.
     pub fn count(&self, filter: Option<&Json>) -> Result<u64> {
         let Some(filter) = filter else { return Ok(self.row_count()) };
+        let query = Query {
+            filter: Some(filter.clone()),
+            ..Query::default()
+        };
+        let mut cursor = self.start(&query, true)?;
+        // The rows an index gave are the filter's rows exactly: they are counted without being read.
+        if let (Some(ids), Some(filter)) = (&cursor.candidates, &cursor.filter) {
+            if filter.answered_exactly() {
+                return Ok(ids.iter().filter(|id| self.deleted.binary_search(id).is_err()).count() as u64);
+            }
+        }
         let mut count = 0;
-        self.scan(
-            &Query {
-                filter: Some(filter.clone()),
-                ..Query::default()
-            },
-            true,
-            |_| count += 1,
-        )?;
+        while self.step(&mut cursor, &mut |_| count += 1)? {}
         Ok(count)
     }
 

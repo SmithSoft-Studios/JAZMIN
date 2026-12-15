@@ -25,8 +25,16 @@ A file this version does not handle (one shared with access keys) is refused wit
 **A filter reads only the chunks that may hold its rows.** Each chunk of a table keeps the lowest and highest value
 and the number of nulls of every column (spec 6.4). A chunk whose figures show that no row can match is passed over
 without being read, and one whose figures show that every row matches is counted, or passed over for an offset,
-without being read. Every row that is read is still checked against the whole filter. This version does not use a
-file's indexes yet, or the statistics of the fields inside lists and objects.
+without being read.
+
+**A sorted index finds the rows of a value** (spec 8.1): `eq`, `in`, the ranges, `startsWith` and `isNull` on a column
+that has one. Only the index's directory and the pages that can hold the values are read, and then only the chunks
+with rows the index named. Lookups are chosen by cost, as the other libraries choose them: a lookup is made when it
+reads less than the chunks it would save, and the conditions of an `and` are narrowed cheapest first. A count that
+one lookup answers exactly reads no chunk at all.
+
+Every row that is read is still checked against the whole filter. This version does not use trigram indexes yet
+(`contains`, `icontains`), or the statistics of the fields inside lists and objects.
 
 ## Use
 
@@ -136,6 +144,8 @@ cd rust
 cargo run --release --example read_all -- ../big.jzm                                           # every row
 cargo run --release --example read_all -- ../big.jzm '{"country":"ZA","score":{"gt":100}}'     # the rows of a filter
 cargo run --release --example read_all -- ../big.jzm '{"id":{"gte":150000,"lt":150100}}'       # rows of one chunk
+node rust/bench/make-file.mjs big-ix.jzm 200000 indexes   # the same rows, with sorted indexes on four columns
+cargo run --release --example read_all -- ../big-ix.jzm '{"name":{"startsWith":"Person 1999"}}'   # an index lookup
 ```
 
 The example prints the time and, on Linux, the most memory the process held. To see where the time goes on Linux:
@@ -147,10 +157,12 @@ first, and the other columns only for the rows that match (text is not checked o
 rest); a page of rows, or one row by its number, is built the same way; a chunk whose statistics rule it out is not
 read, and only the statistics of the filter's own columns are loaded.
 
-Known and not done yet: a file's indexes are not used, so a filter on a column whose values are spread over the
-whole table (an unsorted one, or a search in text) still reads every chunk; a range on the column a table is sorted
-by checks each chunk's statistics in turn, not by binary search; the statistics of fields inside lists and objects
-are not used; lists and objects are decoded for every row of a chunk.
+Known and not done yet: trigram indexes are not used, so a search inside text (`contains`, `icontains`) reads every
+chunk; a chunk is read and decompressed whole for one row an index named, so values that are in every chunk cost as
+much as a scan (a group of columns is one section: reading less of it needs a format change); an index page is read
+again by the next lookup, none is kept; a range on the column a table is sorted by checks each chunk's statistics in
+turn, not by binary search; the statistics of fields inside lists and objects are not used; lists and objects are
+decoded for every row of a chunk.
 
 ## Working on it
 
