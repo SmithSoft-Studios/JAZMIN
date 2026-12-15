@@ -379,6 +379,45 @@ fn all_u32(values: Vec<u64>) -> Result<Vec<u32>> {
         .collect()
 }
 
+/// A statistics block of a directory segment (spec 6.4): the columns it covers, by position, and its section.
+#[derive(Debug, Clone)]
+pub(crate) struct StatisticsBlock {
+    pub columns: Vec<u64>,
+    pub section: SectionRef,
+}
+
+/// A column's statistics in a `Statistics` section (spec 6.4): one entry per chunk of the segment. A bound is in
+/// key-form bytes (spec 6.5), and empty when there is none.
+#[derive(Debug, Default)]
+pub(crate) struct ColumnStatistics<'a> {
+    pub null_counts: Vec<u64>,
+    pub min: Vec<&'a [u8]>,
+    pub max: Vec<&'a [u8]>,
+}
+
+/// A `Statistics` section: its columns, in the order of the block that points to it. The statistics of the fields
+/// inside lists and objects (`leaves`) are not read by this version.
+pub(crate) fn decode_statistics(buf: &[u8]) -> Result<Vec<ColumnStatistics<'_>>> {
+    let mut columns = Vec::new();
+    read_message(buf, |f, v| {
+        if f == 1 {
+            let mut c = ColumnStatistics::default();
+            read_message(v.bytes()?, |cf, cv| {
+                match cf {
+                    1 => cv.packed(&mut c.null_counts)?,
+                    2 => c.min.push(cv.bytes()?),
+                    3 => c.max.push(cv.bytes()?),
+                    _ => {}
+                }
+                Ok(())
+            })?;
+            columns.push(c);
+        }
+        Ok(())
+    })?;
+    Ok(columns)
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ChunkDirectory {
     pub ordinals: Vec<u64>,
@@ -387,8 +426,8 @@ pub(crate) struct ChunkDirectory {
     /// One part per column group per chunk, chunk by chunk.
     pub offsets: Vec<u64>,
     pub lengths: Vec<u32>,
-    /// The sections of the segment's statistics blocks.
-    pub statistics: Vec<SectionRef>,
+    /// The segment's statistics blocks (spec 6.4).
+    pub statistics: Vec<StatisticsBlock>,
 }
 
 /// A `ChunkDirectory` section (spec 6.3) of a table with `group_count` column groups.
@@ -408,18 +447,19 @@ pub(crate) fn decode_chunk_directory(buf: &[u8], group_count: usize) -> Result<C
             }
             7 => {
                 let mut section = None;
+                let mut columns = Vec::new();
                 read_message(v.bytes()?, |sf, sv| {
                     match sf {
-                        1 => {
-                            let mut columns = Vec::new();
-                            sv.packed(&mut columns)?;
-                        }
+                        1 => sv.packed(&mut columns)?,
                         2 => section = Some(read_ref(sv.bytes()?)?),
                         _ => {}
                     }
                     Ok(())
                 })?;
-                d.statistics.push(section.ok_or_else(|| bad("Catalog: statistics block without a section"))?);
+                d.statistics.push(StatisticsBlock {
+                    columns,
+                    section: section.ok_or_else(|| bad("Catalog: statistics block without a section"))?,
+                });
             }
             _ => {}
         }

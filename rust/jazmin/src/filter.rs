@@ -1,11 +1,14 @@
 //! Filters (spec 9): the whole language. A filter is checked against the table's columns once (an unknown column, an
 //! unknown operator or an operator that does not fit the column's type is a validation error), then against each row.
 //!
-//! This version answers every filter by reading rows: it does not use a file's indexes or chunk statistics yet, so
-//! it gives the right rows but reads more of the file than the other libraries do.
+//! A chunk's statistics (spec 6.4) can show that none of its rows matches, or that every row does (spec 9.4): the
+//! reader then passes over the chunk, or counts it, without reading it. Every row that is read is still checked
+//! against the whole filter. This version does not use a file's indexes, or the statistics of the fields inside
+//! lists and objects.
 
 use std::cmp::Ordering;
 
+use crate::bytes::ByteReader;
 use crate::decimal;
 use crate::error::{Error, Result};
 use crate::json::Json;
@@ -23,7 +26,7 @@ enum Op {
 
 /// A filter's value, converted to the column's type (spec 9.2).
 #[derive(Debug, Clone, PartialEq)]
-enum Key {
+pub(crate) enum Key {
     Bool(bool),
     Int(i64),
     Float(f64),
@@ -98,6 +101,17 @@ impl Filter {
         let mut found = Vec::new();
         walk(&self.root, &mut found);
         found
+    }
+
+    /// Whether a chunk of `rows` rows may hold a row that matches: `false` only when its statistics prove that none
+    /// does. `bounds_of` gives a column's statistics in the chunk, by position, or `None` when the file keeps none.
+    pub(crate) fn may_match<'b>(&self, rows: u64, bounds_of: impl Fn(usize) -> Option<Bounds<'b>>) -> bool {
+        may_match(&self.root, rows, &bounds_of)
+    }
+
+    /// Whether a chunk's statistics prove that every one of its rows matches.
+    pub(crate) fn must_match<'b>(&self, rows: u64, bounds_of: impl Fn(usize) -> Option<Bounds<'b>>) -> bool {
+        must_match(&self.root, rows, &bounds_of)
     }
 
     /// Whether a row matches: `value_of` gives the row's value in a column, by position.
@@ -417,6 +431,128 @@ pub(crate) fn parse_datetime(text: &str) -> Option<i64> {
         ms += ((hour * 60 + minute - offset_minutes) * 60 + second) * 1000 + millis;
     }
     (ms.abs() <= MAX_DATE_MS).then_some(ms)
+}
+
+/// A column's statistics in one chunk (spec 6.4).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Bounds<'b> {
+    /// How many of the chunk's cells are null.
+    pub nulls: u64,
+    /// The bounds of the cells that are not null; `None` when the file gives none. A text's lower bound may be the
+    /// start of the lowest text only, which is still a lower bound.
+    pub min: Option<&'b Key>,
+    pub max: Option<&'b Key>,
+    /// Whether every cell that is not null lies within the bounds: not so for a float column, whose statistics leave
+    /// out the values that are not numbers (NaN).
+    pub complete: bool,
+}
+
+/// A bound of a column's statistics, from its key-form bytes (spec 6.5). `None` for no bound, and for a type that
+/// has no order.
+pub(crate) fn bound(column_type: Type, bytes: &[u8]) -> Result<Option<Key>> {
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let mut r = ByteReader::new(bytes);
+    Ok(Some(match column_type {
+        Type::Bool => Key::Bool(r.byte()? != 0),
+        Type::Int => Key::Int(r.var_int()?),
+        Type::DateTime => Key::DateTime(r.var_int()?),
+        Type::Float => Key::Float(r.f64()?),
+        Type::Decimal => Key::Decimal(decimal::read_decimal(&mut r)?),
+        Type::String => Key::Text(
+            std::str::from_utf8(bytes)
+                .map_err(|_| Error::Format("Statistics hold text that is not UTF-8".into()))?
+                .to_string(),
+        ),
+        Type::Binary | Type::Json | Type::List | Type::Object => return Ok(None),
+    }))
+}
+
+/// The order of two values of one type (spec 5.2): `None` for values with no order between them (a NaN), and for
+/// values of different types.
+fn compare(a: &Key, b: &Key) -> Option<Ordering> {
+    match (a, b) {
+        (Key::Bool(a), Key::Bool(b)) => Some(a.cmp(b)),
+        (Key::Int(a), Key::Int(b)) | (Key::DateTime(a), Key::DateTime(b)) => Some(a.cmp(b)),
+        (Key::Float(a), Key::Float(b)) => a.partial_cmp(b),
+        (Key::Text(a), Key::Text(b)) => Some(if a == b { Ordering::Equal } else { a.encode_utf16().cmp(b.encode_utf16()) }),
+        (Key::Decimal(a), Key::Decimal(b)) => Some(decimal::compare_text(a, b)),
+        _ => None,
+    }
+}
+
+/// Whether statistics leave it possible that `value` is at or above the lower bound and at or below the upper one.
+fn may_hold(value: &Key, bounds: &Bounds) -> bool {
+    bounds.min.is_none_or(|min| compare(value, min) != Some(Ordering::Less)) && bounds.max.is_none_or(|max| compare(value, max) != Some(Ordering::Greater))
+}
+
+fn may_match<'b>(node: &Node, rows: u64, bounds_of: &dyn Fn(usize) -> Option<Bounds<'b>>) -> bool {
+    match node {
+        Node::And(items) => items.iter().all(|item| may_match(item, rows, bounds_of)),
+        Node::Or(items) => items.iter().any(|item| may_match(item, rows, bounds_of)),
+        // Statistics cannot prove that every row matches a condition's opposite this way; `must_match` asks that.
+        Node::Not(_) => true,
+        // A list or object that is null matches no `any`, `all` or `match`.
+        Node::Nested { position, .. } => bounds_of(*position).is_none_or(|bounds| bounds.nulls < rows),
+        Node::Leaf(position, test) => {
+            let Some(bounds) = bounds_of(*position) else { return true };
+            if let Test::IsNull(wanted) = test {
+                return if *wanted { bounds.nulls > 0 } else { bounds.nulls < rows };
+            }
+            if bounds.nulls >= rows {
+                return false; // every cell is null, and a null matches no other operator
+            }
+            // A comparison that has no answer (a NaN) proves nothing: the chunk is read.
+            match test {
+                Test::Compare(Op::Eq, key) => may_hold(key, &bounds),
+                Test::In(keys) => keys.iter().any(|key| may_hold(key, &bounds)),
+                Test::Compare(Op::Gt, key) => bounds
+                    .max
+                    .is_none_or(|max| !matches!(compare(max, key), Some(Ordering::Less | Ordering::Equal))),
+                Test::Compare(Op::Gte, key) => bounds.max.is_none_or(|max| compare(max, key) != Some(Ordering::Less)),
+                Test::Compare(Op::Lt, key) => bounds
+                    .min
+                    .is_none_or(|min| !matches!(compare(min, key), Some(Ordering::Greater | Ordering::Equal))),
+                Test::Compare(Op::Lte, key) => bounds.min.is_none_or(|min| compare(min, key) != Some(Ordering::Greater)),
+                // Not equal, and the searches in text: bounds do not show that no cell matches.
+                _ => true,
+            }
+        }
+    }
+}
+
+fn must_match<'b>(node: &Node, rows: u64, bounds_of: &dyn Fn(usize) -> Option<Bounds<'b>>) -> bool {
+    match node {
+        Node::And(items) => items.iter().all(|item| must_match(item, rows, bounds_of)),
+        Node::Or(items) => items.iter().any(|item| must_match(item, rows, bounds_of)),
+        Node::Not(item) => !may_match(item, rows, bounds_of),
+        // Statistics bound values, not whether every list has an item that matches.
+        Node::Nested { .. } => false,
+        Node::Leaf(position, test) => {
+            let Some(bounds) = bounds_of(*position).filter(|bounds| bounds.complete) else {
+                return false;
+            };
+            if let Test::IsNull(wanted) = test {
+                return if *wanted { bounds.nulls == rows } else { bounds.nulls == 0 };
+            }
+            let (Some(min), Some(max)) = (bounds.min, bounds.max) else { return false };
+            if bounds.nulls != 0 {
+                return false;
+            }
+            let (less, equal, greater) = (Some(Ordering::Less), Some(Ordering::Equal), Some(Ordering::Greater));
+            match test {
+                Test::Compare(Op::Eq, key) => compare(min, key) == equal && compare(max, key) == equal,
+                Test::Compare(Op::Ne, key) => compare(max, key) == less || compare(min, key) == greater,
+                Test::In(keys) => compare(min, max) == equal && keys.iter().any(|key| compare(min, key) == equal),
+                Test::Compare(Op::Gt, key) => compare(min, key) == greater,
+                Test::Compare(Op::Gte, key) => matches!(compare(min, key), Some(Ordering::Greater | Ordering::Equal)),
+                Test::Compare(Op::Lt, key) => compare(max, key) == less,
+                Test::Compare(Op::Lte, key) => matches!(compare(max, key), Some(Ordering::Less | Ordering::Equal)),
+                _ => false, // the searches in text: statistics cannot prove a match
+            }
+        }
+    }
 }
 
 fn evaluate<'v>(node: &Node, value_of: &dyn Fn(usize) -> &'v Value) -> bool {
