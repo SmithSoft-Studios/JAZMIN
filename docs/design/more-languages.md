@@ -3,7 +3,7 @@
 Status: **decided by the owner on 2026-12-14** (the cryptography library, decision 4, included: aws-lc-rs). Step 1: the
 conformance suite is in [spec/conformance](../../spec/conformance/README.md), with the levels `plain`, `query` and
 `encrypted`, and both libraries pass it. Step 2 has started: the core in [rust/jazmin](../../rust/jazmin/README.md)
-passes the levels `plain`, `query` (by reading rows: it does not use indexes or chunk statistics yet) and
+passes the levels `plain`, `query` (with chunk statistics; it does not use indexes yet) and
 `encrypted`. The Python package, [python](../../python/README.md), reads through the core and passes the same levels;
 it is not released yet. Task L-1 in [TASKS.md](../TASKS.md). Nothing
 here changes the file format, the JavaScript library or the .NET library.

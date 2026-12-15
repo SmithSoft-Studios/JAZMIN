@@ -402,3 +402,185 @@ fn a_cursor_gives_the_rows_a_chunk_at_a_time() {
         Err(Error::Validation(_))
     ));
 }
+
+/// The order of two cells of one column, as the format orders them (spec 5.2); `None` when either is null.
+fn cell_order(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
+    match (a, b) {
+        (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
+        (Value::Int(a), Value::Int(b)) | (Value::DateTime(a), Value::DateTime(b)) => Some(a.cmp(b)),
+        (Value::Float(a), Value::Float(b)) => a.partial_cmp(b),
+        (Value::String(a), Value::String(b)) => Some(a.encode_utf16().cmp(b.encode_utf16())),
+        // The fixtures' decimals have few digits: a float holds them exactly enough to order them.
+        (Value::Decimal(a), Value::Decimal(b)) => a.parse::<f64>().unwrap().partial_cmp(&b.parse::<f64>().unwrap()),
+        _ => None,
+    }
+}
+
+/// A cell as a filter's value.
+fn cell_json(value: &Value) -> Option<String> {
+    Some(match value {
+        Value::Bool(v) => v.to_string(),
+        Value::Int(v) | Value::DateTime(v) => v.to_string(),
+        Value::Float(v) if v.is_finite() => format!("{v:?}"),
+        Value::Decimal(v) => format!("\"{v}\""),
+        Value::String(v) => {
+            let mut text = String::from("\"");
+            for c in v.chars() {
+                match c {
+                    '"' | '\\' => text.extend(['\\', c]),
+                    c if (c as u32) < 0x20 => text.push_str(&format!("\\u{:04x}", c as u32)),
+                    c => text.push(c),
+                }
+            }
+            text + "\""
+        }
+        _ => return None,
+    })
+}
+
+#[test]
+fn chunk_statistics_never_change_what_a_filter_selects() {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    let mut filters = 0;
+    for file in [
+        "js-plain.jzm",
+        "dotnet-plain.jzm",
+        "js-appended.jzm",
+        "dotnet-appended.jzm",
+        "js-brotli.jzm",
+        "dotnet-paged-compact.jzm",
+    ] {
+        let table = Reader::open_path(fixture(file)).unwrap().table(None).unwrap();
+        let all = table.rows(&Query::default()).unwrap();
+        let ids: Vec<usize> = (0..all.rows.len()).collect();
+        for (c, column) in all.columns.iter().enumerate() {
+            // Values to compare with: the first and the last cell, and some between, so that a value falls at the
+            // start, the end and the middle of chunks.
+            let samples: Vec<&Value> = all.rows.iter().step_by(61).chain(all.rows.last()).map(|row| &row[c]).collect();
+            type Expected<'a> = Box<dyn Fn(&Value) -> bool + 'a>;
+            let mut checks: Vec<(String, Expected)> = vec![
+                (format!(r#"{{"{}":{{"isNull":true}}}}"#, column.name), Box::new(|v| *v == Value::Null)),
+                (format!(r#"{{"{}":{{"isNull":false}}}}"#, column.name), Box::new(|v| *v != Value::Null)),
+            ];
+            for (k, sample) in samples.iter().copied().enumerate() {
+                let Some(json) = cell_json(sample) else { continue };
+                type Holds = fn(Option<std::cmp::Ordering>) -> bool;
+                let operators: [(&str, Holds); 6] = [
+                    ("eq", |o| o == Some(Equal)),
+                    ("ne", |o| o.is_some_and(|o| o != Equal)),
+                    ("gt", |o| o == Some(Greater)),
+                    ("gte", |o| matches!(o, Some(Greater | Equal))),
+                    ("lt", |o| o == Some(Less)),
+                    ("lte", |o| matches!(o, Some(Less | Equal))),
+                ];
+                for (operator, holds) in operators {
+                    let name = &column.name;
+                    checks.push((
+                        format!(r#"{{"{name}":{{"{operator}":{json}}}}}"#),
+                        Box::new(move |v| holds(cell_order(v, sample))),
+                    ));
+                    checks.push((
+                        format!(r#"{{"not":{{"{name}":{{"{operator}":{json}}}}}}}"#),
+                        Box::new(move |v| !holds(cell_order(v, sample))),
+                    ));
+                }
+                // Two values at once, and a range between two samples.
+                let other = samples[(k + 3) % samples.len()];
+                if let Some(other_json) = cell_json(other) {
+                    checks.push((
+                        format!(r#"{{"{}":{{"in":[{json},{other_json}]}}}}"#, column.name),
+                        Box::new(move |v| cell_order(v, sample) == Some(Equal) || cell_order(v, other) == Some(Equal)),
+                    ));
+                    checks.push((
+                        format!(r#"{{"{}":{{"gte":{json},"lt":{other_json}}}}}"#, column.name),
+                        Box::new(move |v| matches!(cell_order(v, sample), Some(Greater | Equal)) && cell_order(v, other) == Some(Less)),
+                    ));
+                }
+            }
+            for (filter, expected) in checks {
+                filters += 1;
+                let wanted: Vec<usize> = ids.iter().copied().filter(|i| expected(&all.rows[*i][c])).collect();
+                let query = Query {
+                    filter: Some(Json::parse(&filter).unwrap_or_else(|| panic!("{filter}"))),
+                    ..Query::default()
+                };
+                let rows = |query: &Query| table.rows(query).unwrap_or_else(|e| panic!("{file} {filter}: {e}")).rows;
+                assert!(rows(&query).iter().eq(wanted.iter().map(|i| &all.rows[*i])), "{file} {filter}");
+                assert_eq!(table.count(query.filter.as_ref()).unwrap(), wanted.len() as u64, "{file} {filter}: count");
+                // A page from the end, and another column than the filter's.
+                let other = (c + 1) % all.columns.len();
+                let page = Query {
+                    select: Some(vec![all.columns[other].name.clone()]),
+                    offset: 5,
+                    limit: Some(70),
+                    reverse: true,
+                    ..query.clone()
+                };
+                assert!(
+                    rows(&page)
+                        .iter()
+                        .map(|row| &row[0])
+                        .eq(wanted.iter().rev().skip(5).take(70).map(|i| &all.rows[*i][other])),
+                    "{file} {filter}: a page"
+                );
+            }
+        }
+    }
+    assert!(filters > 3000, "only {filters} filters were checked");
+}
+
+/// Bytes in memory that count what is read of them.
+struct Counted {
+    bytes: Vec<u8>,
+    read: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl jazmin::Source for Counted {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        self.read.fetch_add(buf.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        self.bytes.read_at(offset, buf)
+    }
+}
+
+#[test]
+fn a_filter_reads_only_the_chunks_that_may_hold_its_rows() {
+    use jazmin::Source;
+    use std::sync::atomic::Ordering::Relaxed;
+    let read = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let source = Counted {
+        bytes: bytes("js-plain.jzm"),
+        read: read.clone(),
+    };
+    assert!(!source.is_empty());
+    let table = Reader::open(source).unwrap().table(None).unwrap();
+    let query = |filter: &str| Query {
+        filter: Json::parse(filter),
+        ..Query::default()
+    };
+    // The bytes a call reads, after the table's chunk directory and the id column's statistics are in memory.
+    table.count(Some(&Json::parse(r#"{"id":{"lt":0}}"#).unwrap())).unwrap();
+    let cost = |call: &mut dyn FnMut() -> u64| {
+        let before = read.load(Relaxed);
+        let rows = call();
+        (rows, read.load(Relaxed) - before)
+    };
+    let (rows, everything) = cost(&mut || table.rows(&Query::default()).unwrap().rows.len() as u64);
+    assert_eq!(rows, 500);
+    // The file has 8 chunks, in the order of id: ten rows of one chunk.
+    let (rows, few) = cost(&mut || table.rows(&query(r#"{"id":{"gte":300,"lt":310}}"#)).unwrap().rows.len() as u64);
+    assert_eq!(rows, 10);
+    assert!(few * 4 < everything, "{few} of {everything} bytes were read for ten rows of one chunk");
+    // Rows that no chunk can hold: nothing is read.
+    let (rows, none) = cost(&mut || table.rows(&query(r#"{"id":{"lt":-5}}"#)).unwrap().rows.len() as u64);
+    assert_eq!((rows, none), (0, 0));
+    // A filter that every row meets is counted from the statistics, and so are whole chunks of a range.
+    let (rows, counted) = cost(&mut || table.count(Some(&Json::parse(r#"{"id":{"gte":0}}"#).unwrap())).unwrap());
+    assert_eq!((rows, counted), (500, 0));
+    let (rows, counted) = cost(&mut || table.count(Some(&Json::parse(r#"{"id":{"gte":300}}"#).unwrap())).unwrap());
+    assert_eq!(rows, 200);
+    assert!(counted * 4 < everything, "{counted} of {everything} bytes were read to count rows from 300");
+}

@@ -7,17 +7,18 @@ use std::sync::{Arc, OnceLock};
 
 use crate::bytes::{crc32, u16_at, u32_at, u64_at, ByteReader, MAX_SAFE};
 use crate::catalog::{
-    decode_chunk_directory, decode_delta, decode_header, decode_index_directory, decode_partition_table, ColumnDef, Header, SectionRef, TableDef,
+    decode_chunk_directory, decode_delta, decode_header, decode_index_directory, decode_partition_table, decode_statistics, ColumnDef, Header, SectionRef,
+    StatisticsBlock, TableDef,
 };
 use crate::columnar::decode_columnar;
 use crate::crypto;
 use crate::error::{bad, Error, Result};
-use crate::filter::Filter;
+use crate::filter::{bound, Bounds, Filter, Key};
 use crate::json::Json;
 use crate::keys::{self, FileKeys, Group};
 use crate::section::{decode_section, payload_length, Seal, ENVELOPE_SIZE};
 use crate::source::{FileSource, Source};
-use crate::value::{Column, Value};
+use crate::value::{Column, Type, Value};
 
 const PREAMBLE_SIZE: u64 = 64;
 const TRAILER_SIZE: u64 = 44;
@@ -429,7 +430,7 @@ impl Reader {
                     format!("{t}/dir/{}{}", segment.partition, segment.suffix),
                     KeyedBy::Group(Group::Data),
                 )?;
-                for (b, r) in segment.statistics.iter().enumerate() {
+                for (b, r) in segment.statistics.iter().map(|block| &block.section).enumerate() {
                     add(
                         *r,
                         format!("{t}/stats/{}/{b}{}", segment.partition, segment.suffix),
@@ -703,7 +704,20 @@ struct Segment {
     /// `/<k>` for the segments an append wrote; empty for the first.
     suffix: String,
     section: SectionRef,
-    statistics: Vec<SectionRef>,
+    /// The ordinals of the segment's chunks, in its order.
+    ordinals: Vec<usize>,
+    statistics: Vec<StatisticsBlock>,
+}
+
+/// A column's statistics by chunk ordinal (spec 6.4), for the chunks whose segment keeps them (`known`).
+#[derive(Debug)]
+struct ColumnStats {
+    known: Vec<bool>,
+    nulls: Vec<u64>,
+    min: Vec<Option<Key>>,
+    max: Vec<Option<Key>>,
+    /// Whether the bounds cover every value that is not null: see [`Bounds::complete`].
+    complete: bool,
 }
 
 /// Where a table's chunks are, by ordinal.
@@ -768,6 +782,8 @@ pub struct Cursor {
     for_filter: Vec<bool>,
     for_rows: Vec<bool>,
     wanted: Vec<bool>,
+    /// Every column of a row: what is read of a chunk whose rows all match, so that the filter is not asked.
+    for_all: Vec<bool>,
     reverse: bool,
     /// The chunks passed, the matching rows still to pass over, and the rows still to give.
     step: usize,
@@ -796,6 +812,8 @@ pub struct Table {
     /// Each partition's id as text and its directory segments, oldest first.
     partitions: Vec<(String, Vec<SectionRef>)>,
     chunks: OnceLock<Chunks>,
+    /// Each column's statistics, read the first time a filter names the column.
+    stats: Vec<OnceLock<ColumnStats>>,
 }
 
 fn public_column(c: &ColumnDef) -> Result<Column> {
@@ -905,8 +923,9 @@ impl Table {
             inner,
             index,
             defs,
-            columns,
             groups,
+            stats: columns.iter().map(|_| OnceLock::new()).collect(),
+            columns,
             deleted,
             partitions,
             chunks: OnceLock::new(),
@@ -940,12 +959,14 @@ impl Table {
                     &self.inner.section(*section, &format!("{}/dir/{partition}{suffix}", self.index), Group::Data)?,
                     g,
                 )?;
+                let mut ordinals = Vec::with_capacity(d.ordinals.len());
                 for (i, ordinal) in d.ordinals.iter().enumerate() {
                     let o = usize::try_from(*ordinal)
                         .ok()
                         .filter(|o| *o < n && !loaded[*o])
                         .ok_or_else(|| bad("Chunk ordinals are inconsistent"))?;
                     loaded[o] = true;
+                    ordinals.push(o);
                     chunks.row_start[o] = d.row_starts[i];
                     chunks.row_count[o] = d.row_counts[i];
                     chunks.part_offset[o * g..(o + 1) * g].copy_from_slice(&d.offsets[i * g..(i + 1) * g]);
@@ -955,6 +976,7 @@ impl Table {
                     partition: partition.clone(),
                     suffix,
                     section: *section,
+                    ordinals,
                     statistics: d.statistics,
                 });
             }
@@ -963,6 +985,63 @@ impl Table {
             return Err(bad(format!("Chunk {o} is in no chunk directory")));
         }
         Ok(self.chunks.get_or_init(|| chunks))
+    }
+
+    /// A column's statistics for every chunk (spec 6.4), read the first time they are asked for. A segment's block
+    /// is read only when it covers the column, so a filter costs the statistics of its own columns.
+    fn column_stats(&self, position: usize) -> Result<&ColumnStats> {
+        if let Some(stats) = self.stats[position].get() {
+            return Ok(stats);
+        }
+        let chunks = self.chunks()?;
+        let n = chunks.row_count.len();
+        let column_type = self.columns[position].column_type;
+        let mut stats = ColumnStats {
+            known: vec![false; n],
+            nulls: vec![0; n],
+            min: vec![None; n],
+            max: vec![None; n],
+            complete: column_type != Type::Float,
+        };
+        for segment in &chunks.segments {
+            for (b, block) in segment.statistics.iter().enumerate() {
+                let Some(k) = block.columns.iter().position(|c| *c == position as u64) else {
+                    continue;
+                };
+                if block.columns.iter().any(|c| *c >= self.columns.len() as u64) {
+                    return Err(bad("Statistics block lists unknown columns"));
+                }
+                let id = format!("{}/stats/{}/{b}{}", self.index, segment.partition, segment.suffix);
+                let raw = self.inner.section(block.section, &id, Group::Data)?;
+                let entries = decode_statistics(&raw)?;
+                if entries.len() != block.columns.len() {
+                    return Err(bad("Statistics block does not match its columns"));
+                }
+                let entry = &entries[k];
+                let count = segment.ordinals.len();
+                if entry.null_counts.len() != count || entry.min.len() != count || entry.max.len() != count {
+                    return Err(bad("Statistics do not match the chunk directory"));
+                }
+                for (i, o) in segment.ordinals.iter().enumerate() {
+                    stats.known[*o] = true;
+                    stats.nulls[*o] = entry.null_counts[i];
+                    stats.min[*o] = bound(column_type, entry.min[i])?;
+                    stats.max[*o] = bound(column_type, entry.max[i])?;
+                }
+            }
+        }
+        Ok(self.stats[position].get_or_init(|| stats))
+    }
+
+    /// A column's statistics in one chunk, when they were read and the chunk's segment keeps them.
+    fn bounds(&self, position: usize, ordinal: usize) -> Option<Bounds<'_>> {
+        let stats = self.stats[position].get().filter(|stats| stats.known[ordinal])?;
+        Some(Bounds {
+            nulls: stats.nulls[ordinal],
+            min: stats.min[ordinal].as_ref(),
+            max: stats.max[ordinal].as_ref(),
+            complete: stats.complete,
+        })
     }
 
     /// The table's name; `""` for the single unnamed table of a file.
@@ -1079,6 +1158,16 @@ impl Table {
             for_rows[*position] = !for_filter[*position];
         }
         let wanted: Vec<bool> = for_filter.iter().zip(&for_rows).map(|(a, b)| *a || *b).collect();
+        let mut for_all = vec![false; self.columns.len()];
+        for position in &selected {
+            for_all[*position] = true;
+        }
+        // The statistics of the filter's columns: they may show that a chunk need not be read (spec 9.4).
+        for (position, named) in for_filter.iter().enumerate() {
+            if *named {
+                self.column_stats(position)?;
+            }
+        }
         Ok(Cursor {
             columns: selected.iter().map(|p| self.columns[*p].clone()).collect(),
             selected,
@@ -1086,6 +1175,7 @@ impl Table {
             for_filter,
             for_rows,
             wanted,
+            for_all,
             reverse: query.reverse,
             step: 0,
             skip: query.offset,
@@ -1109,13 +1199,15 @@ impl Table {
             for_filter,
             for_rows,
             wanted,
+            for_all,
             reverse,
             step,
             skip,
             left,
             ..
         } = cursor;
-        let (selected, filter, for_filter, for_rows, wanted, reverse) = (&*selected, &*filter, &*for_filter, &*for_rows, &*wanted, *reverse);
+        let (selected, filter, for_filter, for_rows, wanted, for_all, reverse) =
+            (&*selected, &*filter, &*for_filter, &*for_rows, &*wanted, &*for_all, *reverse);
         let chunks = self.chunks()?;
         let n = chunks.row_count.len();
         while *step < n && *left > 0 {
@@ -1124,15 +1216,27 @@ impl Table {
             let start = chunks.row_start[o];
             let count = u64::from(chunks.row_count[o]);
             let deleted = self.deleted_in(start, start + count);
-            if filter.is_none() {
-                // Without a filter every row that was not deleted matches: a whole chunk is passed over, or counted,
-                // without reading it.
+            // What the chunk's statistics prove (spec 9.4): that no row matches, so the chunk is passed over; or that
+            // every row does, so the filter need not be asked.
+            let every_row = match filter {
+                None => true,
+                Some(filter) => {
+                    let bounds_of = |position| self.bounds(position, o);
+                    if !filter.may_match(count, bounds_of) {
+                        continue;
+                    }
+                    filter.must_match(count, bounds_of)
+                }
+            };
+            if every_row {
+                // Every row that was not deleted matches: a whole chunk is passed over, or counted, without reading
+                // it.
                 let live = count.saturating_sub(deleted.len() as u64);
                 if *skip >= live {
                     *skip -= live;
                     continue;
                 }
-                if !wanted.contains(&true) {
+                if selected.is_empty() {
                     let given = (live - *skip).min(*left);
                     *left -= given;
                     *skip = 0;
@@ -1143,7 +1247,8 @@ impl Table {
                 }
             }
             let rows = count as usize;
-            let parts = self.chunk_parts(chunks, o, wanted)?;
+            let filter = filter.as_ref().filter(|_| !every_row);
+            let parts = self.chunk_parts(chunks, o, if every_row { for_all } else { wanted })?;
             let mut columns: Vec<Option<Vec<Value>>> = vec![None; self.columns.len()];
             if filter.is_some() {
                 self.decode_parts(&parts, rows, o, for_filter, None, &mut columns)?;
@@ -1175,7 +1280,7 @@ impl Table {
                 continue;
             }
             *left -= taken;
-            self.decode_parts(&parts, rows, o, for_rows, Some(&keep), &mut columns)?;
+            self.decode_parts(&parts, rows, o, if every_row { for_all } else { for_rows }, Some(&keep), &mut columns)?;
             for i in 0..rows {
                 let r = if reverse { rows - 1 - i } else { i };
                 if !keep[r] {

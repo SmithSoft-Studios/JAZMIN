@@ -22,8 +22,11 @@ implementation runs against the shared fixtures.
 A file this version does not handle (one shared with access keys) is refused with an error that says so
 (`Error::Unsupported`), never answered wrongly.
 
-**Filters are answered by reading rows.** This version does not use a file's indexes or chunk statistics yet: a
-filter gives the right rows, one chunk in memory at a time, but every chunk of the table is read.
+**A filter reads only the chunks that may hold its rows.** Each chunk of a table keeps the lowest and highest value
+and the number of nulls of every column (spec 6.4). A chunk whose figures show that no row can match is passed over
+without being read, and one whose figures show that every row matches is counted, or passed over for an offset,
+without being read. Every row that is read is still checked against the whole filter. This version does not use a
+file's indexes yet, or the statistics of the fields inside lists and objects.
 
 ## Use
 
@@ -132,6 +135,7 @@ node rust/bench/make-file.mjs big-key.jzm 200000 key   # the same, encrypted wit
 cd rust
 cargo run --release --example read_all -- ../big.jzm                                           # every row
 cargo run --release --example read_all -- ../big.jzm '{"country":"ZA","score":{"gt":100}}'     # the rows of a filter
+cargo run --release --example read_all -- ../big.jzm '{"id":{"gte":150000,"lt":150100}}'       # rows of one chunk
 ```
 
 The example prints the time and, on Linux, the most memory the process held. To see where the time goes on Linux:
@@ -140,10 +144,13 @@ build with `CARGO_PROFILE_RELEASE_DEBUG=1`, then `perf record -g target/release/
 
 What a reader does to stay small and fast: one chunk of a table in memory at a time; a filter's columns are decoded
 first, and the other columns only for the rows that match (text is not checked or copied, JSON not parsed, for the
-rest); a page of rows, or one row by its number, is built the same way.
+rest); a page of rows, or one row by its number, is built the same way; a chunk whose statistics rule it out is not
+read, and only the statistics of the filter's own columns are loaded.
 
-Known and not done yet: a file's indexes and chunk statistics are not used, so a filter reads every chunk; lists and
-objects are decoded for every row of a chunk.
+Known and not done yet: a file's indexes are not used, so a filter on a column whose values are spread over the
+whole table (an unsorted one, or a search in text) still reads every chunk; a range on the column a table is sorted
+by checks each chunk's statistics in turn, not by binary search; the statistics of fields inside lists and objects
+are not used; lists and objects are decoded for every row of a chunk.
 
 ## Working on it
 
