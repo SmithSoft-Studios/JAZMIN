@@ -6062,6 +6062,14 @@ A token that is mistyped, or is another file's, raises `JazminKeyError`. To chec
 now, for example in a test of a key that expires, give `now`, a `datetime` with a time zone:
 `jazmin.open(path, key=key, now=datetime(2030, 1, 1, tzinfo=timezone.utc))`.
 
+**A key that expires keeps a record of its last use** (section 18; from the release after 0.2.0), as in JavaScript
+and .NET: one small file for the file and the key, in a folder of the user's own
+(`%LOCALAPPDATA%\Jazmin\access-state` on Windows, `~/.jazmin/access-state` elsewhere). The three libraries share
+the folder and the form of the record. When the computer's clock is more than five minutes behind the key's last
+use, or the record was changed, the file is refused with `JazminAccessExpiredError`. A key that does not expire
+keeps no record. `access_state="some/folder"` keeps the records elsewhere, for example for a service that runs as
+a user with no home folder; `access_state=False` keeps none, and then a clock set back is not noticed.
+
 ### 27.3 Filters
 
 A filter is the filter language of [section 8.1](#81-filter-language-reference) as a dict, so a filter written for

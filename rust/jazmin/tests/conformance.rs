@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use jazmin::{datetime_text, Column, Error, Json, OpenOptions, Query, Reader, Table, Type, Value};
+use jazmin::{datetime_text, AccessState, Column, Error, Json, OpenOptions, Query, Reader, Table, Type, Value};
 
 /// The levels of the suite this library passes. `the_levels_this_library_passes` fails if any of their cases fails.
 const LEVELS: [&str; 5] = ["plain", "query", "encrypted", "shared", "files"];
@@ -269,6 +269,8 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
         password: secret("password"),
         unlock_token: secret("unlockToken"),
         now,
+        // The suite only reads: no record of a key's last use is kept (spec/conformance/README.md, "The clock").
+        access_state: AccessState::Off,
     };
     let reader = Reader::open_path_with(spec().join("fixtures").join(file), &options)?;
     let table = reader.table(case.get("table").map(|t| t.as_str().expect("table is a name")))?;

@@ -168,7 +168,9 @@ class Opening(unittest.TestCase):
         token = tokens["js-access.jzm"]["carol"]
         with self.assertRaises(jazmin.JazminUnlockRequiredError):
             jazmin.open(shared, key=SECRETS["carol"])
-        with jazmin.open(shared, key=SECRETS["carol"], unlock_token=token) as carol, jazmin.open(shared, key=SECRETS["erin"]) as erin:
+        # access_state=False: these opens keep no record of the key's last use (the next test is about the record).
+        quiet = {"access_state": False}
+        with jazmin.open(shared, key=SECRETS["carol"], unlock_token=token, **quiet) as carol, jazmin.open(shared, key=SECRETS["erin"], **quiet) as erin:
             self.assertEqual(carol.row_count, 500)
             self.assertEqual(list(carol), list(erin))
         for wrong in (tokens["js-regrouped-access.jzm"]["carol"], token[:-1], "jzu1-AAAA", ""):
@@ -177,7 +179,7 @@ class Opening(unittest.TestCase):
             self.assertNotIsInstance(raised.exception, jazmin.JazminUnlockRequiredError)
         # The clock: a key opens the file up to the moment it expires, and the time must say where it is.
         last = datetime(2099, 1, 1, tzinfo=timezone.utc)
-        for who, more in (("erin", {}), ("carol", {"unlock_token": token})):
+        for who, more in (("erin", quiet), ("carol", {"unlock_token": token, **quiet})):
             with jazmin.open(shared, key=SECRETS[who], now=last, **more) as reader:
                 self.assertEqual(reader.row_count, 500)
             with self.assertRaises(jazmin.JazminAccessExpiredError):
@@ -189,6 +191,41 @@ class Opening(unittest.TestCase):
         for not_a_time in (datetime(2099, 1, 1), "2099-01-01T00:00:00Z", 0):
             with self.assertRaises(TypeError):
                 jazmin.open(shared, key=SECRETS["erin"], now=not_a_time)
+
+    def test_a_key_that_expires_records_its_last_use(self):
+        # Spec 7.7, check 3: the record is one small file for the file and the key, in the folder given. A clock
+        # set back by more than five minutes since the last use is refused, and so is a record that was changed.
+        shared = FIXTURES / "js-access.jzm"
+        start = datetime(2098, 1, 1, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "records"
+
+            def use(who, now, state=folder):
+                jazmin.open(shared, key=SECRETS[who], now=now, access_state=state).close()
+
+            use("bob", start)  # a key that does not expire keeps no record
+            self.assertFalse(folder.exists())
+            use("erin", start)
+            (record,) = folder.iterdir()
+            self.assertEqual(record.name, "8d9ab708ab9967451502eb2f08054285.e0703e848ad7379b.json")
+            self.assertEqual(json.loads(record.read_text())["lastSeen"], 4039372800000)
+            use("erin", start + timedelta(minutes=10), str(folder))  # a folder as text
+            use("erin", start + timedelta(minutes=5))
+            with self.assertRaises(jazmin.JazminAccessExpiredError) as raised:
+                use("erin", start + timedelta(minutes=4))
+            self.assertIn("Clock rollback", str(raised.exception))
+            use("erin", start + timedelta(minutes=4), False)  # no record: not noticed
+            # The record the JavaScript library writes for this key at the moment it expires.
+            use("erin", datetime(2099, 1, 1, tzinfo=timezone.utc))
+            written = '{"lastSeen":4070908800000,"mac":"e24b6b78a387922e528bccaad366e8aefb6d1721fe93b9246a840d5a953f46c2"}'
+            self.assertEqual(record.read_text(), written)
+            record.write_text(written.replace("4070908800000", "1000"))
+            with self.assertRaises(jazmin.JazminAccessExpiredError) as raised:
+                use("erin", start)
+            self.assertIn("was modified", str(raised.exception))
+            for not_a_folder in (True, 1, b"records"):
+                with self.assertRaises(TypeError):
+                    use("erin", start, not_a_folder)
 
     def test_a_secret_is_not_in_an_error_or_a_repr(self):
         wrong = "jzk1-" + "A" * 47

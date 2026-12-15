@@ -43,6 +43,7 @@ mod section;
 mod source;
 mod value;
 
+pub use access::AccessState;
 pub use error::{Error, Result};
 pub use files::EmbeddedFile;
 pub use json::Json;

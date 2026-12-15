@@ -6,7 +6,7 @@
 
 use std::num::NonZeroU32;
 
-use aws_lc_rs::{aead, agreement, constant_time, digest, hkdf, pbkdf2, signature};
+use aws_lc_rs::{aead, agreement, constant_time, digest, hkdf, hmac, pbkdf2, signature};
 
 pub(crate) const KEY_SIZE: usize = 32;
 const NONCE_SIZE: usize = 12;
@@ -37,6 +37,14 @@ impl Drop for Secret {
         self.0.fill(0);
         std::hint::black_box(&self.0);
     }
+}
+
+/// HMAC-SHA256 of `message` under `key`.
+pub(crate) fn hmac_sha256(key: &Secret, message: &[u8]) -> [u8; 32] {
+    let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key.bytes()), message);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(tag.as_ref());
+    out
 }
 
 /// SHA-256 of the parts, one after the other.

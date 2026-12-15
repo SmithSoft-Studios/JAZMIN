@@ -1,7 +1,7 @@
 import os
 from collections.abc import Iterator, Sequence
 from datetime import datetime
-from typing import Any, Optional, Union, final
+from typing import Any, Literal, Optional, Union, final
 
 __version__: str
 __all__ = [
@@ -107,8 +107,11 @@ def open(
     table: Optional[str] = None,
     unlock_token: Optional[str] = None,
     now: Optional[datetime] = None,
+    access_state: Union[str, "os.PathLike[str]", Literal[False], None] = None,
 ) -> Reader:
     """Opens a file by its path, or from its bytes, and one of its tables (the first without `table`).
 
     An online access key also needs `unlock_token` (`jzu1-...`), from the file owner's key service. `now` is the
-    time a key that expires is checked against (a datetime with a time zone): the system clock when not given."""
+    time a key that expires is checked against (a datetime with a time zone): the system clock when not given.
+    A key that expires keeps a record of when it last opened the file; `access_state` is the folder for it (by
+    default one of the user's own), or False to keep none."""

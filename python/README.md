@@ -88,6 +88,9 @@ reader = jazmin.open("locked.jzm", password="correct horse")
 reader = jazmin.open("shared.jzm", key=access_key_text)
 # An online key also needs its unlock token ("jzu1-...") from the owner's key service. After 0.2.0.
 reader = jazmin.open("shared.jzm", key=access_key_text, unlock_token=token_text)
+# A key that expires records when it last opened the file, in ~/.jazmin/access-state (on Windows:
+# %LOCALAPPDATA%\Jazmin\access-state), as the JavaScript and .NET libraries do: a clock set back is refused.
+# access_state="folder" keeps the records elsewhere; access_state=False keeps none. After 0.2.0.
 
 # A file with several tables.
 with jazmin.open("shop.jzm", table="orders") as orders:

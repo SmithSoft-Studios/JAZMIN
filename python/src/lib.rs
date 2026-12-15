@@ -14,7 +14,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
 use ::jazmin as core;
-use core::{Column, Cursor, Json, OpenOptions, Query, Table, Type, Value};
+use core::{AccessState, Column, Cursor, Json, OpenOptions, Query, Table, Type, Value};
 
 pyo3::create_exception!(
     jazmin,
@@ -684,9 +684,13 @@ impl Reader {
 /// `key` is the file's key as text (`jzk1-...`, or an access key `jza1-...`), `password` its password: give the
 /// one the file was written with. An online access key also needs `unlock_token` (`jzu1-...`), which the file
 /// owner's key service gives out. `now` is the time a key that expires is checked against, a `datetime` with a
-/// time zone: the system clock when it is not given. Use the reader in a `with` block, or call its `close()`.
+/// time zone: the system clock when it is not given. A key that expires keeps a record of when it last opened the
+/// file, so that a clock set back is noticed: `access_state` is the folder for it (by default one of the user's
+/// own, shared with the JavaScript and .NET libraries), or `False` to keep none. Use the reader in a `with`
+/// block, or call its `close()`.
 #[pyfunction]
-#[pyo3(signature = (file, *, key=None, password=None, table=None, unlock_token=None, now=None))]
+#[pyo3(signature = (file, *, key=None, password=None, table=None, unlock_token=None, now=None, access_state=None))]
+#[allow(clippy::too_many_arguments)]
 fn open(
     py: Python<'_>,
     file: &Bound<'_, PyAny>,
@@ -695,7 +699,24 @@ fn open(
     table: Option<&str>,
     unlock_token: Option<String>,
     now: Option<&Bound<'_, PyAny>>,
+    access_state: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Reader> {
+    let access_state = match access_state {
+        Some(state) if !state.is_none() => match state.cast::<PyBool>() {
+            Ok(keep) if !keep.is_true() => AccessState::Off,
+            Ok(_) => {
+                return Err(PyTypeError::new_err(
+                    "access_state is a folder (str or os.PathLike), or False to keep no record",
+                ))
+            }
+            Err(_) => AccessState::Directory(
+                state
+                    .extract::<PathBuf>()
+                    .map_err(|_| PyTypeError::new_err("access_state is a folder (str or os.PathLike), or False to keep no record"))?,
+            ),
+        },
+        _ => AccessState::Default,
+    };
     let now = match now {
         Some(now) if !now.is_none() => {
             let datetime = py.import("datetime")?;
@@ -714,6 +735,7 @@ fn open(
         password,
         unlock_token,
         now,
+        access_state,
     };
     let reader = if let Ok(bytes) = file.cast::<PyBytes>() {
         let bytes = bytes.as_bytes().to_vec();

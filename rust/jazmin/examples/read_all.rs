@@ -29,6 +29,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         password: std::env::var("JAZMIN_PASSWORD").ok(),
         unlock_token: std::env::var("JAZMIN_UNLOCK_TOKEN").ok(),
         now: None,
+        // A measurement leaves nothing behind, unless JAZMIN_ACCESS_STATE names a folder for the record of a
+        // key's last use (spec 7.7).
+        access_state: match std::env::var_os("JAZMIN_ACCESS_STATE") {
+            Some(folder) => jazmin::AccessState::Directory(folder.into()),
+            None => jazmin::AccessState::Off,
+        },
     };
     let started = Instant::now();
     let reader = Reader::open_path_with(&path, &options)?;
