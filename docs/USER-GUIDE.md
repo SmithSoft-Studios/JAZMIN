@@ -5979,9 +5979,9 @@ Up to 1.8.0, a file without a publisher signature showed no bar at all.
 ## 27. Python guide (reading)
 
 The Python package reads JAZMIN files: every row, the rows a filter selects, a count, one row by its number, and a
-whole-file check. **It does not write files yet:** write them with the JavaScript or .NET library. Version 0.1.0
-does not read files shared with access keys (section 15) and refuses them with `JazminUnsupportedError`; the version
-after it reads them, and embedded files (section 19), which it lists and reads (both below). It has no calls yet
+whole-file check. **It does not write files yet:** write them with the JavaScript or .NET library. Since version 0.2.0
+it reads files shared with access keys (section 15), which 0.1.0 refuses with `JazminUnsupportedError`, and lists
+and reads embedded files (section 19); both are below. It has no calls yet
 for locked files (section 19.6), package settings and export shapes, or publisher signatures (section 26).
 
 The reading is done by a Rust core in this repository, behind a Python module, so no JavaScript or .NET is needed.
@@ -6032,7 +6032,7 @@ with jazmin.open("shop.jzm", table="orders") as orders:
 Keep keys out of source code, as in section 10. Python cannot wipe text from memory, so do not hold a key in a
 long-lived variable.
 
-**A file shared with access keys** (section 15; after version 0.1.0) opens the same way, with its owner key or with
+**A file shared with access keys** (section 15; since version 0.2.0) opens the same way, with its owner key or with
 an access key:
 
 ```python
@@ -6098,7 +6098,7 @@ lists = reader.to_columns(select=["id", "score"])    # {'id': [...], 'score': [.
 Both take the same filter, `select`, `offset`, `limit` and `reverse` as `find`. They hold every selected value in
 memory at once; for a file larger than memory, loop over `find` or `rows`.
 
-**Embedded files** (section 19; after version 0.1.0):
+**Embedded files** (section 19; since version 0.2.0):
 
 ```python
 with jazmin.open("report.jzm", key=key_text) as reader:

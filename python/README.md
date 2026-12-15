@@ -11,8 +11,8 @@ with jazmin.open("customers.jzm") as reader:
         print(row["name"])
 ```
 
-**It reads.** It opens files with no key, files encrypted with a key or a password, and (after version 0.1.0) files
-shared with access keys. It does not write files yet. A filter reads only the parts of the table that the
+**It reads.** It opens files with no key, files encrypted with a key or a password, and (since version 0.2.0) files
+shared with access keys and embedded files. It does not write files yet. A filter reads only the parts of the table that the
 file's statistics and indexes say may hold its rows.
 
 ## Install
@@ -74,7 +74,7 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
     reader.verify()                                 # checks every part of the file
 
     reader.files                                    # embedded files: [{'path': ..., 'type': ..., 'size': ..., 'sha256': ...}]
-    reader.read_file("docs/terms.pdf")              # one of them, as bytes (not in 0.1.0)
+    reader.read_file("docs/terms.pdf")              # one of them, as bytes (since 0.2.0)
     reader.read_file_range("video.mp4", 0, 65536)   # a part of one: only that part is read
 
     frame = reader.to_pandas({"country": "ZA"})     # needs pandas: pip install jazmin[pandas]
@@ -84,7 +84,7 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
 reader = jazmin.open("secret.jzm", key=key_text)
 reader = jazmin.open("locked.jzm", password="correct horse")
 
-# A file shared with access keys ("jza1-..."): the rows and columns this key was granted. Not in 0.1.0.
+# A file shared with access keys ("jza1-..."): the rows and columns this key was granted. Since 0.2.0.
 reader = jazmin.open("shared.jzm", key=access_key_text)
 
 # A file with several tables.
