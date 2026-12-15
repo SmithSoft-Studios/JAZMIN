@@ -130,7 +130,8 @@ def perform(case, file):
         options["unlock_token"] = options.pop("unlockToken")
     if "now" in options:  # the time the reader takes as the current time (spec 7.7)
         options["now"] = datetime.strptime(options["now"], "%Y-%m-%dT%H:%M:%S.%f%z")
-    with jazmin.open(SPEC / "fixtures" / file, table=case.get("table"), **options) as reader:
+    # The suite only reads: no record of a key's last use is kept (README, "The clock").
+    with jazmin.open(SPEC / "fixtures" / file, table=case.get("table"), access_state=False, **options) as reader:
         op = action["op"]
         if op == "open":
             return {}

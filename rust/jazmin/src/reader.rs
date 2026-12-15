@@ -5,7 +5,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use crate::access;
+use crate::access::{self, AccessState, LastSeen};
 use crate::bytes::{crc32, u16_at, u32_at, u64_at};
 use crate::catalog::{
     decode_chunk_directory, decode_column_definitions, decode_delta, decode_header, decode_index_directory, decode_owner_catalog, decode_partition_table,
@@ -283,6 +283,9 @@ pub struct OpenOptions {
     /// The time a key that expires is checked against (spec 7.7), in milliseconds since 1970 UTC. The default is
     /// the system clock: give a time to check a file as at that time, for example in tests.
     pub now: Option<i64>,
+    /// Where the record of the last use of a key that expires is kept (spec 7.7): by default a folder of the
+    /// user's own, which the JavaScript and .NET libraries share.
+    pub access_state: AccessState,
 }
 
 impl OpenOptions {
@@ -307,11 +310,12 @@ impl std::fmt::Debug for OpenOptions {
         let set = |secret: &Option<String>| if secret.is_some() { "set" } else { "none" };
         write!(
             f,
-            "OpenOptions {{ key: {}, password: {}, unlock_token: {}, now: {:?} }}",
+            "OpenOptions {{ key: {}, password: {}, unlock_token: {}, now: {:?}, access_state: {:?} }}",
             set(&self.key),
             set(&self.password),
             set(&self.unlock_token),
-            self.now
+            self.now,
+            self.access_state
         )
     }
 }
@@ -448,13 +452,14 @@ impl Reader {
             let keyring = &inner.header.keyring;
             keys.set_keyring(&keyring.data, &keyring.index, &keyring.files);
         }
-        if let Some(expires) = expires {
+        if let Some((expires, last_seen)) = expires {
             let written = if inner.header.modified != 0 {
                 inner.header.modified
             } else {
                 inner.header.created
             };
             access::check_expiry(expires, written, now)?;
+            last_seen.check(&options.access_state, now)?;
         }
         for feature in &inner.header.reader_features {
             if !READER_FEATURES.contains(&feature.as_str()) {
@@ -906,10 +911,13 @@ impl Reader {
     }
 }
 
+/// For a key that expires: when, and the record of its last use.
+type Expiring = Option<(i64, LastSeen)>;
+
 /// Opens an access-controlled file with its owner key or an access key (spec 7.6.6): checks who signed it and the
 /// signature, finds and opens the key's slot, and opens the header. Gives the header's payload and when the key
 /// expires.
-fn open_shared(inner: &mut Inner, preamble: &[u8], trailer: &Trailer, options: &OpenOptions) -> Result<(Vec<u8>, Option<i64>)> {
+fn open_shared(inner: &mut Inner, preamble: &[u8], trailer: &Trailer, options: &OpenOptions) -> Result<(Vec<u8>, Expiring)> {
     let text = match (&options.key, &options.password) {
         (Some(key), None) => key,
         _ => return Err(Error::Key("This file is access-controlled - supply its owner key or an access key".into())),
@@ -969,7 +977,8 @@ fn open_shared(inner: &mut Inner, preamble: &[u8], trailer: &Trailer, options: &
         key_slots: trailer.key_slots,
         signature: trailer.signature,
     });
-    Ok((header, bundle.expires))
+    let expires = bundle.expires.map(|expires| (expires, LastSeen::new(key.secret(), &inner.file_id, &id)));
+    Ok((header, expires))
 }
 
 /// Finds the trailer of the latest complete version: normally the last 44 bytes. In a file that was appended to, an
@@ -2087,7 +2096,10 @@ mod tests {
     /// A test key from `spec/fixtures/keys.json`: made up, and published on purpose.
     fn test_key(name: &str) -> OpenOptions {
         let keys = Json::parse(&std::fs::read_to_string(fixture("keys.json")).unwrap()).unwrap();
-        OpenOptions::key(keys.get(name).and_then(Json::as_str).unwrap())
+        OpenOptions {
+            access_state: AccessState::Off,
+            ..OpenOptions::key(keys.get(name).and_then(Json::as_str).unwrap())
+        }
     }
 
     /// Spec 7.7: Erin's key expires at the start of 2099. It opens the file until then, and not after; and not

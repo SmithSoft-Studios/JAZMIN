@@ -28,8 +28,22 @@ its releases are under "Python package" headings.
   file's, is a key error. Also new: `now`, the time a key that expires is checked against instead of the system
   clock (`OpenOptions::now`; in Python `now=`, a `datetime` with a time zone). The conformance suite gains 22
   cases for both, with the unlock tokens of the JavaScript-written fixtures in `spec/conformance/unlock-tokens.json`; the JavaScript and .NET
-  libraries pass them unchanged. Not yet in the core: the record of a key's last use, and masked columns. No
+  libraries pass them unchanged. Not yet in the core: masked columns. No
   file-format change. Not in a Python release yet.
+- **Rust core and Python package: a key that expires records when it was last used** (#337; spec 7.7, check 3).
+  The core checked a key's expiry against the clock, but kept no record, so a clock set back after the key was used
+  went unnoticed. It now keeps the record the JavaScript and .NET libraries keep, in the same folder
+  (`%LOCALAPPDATA%\Jazmin\access-state` on Windows, `~/.jazmin/access-state` elsewhere) and in the same form, so
+  the three share it: a file opened with one library and then, with the clock set back, with another is refused.
+  A clock more than five minutes behind the last use, and a record that was changed, are refused
+  (`JazminAccessExpiredError`). Only a key that expires keeps a record. `OpenOptions::access_state` in the core and
+  `access_state=` in Python choose another folder, or keep none. **Changed behaviour:** opening a file with a key
+  that expires now writes one small file in that folder, and fails if it cannot be written. No file-format change;
+  the JavaScript and .NET libraries are unchanged. Not in a Python release yet.
+- **Spec: clarifications for time-limited access** (7.7), found the same way: the record of a key's last use (its
+  name, its MAC, a record that cannot be read, when it is written, where it is kept), with a test vector; and what
+  a reader does with an unlock token that is not one, is another file's, or comes with a key that needs none. No
+  file or library changes.
 - **Spec: clarifications for access-controlled files** (7.6.6, 7.7), found by writing the Rust reader from the
   document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
   whole-file check. No file or library changes.

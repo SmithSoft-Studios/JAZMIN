@@ -76,7 +76,8 @@ try:
 except jazmin.JazminUnlockRequiredError as error:
     print("   an online key:", error)
 # Such a key opens the file with the unlock token that the owner's key service gives out for that file.
-# These are the test files' tokens, published with the conformance suite.
+# These are the test files' tokens, published with the conformance suite. Her key expires (in 2099), so opening
+# the file keeps a record of when it was last used, in a folder of yours (access_state=False keeps none).
 tokens = json.loads((FIXTURES.parent / "conformance" / "unlock-tokens.json").read_text(encoding="utf-8"))
 with jazmin.open(FIXTURES / "js-access.jzm", key=SECRETS["carol"], unlock_token=tokens["js-access.jzm"]["carol"]) as reader:
     print(f"   with its unlock token: {reader.row_count} rows; {len(reader.columns)} columns")

@@ -36,8 +36,11 @@ A key that expires (spec 7.7) is refused after its time, and when the computer's
 behind the time the file was written (`Error::AccessExpired`). `OpenOptions::now` gives the time to check against
 instead of the system clock. An online key opens the file with its unlock token for that file,
 `OpenOptions::unlock_token` (`jzu1-...`, from the owner's key service); without one it gives
-`Error::UnlockRequired`, and a token that is mistyped or is another file's is `Error::Key`. Not done yet: no record
-is kept of the last time a key was used, so a clock set back after that is not noticed (spec 7.7 says a reader should keep one); a
+`Error::UnlockRequired`, and a token that is mistyped or is another file's is `Error::Key`. A key that expires keeps a record of when it last opened the file (spec 7.7, check 3), in the folder the
+JavaScript and .NET libraries use (`%LOCALAPPDATA%\Jazmin\access-state` on Windows, `~/.jazmin/access-state`
+elsewhere), so the three share it: a clock set back by more than five minutes since then, or a record that was
+changed, is `Error::AccessExpired`. `OpenOptions::access_state` gives another folder (`AccessState::Directory`) or
+keeps no record (`AccessState::Off`). Not done yet: a
 masked column is hidden, as an older reader hides it; and the owner reads every partition's chunk directory, not the
 chunk map.
 

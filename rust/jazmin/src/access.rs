@@ -1,5 +1,7 @@
 //! Access-controlled files (spec 7.6): the owner's signature, the key slots, and what a key's slot holds.
 
+use std::path::{Path, PathBuf};
+
 use crate::bytes::{u32_at, u64_at};
 use crate::catalog::SectionRef;
 use crate::crypto::{self, Derivation, Secret, KEY_SIZE, PUBLIC_KEY_SIZE, SIGNATURE_SIZE};
@@ -219,6 +221,120 @@ pub(crate) fn unseal(sealed: &[u8], secret: &Secret, share: Option<&Secret>, sal
     })
 }
 
+/// Where the record of a key's last use is kept (spec 7.7, check 3): one small file for each file and key that
+/// expires, in a folder of the user's own. A key that does not expire keeps none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum AccessState {
+    /// The folder the JavaScript and .NET libraries use, so that all three share the records:
+    /// `%LOCALAPPDATA%\Jazmin\access-state` on Windows, `~/.jazmin/access-state` elsewhere.
+    #[default]
+    Default,
+    /// A folder of your choice. It is made when the first record is written.
+    Directory(PathBuf),
+    /// No record: a clock set back after the key was last used is not noticed. For software that reads files
+    /// only to check them, as the conformance suite does.
+    Off,
+}
+
+impl AccessState {
+    fn directory(&self) -> Result<Option<PathBuf>> {
+        Ok(match self {
+            AccessState::Off => None,
+            AccessState::Directory(folder) => Some(folder.clone()),
+            AccessState::Default => {
+                let home = || std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
+                let local = std::env::var_os("LOCALAPPDATA").filter(|folder| !folder.is_empty()).map(PathBuf::from);
+                let folder = if cfg!(windows) {
+                    local.or_else(home).map(|base| base.join("Jazmin").join("access-state"))
+                } else {
+                    home().map(|base| base.join(".jazmin").join("access-state"))
+                };
+                Some(folder.ok_or_else(|| {
+                    Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "this user has no home folder for the record of this key's last use - give a folder for it",
+                    ))
+                })?)
+            }
+        })
+    }
+}
+
+/// What names and seals the record of a key's last use of a file: `<file id hex>.<key id hex>.json`, and the key
+/// of its MAC, `HKDF(access secret, salt = file id, "JAZMIN/1/last-seen")`.
+pub(crate) struct LastSeen {
+    name: String,
+    key: Secret,
+}
+
+impl LastSeen {
+    pub(crate) fn new(secret: &Secret, file_id: &[u8; 16], id: &[u8; SLOT_ID_SIZE]) -> LastSeen {
+        LastSeen {
+            name: format!("{}.{}.json", crate::files::hex(file_id), crate::files::hex(id)),
+            key: Derivation::new(secret.bytes(), file_id).key(b"JAZMIN/1/last-seen"),
+        }
+    }
+
+    fn mac(&self, when: i64) -> String {
+        crate::files::hex(&crypto::hmac_sha256(&self.key, when.to_string().as_bytes()))
+    }
+
+    /// The record as it is kept: `{"lastSeen":<ms>,"mac":"<hex>"}`.
+    fn record(&self, when: i64) -> String {
+        format!("{{\"lastSeen\":{when},\"mac\":\"{}\"}}", self.mac(when))
+    }
+
+    /// The time in a record, when its MAC is this key's for that time.
+    fn read(&self, text: &str) -> Option<i64> {
+        let record = Json::parse(text)?;
+        let Json::Number(when) = record.get("lastSeen")? else { return None };
+        let when = when.parse::<i64>().ok()?;
+        let mac = record.get("mac")?.as_str()?;
+        crypto::same(mac.as_bytes(), self.mac(when).as_bytes()).then_some(when)
+    }
+
+    /// Spec 7.7, check 3: refuses when the clock is more than five minutes behind the last time this key opened
+    /// this file here, or when the record was changed; then writes the time down if it is later.
+    pub(crate) fn check(&self, state: &AccessState, now: i64) -> Result<()> {
+        let Some(folder) = state.directory()? else { return Ok(()) };
+        let path = folder.join(&self.name);
+        let last = match std::fs::read_to_string(&path) {
+            Ok(text) => self
+                .read(&text)
+                .ok_or_else(|| Error::AccessExpired("The access record for this file was modified - access refused".into()))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            // A record that is not text is a changed record.
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(Error::AccessExpired("The access record for this file was modified - access refused".into()));
+            }
+            Err(error) => return Err(Error::Io(error)),
+        };
+        if now < last.saturating_sub(CLOCK_TOLERANCE_MS) {
+            return Err(Error::AccessExpired(format!(
+                "Clock rollback detected: the system clock ({}) is earlier than this key's last access ({})",
+                crate::value::datetime_text(now),
+                crate::value::datetime_text(last)
+            )));
+        }
+        if now > last {
+            write_record(&folder, &path, &self.record(now))?;
+        }
+        Ok(())
+    }
+}
+
+/// Written beside the record and then renamed over it, so that a record is never half written.
+fn write_record(folder: &Path, path: &Path, text: &str) -> Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(format!(".{}.tmp", std::process::id()));
+    std::fs::write(&temporary, text)?;
+    std::fs::rename(&temporary, path).map_err(|error| {
+        let _ = std::fs::remove_file(&temporary);
+        Error::Io(error)
+    })
+}
+
 /// Refuses a key that expires when its time has passed, or when the clock is more than five minutes behind the
 /// time the file was written (spec 7.7, checks 1 and 2).
 pub(crate) fn check_expiry(expires: i64, written: i64, now: i64) -> Result<()> {
@@ -241,6 +357,26 @@ pub(crate) fn check_expiry(expires: i64, written: i64, now: i64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The test vector of spec 7.7 for the record of a key's last use.
+    #[test]
+    fn the_record_of_a_last_use_is_the_one_in_the_spec() {
+        let secret: [u8; 32] = std::array::from_fn(|i| i as u8);
+        let file_id: [u8; 16] = std::array::from_fn(|i| i as u8);
+        let last_seen = LastSeen::new(&Secret::new(secret), &file_id, &[0xa0, 1, 2, 3, 4, 5, 6, 0xff]);
+        assert_eq!(last_seen.name, "000102030405060708090a0b0c0d0e0f.a0010203040506ff.json");
+        assert_eq!(
+            crate::files::hex(last_seen.key.bytes()),
+            "9285b4328a6d948d6e103c9710f9baa78a7e92501556a820daf347273e78224b"
+        );
+        let record = r#"{"lastSeen":1700000000000,"mac":"4b4888f5f036acce8f1b3b2e521f627eb0eca08407ff280a51d2fff5fbe544e9"}"#;
+        assert_eq!(last_seen.record(1_700_000_000_000), record);
+        assert_eq!(last_seen.read(record), Some(1_700_000_000_000));
+        // Read as the reference libraries write it, with or without spaces; and not when a digit is changed.
+        assert_eq!(last_seen.read(&record.replace(",", ", ")), Some(1_700_000_000_000));
+        assert_eq!(last_seen.read(&record.replace("1700000000000", "1700000000001")), None);
+        assert_eq!(last_seen.read(&record.replace("4b48", "4B48")), None);
+    }
 
     fn list(firsts: &[u8]) -> Vec<u8> {
         let mut out = (firsts.len() as u32).to_le_bytes().to_vec();

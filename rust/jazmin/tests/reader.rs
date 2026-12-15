@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use jazmin::{CheckedBy, Error, Json, OpenOptions, Query, Reader, Value};
+use jazmin::{AccessState, CheckedBy, Error, Json, OpenOptions, Query, Reader, Value};
 
 fn fixture(name: &str) -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)
@@ -261,6 +261,15 @@ fn test_secret(name: &str) -> String {
         .to_owned()
 }
 
+/// Opens with a key, and keeps no record of a key's last use (spec 7.7): the tests leave nothing behind, and
+/// read files at times a record would refuse. `the_last_use_of_a_key_is_recorded` tests the record.
+fn with_key(text: impl Into<String>) -> OpenOptions {
+    OpenOptions {
+        access_state: AccessState::Off,
+        ..OpenOptions::key(text)
+    }
+}
+
 fn every_row(reader: &Reader) -> jazmin::Rows {
     reader.table(None).unwrap().rows(&Query::default()).unwrap()
 }
@@ -269,7 +278,7 @@ fn every_row(reader: &Reader) -> jazmin::Rows {
 fn a_file_with_a_key_or_a_password_holds_the_rows_of_the_plain_file() {
     let plain = every_row(&Reader::open_path(fixture("js-plain.jzm")).unwrap());
     for name in ["js-key.jzm", "dotnet-key.jzm", "browser-key.jzm"] {
-        let reader = Reader::open_path_with(fixture(name), &OpenOptions::key(test_secret("key"))).unwrap();
+        let reader = Reader::open_path_with(fixture(name), &with_key(test_secret("key"))).unwrap();
         assert!(reader.is_encrypted());
         assert_eq!(every_row(&reader), plain, "{name}");
         assert_eq!(reader.verify().unwrap().checked_by, CheckedBy::Encryption);
@@ -281,7 +290,7 @@ fn a_file_with_a_key_or_a_password_holds_the_rows_of_the_plain_file() {
     }
     // From memory as from disk, and every byte of the file is the preamble, a section or the trailer.
     let all = bytes("js-key.jzm");
-    let verified = Reader::open_with(all.clone(), &OpenOptions::key(test_secret("key"))).unwrap().verify().unwrap();
+    let verified = Reader::open_with(all.clone(), &with_key(test_secret("key"))).unwrap().verify().unwrap();
     assert_eq!(verified.bytes + 64 + 44, all.len() as u64);
 }
 
@@ -293,16 +302,16 @@ fn what_does_not_open_a_file_is_a_key_error() {
     // A key whose text is right in form, and wrong for the file: the test key with its bytes read backwards.
     assert_eq!(kind("js-key.jzm", OpenOptions::default()), Some("key"));
     assert_eq!(kind("js-key.jzm", OpenOptions::password(password.clone())), Some("key"));
-    assert_eq!(kind("js-key.jzm", OpenOptions::key(test_secret("bob"))), Some("key")); // an access key
-    assert_eq!(kind("js-key.jzm", OpenOptions::key(&key[..key.len() - 1])), Some("key")); // cut short
-    assert_eq!(kind("js-key.jzm", OpenOptions::key(key.to_uppercase())), Some("key")); // mistyped
-    assert_eq!(kind("js-key.jzm", OpenOptions::key("")), Some("key"));
+    assert_eq!(kind("js-key.jzm", with_key(test_secret("bob"))), Some("key")); // an access key
+    assert_eq!(kind("js-key.jzm", with_key(&key[..key.len() - 1])), Some("key")); // cut short
+    assert_eq!(kind("js-key.jzm", with_key(key.to_uppercase())), Some("key")); // mistyped
+    assert_eq!(kind("js-key.jzm", with_key("")), Some("key"));
     assert_eq!(kind("js-password.jzm", OpenOptions::default()), Some("key"));
     assert_eq!(kind("js-password.jzm", OpenOptions::password("not-the-password")), Some("key"));
     assert_eq!(kind("js-password.jzm", OpenOptions::password("")), Some("key"));
-    assert_eq!(kind("js-password.jzm", OpenOptions::key(key.clone())), Some("key"));
+    assert_eq!(kind("js-password.jzm", with_key(key.clone())), Some("key"));
     // A file with no key is not read with one: the caller believes it is protected (spec 7.5).
-    assert_eq!(kind("js-plain.jzm", OpenOptions::key(key.clone())), Some("key"));
+    assert_eq!(kind("js-plain.jzm", with_key(key.clone())), Some("key"));
     assert_eq!(kind("js-plain.jzm", OpenOptions::password(password.clone())), Some("key"));
     // Both at once is a mistake in the call.
     assert_eq!(
@@ -317,16 +326,19 @@ fn what_does_not_open_a_file_is_a_key_error() {
         Some("validation")
     );
     // An access-controlled file opens with its owner key or an access key, and with nothing else.
-    assert_eq!(kind("js-access.jzm", OpenOptions::key(key)), None);
+    assert_eq!(kind("js-access.jzm", with_key(key)), None);
     assert_eq!(kind("js-access.jzm", OpenOptions::default()), Some("key"));
     assert_eq!(kind("js-access.jzm", OpenOptions::password("jazmin-interop")), Some("key"));
 }
 
 #[test]
 fn secrets_are_not_printed() {
-    let options = OpenOptions::key(test_secret("key"));
+    let options = with_key(test_secret("key"));
     let printed = format!("{options:?}");
-    assert_eq!(printed, "OpenOptions { key: set, password: none, unlock_token: none, now: None }");
+    assert_eq!(
+        printed,
+        "OpenOptions { key: set, password: none, unlock_token: none, now: None, access_state: Off }"
+    );
     let error = Reader::open_path_with(fixture("js-plain.jzm"), &options).err().unwrap().to_string();
     assert!(!error.contains(&test_secret("key")[5..]), "{error}");
 }
@@ -336,7 +348,7 @@ fn secrets_are_not_printed() {
 /// or part of what the keys are derived from), a section (its tag) or the trailer (its CRC-32).
 #[test]
 fn a_changed_byte_of_an_encrypted_file_is_always_found() {
-    let options = OpenOptions::key(test_secret("key"));
+    let options = with_key(test_secret("key"));
     let read_all = |bytes: Vec<u8>| -> jazmin::Result<()> {
         let reader = Reader::open_with(bytes, &options)?;
         for name in reader.tables() {
@@ -370,7 +382,7 @@ fn a_changed_byte_of_an_encrypted_file_is_always_found() {
 /// the same ones in the two files. Set `JAZMIN_EVERY_BYTE` to change them all.
 #[test]
 fn a_changed_byte_of_a_shared_file_is_always_found_by_its_owner() {
-    let options = OpenOptions::key(test_secret("key"));
+    let options = with_key(test_secret("key"));
     let read_all = |bytes: Vec<u8>| -> jazmin::Result<()> {
         let reader = Reader::open_with(bytes, &options)?;
         for name in reader.tables() {
@@ -410,7 +422,7 @@ fn a_changed_byte_of_a_shared_file_is_always_found_by_its_owner() {
 /// slot, or the owner's sections.
 #[test]
 fn an_access_key_gives_its_own_rows_or_an_error() {
-    let options = OpenOptions::key(test_secret("bob"));
+    let options = with_key(test_secret("bob"));
     let read = |bytes: Vec<u8>| -> jazmin::Result<jazmin::Rows> { Reader::open_with(bytes, &options)?.table(None)?.rows(&Query::default()) };
     let original = bytes("js-access.jzm");
     let expected = read(original.clone()).unwrap();
@@ -474,7 +486,7 @@ fn embedded_files_are_the_bytes_that_were_stored() {
             vec!["docs/shared.bin", "docs/za.bin", "empty.txt", "index.html"],
         ),
     ] {
-        let reader = Reader::open_path_with(fixture(file), &OpenOptions::key(test_secret(who))).unwrap();
+        let reader = Reader::open_path_with(fixture(file), &with_key(test_secret(who))).unwrap();
         let listed = reader.files().unwrap();
         assert_eq!(listed.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), sees, "{file} {who}");
         for f in &listed {
@@ -534,7 +546,7 @@ fn a_changed_byte_of_an_embedded_file_is_found() {
         ("dotnet-files-access.jzm", "key", true),
         ("js-files-access.jzm", "bob", false),
     ] {
-        let options = OpenOptions::key(test_secret(who));
+        let options = with_key(test_secret(who));
         let read_all = |bytes: Vec<u8>| -> jazmin::Result<Vec<u8>> {
             let reader = Reader::open_with(bytes, &options)?;
             let mut read = Vec::new();
@@ -574,6 +586,96 @@ fn a_changed_byte_of_an_embedded_file_is_found() {
     }
 }
 
+/// Spec 7.7, check 3: a key that expires leaves a record of when it last opened the file, and is refused when the
+/// clock is later set back, or when the record was changed. The JavaScript and .NET libraries keep the same record
+/// in the same place, so the record one of them wrote is read here.
+#[test]
+fn the_last_use_of_a_key_is_recorded() {
+    let folder = std::env::temp_dir().join(format!("jazmin-last-seen-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    let open = |file: &str, name: &str, now: i64, state: &AccessState| {
+        let options = OpenOptions {
+            now: Some(now),
+            access_state: state.clone(),
+            ..OpenOptions::key(test_secret(name))
+        };
+        Reader::open_path_with(fixture(file), &options)
+            .map(|_| ())
+            .map_err(|e| (e.kind(), e.to_string()))
+    };
+    let kept = AccessState::Directory(folder.clone());
+    let minutes = |n: i64| n * 60_000;
+    let last = 4_070_908_800_000; // 2099-01-01T00:00:00.000Z, when Erin's key expires
+                                  // What the JavaScript library writes for Erin's key at that moment, for each file: the name and the text.
+    let written = [
+        (
+            "js-access.jzm",
+            "8d9ab708ab9967451502eb2f08054285.e0703e848ad7379b.json",
+            r#"{"lastSeen":4070908800000,"mac":"e24b6b78a387922e528bccaad366e8aefb6d1721fe93b9246a840d5a953f46c2"}"#,
+        ),
+        (
+            "dotnet-access.jzm",
+            "edf282f8a85f7e2c127bf781743e284c.e0703e848ad7379b.json",
+            r#"{"lastSeen":4070908800000,"mac":"bb8c1d92129ae742d6c4130142adadbaea4f4258e7aa194601fdd0d531adfe4b"}"#,
+        ),
+    ];
+    let start = last - minutes(60 * 24 * 365);
+    for (n, (file, name, text)) in written.into_iter().enumerate() {
+        // No record, and no folder, until a key that expires opens the file: Bob's and the owner's do not expire.
+        if n == 0 {
+            open(file, "bob", start, &kept).unwrap();
+            open(file, "key", start, &kept).unwrap();
+            assert!(!folder.exists());
+        }
+        let record = folder.join(name);
+        let read = || fs::read_to_string(&record).unwrap();
+        open(file, "erin", start, &kept).unwrap();
+        let first = read();
+        assert!(first.starts_with(&format!("{{\"lastSeen\":{start},\"mac\":\"")), "{first}");
+        // Later: the record moves on. Earlier by five minutes or less: allowed, and the record stays.
+        open(file, "erin", start + minutes(10), &kept).unwrap();
+        let second = read();
+        assert_ne!(second, first);
+        open(file, "erin", start + minutes(5), &kept).unwrap();
+        assert_eq!(read(), second, "{file}");
+        // Earlier by more: refused, with the record as it was. Without a record it is not noticed.
+        let (kind, why) = open(file, "erin", start + minutes(5) - 1, &kept).unwrap_err();
+        assert!(kind == "access-expired" && why.contains("Clock rollback"), "{file}: {why}");
+        assert_eq!(read(), second, "{file}");
+        open(file, "erin", start + minutes(5) - 1, &AccessState::Off).unwrap();
+        // The same bytes as the JavaScript library writes for the same moment, so the libraries share a record.
+        open(file, "erin", last, &kept).unwrap();
+        assert_eq!(read(), text, "{file}");
+        // A record that was changed: another time under the old MAC, a MAC of another file's record, text that
+        // is not a record, bytes that are not text. Each is refused, and is not written over.
+        let other = written[1 - n].2;
+        let forged = text.replace("4070908800000", "1000");
+        for changed in [
+            forged.as_bytes(),
+            other.as_bytes(),
+            b"{}",
+            b"",
+            b"[1]",
+            b"\xff\xfe",
+            br#"{"lastSeen":1.5,"mac":"00"}"#,
+        ] {
+            fs::write(&record, changed).unwrap();
+            let (kind, why) = open(file, "erin", last, &kept).unwrap_err();
+            assert!(kind == "access-expired" && why.contains("was modified"), "{file}: {why}");
+            assert_eq!(fs::read(&record).unwrap(), changed, "{file}");
+        }
+        // A key that has expired is refused before the record is looked at or written.
+        fs::remove_file(&record).unwrap();
+        assert_eq!(open(file, "erin", last + 1, &kept).unwrap_err().0, "access-expired");
+        assert!(!record.exists(), "{file}");
+        // Nothing else is left in the folder.
+        open(file, "erin", last, &kept).unwrap();
+        let names: Vec<String> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        assert!(names.iter().all(|name| name.ends_with(".json")) && names.len() == n + 1, "{names:?}");
+    }
+    fs::remove_dir_all(&folder).unwrap();
+}
+
 /// An online key (spec 7.7), beyond the conformance cases: what it reads with its unlock token is what a key
 /// with the same grant reads, the token is checked before it is used, and it opens nothing by itself.
 #[test]
@@ -586,7 +688,7 @@ fn an_online_key_needs_its_unlock_token() {
         let open = |name: &str, token: Option<String>| {
             let options = OpenOptions {
                 unlock_token: token,
-                ..OpenOptions::key(test_secret(name))
+                ..with_key(test_secret(name))
             };
             Reader::open_path_with(fixture(file), &options)
         };
@@ -609,7 +711,7 @@ fn an_online_key_needs_its_unlock_token() {
         }
         // The token is half of what opens the slot: with another key it opens nothing, and it is not a key.
         assert!(open("bob", Some(token(file))).is_ok(), "{file}: a key that needs no token does not use one");
-        let alone = Reader::open_path_with(fixture(file), &OpenOptions::key(token(file)));
+        let alone = Reader::open_path_with(fixture(file), &with_key(token(file)));
         assert!(matches!(alone, Err(Error::Key(_))), "{file}");
         // A token that is not one is refused whichever key it came with.
         assert!(matches!(open("bob", Some("jzu1-AAAA".into())), Err(Error::Key(_))), "{file}");
@@ -619,7 +721,7 @@ fn an_online_key_needs_its_unlock_token() {
         let file = "js-files-access.jzm";
         let options = OpenOptions {
             unlock_token: Some(token(file)),
-            ..OpenOptions::key(test_secret("carol"))
+            ..with_key(test_secret("carol"))
         };
         let reader = Reader::open_path_with(fixture(file), &options).unwrap();
         assert!(!reader.files().unwrap().is_empty(), "{file}");
@@ -632,7 +734,7 @@ fn an_online_key_needs_its_unlock_token() {
 #[test]
 fn a_shared_file_by_key() {
     for file in ["js-access.jzm", "dotnet-access.jzm"] {
-        let open = |name: &str| Reader::open_path_with(fixture(file), &OpenOptions::key(test_secret(name))).unwrap();
+        let open = |name: &str| Reader::open_path_with(fixture(file), &with_key(test_secret(name))).unwrap();
         let owner = open("key");
         let whole = owner.table(None).unwrap();
         let bob = open("bob");
@@ -658,7 +760,7 @@ fn a_shared_file_by_key() {
     // A key's text is checked before anything is tried with it.
     let mistyped = test_secret("bob").replace("jza1-", "jza1-A");
     for text in [mistyped.as_str(), "jza1-", "jza1-AAAA"] {
-        let refused = Reader::open_path_with(fixture("js-access.jzm"), &OpenOptions::key(text));
+        let refused = Reader::open_path_with(fixture("js-access.jzm"), &with_key(text));
         assert!(matches!(refused, Err(Error::Key(_))), "{text}");
     }
 }
@@ -908,7 +1010,7 @@ fn an_index_finds_rows_that_statistics_cannot() {
             read: read.clone(),
         };
         let options = if file == "js-key.jzm" {
-            OpenOptions::key(test_secret("key"))
+            with_key(test_secret("key"))
         } else {
             OpenOptions::default()
         };
