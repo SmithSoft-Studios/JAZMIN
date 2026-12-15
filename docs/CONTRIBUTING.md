@@ -288,6 +288,36 @@ To check the packages yourself, run `bash .github/scripts/check-packages.sh`
 from the repository root (in Git Bash on Windows). CI runs it on every pull
 request.
 
+### Releasing the Python package
+
+The Python package (`jazmin` on PyPI) has its own version, in `python/Cargo.toml`, and its own workflow,
+`.github/workflows/release-python.yml`. Its tags start with `python-v`, so they never start the release above, and a
+`v*` tag never publishes the Python package. A version number on PyPI can never be reused.
+
+The workflow builds one wheel per system (Linux x86-64 and arm64, for glibc and for musl; Windows x86-64 and arm64;
+macOS arm64 and x86-64) and the source package. It installs each on the system it is for, into the oldest and the
+newest Python, and runs the tests and the conformance suite against the installed package. A pull request that
+touches the workflow or the package's build settings runs all of that without publishing; so does a run started by
+hand (Actions, "Release (Python)", Run workflow).
+
+**Once, before the first release (owner):**
+- **Release environment:** allow the tag pattern `python-v*` next to `v*` (Settings, Environments, `release`,
+  Deployment branches and tags), so that a Python tag can reach the approval step.
+- **PyPI:** on pypi.org, open the project `jazmin`, then **Publishing**, and add a trusted publisher (GitHub): owner
+  `SmithSoft-Studios`, repository `JAZMIN`, workflow `release-python.yml`, environment `release`. No key is stored:
+  PyPI gives each approved run a key that lasts a few minutes.
+
+**Each release:**
+1. On `main`: set the version in `python/Cargo.toml` (and `python/Cargo.lock`: `cargo update -p jazmin-python`), move
+   the Python entries of `CHANGELOG.md` under that version, and merge.
+2. Tag and push: `git tag python-v0.1.0 && git push origin python-v0.1.0`.
+3. The workflow checks that the tag matches the version, builds and tests everything, then waits for approval and
+   publishes the eight wheels and the source package together.
+4. A version already on PyPI is skipped, so a release that failed halfway can be re-run.
+
+To build and test a Linux wheel yourself, the way the workflow does (needs Docker), from the repository root:
+`docker run --rm -v "$PWD:/io" -w /io quay.io/pypa/manylinux_2_28_x86_64 sh .github/scripts/python-wheel-linux.sh manylinux_2_28`.
+
 ## Release checklist
 
 - [ ] `npm test`, `npm run typecheck`, `dotnet test` all pass on a clean checkout

@@ -15,15 +15,36 @@ with jazmin.open("customers.jzm") as reader:
 files yet, it does not read files shared with access keys, and it does not use a file's indexes yet (a filter gives
 the right rows, but reads every part of the table).
 
-**It is not on PyPI yet.** `jazmin` 0.0.0 there is an empty placeholder that holds the name. Until the first release,
-build it from this folder ("Working on it", below).
+## Install
 
-The reading is done by the Rust core of the repository, [rust/jazmin](../rust/jazmin/README.md), the same code for
+```bash
+pip install jazmin            # from version 0.1.0
+pip install jazmin[pandas]    # with pandas, for to_pandas()
+```
+
+**Until 0.1.0 is released, `jazmin` on PyPI is an empty placeholder (0.0.0) that holds the name:** build the package
+from this folder instead ("Working on it", below).
+
+There is a ready-built wheel for each of these, one for every Python from 3.9, so nothing is compiled on install:
+
+| System | Processors | Needs |
+|---|---|---|
+| Linux | x86-64, arm64 | glibc 2.28 or later (manylinux_2_28), or musl 1.2 (Alpine; musllinux_1_2) |
+| Windows | x86-64, arm64 | On arm64: Python 3.11 or later |
+| macOS | arm64, x86-64 | |
+
+Anywhere else, pip builds the source package, which needs a Rust toolchain and a C compiler. Before a release, each
+wheel is installed and tested on its own system, on the oldest and the newest Python. pandas is optional; pandas 3
+needs a newer Python than 3.9, so on an old Python pip picks an older pandas.
+
+## How it is built
+
+The reading is done by the Rust core of the repository, [rust/jazmin](https://github.com/SmithSoft-Studios/JAZMIN/blob/main/rust/jazmin/README.md), the same code for
 every language after JavaScript and .NET. This package adds only the Python side: values, exceptions, iteration.
 
 ## What it passes
 
-The format has a conformance suite, [spec/conformance](../spec/conformance/README.md): cases that any implementation
+The format has a conformance suite, [spec/conformance](https://github.com/SmithSoft-Studios/JAZMIN/blob/main/spec/conformance/README.md): cases that any implementation
 runs against the same files. This package runs it through its Python API (`tests/test_conformance.py`), on every build.
 
 | Level | Cases | This package |
@@ -65,7 +86,7 @@ with jazmin.open("shop.jzm", table="orders") as orders:
     customers = orders.table("customers")           # the same open file; closing either closes it
 ```
 
-A runnable tour: [`examples/quickstart.py`](examples/quickstart.py).
+A runnable tour: [`examples/quickstart.py`](https://github.com/SmithSoft-Studios/JAZMIN/blob/main/python/examples/quickstart.py).
 
 ### Filters
 
@@ -119,7 +140,7 @@ All four `Jazmin...Error` classes are `jazmin.JazminError`.
 ## Keys and passwords
 
 The cryptography is not this package's own, and not the core's: it comes from
-[aws-lc-rs](https://github.com/aws/aws-lc-rs) (why: [docs/design/core-cryptography.md](../docs/design/core-cryptography.md)).
+[aws-lc-rs](https://github.com/aws/aws-lc-rs) (why: [docs/design/core-cryptography.md](https://github.com/SmithSoft-Studios/JAZMIN/blob/main/docs/design/core-cryptography.md)).
 A key or password is never put in an exception or in a reader's `repr`. Python keeps text it was given until the
 garbage collector frees it, so this package cannot wipe a key from memory: do not keep a key in a long-lived variable
 you do not need, and take it from the environment or a secrets store, not from source code.
@@ -160,7 +181,7 @@ Built into the module, with versions fixed by `Cargo.lock`, and checked against 
 
 | Crate | For | Licence |
 |---|---|---|
-| `jazmin` (the core, in this repository) and what it needs: see [its list](../rust/jazmin/README.md#dependencies) | Reading the format | MIT; its own list for the rest |
+| `jazmin` (the core, in this repository) and what it needs: see [its list](https://github.com/SmithSoft-Studios/JAZMIN/blob/main/rust/jazmin/README.md#dependencies) | Reading the format | MIT; its own list for the rest |
 | `pyo3` (with `pyo3-ffi`, `pyo3-macros`, `pyo3-macros-backend`, `pyo3-build-config`; and `libc`, `once_cell`, `portable-atomic`; to build: `heck`, `proc-macro2`, `quote`, `syn`, `unicode-ident`, `target-lexicon`) | The Python side | MIT OR Apache-2.0 (`unicode-ident` also Unicode-3.0; `target-lexicon` Apache-2.0 WITH LLVM-exception) |
 
 The module is built for Python's stable interface (abi3), so one build for a system serves every Python from 3.9.

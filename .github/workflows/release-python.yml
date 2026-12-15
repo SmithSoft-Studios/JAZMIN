@@ -1,0 +1,175 @@
+name: Release (Python)
+
+# Publishes the Python package (PyPI: jazmin) when a tag of its own version line is pushed
+# (git tag python-v0.1.0 && git push origin python-v0.1.0); see docs/CONTRIBUTING.md, "Releasing the Python package".
+# The package has its own version (python/Cargo.toml), so its tags start with "python-v" and never start the release
+# of the npm and NuGet packages (release.yml, tags "v*").
+#
+# What is built: one wheel per system, for every Python from 3.9 (the stable ABI), and the source package:
+#   Linux    x86-64 and arm64, each for glibc 2.28 or later (manylinux_2_28) and for musl 1.2 (Alpine; musllinux_1_2)
+#   Windows  x86-64 and arm64
+#   macOS    arm64 and x86-64
+# Each wheel is installed on the system it is for, into the oldest and the newest Python, and the tests and the
+# conformance suite run against the installed package. The source package is installed and tested the same way.
+#
+# Nothing is published unless a tag started the run, the tag matches the version, and every build and test passed.
+# The publish job uses the "release" environment, which waits for a maintainer's approval, and trusted publishing:
+# PyPI trusts this workflow and gives the run a key that lasts a few minutes, so no key is stored. A version that
+# is already on PyPI is skipped, so a release that failed halfway can be re-run.
+#
+# A pull request that touches this workflow or the package's build settings runs everything except the publish job,
+# and so does a run started by hand.
+on:
+  push:
+    tags: ['python-v*']
+  pull_request:
+    paths:
+      - .github/workflows/release-python.yml
+      - .github/scripts/python-wheel-linux.sh
+      - python/pyproject.toml
+      - python/Cargo.toml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MATURIN_VERSION: 1.16.0
+
+jobs:
+  linux:
+    name: Wheel (Linux ${{ matrix.arch }}, ${{ matrix.kind }})
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+        kind: [manylinux_2_28, musllinux_1_2]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the wheel and test it, in the Python project's build image
+        run: |
+          docker run --rm -v "$PWD:/io" -w /io "quay.io/pypa/${{ matrix.kind }}_${{ matrix.arch }}" \
+            sh .github/scripts/python-wheel-linux.sh "${{ matrix.kind }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-wheel-${{ matrix.kind }}-${{ matrix.arch }}
+          path: python/dist/*.whl
+          if-no-files-found: error
+
+  desktop:
+    name: Wheel (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows x86-64, os: windows-latest, oldest: '3.9' }
+          - { name: Windows arm64, os: windows-11-arm, oldest: '3.11' } # the first Python built for Windows on arm64
+          - { name: macOS arm64, os: macos-latest, oldest: '3.9' }
+          - { name: macOS x86-64, os: macos-15-intel, oldest: '3.9' }
+    defaults:
+      run:
+        shell: bash
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.oldest }}
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build the wheel
+        run: |
+          python -m pip install --disable-pip-version-check "maturin==$MATURIN_VERSION"
+          maturin build --release --locked --out dist
+          ls -l dist
+      - name: Tests on the oldest Python
+        run: |
+          python --version
+          python -m pip install --disable-pip-version-check --no-index --find-links dist jazmin
+          (cd tests && python -m unittest discover)
+          (cd examples && python quickstart.py > /dev/null)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Tests on the newest Python
+        run: |
+          python --version
+          python -m pip install --disable-pip-version-check --no-index --find-links dist jazmin
+          (cd tests && python -m unittest discover)
+          (cd examples && python quickstart.py > /dev/null)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-wheel-${{ matrix.os }}
+          path: python/dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    name: Source package
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: The tag matches the package version
+        if: github.ref_type == 'tag'
+        run: |
+          tag="${GITHUB_REF_NAME#python-v}"
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "$tag" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME and python/Cargo.toml $version must match"
+            exit 1
+          fi
+
+      - name: Build the source package
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          python -m pip install --disable-pip-version-check "maturin==$MATURIN_VERSION" twine==7.0.0
+          maturin sdist --out dist
+          tar tzf dist/*.tar.gz
+          # Only sources: nothing built, and the core it needs is inside.
+          if tar tzf dist/*.tar.gz | grep -E '\.(whl|so|pyd|dylib)$|/target/'; then
+            echo "::error::The source package holds built files"
+            exit 1
+          fi
+          tar tzf dist/*.tar.gz | grep -q '/rust/jazmin/src/lib.rs$'
+          python -m twine check --strict dist/*
+
+      - name: It builds and installs from the source package alone, and passes the tests
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          (cd "$RUNNER_TEMP" && venv/bin/python -m pip install --disable-pip-version-check "$GITHUB_WORKSPACE"/python/dist/*.tar.gz)
+          (cd tests && "$RUNNER_TEMP/venv/bin/python" -m unittest discover)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-sdist
+          path: python/dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish to PyPI
+    needs: [linux, desktop, sdist]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write # trusted publishing: PyPI gives this run a key that lasts a few minutes
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: python-*
+          path: dist
+          merge-multiple: true
+      - name: What is published
+        run: ls -l dist && test "$(ls dist | wc -l)" = 9
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          skip-existing: true
