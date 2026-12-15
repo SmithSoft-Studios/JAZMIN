@@ -1,22 +1,4 @@
 {
-  "dotnet-access.jzm": {
-    "carol": "jzu1-KLiQd0xAv6Vm77uocyW7WmC0Dfi7TMFVwMafIn9TnUBzjh5Y"
-  },
-  "dotnet-appended-access.jzm": {
-    "carol": "jzu1-HfSNy9nCXNnda5gW1bLHH64xz0q-7-b8oeB7I7CsaPamC79N"
-  },
-  "dotnet-files-access.jzm": {
-    "carol": "jzu1-Ysja45nNgTc3tUbhRaWLe794LYRRWVSz4IhArGHXpJv9iw8R"
-  },
-  "dotnet-regrouped-access.jzm": {
-    "carol": "jzu1-AbOEpHhubSFZEgyu_owP-WtJNfkW9vyoMsN2IzBwxxbxAtpR"
-  },
-  "dotnet-shapes-access.jzm": {
-    "carol": "jzu1-taD88fVGS1Tp4yPaBtTxiOnYSdm2d8-vHTzD8ieFw5foEu_Q"
-  },
-  "dotnet-tables-access.jzm": {
-    "carol": "jzu1-Re3ViFoiLBecw2bsSrJh5-THnmUBt8DO9PlkOEat9zLzCmF_"
-  },
   "js-access.jzm": {
     "carol": "jzu1-9HYFyHKwPjFC1rqteKcSGk_iWysjukq7OnR9LXbd0ZsR1iry"
   },

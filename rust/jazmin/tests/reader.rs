@@ -580,7 +580,9 @@ fn a_changed_byte_of_an_embedded_file_is_found() {
 fn an_online_key_needs_its_unlock_token() {
     let tokens = Json::parse(&fs::read_to_string(fixture("../conformance/unlock-tokens.json")).unwrap()).unwrap();
     let token = |file: &str| tokens.get(file).and_then(|of| of.get("carol")).and_then(Json::as_str).unwrap().to_owned();
-    for (file, other) in [("js-access.jzm", "dotnet-access.jzm"), ("dotnet-access.jzm", "js-access.jzm")] {
+    // The files the JavaScript library wrote: the suite has tokens for those only (spec/conformance/README.md).
+    {
+        let (file, other) = ("js-access.jzm", "js-regrouped-access.jzm");
         let open = |name: &str, token: Option<String>| {
             let options = OpenOptions {
                 unlock_token: token,
@@ -613,7 +615,8 @@ fn an_online_key_needs_its_unlock_token() {
         assert!(matches!(open("bob", Some("jzu1-AAAA".into())), Err(Error::Key(_))), "{file}");
     }
     // Carol's token for a file with embedded files: she lists and reads what her grant gives.
-    for file in ["js-files-access.jzm", "dotnet-files-access.jzm"] {
+    {
+        let file = "js-files-access.jzm";
         let options = OpenOptions {
             unlock_token: Some(token(file)),
             ..OpenOptions::key(test_secret("carol"))

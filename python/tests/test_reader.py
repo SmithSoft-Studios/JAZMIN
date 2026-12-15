@@ -171,7 +171,7 @@ class Opening(unittest.TestCase):
         with jazmin.open(shared, key=SECRETS["carol"], unlock_token=token) as carol, jazmin.open(shared, key=SECRETS["erin"]) as erin:
             self.assertEqual(carol.row_count, 500)
             self.assertEqual(list(carol), list(erin))
-        for wrong in (tokens["dotnet-access.jzm"]["carol"], token[:-1], "jzu1-AAAA", ""):
+        for wrong in (tokens["js-regrouped-access.jzm"]["carol"], token[:-1], "jzu1-AAAA", ""):
             with self.assertRaises(jazmin.JazminKeyError) as raised:
                 jazmin.open(shared, key=SECRETS["carol"], unlock_token=wrong)
             self.assertNotIsInstance(raised.exception, jazmin.JazminUnlockRequiredError)

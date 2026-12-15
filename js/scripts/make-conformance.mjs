@@ -25,8 +25,10 @@ const both = (name) => [`js-${name}.jzm`, `dotnet-${name}.jzm`];
 
 // The unlock tokens of the fixtures' online grants (spec 7.7), worked out with the owner key: a key service would
 // give them out. Written first, because the cases below read them from the file as any implementation does.
+// Only of the files the JavaScript library wrote: a token belongs to one writing of a file, and the .NET tests
+// write the dotnet-*.jzm fixtures again on every build, so those files have no token that lasts.
 const tokens = {};
-for (const file of fs.readdirSync(FIXTURES).filter((f) => /^(js|dotnet)-.*access\.jzm$/.test(f)).sort()) {
+for (const file of fs.readdirSync(FIXTURES).filter((f) => /^js-.*access\.jzm$/.test(f)).sort()) {
   const found = listUnlockTokens(path.join(FIXTURES, file), JazminKey.parse(read('keys.json').key));
   if (found.length) tokens[file] = Object.fromEntries(found.map((t) => [t.label.toLowerCase(), t.token]));
 }
@@ -390,10 +392,11 @@ const TOKEN = (file) => ({ $ref: `conformance/unlock-tokens.json#/${file}/carol`
 const mistyped = (token) => token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A');
 
 group('shared', 'online', 'An online key (spec 7.7): Carol\'s key opens its slot only with the unlock token of that file, which the '
-  + 'owner\'s key service gives out. The tokens of the fixtures are in spec/conformance/unlock-tokens.json; a file has its own, '
-  + 'so each case here reads one file. With its token the key reads every row, without balance and blob.', (add) => {
-  for (const [writer, file] of [['js', 'js-access.jzm'], ['dotnet', 'dotnet-access.jzm']]) {
-    const other = file === 'js-access.jzm' ? 'dotnet-access.jzm' : 'js-access.jzm';
+  + 'owner\'s key service gives out. The tokens are in spec/conformance/unlock-tokens.json, for the fixtures the JavaScript '
+  + 'library wrote: a file has its own, so each case here reads one file. With its token the key reads every row, without '
+  + 'balance and blob.', (add) => {
+  for (const [writer, file] of [['js', 'js-access.jzm']]) {
+    const other = 'js-regrouped-access.jzm';
     const open = { key: CAROL, unlockToken: TOKEN(file) };
     add(`${writer}-rows`, ['7.6.6', '7.7'], [file], { op: 'rows' }, { open, rows: 'shared-erin' });
     add(`${writer}-describe`, ['7.6.5', '7.7'], [file], { op: 'describe' }, { open });
@@ -406,7 +409,7 @@ group('shared', 'online', 'An online key (spec 7.7): Carol\'s key opens its slot
     add(`${writer}-after-it-expires`, ['7.7'], [file], { op: 'open' }, { open: { ...open, now: '2099-01-01T00:00:00.001Z' } });
   }
   for (const name of ['regrouped-access', 'appended-access', 'tables-access']) {
-    for (const file of both(name)) {
+    for (const file of [`js-${name}.jzm`]) {
       const open = { key: CAROL, unlockToken: TOKEN(file) };
       add(`${file.replace('.jzm', '')}-ids`, ['7.6.6', '7.7'], [file], { op: 'rows', select: ['id'] }, { open, ...(name === 'tables-access' ? { table: 'people' } : {}) });
     }
@@ -471,7 +474,7 @@ group('files', 'shared', 'Embedded files in an access-controlled file (spec 6.8,
   }
   add('online-key-without-its-token', ['7.7'], SHARED_FILES, { op: 'files' }, { open: { key: CAROL } });
   // With her token Carol lists and reads the files her grant gives.
-  for (const file of SHARED_FILES) {
+  for (const file of ['js-files-access.jzm']) {
     const open = { key: CAROL, unlockToken: TOKEN(file) };
     add(`online-key-${file.replace('.jzm', '')}-list`, ['6.8', '7.7'], [file], { op: 'files' }, { open });
     add(`online-key-${file.replace('.jzm', '')}-read`, ['6.8', '7.7'], [file], { op: 'read-file', path: 'index.html' }, { open });

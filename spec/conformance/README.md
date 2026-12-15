@@ -72,7 +72,8 @@ All keys in `fixtures` are made up and published on purpose.
 gives out (spec 7.7). The tokens of the fixtures' online grants are in
 [unlock-tokens.json](unlock-tokens.json), by file and then by the name of the key in `fixtures/keys.json`. Each
 file has its own, so a case that uses one names one file. They were worked out with the fixtures' owner key, which
-is published too.
+is published too. Only the fixtures the JavaScript library wrote have one: a token belongs to one writing of a
+file, and the `dotnet-*.jzm` fixtures are written again by the .NET tests on every build.
 
 ## Operations
 

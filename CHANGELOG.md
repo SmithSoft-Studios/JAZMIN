@@ -7,12 +7,12 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 358 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 344 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
-  operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (88
+  operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (76
   cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
-  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (47 cases: the embedded files a key
+  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (45 cases: the embedded files a key
   sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
   change.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
@@ -26,8 +26,8 @@ its releases are under "Python package" headings.
   file: `OpenOptions::unlock_token` in the core, `jazmin.open(path, key=access_key, unlock_token=token)` in Python.
   Without a token it is refused as before (`JazminUnlockRequiredError`); a token that is mistyped, or is another
   file's, is a key error. Also new: `now`, the time a key that expires is checked against instead of the system
-  clock (`OpenOptions::now`; in Python `now=`, a `datetime` with a time zone). The conformance suite gains 36
-  cases for both, with the fixtures' unlock tokens in `spec/conformance/unlock-tokens.json`; the JavaScript and .NET
+  clock (`OpenOptions::now`; in Python `now=`, a `datetime` with a time zone). The conformance suite gains 22
+  cases for both, with the unlock tokens of the JavaScript-written fixtures in `spec/conformance/unlock-tokens.json`; the JavaScript and .NET
   libraries pass them unchanged. Not yet in the core: the record of a key's last use, and masked columns. No
   file-format change. Not in a Python release yet.
 - **Spec: clarifications for access-controlled files** (7.6.6, 7.7), found by writing the Rust reader from the

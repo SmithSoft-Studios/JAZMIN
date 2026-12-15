@@ -18,8 +18,8 @@ implementation runs against the shared fixtures.
 | `plain`: files with no key, damaged files included | 64 | **passes all** |
 | `query`: every filter operator | 136 | **passes all** |
 | `encrypted`: a key or a password | 23 | **passes all** |
-| `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire | 88 | **passes all** |
-| `files` (the first part): embedded files, listed and read whole or in part | 47 | **passes all** |
+| `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire | 76 | **passes all** |
+| `files` (the first part): embedded files, listed and read whole or in part | 45 | **passes all** |
 
 What this version does not handle is refused with an error that says so (`Error::Unsupported`), never answered
 wrongly.

@@ -2111,8 +2111,12 @@ mod tests {
             // An online key is refused before its expiry is looked at: it needs an unlock token. With its token
             // it opens the file until it expires, like any key that does.
             assert!(matches!(open("carol", written), Err(Error::UnlockRequired(_))), "{file}");
+            // The suite has tokens for the files the JavaScript library wrote.
             let tokens = Json::parse(&std::fs::read_to_string(fixture("../conformance/unlock-tokens.json")).unwrap()).unwrap();
-            let token = tokens.get(file).and_then(|of| of.get("carol")).and_then(Json::as_str).unwrap();
+            let Some(token) = tokens.get(file).and_then(|of| of.get("carol")).and_then(Json::as_str) else {
+                assert!(file.starts_with("dotnet-"), "{file}");
+                continue;
+            };
             let carol = |now: i64| {
                 let options = OpenOptions {
                     unlock_token: Some(token.into()),
