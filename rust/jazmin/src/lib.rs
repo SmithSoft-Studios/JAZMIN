@@ -4,7 +4,7 @@
 //! **This version reads files with no key, files encrypted with a key or a password, and files shared with
 //! access keys** (by their owner key, or by an access key that sees the rows and columns it was granted). It passes
 //! the levels `plain`, `query` (the whole filter language), `encrypted` and the first parts of `shared` and
-//! `files` (embedded files, listed and read whole or in part) of the format's conformance suite (`spec/conformance` in the repository). Writing comes later; what this version does
+//! `files` (embedded files, listed and read whole or in part; package settings; saved export shapes, listed) of the format's conformance suite (`spec/conformance` in the repository). Writing comes later; what this version does
 //! not handle is refused with an error that says so, never answered wrongly.
 //!
 //! The cryptography is not this crate's own: it comes from `aws-lc-rs`, through one module.
@@ -40,12 +40,13 @@ mod keys;
 mod proto;
 mod reader;
 mod section;
+mod shape;
 mod source;
 mod value;
 
 pub use access::AccessState;
 pub use error::{Error, Result};
-pub use files::EmbeddedFile;
+pub use files::{EmbeddedFile, SavedShape};
 pub use json::Json;
 pub use reader::{CheckedBy, Cursor, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
 pub use source::{FileSource, Source};

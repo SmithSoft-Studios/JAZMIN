@@ -511,6 +511,22 @@ group('files', 'settings', 'What a file says to viewers (spec 6.8): its package 
   add('files-are-read-whatever-the-actions-say', ['6.8'], DOCUMENT, { op: 'read-file', path: 'data.csv' }, { open });
 });
 
+group('files', 'shapes', 'Saved export shapes (spec 6.8): the named shapes a file keeps, in the order of their names as text. A '
+  + 'reader lists the shapes its key can use: those of the file groups the key sees, less any that names a column '
+  + 'the key cannot see (checked as spec 10.4 checks a shape). The fixtures have two tables; a shape may read the second, or link to it.', (add) => {
+  const WITH_KEY = both('shapes-key');
+  const SHARED_SHAPES = both('shapes-access');
+  add('with-a-key', ['6.8', '10.4'], WITH_KEY, { op: 'shapes' }, { open: { key: KEY } });
+  add('the-owner-sees-every-shape', ['6.8', '7.6.5'], SHARED_SHAPES, { op: 'shapes' }, { open: { key: KEY } });
+  add('a-key-without-a-column-a-shape-uses', ['6.8', '10.4'], SHARED_SHAPES, { op: 'shapes' }, { open: { key: BOB } });
+  add('a-key-without-the-file-group-of-a-shape', ['6.8', '7.6.6'], SHARED_SHAPES, { op: 'shapes' }, { open: { key: SALLY } });
+  add('a-key-that-expires', ['6.8', '7.7'], SHARED_SHAPES, { op: 'shapes' }, { open: { key: ERIN } });
+  add('no-shapes-in-a-file-with-files', ['6.8'], both('files-key'), { op: 'shapes' }, { open: { key: KEY } });
+  add('no-shapes-in-a-shared-file-with-files', ['6.8'], SHARED_FILES, { op: 'shapes' }, { open: { key: BOB } });
+  add('no-shapes-in-a-file-without-files', ['6.8'], PLAIN, { op: 'shapes' });
+  add('the-second-table-lists-the-same-shapes', ['6.8'], WITH_KEY, { op: 'shapes' }, { open: { key: KEY }, table: 'countries' });
+});
+
 // ---- write the files ----
 
 const sets = new Map(); // name -> rows written under spec/conformance/rows

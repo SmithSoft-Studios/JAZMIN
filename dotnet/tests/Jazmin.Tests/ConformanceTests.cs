@@ -170,6 +170,20 @@ public sealed class ConformanceTests
                         ["path"] = f.Path, ["type"] = f.Type, ["size"] = f.Size, ["sha256"] = f.Sha256,
                     }).ToArray()),
                 };
+            case "shapes":
+            {
+                var shapes = new JsonArray();
+                foreach (var s in reader.Shapes)
+                {
+                    var shape = new JsonObject { ["name"] = s.Name };
+                    if (s.Description is not null) shape["description"] = s.Description;
+                    if (s.IsDefault) shape["default"] = true;
+                    if (s.Table is not null) shape["table"] = s.Table;
+                    shape["shape"] = s.Shape.DeepClone();
+                    shapes.Add(shape);
+                }
+                return new JsonObject { ["shapes"] = shapes };
+            }
             case "package":
                 // The settings as the file holds them: the library's typed settings, written back as JSON.
                 return new JsonObject

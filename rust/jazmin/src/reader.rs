@@ -14,7 +14,7 @@ use crate::catalog::{
 use crate::columnar::decode_columnar;
 use crate::crypto;
 use crate::error::{bad, Error, Result};
-use crate::files::{self, Content, EmbeddedFile, FileIndex};
+use crate::files::{self, Content, EmbeddedFile, FileIndex, SavedShape};
 use crate::filter::{bound, Bounds, Filter, Key, Narrow};
 use crate::index::{decode_postings, intersect, search_trigrams, SortedIndex};
 use crate::json::Json;
@@ -83,6 +83,8 @@ struct Inner {
     metadata: Json,
     /// The embedded files the key sees, once they were asked for.
     files: OnceLock<FileIndex>,
+    /// The saved shapes the key can use, once they were asked for.
+    shapes: OnceLock<Vec<SavedShape>>,
 }
 
 /// An open access-controlled file: who signed it, and where its key slots and signature are.
@@ -386,6 +388,7 @@ impl Reader {
             recovered: false,
             metadata: Json::Object(Vec::new()),
             files: OnceLock::new(),
+            shapes: OnceLock::new(),
         };
         if size < PREAMBLE_SIZE + TRAILER_SIZE {
             return Err(bad("File is too small to be JAZMIN"));
@@ -526,6 +529,26 @@ impl Reader {
     /// empty list. With an access key: the files with no group, and those of the groups the key was granted.
     pub fn files(&self) -> Result<Vec<EmbeddedFile>> {
         Ok(self.inner.file_index()?.list())
+    }
+
+    /// The saved export shapes the key can use (spec 6.8), in the order of their names as text. A file with none
+    /// gives an empty list. With an access key: the shapes of the file groups the key sees, less any that uses a
+    /// column, in any table it reads, that the key cannot see (checked as spec 10.4 checks a shape).
+    pub fn shapes(&self) -> Result<&[SavedShape]> {
+        if let Some(shapes) = self.inner.shapes.get() {
+            return Ok(shapes);
+        }
+        let saved = &self.inner.file_index()?.shapes;
+        let mut shapes = Vec::new();
+        if !saved.is_empty() {
+            // The columns the key sees of every table: a shape reads one table and may link to others.
+            let mut tables = Vec::new();
+            for name in self.tables() {
+                tables.push((name, self.table(Some(name))?.columns().to_vec()));
+            }
+            shapes = crate::shape::usable(saved.values(), &tables);
+        }
+        Ok(self.inner.shapes.get_or_init(|| shapes))
     }
 
     /// The file's package settings (spec 6.8), a JSON object as the file holds it: what a viewer shows and how

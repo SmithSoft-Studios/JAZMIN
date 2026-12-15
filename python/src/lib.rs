@@ -546,6 +546,28 @@ impl Reader {
         Ok(out)
     }
 
+    /// The saved export shapes this key can use (spec 6.8), in the order of their names: a list of dicts with
+    /// `name`, `description` (or `None`), `default` (whether it is the one to offer first), `table` (the table it
+    /// reads; `None` is the file's first table) and `shape`, the export shape as a dict. Empty when the file has
+    /// none. A shape that uses a column this key cannot see is left out.
+    #[getter]
+    fn shapes<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let file = self.shared.file()?;
+        let shapes = py.detach(|| file.reader.shapes().map(<[jazmin::SavedShape]>::to_vec)).map_err(raise)?;
+        shapes
+            .iter()
+            .map(|s| {
+                let out = PyDict::new(py);
+                out.set_item("name", &s.name)?;
+                out.set_item("description", s.description.as_deref())?;
+                out.set_item("default", s.default)?;
+                out.set_item("table", s.table.as_deref())?;
+                out.set_item("shape", json_value(py, &s.shape)?)?;
+                Ok(out)
+            })
+            .collect()
+    }
+
     /// The file's package settings (spec 6.8), a dict as the file holds them: what a viewer shows and how
     /// (`entry`, `title`, `pages`, page settings for PDFs and more). `None` for a file with none. Every key reads them.
     #[getter]

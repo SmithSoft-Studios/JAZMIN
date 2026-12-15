@@ -248,6 +248,25 @@ class Opening(unittest.TestCase):
             self.assertEqual(sally.package["edit"]["key"], ["ack"])
             self.assertNotIn("editByKey", sally.package)
 
+    def test_saved_shapes_a_key_can_use_are_listed(self):
+        # Spec 6.8. Bob does not see the balance column, so not the shape that uses it; Sally is not in the file
+        # group of "South". "Countries" reads the second table, and "People with country" links to it.
+        with jazmin.open(FIXTURES / "js-shapes-access.jzm", key=SECRETS["key"], access_state=False) as owner:
+            self.assertEqual([s["name"] for s in owner.shapes], ["Balances", "Countries", "People by country", "People with country", "South"])
+            by_name = {s["name"]: s for s in owner.shapes}
+            self.assertEqual(by_name["Countries"]["table"], "countries")
+            self.assertIsNone(by_name["South"]["table"])
+            self.assertIsNone(by_name["South"]["description"])
+            self.assertEqual([s["name"] for s in owner.shapes if s["default"]], ["People by country"])
+            self.assertEqual(by_name["South"]["shape"], {"$rows": "id", "$limit": 3})
+            self.assertTrue(by_name["Balances"]["description"].startswith("The first balances"))
+        with jazmin.open(FIXTURES / "dotnet-shapes-access.jzm", key=SECRETS["bob"], access_state=False) as bob:
+            self.assertEqual([s["name"] for s in bob.shapes], ["Countries", "People by country", "People with country", "South"])
+        with jazmin.open(FIXTURES / "js-shapes-access.jzm", key=SECRETS["sally"], access_state=False) as sally:
+            self.assertEqual([s["name"] for s in sally.shapes], ["Balances", "Countries", "People by country", "People with country"])
+        with jazmin.open(PLAIN) as reader:
+            self.assertEqual(reader.shapes, [])
+
     def test_package_settings_that_are_not_an_object_are_damage(self):
         # Spec 6.8: the settings are a JSON object. The fixture's are an array: the rows read, the settings do not.
         with jazmin.open(FIXTURES / "damaged" / "package-not-an-object.jzm") as reader:
