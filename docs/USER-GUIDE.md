@@ -13,12 +13,13 @@ in a JSON array, a CSV file or a database export. A JAZMIN file is:
 - **Convertible:** it turns into JSON, CSV or XML and back, with one call.
 
 Libraries are available for **JavaScript/TypeScript (Node.js)** and **.NET**.
-They read and write exactly the same files.
+They read and write exactly the same files. A **Python** package reads them ([section 27](#27-python-guide-reading)).
 
 > Every example in this guide is taken from code that runs:
 > [js/examples/quickstart.mjs](../js/examples/quickstart.mjs),
-> [js/examples/typescript/quickstart.ts](../js/examples/typescript/quickstart.ts) and
-> [dotnet/samples/Jazmin.Samples/Program.cs](../dotnet/samples/Jazmin.Samples/Program.cs).
+> [js/examples/typescript/quickstart.ts](../js/examples/typescript/quickstart.ts),
+> [dotnet/samples/Jazmin.Samples/Program.cs](../dotnet/samples/Jazmin.Samples/Program.cs) and
+> [python/examples/quickstart.py](../python/examples/quickstart.py).
 
 ## Contents
 
@@ -48,6 +49,7 @@ They read and write exactly the same files.
 24. [The viewer: open .jzm files in a browser](#24-the-viewer-open-jzm-files-in-a-browser)
 25. [The command-line tool](#25-the-command-line-tool)
 26. [Publisher signatures: who published a file](#26-publisher-signatures-who-published-a-file)
+27. [Python guide (reading)](#27-python-guide-reading)
 
 ---
 
@@ -94,6 +96,13 @@ reach that decoder; deflate and uncompressed files are unaffected. Update the de
 
 ```bash
 dotnet add package Jazmin
+```
+
+**Python** (3.9 or later; reads files, see [section 27](#27-python-guide-reading)). Ready-built for Linux, Windows
+and macOS, so nothing is compiled on install:
+
+```bash
+pip install jazmin
 ```
 
 To use the code in this repository instead, run `npm install ../path/to/JSZMIN/js`,
@@ -5964,3 +5973,129 @@ show, but the file must not be relied on.
 ![The viewer inside another site's page: Signed, with no name, and a pointer to the JAZMIN viewer or SmithSoft](images/publisher/embedded.png)
 
 Up to 1.8.0, a file without a publisher signature showed no bar at all.
+
+---
+
+## 27. Python guide (reading)
+
+The Python package reads JAZMIN files: every row, the rows a filter selects, a count, one row by its number, and a
+whole-file check. **It does not write files yet:** write them with the JavaScript or .NET library. It does not read
+files shared with access keys (section 15), which it refuses with `JazminUnsupportedError`, and it has no calls yet
+for embedded files (section 19) or publisher signatures (section 26).
+
+The reading is done by a Rust core in this repository, behind a Python module, so no JavaScript or .NET is needed.
+A runnable tour of the same calls is [python/examples/quickstart.py](../python/examples/quickstart.py).
+
+### 27.1 Install
+
+```bash
+pip install jazmin            # Python 3.9 or later
+pip install jazmin[pandas]    # with pandas, for to_pandas()
+```
+
+There is a ready-built wheel for Linux (x86-64 and arm64; glibc 2.28 or later, or musl as on Alpine), Windows
+(x86-64, and arm64 with Python 3.11 or later) and macOS (arm64 and x86-64). Anywhere else, pip builds the source
+package, which needs a Rust toolchain and a C compiler.
+
+### 27.2 Opening and reading
+
+```python
+import jazmin
+
+with jazmin.open("people.jzm") as reader:           # a path, or the file's bytes
+    reader.columns          # [{'name': 'id', 'type': 'int', 'nullable': False, ...}, ...]
+    reader.row_count        # also len(reader)
+    reader.metadata         # the file's own metadata, a dict
+
+    for row in reader:                              # every row, as a dict
+        ...
+    for row in reader.rows(select=["id", "name"], offset=100, limit=50, reverse=True):
+        ...
+    reader.get(250)                                 # one row by its number
+    reader.verify()                                 # checks every part of the file
+```
+
+Rows are read a part of the table at a time, so a loop over a large file holds one part in memory, not the file.
+`with` closes the file when the block ends; `reader.close()` does the same, at once, on every system.
+
+A file with a key or a password, and a file with several tables (section 23):
+
+```python
+reader = jazmin.open("secret.jzm", key=key_text)            # "jzk1-..."
+reader = jazmin.open("locked.jzm", password="correct horse")
+
+with jazmin.open("shop.jzm", table="orders") as orders:
+    customers = orders.table("customers")           # the same open file; closing either closes it
+```
+
+Keep keys out of source code, as in section 10. Python cannot wipe text from memory, so do not hold a key in a
+long-lived variable.
+
+### 27.3 Filters
+
+A filter is the filter language of [section 8.1](#81-filter-language-reference) as a dict, so a filter written for
+JavaScript or .NET works unchanged:
+
+```python
+for row in reader.find({"country": "ZA", "score": {"gt": 100}}, select=["name"]):
+    ...
+reader.count({"active": True})
+reader.find({"or": [{"name": {"icontains": "smith"}}, {"joined": {"gte": "2024-01-01"}}]})
+```
+
+A value in a filter may be a `Decimal`, a `date`, or a `datetime` **with a time zone**. A `datetime` without one is
+refused, because it does not say which moment it means.
+
+A filter reads only the parts of the table that may hold its rows, as in the other libraries (section 9.8): chunk
+statistics, sorted indexes and trigram indexes are all used. Every row read is still checked against the whole
+filter, so the rows are the same with or without indexes.
+
+### 27.4 Types
+
+| In the file | In Python |
+|---|---|
+| `int` | `int` |
+| `float` | `float` |
+| `decimal` | `decimal.Decimal`, with the digits as written (`250.50` stays `250.50`) |
+| `string` | `str` |
+| `bool` | `bool` |
+| `datetime` | `datetime.datetime` in UTC (`tzinfo=timezone.utc`), to the millisecond |
+| `binary` | `bytes` |
+| `json` | what `json.loads` gives |
+| `list` | `list` |
+| `object` | `dict`, by the names of its fields |
+| null | `None` |
+
+Python's `datetime` holds the years 1 to 9999. A date in a file outside them raises `OverflowError`, naming the
+column and the value.
+
+### 27.5 pandas, and columns without pandas
+
+```python
+frame = reader.to_pandas({"country": "ZA"})          # a DataFrame; needs pandas
+lists = reader.to_columns(select=["id", "score"])    # {'id': [...], 'score': [...]}; no pandas needed
+```
+
+Both take the same filter, `select`, `offset`, `limit` and `reverse` as `find`. They hold every selected value in
+memory at once; for a file larger than memory, loop over `find` or `rows`.
+
+### 27.6 Errors
+
+| Exception | When |
+|---|---|
+| `jazmin.JazminFormatError` | The file is not a JAZMIN file, or is damaged |
+| `jazmin.JazminKeyError` | No key, the wrong key or password, or a key for a file that has none |
+| `jazmin.JazminValidationError` | The request is wrong: an unknown column or table, a bad filter, a row that is not there |
+| `jazmin.JazminUnsupportedError` | A valid file that this version does not read yet |
+| `OSError` (`FileNotFoundError`, ...) | The file could not be read from disk |
+| `ValueError` | The reader was used after `close()` |
+| `TypeError` | A filter that is not a dict, or a value in it that a filter cannot hold |
+
+The four `Jazmin...Error` classes are all `jazmin.JazminError`. A key or a password is never part of a message.
+
+### 27.7 Good to know
+
+- **Threads:** one reader can be used from several threads; reading does not hold Python's lock.
+- **Versions:** the Python package has its own version numbers (0.1.0 is the first), separate from the JavaScript
+  and .NET libraries'. All of them read file format 1.0.
+- **Measured speed and memory** are in [python/README.md](../python/README.md), with how they were measured.

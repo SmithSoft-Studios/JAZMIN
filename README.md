@@ -67,6 +67,7 @@ payloads. The user guide shows the trade-offs.
 npm install @smithsoft-studios/jazmin   # Node.js 22.23.4, 24.22.1 or 26.12.1 and later; TypeScript
 dotnet add package Jazmin               # .NET 10
 dotnet add package Jazmin.AspNetCore    # .NET: serve embedded files from ASP.NET Core
+pip install jazmin                      # Python 3.9 and later: reads files (version 0.1)
 ```
 
 ## Documentation
