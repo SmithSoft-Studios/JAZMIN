@@ -16,6 +16,11 @@ are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
   files with no key and files encrypted with a key or a password, and passes the conformance suite's levels `plain`
   (64 cases, damaged files included), `query` (136 cases: the whole filter language, answered by reading rows) and
   `encrypted` (23 cases). Its cryptography is aws-lc-rs, not its own. Not published. The JavaScript and .NET libraries are unchanged and stay the reference.
+- **A Python package, reading** ([python](python/README.md), #337): `import jazmin`, built on the Rust core. It opens
+  files with no key and files with a key or a password; rows are dicts with Python's own types (`Decimal`, a UTC
+  `datetime`, `bytes`), read a part of the table at a time; filters are the format's filter language as dicts;
+  `to_pandas()` when pandas is installed. It passes the conformance suite's levels `plain`, `query` and `encrypted`
+  through its Python API. Not on PyPI yet (`jazmin` 0.0.0 there is the placeholder), no writing, no shared files.
 
 ### Fixed
 - **.NET: `Verify()` passed a file whose package settings cannot be read (#339).** A file whose package settings repeat

@@ -758,6 +758,30 @@ pub struct Rows {
     pub rows: Vec<Vec<Value>>,
 }
 
+/// A place in the rows a query selects: see [`Table::cursor`].
+#[derive(Debug)]
+pub struct Cursor {
+    columns: Vec<Column>,
+    /// The positions of the columns of a row, in the order asked for.
+    selected: Vec<usize>,
+    filter: Option<Filter>,
+    for_filter: Vec<bool>,
+    for_rows: Vec<bool>,
+    wanted: Vec<bool>,
+    reverse: bool,
+    /// The chunks passed, the matching rows still to pass over, and the rows still to give.
+    step: usize,
+    skip: u64,
+    left: u64,
+}
+
+impl Cursor {
+    /// The columns of each row, in order.
+    pub fn columns(&self) -> &[Column] {
+        &self.columns
+    }
+}
+
 /// One table of an open file.
 pub struct Table {
     inner: Arc<Inner>,
@@ -1031,9 +1055,13 @@ impl Table {
         &self.deleted[lo..hi.max(lo)]
     }
 
-    /// Calls `each` with the rows a query selects, in file order (the last first with `reverse`), one chunk in
-    /// memory at a time. A row holds the columns `select` names, in that order.
-    fn scan(&self, query: &Query, only_count: bool, mut each: impl FnMut(Vec<Value>)) -> Result<()> {
+    /// A place in the rows a query selects, to read them a chunk at a time with [`Table::next_rows`]: for a caller
+    /// that pulls rows (an iterator in another language) where [`Table::for_each_row`] pushes them.
+    pub fn cursor(&self, query: &Query) -> Result<Cursor> {
+        self.start(query, false)
+    }
+
+    fn start(&self, query: &Query, only_count: bool) -> Result<Cursor> {
         let selected: Vec<usize> = match &query.select {
             Some(names) if !only_count => names.iter().map(|name| self.position(name)).collect::<Result<_>>()?,
             Some(_) => Vec::new(),
@@ -1051,15 +1079,48 @@ impl Table {
             for_rows[*position] = !for_filter[*position];
         }
         let wanted: Vec<bool> = for_filter.iter().zip(&for_rows).map(|(a, b)| *a || *b).collect();
+        Ok(Cursor {
+            columns: selected.iter().map(|p| self.columns[*p].clone()).collect(),
+            selected,
+            filter,
+            for_filter,
+            for_rows,
+            wanted,
+            reverse: query.reverse,
+            step: 0,
+            skip: query.offset,
+            left: query.limit.unwrap_or(u64::MAX),
+        })
+    }
+
+    /// The next rows of a cursor made by this table's [`Table::cursor`], in file order (the last first with
+    /// `reverse`): the rows of one chunk, so one chunk of the table is in memory at a time. `None` after the last.
+    /// A row holds the columns `select` names, in that order.
+    pub fn next_rows(&self, cursor: &mut Cursor) -> Result<Option<Vec<Vec<Value>>>> {
+        let mut rows = Vec::new();
+        Ok(self.step(cursor, &mut |row| rows.push(row))?.then_some(rows))
+    }
+
+    /// Gives `each` the rows of the next chunk that has any to give. `false` after the last.
+    fn step(&self, cursor: &mut Cursor, each: &mut impl FnMut(Vec<Value>)) -> Result<bool> {
+        let Cursor {
+            selected,
+            filter,
+            for_filter,
+            for_rows,
+            wanted,
+            reverse,
+            step,
+            skip,
+            left,
+            ..
+        } = cursor;
+        let (selected, filter, for_filter, for_rows, wanted, reverse) = (&*selected, &*filter, &*for_filter, &*for_rows, &*wanted, *reverse);
         let chunks = self.chunks()?;
         let n = chunks.row_count.len();
-        let mut skip = query.offset;
-        let mut left = query.limit.unwrap_or(u64::MAX);
-        for step in 0..n {
-            if left == 0 {
-                break;
-            }
-            let o = if query.reverse { n - 1 - step } else { step };
+        while *step < n && *left > 0 {
+            let o = if reverse { n - 1 - *step } else { *step };
+            *step += 1;
             let start = chunks.row_start[o];
             let count = u64::from(chunks.row_count[o]);
             let deleted = self.deleted_in(start, start + count);
@@ -1067,55 +1128,56 @@ impl Table {
                 // Without a filter every row that was not deleted matches: a whole chunk is passed over, or counted,
                 // without reading it.
                 let live = count.saturating_sub(deleted.len() as u64);
-                if skip >= live {
-                    skip -= live;
+                if *skip >= live {
+                    *skip -= live;
                     continue;
                 }
                 if !wanted.contains(&true) {
-                    for _ in 0..(live - skip).min(left) {
+                    let given = (live - *skip).min(*left);
+                    *left -= given;
+                    *skip = 0;
+                    for _ in 0..given {
                         each(Vec::new());
-                        left -= 1;
                     }
-                    skip = 0;
-                    continue;
+                    return Ok(true);
                 }
             }
             let rows = count as usize;
-            let parts = self.chunk_parts(chunks, o, &wanted)?;
+            let parts = self.chunk_parts(chunks, o, wanted)?;
             let mut columns: Vec<Option<Vec<Value>>> = vec![None; self.columns.len()];
             if filter.is_some() {
-                self.decode_parts(&parts, rows, o, &for_filter, None, &mut columns)?;
+                self.decode_parts(&parts, rows, o, for_filter, None, &mut columns)?;
             }
             // The rows of this chunk to give.
             let mut keep = vec![false; rows];
             let mut taken = 0u64;
             for i in 0..rows {
-                let r = if query.reverse { rows - 1 - i } else { i };
+                let r = if reverse { rows - 1 - i } else { i };
                 if deleted.binary_search(&(start + r as u64)).is_ok() {
                     continue;
                 }
-                if let Some(filter) = &filter {
+                if let Some(filter) = filter {
                     if !filter.matches(|position| columns[position].as_ref().map_or(&Value::Null, |values| &values[r])) {
                         continue;
                     }
                 }
-                if skip > 0 {
-                    skip -= 1;
+                if *skip > 0 {
+                    *skip -= 1;
                     continue;
                 }
                 keep[r] = true;
                 taken += 1;
-                if taken == left {
+                if taken == *left {
                     break;
                 }
             }
             if taken == 0 {
                 continue;
             }
-            left -= taken;
-            self.decode_parts(&parts, rows, o, &for_rows, Some(&keep), &mut columns)?;
+            *left -= taken;
+            self.decode_parts(&parts, rows, o, for_rows, Some(&keep), &mut columns)?;
             for i in 0..rows {
-                let r = if query.reverse { rows - 1 - i } else { i };
+                let r = if reverse { rows - 1 - i } else { i };
                 if !keep[r] {
                     continue;
                 }
@@ -1131,7 +1193,15 @@ impl Table {
                 }
                 each(row);
             }
+            return Ok(true);
         }
+        Ok(false)
+    }
+
+    /// Calls `each` with the rows a query selects, one chunk in memory at a time.
+    fn scan(&self, query: &Query, only_count: bool, mut each: impl FnMut(Vec<Value>)) -> Result<()> {
+        let mut cursor = self.start(query, only_count)?;
+        while self.step(&mut cursor, &mut each)? {}
         Ok(())
     }
 

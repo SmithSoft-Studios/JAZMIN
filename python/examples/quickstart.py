@@ -1,0 +1,75 @@
+"""Reading JAZMIN files from Python: each numbered part prints what it shows.
+
+    python examples/quickstart.py          (in python/, with the package installed)
+
+It reads the test files of the repository (spec/fixtures). Their key and password are made up and published on
+purpose: never use them for real data.
+"""
+
+import json
+import sys
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+
+import jazmin
+
+FIXTURES = Path(__file__).resolve().parents[2] / "spec" / "fixtures"
+SECRETS = json.loads((FIXTURES / "keys.json").read_text(encoding="utf-8"))
+
+# The test data has names in many scripts. A console that cannot show a character (an older Windows console, or
+# output sent to a file there) prints its code instead of stopping the program.
+sys.stdout.reconfigure(errors="backslashreplace")
+
+print("1. Open a file and see what is in it")
+with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
+    print("  ", reader)
+    print("   columns:", ", ".join(f"{c['name']} ({c['type']})" for c in reader.columns))
+    print("   metadata:", reader.metadata)
+
+    print("2. Rows are dicts, read a part of the table at a time")
+    for row in reader.rows(select=["id", "name", "balance", "joined"], offset=3, limit=2):
+        print("  ", row)
+
+    print("3. Filters: the same filter language as the JavaScript and .NET libraries")
+    found = reader.find({"country": "ZA", "score": {"gte": 50}}, select=["id", "name", "score"], limit=3)
+    for row in found:
+        print("  ", row)
+    print("   rows with a name that has 'SMITH' in it, in any case:", reader.count({"name": {"icontains": "SMITH"}}))
+
+    print("4. Python values in a filter: a Decimal, and a datetime with its time zone")
+    since = datetime(2015, 3, 1, tzinfo=timezone.utc)
+    print("   balance over 250.50 and joined since March 2015:", reader.count({"balance": {"gt": Decimal("250.50")}, "joined": {"gte": since}}))
+
+    print("5. One row by its number, and the last rows first")
+    print("  ", reader.get(42)["name"], "|", [row["id"] for row in reader.rows(select=["id"], reverse=True, limit=3)])
+
+    print("6. Check the whole file before you trust it")
+    print("  ", reader.verify())
+
+print("7. A file with a key, and a file with a password")
+with jazmin.open(FIXTURES / "js-key.jzm", key=SECRETS["key"]) as reader:
+    print("  ", reader.row_count, "rows; encrypted:", reader.encrypted, "; checked by:", reader.verify()["checked_by"])
+with jazmin.open(FIXTURES / "dotnet-password.jzm", password=SECRETS["password"]) as reader:
+    print("  ", reader.row_count, "rows, written by the .NET library")
+try:
+    jazmin.open(FIXTURES / "dotnet-password.jzm", password="not the password")
+except jazmin.JazminKeyError as error:
+    print("   the wrong password:", error)
+
+print("8. A file with several tables")
+with jazmin.open(FIXTURES / "js-tables.jzm") as reader:
+    for name in reader.tables:
+        print(f"   {name}: {reader.table(name).row_count} rows")
+
+print("9. Lists and objects are lists and dicts")
+with jazmin.open(FIXTURES / "js-nested.jzm") as reader:
+    print("  ", next(row for row in reader if row["staff"] and row["head"]))
+
+print("10. A table for analysis (pandas is optional: pip install jazmin[pandas])")
+with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
+    try:
+        frame = reader.to_pandas({"country": "ZA"}, select=["id", "score", "joined"])
+        print(frame.head(3).to_string(index=False))
+    except ImportError as error:
+        print("  ", error)

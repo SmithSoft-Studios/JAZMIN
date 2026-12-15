@@ -18,7 +18,8 @@ dotnet/src/Jazmin  .NET library (no third-party dependencies)
 dotnet/tests/      xUnit tests (InteropTests reads AND writes spec/fixtures)
 dotnet/samples/    Runnable .NET examples used in the guide
 dotnet/bench/      Benchmark vs Newtonsoft.Json and System.Text.Json
-rust/jazmin/       Rust core for more languages: reads files with no key (see its README)
+rust/jazmin/       Rust core for more languages: reads files, with or without a key (see its README)
+python/            Python package: the Rust core behind `import jazmin` (see its README)
 ```
 
 ## Everyday commands
@@ -43,6 +44,10 @@ dotnet run --project samples/Jazmin.Samples
 # Rust core (in rust/)
 cargo test --locked            # its tests and the conformance suite's levels it passes
 cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
+
+# Python package (in python/, in a virtual environment with maturin)
+maturin develop --release      # builds the module into python/jazmin
+python -m unittest discover -s tests -v   # its tests and the conformance suite, through the Python API
 dotnet run -c Release -f net10.0 --project bench/Jazmin.Benchmarks
 ```
 

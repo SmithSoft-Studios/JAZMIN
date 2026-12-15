@@ -167,7 +167,7 @@ over-read or another kind of error.
 
 The existing runners are short and can be used as a model: `js/test/conformance-helpers.js` (about 150 lines),
 `dotnet/tests/Jazmin.Tests/ConformanceTests.cs` and, for an implementation that does not pass every level yet,
-`rust/jazmin/tests/conformance.rs`.
+`rust/jazmin/tests/conformance.rs` and `python/tests/test_conformance.py`.
 
 ## Where the expected results come from
 

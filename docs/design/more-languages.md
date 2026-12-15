@@ -4,7 +4,8 @@ Status: **decided by the owner on 2026-12-14** (the cryptography library, decisi
 conformance suite is in [spec/conformance](../../spec/conformance/README.md), with the levels `plain`, `query` and
 `encrypted`, and both libraries pass it. Step 2 has started: the core in [rust/jazmin](../../rust/jazmin/README.md)
 passes the levels `plain`, `query` (by reading rows: it does not use indexes or chunk statistics yet) and
-`encrypted`. The Python package is next. Task L-1 in [TASKS.md](../TASKS.md). Nothing
+`encrypted`. The Python package, [python](../../python/README.md), reads through the core and passes the same levels;
+it is not released yet. Task L-1 in [TASKS.md](../TASKS.md). Nothing
 here changes the file format, the JavaScript library or the .NET library.
 
 No figure for Rust or Python appears in this note, because nothing has been built or measured. Each step below says

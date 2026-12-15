@@ -1,0 +1,8 @@
+target/
+__pycache__/
+*.so
+*.pyd
+*.dylib
+dist/
+.venv/
+.mypy_cache/

@@ -1,0 +1,184 @@
+# jazmin (Python)
+
+A reader for [JAZMIN](https://jazmin.smithsoft.co.za/) files: a compact, indexed, optionally encrypted file format
+for tables of data.
+
+```python
+import jazmin
+
+with jazmin.open("customers.jzm") as reader:
+    for row in reader.find({"country": "ZA", "name": {"icontains": "smith"}}):
+        print(row["name"])
+```
+
+**Version 0.1 reads.** It opens files with no key and files encrypted with a key or a password. It does not write
+files yet, it does not read files shared with access keys, and it does not use a file's indexes yet (a filter gives
+the right rows, but reads every part of the table).
+
+**It is not on PyPI yet.** `jazmin` 0.0.0 there is an empty placeholder that holds the name. Until the first release,
+build it from this folder ("Working on it", below).
+
+The reading is done by the Rust core of the repository, [rust/jazmin](../rust/jazmin/README.md), the same code for
+every language after JavaScript and .NET. This package adds only the Python side: values, exceptions, iteration.
+
+## What it passes
+
+The format has a conformance suite, [spec/conformance](../spec/conformance/README.md): cases that any implementation
+runs against the same files. This package runs it through its Python API (`tests/test_conformance.py`), on every build.
+
+| Level | Cases | This package |
+|---|---|---|
+| `plain`: files with no key, damaged files included | 64 | **passes all** |
+| `query`: every filter operator | 136 | **passes all** |
+| `encrypted`: a key or a password | 23 | **passes all** |
+
+## Use
+
+```python
+import jazmin
+
+with jazmin.open("people.jzm") as reader:           # a path, or the file's bytes
+    reader.columns          # [{'name': 'id', 'type': 'int', 'nullable': False}, ...]
+    reader.row_count        # also len(reader)
+    reader.metadata         # the file's own metadata, a dict
+
+    for row in reader:                              # every row, as a dict
+        ...
+    for row in reader.rows(select=["id", "name"], offset=100, limit=50, reverse=True):
+        ...
+    for row in reader.find({"country": "ZA", "score": {"gt": 100}}, select=["name"]):
+        ...
+    reader.count({"active": True})
+    reader.get(250)                                 # one row by its number
+
+    reader.verify()                                 # checks every part of the file
+
+    frame = reader.to_pandas({"country": "ZA"})     # needs pandas: pip install jazmin[pandas]
+    lists = reader.to_columns(select=["id", "score"])   # {'id': [...], 'score': [...]}, no pandas needed
+
+# A file with a key ("jzk1-...") or a password.
+reader = jazmin.open("secret.jzm", key=key_text)
+reader = jazmin.open("locked.jzm", password="correct horse")
+
+# A file with several tables.
+with jazmin.open("shop.jzm", table="orders") as orders:
+    customers = orders.table("customers")           # the same open file; closing either closes it
+```
+
+A runnable tour: [`examples/quickstart.py`](examples/quickstart.py).
+
+### Filters
+
+A filter is the format's own filter language (spec 9) as a dict, so the same filter works in JavaScript, .NET and
+Python: `{"country": "ZA"}`, `{"score": {"gte": 50, "lt": 90}}`, `{"name": {"icontains": "smith"}}`,
+`{"or": [{...}, {...}]}`. A value in a filter may be a `Decimal`, a `date`, or a `datetime` **with a time zone**; a
+`datetime` without one is refused, because it does not say which moment it means.
+
+### Types
+
+| In the file | In Python |
+|---|---|
+| `int` | `int` |
+| `float` | `float` |
+| `decimal` | `decimal.Decimal`, with the digits as written (`250.50` stays `250.50`) |
+| `string` | `str` |
+| `bool` | `bool` |
+| `datetime` | `datetime.datetime` in UTC (`tzinfo=timezone.utc`), to the millisecond |
+| `binary` | `bytes` |
+| `json` | what `json.loads` gives |
+| `list` | `list` |
+| `object` | `dict`, by the names of its fields |
+| null | `None` |
+
+**One limit:** the format holds dates further from today than Python's `datetime` does (years 1 to 9999). Reading
+such a value raises `OverflowError`, which names the column and the value.
+
+### Errors
+
+| Exception | When |
+|---|---|
+| `jazmin.JazminFormatError` | The file is not a JAZMIN file, or is damaged |
+| `jazmin.JazminKeyError` | No key, the wrong key or password, or a key for a file that has none |
+| `jazmin.JazminValidationError` | The request is wrong: an unknown column or table, a bad filter, a row number out of range |
+| `jazmin.JazminUnsupportedError` | A file this version does not read yet (one shared with access keys) |
+| `OSError` (`FileNotFoundError`, ...) | The file could not be read from disk |
+| `ValueError` | The reader was used after `close()` |
+| `TypeError` | A filter that is not a dict, or a value in it that a filter cannot hold |
+
+All four `Jazmin...Error` classes are `jazmin.JazminError`.
+
+### Closing, threads and memory
+
+- **Close the reader** (a `with` block, or `close()`): the file is then released at once, for every reader of it and
+  every loop over its rows. On Windows the file can be removed or replaced straight after.
+- **Rows are read a part of the table at a time,** as the loop asks for them, so a table larger than memory can be
+  read row by row. `to_columns` and `to_pandas` hold the whole result, as their purpose is.
+- **Other Python threads run while a file is read:** the lock on the interpreter is released while the core reads,
+  decrypts and decompresses. One reader may be used from several threads.
+
+## Keys and passwords
+
+The cryptography is not this package's own, and not the core's: it comes from
+[aws-lc-rs](https://github.com/aws/aws-lc-rs) (why: [docs/design/core-cryptography.md](../docs/design/core-cryptography.md)).
+A key or password is never put in an exception or in a reader's `repr`. Python keeps text it was given until the
+garbage collector frees it, so this package cannot wipe a key from memory: do not keep a key in a long-lived variable
+you do not need, and take it from the environment or a secrets store, not from source code.
+
+## Speed and memory
+
+Measured, several runs each, never estimated. The file: 200,000 rows of 9 columns (one of each scalar type and a
+`json` column), 3,054,631 bytes, written by `rust/bench/make-file.mjs`. Each run is a new process, in Docker on one
+machine (Linux x86-64, Python 3.13); the peak is the process's own. Five runs each.
+
+| What | Time | Peak memory |
+|---|---|---|
+| `import jazmin` alone | | 9.2 MB |
+| Every row, one dict at a time (`for row in reader`) | 254 to 265 ms | 17.8 to 18.1 MB |
+| A filter that selects 9,992 rows | 58 to 71 ms | 14.3 to 14.6 MB |
+| `to_columns()`: all 1,800,000 values kept | 385 to 403 ms | 187 to 188 MB |
+| `to_pandas()` (pandas alone holds 67 MB) | 800 to 842 ms | 266 to 268 MB |
+
+For comparison, the same file and machine: the Rust core alone reads every row in 104 ms (6.6 to 6.8 MB), the .NET
+library in 87 to 92 ms (85 to 93 MB), the JavaScript library in 169 to 177 ms (149 to 151 MB). So Python pays about
+150 ms to make 1,800,000 Python values and 200,000 dicts, and keeps the core's low memory when rows are not kept.
+
+Where the time goes, by column type (200,000 values each, with the dict and the loop; best and worst of five):
+`bool`, `float`, `int`, `binary`, `string` 22 to 34 ms each; `decimal` 50 to 54 ms; `datetime` 56 to 59 ms; `json` 73
+to 77 ms.
+
+Known and not done yet: `to_pandas` builds Python values first and lets pandas convert them, which is about half its
+time; columns given straight to Arrow or NumPy would avoid a Python value for each cell. Indexes and chunk statistics
+are not used (the core's next step), so a filter reads every part of the table.
+
+To repeat: `python bench/read_all.py big.jzm` (see the top of that file).
+
+## Dependencies
+
+At run time: none in Python. pandas is optional (`pip install jazmin[pandas]`), and is imported only by `to_pandas`.
+
+Built into the module, with versions fixed by `Cargo.lock`, and checked against the RustSec advisory database in CI:
+
+| Crate | For | Licence |
+|---|---|---|
+| `jazmin` (the core, in this repository) and what it needs: see [its list](../rust/jazmin/README.md#dependencies) | Reading the format | MIT; its own list for the rest |
+| `pyo3` (with `pyo3-ffi`, `pyo3-macros`, `pyo3-macros-backend`, `pyo3-build-config`; and `libc`, `once_cell`, `portable-atomic`; to build: `heck`, `proc-macro2`, `quote`, `syn`, `unicode-ident`, `target-lexicon`) | The Python side | MIT OR Apache-2.0 (`unicode-ident` also Unicode-3.0; `target-lexicon` Apache-2.0 WITH LLVM-exception) |
+
+The module is built for Python's stable interface (abi3), so one build for a system serves every Python from 3.9.
+
+## Working on it
+
+Needs Python 3.9 or later, the Rust toolchain of `rust-toolchain.toml`, a C compiler (for the cryptography library)
+and [maturin](https://www.maturin.rs/) (`pip install maturin`). In `python/`, inside a virtual environment:
+
+```bash
+maturin develop --release                      # builds the module into this folder
+python -m unittest discover -s tests -v        # the tests and the conformance suite
+python examples/quickstart.py
+cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
+```
+
+CI builds a wheel on Linux, Windows and macOS, installs it and runs the same tests against the installed package,
+on the oldest and the newest Python.
+
+`src/lib.rs` decides nothing about the format: it turns the core's values and errors into Python's. A change to how
+a file is read belongs in `rust/jazmin`, with a conformance case.

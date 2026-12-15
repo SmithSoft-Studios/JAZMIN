@@ -41,6 +41,6 @@ mod value;
 
 pub use error::{Error, Result};
 pub use json::Json;
-pub use reader::{CheckedBy, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
+pub use reader::{CheckedBy, Cursor, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
 pub use source::{FileSource, Source};
 pub use value::{datetime_text, Column, Type, Value};

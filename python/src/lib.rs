@@ -1,0 +1,680 @@
+//! The Python module of JAZMIN: the Rust core (`rust/jazmin`) behind Python objects.
+//!
+//! Nothing of the format is decided here. This file opens files through the core, turns its values into Python
+//! values and its errors into Python exceptions, and lets other Python threads run while the core reads.
+
+#![forbid(unsafe_code)]
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use pyo3::exceptions::{PyImportError, PyOverflowError, PyTypeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
+
+use ::jazmin as core;
+use core::{Column, Cursor, Json, OpenOptions, Query, Table, Type, Value};
+
+pyo3::create_exception!(
+    jazmin,
+    JazminError,
+    pyo3::exceptions::PyException,
+    "Any error of this library that is about a file or a request."
+);
+pyo3::create_exception!(jazmin, JazminFormatError, JazminError, "The file is not a JAZMIN file, or is damaged.");
+pyo3::create_exception!(
+    jazmin,
+    JazminKeyError,
+    JazminError,
+    "No key, the wrong key or password, or a key for a file that has none."
+);
+pyo3::create_exception!(
+    jazmin,
+    JazminValidationError,
+    JazminError,
+    "The request is wrong: an unknown column, table or operator, a row number out of range."
+);
+pyo3::create_exception!(
+    jazmin,
+    JazminUnsupportedError,
+    JazminError,
+    "This version of the library does not read this kind of file yet."
+);
+
+/// The core's error as a Python exception: one class for each kind, and the system's own for a file that cannot be
+/// read (`FileNotFoundError`, `PermissionError` and the rest of `OSError`).
+fn raise(error: core::Error) -> PyErr {
+    match error {
+        core::Error::Io(e) => e.into(),
+        core::Error::Format(m) => JazminFormatError::new_err(m),
+        core::Error::Key(m) => JazminKeyError::new_err(m),
+        core::Error::Validation(m) => JazminValidationError::new_err(m),
+        core::Error::Unsupported(m) => JazminUnsupportedError::new_err(m),
+    }
+}
+
+fn invalid(message: impl Into<String>) -> PyErr {
+    JazminValidationError::new_err(message.into())
+}
+
+/// An open file. Every reader of the file (one for each table asked for) and every iterator over its rows holds
+/// this, so that `close()` on any reader closes the file for all of them.
+struct File {
+    reader: core::Reader,
+    /// The tables asked for so far, by name: a table keeps what it has read of its own lists.
+    tables: Mutex<HashMap<String, Arc<Table>>>,
+}
+
+impl File {
+    fn table(&self, name: &str) -> PyResult<Arc<Table>> {
+        let mut tables = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(table) = tables.get(name) {
+            return Ok(table.clone());
+        }
+        let table = Arc::new(self.reader.table(Some(name)).map_err(raise)?);
+        tables.insert(name.to_owned(), table.clone());
+        Ok(table)
+    }
+}
+
+#[derive(Clone)]
+struct Shared(Arc<Mutex<Option<Arc<File>>>>);
+
+impl Shared {
+    fn file(&self) -> PyResult<Arc<File>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| PyValueError::new_err("The file is closed"))
+    }
+
+    fn close(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+    }
+
+    fn is_closed(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).is_none()
+    }
+}
+
+/// What turning values into Python values needs of Python's own library, looked up once for each query.
+struct Convert {
+    decimal: Py<PyAny>,
+    timedelta: Py<PyAny>,
+    epoch: Py<PyAny>,
+}
+
+impl Convert {
+    fn new(py: Python<'_>) -> PyResult<Convert> {
+        let datetime = py.import("datetime")?;
+        let utc = datetime.getattr("timezone")?.getattr("utc")?;
+        Ok(Convert {
+            decimal: py.import("decimal")?.getattr("Decimal")?.unbind(),
+            timedelta: datetime.getattr("timedelta")?.unbind(),
+            epoch: datetime.getattr("datetime")?.call1((1970, 1, 1, 0, 0, 0, 0, utc))?.unbind(),
+        })
+    }
+
+    /// A value of a file as a Python value: `int`, `float`, `bool`, `str`, `bytes`, `decimal.Decimal`, a `datetime`
+    /// in UTC, a `list`, a `dict` (an object by its fields' names; a `json` value as `json.loads` gives it), `None`.
+    fn value<'py>(&self, py: Python<'py>, column: &Column, value: Value) -> PyResult<Bound<'py, PyAny>> {
+        Ok(match value {
+            Value::Null => py.None().into_bound(py),
+            Value::Bool(b) => PyBool::new(py, b).to_owned().into_any(),
+            Value::Int(i) => i.into_pyobject(py)?.into_any(),
+            Value::Float(f) => PyFloat::new(py, f).into_any(),
+            Value::Decimal(text) => self.decimal.bind(py).call1((text,))?,
+            Value::String(text) => PyString::new(py, &text).into_any(),
+            Value::DateTime(ms) => {
+                // Whole numbers only, so that no millisecond is lost to rounding.
+                let days = ms.div_euclid(86_400_000);
+                let of_day = ms.rem_euclid(86_400_000);
+                let since = self.timedelta.bind(py).call1((days, of_day / 1000, of_day % 1000 * 1000))?;
+                self.epoch.bind(py).add(since).map_err(|_| {
+                    PyOverflowError::new_err(format!(
+                        "Column '{}' holds {}: Python's datetime holds the years 1 to 9999 only",
+                        column.name,
+                        core::datetime_text(ms)
+                    ))
+                })?
+            }
+            Value::Binary(bytes) => PyBytes::new(py, &bytes).into_any(),
+            Value::Json(json) => json_value(py, &json)?,
+            Value::List(items) => {
+                let item = column.item.as_deref().unwrap_or(column);
+                let list = PyList::empty(py);
+                for value in items {
+                    list.append(self.value(py, item, value)?)?;
+                }
+                list.into_any()
+            }
+            Value::Object(values) => {
+                let object = PyDict::new(py);
+                for (field, value) in column.fields.iter().zip(values) {
+                    object.set_item(&field.name, self.value(py, field, value)?)?;
+                }
+                object.into_any()
+            }
+        })
+    }
+}
+
+/// A JSON value as Python's `json.loads` gives it. A number with no fraction and no exponent is an `int` of any size.
+fn json_value<'py>(py: Python<'py>, json: &Json) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match json {
+        Json::Null => py.None().into_bound(py),
+        Json::Bool(b) => PyBool::new(py, *b).to_owned().into_any(),
+        Json::Number(text) if text.contains(['.', 'e', 'E']) => PyFloat::new(py, text.parse::<f64>().unwrap_or(f64::NAN)).into_any(),
+        Json::Number(text) => match text.parse::<i64>() {
+            Ok(i) => i.into_pyobject(py)?.into_any(),
+            Err(_) => py.get_type::<PyInt>().call1((text.as_str(),))?,
+        },
+        Json::String(text) => PyString::new(py, text).into_any(),
+        Json::Array(items) => {
+            let list = PyList::empty(py);
+            for item in items {
+                list.append(json_value(py, item)?)?;
+            }
+            list.into_any()
+        }
+        Json::Object(members) => {
+            let object = PyDict::new(py);
+            for (name, value) in members {
+                object.set_item(name, json_value(py, value)?)?;
+            }
+            object.into_any()
+        }
+    })
+}
+
+/// Values nested deeper than this in a filter are refused: a filter that holds itself would never end.
+const MAX_FILTER_DEPTH: usize = 64;
+
+/// A filter (spec 9), or a value in one, from Python. A `Decimal` goes as its digits, a `datetime` as its moment
+/// (it must say its time zone, as text in a filter must), a `date` as that day.
+fn filter_json(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<Json> {
+    if depth > MAX_FILTER_DEPTH {
+        return Err(invalid("The filter is nested too deeply"));
+    }
+    if value.is_none() {
+        return Ok(Json::Null);
+    }
+    if let Ok(b) = value.cast::<PyBool>() {
+        return Ok(Json::Bool(b.is_true()));
+    }
+    if value.is_instance_of::<PyInt>() {
+        return Ok(Json::Number(value.str()?.to_string()));
+    }
+    if let Ok(f) = value.cast::<PyFloat>() {
+        let f = f.value();
+        return if f.is_finite() {
+            Ok(Json::Number(format!("{f:?}")))
+        } else {
+            Err(invalid("A filter cannot compare with NaN or an infinity"))
+        };
+    }
+    if let Ok(text) = value.cast::<PyString>() {
+        return Ok(Json::String(text.to_cow()?.into_owned()));
+    }
+    if let Ok(members) = value.cast::<PyDict>() {
+        let mut out = Vec::with_capacity(members.len());
+        for (name, member) in members.iter() {
+            let name = name
+                .cast::<PyString>()
+                .map_err(|_| invalid("The names in a filter must be text"))?
+                .to_cow()?
+                .into_owned();
+            out.push((name, filter_json(&member, depth + 1)?));
+        }
+        return Ok(Json::Object(out));
+    }
+    if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
+        return value
+            .try_iter()?
+            .map(|item| filter_json(&item?, depth + 1))
+            .collect::<PyResult<_>>()
+            .map(Json::Array);
+    }
+    let py = value.py();
+    if value.is_instance(&py.import("decimal")?.getattr("Decimal")?)? {
+        return Ok(Json::String(value.call_method1("__format__", ("f",))?.extract()?));
+    }
+    let datetime = py.import("datetime")?;
+    if value.is_instance(&datetime.getattr("datetime")?)? {
+        if value.call_method0("utcoffset")?.is_none() {
+            return Err(invalid("A datetime in a filter must have a time zone (for example tzinfo=timezone.utc)"));
+        }
+        let utc = datetime.getattr("timezone")?.getattr("utc")?;
+        let since = value.sub(datetime.getattr("datetime")?.call1((1970, 1, 1, 0, 0, 0, 0, utc))?)?;
+        let part = |name: &str| since.getattr(name)?.extract::<i64>();
+        return Ok(Json::Number(
+            (part("days")? * 86_400_000 + part("seconds")? * 1000 + part("microseconds")? / 1000).to_string(),
+        ));
+    }
+    if value.is_instance(&datetime.getattr("date")?)? {
+        return Ok(Json::String(value.call_method0("isoformat")?.extract()?));
+    }
+    Err(PyTypeError::new_err(format!(
+        "A filter cannot hold a value of type {}",
+        value.get_type().name()?
+    )))
+}
+
+fn query(filter: Option<&Bound<'_, PyAny>>, select: Option<Vec<String>>, offset: u64, limit: Option<u64>, reverse: bool) -> PyResult<Query> {
+    let filter = match filter {
+        Some(filter) if !filter.is_none() => {
+            if !filter.is_instance_of::<PyDict>() {
+                return Err(PyTypeError::new_err("A filter is a dict, for example {'country': 'ZA', 'score': {'gt': 100}}"));
+            }
+            Some(filter_json(filter, 0)?)
+        }
+        _ => None,
+    };
+    Ok(Query {
+        select,
+        filter,
+        offset,
+        limit,
+        reverse,
+    })
+}
+
+/// A column as Python sees it: its name, type and whether it may be null; a list's item, an object's fields, and the
+/// description and attributes when the file has them.
+fn column_dict<'py>(py: Python<'py>, column: &Column) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("name", &column.name)?;
+    out.set_item("type", column.column_type.name())?;
+    out.set_item("nullable", column.nullable)?;
+    if let Some(description) = &column.description {
+        out.set_item("description", description)?;
+    }
+    if let Some(attributes) = &column.attributes {
+        out.set_item("attributes", json_value(py, attributes)?)?;
+    }
+    if let Some(item) = &column.item {
+        out.set_item("item", column_dict(py, item)?)?;
+    }
+    if column.column_type == Type::Object {
+        let fields = PyList::empty(py);
+        for field in &column.fields {
+            fields.append(column_dict(py, field)?)?;
+        }
+        out.set_item("fields", fields)?;
+    }
+    Ok(out)
+}
+
+/// The rows of a query. They are read a chunk of the table at a time, as they are asked for, so a large table does
+/// not have to fit in memory.
+#[pyclass(module = "jazmin")]
+struct Rows {
+    shared: Shared,
+    table: String,
+    cursor: Cursor,
+    columns: Vec<Column>,
+    names: Vec<Py<PyString>>,
+    python: Convert,
+    /// The rows of the chunk last read that were not given yet.
+    ready: std::vec::IntoIter<Vec<Value>>,
+}
+
+impl Rows {
+    fn new(py: Python<'_>, reader: &Reader, query: &Query) -> PyResult<Rows> {
+        let table = reader.shared.file()?.table(&reader.table)?;
+        let cursor = table.cursor(query).map_err(raise)?;
+        let columns = cursor.columns().to_vec();
+        Ok(Rows {
+            shared: reader.shared.clone(),
+            table: reader.table.clone(),
+            names: columns.iter().map(|c| PyString::intern(py, &c.name).unbind()).collect(),
+            columns,
+            cursor,
+            python: Convert::new(py)?,
+            ready: Vec::new().into_iter(),
+        })
+    }
+
+    /// The next chunk's rows, read while other Python threads run. `false` after the last.
+    fn read(&mut self, py: Python<'_>) -> PyResult<bool> {
+        let table = self.shared.file()?.table(&self.table)?;
+        let cursor = &mut self.cursor;
+        match py.detach(|| table.next_rows(cursor)).map_err(raise)? {
+            Some(rows) => {
+                self.ready = rows.into_iter();
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+}
+
+#[pymethods]
+impl Rows {
+    /// The names of the columns of each row, in order.
+    #[getter]
+    fn columns(&self) -> Vec<String> {
+        self.columns.iter().map(|c| c.name.clone()).collect()
+    }
+
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        loop {
+            if let Some(values) = self.ready.next() {
+                let row = PyDict::new(py);
+                for ((name, column), value) in self.names.iter().zip(&self.columns).zip(values) {
+                    row.set_item(name.bind(py), self.python.value(py, column, value)?)?;
+                }
+                return Ok(Some(row));
+            }
+            if !self.read(py)? {
+                return Ok(None);
+            }
+        }
+    }
+}
+
+/// One table of an open file.
+#[pyclass(module = "jazmin")]
+struct Reader {
+    shared: Shared,
+    table: String,
+}
+
+impl Reader {
+    fn open_table(&self) -> PyResult<(Arc<File>, Arc<Table>)> {
+        let file = self.shared.file()?;
+        let table = file.table(&self.table)?;
+        Ok((file, table))
+    }
+}
+
+#[pymethods]
+impl Reader {
+    /// The names of the file's tables, in order. A file with one unnamed table gives `[""]`.
+    #[getter]
+    fn tables(&self) -> PyResult<Vec<String>> {
+        Ok(self.shared.file()?.reader.tables().into_iter().map(str::to_owned).collect())
+    }
+
+    /// The name of this reader's table.
+    #[getter]
+    fn name(&self) -> &str {
+        &self.table
+    }
+
+    /// The table's columns in order: each a dict with `name`, `type` and `nullable`; `item` for a list, `fields` for
+    /// an object, and `description` and `attributes` when the file has them.
+    #[getter]
+    fn columns<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let (_, table) = self.open_table()?;
+        let out = PyList::empty(py);
+        for column in table.columns() {
+            out.append(column_dict(py, column)?)?;
+        }
+        Ok(out)
+    }
+
+    /// How many rows the table has, deleted rows left out.
+    #[getter]
+    fn row_count(&self) -> PyResult<u64> {
+        Ok(self.open_table()?.1.row_count())
+    }
+
+    /// The file's metadata, as `json.loads` gives it.
+    #[getter]
+    fn metadata<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        json_value(py, self.shared.file()?.reader.metadata())
+    }
+
+    /// Whether the file needs a key or a password.
+    #[getter]
+    fn encrypted(&self) -> PyResult<bool> {
+        Ok(self.shared.file()?.reader.is_encrypted())
+    }
+
+    /// The columns the table is sorted by; empty when it has none.
+    #[getter]
+    fn sorted_by(&self) -> PyResult<Vec<String>> {
+        Ok(self.open_table()?.1.sorted_by().to_vec())
+    }
+
+    /// The table's indexes: each a dict with `column` and `kind` (`sorted` or `trigram`).
+    #[getter]
+    fn indexes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let (_, table) = self.open_table()?;
+        let out = PyList::empty(py);
+        for index in table.indexes() {
+            let entry = PyDict::new(py);
+            entry.set_item("column", index.column)?;
+            entry.set_item("kind", index.kind)?;
+            out.append(entry)?;
+        }
+        Ok(out)
+    }
+
+    /// What a reader must understand to read the file (spec 12).
+    #[getter]
+    fn reader_features(&self) -> PyResult<Vec<String>> {
+        Ok(self.shared.file()?.reader.reader_features().to_vec())
+    }
+
+    /// What a writer must understand to add to the file (spec 12).
+    #[getter]
+    fn writer_features(&self) -> PyResult<Vec<String>> {
+        Ok(self.shared.file()?.reader.writer_features().to_vec())
+    }
+
+    /// Whether `close()` was called on this reader, or on another reader of the same file.
+    #[getter]
+    fn closed(&self) -> bool {
+        self.shared.is_closed()
+    }
+
+    /// A reader of another table of the same file (the first without a name). Closing either closes the file.
+    #[pyo3(signature = (name=None))]
+    fn table(&self, name: Option<&str>) -> PyResult<Reader> {
+        let file = self.shared.file()?;
+        let name = match name {
+            Some(name) => name.to_owned(),
+            None => file.reader.tables().first().map(|n| (*n).to_owned()).unwrap_or_default(),
+        };
+        file.table(&name)?;
+        Ok(Reader {
+            shared: self.shared.clone(),
+            table: name,
+        })
+    }
+
+    /// Every row, as a dict by column name, in file order. `select` names the columns to give; `offset` and `limit`
+    /// count rows; `reverse=True` gives the last row first.
+    #[pyo3(signature = (*, select=None, offset=0, limit=None, reverse=false))]
+    fn rows(&self, py: Python<'_>, select: Option<Vec<String>>, offset: u64, limit: Option<u64>, reverse: bool) -> PyResult<Rows> {
+        Rows::new(py, self, &query(None, select, offset, limit, reverse)?)
+    }
+
+    /// The rows a filter selects (the format's filter language, as a dict), in file order. See `rows` for the rest.
+    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false))]
+    fn find(
+        &self,
+        py: Python<'_>,
+        filter: Option<&Bound<'_, PyAny>>,
+        select: Option<Vec<String>>,
+        offset: u64,
+        limit: Option<u64>,
+        reverse: bool,
+    ) -> PyResult<Rows> {
+        Rows::new(py, self, &query(filter, select, offset, limit, reverse)?)
+    }
+
+    /// How many rows a filter selects; every row without one.
+    #[pyo3(signature = (filter=None))]
+    fn count(&self, py: Python<'_>, filter: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
+        let (_, table) = self.open_table()?;
+        let filter = query(filter, None, 0, None, false)?.filter;
+        py.detach(|| table.count(filter.as_ref())).map_err(raise)
+    }
+
+    /// One row by its number, from 0. A deleted row, or a number past the end, is a `JazminValidationError`.
+    fn get<'py>(&self, py: Python<'py>, row: u64) -> PyResult<Bound<'py, PyDict>> {
+        let (_, table) = self.open_table()?;
+        let values = py.detach(|| table.get(row)).map_err(raise)?;
+        let python = Convert::new(py)?;
+        let out = PyDict::new(py);
+        for (column, value) in table.columns().iter().zip(values) {
+            out.set_item(&column.name, python.value(py, column, value)?)?;
+        }
+        Ok(out)
+    }
+
+    /// Reads and checks every part of the file. Raises `JazminFormatError` if any of it was changed or damaged.
+    /// Gives a dict: `checked_by` (`checksum`, or `encryption` for a file with a key), `sections`, `bytes`,
+    /// `unused_bytes` and `publisher_bytes`.
+    fn verify<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let file = self.shared.file()?;
+        let verified = py.detach(|| file.reader.verify()).map_err(raise)?;
+        let out = PyDict::new(py);
+        out.set_item("checked_by", verified.checked_by.name())?;
+        out.set_item("sections", verified.sections)?;
+        out.set_item("bytes", verified.bytes)?;
+        out.set_item("unused_bytes", verified.unused_bytes)?;
+        out.set_item("publisher_bytes", verified.publisher_bytes)?;
+        Ok(out)
+    }
+
+    /// The rows of a query as a dict of lists, one list for each column: what `to_pandas` is made from.
+    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false))]
+    fn to_columns<'py>(
+        &self,
+        py: Python<'py>,
+        filter: Option<&Bound<'py, PyAny>>,
+        select: Option<Vec<String>>,
+        offset: u64,
+        limit: Option<u64>,
+        reverse: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let mut rows = Rows::new(py, self, &query(filter, select, offset, limit, reverse)?)?;
+        let lists: Vec<Bound<'py, PyList>> = rows.columns.iter().map(|_| PyList::empty(py)).collect();
+        while rows.read(py)? {
+            for values in rows.ready.by_ref() {
+                for ((list, column), value) in lists.iter().zip(&rows.columns).zip(values) {
+                    list.append(rows.python.value(py, column, value)?)?;
+                }
+            }
+        }
+        let out = PyDict::new(py);
+        for (name, list) in rows.names.iter().zip(lists) {
+            out.set_item(name.bind(py), list)?;
+        }
+        Ok(out)
+    }
+
+    /// The rows of a query as a pandas `DataFrame`. Needs pandas: `pip install jazmin[pandas]`.
+    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false))]
+    fn to_pandas<'py>(
+        &self,
+        py: Python<'py>,
+        filter: Option<&Bound<'py, PyAny>>,
+        select: Option<Vec<String>>,
+        offset: u64,
+        limit: Option<u64>,
+        reverse: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let pandas = py
+            .import("pandas")
+            .map_err(|_| PyImportError::new_err("to_pandas needs pandas, which is not installed: pip install jazmin[pandas]"))?;
+        pandas
+            .getattr("DataFrame")?
+            .call1((self.to_columns(py, filter, select, offset, limit, reverse)?,))
+    }
+
+    /// Closes the file, for every reader of it. Rows that were not read yet can no longer be read.
+    fn close(&self) {
+        self.shared.close();
+    }
+
+    fn __iter__(&self, py: Python<'_>) -> PyResult<Rows> {
+        Rows::new(py, self, &Query::default())
+    }
+
+    fn __len__(&self) -> PyResult<usize> {
+        Ok(self.row_count()? as usize)
+    }
+
+    fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    #[pyo3(signature = (*_error))]
+    fn __exit__(&self, _error: &Bound<'_, PyTuple>) {
+        self.shared.close();
+    }
+
+    fn __repr__(&self) -> String {
+        match self.open_table() {
+            Ok((_, table)) => format!(
+                "<jazmin.Reader table '{}': {} rows, {} columns>",
+                self.table,
+                table.row_count(),
+                table.columns().len()
+            ),
+            Err(_) => "<jazmin.Reader closed>".to_owned(),
+        }
+    }
+}
+
+/// Opens a file by its path, or from its bytes, and one of its tables (the first without `table`).
+///
+/// `key` is the file's key as text (`jzk1-...`), `password` its password: give the one the file was written with.
+/// Use the reader in a `with` block, or call its `close()`.
+#[pyfunction]
+#[pyo3(signature = (file, *, key=None, password=None, table=None))]
+fn open(py: Python<'_>, file: &Bound<'_, PyAny>, key: Option<String>, password: Option<String>, table: Option<&str>) -> PyResult<Reader> {
+    let options = OpenOptions { key, password };
+    let reader = if let Ok(bytes) = file.cast::<PyBytes>() {
+        let bytes = bytes.as_bytes().to_vec();
+        py.detach(|| core::Reader::open_with(bytes, &options))
+    } else if let Ok(bytes) = file.cast::<PyByteArray>() {
+        let bytes = bytes.to_vec();
+        py.detach(|| core::Reader::open_with(bytes, &options))
+    } else {
+        let path: PathBuf = file
+            .extract()
+            .map_err(|_| PyTypeError::new_err("open() takes a path (str or os.PathLike) or the file's bytes"))?;
+        py.detach(|| core::Reader::open_path_with(path, &options))
+    }
+    .map_err(raise)?;
+    let file = Arc::new(File {
+        reader,
+        tables: Mutex::new(HashMap::new()),
+    });
+    let name = match table {
+        Some(name) => name.to_owned(),
+        None => file.reader.tables().first().map(|n| (*n).to_owned()).unwrap_or_default(),
+    };
+    file.table(&name)?;
+    Ok(Reader {
+        shared: Shared(Arc::new(Mutex::new(Some(file)))),
+        table: name,
+    })
+}
+
+#[pymodule]
+fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    m.add("JazminError", py.get_type::<JazminError>())?;
+    m.add("JazminFormatError", py.get_type::<JazminFormatError>())?;
+    m.add("JazminKeyError", py.get_type::<JazminKeyError>())?;
+    m.add("JazminValidationError", py.get_type::<JazminValidationError>())?;
+    m.add("JazminUnsupportedError", py.get_type::<JazminUnsupportedError>())?;
+    m.add_class::<Reader>()?;
+    m.add_class::<Rows>()?;
+    m.add_function(wrap_pyfunction!(open, m)?)?;
+    Ok(())
+}
