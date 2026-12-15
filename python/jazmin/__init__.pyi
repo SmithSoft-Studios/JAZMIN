@@ -4,9 +4,11 @@ from typing import Any, Optional, Union, final
 
 __version__: str
 __all__ = [
+    "JazminAccessExpiredError",
     "JazminError",
     "JazminFormatError",
     "JazminKeyError",
+    "JazminUnlockRequiredError",
     "JazminUnsupportedError",
     "JazminValidationError",
     "Reader",
@@ -26,6 +28,12 @@ class JazminFormatError(JazminError):
 
 class JazminKeyError(JazminError):
     """No key, the wrong key or password, or a key for a file that has none."""
+
+class JazminUnlockRequiredError(JazminKeyError):
+    """The key is an online key: it opens the file only with an unlock token from the owner's key service."""
+
+class JazminAccessExpiredError(JazminKeyError):
+    """The key has expired, or the clock is behind the time the file was written."""
 
 class JazminValidationError(JazminError):
     """The request is wrong: an unknown column, table or operator, a row number out of range."""

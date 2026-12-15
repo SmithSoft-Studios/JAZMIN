@@ -5979,9 +5979,10 @@ Up to 1.8.0, a file without a publisher signature showed no bar at all.
 ## 27. Python guide (reading)
 
 The Python package reads JAZMIN files: every row, the rows a filter selects, a count, one row by its number, and a
-whole-file check. **It does not write files yet:** write them with the JavaScript or .NET library. It does not read
-files shared with access keys (section 15), which it refuses with `JazminUnsupportedError`, and it has no calls yet
-for embedded files (section 19) or publisher signatures (section 26).
+whole-file check. **It does not write files yet:** write them with the JavaScript or .NET library. Version 0.1.0
+does not read files shared with access keys (section 15) and refuses them with `JazminUnsupportedError`; the version
+after it reads them (below). It has no calls yet for embedded files (section 19) or publisher signatures
+(section 26).
 
 The reading is done by a Rust core in this repository, behind a Python module, so no JavaScript or .NET is needed.
 A runnable tour of the same calls is [python/examples/quickstart.py](../python/examples/quickstart.py).
@@ -6030,6 +6031,24 @@ with jazmin.open("shop.jzm", table="orders") as orders:
 
 Keep keys out of source code, as in section 10. Python cannot wipe text from memory, so do not hold a key in a
 long-lived variable.
+
+**A file shared with access keys** (section 15; after version 0.1.0) opens the same way, with its owner key or with
+an access key:
+
+```python
+with jazmin.open("shared.jzm", key=access_key_text) as reader:   # "jza1-..."
+    reader.columns          # the columns this key was granted
+    reader.row_count        # the rows this key was granted
+    for row in reader.find({"score": {"gte": 50}}):
+        ...
+```
+
+The file's signature is checked before anything is read, and that it was signed by the owner of the key: a file
+that someone else wrote or changed does not open. A filter on a column the key cannot see is an unknown column
+(`JazminValidationError`), and `reader.get(n)` of another key's row is a `JazminKeyError`. `reader.verify()` is for
+the owner key. A key that has expired raises `JazminAccessExpiredError`. An online key (one that needs an unlock
+token from the owner's key service, section 18) raises `JazminUnlockRequiredError`: Python cannot unlock one yet.
+A masked column (section 15.7) is not shown.
 
 ### 27.3 Filters
 
@@ -6084,14 +6103,16 @@ memory at once; for a file larger than memory, loop over `find` or `rows`.
 | Exception | When |
 |---|---|
 | `jazmin.JazminFormatError` | The file is not a JAZMIN file, or is damaged |
-| `jazmin.JazminKeyError` | No key, the wrong key or password, or a key for a file that has none |
-| `jazmin.JazminValidationError` | The request is wrong: an unknown column or table, a bad filter, a row that is not there |
-| `jazmin.JazminUnsupportedError` | A valid file that this version does not read yet |
+| `jazmin.JazminKeyError` | No key, the wrong key or password, a key for a file that has none, or a row that this access key cannot see |
+| `jazmin.JazminAccessExpiredError` | The access key has expired, or the clock is behind the time the file was written (a `JazminKeyError`) |
+| `jazmin.JazminUnlockRequiredError` | The access key is an online key, which Python cannot unlock yet (a `JazminKeyError`) |
+| `jazmin.JazminValidationError` | The request is wrong: an unknown column or table (or one this access key cannot see), a bad filter, a row that is not there |
+| `jazmin.JazminUnsupportedError` | A valid file, or a part of one, that this version does not read yet |
 | `OSError` (`FileNotFoundError`, ...) | The file could not be read from disk |
 | `ValueError` | The reader was used after `close()` |
 | `TypeError` | A filter that is not a dict, or a value in it that a filter cannot hold |
 
-The four `Jazmin...Error` classes are all `jazmin.JazminError`. A key or a password is never part of a message.
+The `Jazmin...Error` classes are all `jazmin.JazminError`. A key or a password is never part of a message.
 
 ### 27.7 Good to know
 

@@ -1,10 +1,11 @@
 //! A reader for JAZMIN files: a compact, indexed, optionally encrypted file format for tables of data
 //! (<https://jazmin.smithsoft.co.za/>).
 //!
-//! **This version reads files with no key, and files encrypted with a key or a password.** It passes the levels
-//! `plain`, `query` (the whole filter language) and `encrypted` of the format's conformance suite
-//! (`spec/conformance` in the repository). Files shared with access keys and writing come later; a file this
-//! version does not handle is refused with an error that says so, never answered wrongly.
+//! **This version reads files with no key, files encrypted with a key or a password, and files shared with
+//! access keys** (by their owner key, or by an access key that sees the rows and columns it was granted). It passes
+//! the levels `plain`, `query` (the whole filter language), `encrypted` and the first part of `shared` of the
+//! format's conformance suite (`spec/conformance` in the repository). Writing comes later; what this version does
+//! not handle is refused with an error that says so, never answered wrongly.
 //!
 //! The cryptography is not this crate's own: it comes from `aws-lc-rs`, through one module.
 //!
@@ -24,6 +25,7 @@
 
 #![forbid(unsafe_code)]
 
+mod access;
 mod bytes;
 mod catalog;
 mod columnar;

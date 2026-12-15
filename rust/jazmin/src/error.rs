@@ -9,6 +9,11 @@ pub enum Error {
     Format(String),
     /// No key, the wrong key or the wrong kind of key.
     Key(String),
+    /// The key is an online key, which opens the file only with an unlock token from the owner's key service
+    /// (spec 7.7).
+    UnlockRequired(String),
+    /// The key has expired, or the clock is behind the time the file was written (spec 7.7).
+    AccessExpired(String),
     /// The request is wrong: an unknown column, table or operator, a row number out of range.
     Validation(String),
     /// The request is right, but this version of the library does not do it yet: a file shared with access keys.
@@ -23,6 +28,8 @@ impl Error {
         match self {
             Error::Format(_) => "format",
             Error::Key(_) => "key",
+            Error::UnlockRequired(_) => "unlock-required",
+            Error::AccessExpired(_) => "access-expired",
             Error::Validation(_) => "validation",
             Error::Unsupported(_) => "unsupported",
             Error::Io(_) => "io",
@@ -33,7 +40,9 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Format(m) | Error::Key(m) | Error::Validation(m) | Error::Unsupported(m) => f.write_str(m),
+            Error::Format(m) | Error::Key(m) | Error::UnlockRequired(m) | Error::AccessExpired(m) | Error::Validation(m) | Error::Unsupported(m) => {
+                f.write_str(m)
+            }
             Error::Io(e) => write!(f, "The file could not be read: {e}"),
         }
     }

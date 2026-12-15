@@ -315,9 +315,10 @@ fn what_does_not_open_a_file_is_a_key_error() {
         ),
         Some("validation")
     );
-    // Shared files are not read yet: with a key that is said, without one it is a key error as for any such file.
-    assert_eq!(kind("js-access.jzm", OpenOptions::key(key)), Some("unsupported"));
+    // An access-controlled file opens with its owner key or an access key, and with nothing else.
+    assert_eq!(kind("js-access.jzm", OpenOptions::key(key)), None);
     assert_eq!(kind("js-access.jzm", OpenOptions::default()), Some("key"));
+    assert_eq!(kind("js-access.jzm", OpenOptions::password("jazmin-interop")), Some("key"));
 }
 
 #[test]
@@ -357,6 +358,121 @@ fn a_changed_byte_of_an_encrypted_file_is_always_found() {
         }
     }
     println!("{} bytes: {format} changes are a format error, {key} a key error, none is read", original.len());
+}
+
+/// An access-controlled file, with its owner key: any changed byte is found. Bytes of a small file are changed in
+/// turn, everything is read, and nothing may be read without an error: every byte is the preamble, a section
+/// (the signature covers the header and the key-slot list, and a digest every other section), or the trailer.
+///
+/// Changing every byte of both files takes minutes, so each run changes every byte of the first 256 and the last
+/// 8 KiB (the preamble, and the header, key slots, signature and trailer), and one byte in 32 of the rest, not
+/// the same ones in the two files. Set `JAZMIN_EVERY_BYTE` to change them all.
+#[test]
+fn a_changed_byte_of_a_shared_file_is_always_found_by_its_owner() {
+    let options = OpenOptions::key(test_secret("key"));
+    let read_all = |bytes: Vec<u8>| -> jazmin::Result<()> {
+        let reader = Reader::open_with(bytes, &options)?;
+        for name in reader.tables() {
+            reader.table(Some(name))?.rows(&Query::default())?;
+        }
+        reader.verify().map(|_| ())
+    };
+    let every_byte = std::env::var_os("JAZMIN_EVERY_BYTE").is_some();
+    for (n, file) in ["js-access.jzm", "dotnet-access.jzm"].into_iter().enumerate() {
+        let original = bytes(file);
+        read_all(original.clone()).unwrap();
+        let (mut format, mut key) = (0u32, 0u32);
+        for at in 0..original.len() {
+            if !every_byte && at >= 256 && at + 8192 < original.len() && at % 32 != n * 16 {
+                continue;
+            }
+            let change = [0x01u8, 0x80, 0xff][at % 3];
+            let mut damaged = original.clone();
+            damaged[at] ^= change;
+            match read_all(damaged) {
+                Ok(()) => panic!("{file}, byte {at} ^ {change:#x}: read with no error"),
+                Err(Error::Format(_)) => format += 1,
+                Err(Error::Key(_)) => key += 1,
+                Err(other) => panic!("{file}, byte {at} ^ {change:#x}: a {} error: {other}", other.kind()),
+            }
+        }
+        println!(
+            "{file}: of {} changes, {format} are a format error, {key} a key error, none is read",
+            format + key
+        );
+    }
+}
+
+/// An access key reads what it was granted and nothing else, whatever is done to the file (spec 7.6.6): with every
+/// byte changed in turn, Bob's key gives an error or exactly Bob's rows, never other rows or other values. A change
+/// that Bob's key does not notice is in a part of the file it never reads: another key's partitions, columns or
+/// slot, or the owner's sections.
+#[test]
+fn an_access_key_gives_its_own_rows_or_an_error() {
+    let options = OpenOptions::key(test_secret("bob"));
+    let read = |bytes: Vec<u8>| -> jazmin::Result<jazmin::Rows> { Reader::open_with(bytes, &options)?.table(None)?.rows(&Query::default()) };
+    let original = bytes("js-access.jzm");
+    let expected = read(original.clone()).unwrap();
+    assert_eq!(expected.rows.len(), 80);
+    let names: Vec<&str> = expected.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["id", "name", "country", "score", "joined", "active", "extra"]);
+    let (mut refused, mut unread) = (0u32, 0u32);
+    // Every byte of the first 256 and the last 8 KiB, and one in 32 of the rest.
+    for at in (0..original.len()).filter(|at| *at < 256 || at + 8192 >= original.len() || at % 32 == 7) {
+        let change = [0x01u8, 0x80, 0xff][at % 3];
+        let mut damaged = original.clone();
+        damaged[at] ^= change;
+        match read(damaged) {
+            Ok(rows) => {
+                assert_eq!(rows, expected, "byte {at} ^ {change:#x}: other rows");
+                unread += 1;
+            }
+            Err(Error::Format(_) | Error::Key(_)) => refused += 1,
+            Err(other) => panic!("byte {at} ^ {change:#x}: a {} error: {other}", other.kind()),
+        }
+    }
+    // Bob's partition is a sixth of the rows: most of the file is not his to read, and some of it is.
+    assert!(refused > 1000 && unread > refused, "{refused} refused, {unread} unread");
+    println!(
+        "of {} changes, {refused} are refused, {unread} are in parts this key does not read",
+        refused + unread
+    );
+}
+
+/// What an access-controlled file gives each key (spec 7.6.6), beyond the conformance cases: one row by its number,
+/// and what only the owner may do.
+#[test]
+fn a_shared_file_by_key() {
+    for file in ["js-access.jzm", "dotnet-access.jzm"] {
+        let open = |name: &str| Reader::open_path_with(fixture(file), &OpenOptions::key(test_secret(name))).unwrap();
+        let owner = open("key");
+        let whole = owner.table(None).unwrap();
+        let bob = open("bob");
+        let part = bob.table(None).unwrap();
+        // Row numbers are the file's, whatever the key: Bob reads his rows by them, and no others.
+        let ids: Vec<u64> = (0..500).filter(|row| part.get(*row).is_ok()).collect();
+        assert_eq!(ids.len(), 80, "{file}");
+        for row in &ids {
+            let (mine, all) = (part.get(*row).unwrap(), whole.get(*row).unwrap());
+            assert_eq!(all[2], Value::String("ZA".into()), "{file} row {row}");
+            // The same values, without the two columns Bob was not given (balance and blob, at 4 and 7).
+            let shown: Vec<&Value> = all.iter().enumerate().filter(|(i, _)| *i != 4 && *i != 7).map(|(_, v)| v).collect();
+            assert_eq!(mine.iter().collect::<Vec<_>>(), shown, "{file} row {row}");
+        }
+        assert!(matches!(part.get(1), Err(Error::Key(_))), "{file}: a row of another partition");
+        assert!(matches!(part.get(500), Err(Error::Validation(_))), "{file}");
+        assert!(part.indexes().is_empty() && !whole.indexes().is_empty(), "{file}");
+        // Only the owner can check the whole file.
+        assert_eq!(owner.verify().unwrap().checked_by.name(), "signature", "{file}");
+        assert!(matches!(bob.verify(), Err(Error::Validation(_))), "{file}");
+        assert!(owner.is_encrypted() && bob.is_encrypted());
+    }
+    // A key's text is checked before anything is tried with it.
+    let mistyped = test_secret("bob").replace("jza1-", "jza1-A");
+    for text in [mistyped.as_str(), "jza1-", "jza1-AAAA"] {
+        let refused = Reader::open_path_with(fixture("js-access.jzm"), &OpenOptions::key(text));
+        assert!(matches!(refused, Err(Error::Key(_))), "{text}");
+    }
 }
 
 #[test]

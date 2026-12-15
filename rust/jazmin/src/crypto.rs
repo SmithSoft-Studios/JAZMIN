@@ -6,7 +6,7 @@
 
 use std::num::NonZeroU32;
 
-use aws_lc_rs::{aead, constant_time, digest, hkdf, pbkdf2};
+use aws_lc_rs::{aead, agreement, constant_time, digest, hkdf, pbkdf2, signature};
 
 pub(crate) const KEY_SIZE: usize = 32;
 const NONCE_SIZE: usize = 12;
@@ -55,11 +55,11 @@ pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
     constant_time::verify_slices_are_equal(a, b).is_ok()
 }
 
-struct KeyLength;
+struct Length(usize);
 
-impl hkdf::KeyType for KeyLength {
+impl hkdf::KeyType for Length {
     fn len(&self) -> usize {
-        KEY_SIZE
+        self.0
     }
 }
 
@@ -74,13 +74,96 @@ impl Derivation {
     /// The 32-byte key for `info`.
     pub(crate) fn key(&self, info: &[u8]) -> Secret {
         let mut out = [0u8; KEY_SIZE];
-        let info = [info];
-        self.0
-            .expand(&info, KeyLength)
-            .and_then(|okm| okm.fill(&mut out))
-            .expect("HKDF-SHA256 gives 32 bytes");
+        self.fill(info, &mut out);
         Secret(out)
     }
+
+    /// Output of any length up to 255 hashes for `info`.
+    fn fill(&self, info: &[u8], out: &mut [u8]) {
+        let info = [info];
+        self.0
+            .expand(&info, Length(out.len()))
+            .and_then(|okm| okm.fill(out))
+            .expect("HKDF-SHA256 gives up to 8160 bytes");
+    }
+}
+
+/// The order of the P-256 group less one, most significant limb last.
+const P256_ORDER_LESS_ONE: [u64; 4] = [0xf3b9_cac2_fc63_2550, 0xbce6_faad_a717_9e84, 0xffff_ffff_ffff_ffff, 0xffff_ffff_0000_0000];
+
+/// `(value mod (n - 1)) + 1`, where `value` is a big-endian number and `n` the order of P-256: a private key in
+/// `1..n` from uniform bytes (spec 7.6.1). This is whole-number arithmetic, not a cipher: one bit of the value is
+/// shifted in at a time and the modulus taken off when the remainder reaches it, chosen with a mask and not a branch
+/// so that the steps do not depend on the value.
+fn p256_scalar(value: &[u8]) -> Secret {
+    let m = P256_ORDER_LESS_ONE;
+    // The remainder, with a fifth limb for the bit shifted out of the fourth.
+    let mut r = [0u64; 5];
+    for byte in value {
+        for bit in (0..8).rev() {
+            let mut carry = u64::from(byte >> bit & 1);
+            for limb in r.iter_mut() {
+                let next = *limb >> 63;
+                *limb = *limb << 1 | carry;
+                carry = next;
+            }
+            // r - m, kept when it does not borrow.
+            let mut less = [0u64; 5];
+            let mut borrow = 0u64;
+            for i in 0..5 {
+                let (d, b1) = r[i].overflowing_sub(if i < 4 { m[i] } else { 0 });
+                let (d, b2) = d.overflowing_sub(borrow);
+                less[i] = d;
+                borrow = u64::from(b1 | b2);
+            }
+            let keep = borrow.wrapping_sub(1); // all ones when r >= m
+            for i in 0..5 {
+                r[i] = less[i] & keep | r[i] & !keep;
+            }
+        }
+    }
+    // r < n - 1, so r + 1 < n: no carry leaves the fourth limb.
+    let mut carry = 1u64;
+    for limb in r.iter_mut().take(4) {
+        let (sum, over) = limb.overflowing_add(carry);
+        *limb = sum;
+        carry = u64::from(over);
+    }
+    let mut out = [0u8; KEY_SIZE];
+    for i in 0..4 {
+        out[i * 8..i * 8 + 8].copy_from_slice(&r[3 - i].to_be_bytes());
+    }
+    r.fill(0);
+    std::hint::black_box(&r);
+    Secret(out)
+}
+
+pub(crate) const PUBLIC_KEY_SIZE: usize = 65;
+pub(crate) const SIGNATURE_SIZE: usize = 64;
+
+/// The P-256 public key of a private key, as `0x04 || X || Y`. The library multiplies the base point.
+fn p256_public(private: &Secret) -> Option<[u8; PUBLIC_KEY_SIZE]> {
+    let key = agreement::PrivateKey::from_private_key(&agreement::ECDH_P256, private.bytes()).ok()?;
+    key.compute_public_key().ok()?.as_ref().try_into().ok()
+}
+
+/// The public key an owner key signs its files with (spec 7.6.1): the private key is derived from the owner key with
+/// HKDF-SHA256 (no salt, 48 bytes), so the owner needs no second key. `None` only if the library refuses the key.
+pub(crate) fn owner_public_key(owner: &Secret) -> Option<[u8; PUBLIC_KEY_SIZE]> {
+    let mut okm = [0u8; 48];
+    Derivation::new(owner.bytes(), &[]).fill(b"JAZMIN/1/owner-signing", &mut okm);
+    let private = p256_scalar(&okm);
+    okm.fill(0);
+    std::hint::black_box(&okm);
+    p256_public(&private)
+}
+
+/// Whether `signed` (64 bytes, r || s) is the ECDSA P-256 / SHA-256 signature of `message` by `public` (65 bytes).
+/// A key that is not a point of the curve gives `false`.
+pub(crate) fn signed_by(public: &[u8], message: &[u8], signed: &[u8]) -> bool {
+    signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, public)
+        .verify(message, signed)
+        .is_ok()
 }
 
 impl std::fmt::Debug for Derivation {
@@ -174,6 +257,79 @@ mod tests {
         assert_eq!(open(&key, &payload, &associated[1..]), None);
         assert_eq!(open(&Secret::new([7; 32]), &payload, &associated), None);
         assert_eq!(open(&key, &payload[..27], &associated), None);
+    }
+
+    #[test]
+    fn a_private_key_from_uniform_bytes() {
+        // (value mod (n - 1)) + 1, each worked out with another library's whole numbers (Node's BigInt).
+        let n_less_one = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550";
+        let n_less_two = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc63254f";
+        for (value, scalar) in [
+            ("ff".repeat(48), "431905529c0166ce652e96b7ccca0a9a679b73e29ad16947f01cf012fc632550".to_owned()),
+            (format!("{}05", "00".repeat(47)), format!("{}06", "00".repeat(31))),
+            ("00".repeat(48), format!("{}01", "00".repeat(31))),
+            // The modulus itself is 0, so 1; one less is the largest remainder, so the largest key, n - 1.
+            (format!("{}{n_less_one}", "00".repeat(16)), format!("{}01", "00".repeat(31))),
+            (format!("{}{n_less_two}", "00".repeat(16)), n_less_one.to_owned()),
+            (
+                "0123456789abcdef".repeat(6),
+                "004c57a1ee7d296a73796de86a6ee7b829b0e4e16c7f88a2753db730c7cae840".to_owned(),
+            ),
+        ] {
+            assert_eq!(p256_scalar(&hex(&value)).bytes(), hex(&scalar), "{value}");
+        }
+    }
+
+    #[test]
+    fn the_public_key_of_a_private_key() {
+        // 1 gives the base point of P-256 (FIPS 186-5, SP 800-186).
+        let mut one = [0u8; 32];
+        one[31] = 1;
+        assert_eq!(
+            p256_public(&Secret::new(one)).unwrap().to_vec(),
+            hex(concat!(
+                "04",
+                "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+                "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"
+            ))
+        );
+        // Another key, with the point Node's createECDH gives for it.
+        let private = Secret::new(hex("004c57a1ee7d296a73796de86a6ee7b829b0e4e16c7f88a2753db730c7cae840").try_into().unwrap());
+        assert_eq!(
+            p256_public(&private).unwrap().to_vec(),
+            hex(concat!(
+                "04",
+                "7514de116e3608940aac007bcb3fa9013cefd9bb509396ea487aff845c348652",
+                "b6ebc53f8eea4fd72e2491e0bb9458a9d3e1cb64c85b90388e5cb14654b7fd18"
+            ))
+        );
+        // Zero is not a private key.
+        assert!(p256_public(&Secret::new([0; 32])).is_none());
+    }
+
+    #[test]
+    fn ecdsa_p256_of_rfc_6979() {
+        // RFC 6979, appendix A.2.5: the key's public point, and its signature of "sample" with SHA-256.
+        let public = hex(concat!(
+            "04",
+            "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6",
+            "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299"
+        ));
+        let signed = hex(concat!(
+            "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716",
+            "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8"
+        ));
+        assert!(signed_by(&public, b"sample", &signed));
+        assert!(!signed_by(&public, b"simple", &signed));
+        let mut changed = signed.clone();
+        changed[40] ^= 1;
+        assert!(!signed_by(&public, b"sample", &changed));
+        assert!(!signed_by(&public, b"sample", &signed[..63]));
+        // Not a point of the curve, and not a key at all.
+        let mut off = public.clone();
+        off[64] ^= 1;
+        assert!(!signed_by(&off, b"sample", &signed));
+        assert!(!signed_by(&[], b"sample", &signed));
     }
 
     #[test]

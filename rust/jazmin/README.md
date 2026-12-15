@@ -4,8 +4,8 @@ A reader for [JAZMIN](https://jazmin.smithsoft.co.za/) files: a compact, indexed
 for tables of data. This crate is the shared core for the languages that come after JavaScript and .NET (the plan:
 [docs/design/more-languages.md](../../docs/design/more-languages.md)).
 
-**Version 0.1 reads files with no key, and files encrypted with a key or a password.** Files shared with access
-keys are not read yet, and nothing is written. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
+**Version 0.1 reads files with no key, files encrypted with a key or a password, and files shared with access
+keys.** Nothing is written. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
 placeholder that holds the name.
 
 ## What it passes
@@ -18,9 +18,25 @@ implementation runs against the shared fixtures.
 | `plain`: files with no key, damaged files included | 64 | **passes all** |
 | `query`: every filter operator | 136 | **passes all** |
 | `encrypted`: a key or a password | 23 | **passes all** |
+| `shared` (the first part): access-controlled files, by their owner key and by access keys | 56 | **passes all** |
 
-A file this version does not handle (one shared with access keys) is refused with an error that says so
-(`Error::Unsupported`), never answered wrongly.
+What this version does not handle is refused with an error that says so (`Error::Unsupported`), never answered
+wrongly.
+
+**A file shared with access keys** (spec 7.6) opens with its owner key (`jzk1-...`) or an access key (`jza1-...`),
+given the same way. Before anything is read, the file's signature is checked, and that it was signed by the owner of
+the key it is opened with: a file that someone else wrote or changed is refused. An access key then reads the rows and
+columns it was granted and nothing else: the table has its columns only, `row_count` is its rows, a filter on a column
+it cannot see is an unknown column, and a row of another key's by its number is `Error::Key`. Every section read is
+checked against its digest. The indexes are the owner's alone, so an access key's filters use chunk statistics.
+`verify()` is for the owner key: it checks the signature and every section.
+
+A key that expires (spec 7.7) is refused after its time, and when the computer's clock is more than five minutes
+behind the time the file was written (`Error::AccessExpired`). Not done yet, and said in the error where it matters:
+an online key always gives `Error::UnlockRequired`, because unlock tokens are not read; no record is kept of the
+last time a key was used, so a clock set back after that is not noticed (spec 7.7 says a reader should keep one); a
+masked column is hidden, as an older reader hides it; `verify()` refuses an access-controlled file that has embedded
+files; and the owner reads every partition's chunk directory, not the chunk map.
 
 **A filter reads only the chunks that may hold its rows.** Each chunk of a table keeps the lowest and highest value
 and the number of nulls of every column (spec 6.4). A chunk whose figures show that no row can match is passed over
@@ -151,6 +167,8 @@ cargo run --release --example read_all -- ../big.jzm '{"country":"ZA","score":{"
 cargo run --release --example read_all -- ../big.jzm '{"id":{"gte":150000,"lt":150100}}'       # rows of one chunk
 node rust/bench/make-file.mjs big-ix.jzm 200000 indexes   # the same rows, with indexes (sorted on four columns, trigram on name)
 cargo run --release --example read_all -- ../big-ix.jzm '{"name":{"startsWith":"Person 1999"}}'   # an index lookup
+node rust/bench/make-file.mjs big-access.jzm 200000 access   # shared: partitions by country, two access keys (keys.json)
+JAZMIN_KEY=jza1-... cargo run --release --example read_all -- ../big-access.jzm   # the rows of one access key
 ```
 
 The example prints the time and, on Linux, the most memory the process held. To see where the time goes on Linux:

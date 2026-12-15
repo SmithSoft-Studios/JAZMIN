@@ -11,8 +11,8 @@ with jazmin.open("customers.jzm") as reader:
         print(row["name"])
 ```
 
-**Version 0.1 reads.** It opens files with no key and files encrypted with a key or a password. It does not write
-files yet, and it does not read files shared with access keys. A filter reads only the parts of the table that the
+**It reads.** It opens files with no key, files encrypted with a key or a password, and (after version 0.1.0) files
+shared with access keys. It does not write files yet. A filter reads only the parts of the table that the
 file's statistics and indexes say may hold its rows.
 
 ## Install
@@ -80,6 +80,9 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
 reader = jazmin.open("secret.jzm", key=key_text)
 reader = jazmin.open("locked.jzm", password="correct horse")
 
+# A file shared with access keys ("jza1-..."): the rows and columns this key was granted. Not in 0.1.0.
+reader = jazmin.open("shared.jzm", key=access_key_text)
+
 # A file with several tables.
 with jazmin.open("shop.jzm", table="orders") as orders:
     customers = orders.table("customers")           # the same open file; closing either closes it
@@ -118,14 +121,16 @@ such a value raises `OverflowError`, which names the column and the value.
 | Exception | When |
 |---|---|
 | `jazmin.JazminFormatError` | The file is not a JAZMIN file, or is damaged |
-| `jazmin.JazminKeyError` | No key, the wrong key or password, or a key for a file that has none |
-| `jazmin.JazminValidationError` | The request is wrong: an unknown column or table, a bad filter, a row number out of range |
-| `jazmin.JazminUnsupportedError` | A file this version does not read yet (one shared with access keys) |
+| `jazmin.JazminKeyError` | No key, the wrong key or password, a key for a file that has none, or a row that this access key cannot see |
+| `jazmin.JazminAccessExpiredError` | The access key has expired, or the clock is behind the time the file was written (a `JazminKeyError`) |
+| `jazmin.JazminUnlockRequiredError` | The access key is an online key, which this version cannot unlock (a `JazminKeyError`) |
+| `jazmin.JazminValidationError` | The request is wrong: an unknown column or table (or a column this access key cannot see), a bad filter, a row number out of range |
+| `jazmin.JazminUnsupportedError` | A part of a file this version does not read yet |
 | `OSError` (`FileNotFoundError`, ...) | The file could not be read from disk |
 | `ValueError` | The reader was used after `close()` |
 | `TypeError` | A filter that is not a dict, or a value in it that a filter cannot hold |
 
-All four `Jazmin...Error` classes are `jazmin.JazminError`.
+All the `Jazmin...Error` classes are `jazmin.JazminError`.
 
 ### Closing, threads and memory
 
