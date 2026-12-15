@@ -1,5 +1,6 @@
 // Runs the cases of the conformance suite (spec/conformance) with this library. conformance.test.js compares each
 // result with the case's `expect`; scripts/make-conformance.mjs uses the same code to write what this library gives.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -111,6 +112,16 @@ function perform(reader, action) {
     case 'count': return { count: reader.count(action.filter ?? null) };
     case 'get': return { row: rowOf(columns, reader.get(action.row)) };
     case 'verify': return { verify: { checkedBy: reader.verify().checkedBy } };
+    case 'files': {
+      const files = reader.files.map((f) => ({ path: f.path, type: f.type, size: f.size, sha256: f.sha256 }));
+      return { files: files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) };
+    }
+    case 'read-file': {
+      // What was read, not what the file says of it: the bytes' own length and SHA-256.
+      const bytes = reader.readFile(action.path);
+      return { file: { size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') } };
+    }
+    case 'read-file-range': return { bytes: Buffer.from(reader.readFileRange(action.path, action.start, action.end)).toString('base64') };
     case 'read-all': {
       // Everything a reader can be asked of a file: each table's description and rows, then the whole-file check.
       for (const name of reader.tables) {

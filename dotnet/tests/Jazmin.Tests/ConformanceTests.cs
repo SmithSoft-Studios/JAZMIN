@@ -159,6 +159,23 @@ public sealed class ConformanceTests
             case "count": return new JsonObject { ["count"] = reader.Count(Filter(action)) };
             case "get": return new JsonObject { ["row"] = RowOf(columns, reader.Get((long)action["row"]!)) };
             case "verify": return new JsonObject { ["verify"] = new JsonObject { ["checkedBy"] = reader.Verify().CheckedBy } };
+            case "files":
+                return new JsonObject
+                {
+                    ["files"] = new JsonArray(reader.Files.OrderBy(f => f.Path, StringComparer.Ordinal).Select(f => (JsonNode?)new JsonObject
+                    {
+                        ["path"] = f.Path, ["type"] = f.Type, ["size"] = f.Size, ["sha256"] = f.Sha256,
+                    }).ToArray()),
+                };
+            case "read-file":
+            {
+                // What was read, not what the file says of it: the bytes' own length and SHA-256.
+                var bytes = reader.ReadFile((string)action["path"]!);
+                var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+                return new JsonObject { ["file"] = new JsonObject { ["size"] = bytes.Length, ["sha256"] = digest } };
+            }
+            case "read-file-range":
+                return new JsonObject { ["bytes"] = Convert.ToBase64String(reader.ReadFileRange((string)action["path"]!, (long)action["start"]!, (long?)action["end"])) };
             case "read-all":
                 // Everything a reader can be asked of a file: each table's description and rows, then the whole-file check.
                 foreach (var name in reader.Tables)
