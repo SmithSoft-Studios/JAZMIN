@@ -238,6 +238,20 @@ fn result(name: &str, value: Json) -> Json {
     Json::Object(vec![(name.into(), value)])
 }
 
+/// Milliseconds since 1970 of `YYYY-MM-DDTHH:MM:SS.mmmZ`, the one form the suite writes a time in.
+fn instant(text: &str) -> i64 {
+    let number = |range: std::ops::Range<usize>| text[range].parse::<i64>().expect("a time as the suite writes it");
+    assert!(text.len() == 24 && text.ends_with('Z'), "{text}");
+    let (year, month, day) = (number(0..4), number(5..7), number(8..10));
+    // Days from 1970-01-01 (the civil calendar, as in Howard Hinnant's days_from_civil).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let of_era = y.rem_euclid(400);
+    let of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
+    ((days * 24 + number(11..13)) * 60 + number(14..16)) * 60_000 + number(17..19) * 1000 + number(20..23)
+}
+
 /// Opens the file and does the case's one operation: the result as the suite writes it, or the library's error.
 fn perform(case: &Json, file: &str) -> Result<Json, Error> {
     let secret = |name: &str| {
@@ -245,9 +259,16 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
             .map(resolve)
             .and_then(|open| open.get(name).and_then(Json::as_str).map(str::to_owned))
     };
+    // The time the reader takes as the current time (spec 7.7), written as the suite writes a datetime.
+    let now = case
+        .get("open")
+        .and_then(|open| open.get("now"))
+        .map(|now| instant(now.as_str().expect("now is text")));
     let options = OpenOptions {
         key: secret("key"),
         password: secret("password"),
+        unlock_token: secret("unlockToken"),
+        now,
     };
     let reader = Reader::open_path_with(spec().join("fixtures").join(file), &options)?;
     let table = reader.table(case.get("table").map(|t| t.as_str().expect("table is a name")))?;

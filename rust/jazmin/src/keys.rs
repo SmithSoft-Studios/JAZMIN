@@ -8,6 +8,7 @@ use crate::error::{Error, Result};
 
 const KEY_PREFIX: &str = "jzk1-";
 const ACCESS_PREFIX: &str = "jza1-";
+const UNLOCK_PREFIX: &str = "jzu1-";
 const CHECKSUM_SIZE: usize = 4;
 const FINGERPRINT_SIZE: usize = 8;
 
@@ -60,6 +61,24 @@ pub(crate) fn parse_key(text: &str) -> Result<Secret> {
     }
     let mut bytes = [0u8; KEY_SIZE];
     bytes.copy_from_slice(key);
+    Ok(Secret::new(bytes))
+}
+
+/// An unlock token from its text, `jzu1-...` (spec 7.7): the share that opens an online key's slot together with
+/// the key. Its checksum is checked before anything is tried with it.
+pub(crate) fn parse_unlock_token(text: &str) -> Result<Secret> {
+    let body = text
+        .strip_prefix(UNLOCK_PREFIX)
+        .ok_or_else(|| key_error("Unlock token must start with 'jzu1-'"))?;
+    let raw = base64(body)
+        .filter(|raw| raw.len() == KEY_SIZE + CHECKSUM_SIZE)
+        .ok_or_else(|| key_error("Unlock token has the wrong length"))?;
+    let (share, checksum) = raw.split_at(KEY_SIZE);
+    if !crypto::same(&crypto::sha256(&[share])[..CHECKSUM_SIZE], checksum) {
+        return Err(key_error("Unlock token checksum mismatch - the token is mistyped or corrupted"));
+    }
+    let mut bytes = [0u8; KEY_SIZE];
+    bytes.copy_from_slice(share);
     Ok(Secret::new(bytes))
 }
 
@@ -404,5 +423,13 @@ mod tests {
         assert!(kind(&text[5..]).contains("jzk1-"));
         assert!(kind(&text.replace("jzk1-", "jza1-")).contains("master key"));
         assert!(matches!(parse_key("secret"), Err(Error::Key(_))));
+        // An unlock token is written the same way with its own prefix (spec 7.7), and is not a key.
+        let token = text.replace("jzk1-", "jzu1-");
+        assert_eq!(parse_unlock_token(&token).unwrap().bytes(), key);
+        let kind = |text: &str| parse_unlock_token(text).map(|_| ()).unwrap_err().to_string();
+        assert!(kind(&token[..token.len() - 2]).contains("length"));
+        assert!(kind(&format!("{}A", &token[..token.len() - 1])).contains("checksum"));
+        assert!(kind(&text).contains("jzu1-"));
+        assert!(matches!(parse_unlock_token("jzu1-"), Err(Error::Key(_))));
     }
 }

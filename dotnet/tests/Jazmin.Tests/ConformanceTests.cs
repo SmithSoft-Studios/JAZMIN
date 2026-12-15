@@ -102,6 +102,9 @@ public sealed class ConformanceTests
             else options.Key = JazminKey.Parse(text);
         }
         if (Resolve(given?["password"]) is { } password) options.Password = (string)password!;
+        if (Resolve(given?["unlockToken"]) is { } token) options.UnlockToken = (string)token!;
+        // The time the reader takes as the current time (spec 7.7).
+        if (given?["now"] is { } now) options.Now = DateTimeOffset.Parse((string)now!, System.Globalization.CultureInfo.InvariantCulture);
         // A key that expires keeps a record of when it was last used (spec 7.7). The suite reads files only: it keeps none.
         options.CheckClockRollback = false;
         return options;

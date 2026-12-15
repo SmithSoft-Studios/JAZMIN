@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { JazminKey, listUnlockTokens } from '../src/index.js';
 import { FIXTURES, SUITE, run } from '../test/conformance-helpers.js';
 
 const check = process.argv.includes('--check');
@@ -21,6 +22,27 @@ const ACCESS_KEY = { $ref: 'fixtures/keys.json#/bob' };
 // A master key that opens none of these files: made up, and published with the signed fixtures.
 const OTHER_KEY = { $ref: 'fixtures/publisher/expected.json#/secrets/key' };
 const both = (name) => [`js-${name}.jzm`, `dotnet-${name}.jzm`];
+
+// The unlock tokens of the fixtures' online grants (spec 7.7), worked out with the owner key: a key service would
+// give them out. Written first, because the cases below read them from the file as any implementation does.
+// Only of the files the JavaScript library wrote: a token belongs to one writing of a file, and the .NET tests
+// write the dotnet-*.jzm fixtures again on every build, so those files have no token that lasts.
+const tokens = {};
+for (const file of fs.readdirSync(FIXTURES).filter((f) => /^js-.*access\.jzm$/.test(f)).sort()) {
+  const found = listUnlockTokens(path.join(FIXTURES, file), JazminKey.parse(read('keys.json').key));
+  if (found.length) tokens[file] = Object.fromEntries(found.map((t) => [t.label.toLowerCase(), t.token]));
+}
+const TOKENS_FILE = path.join(SUITE, 'unlock-tokens.json');
+const tokensText = `${JSON.stringify(tokens, null, 2)}\n`;
+let tokensChanged = 0;
+if (!fs.existsSync(TOKENS_FILE) || fs.readFileSync(TOKENS_FILE, 'utf8').replaceAll('\r\n', '\n') !== tokensText) {
+  tokensChanged = 1;
+  if (check) {
+    console.error('differs: spec/conformance/unlock-tokens.json');
+    process.exit(1);
+  }
+  fs.writeFileSync(TOKENS_FILE, tokensText);
+}
 
 /** Rows that must equal a row set: the fixtures' dataset, or a file under spec/conformance/rows this script writes. */
 const SETS = {
@@ -364,6 +386,51 @@ group('shared', 'layouts', 'Access-controlled files in the other layouts: rows r
   add('tables-verify', ['6.2', '7.6.4'], both('tables-access'), { op: 'verify' }, { open: owner });
 });
 
+// ---- shared: online keys and the clock (spec 7.7) ----
+
+const TOKEN = (file) => ({ $ref: `conformance/unlock-tokens.json#/${file}/carol` });
+const mistyped = (token) => token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A');
+
+group('shared', 'online', 'An online key (spec 7.7): Carol\'s key opens its slot only with the unlock token of that file, which the '
+  + 'owner\'s key service gives out. The tokens are in spec/conformance/unlock-tokens.json, for the fixtures the JavaScript '
+  + 'library wrote: a file has its own, so each case here reads one file. With its token the key reads every row, without '
+  + 'balance and blob.', (add) => {
+  for (const [writer, file] of [['js', 'js-access.jzm']]) {
+    const other = 'js-regrouped-access.jzm';
+    const open = { key: CAROL, unlockToken: TOKEN(file) };
+    add(`${writer}-rows`, ['7.6.6', '7.7'], [file], { op: 'rows' }, { open, rows: 'shared-erin' });
+    add(`${writer}-describe`, ['7.6.5', '7.7'], [file], { op: 'describe' }, { open });
+    add(`${writer}-count`, ['7.6.6', '7.7'], [file], { op: 'count', filter: { country: 'ZA' } }, { open });
+    add(`${writer}-find`, ['7.6.6', '7.7', '9.2'], [file], ids({ score: { gte: 50 }, country: 'NA' }), { open });
+    add(`${writer}-select-a-hidden-column`, ['7.6.6', '7.7'], [file], { op: 'rows', select: ['id', 'balance'], limit: 2 }, { open });
+    add(`${writer}-the-token-of-another-file`, ['7.7'], [file], { op: 'open' }, { open: { key: CAROL, unlockToken: TOKEN(other) } });
+    add(`${writer}-a-mistyped-token`, ['7.7'], [file], { op: 'open' }, { open: { key: CAROL, unlockToken: mistyped(tokens[file].carol) } });
+    add(`${writer}-a-token-that-is-not-one`, ['7.7'], [file], { op: 'open' }, { open: { key: CAROL, unlockToken: 'jzu1-AAAA' } });
+    add(`${writer}-after-it-expires`, ['7.7'], [file], { op: 'open' }, { open: { ...open, now: '2099-01-01T00:00:00.001Z' } });
+  }
+  for (const name of ['regrouped-access', 'appended-access', 'tables-access']) {
+    for (const file of [`js-${name}.jzm`]) {
+      const open = { key: CAROL, unlockToken: TOKEN(file) };
+      add(`${file.replace('.jzm', '')}-ids`, ['7.6.6', '7.7'], [file], { op: 'rows', select: ['id'] }, { open, ...(name === 'tables-access' ? { table: 'people' } : {}) });
+    }
+  }
+});
+
+group('shared', 'clock', 'Keys that expire, read at a given time (spec 7.7): a case\'s `now` is the time the reader takes as the '
+  + 'current time. Erin\'s key expires at 2099-01-01T00:00:00.000Z: it opens the file up to that moment and not after it, '
+  + 'and not when the clock is more than five minutes behind the time the file was written. A key with no expiry, and the '
+  + 'owner key, open the file at any time.', (add) => {
+  const erin = (now) => ({ key: ERIN, now });
+  add('erin-at-the-moment-it-expires', ['7.7'], SHARED, { op: 'count' }, { open: erin('2099-01-01T00:00:00.000Z') });
+  add('erin-a-millisecond-later', ['7.7'], SHARED, { op: 'open' }, { open: erin('2099-01-01T00:00:00.001Z') });
+  add('erin-long-after', ['7.7'], SHARED, { op: 'rows' }, { open: erin('2150-06-01T12:00:00.000Z') });
+  add('erin-with-the-clock-set-back', ['7.7'], SHARED, { op: 'open' }, { open: erin('2000-01-01T00:00:00.000Z') });
+  add('bob-long-after', ['7.7'], SHARED, { op: 'count' }, { open: { key: BOB, now: '2150-06-01T12:00:00.000Z' } });
+  add('bob-with-the-clock-set-back', ['7.7'], SHARED, { op: 'count' }, { open: { key: BOB, now: '2000-01-01T00:00:00.000Z' } });
+  add('owner-long-after', ['7.7'], SHARED, { op: 'count' }, { open: { key: KEY, now: '2150-06-01T12:00:00.000Z' } });
+  add('owner-with-the-clock-set-back', ['7.7'], SHARED, { op: 'count' }, { open: { key: KEY, now: '2000-01-01T00:00:00.000Z' } });
+});
+
 // ---- level: files ----
 
 const WITH_FILES = [...both('files-key'), 'browser-files-key.jzm'];
@@ -406,6 +473,12 @@ group('files', 'shared', 'Embedded files in an access-controlled file (spec 6.8,
     add(`${who}-range`, ['6.8', '7.6.6'], SHARED_FILES, { op: 'read-file-range', path: 'docs/za.bin', start: BLOCK - 8, end: BLOCK + 8 }, { open });
   }
   add('online-key-without-its-token', ['7.7'], SHARED_FILES, { op: 'files' }, { open: { key: CAROL } });
+  // With her token Carol lists and reads the files her grant gives.
+  for (const file of ['js-files-access.jzm']) {
+    const open = { key: CAROL, unlockToken: TOKEN(file) };
+    add(`online-key-${file.replace('.jzm', '')}-list`, ['6.8', '7.7'], [file], { op: 'files' }, { open });
+    add(`online-key-${file.replace('.jzm', '')}-read`, ['6.8', '7.7'], [file], { op: 'read-file', path: 'index.html' }, { open });
+  }
 });
 
 // ---- write the files ----
@@ -448,7 +521,7 @@ function text(value) {
   return `${JSON.stringify(head, null, 2).replace(/\n}$/, '')},\n  "cases": [\n${lines}\n  ]\n}\n`;
 }
 
-let changed = 0;
+let changed = tokensChanged;
 const wanted = new Set();
 for (const [name, value] of files) {
   const full = path.join(SUITE, name);

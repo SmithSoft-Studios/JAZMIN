@@ -310,7 +310,8 @@ fn what_does_not_open_a_file_is_a_key_error() {
             "js-key.jzm",
             OpenOptions {
                 key: Some(key.clone()),
-                password: Some(password)
+                password: Some(password),
+                ..OpenOptions::default()
             }
         ),
         Some("validation")
@@ -325,7 +326,7 @@ fn what_does_not_open_a_file_is_a_key_error() {
 fn secrets_are_not_printed() {
     let options = OpenOptions::key(test_secret("key"));
     let printed = format!("{options:?}");
-    assert_eq!(printed, "OpenOptions { key: set, password: none }");
+    assert_eq!(printed, "OpenOptions { key: set, password: none, unlock_token: none, now: None }");
     let error = Reader::open_path_with(fixture("js-plain.jzm"), &options).err().unwrap().to_string();
     assert!(!error.contains(&test_secret("key")[5..]), "{error}");
 }
@@ -570,6 +571,59 @@ fn a_changed_byte_of_an_embedded_file_is_found() {
             "{file} with {who}: of {} changes, {refused} are refused, {unread} are in parts this key does not read",
             refused + unread
         );
+    }
+}
+
+/// An online key (spec 7.7), beyond the conformance cases: what it reads with its unlock token is what a key
+/// with the same grant reads, the token is checked before it is used, and it opens nothing by itself.
+#[test]
+fn an_online_key_needs_its_unlock_token() {
+    let tokens = Json::parse(&fs::read_to_string(fixture("../conformance/unlock-tokens.json")).unwrap()).unwrap();
+    let token = |file: &str| tokens.get(file).and_then(|of| of.get("carol")).and_then(Json::as_str).unwrap().to_owned();
+    // The files the JavaScript library wrote: the suite has tokens for those only (spec/conformance/README.md).
+    {
+        let (file, other) = ("js-access.jzm", "js-regrouped-access.jzm");
+        let open = |name: &str, token: Option<String>| {
+            let options = OpenOptions {
+                unlock_token: token,
+                ..OpenOptions::key(test_secret(name))
+            };
+            Reader::open_path_with(fixture(file), &options)
+        };
+        assert!(matches!(open("carol", None), Err(Error::UnlockRequired(_))), "{file}");
+        // Carol and Erin were granted the same rows and columns: with her token Carol reads what Erin reads.
+        let (carol, erin) = (open("carol", Some(token(file))).unwrap(), open("erin", None).unwrap());
+        assert_eq!(every_row(&carol), every_row(&erin), "{file}");
+        assert_eq!(every_row(&carol).rows.len(), 500, "{file}");
+        assert!(
+            matches!(carol.verify(), Err(Error::Validation(_))),
+            "{file}: only the owner checks the whole file"
+        );
+        // The token of another file, one mistyped, and text that is not a token: a key error each, with the reason.
+        let refused = |token: String| open("carol", Some(token)).err().map(|e| (e.kind(), e.to_string())).unwrap();
+        let (kind, why) = refused(token(other));
+        assert!(kind == "key" && why.contains("not valid for this key and file"), "{file}: {why}");
+        let mistyped = token(file).replace("jzu1-", "jzu1-A");
+        for text in [mistyped.as_str(), "jzu1-", "jzu1-AAAA", "", &test_secret("carol")] {
+            assert_eq!(refused(text.into()).0, "key", "{file}: {text}");
+        }
+        // The token is half of what opens the slot: with another key it opens nothing, and it is not a key.
+        assert!(open("bob", Some(token(file))).is_ok(), "{file}: a key that needs no token does not use one");
+        let alone = Reader::open_path_with(fixture(file), &OpenOptions::key(token(file)));
+        assert!(matches!(alone, Err(Error::Key(_))), "{file}");
+        // A token that is not one is refused whichever key it came with.
+        assert!(matches!(open("bob", Some("jzu1-AAAA".into())), Err(Error::Key(_))), "{file}");
+    }
+    // Carol's token for a file with embedded files: she lists and reads what her grant gives.
+    {
+        let file = "js-files-access.jzm";
+        let options = OpenOptions {
+            unlock_token: Some(token(file)),
+            ..OpenOptions::key(test_secret("carol"))
+        };
+        let reader = Reader::open_path_with(fixture(file), &options).unwrap();
+        assert!(!reader.files().unwrap().is_empty(), "{file}");
+        assert_eq!(reader.read_file("index.html").unwrap().len(), 23, "{file}");
     }
 }
 

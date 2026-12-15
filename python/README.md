@@ -86,6 +86,8 @@ reader = jazmin.open("locked.jzm", password="correct horse")
 
 # A file shared with access keys ("jza1-..."): the rows and columns this key was granted. Since 0.2.0.
 reader = jazmin.open("shared.jzm", key=access_key_text)
+# An online key also needs its unlock token ("jzu1-...") from the owner's key service. After 0.2.0.
+reader = jazmin.open("shared.jzm", key=access_key_text, unlock_token=token_text)
 
 # A file with several tables.
 with jazmin.open("shop.jzm", table="orders") as orders:
@@ -127,7 +129,7 @@ such a value raises `OverflowError`, which names the column and the value.
 | `jazmin.JazminFormatError` | The file is not a JAZMIN file, or is damaged |
 | `jazmin.JazminKeyError` | No key, the wrong key or password, a key for a file that has none, or a row that this access key cannot see |
 | `jazmin.JazminAccessExpiredError` | The access key has expired, or the clock is behind the time the file was written (a `JazminKeyError`) |
-| `jazmin.JazminUnlockRequiredError` | The access key is an online key, which this version cannot unlock (a `JazminKeyError`) |
+| `jazmin.JazminUnlockRequiredError` | The access key is an online key and no unlock token was given (a `JazminKeyError`). In 0.2.0: every online key |
 | `jazmin.JazminValidationError` | The request is wrong: an unknown column or table (or a column this access key cannot see), a bad filter, a row number out of range |
 | `jazmin.JazminUnsupportedError` | A part of a file this version does not read yet |
 | `OSError` (`FileNotFoundError`, ...) | The file could not be read from disk |

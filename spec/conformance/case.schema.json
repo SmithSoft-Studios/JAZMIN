@@ -19,7 +19,7 @@
       "properties": { "$ref": { "type": "string", "pattern": "^[^#]+\\.json(#(/[^/]*)*)?$" } }
     },
     "secret": { "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/reference" }] },
-    "errorKind": { "enum": ["format", "key", "validation", "unlock-required"] },
+    "errorKind": { "enum": ["format", "key", "validation", "unlock-required", "access-expired"] },
     "case": {
       "type": "object",
       "required": ["id", "spec", "files", "do", "expect"],
@@ -32,7 +32,10 @@
         "open": {
           "type": "object",
           "additionalProperties": false,
-          "properties": { "key": { "$ref": "#/$defs/secret" }, "password": { "$ref": "#/$defs/secret" } }
+          "properties": {
+            "key": { "$ref": "#/$defs/secret" }, "password": { "$ref": "#/$defs/secret" }, "unlockToken": { "$ref": "#/$defs/secret" },
+            "now": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$" }
+          }
         },
         "do": {
           "type": "object",

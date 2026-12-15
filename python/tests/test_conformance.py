@@ -125,7 +125,12 @@ def perform(case, file):
     """Opens the file and does the case's one operation: the result as the suite writes it."""
     action = case["do"]
     paging = {name: action[name] for name in ("select", "offset", "limit", "reverse") if name in action}
-    with jazmin.open(SPEC / "fixtures" / file, table=case.get("table"), **resolve(case.get("open", {}))) as reader:
+    options = resolve(case.get("open", {}))
+    if "unlockToken" in options:
+        options["unlock_token"] = options.pop("unlockToken")
+    if "now" in options:  # the time the reader takes as the current time (spec 7.7)
+        options["now"] = datetime.strptime(options["now"], "%Y-%m-%dT%H:%M:%S.%f%z")
+    with jazmin.open(SPEC / "fixtures" / file, table=case.get("table"), **options) as reader:
         op = action["op"]
         if op == "open":
             return {}

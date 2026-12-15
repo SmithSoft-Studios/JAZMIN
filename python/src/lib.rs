@@ -681,12 +681,40 @@ impl Reader {
 
 /// Opens a file by its path, or from its bytes, and one of its tables (the first without `table`).
 ///
-/// `key` is the file's key as text (`jzk1-...`), `password` its password: give the one the file was written with.
-/// Use the reader in a `with` block, or call its `close()`.
+/// `key` is the file's key as text (`jzk1-...`, or an access key `jza1-...`), `password` its password: give the
+/// one the file was written with. An online access key also needs `unlock_token` (`jzu1-...`), which the file
+/// owner's key service gives out. `now` is the time a key that expires is checked against, a `datetime` with a
+/// time zone: the system clock when it is not given. Use the reader in a `with` block, or call its `close()`.
 #[pyfunction]
-#[pyo3(signature = (file, *, key=None, password=None, table=None))]
-fn open(py: Python<'_>, file: &Bound<'_, PyAny>, key: Option<String>, password: Option<String>, table: Option<&str>) -> PyResult<Reader> {
-    let options = OpenOptions { key, password };
+#[pyo3(signature = (file, *, key=None, password=None, table=None, unlock_token=None, now=None))]
+fn open(
+    py: Python<'_>,
+    file: &Bound<'_, PyAny>,
+    key: Option<String>,
+    password: Option<String>,
+    table: Option<&str>,
+    unlock_token: Option<String>,
+    now: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Reader> {
+    let now = match now {
+        Some(now) if !now.is_none() => {
+            let datetime = py.import("datetime")?;
+            if !now.is_instance(&datetime.getattr("datetime")?)? || now.call_method0("utcoffset")?.is_none() {
+                return Err(PyTypeError::new_err("now is a datetime with a time zone (for example tzinfo=timezone.utc)"));
+            }
+            let utc = datetime.getattr("timezone")?.getattr("utc")?;
+            let since = now.sub(datetime.getattr("datetime")?.call1((1970, 1, 1, 0, 0, 0, 0, utc))?)?;
+            let part = |name: &str| since.getattr(name)?.extract::<i64>();
+            Some(part("days")? * 86_400_000 + part("seconds")? * 1000 + part("microseconds")? / 1000)
+        }
+        _ => None,
+    };
+    let options = OpenOptions {
+        key,
+        password,
+        unlock_token,
+        now,
+    };
     let reader = if let Ok(bytes) = file.cast::<PyBytes>() {
         let bytes = bytes.as_bytes().to_vec();
         py.detach(|| core::Reader::open_with(bytes, &options))
