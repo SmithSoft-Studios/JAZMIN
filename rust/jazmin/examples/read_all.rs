@@ -27,6 +27,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = OpenOptions {
         key: std::env::var("JAZMIN_KEY").ok(),
         password: std::env::var("JAZMIN_PASSWORD").ok(),
+        unlock_token: std::env::var("JAZMIN_UNLOCK_TOKEN").ok(),
+        now: None,
     };
     let started = Instant::now();
     let reader = Reader::open_path_with(&path, &options)?;

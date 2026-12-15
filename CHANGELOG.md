@@ -7,12 +7,12 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 322 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 358 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
-  operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (56
+  operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (88
   cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
-  expires, and what does not open such a file) and the first part of `files` (43 cases: the embedded files a key
+  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (47 cases: the embedded files a key
   sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
   change.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
@@ -21,6 +21,15 @@ its releases are under "Python package" headings.
   (64 cases, damaged files included), `query` (136 cases: the whole filter language; a chunk whose statistics rule it out is not read, sorted indexes find the rows of a value, and trigram indexes find text inside a value) and
   `encrypted` (23 cases). It also reads files shared with access keys and embedded files (the first parts of the
   levels `shared` and `files`; described under "Python package 0.2.0" below). Its cryptography is aws-lc-rs, not its own. Not published. The JavaScript and .NET libraries are unchanged and stay the reference.
+- **Rust core and Python package: online keys open a file with their unlock token** (#337; spec 7.7). An online
+  access key was always refused. It now opens the file with the unlock token the owner's key service gives for that
+  file: `OpenOptions::unlock_token` in the core, `jazmin.open(path, key=access_key, unlock_token=token)` in Python.
+  Without a token it is refused as before (`JazminUnlockRequiredError`); a token that is mistyped, or is another
+  file's, is a key error. Also new: `now`, the time a key that expires is checked against instead of the system
+  clock (`OpenOptions::now`; in Python `now=`, a `datetime` with a time zone). The conformance suite gains 36
+  cases for both, with the fixtures' unlock tokens in `spec/conformance/unlock-tokens.json`; the JavaScript and .NET
+  libraries pass them unchanged. Not yet in the core: the record of a key's last use, and masked columns. No
+  file-format change. Not in a Python release yet.
 - **Spec: clarifications for access-controlled files** (7.6.6, 7.7), found by writing the Rust reader from the
   document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
   whole-file check. No file or library changes.

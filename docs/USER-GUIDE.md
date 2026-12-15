@@ -6046,9 +6046,21 @@ with jazmin.open("shared.jzm", key=access_key_text) as reader:   # "jza1-..."
 The file's signature is checked before anything is read, and that it was signed by the owner of the key: a file
 that someone else wrote or changed does not open. A filter on a column the key cannot see is an unknown column
 (`JazminValidationError`), and `reader.get(n)` of another key's row is a `JazminKeyError`. `reader.verify()` is for
-the owner key. A key that has expired raises `JazminAccessExpiredError`. An online key (one that needs an unlock
-token from the owner's key service, section 18) raises `JazminUnlockRequiredError`: Python cannot unlock one yet.
-A masked column (section 15.7) is not shown.
+the owner key. A key that has expired raises `JazminAccessExpiredError`. A masked column (section 15.7) is not
+shown.
+
+An online key (one that needs an unlock token from the owner's key service, section 18) raises
+`JazminUnlockRequiredError` when it is given alone. From the release after 0.2.0 it opens the file with its token
+for that file:
+
+```python
+with jazmin.open("shared.jzm", key=access_key_text, unlock_token=token_text) as reader:   # "jzu1-..."
+    ...
+```
+
+A token that is mistyped, or is another file's, raises `JazminKeyError`. To check a file as at another time than
+now, for example in a test of a key that expires, give `now`, a `datetime` with a time zone:
+`jazmin.open(path, key=key, now=datetime(2030, 1, 1, tzinfo=timezone.utc))`.
 
 ### 27.3 Filters
 
@@ -6120,7 +6132,7 @@ raises `JazminValidationError`, as a path the file does not have. A locked file 
 | `jazmin.JazminFormatError` | The file is not a JAZMIN file, or is damaged |
 | `jazmin.JazminKeyError` | No key, the wrong key or password, a key for a file that has none, or a row that this access key cannot see |
 | `jazmin.JazminAccessExpiredError` | The access key has expired, or the clock is behind the time the file was written (a `JazminKeyError`) |
-| `jazmin.JazminUnlockRequiredError` | The access key is an online key, which Python cannot unlock yet (a `JazminKeyError`) |
+| `jazmin.JazminUnlockRequiredError` | The access key is an online key and no unlock token was given (a `JazminKeyError`). In 0.2.0: every online key |
 | `jazmin.JazminValidationError` | The request is wrong: an unknown column or table (or one this access key cannot see), a bad filter, a row that is not there |
 | `jazmin.JazminUnsupportedError` | A valid file, or a part of one, that this version does not read yet |
 | `OSError` (`FileNotFoundError`, ...) | The file could not be read from disk |

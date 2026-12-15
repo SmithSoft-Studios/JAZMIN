@@ -8,9 +8,10 @@
 // a sorted index, and name a trigram index too, to measure lookups. With `access`, the file is access-controlled
 // (spec 7.6) under the same test key as its owner: partitioned by country, with balance and blob in a column group of
 // their own (with `files`: as `key`, and with two embedded files, of 64 MiB and of 1 MiB), the indexes of `indexes`, and the test access keys `bob` (the rows of ZA, without that group) and
-// `sally` (BW and NA, every column). Its rows are stored grouped by partition (`regroup`), so that chunks are full.
+// `sally` (BW and NA, every column), `carol` (every row, without that group; an online key: the script prints its unlock
+// token) and `erin` (as carol, not online; both expire in 2099). Its rows are stored grouped by partition (`regroup`), so that chunks are full.
 import fs from 'node:fs';
-import { JazminWriter } from '../../js/src/index.js';
+import { JazminKey, JazminWriter, listUnlockTokens } from '../../js/src/index.js';
 
 const [file, rows = '200000', protect] = process.argv.slice(2);
 if (!file) {
@@ -41,7 +42,11 @@ const files = protect === 'files' ? [{ path: 'big.bin', content: noise(64 << 20)
 const access = protect === 'access' ? {
   partitionBy: 'country',
   columnGroups: { pii: ['balance', 'blob'] },
-  grants: [{ key: keys.bob, rows: ['ZA'], columns: ['*'] }, { key: keys.sally, rows: ['BW', 'NA'], columns: '*' }],
+  grants: [
+    { key: keys.bob, rows: ['ZA'], columns: ['*'] }, { key: keys.sally, rows: ['BW', 'NA'], columns: '*' },
+    { key: keys.carol, columns: ['*'], label: 'Carol', mode: 'online', expires: '2099-01-01T00:00:00.000Z' },
+    { key: keys.erin, columns: ['*'], label: 'Erin', expires: '2099-01-01T00:00:00.000Z' },
+  ],
 } : undefined;
 const writer = new JazminWriter(file, { columns, key, access, files, regroup: access ? true : undefined });
 for (let i = 0; i < Number(rows); i++) {
@@ -58,3 +63,4 @@ for (let i = 0; i < Number(rows); i++) {
   });
 }
 writer.finish();
+if (access) for (const t of listUnlockTokens(file, JazminKey.parse(keys.key))) console.log(`unlock token of ${t.label}: ${t.token}`);

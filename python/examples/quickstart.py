@@ -75,6 +75,11 @@ try:
     jazmin.open(FIXTURES / "js-access.jzm", key=SECRETS["carol"])
 except jazmin.JazminUnlockRequiredError as error:
     print("   an online key:", error)
+# Such a key opens the file with the unlock token that the owner's key service gives out for that file.
+# These are the test files' tokens, published with the conformance suite.
+tokens = json.loads((FIXTURES.parent / "conformance" / "unlock-tokens.json").read_text(encoding="utf-8"))
+with jazmin.open(FIXTURES / "js-access.jzm", key=SECRETS["carol"], unlock_token=tokens["js-access.jzm"]["carol"]) as reader:
+    print(f"   with its unlock token: {reader.row_count} rows; {len(reader.columns)} columns")
 
 print("11. Embedded files: other files kept in the same file, listed and read whole or in part")
 with jazmin.open(FIXTURES / "js-files-key.jzm", key=SECRETS["key"]) as reader:

@@ -160,6 +160,36 @@ class Opening(unittest.TestCase):
             jazmin.open(shared)
         self.assertTrue(issubclass(jazmin.JazminError, Exception))
 
+    def test_an_online_key_opens_with_its_unlock_token_and_a_key_expires(self):
+        # Spec 7.7: Carol's key is an online key, and opens the file only with the unlock token the owner's key
+        # service gives for that file. Hers and Erin's expire at the start of 2099.
+        shared = FIXTURES / "js-access.jzm"
+        tokens = json.loads((FIXTURES.parent / "conformance" / "unlock-tokens.json").read_text(encoding="utf-8"))
+        token = tokens["js-access.jzm"]["carol"]
+        with self.assertRaises(jazmin.JazminUnlockRequiredError):
+            jazmin.open(shared, key=SECRETS["carol"])
+        with jazmin.open(shared, key=SECRETS["carol"], unlock_token=token) as carol, jazmin.open(shared, key=SECRETS["erin"]) as erin:
+            self.assertEqual(carol.row_count, 500)
+            self.assertEqual(list(carol), list(erin))
+        for wrong in (tokens["dotnet-access.jzm"]["carol"], token[:-1], "jzu1-AAAA", ""):
+            with self.assertRaises(jazmin.JazminKeyError) as raised:
+                jazmin.open(shared, key=SECRETS["carol"], unlock_token=wrong)
+            self.assertNotIsInstance(raised.exception, jazmin.JazminUnlockRequiredError)
+        # The clock: a key opens the file up to the moment it expires, and the time must say where it is.
+        last = datetime(2099, 1, 1, tzinfo=timezone.utc)
+        for who, more in (("erin", {}), ("carol", {"unlock_token": token})):
+            with jazmin.open(shared, key=SECRETS[who], now=last, **more) as reader:
+                self.assertEqual(reader.row_count, 500)
+            with self.assertRaises(jazmin.JazminAccessExpiredError):
+                jazmin.open(shared, key=SECRETS[who], now=last + timedelta(milliseconds=1), **more)
+            with self.assertRaises(jazmin.JazminAccessExpiredError):
+                jazmin.open(shared, key=SECRETS[who], now=datetime(2000, 1, 1, tzinfo=timezone.utc), **more)
+        with jazmin.open(shared, key=SECRETS["bob"], now=datetime(2150, 1, 1, tzinfo=timezone(timedelta(hours=2)))) as bob:
+            self.assertEqual(bob.row_count, 80)
+        for not_a_time in (datetime(2099, 1, 1), "2099-01-01T00:00:00Z", 0):
+            with self.assertRaises(TypeError):
+                jazmin.open(shared, key=SECRETS["erin"], now=not_a_time)
+
     def test_a_secret_is_not_in_an_error_or_a_repr(self):
         wrong = "jzk1-" + "A" * 47
         with self.assertRaises(jazmin.JazminKeyError) as raised:

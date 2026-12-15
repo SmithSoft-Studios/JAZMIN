@@ -277,20 +277,26 @@ pub struct OpenOptions {
     pub key: Option<String>,
     /// The file's password.
     pub password: Option<String>,
+    /// For an online access key (spec 7.7): its unlock token for this file, `jzu1-...`, from the owner's key
+    /// service. Without it such a key is refused with [`Error::UnlockRequired`].
+    pub unlock_token: Option<String>,
+    /// The time a key that expires is checked against (spec 7.7), in milliseconds since 1970 UTC. The default is
+    /// the system clock: give a time to check a file as at that time, for example in tests.
+    pub now: Option<i64>,
 }
 
 impl OpenOptions {
     pub fn key(text: impl Into<String>) -> OpenOptions {
         OpenOptions {
             key: Some(text.into()),
-            password: None,
+            ..OpenOptions::default()
         }
     }
 
     pub fn password(text: impl Into<String>) -> OpenOptions {
         OpenOptions {
-            key: None,
             password: Some(text.into()),
+            ..OpenOptions::default()
         }
     }
 }
@@ -299,7 +305,14 @@ impl OpenOptions {
 impl std::fmt::Debug for OpenOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let set = |secret: &Option<String>| if secret.is_some() { "set" } else { "none" };
-        write!(f, "OpenOptions {{ key: {}, password: {} }}", set(&self.key), set(&self.password))
+        write!(
+            f,
+            "OpenOptions {{ key: {}, password: {}, unlock_token: {}, now: {:?} }}",
+            set(&self.key),
+            set(&self.password),
+            set(&self.unlock_token),
+            self.now
+        )
     }
 }
 
@@ -337,7 +350,7 @@ impl Reader {
     /// Opens a file from its bytes with its key or password. The wrong one, none for a file that needs one, or one
     /// for a file that has none, is [`Error::Key`] (spec 7.5).
     pub fn open_with(source: impl Source + 'static, options: &OpenOptions) -> Result<Reader> {
-        Reader::open_at(source, options, now_ms())
+        Reader::open_at(source, options, options.now.unwrap_or_else(now_ms))
     }
 
     /// Opens a file at the time `now`, in milliseconds since 1970: a key that expires is checked against it.
@@ -925,14 +938,15 @@ fn open_shared(inner: &mut Inner, preamble: &[u8], trailer: &Trailer, options: &
     }
     let page_raw = plain(&page_section, &page_id)?;
     let (sealed, online) = access::key_slot(&page_raw, &id)?.ok_or_else(not_granted)?;
-    if online {
-        return Err(Error::UnlockRequired(
-            "This key needs an unlock token from the file owner's key service, which this version of the library cannot use".into(),
-        ));
+    // The share of an online slot. A token that is not one is refused whichever key it came with; one given with
+    // a key that needs none is not used.
+    let share = options.unlock_token.as_deref().map(keys::parse_unlock_token).transpose()?;
+    if online && share.is_none() {
+        return Err(Error::UnlockRequired("This key needs an unlock token from the file owner's key service".into()));
     }
     let mut salt = [0u8; 32];
     salt.copy_from_slice(&preamble[24..56]);
-    let bundle = access::unseal(sealed, key.secret(), &salt, &inner.file_id, &id)?;
+    let bundle = access::unseal(sealed, key.secret(), share.as_ref().filter(|_| online), &salt, &inner.file_id, &id)?;
     let keys = Keys::Access(AccessKeys::new(
         salt,
         bundle.header,
@@ -2094,8 +2108,21 @@ mod tests {
                 assert!(open(name, expires + 1).is_ok(), "{file} {name}");
                 assert!(open(name, 0).is_ok(), "{file} {name}");
             }
-            // An online key is refused before its expiry is looked at: it needs an unlock token.
+            // An online key is refused before its expiry is looked at: it needs an unlock token. With its token
+            // it opens the file until it expires, like any key that does.
             assert!(matches!(open("carol", written), Err(Error::UnlockRequired(_))), "{file}");
+            let tokens = Json::parse(&std::fs::read_to_string(fixture("../conformance/unlock-tokens.json")).unwrap()).unwrap();
+            let token = tokens.get(file).and_then(|of| of.get("carol")).and_then(Json::as_str).unwrap();
+            let carol = |now: i64| {
+                let options = OpenOptions {
+                    unlock_token: Some(token.into()),
+                    ..test_key("carol")
+                };
+                Reader::open_at(std::fs::read(fixture(file)).unwrap(), &options, now)
+            };
+            assert_eq!(carol(expires).unwrap().table(None).unwrap().row_count(), 500, "{file}");
+            assert!(matches!(carol(expires + 1), Err(Error::AccessExpired(_))), "{file}");
+            assert!(matches!(carol(written - 5 * 60 * 1000 - 1), Err(Error::AccessExpired(_))), "{file}");
         }
     }
 }

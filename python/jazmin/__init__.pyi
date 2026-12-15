@@ -1,5 +1,6 @@
 import os
 from collections.abc import Iterator, Sequence
+from datetime import datetime
 from typing import Any, Optional, Union, final
 
 __version__: str
@@ -99,6 +100,15 @@ class Reader:
     def __exit__(self, *_error: object) -> None: ...
 
 def open(
-    file: Union[str, "os.PathLike[str]", bytes, bytearray], *, key: Optional[str] = None, password: Optional[str] = None, table: Optional[str] = None
+    file: Union[str, "os.PathLike[str]", bytes, bytearray],
+    *,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    table: Optional[str] = None,
+    unlock_token: Optional[str] = None,
+    now: Optional[datetime] = None,
 ) -> Reader:
-    """Opens a file by its path, or from its bytes, and one of its tables (the first without `table`)."""
+    """Opens a file by its path, or from its bytes, and one of its tables (the first without `table`).
+
+    An online access key also needs `unlock_token` (`jzu1-...`), from the file owner's key service. `now` is the
+    time a key that expires is checked against (a datetime with a time zone): the system clock when not given."""

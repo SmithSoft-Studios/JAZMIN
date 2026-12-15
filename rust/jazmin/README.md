@@ -18,8 +18,8 @@ implementation runs against the shared fixtures.
 | `plain`: files with no key, damaged files included | 64 | **passes all** |
 | `query`: every filter operator | 136 | **passes all** |
 | `encrypted`: a key or a password | 23 | **passes all** |
-| `shared` (the first part): access-controlled files, by their owner key and by access keys | 56 | **passes all** |
-| `files` (the first part): embedded files, listed and read whole or in part | 43 | **passes all** |
+| `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire | 88 | **passes all** |
+| `files` (the first part): embedded files, listed and read whole or in part | 47 | **passes all** |
 
 What this version does not handle is refused with an error that says so (`Error::Unsupported`), never answered
 wrongly.
@@ -33,9 +33,11 @@ checked against its digest. The indexes are the owner's alone, so an access key'
 `verify()` is for the owner key: it checks the signature and every section.
 
 A key that expires (spec 7.7) is refused after its time, and when the computer's clock is more than five minutes
-behind the time the file was written (`Error::AccessExpired`). Not done yet, and said in the error where it matters:
-an online key always gives `Error::UnlockRequired`, because unlock tokens are not read; no record is kept of the
-last time a key was used, so a clock set back after that is not noticed (spec 7.7 says a reader should keep one); a
+behind the time the file was written (`Error::AccessExpired`). `OpenOptions::now` gives the time to check against
+instead of the system clock. An online key opens the file with its unlock token for that file,
+`OpenOptions::unlock_token` (`jzu1-...`, from the owner's key service); without one it gives
+`Error::UnlockRequired`, and a token that is mistyped or is another file's is `Error::Key`. Not done yet: no record
+is kept of the last time a key was used, so a clock set back after that is not noticed (spec 7.7 says a reader should keep one); a
 masked column is hidden, as an older reader hides it; and the owner reads every partition's chunk directory, not the
 chunk map.
 

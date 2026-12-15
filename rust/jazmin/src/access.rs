@@ -175,11 +175,29 @@ fn secrets_of(bundle: &Json, name: &str) -> Result<Vec<(String, Secret)>> {
 }
 
 /// Opens a sealed slot with the key it belongs to: AES-256-GCM under `HKDF(secret, salt, "JAZMIN/1/slot")`, with
-/// the file's id and the slot's id as associated data. Members the reader does not know are ignored.
-pub(crate) fn unseal(sealed: &[u8], secret: &Secret, salt: &[u8; 32], file_id: &[u8; 16], id: &[u8; SLOT_ID_SIZE]) -> Result<Bundle> {
-    let key = Derivation::new(secret.bytes(), salt).key(b"JAZMIN/1/slot");
+/// the file's id and the slot's id as associated data. An online slot is sealed under the key and its `share`
+/// together, `HKDF(secret || share, ...)` (spec 7.7): the share comes from an unlock token. Members the reader does
+/// not know are ignored.
+pub(crate) fn unseal(sealed: &[u8], secret: &Secret, share: Option<&Secret>, salt: &[u8; 32], file_id: &[u8; 16], id: &[u8; SLOT_ID_SIZE]) -> Result<Bundle> {
+    let key = match share {
+        Some(share) => {
+            let mut both = [0u8; 2 * KEY_SIZE];
+            both[..KEY_SIZE].copy_from_slice(secret.bytes());
+            both[KEY_SIZE..].copy_from_slice(share.bytes());
+            let key = Derivation::new(&both, salt).key(b"JAZMIN/1/slot");
+            // Cleared as a `Secret` is when dropped.
+            both.fill(0);
+            std::hint::black_box(&both);
+            key
+        }
+        None => Derivation::new(secret.bytes(), salt).key(b"JAZMIN/1/slot"),
+    };
     let associated = [&file_id[..], &id[..]].concat();
-    let opened = crypto::open(&key, sealed, &associated).ok_or_else(|| Error::Key("Decryption failed - wrong key, or the file was changed".into()))?;
+    let refused = || match share {
+        Some(_) => Error::Key("The unlock token is not valid for this key and file".into()),
+        None => Error::Key("Decryption failed - wrong key, or the file was changed".into()),
+    };
+    let opened = crypto::open(&key, sealed, &associated).ok_or_else(refused)?;
     let malformed = || bad("A key slot is not valid JSON, or repeats a name in one object");
     let bundle = std::str::from_utf8(&opened).ok().and_then(Json::parse_unique).ok_or_else(malformed)?;
     let expires = match bundle.get("expires") {

@@ -30,7 +30,7 @@ An implementation claims levels. It passes a level when it passes every case in 
 | `plain` | Files with no key: layout, sections, both codecs, every type, chunks, nested columns, several tables, appended and deleted rows, damaged files | 4, 5, 6.1-6.7, 11, 12 |
 | `query` | Filters: every operator, counts, paging, filters on lists and objects, filters a reader must refuse | 8, 9 |
 | `encrypted` | Files with a key or a password; what does not open them | 7.1-7.5 |
-| `shared` | Access-controlled files: the owner key, and access keys that see some partitions and column groups; a key that expires; what does not open them. **First part:** unlock tokens, expired keys, masked columns and submission keys are to come | 7.6, 7.7 |
+| `shared` | Access-controlled files: the owner key, and access keys that see some partitions and column groups; a key that expires, read at a given time; an online key with its unlock token; what does not open them. **First part:** masked columns and submission keys are to come | 7.6, 7.7 |
 | `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. **First part:** package settings, export shapes, what viewers may do with a file, and locked files are to come | 6.8 |
 
 Levels to come, in the same form: `signed` (publisher signatures, spec 6.9) and the writing levels.
@@ -60,13 +60,19 @@ Levels to come, in the same form: `signed` (publisher signatures, spec 6.9) and 
 | `spec` | The sections of the specification the case proves |
 | `files` | Files under `spec/fixtures`. The case is run once for each, and **each must give the same result** |
 | `table` | The table to use, by name, in a file with several. Left out: the first table |
-| `open` | How to open the file: `key` (a master key `jzk1-...` or an access key `jza1-...`) or `password`. Left out: no key |
+| `open` | How to open the file: `key` (a master key `jzk1-...` or an access key `jza1-...`) or `password`. Left out: no key. With an online access key, `unlockToken` (`jzu1-...`, spec 7.7). `now`: the time the reader takes as the current time (below) |
 | `do` | What to do: one operation (below) |
 | `expect` | The result (below) |
 
 **`{ "$ref": "<file>#<pointer>" }`** stands for a value kept elsewhere: a file under `spec/`, and a JSON Pointer
-(RFC 6901) into it. It is used for keys and passwords (so that no case repeats one) and for the expected `rows`.
+(RFC 6901) into it. It is used for keys, passwords and unlock tokens (so that no case repeats one) and for the expected `rows`.
 All keys in `fixtures` are made up and published on purpose.
+
+**Unlock tokens.** An online key opens a file only with that file's unlock token, which the owner's key service
+gives out (spec 7.7). The tokens of the fixtures' online grants are in
+[unlock-tokens.json](unlock-tokens.json), by file and then by the name of the key in `fixtures/keys.json`. Each
+file has its own, so a case that uses one names one file. They were worked out with the fixtures' owner key, which
+is published too.
 
 ## Operations
 
@@ -128,11 +134,16 @@ Exactly one of these is in `expect`:
 | `key` | No key, the wrong key or the wrong kind of key | `JazminKeyError` | `JazminKeyException` |
 | `validation` | The request is wrong: an unknown column, table or operator, a row number out of range, a path the file does not have. With an access key, a column the key cannot see is an unknown column, and an embedded file it was not granted is a path the file does not have | `JazminValidationError` | `JazminValidationException` |
 | `unlock-required` | The key is an online key and no unlock token was given (spec 7.7) | `JazminUnlockRequiredError` | `JazminUnlockRequiredException` |
+| `access-expired` | The key has expired, or the clock is more than five minutes behind the time the file was written (spec 7.7) | `JazminAccessExpiredError` | `JazminAccessExpiredException` |
 
-The levels to come add `access-expired`, `file-locked` and `submission-rejected`.
+`unlock-required` and `access-expired` are kinds of their own, not `key`, though each library's error for them is
+also a key error. An unlock token that is mistyped, or is another file's, is `key`. The levels to come add
+`file-locked` and `submission-rejected`.
 
-**The clock.** A key that expires is checked against the time of the run (spec 7.7). The fixtures' keys expire in
-2099. A runner keeps no last-seen record: the suite only reads.
+**The clock.** A key that expires is checked against the current time (spec 7.7). A case that gives `open.now`
+(`YYYY-MM-DDTHH:MM:SS.mmmZ`) is run as at that time: an implementation needs a way to be given the time, as the
+libraries have (`now`, `Now`). Without it the time of the run is used; the fixtures' keys expire in 2099. A runner
+keeps no last-seen record: the suite only reads.
 
 **Nothing in a result depends on the bytes of a file.** Two writers never produce the same bytes (nonces and salts
 are random, compressors differ), so sizes, offsets and section counts are never expected.
