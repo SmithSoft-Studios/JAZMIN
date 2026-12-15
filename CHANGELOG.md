@@ -21,6 +21,8 @@ are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
   `datetime`, `bytes`), read a part of the table at a time; filters are the format's filter language as dicts;
   `to_pandas()` when pandas is installed. It passes the conformance suite's levels `plain`, `query` and `encrypted`
   through its Python API. Not on PyPI yet (`jazmin` 0.0.0 there is the placeholder), no writing, no shared files.
+  Its release workflow (`release-python.yml`, tags `python-v*`) builds a wheel for Linux (x86-64 and arm64, glibc and
+  musl), Windows and macOS (x86-64 and arm64 each) and the source package, and tests each on its own system.
 
 ### Fixed
 - **.NET: `Verify()` passed a file whose package settings cannot be read (#339).** A file whose package settings repeat
