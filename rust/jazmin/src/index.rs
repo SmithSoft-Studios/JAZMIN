@@ -2,6 +2,10 @@
 //! pages. A lookup reads the index's directory once, then only the pages that can hold its values, and keeps none
 //! of them: a page is walked once, and only the row ids of the values asked for are kept.
 //!
+//! Trigram indexes (spec 8.2): for every three characters in a row that some text of a column holds, the ids of the
+//! rows that hold them. A search for text inside a value asks for the rows that hold every three characters of the
+//! text. The index is one section: a lookup walks it once and keeps only the row ids it needs.
+//!
 //! An index gives the rows that may match. The reader still checks the filter on every row it reads (spec 9.4).
 
 use std::cmp::Ordering;
@@ -299,6 +303,113 @@ fn read_page(raw: &[u8], column_type: Type, deltas: bool, entries: u64, wanted: 
     Ok(())
 }
 
+/// The distinct runs of three UTF-16 code units of a text, in order (spec 8.2): `A` to `Z` are taken as `a` to `z`
+/// and nothing else is changed, so that every library makes the same index. A run is held as one number, whose
+/// order is the order of the code units. Empty for a text of fewer than three code units.
+pub(crate) fn trigrams(text: &str) -> Vec<u64> {
+    let units: Vec<u64> = text
+        .encode_utf16()
+        .map(|unit| u64::from(if (0x41..=0x5a).contains(&unit) { unit + 32 } else { unit }))
+        .collect();
+    let mut grams: Vec<u64> = units.windows(3).map(|w| (w[0] << 32) | (w[1] << 16) | w[2]).collect();
+    grams.sort_unstable();
+    grams.dedup();
+    grams
+}
+
+/// What one segment of a trigram index says about a search.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Found {
+    /// The ids of the rows that hold every one of the runs, in order: every row that may hold the text.
+    pub rows: Vec<u64>,
+    /// How many rows hold the rarest of the runs: `rows` is no longer than this.
+    pub rarest: u64,
+    /// From the first of those rows to the last, both counted.
+    pub span: u64,
+}
+
+/// Looks `grams` (from [`trigrams`], not empty) up in a trigram index section. The whole section is walked, so that
+/// damage anywhere in it is found, but row ids are made only for the rarest run; the other runs' are compared with
+/// them as they are read.
+pub(crate) fn search_trigrams(raw: &[u8], grams: &[u64]) -> Result<Found> {
+    let mut r = ByteReader::new(raw);
+    let encoding = r.byte()?;
+    if encoding != 0 {
+        return Err(bad(format!("Trigram index uses encoding {encoding}, which this reader does not support")));
+    }
+    let count = r.var_uint()?;
+    // A run takes six bytes and its row ids at least one.
+    if count > (r.remaining() / 7) as u64 {
+        return Err(bad("Trigram index is truncated"));
+    }
+    // Where the row ids of each run asked for start, and how many there are.
+    let mut lists: Vec<Option<(usize, u64)>> = vec![None; grams.len()];
+    for _ in 0..count {
+        let b = r.bytes(6)?;
+        let unit = |k: usize| u64::from(u16::from_le_bytes([b[k], b[k + 1]]));
+        let gram = (unit(0) << 32) | (unit(2) << 16) | unit(4);
+        let at = r.pos();
+        let ids = r.var_uint()?;
+        if ids > r.remaining() as u64 {
+            return Err(bad("Postings are truncated"));
+        }
+        if let Ok(k) = grams.binary_search(&gram) {
+            lists[k] = Some((at, ids));
+        }
+        // Past the ids without making them: each ends at a byte whose high bit is clear.
+        let mut left = ids;
+        while left > 0 {
+            if r.byte()? & 0x80 == 0 {
+                left -= 1;
+            }
+        }
+    }
+    if !r.eof() {
+        return Err(bad("Trigram index has trailing bytes"));
+    }
+    // A run that no row holds: no row holds the text.
+    let Some(mut lists) = lists.into_iter().collect::<Option<Vec<(usize, u64)>>>() else {
+        return Ok(Found::default());
+    };
+    lists.sort_by_key(|(_, ids)| *ids);
+    let Some(((at, rarest), others)) = lists.split_first() else {
+        return Ok(Found::default());
+    };
+    // From the rarest run, so the ids kept are fewest; the other runs' ids only narrow them.
+    let mut rows = Vec::new();
+    read_postings(&mut ByteReader::at(raw, *at), None, Some(&mut rows))?;
+    let span = match (rows.first(), rows.last()) {
+        (Some(first), Some(last)) => last - first + 1,
+        _ => 0,
+    };
+    for (at, _) in others {
+        if rows.is_empty() {
+            break;
+        }
+        let mut r = ByteReader::at(raw, *at);
+        let (mut kept, mut j, mut id) = (0, 0, 0u64);
+        for _ in 0..r.var_uint()? {
+            id = id
+                .checked_add(r.var_uint()?)
+                .filter(|id| *id <= MAX_SAFE)
+                .ok_or_else(|| bad("A row id is out of range"))?;
+            while j < rows.len() && rows[j] < id {
+                j += 1;
+            }
+            if j == rows.len() {
+                break;
+            }
+            if rows[j] == id {
+                rows[kept] = id;
+                kept += 1;
+                j += 1;
+            }
+        }
+        rows.truncate(kept);
+    }
+    Ok(Found { rows, rarest: *rarest, span })
+}
+
 /// The ids that are in both lists; each list in order.
 pub(crate) fn intersect(a: &[u64], b: &[u64]) -> Vec<u64> {
     let (mut i, mut j) = (0, 0);
@@ -379,6 +490,66 @@ mod tests {
         assert!(rows_of(&[2, 0], Type::Int, true, 0, &all).is_err());
         assert!(rows_of(&[1, 2, 10, 1, 0, 0, 1, 0], Type::Int, true, 2, &all).is_err());
         assert!(rows_of(&[1, 1, 10, 1, 1], Type::Int, true, 1, &all).is_err());
+    }
+
+    #[test]
+    fn three_characters_at_a_time() {
+        let gram = |text: &str| {
+            let units: Vec<u64> = text.encode_utf16().map(u64::from).collect();
+            (units[0] << 32) | (units[1] << 16) | units[2]
+        };
+        assert_eq!(trigrams("ab"), [0u64; 0]);
+        assert_eq!(trigrams("AbC"), [gram("abc")]);
+        // In order, each once; only A to Z are folded, and a character outside the first plane is two units.
+        assert_eq!(trigrams("abab"), [gram("aba"), gram("bab")]);
+        assert_eq!(trigrams("ÀB1"), [gram("Àb1")]);
+        assert_eq!(trigrams("a👋").len(), 1);
+    }
+
+    #[test]
+    fn a_trigram_index_section() {
+        fn entry(out: &mut Vec<u8>, text: &str, count: u8, ids: &[u8]) {
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            out.push(count);
+            out.extend_from_slice(ids);
+        }
+        // "abc" in rows 1, 4, 9; "bcd" in rows 4, 5, 9, 200; "cde" in row 9. Ids are written as differences.
+        let mut raw = vec![0, 3];
+        entry(&mut raw, "abc", 3, &[1, 3, 5]);
+        entry(&mut raw, "bcd", 4, &[4, 1, 4, 0xbf, 0x01]);
+        entry(&mut raw, "cde", 1, &[9]);
+        let found = |text: &str| search_trigrams(&raw, &trigrams(text)).unwrap();
+        assert_eq!(
+            found("abc"),
+            Found {
+                rows: vec![1, 4, 9],
+                rarest: 3,
+                span: 9
+            }
+        );
+        assert_eq!(found("ABCD").rows, [4, 9]);
+        assert_eq!(found("bcd").rows, [4, 5, 9, 200]);
+        assert_eq!(
+            found("abcde"),
+            Found {
+                rows: vec![9],
+                rarest: 1,
+                span: 1
+            }
+        );
+        // Three characters that no row holds.
+        assert_eq!(found("abcx"), Found::default());
+        // Damage: cut short at every byte, a byte too many, an encoding this reader does not know.
+        for cut in 0..raw.len() {
+            assert!(search_trigrams(&raw[..cut], &trigrams("abc")).is_err(), "cut at {cut}");
+        }
+        let mut longer = raw.clone();
+        longer.push(0);
+        assert!(search_trigrams(&longer, &trigrams("abc")).is_err());
+        raw[0] = 1;
+        assert!(search_trigrams(&raw, &trigrams("abc")).is_err());
     }
 
     #[test]

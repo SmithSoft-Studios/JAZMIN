@@ -652,6 +652,32 @@ fn an_index_finds_rows_that_statistics_cannot() {
             za > 0 && counted * 2 < everything,
             "{file}: {counted} of {everything} bytes were read to count a country"
         );
+        // A search for text that few rows hold reads the trigram index and their chunks; for text that none holds,
+        // the index alone.
+        let rare = &wanted[..wanted.len().min(9)];
+        let search = Query {
+            filter: Json::parse(&format!(
+                r#"{{"name":{{"contains":{}}}}}"#,
+                cell_json(&Value::String(rare.to_string())).unwrap()
+            )),
+            ..Query::default()
+        };
+        let (rows, searched) = cost(&mut || table.rows(&search).unwrap().rows.len() as u64);
+        let (none, unfound) = cost(&mut || {
+            table
+                .rows(&Query {
+                    filter: Json::parse(r#"{"name":{"contains":"qqqq"}}"#),
+                    ..Query::default()
+                })
+                .unwrap()
+                .rows
+                .len() as u64
+        });
+        assert_eq!(none, 0, "{file}");
+        assert!(
+            rows > 0 && unfound > 0 && unfound < searched && searched < everything,
+            "{file}: {unfound} and {searched} of {everything} bytes were read for searches in text ({rows} rows)"
+        );
         let nulls = all.rows.iter().filter(|row| row[name] == Value::Null).count() as u64;
         assert_eq!(table.count(Some(&Json::parse(r#"{"name":null}"#).unwrap())).unwrap(), nulls, "{file}");
         // Lookups together: both, either, a start of text, a list, and values no row has.
@@ -674,6 +700,33 @@ fn an_index_finds_rows_that_statistics_cannot() {
                 Box::new(move |row| matches!(&row[country], Value::String(s) if s == "BW" || s == "ZW")),
             ),
             (r#"{"country":"nowhere"}"#, Box::new(|_| false)),
+            // Searches inside text, which a trigram index narrows; the last two it cannot (text outside ASCII without
+            // regard to case, and fewer than three characters).
+            (
+                r#"{"name":{"contains":"son 4"}}"#,
+                Box::new(move |row| matches!(&row[name], Value::String(s) if s.contains("son 4"))),
+            ),
+            (
+                r#"{"name":{"icontains":"SMITH"},"country":"ZA"}"#,
+                Box::new(move |row| matches!(&row[name], Value::String(s) if s.contains("Smith")) && row[country] == Value::String("ZA".into())),
+            ),
+            (
+                r#"{"or":[{"name":{"contains":"Zoë"}},{"country":"NA"}]}"#,
+                Box::new(move |row| matches!(&row[name], Value::String(s) if s.contains("Zoë")) || row[country] == Value::String("NA".into())),
+            ),
+            (
+                r#"{"name":{"contains":"smith"}}"#,
+                Box::new(move |row| matches!(&row[name], Value::String(s) if s.contains("smith"))),
+            ),
+            (r#"{"name":{"icontains":"qqqq"}}"#, Box::new(|_| false)),
+            (
+                r#"{"name":{"icontains":"ZOË"}}"#,
+                Box::new(move |row| matches!(&row[name], Value::String(s) if s.contains("Zoë"))),
+            ),
+            (
+                r#"{"name":{"contains":"49"}}"#,
+                Box::new(move |row| matches!(&row[name], Value::String(s) if s.contains("49"))),
+            ),
             (r#"{"name":{"gt":"Person 3","lte":"Person 31"},"country":{"ne":"ZA"}}"#, {
                 Box::new(move |row| {
                     matches!(&row[name], Value::String(s) if s.as_str() > "Person 3" && s.as_str() <= "Person 31")
