@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use jazmin::{datetime_text, Column, Error, Json, OpenOptions, Query, Reader, Table, Type, Value};
 
 /// The levels of the suite this library passes. `the_levels_this_library_passes` fails if any of their cases fails.
-const LEVELS: [&str; 3] = ["plain", "query", "encrypted"];
+const LEVELS: [&str; 4] = ["plain", "query", "encrypted", "shared"];
 
 fn spec() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec")

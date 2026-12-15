@@ -31,6 +31,18 @@ pyo3::create_exception!(
 );
 pyo3::create_exception!(
     jazmin,
+    JazminUnlockRequiredError,
+    JazminKeyError,
+    "The key is an online key: it opens the file only with an unlock token from the owner's key service."
+);
+pyo3::create_exception!(
+    jazmin,
+    JazminAccessExpiredError,
+    JazminKeyError,
+    "The key has expired, or the clock is behind the time the file was written."
+);
+pyo3::create_exception!(
+    jazmin,
     JazminValidationError,
     JazminError,
     "The request is wrong: an unknown column, table or operator, a row number out of range."
@@ -49,6 +61,8 @@ fn raise(error: core::Error) -> PyErr {
         core::Error::Io(e) => e.into(),
         core::Error::Format(m) => JazminFormatError::new_err(m),
         core::Error::Key(m) => JazminKeyError::new_err(m),
+        core::Error::UnlockRequired(m) => JazminUnlockRequiredError::new_err(m),
+        core::Error::AccessExpired(m) => JazminAccessExpiredError::new_err(m),
         core::Error::Validation(m) => JazminValidationError::new_err(m),
         core::Error::Unsupported(m) => JazminUnsupportedError::new_err(m),
     }
@@ -533,7 +547,8 @@ impl Reader {
     }
 
     /// Reads and checks every part of the file. Raises `JazminFormatError` if any of it was changed or damaged.
-    /// Gives a dict: `checked_by` (`checksum`, or `encryption` for a file with a key), `sections`, `bytes`,
+    /// Gives a dict: `checked_by` (`checksum`; `encryption` for a file with a key; `signature` for a shared file,
+    /// which only its owner key can check), `sections`, `bytes`,
     /// `unused_bytes` and `publisher_bytes`.
     fn verify<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let file = self.shared.file()?;
@@ -673,6 +688,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("JazminKeyError", py.get_type::<JazminKeyError>())?;
     m.add("JazminValidationError", py.get_type::<JazminValidationError>())?;
     m.add("JazminUnsupportedError", py.get_type::<JazminUnsupportedError>())?;
+    m.add("JazminUnlockRequiredError", py.get_type::<JazminUnlockRequiredError>())?;
+    m.add("JazminAccessExpiredError", py.get_type::<JazminAccessExpiredError>())?;
     m.add_class::<Reader>()?;
     m.add_class::<Rows>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;

@@ -66,7 +66,17 @@ print("9. Lists and objects are lists and dicts")
 with jazmin.open(FIXTURES / "js-nested.jzm") as reader:
     print("  ", next(row for row in reader if row["staff"] and row["head"]))
 
-print("10. A table for analysis (pandas is optional: pip install jazmin[pandas])")
+print("10. A file shared with access keys: each key reads the rows and columns it was granted")
+for who in ("key", "bob", "sally"):
+    with jazmin.open(FIXTURES / "js-access.jzm", key=SECRETS[who]) as reader:
+        countries = sorted({row["country"] or "(none)" for row in reader.rows(select=["country"])})
+        print(f"   {who}: {reader.row_count} rows of {', '.join(countries)}; {len(reader.columns)} columns")
+try:
+    jazmin.open(FIXTURES / "js-access.jzm", key=SECRETS["carol"])
+except jazmin.JazminUnlockRequiredError as error:
+    print("   an online key:", error)
+
+print("11. A table for analysis (pandas is optional: pip install jazmin[pandas])")
 with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
     try:
         frame = reader.to_pandas({"country": "ZA"}, select=["id", "score", "joined"])

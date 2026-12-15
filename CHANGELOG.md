@@ -19,6 +19,17 @@ its releases are under "Python package" headings.
   files with no key and files encrypted with a key or a password, and passes the conformance suite's levels `plain`
   (64 cases, damaged files included), `query` (136 cases: the whole filter language; a chunk whose statistics rule it out is not read, sorted indexes find the rows of a value, and trigram indexes find text inside a value) and
   `encrypted` (23 cases). Its cryptography is aws-lc-rs, not its own. Not published. The JavaScript and .NET libraries are unchanged and stay the reference.
+- **The Rust core and the Python package read files shared with access keys** (#337; user guide section 15, spec 7.6
+  and 7.7): with the owner key, or with an access key (`jza1-...`), which reads the rows and columns it was granted and
+  nothing else. The file's signature is checked before anything is read, and that it was signed by the owner of the
+  key; every section read is checked against its digest; a key that has expired is refused. They pass the
+  conformance suite's 56 `shared` cases. In Python: `jazmin.open(path, key=access_key)`, and two new exceptions,
+  `JazminAccessExpiredError` and `JazminUnlockRequiredError` (both are `JazminKeyError`). Not yet: online keys
+  (unlock tokens), masked columns (hidden), and the record of a key's last use. Not in Python package 0.1.0; no
+  file-format change, and the JavaScript and .NET libraries are unchanged.
+- **Spec: clarifications for access-controlled files** (7.6.6, 7.7), found by writing the Rust reader from the
+  document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
+  whole-file check. No file or library changes.
 ### Fixed
 - **.NET: `Verify()` passed a file whose package settings cannot be read (#339).** A file whose package settings repeat
   a name in one object read its rows and passed `Verify()`, and failed only when the settings were asked for. The

@@ -1,4 +1,7 @@
-//! Keys as text (spec 7.2), and the keys of a file encrypted with a key or a password (spec 7.3, 7.4).
+//! Keys as text (spec 7.2, 7.6.1), and the keys of a file's sections: of a file encrypted with a key or a password
+//! (spec 7.3, 7.4), and of an access-controlled file (spec 7.6.3).
+//!
+//! A change to this file needs a second reviewer, as `crypto.rs` does (docs/CONTRIBUTING.md).
 
 use crate::crypto::{self, Derivation, Secret, KEY_SIZE};
 use crate::error::{Error, Result};
@@ -6,6 +9,7 @@ use crate::error::{Error, Result};
 const KEY_PREFIX: &str = "jzk1-";
 const ACCESS_PREFIX: &str = "jza1-";
 const CHECKSUM_SIZE: usize = 4;
+const FINGERPRINT_SIZE: usize = 8;
 
 fn key_error(message: &str) -> Error {
     Error::Key(message.into())
@@ -59,12 +63,219 @@ pub(crate) fn parse_key(text: &str) -> Result<Secret> {
     Ok(Secret::new(bytes))
 }
 
+/// A key of an access-controlled file, from its text: the owner key (a master key), or an access key with the
+/// fingerprint of the key its owner signs with (spec 7.6.1).
+pub(crate) enum AnyKey {
+    Master(Secret),
+    Access { secret: Secret, owner: [u8; FINGERPRINT_SIZE] },
+}
+
+impl AnyKey {
+    /// The secret that finds and opens the key's slot.
+    pub(crate) fn secret(&self) -> &Secret {
+        match self {
+            AnyKey::Master(secret) | AnyKey::Access { secret, .. } => secret,
+        }
+    }
+}
+
+/// A master key `jzk1-...` or an access key `jza1-...`, its checksum checked.
+pub(crate) fn parse_any_key(text: &str) -> Result<AnyKey> {
+    let Some(body) = text.strip_prefix(ACCESS_PREFIX) else {
+        return parse_key(text).map(AnyKey::Master);
+    };
+    let raw = base64(body)
+        .filter(|raw| raw.len() == KEY_SIZE + FINGERPRINT_SIZE + CHECKSUM_SIZE)
+        .ok_or_else(|| key_error("Key text has the wrong length"))?;
+    let (key, checksum) = raw.split_at(KEY_SIZE + FINGERPRINT_SIZE);
+    if !crypto::same(&crypto::sha256(&[key])[..CHECKSUM_SIZE], checksum) {
+        return Err(key_error("Key checksum mismatch - the key text is mistyped or corrupted"));
+    }
+    let mut secret = [0u8; KEY_SIZE];
+    secret.copy_from_slice(&key[..KEY_SIZE]);
+    let mut owner = [0u8; FINGERPRINT_SIZE];
+    owner.copy_from_slice(&key[KEY_SIZE..]);
+    Ok(AnyKey::Access {
+        secret: Secret::new(secret),
+        owner,
+    })
+}
+
 /// The keyring group that keys a section (spec 7.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Group {
     Data,
     Index,
     Files,
+}
+
+/// What a section is, which says what keys it: a keyring group in a file with a key or a password (spec 7.3), and
+/// one of the file's secrets in an access-controlled file (spec 7.6.3).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Scope<'a> {
+    /// The lists every key holder reads: the partition table, append deltas, deleted rows.
+    Catalog,
+    /// A chunk directory segment of this partition (its id as text).
+    Directory(&'a str),
+    /// A chunk part or a statistics block of this partition and this column group.
+    Part(&'a str, &'a str),
+    /// The column definitions of this column group.
+    Definitions(&'a str),
+    /// An index, or one of its pages.
+    Index,
+    /// An embedded-file directory.
+    Files,
+    /// What only the owner reads: the owner catalog and the chunk maps.
+    Owner,
+}
+
+/// The secrets of an open access-controlled file that the key was given (spec 7.6.3).
+#[derive(Debug)]
+pub(crate) struct AccessKeys {
+    salt: [u8; 32],
+    header: Secret,
+    /// `O`: the owner derives every partition's and column group's secret from it.
+    owner: Option<Secret>,
+    /// An access key's partitions (ids as text) and column groups, each with its secret.
+    partitions: Vec<(String, Secret)>,
+    columns: Vec<(String, Secret)>,
+}
+
+impl AccessKeys {
+    pub(crate) fn new(salt: [u8; 32], header: Secret, owner: Option<Secret>, partitions: Vec<(String, Secret)>, columns: Vec<(String, Secret)>) -> AccessKeys {
+        AccessKeys {
+            salt,
+            header,
+            owner,
+            partitions,
+            columns,
+        }
+    }
+
+    pub(crate) fn is_owner(&self) -> bool {
+        self.owner.is_some()
+    }
+
+    /// Whether the key opens this partition (its id as text).
+    pub(crate) fn has_partition(&self, id: &str) -> bool {
+        self.is_owner() || self.partitions.iter().any(|(known, _)| known == id)
+    }
+
+    /// Whether the key opens this column group.
+    pub(crate) fn has_group(&self, name: &str) -> bool {
+        self.is_owner() || self.columns.iter().any(|(known, _)| known == name)
+    }
+
+    fn derived(&self, info: String) -> Option<Secret> {
+        self.owner.as_ref().map(|owner| Derivation::new(owner.bytes(), &self.salt).key(info.as_bytes()))
+    }
+
+    fn not_granted(what: &str, name: &str) -> Error {
+        Error::Key(format!("This key was not granted {what} '{name}'"))
+    }
+
+    /// `P(id)`: from the key's slot, or derived by the owner.
+    fn partition(&self, id: &str) -> Result<Secret> {
+        if let Some(secret) = self.derived(format!("JAZMIN/1/partition/{id}")) {
+            return Ok(secret);
+        }
+        let held = self.partitions.iter().find(|(known, _)| known == id);
+        held.map(|(_, secret)| Secret::new(secret.bytes().try_into().expect("a secret is 32 bytes")))
+            .ok_or_else(|| AccessKeys::not_granted("partition", id))
+    }
+
+    /// `C(g)`: from the key's slot, or derived by the owner.
+    fn column_group(&self, name: &str) -> Result<Secret> {
+        if let Some(secret) = self.derived(format!("JAZMIN/1/column-group/{name}")) {
+            return Ok(secret);
+        }
+        let held = self.columns.iter().find(|(known, _)| known == name);
+        held.map(|(_, secret)| Secret::new(secret.bytes().try_into().expect("a secret is 32 bytes")))
+            .ok_or_else(|| AccessKeys::not_granted("column group", name))
+    }
+
+    fn section_key(&self, scope: Scope, id: &str) -> Result<Secret> {
+        let info = format!("JAZMIN/1/{id}");
+        let from = |secret: &[u8]| Derivation::new(secret, &self.salt).key(info.as_bytes());
+        Ok(match scope {
+            Scope::Catalog => from(self.header.bytes()),
+            Scope::Directory(partition) => from(self.partition(partition)?.bytes()),
+            Scope::Part(partition, group) => {
+                let (partition, group) = (self.partition(partition)?, self.column_group(group)?);
+                let mut both = [0u8; 2 * KEY_SIZE];
+                both[..KEY_SIZE].copy_from_slice(partition.bytes());
+                both[KEY_SIZE..].copy_from_slice(group.bytes());
+                let key = from(&both);
+                both.fill(0);
+                std::hint::black_box(&both);
+                key
+            }
+            Scope::Definitions(group) => from(self.column_group(group)?.bytes()),
+            Scope::Index | Scope::Owner => match &self.owner {
+                Some(owner) => from(owner.bytes()),
+                None => return Err(Error::Key("Only the owner key opens this part of the file".into())),
+            },
+            Scope::Files => {
+                return Err(Error::Unsupported(
+                    "This version of the library does not read the embedded files of an access-controlled file".into(),
+                ))
+            }
+        })
+    }
+}
+
+/// The keys of an open file's sections.
+#[derive(Debug)]
+pub(crate) enum Keys {
+    File(FileKeys),
+    Access(AccessKeys),
+}
+
+impl Keys {
+    /// The key of the header section.
+    pub(crate) fn header_key(&self) -> Secret {
+        match self {
+            Keys::File(keys) => Secret::new(keys.header_key().bytes().try_into().expect("a secret is 32 bytes")),
+            Keys::Access(keys) => Derivation::new(keys.header.bytes(), &keys.salt).key(b"JAZMIN/1/header"),
+        }
+    }
+
+    /// The key of the section `id`, which is of the kind `scope`.
+    pub(crate) fn section_key(&self, scope: Scope, id: &str) -> Result<Secret> {
+        match self {
+            Keys::File(keys) => keys.section_key(
+                match scope {
+                    Scope::Index => Group::Index,
+                    Scope::Files => Group::Files,
+                    Scope::Owner => return Err(key_error("This file is not access-controlled")),
+                    Scope::Catalog | Scope::Directory(_) | Scope::Part(..) | Scope::Definitions(_) => Group::Data,
+                },
+                id,
+            ),
+            Keys::Access(keys) => keys.section_key(scope, id),
+        }
+    }
+
+    pub(crate) fn file(&self) -> Option<&FileKeys> {
+        match self {
+            Keys::File(keys) => Some(keys),
+            Keys::Access(_) => None,
+        }
+    }
+
+    pub(crate) fn file_mut(&mut self) -> Option<&mut FileKeys> {
+        match self {
+            Keys::File(keys) => Some(keys),
+            Keys::Access(_) => None,
+        }
+    }
+
+    pub(crate) fn access(&self) -> Option<&AccessKeys> {
+        match self {
+            Keys::File(_) => None,
+            Keys::Access(keys) => Some(keys),
+        }
+    }
 }
 
 /// The keys of an open file that was encrypted with a key or a password.

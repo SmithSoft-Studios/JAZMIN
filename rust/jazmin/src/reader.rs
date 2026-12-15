@@ -5,10 +5,11 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
+use crate::access;
 use crate::bytes::{crc32, u16_at, u32_at, u64_at};
 use crate::catalog::{
-    decode_chunk_directory, decode_delta, decode_header, decode_index_directory, decode_partition_table, decode_statistics, ColumnDef, Header, SectionRef,
-    StatisticsBlock, TableDef,
+    decode_chunk_directory, decode_column_definitions, decode_delta, decode_header, decode_index_directory, decode_owner_catalog, decode_partition_table,
+    decode_statistics, ColumnDef, Digest, Header, IndexRef, SectionRef, StatisticsBlock, TableDef,
 };
 use crate::columnar::decode_columnar;
 use crate::crypto;
@@ -16,7 +17,7 @@ use crate::error::{bad, Error, Result};
 use crate::filter::{bound, Bounds, Filter, Key, Narrow};
 use crate::index::{decode_postings, intersect, search_trigrams, SortedIndex};
 use crate::json::Json;
-use crate::keys::{self, FileKeys, Group};
+use crate::keys::{self, AccessKeys, FileKeys, Group, Keys, Scope};
 use crate::section::{decode_section, payload_length, Seal, ENVELOPE_SIZE};
 use crate::source::{FileSource, Source};
 use crate::value::{Column, Type, Value};
@@ -39,6 +40,9 @@ const PUBLISHER_MAGIC: &[u8; 4] = b"JZPS";
 
 struct Trailer {
     header: SectionRef,
+    /// The key-slot list and the signature of an access-controlled file (spec 7.6.4); of length 0 otherwise.
+    key_slots: SectionRef,
+    signature: SectionRef,
 }
 
 /// Reads a trailer's fields when it is valid for a file version that ends at `at + 44` (spec 4.2).
@@ -46,10 +50,7 @@ fn valid_trailer(t: &[u8], at: u64) -> Option<Trailer> {
     if &t[40..44] != MAGIC || crc32(&t[..36]) != u32_at(t, 36) {
         return None;
     }
-    let section = |offset: usize| SectionRef {
-        offset: u64_at(t, offset),
-        length: u32_at(t, offset + 8),
-    };
+    let section = |offset: usize| SectionRef::at(u64_at(t, offset), u32_at(t, offset + 8));
     let (header, key_slots, signature) = (section(0), section(12), section(24));
     let end = |r: &SectionRef| r.offset.checked_add(u64::from(r.length));
     let inside = |r: &SectionRef| r.offset >= PREAMBLE_SIZE && end(r).is_some_and(|e| e <= at);
@@ -61,7 +62,7 @@ fn valid_trailer(t: &[u8], at: u64) -> Option<Trailer> {
     } else {
         end(&header)?
     };
-    (last == at).then_some(Trailer { header })
+    (last == at).then_some(Trailer { header, key_slots, signature })
 }
 
 struct Inner {
@@ -69,8 +70,10 @@ struct Inner {
     size: u64,
     flags: u16,
     file_id: [u8; 16],
-    /// The keys of a file encrypted with a key or a password; `None` for a file with no key.
-    keys: Option<FileKeys>,
+    /// The keys of the file's sections; `None` for a file with no key.
+    keys: Option<Keys>,
+    /// What an access-controlled file was opened with (spec 7.6); `None` for any other file.
+    shared: Option<Shared>,
     header: Header,
     header_ref: SectionRef,
     /// Where the version that was opened ends: the end of the file, unless an append did not finish.
@@ -79,7 +82,51 @@ struct Inner {
     metadata: Json,
 }
 
+/// An open access-controlled file: who signed it, and where its key slots and signature are.
+struct Shared {
+    owner_public: [u8; crypto::PUBLIC_KEY_SIZE],
+    key_slots: SectionRef,
+    signature: SectionRef,
+}
+
+/// The payload of a section that must be stored as it is: the key-slot list, a key-slot page, the signature
+/// (spec 7.6.4).
+fn plain(section: &[u8], id: &str) -> Result<Vec<u8>> {
+    if section[0] != 0 || section[1] & 1 != 0 {
+        return Err(bad(format!("Section '{id}' must be stored as it is: it is compressed or marked as encrypted")));
+    }
+    decode_section(section, id, None)
+}
+
+/// The time now, in milliseconds since 1970.
+fn now_ms() -> i64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 impl Inner {
+    /// The keys of an access-controlled file.
+    fn access_keys(&self) -> Option<&AccessKeys> {
+        self.keys.as_ref().and_then(Keys::access)
+    }
+
+    /// Whether every partition and column group can be read: any file but one opened with an access key.
+    fn sees_everything(&self) -> bool {
+        self.access_keys().is_none_or(AccessKeys::is_owner)
+    }
+
+    /// In an access-controlled file, every section the catalog names is checked against the digest kept with its
+    /// reference, and a reference without one is refused (spec 7.6.5).
+    fn check_digest(&self, section: &[u8], r: SectionRef, id: &str) -> Result<()> {
+        let digest = r
+            .digest
+            .ok_or_else(|| bad(format!("Section '{id}' has no digest in an access-controlled file")))?;
+        if !crypto::same(&crypto::sha256(&[section]), &digest) {
+            return Err(bad(format!("Section '{id}' does not match its digest - the file was modified")));
+        }
+        Ok(())
+    }
+
     fn read(&self, offset: u64, length: u64) -> Result<Vec<u8>> {
         if offset.checked_add(length).is_none_or(|end| end > self.size) {
             return Err(bad("Unexpected end of file"));
@@ -102,11 +149,15 @@ impl Inner {
         Ok(section)
     }
 
-    /// A section's raw payload. `group` is the keyring group that keys it in an encrypted file.
-    fn section(&self, r: SectionRef, id: &str, group: Group) -> Result<Vec<u8>> {
-        let key = self.keys.as_ref().map(|keys| keys.section_key(group, id)).transpose()?;
+    /// A section's raw payload. `scope` is the kind of section, which says what keys it in an encrypted file.
+    fn section(&self, r: SectionRef, id: &str, scope: Scope) -> Result<Vec<u8>> {
+        let key = self.keys.as_ref().map(|keys| keys.section_key(scope, id)).transpose()?;
+        let section = self.stored(r, id)?;
+        if self.shared.is_some() {
+            self.check_digest(&section, r, id)?;
+        }
         let seal = key.as_ref().map(|key| Seal { key, file_id: &self.file_id });
-        decode_section(&self.stored(r, id)?, id, seal)
+        decode_section(&section, id, seal)
     }
 }
 
@@ -125,6 +176,9 @@ pub enum CheckedBy {
     Checksum,
     /// Each section opened with its key (AES-256-GCM): any change to the file is found.
     Encryption,
+    /// The owner's signature, and each section's SHA-256 against the digest the signed catalog keeps: any change
+    /// to an access-controlled file is found.
+    Signature,
 }
 
 impl CheckedBy {
@@ -132,6 +186,7 @@ impl CheckedBy {
         match self {
             CheckedBy::Checksum => "checksum",
             CheckedBy::Encryption => "encryption",
+            CheckedBy::Signature => "signature",
         }
     }
 }
@@ -139,7 +194,8 @@ impl CheckedBy {
 /// What opens a file. The default, nothing, opens a file with no key.
 #[derive(Clone, Default)]
 pub struct OpenOptions {
-    /// The file's key as text: `jzk1-...` (spec 7.2).
+    /// The file's key as text: `jzk1-...` (spec 7.2), or for an access-controlled file its owner key or an access
+    /// key `jza1-...` (spec 7.6.1).
     pub key: Option<String>,
     /// The file's password.
     pub password: Option<String>,
@@ -203,6 +259,11 @@ impl Reader {
     /// Opens a file from its bytes with its key or password. The wrong one, none for a file that needs one, or one
     /// for a file that has none, is [`Error::Key`] (spec 7.5).
     pub fn open_with(source: impl Source + 'static, options: &OpenOptions) -> Result<Reader> {
+        Reader::open_at(source, options, now_ms())
+    }
+
+    /// Opens a file at the time `now`, in milliseconds since 1970: a key that expires is checked against it.
+    fn open_at(source: impl Source + 'static, options: &OpenOptions, now: i64) -> Result<Reader> {
         if options.key.is_some() && options.password.is_some() {
             return Err(Error::Validation("Give a key or a password, not both".into()));
         }
@@ -213,8 +274,9 @@ impl Reader {
             flags: 0,
             file_id: [0; 16],
             keys: None,
+            shared: None,
             header: Header::default(),
-            header_ref: SectionRef { offset: 0, length: 0 },
+            header_ref: SectionRef::at(0, 0),
             valid_end: size,
             recovered: false,
             metadata: Json::Object(Vec::new()),
@@ -237,16 +299,22 @@ impl Reader {
         inner.header_ref = trailer.header;
         inner.file_id.copy_from_slice(&preamble[8..24]);
         let given = options.key.is_some() || options.password.is_some();
-        if inner.flags & FLAG_ACCESS != 0 {
-            return Err(if given {
-                Error::Unsupported("This file is access-controlled: this version of the library does not read such files yet".into())
-            } else {
-                Error::Key("This file is encrypted - supply a key".into())
-            });
-        }
+        let mut expires = None;
+        let shared_header = if inner.flags & FLAG_ACCESS != 0 {
+            let (header, when) = open_shared(&mut inner, &preamble, &trailer, options)?;
+            expires = when;
+            Some(header)
+        } else {
+            None
+        };
         // A key's text is checked before anything is tried with it, whatever the file is.
-        let key = options.key.as_deref().map(keys::parse_key).transpose()?;
-        if inner.flags & FLAG_ENCRYPTED != 0 {
+        let key = match shared_header {
+            Some(_) => None,
+            None => options.key.as_deref().map(keys::parse_key).transpose()?,
+        };
+        if shared_header.is_some() {
+            // Opened above.
+        } else if inner.flags & FLAG_ENCRYPTED != 0 {
             let master = match (key, &options.password) {
                 (Some(key), _) => key,
                 (None, Some(password)) => {
@@ -269,23 +337,32 @@ impl Reader {
             };
             let mut salt = [0u8; 32];
             salt.copy_from_slice(&preamble[24..56]);
-            inner.keys = Some(FileKeys::new(master, salt));
+            inner.keys = Some(Keys::File(FileKeys::new(master, salt)));
         } else if given {
             // Refused, not read: the caller believes the file is protected, and it is not (spec 7.5).
             return Err(Error::Key("A key was supplied but the file is not encrypted".into()));
         }
         // The trailer was checked to lie inside the file; the header's own length is checked as for any section.
-        let header = {
-            let seal = inner.keys.as_ref().map(|keys| Seal {
-                key: keys.header_key(),
-                file_id: &inner.file_id,
-            });
-            decode_section(&inner.stored(inner.header_ref, "header")?, "header", seal)?
+        let header = match shared_header {
+            Some(header) => header,
+            None => {
+                let key = inner.keys.as_ref().map(Keys::header_key);
+                let seal = key.as_ref().map(|key| Seal { key, file_id: &inner.file_id });
+                decode_section(&inner.stored(inner.header_ref, "header")?, "header", seal)?
+            }
         };
         inner.header = decode_header(&header)?;
-        if let Some(keys) = &mut inner.keys {
+        if let Some(keys) = inner.keys.as_mut().and_then(Keys::file_mut) {
             let keyring = &inner.header.keyring;
             keys.set_keyring(&keyring.data, &keyring.index, &keyring.files);
+        }
+        if let Some(expires) = expires {
+            let written = if inner.header.modified != 0 {
+                inner.header.modified
+            } else {
+                inner.header.created
+            };
+            access::check_expiry(expires, written, now)?;
         }
         for feature in &inner.header.reader_features {
             if !READER_FEATURES.contains(&feature.as_str()) {
@@ -354,10 +431,16 @@ impl Reader {
     /// publisher signature block is whole. A file that fails gives [`Error::Format`], naming the first section.
     pub fn verify(&self) -> Result<Verified> {
         let inner = &self.inner;
+        if inner.shared.is_some() && !inner.sees_everything() {
+            return Err(Error::Validation("Only the owner key can check the whole of an access-controlled file".into()));
+        }
         if inner.recovered {
             return Err(bad(
                 "The file ends in an append that did not finish, or whose end was changed: this reader opened the version before it",
             ));
+        }
+        if let Some(shared) = &inner.shared {
+            return self.verify_shared(shared);
         }
         let preamble = inner.read(0, PREAMBLE_SIZE)?;
         let trailer = inner.read(inner.valid_end - TRAILER_SIZE, TRAILER_SIZE)?;
@@ -397,6 +480,7 @@ impl Reader {
         for (i, r) in inner.header.deltas.iter().enumerate() {
             add(*r, format!("delta/{i}"), KeyedBy::Group(Group::Data))?;
         }
+        let file_keys = inner.keys.as_ref().and_then(Keys::file);
         if let Some(files) = &inner.header.files {
             let id = if files.segment == 0 {
                 "files/dir".to_owned()
@@ -405,7 +489,7 @@ impl Reader {
             };
             for r in &files.directories {
                 add(*r, id.clone(), KeyedBy::Group(Group::Files))?;
-                for (content, content_key, blocks) in file_directory(&inner.section(*r, &id, Group::Files)?)? {
+                for (content, content_key, blocks) in file_directory(&inner.section(*r, &id, Scope::Files)?)? {
                     for (b, block) in blocks.into_iter().enumerate() {
                         add(block, format!("file/{content}/{b}"), KeyedBy::Content(content_key.clone()))?;
                     }
@@ -444,7 +528,7 @@ impl Reader {
                     add(chunks.part(o, g), format!("{t}/chunk/{o}/{}", group.name), KeyedBy::Group(Group::Data))?;
                 }
             }
-            for ix in &def.indexes {
+            for ix in &table.indexes {
                 let base = if ix.segment == 0 {
                     format!("{t}/index/{}/{}", ix.column, ix.kind)
                 } else {
@@ -454,7 +538,7 @@ impl Reader {
                 if ix.kind != "sorted" {
                     continue;
                 }
-                let directory = decode_index_directory(&inner.section(ix.section, &base, Group::Index)?)?;
+                let directory = decode_index_directory(&inner.section(ix.section, &base, Scope::Index)?)?;
                 for (n, page) in directory.pages.iter().enumerate() {
                     add(*page, format!("{base}/page/{n}"), KeyedBy::Group(Group::Index))?;
                 }
@@ -467,7 +551,7 @@ impl Reader {
         let mut bytes = 0u64;
         for (r, id, keyed_by) in sections.values() {
             let section = inner.stored(*r, id)?;
-            match &inner.keys {
+            match file_keys {
                 None => {
                     // The CRC-32 covers the payload, not the envelope: its fixed bytes are checked here, and its
                     // codec and lengths by decoding the section.
@@ -511,7 +595,147 @@ impl Reader {
             ));
         }
         Ok(Verified {
-            checked_by: if inner.keys.is_some() { CheckedBy::Encryption } else { CheckedBy::Checksum },
+            checked_by: if file_keys.is_some() { CheckedBy::Encryption } else { CheckedBy::Checksum },
+            sections: sections.len(),
+            bytes,
+            unused_bytes: all - used,
+            publisher_bytes,
+        })
+    }
+
+    /// The whole-file check of an access-controlled file, by its owner: the signature over the header and the
+    /// key-slot list, then every section the signed catalog names, by its digest (spec 7.6.4, 7.6.5).
+    fn verify_shared(&self, shared: &Shared) -> Result<Verified> {
+        let inner = &self.inner;
+        let preamble = inner.read(0, PREAMBLE_SIZE)?;
+        // Fields no signature covers, checked for the values the format allows (4.1, 7.6): reserved bytes, no
+        // password and no iterations.
+        let fixed = u16_at(&preamble, 6) == 0
+            && u32_at(&preamble, 60) == 0
+            && u32_at(&preamble, 56) == 0
+            && inner.flags & FLAG_PASSWORD == 0
+            && (inner.header.append_count == 0 || inner.flags & FLAG_APPENDED != 0);
+        if !fixed {
+            return Err(bad("The preamble or trailer has values the format does not allow - the file was modified"));
+        }
+        if inner.header.files.is_some() {
+            return Err(Error::Unsupported(
+                "This version of the library does not check the embedded files of an access-controlled file".into(),
+            ));
+        }
+        let end = inner.valid_end - TRAILER_SIZE;
+        let header_section = inner.stored(inner.header_ref, "header")?;
+        let list_section = inner.stored(shared.key_slots, "keyslots")?;
+        let signature_section = inner.stored(shared.signature, "signature")?;
+        // Its envelope's reserved bytes are in neither its CRC-32 nor the signed message.
+        if signature_section[2] != 0 || signature_section[3] != 0 {
+            return Err(bad("Section 'signature' has an invalid envelope"));
+        }
+        let message = access::signed_message(&inner.file_id, &list_section, &header_section);
+        access::check_signed_by(&plain(&signature_section, "signature")?, &message, &shared.owner_public)?;
+
+        // Each section once, however often it is named. The three above are covered by the signature itself.
+        let mut sections: BTreeMap<u64, (SectionRef, String, bool)> = BTreeMap::new();
+        for (r, id) in [(inner.header_ref, "header"), (shared.key_slots, "keyslots"), (shared.signature, "signature")] {
+            sections.insert(r.offset, (r, id.to_owned(), false));
+        }
+        let mut add = |r: SectionRef, id: String| -> Result<()> {
+            if r.length == 0 || sections.contains_key(&r.offset) {
+                return Ok(());
+            }
+            if r.offset < PREAMBLE_SIZE || r.offset + u64::from(r.length) > end {
+                return Err(bad(format!("Section '{id}' lies outside the file")));
+            }
+            sections.insert(r.offset, (r, id, true));
+            Ok(())
+        };
+        for (n, page) in access::key_slot_pages(&plain(&list_section, "keyslots")?)?.into_iter().enumerate() {
+            add(page, format!("keyslots/{n}"))?;
+        }
+        let mut owner_tables = Vec::new();
+        if let Some(info) = &inner.header.access {
+            if let Some(r) = info.owner_directory {
+                add(r, "owner".into())?;
+            }
+            if let Some(r) = info.owner_catalog {
+                add(r, "owner/catalog".into())?;
+                owner_tables = decode_owner_catalog(&inner.section(r, "owner/catalog", Scope::Owner)?)?;
+            }
+        }
+        for (i, r) in inner.header.deltas.iter().enumerate() {
+            add(*r, format!("delta/{i}"))?;
+        }
+        for t in 0..inner.header.tables.len() {
+            let table = Table::open(Arc::clone(inner), t)?;
+            let def = table.def();
+            if let Some(r) = def.partition_table {
+                add(r, format!("{t}/partitions"))?;
+            }
+            if let Some(r) = def.deletes {
+                add(r, format!("{t}/deletes/{}", def.deleted_count))?;
+            }
+            for group in &def.column_groups {
+                if let Some(r) = group.definitions {
+                    add(r, format!("{t}/columns/{}", group.name))?;
+                }
+            }
+            let chunks = table.chunks()?;
+            for segment in &chunks.segments {
+                add(segment.section, format!("{t}/dir/{}{}", segment.partition, segment.suffix))?;
+                for (b, block) in segment.statistics.iter().enumerate() {
+                    add(block.section, format!("{t}/stats/{}/{b}{}", segment.partition, segment.suffix))?;
+                }
+            }
+            for o in 0..chunks.row_count.len() {
+                for (g, group) in def.column_groups.iter().enumerate() {
+                    add(chunks.part(o, g), format!("{t}/chunk/{}/{}", chunks.ordinal[o], group.name))?;
+                }
+            }
+            for ix in &table.indexes {
+                let base = if ix.segment == 0 {
+                    format!("{t}/index/{}/{}", ix.column, ix.kind)
+                } else {
+                    format!("{t}/index/{}/{}/{}", ix.column, ix.kind, ix.segment)
+                };
+                add(ix.section, base.clone())?;
+                if ix.kind != "sorted" {
+                    continue;
+                }
+                let directory = decode_index_directory(&inner.section(ix.section, &base, Scope::Index)?)?;
+                for (n, page) in directory.pages.iter().enumerate() {
+                    add(*page, format!("{base}/page/{n}"))?;
+                }
+                if let Some(r) = directory.nulls {
+                    add(r, format!("{base}/nulls"))?;
+                }
+            }
+            if let Some(entry) = owner_tables.iter().find(|entry| entry.table == t as u64) {
+                if let Some(r) = entry.chunk_map {
+                    add(r, format!("{t}/chunkmap"))?;
+                }
+                if let Some(r) = entry.chunk_map_appended {
+                    add(r, format!("{t}/chunkmap/{}", entry.chunk_map_segment))?;
+                }
+            }
+        }
+
+        let mut bytes = 0u64;
+        for (r, id, by_digest) in sections.values() {
+            if *by_digest {
+                inner.check_digest(&inner.stored(*r, id)?, *r, id)?;
+            }
+            bytes += u64::from(r.length);
+        }
+        let publisher_bytes = self.publisher_block_bytes()?;
+        let used = bytes + publisher_bytes;
+        let all = end - PREAMBLE_SIZE;
+        if used != all && (used > all || inner.header.append_count == 0) {
+            return Err(bad(
+                "Some bytes are not part of the file, which was never appended to, or sections overlap - the file was modified",
+            ));
+        }
+        Ok(Verified {
+            checked_by: CheckedBy::Signature,
             sections: sections.len(),
             bytes,
             unused_bytes: all - used,
@@ -541,6 +765,64 @@ impl Reader {
         }
         Ok(PUBLISHER_FOOTER_SIZE + length)
     }
+}
+
+/// Opens an access-controlled file with its owner key or an access key (spec 7.6.6): checks who signed it and the
+/// signature, finds and opens the key's slot, and opens the header. Gives the header's payload and when the key
+/// expires.
+fn open_shared(inner: &mut Inner, preamble: &[u8], trailer: &Trailer, options: &OpenOptions) -> Result<(Vec<u8>, Option<i64>)> {
+    let text = match (&options.key, &options.password) {
+        (Some(key), None) => key,
+        _ => return Err(Error::Key("This file is access-controlled - supply its owner key or an access key".into())),
+    };
+    let key = keys::parse_any_key(text)?;
+    if inner.flags & FLAG_ENCRYPTED == 0 || inner.flags & FLAG_PASSWORD != 0 || u32_at(preamble, 56) != 0 {
+        return Err(bad("An access-controlled file is encrypted, and never with a password"));
+    }
+    if trailer.key_slots.length == 0 || trailer.signature.length == 0 {
+        return Err(bad("Key-slot or signature section is missing"));
+    }
+    let header_section = inner.stored(trailer.header, "header")?;
+    let list_section = inner.stored(trailer.key_slots, "keyslots")?;
+    let signature = plain(&inner.stored(trailer.signature, "signature")?, "signature")?;
+    let message = access::signed_message(&inner.file_id, &list_section, &header_section);
+    let owner_public = access::check_signature(&signature, &message, &key)?;
+
+    // The signed list gives each page's digest: only the page that can hold this key's slot is read and checked.
+    let id = access::slot_id(key.secret());
+    let not_granted = || Error::Key("This key has not been granted access to this file".into());
+    let (n, page) = access::key_slot_page(&plain(&list_section, "keyslots")?, &id)?.ok_or_else(not_granted)?;
+    let page_id = format!("keyslots/{n}");
+    let page_section = inner.stored(page, &page_id)?;
+    if !page.digest.is_some_and(|digest| crypto::same(&crypto::sha256(&[&page_section]), &digest)) {
+        return Err(bad("Key-slot page does not match the owner's signature"));
+    }
+    let page_raw = plain(&page_section, &page_id)?;
+    let (sealed, online) = access::key_slot(&page_raw, &id)?.ok_or_else(not_granted)?;
+    if online {
+        return Err(Error::UnlockRequired(
+            "This key needs an unlock token from the file owner's key service, which this version of the library cannot use".into(),
+        ));
+    }
+    let mut salt = [0u8; 32];
+    salt.copy_from_slice(&preamble[24..56]);
+    let bundle = access::unseal(sealed, key.secret(), &salt, &inner.file_id, &id)?;
+    let keys = Keys::Access(AccessKeys::new(salt, bundle.header, bundle.owner, bundle.partitions, bundle.columns));
+    let header = decode_section(
+        &header_section,
+        "header",
+        Some(Seal {
+            key: &keys.header_key(),
+            file_id: &inner.file_id,
+        }),
+    )?;
+    inner.keys = Some(keys);
+    inner.shared = Some(Shared {
+        owner_public,
+        key_slots: trailer.key_slots,
+        signature: trailer.signature,
+    });
+    Ok((header, bundle.expires))
 }
 
 /// Finds the trailer of the latest complete version: normally the last 44 bytes. In a file that was appended to, an
@@ -634,7 +916,7 @@ fn file_directory(raw: &[u8]) -> Result<Vec<FileContent>> {
             if !text_or_absent(b.get("digest")) {
                 return Err(malformed());
             }
-            refs.push(SectionRef { offset, length });
+            refs.push(SectionRef::at(offset, length));
         }
         let content_key = match key.and_then(Json::as_str) {
             Some(text) => Some(keys::base64(text).ok_or_else(malformed)?),
@@ -674,11 +956,12 @@ fn file_directory(raw: &[u8]) -> Result<Vec<FileContent>> {
 
 /// One segment of a partition's chunk directory, as the whole-file check needs it.
 struct Segment {
+    /// The partition's id as text.
     partition: String,
     /// `/<k>` for the segments an append wrote; empty for the first.
     suffix: String,
     section: SectionRef,
-    /// The ordinals of the segment's chunks, in its order.
+    /// The segment's chunks, in its order: each one's place in [`Chunks`].
     ordinals: Vec<usize>,
     statistics: Vec<StatisticsBlock>,
 }
@@ -694,14 +977,20 @@ struct ColumnStats {
     complete: bool,
 }
 
-/// Where a table's chunks are, by ordinal.
+/// Where the table's chunks are that the key can read, in ordinal order. With a key that sees everything that is
+/// every chunk, and a chunk's place here is its ordinal.
 struct Chunks {
     groups: usize,
+    /// Each chunk's ordinal in the table, and its partition's place in the table's list.
+    ordinal: Vec<usize>,
+    partition: Vec<usize>,
     row_start: Vec<u64>,
     row_count: Vec<u32>,
     /// One part per column group per chunk.
     part_offset: Vec<u64>,
     part_length: Vec<u32>,
+    /// Each part's digest, in an access-controlled file; empty otherwise.
+    part_digest: Vec<Digest>,
     segments: Vec<Segment>,
 }
 
@@ -711,6 +1000,7 @@ impl Chunks {
         SectionRef {
             offset: self.part_offset[k],
             length: self.part_length[k],
+            digest: self.part_digest.get(k).copied(),
         }
     }
 }
@@ -779,11 +1069,18 @@ impl Cursor {
 pub struct Table {
     inner: Arc<Inner>,
     index: usize,
-    /// The columns by position, as the catalog holds them and as callers see them.
+    /// The columns the key can read, in the table's order, as the catalog holds them and as callers see them. A
+    /// column's place in these lists is what the rest of the reader calls its position.
     defs: Vec<ColumnDef>,
     columns: Vec<Column>,
-    /// The column positions of each column group, in order.
+    /// The columns of each column group, in order; none for a group the key cannot read.
     groups: Vec<Vec<usize>>,
+    /// By a column's position in the file: the column group it is in, when the key can read it.
+    group_of: Vec<Option<usize>>,
+    /// The table's indexes: from the header, or for the owner of an access-controlled file from the owner catalog.
+    indexes: Vec<IndexRef>,
+    /// The rows an access key can read, deleted rows left out; `None` for a key that sees every row.
+    visible_rows: Option<u64>,
     /// The ids of deleted rows, in order.
     deleted: Vec<u64>,
     /// Each partition's id as text and its directory segments, oldest first.
@@ -846,41 +1143,85 @@ fn id_text(id: &[u8]) -> String {
 impl Table {
     fn open(inner: Arc<Inner>, index: usize) -> Result<Table> {
         let def = &inner.header.tables[index];
+        let shared = inner.shared.is_some();
+        let access = inner.access_keys();
         // Every column is in exactly one group; a damaged count fails here instead of sizing the lists below.
-        if def.column_groups.iter().any(|g| g.definitions.is_some()) {
-            return Err(bad("Catalog: only access-controlled files keep column definitions in their own section"));
+        let total = usize::try_from(def.column_count)
+            .ok()
+            .filter(|total| *total as u64 <= inner.size)
+            .ok_or_else(|| bad("Catalog: the column count does not match the column groups"))?;
+        let mut by_position: Vec<Option<ColumnDef>> = vec![None; total];
+        let mut group_of: Vec<Option<usize>> = vec![None; total];
+        let mut counted = 0u64;
+        for (g, group) in def.column_groups.iter().enumerate() {
+            // A group the key was not granted stays closed: its columns are not known to this reader (spec 7.6.5).
+            let open = access.is_none_or(|keys| keys.has_group(&group.name));
+            let columns = match group.definitions {
+                Some(_) if !shared => {
+                    return Err(bad("Catalog: only access-controlled files keep column definitions in their own section"));
+                }
+                Some(r) => {
+                    counted = counted.saturating_add(group.column_count);
+                    if open {
+                        let id = format!("{index}/columns/{}", group.name);
+                        let columns = decode_column_definitions(&inner.section(r, &id, Scope::Definitions(&group.name))?)?;
+                        if columns.len() as u64 != group.column_count {
+                            return Err(bad("Catalog: the column count does not match the column groups"));
+                        }
+                        columns
+                    } else {
+                        Vec::new()
+                    }
+                }
+                None => {
+                    counted += group.columns.len() as u64;
+                    if open {
+                        group.columns.clone()
+                    } else {
+                        Vec::new()
+                    }
+                }
+            };
+            for c in columns {
+                let p = usize::try_from(c.position)
+                    .ok()
+                    .filter(|p| by_position.get(*p).is_some_and(Option::is_none))
+                    .ok_or_else(|| bad("Column positions are inconsistent"))?;
+                group_of[p] = Some(g);
+                by_position[p] = Some(c);
+            }
         }
-        let counted: u64 = def.column_groups.iter().map(|g| g.columns.len() as u64).sum();
         if counted != def.column_count {
             return Err(bad("Catalog: the column count does not match the column groups"));
         }
-        let mut by_position: Vec<Option<&ColumnDef>> = vec![None; counted as usize];
-        let mut groups = Vec::with_capacity(def.column_groups.len());
-        for g in &def.column_groups {
-            let mut positions = Vec::with_capacity(g.columns.len());
-            for c in &g.columns {
-                let slot = usize::try_from(c.position)
-                    .ok()
-                    .and_then(|p| by_position.get_mut(p))
-                    .filter(|slot| slot.is_none());
-                *slot.ok_or_else(|| bad("Column positions are inconsistent"))? = Some(c);
-                positions.push(c.position as usize);
+        // The columns the key can read, in the table's order. A key that sees everything has every position.
+        let mut groups: Vec<Vec<usize>> = vec![Vec::new(); def.column_groups.len()];
+        let mut defs = Vec::new();
+        for (p, c) in by_position.into_iter().enumerate() {
+            match (c, group_of[p]) {
+                (Some(c), Some(g)) => {
+                    groups[g].push(defs.len());
+                    defs.push(c);
+                }
+                _ if inner.sees_everything() => return Err(bad("Column positions are inconsistent")),
+                _ => {}
             }
-            positions.sort_unstable();
-            groups.push(positions);
         }
-        // Every position was filled: the counts are equal and no position was used twice.
-        let defs: Vec<ColumnDef> = by_position.into_iter().flatten().cloned().collect();
         let columns = defs.iter().map(public_column).collect::<Result<Vec<_>>>()?;
         // Each chunk is stored as sections of at least an envelope: a damaged count cannot size the chunk lists.
         if def.chunk_count.checked_mul(ENVELOPE_SIZE as u64).is_none_or(|bytes| bytes > inner.size) {
             return Err(bad("Catalog: the chunk count is larger than the file can hold"));
         }
 
-        // Partitions (spec 6.3): those the header lists, those of the partition table, then what appends added.
+        // Partitions (spec 6.3): those the header lists, those of the partition table, then what appends added. An
+        // access key keeps only its own, and none when it can read no column.
+        let readable = |id: &str| access.is_none_or(|keys| keys.has_partition(id) && !defs.is_empty());
         let mut partitions: Vec<(String, Vec<SectionRef>)> = Vec::new();
         let mut merge = |id: &[u8], segments: &[SectionRef]| {
             let text = id_text(id);
+            if !readable(&text) {
+                return;
+            }
             match partitions.iter_mut().find(|(known, _)| *known == text) {
                 Some((_, known)) => known.extend_from_slice(segments),
                 None => partitions.push((text, segments.to_vec())),
@@ -890,12 +1231,12 @@ impl Table {
             merge(&p.id, &p.segments);
         }
         if let Some(r) = def.partition_table {
-            for p in decode_partition_table(&inner.section(r, &format!("{index}/partitions"), Group::Data)?)? {
+            for p in decode_partition_table(&inner.section(r, &format!("{index}/partitions"), Scope::Catalog)?)? {
                 merge(&p.id, &p.segments);
             }
         }
         for (i, r) in inner.header.deltas.iter().enumerate() {
-            for (table, added) in decode_delta(&inner.section(*r, &format!("delta/{i}"), Group::Data)?)? {
+            for (table, added) in decode_delta(&inner.section(*r, &format!("delta/{i}"), Scope::Catalog)?)? {
                 if table == index as u64 {
                     for p in &added {
                         merge(&p.id, &p.segments);
@@ -905,76 +1246,130 @@ impl Table {
         }
         let deleted = match def.deletes {
             Some(r) => decode_postings(
-                &inner.section(r, &format!("{index}/deletes/{}", def.deleted_count), Group::Data)?,
+                &inner.section(r, &format!("{index}/deletes/{}", def.deleted_count), Scope::Catalog)?,
                 "Deleted rows",
             )?,
             None => Vec::new(),
         };
-        Ok(Table {
+        // Indexes describe every partition, so in an access-controlled file only the owner has them, in the owner
+        // catalog (spec 7.6.5).
+        let indexes = match (shared, inner.header.access.as_ref().and_then(|info| info.owner_catalog)) {
+            (false, _) => def.indexes.clone(),
+            (true, Some(r)) if inner.sees_everything() => {
+                let tables = decode_owner_catalog(&inner.section(r, "owner/catalog", Scope::Owner)?)?;
+                tables.into_iter().find(|t| t.table == index as u64).map(|t| t.indexes).unwrap_or_default()
+            }
+            (true, _) => Vec::new(),
+        };
+        let sees_everything = inner.sees_everything();
+        let mut table = Table {
             inner,
             index,
             defs,
             groups,
+            group_of,
+            indexes,
+            visible_rows: None,
             stats: columns.iter().map(|_| OnceLock::new()).collect(),
             sorted: columns.iter().map(|_| OnceLock::new()).collect(),
             columns,
             deleted,
             partitions,
             chunks: OnceLock::new(),
-        })
+        };
+        if !sees_everything {
+            // An access key reads its own chunk directories now: its row count is theirs.
+            let chunks = table.chunks()?;
+            let mut rows = 0u64;
+            for (start, count) in chunks.row_start.iter().zip(&chunks.row_count) {
+                let count = u64::from(*count);
+                rows += count - (table.deleted_in(*start, start + count).len() as u64).min(count);
+            }
+            table.visible_rows = Some(rows);
+        }
+        Ok(table)
     }
 
     fn def(&self) -> &TableDef {
         &self.inner.header.tables[self.index]
     }
 
-    /// The table's chunk directories (spec 6.3), read the first time rows are asked for.
+    /// The chunk directories of the partitions the key can read (spec 6.3), read the first time rows are asked for.
     fn chunks(&self) -> Result<&Chunks> {
         if let Some(chunks) = self.chunks.get() {
             return Ok(chunks);
         }
         let n = self.def().chunk_count as usize;
         let g = self.groups.len();
-        let mut chunks = Chunks {
-            groups: g,
-            row_start: vec![0; n],
-            row_count: vec![0; n],
-            part_offset: vec![0; n * g],
-            part_length: vec![0; n * g],
-            segments: Vec::new(),
-        };
-        let mut loaded = vec![false; n];
-        for (partition, segments) in &self.partitions {
+        let shared = self.inner.shared.is_some();
+        // Every chunk listed: its ordinal, and its directory and its place there.
+        let mut listed: Vec<(usize, usize, usize)> = Vec::new();
+        let mut directories = Vec::new();
+        for (p, (partition, segments)) in self.partitions.iter().enumerate() {
             for (k, section) in segments.iter().enumerate() {
                 let suffix = if k == 0 { String::new() } else { format!("/{k}") };
-                let d = decode_chunk_directory(
-                    &self.inner.section(*section, &format!("{}/dir/{partition}{suffix}", self.index), Group::Data)?,
-                    g,
-                )?;
-                let mut ordinals = Vec::with_capacity(d.ordinals.len());
+                let id = format!("{}/dir/{partition}{suffix}", self.index);
+                let d = decode_chunk_directory(&self.inner.section(*section, &id, Scope::Directory(partition))?, g)?;
+                if shared && d.digests.len() != d.offsets.len() {
+                    return Err(bad("Catalog: a chunk directory of an access-controlled file has no digests for its parts"));
+                }
                 for (i, ordinal) in d.ordinals.iter().enumerate() {
                     let o = usize::try_from(*ordinal)
                         .ok()
-                        .filter(|o| *o < n && !loaded[*o])
+                        .filter(|o| *o < n)
                         .ok_or_else(|| bad("Chunk ordinals are inconsistent"))?;
-                    loaded[o] = true;
-                    ordinals.push(o);
-                    chunks.row_start[o] = d.row_starts[i];
-                    chunks.row_count[o] = d.row_counts[i];
-                    chunks.part_offset[o * g..(o + 1) * g].copy_from_slice(&d.offsets[i * g..(i + 1) * g]);
-                    chunks.part_length[o * g..(o + 1) * g].copy_from_slice(&d.lengths[i * g..(i + 1) * g]);
+                    listed.push((o, directories.len(), i));
                 }
-                chunks.segments.push(Segment {
-                    partition: partition.clone(),
-                    suffix,
-                    section: *section,
-                    ordinals,
-                    statistics: d.statistics,
-                });
+                directories.push((d, p, suffix, *section));
             }
         }
-        if let Some(o) = loaded.iter().position(|l| !l) {
-            return Err(bad(format!("Chunk {o} is in no chunk directory")));
+        listed.sort_unstable();
+        if listed.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(bad("Chunk ordinals are inconsistent"));
+        }
+        // A key that sees everything has every chunk, so a chunk's place in these lists is its ordinal.
+        if self.inner.sees_everything() && listed.len() != n {
+            let missing = (0..n).find(|o| listed.get(*o).is_none_or(|(listed, ..)| listed != o)).unwrap_or(n);
+            return Err(bad(format!("Chunk {missing} is in no chunk directory")));
+        }
+        let count = listed.len();
+        let mut chunks = Chunks {
+            groups: g,
+            ordinal: Vec::with_capacity(count),
+            partition: Vec::with_capacity(count),
+            row_start: Vec::with_capacity(count),
+            row_count: Vec::with_capacity(count),
+            part_offset: Vec::with_capacity(count * g),
+            part_length: Vec::with_capacity(count * g),
+            part_digest: Vec::with_capacity(if shared { count * g } else { 0 }),
+            segments: Vec::new(),
+        };
+        let mut places: Vec<Vec<usize>> = directories.iter().map(|(d, ..)| vec![0; d.ordinals.len()]).collect();
+        for (place, (o, directory, i)) in listed.into_iter().enumerate() {
+            let (d, p, ..) = &directories[directory];
+            places[directory][i] = place;
+            chunks.ordinal.push(o);
+            chunks.partition.push(*p);
+            chunks.row_start.push(d.row_starts[i]);
+            chunks.row_count.push(d.row_counts[i]);
+            chunks.part_offset.extend_from_slice(&d.offsets[i * g..(i + 1) * g]);
+            chunks.part_length.extend_from_slice(&d.lengths[i * g..(i + 1) * g]);
+            if shared {
+                chunks.part_digest.extend_from_slice(&d.digests[i * g..(i + 1) * g]);
+            }
+        }
+        // Rows are found by their chunk's first row: chunks in ordinal order are in row order (spec 6.3).
+        if chunks.row_start.windows(2).any(|pair| pair[0] > pair[1]) {
+            return Err(bad("Chunk rows are not in ordinal order"));
+        }
+        for ((d, p, suffix, section), ordinals) in directories.into_iter().zip(places) {
+            chunks.segments.push(Segment {
+                partition: self.partitions[p].0.clone(),
+                suffix,
+                section,
+                ordinals,
+                statistics: d.statistics,
+            });
         }
         Ok(self.chunks.get_or_init(|| chunks))
     }
@@ -997,14 +1392,20 @@ impl Table {
         };
         for segment in &chunks.segments {
             for (b, block) in segment.statistics.iter().enumerate() {
-                let Some(k) = block.columns.iter().position(|c| *c == position as u64) else {
+                // A block names its columns by their position in the file.
+                let Some(k) = block.columns.iter().position(|c| *c == self.defs[position].position) else {
                     continue;
                 };
-                if block.columns.iter().any(|c| *c >= self.columns.len() as u64) {
+                if block.columns.iter().any(|c| *c >= self.group_of.len() as u64) {
                     return Err(bad("Statistics block lists unknown columns"));
                 }
+                // A block covers columns of one column group, and is keyed as that group's chunk parts are.
+                let Some(group) = self.group_of[block.columns[0] as usize] else {
+                    continue;
+                };
                 let id = format!("{}/stats/{}/{b}{}", self.index, segment.partition, segment.suffix);
-                let raw = self.inner.section(block.section, &id, Group::Data)?;
+                let scope = Scope::Part(&segment.partition, &self.def().column_groups[group].name);
+                let raw = self.inner.section(block.section, &id, scope)?;
                 let entries = decode_statistics(&raw)?;
                 if entries.len() != block.columns.len() {
                     return Err(bad("Statistics block does not match its columns"));
@@ -1046,14 +1447,14 @@ impl Table {
         let def = self.def();
         let mut index = None;
         if def.sorted_by.first() != Some(&column.name) {
-            let mut segments: Vec<_> = def.indexes.iter().filter(|ix| ix.kind == "sorted" && ix.column == column.name).collect();
+            let mut segments: Vec<_> = self.indexes.iter().filter(|ix| ix.kind == "sorted" && ix.column == column.name).collect();
             segments.sort_by_key(|ix| ix.segment);
             for ix in segments {
                 let id = match ix.segment {
                     0 => format!("{}/index/{}/sorted", self.index, ix.column),
                     segment => format!("{}/index/{}/sorted/{segment}", self.index, ix.column),
                 };
-                let directory = decode_index_directory(&self.inner.section(ix.section, &id, Group::Index)?)?;
+                let directory = decode_index_directory(&self.inner.section(ix.section, &id, Scope::Index)?)?;
                 let deltas = self.inner.header.reader_features.iter().any(|feature| feature == "index-deltas");
                 index.get_or_insert_with(|| SortedIndex::new(column.column_type, deltas)).add(id, directory)?;
             }
@@ -1109,17 +1510,13 @@ impl Table {
     /// The segments of a column's trigram index (spec 8.2, 8.3): each one's section id and where it is.
     fn trigram_segments(&self, position: usize) -> impl Iterator<Item = (String, SectionRef)> + '_ {
         let name = &self.columns[position].name;
-        self.def()
-            .indexes
-            .iter()
-            .filter(move |ix| ix.kind == "trigram" && ix.column == *name)
-            .map(|ix| {
-                let id = match ix.segment {
-                    0 => format!("{}/index/{}/trigram", self.index, ix.column),
-                    segment => format!("{}/index/{}/trigram/{segment}", self.index, ix.column),
-                };
-                (id, ix.section)
-            })
+        self.indexes.iter().filter(move |ix| ix.kind == "trigram" && ix.column == *name).map(|ix| {
+            let id = match ix.segment {
+                0 => format!("{}/index/{}/trigram", self.index, ix.column),
+                segment => format!("{}/index/{}/trigram/{segment}", self.index, ix.column),
+            };
+            (id, ix.section)
+        })
     }
 
     /// The ids of the rows the chosen lookups give, in order; `None` when they would not narrow a scan of
@@ -1129,12 +1526,12 @@ impl Table {
     /// passes over the chunks around them.
     fn lookup_rows(&self, chosen: &Chosen, scan_rows: u64) -> Result<Option<Vec<u64>>> {
         Ok(match chosen {
-            Chosen::Lookup(index, lookup) => Some(index.rows(lookup, &|id, section| self.inner.section(section, id, Group::Index))?),
+            Chosen::Lookup(index, lookup) => Some(index.rows(lookup, &|id, section| self.inner.section(section, id, Scope::Index))?),
             Chosen::Search(position, grams) => {
                 // One segment of the index in memory at a time.
                 let (mut rows, mut rarest, mut span) = (Vec::new(), 0u64, 0u64);
                 for (id, section) in self.trigram_segments(*position) {
-                    let found = search_trigrams(&self.inner.section(section, &id, Group::Index)?, grams)?;
+                    let found = search_trigrams(&self.inner.section(section, &id, Scope::Index)?, grams)?;
                     rows.extend(found.rows);
                     rarest += found.rarest;
                     span += found.span;
@@ -1228,7 +1625,7 @@ impl Table {
     /// The table's indexes (spec 8), each once.
     pub fn indexes(&self) -> Vec<Index> {
         let mut out: Vec<Index> = Vec::new();
-        for ix in &self.def().indexes {
+        for ix in &self.indexes {
             if !out.iter().any(|known| known.column == ix.column && known.kind == ix.kind) {
                 out.push(Index {
                     column: ix.column.clone(),
@@ -1244,9 +1641,10 @@ impl Table {
         &self.def().sorted_by
     }
 
-    /// The table's rows, deleted rows left out.
+    /// The table's rows that the key can read, deleted rows left out.
     pub fn row_count(&self) -> u64 {
-        self.def().row_count.saturating_sub(self.deleted.len() as u64)
+        self.visible_rows
+            .unwrap_or_else(|| self.def().row_count.saturating_sub(self.deleted.len() as u64))
     }
 
     fn position(&self, name: &str) -> Result<usize> {
@@ -1262,8 +1660,10 @@ impl Table {
         let mut parts = Vec::with_capacity(self.groups.len());
         for (g, positions) in self.groups.iter().enumerate() {
             parts.push(if positions.iter().any(|p| wanted[*p]) {
-                let id = format!("{}/chunk/{ordinal}/{}", self.index, self.def().column_groups[g].name);
-                Some(self.inner.section(chunks.part(ordinal, g), &id, Group::Data)?)
+                let group = &self.def().column_groups[g].name;
+                let id = format!("{}/chunk/{}/{group}", self.index, chunks.ordinal[ordinal]);
+                let scope = Scope::Part(&self.partitions[chunks.partition[ordinal]].0, group);
+                Some(self.inner.section(chunks.part(ordinal, g), &id, scope)?)
             } else {
                 None
             });
@@ -1455,7 +1855,7 @@ impl Table {
             let parts = self.chunk_parts(chunks, o, if every_row { for_all } else { wanted })?;
             let mut columns: Vec<Option<Vec<Value>>> = vec![None; self.columns.len()];
             if filter.is_some() {
-                self.decode_parts(&parts, rows, o, for_filter, among.as_deref(), &mut columns)?;
+                self.decode_parts(&parts, rows, chunks.ordinal[o], for_filter, among.as_deref(), &mut columns)?;
             }
             // The rows of this chunk to give.
             let mut keep = vec![false; rows];
@@ -1484,7 +1884,14 @@ impl Table {
                 continue;
             }
             *left -= taken;
-            self.decode_parts(&parts, rows, o, if every_row { for_all } else { for_rows }, Some(&keep), &mut columns)?;
+            self.decode_parts(
+                &parts,
+                rows,
+                chunks.ordinal[o],
+                if every_row { for_all } else { for_rows },
+                Some(&keep),
+                &mut columns,
+            )?;
             for i in 0..rows {
                 let r = if reverse { rows - 1 - i } else { i };
                 if !keep[r] {
@@ -1567,7 +1974,13 @@ impl Table {
         let o = after
             .checked_sub(1)
             .filter(|o| row - chunks.row_start[*o] < u64::from(chunks.row_count[*o]))
-            .ok_or_else(|| bad(format!("Row {row} is in no chunk")))?;
+            .ok_or_else(|| {
+                if self.inner.sees_everything() {
+                    bad(format!("Row {row} is in no chunk"))
+                } else {
+                    Error::Key(format!("Row {row} is not visible with this key"))
+                }
+            })?;
         if self.deleted.binary_search(&row).is_ok() {
             return Err(Error::Validation(format!("Row {row} was deleted")));
         }
@@ -1578,10 +1991,48 @@ impl Table {
         let mut keep = vec![false; rows];
         keep[r] = true;
         let mut columns: Vec<Option<Vec<Value>>> = vec![None; self.columns.len()];
-        self.decode_parts(&self.chunk_parts(chunks, o, &all)?, rows, o, &all, Some(&keep), &mut columns)?;
+        self.decode_parts(&self.chunk_parts(chunks, o, &all)?, rows, chunks.ordinal[o], &all, Some(&keep), &mut columns)?;
         Ok(columns
             .into_iter()
             .map(|values| values.map_or(Value::Null, |mut values| values.swap_remove(r)))
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)
+    }
+
+    /// A test key from `spec/fixtures/keys.json`: made up, and published on purpose.
+    fn test_key(name: &str) -> OpenOptions {
+        let keys = Json::parse(&std::fs::read_to_string(fixture("keys.json")).unwrap()).unwrap();
+        OpenOptions::key(keys.get(name).and_then(Json::as_str).unwrap())
+    }
+
+    /// Spec 7.7: Erin's key expires at the start of 2099. It opens the file until then, and not after; and not
+    /// when the clock is more than five minutes behind the time the file was written.
+    #[test]
+    fn a_key_that_expires_is_checked_against_the_clock() {
+        let expires = crate::filter::parse_datetime("2099-01-01T00:00:00.000Z").unwrap();
+        for file in ["js-access.jzm", "dotnet-access.jzm"] {
+            let open = |name: &str, now: i64| Reader::open_at(std::fs::read(fixture(file)).unwrap(), &test_key(name), now);
+            let written = open("erin", expires).unwrap().created();
+            assert!(written > 0 && written < expires);
+            assert_eq!(open("erin", expires).unwrap().table(None).unwrap().row_count(), 500);
+            assert!(matches!(open("erin", expires + 1), Err(Error::AccessExpired(_))), "{file}");
+            assert!(open("erin", written - 5 * 60 * 1000).is_ok(), "{file}");
+            assert!(matches!(open("erin", written - 5 * 60 * 1000 - 1), Err(Error::AccessExpired(_))), "{file}");
+            // A key that does not expire, and the owner key, open the file whatever the clock says.
+            for name in ["bob", "sally", "key"] {
+                assert!(open(name, expires + 1).is_ok(), "{file} {name}");
+                assert!(open(name, 0).is_ok(), "{file} {name}");
+            }
+            // An online key is refused before its expiry is looked at: it needs an unlock token.
+            assert!(matches!(open("carol", written), Err(Error::UnlockRequired(_))), "{file}");
+        }
     }
 }

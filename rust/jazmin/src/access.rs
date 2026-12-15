@@ -1,0 +1,370 @@
+//! Access-controlled files (spec 7.6): the owner's signature, the key slots, and what a key's slot holds.
+
+use crate::bytes::{u32_at, u64_at};
+use crate::catalog::SectionRef;
+use crate::crypto::{self, Derivation, Secret, KEY_SIZE, PUBLIC_KEY_SIZE, SIGNATURE_SIZE};
+use crate::error::{bad, Error, Result};
+use crate::filter::parse_datetime;
+use crate::json::Json;
+use crate::keys::{base64, AnyKey};
+
+const SLOT_ID_SIZE: usize = 8;
+/// A slot in a page's table: its id, then where its sealed bundle is and how long.
+const SLOT_ENTRY_SIZE: usize = SLOT_ID_SIZE + 8;
+/// A page in the key-slot list: its first slot id, its offset and length, and its digest.
+const PAGE_ENTRY_SIZE: usize = SLOT_ID_SIZE + 8 + 4 + 32;
+/// The high bit of a slot's length: opening the slot also needs an unlock token (spec 7.7).
+const ONLINE_SLOT: u32 = 0x8000_0000;
+/// How far the clock may be behind the time the file was written before a key that expires is refused (spec 7.7).
+const CLOCK_TOLERANCE_MS: i64 = 5 * 60 * 1000;
+
+/// The id of the slot that a key's secret opens: `SHA-256("JAZMIN/1/slot-id" || secret)[0..7]`.
+pub(crate) fn slot_id(secret: &Secret) -> [u8; SLOT_ID_SIZE] {
+    let mut id = [0u8; SLOT_ID_SIZE];
+    id.copy_from_slice(&crypto::sha256(&[b"JAZMIN/1/slot-id", secret.bytes()])[..SLOT_ID_SIZE]);
+    id
+}
+
+/// What the owner signs (spec 7.6.4): the file's id, the key-slot list section and the header section, each whole
+/// section by its SHA-256.
+pub(crate) fn signed_message(file_id: &[u8; 16], key_slot_list: &[u8], header: &[u8]) -> Vec<u8> {
+    [
+        &b"JAZMIN/1/signature"[..],
+        file_id,
+        &crypto::sha256(&[key_slot_list]),
+        &crypto::sha256(&[header]),
+    ]
+    .concat()
+}
+
+/// Checks that the file was signed by the owner who issued `key`, and that the signature is right (spec 7.6.6,
+/// steps 1 and 2). Gives the owner's public key.
+pub(crate) fn check_signature(raw: &[u8], message: &[u8], key: &AnyKey) -> Result<[u8; PUBLIC_KEY_SIZE]> {
+    if raw.len() != PUBLIC_KEY_SIZE + SIGNATURE_SIZE {
+        return Err(bad("Signature section has the wrong length"));
+    }
+    let public = &raw[..PUBLIC_KEY_SIZE];
+    let of_this_key = match key {
+        AnyKey::Master(owner) => crypto::owner_public_key(owner).is_some_and(|expected| crypto::same(&expected, public)),
+        AnyKey::Access { owner, .. } => crypto::same(&crypto::sha256(&[public])[..owner.len()], owner),
+    };
+    if !of_this_key {
+        return Err(Error::Key("This file was not signed by the owner of this key".into()));
+    }
+    check_signed_by(raw, message, public)
+}
+
+/// Checks the signature again, by the owner public key the file had when it was opened.
+pub(crate) fn check_signed_by(raw: &[u8], message: &[u8], owner: &[u8]) -> Result<[u8; PUBLIC_KEY_SIZE]> {
+    let signed = raw.len() == PUBLIC_KEY_SIZE + SIGNATURE_SIZE
+        && crypto::same(&raw[..PUBLIC_KEY_SIZE], owner)
+        && crypto::signed_by(&raw[..PUBLIC_KEY_SIZE], message, &raw[PUBLIC_KEY_SIZE..]);
+    if !signed {
+        return Err(bad("The file's owner signature is invalid - the file was modified"));
+    }
+    Ok(raw[..PUBLIC_KEY_SIZE].try_into().expect("the length was checked"))
+}
+
+fn pages_of(list: &[u8]) -> Result<usize> {
+    if list.len() < 4 {
+        return Err(bad("Key-slot list is truncated"));
+    }
+    let count = u32_at(list, 0) as usize;
+    if count.checked_mul(PAGE_ENTRY_SIZE).and_then(|bytes| bytes.checked_add(4)) != Some(list.len()) {
+        return Err(bad("Key-slot list has the wrong length"));
+    }
+    Ok(count)
+}
+
+fn page_at(list: &[u8], n: usize) -> SectionRef {
+    let at = 4 + n * PAGE_ENTRY_SIZE;
+    let mut digest = [0u8; 32];
+    digest.copy_from_slice(&list[at + SLOT_ID_SIZE + 12..at + PAGE_ENTRY_SIZE]);
+    SectionRef {
+        offset: u64_at(list, at + SLOT_ID_SIZE),
+        length: u32_at(list, at + SLOT_ID_SIZE + 8),
+        digest: Some(digest),
+    }
+}
+
+/// Every page a key-slot list names, in order.
+pub(crate) fn key_slot_pages(list: &[u8]) -> Result<Vec<SectionRef>> {
+    Ok((0..pages_of(list)?).map(|n| page_at(list, n)).collect())
+}
+
+/// The page that can hold the slot `id`: the last one whose first slot id is not greater (spec 7.6.4). `None` when
+/// the id is below the first page's.
+pub(crate) fn key_slot_page(list: &[u8], id: &[u8; SLOT_ID_SIZE]) -> Result<Option<(usize, SectionRef)>> {
+    let count = pages_of(list)?;
+    let (mut lo, mut hi) = (0, count);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let at = 4 + mid * PAGE_ENTRY_SIZE;
+        if list[at..at + SLOT_ID_SIZE] <= id[..] {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(lo.checked_sub(1).map(|n| (n, page_at(list, n))))
+}
+
+/// A slot of a key-slot page: its sealed bundle, and whether it is an online slot. `None` when the page has no slot
+/// with this id.
+pub(crate) fn key_slot<'a>(page: &'a [u8], id: &[u8; SLOT_ID_SIZE]) -> Result<Option<(&'a [u8], bool)>> {
+    let truncated = || bad("Key-slot page is truncated");
+    if page.len() < 4 {
+        return Err(truncated());
+    }
+    let count = u32_at(page, 0) as usize;
+    let sealed_at = count
+        .checked_mul(SLOT_ENTRY_SIZE)
+        .and_then(|bytes| bytes.checked_add(4))
+        .filter(|at| *at <= page.len())
+        .ok_or_else(truncated)?;
+    let (mut lo, mut hi) = (0, count);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let at = 4 + mid * SLOT_ENTRY_SIZE;
+        match page[at..at + SLOT_ID_SIZE].cmp(&id[..]) {
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+            std::cmp::Ordering::Equal => {
+                let length = u32_at(page, at + SLOT_ID_SIZE + 4);
+                let start = sealed_at as u64 + u64::from(u32_at(page, at + SLOT_ID_SIZE));
+                let end = start + u64::from(length & !ONLINE_SLOT);
+                if end > page.len() as u64 {
+                    return Err(bad("Key slot points outside its page"));
+                }
+                return Ok(Some((&page[start as usize..end as usize], length & ONLINE_SLOT != 0)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// What a key's slot holds (spec 7.6.4): the file's secrets that the key was given.
+pub(crate) struct Bundle {
+    /// `H`: opens the header and the lists every key holder reads.
+    pub header: Secret,
+    /// `O`, in the owner's slot only: every other secret is derived from it.
+    pub owner: Option<Secret>,
+    /// An access key's partitions, by id (base64url), each with its secret `P(id)`.
+    pub partitions: Vec<(String, Secret)>,
+    /// An access key's column groups, by name, each with its secret `C(g)`.
+    pub columns: Vec<(String, Secret)>,
+    /// When the key expires, in milliseconds since 1970 (spec 7.7).
+    pub expires: Option<i64>,
+}
+
+fn secret_of(value: &Json) -> Result<Secret> {
+    let bytes: [u8; KEY_SIZE] = value
+        .as_str()
+        .and_then(base64)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| bad("A key slot holds a secret that is not 32 bytes"))?;
+    Ok(Secret::new(bytes))
+}
+
+fn secrets_of(bundle: &Json, name: &str) -> Result<Vec<(String, Secret)>> {
+    let Some(members) = bundle.get(name) else { return Ok(Vec::new()) };
+    let members = members.as_object().ok_or_else(|| bad("A key slot is malformed"))?;
+    members.iter().map(|(name, value)| Ok((name.clone(), secret_of(value)?))).collect()
+}
+
+/// Opens a sealed slot with the key it belongs to: AES-256-GCM under `HKDF(secret, salt, "JAZMIN/1/slot")`, with
+/// the file's id and the slot's id as associated data. Members the reader does not know are ignored.
+pub(crate) fn unseal(sealed: &[u8], secret: &Secret, salt: &[u8; 32], file_id: &[u8; 16], id: &[u8; SLOT_ID_SIZE]) -> Result<Bundle> {
+    let key = Derivation::new(secret.bytes(), salt).key(b"JAZMIN/1/slot");
+    let associated = [&file_id[..], &id[..]].concat();
+    let opened = crypto::open(&key, sealed, &associated).ok_or_else(|| Error::Key("Decryption failed - wrong key, or the file was changed".into()))?;
+    let malformed = || bad("A key slot is not valid JSON, or repeats a name in one object");
+    let bundle = std::str::from_utf8(&opened).ok().and_then(Json::parse_unique).ok_or_else(malformed)?;
+    let expires = match bundle.get("expires") {
+        None => None,
+        // Refused when it cannot be read: a key that expires must not open as one that does not.
+        Some(when) => Some(
+            when.as_str()
+                .and_then(parse_datetime)
+                .ok_or_else(|| bad("This key's expiry date is not valid"))?,
+        ),
+    };
+    Ok(Bundle {
+        header: secret_of(bundle.get("header").ok_or_else(|| bad("A key slot is malformed"))?)?,
+        owner: bundle.get("owner").map(secret_of).transpose()?,
+        partitions: secrets_of(&bundle, "partitions")?,
+        columns: secrets_of(&bundle, "columns")?,
+        expires,
+    })
+}
+
+/// Refuses a key that expires when its time has passed, or when the clock is more than five minutes behind the
+/// time the file was written (spec 7.7, checks 1 and 2).
+pub(crate) fn check_expiry(expires: i64, written: i64, now: i64) -> Result<()> {
+    if now > expires {
+        return Err(Error::AccessExpired(format!(
+            "Access for this key expired at {}",
+            crate::value::datetime_text(expires)
+        )));
+    }
+    if now < written.saturating_sub(CLOCK_TOLERANCE_MS) {
+        return Err(Error::AccessExpired(format!(
+            "The system clock ({}) is earlier than when this file was written ({}) - check the clock",
+            crate::value::datetime_text(now),
+            crate::value::datetime_text(written)
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(firsts: &[u8]) -> Vec<u8> {
+        let mut out = (firsts.len() as u32).to_le_bytes().to_vec();
+        for (n, first) in firsts.iter().enumerate() {
+            out.extend([*first; SLOT_ID_SIZE]);
+            out.extend((1000 * (n as u64 + 1)).to_le_bytes());
+            out.extend((50 + n as u32).to_le_bytes());
+            out.extend([n as u8; 32]);
+        }
+        out
+    }
+
+    #[test]
+    fn the_page_that_can_hold_a_slot() {
+        let pages = list(&[0x10, 0x40, 0x90]);
+        let find = |id: u8| key_slot_page(&pages, &[id; SLOT_ID_SIZE]).unwrap().map(|(n, r)| (n, r.offset, r.length));
+        assert_eq!(find(0x05), None); // below the first page
+        assert_eq!(find(0x10), Some((0, 1000, 50)));
+        assert_eq!(find(0x3f), Some((0, 1000, 50)));
+        assert_eq!(find(0x40), Some((1, 2000, 51)));
+        assert_eq!(find(0xff), Some((2, 3000, 52)));
+        assert_eq!(key_slot_page(&pages, &[0x40; 8]).unwrap().unwrap().1.digest, Some([1; 32]));
+        assert_eq!(key_slot_pages(&pages).unwrap().len(), 3);
+        assert_eq!(key_slot_page(&list(&[]), &[1; 8]).unwrap(), None);
+        // Cut short at any byte, or with a byte too many.
+        for cut in 0..pages.len() {
+            assert!(key_slot_page(&pages[..cut], &[0x40; 8]).is_err(), "{cut}");
+        }
+        assert!(key_slot_pages(&[&pages[..], &[0]].concat()).is_err());
+    }
+
+    fn page(slots: &[(u8, &[u8], bool)]) -> Vec<u8> {
+        let mut out = (slots.len() as u32).to_le_bytes().to_vec();
+        let mut offset = 0u32;
+        for (id, sealed, online) in slots {
+            out.extend([*id; SLOT_ID_SIZE]);
+            out.extend(offset.to_le_bytes());
+            out.extend((sealed.len() as u32 | if *online { ONLINE_SLOT } else { 0 }).to_le_bytes());
+            offset += sealed.len() as u32;
+        }
+        for (_, sealed, _) in slots {
+            out.extend(*sealed);
+        }
+        out
+    }
+
+    #[test]
+    fn a_slot_of_a_page() {
+        let slots = page(&[(0x10, b"first", false), (0x20, b"second!", true), (0x30, b"", false)]);
+        let find = |id: u8| key_slot(&slots, &[id; SLOT_ID_SIZE]).unwrap();
+        assert_eq!(find(0x10), Some((&b"first"[..], false)));
+        assert_eq!(find(0x20), Some((&b"second!"[..], true)));
+        assert_eq!(find(0x30), Some((&b""[..], false)));
+        assert_eq!(find(0x15), None);
+        assert_eq!(find(0x05), None);
+        assert_eq!(find(0x99), None);
+        // A slot that points past the end of its page, and a table longer than the page.
+        assert!(key_slot(&slots[..slots.len() - 1], &[0x20; 8]).is_err());
+        assert!(key_slot(&slots[..20], &[0x10; 8]).is_err());
+        assert!(key_slot(&[], &[0x10; 8]).is_err());
+    }
+
+    /// A fixture's signature section and what it signs, taken from the file by its trailer (spec 4.2).
+    fn signed_fixture(name: &str) -> (Vec<u8>, Vec<u8>) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name);
+        let file = std::fs::read(path).unwrap();
+        let trailer = &file[file.len() - 44..];
+        let section = |at: usize| {
+            let (offset, length) = (u64_at(trailer, at) as usize, u32_at(trailer, at + 8) as usize);
+            &file[offset..offset + length]
+        };
+        let mut file_id = [0u8; 16];
+        file_id.copy_from_slice(&file[8..24]);
+        (section(24)[16..].to_vec(), signed_message(&file_id, section(12), section(0)))
+    }
+
+    fn test_key(name: &str) -> AnyKey {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures/keys.json");
+        let keys = Json::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        crate::keys::parse_any_key(keys.get(name).and_then(Json::as_str).unwrap()).unwrap()
+    }
+
+    /// Spec 7.6.6, steps 1 and 2: a file is accepted only when the key that signed it is the owner's of the key it
+    /// is opened with, and the signature is right. Without the first, a key holder could write a file of their
+    /// own, sign it with a key of their own, and have the owner read it as the owner's.
+    #[test]
+    fn the_file_is_signed_by_the_owner_of_the_key() {
+        for file in ["js-access.jzm", "dotnet-access.jzm"] {
+            let (signature, message) = signed_fixture(file);
+            for name in ["key", "bob", "sally", "carol", "erin"] {
+                assert!(check_signature(&signature, &message, &test_key(name)).is_ok(), "{file} {name}");
+            }
+            // Another owner key, and an access key issued by another owner: not this file's.
+            let other = AnyKey::Master(Secret::new([7; 32]));
+            assert!(matches!(check_signature(&signature, &message, &other), Err(Error::Key(_))), "{file}");
+            let AnyKey::Access { secret, mut owner } = test_key("bob") else {
+                panic!("an access key")
+            };
+            owner[0] ^= 1;
+            let foreign = AnyKey::Access { secret, owner };
+            assert!(matches!(check_signature(&signature, &message, &foreign), Err(Error::Key(_))), "{file}");
+            // The right owner, and a message or a signature that was changed.
+            let mut changed = message.clone();
+            *changed.last_mut().unwrap() ^= 1;
+            assert!(
+                matches!(check_signature(&signature, &changed, &test_key("key")), Err(Error::Format(_))),
+                "{file}"
+            );
+            let mut changed = signature.clone();
+            *changed.last_mut().unwrap() ^= 1;
+            assert!(matches!(check_signature(&changed, &message, &test_key("bob")), Err(Error::Format(_))), "{file}");
+            assert!(
+                matches!(check_signature(&signature[1..], &message, &test_key("key")), Err(Error::Format(_))),
+                "{file}"
+            );
+            // A file signed with another key, however well: the base point of P-256 is a public key too.
+            let mut forged = signature.clone();
+            forged[..PUBLIC_KEY_SIZE].copy_from_slice(&[
+                0x04, 0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5, 0x63, 0xa4, 0x40, 0xf2, 0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33,
+                0xa0, 0xf4, 0xa1, 0x39, 0x45, 0xd8, 0x98, 0xc2, 0x96, 0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b, 0x8e, 0xe7, 0xeb, 0x4a, 0x7c, 0x0f, 0x9e,
+                0x16, 0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40, 0x68, 0x37, 0xbf, 0x51, 0xf5,
+            ]);
+            for name in ["key", "bob"] {
+                assert!(
+                    matches!(check_signature(&forged, &message, &test_key(name)), Err(Error::Key(_))),
+                    "{file} {name}"
+                );
+            }
+            // The check `verify()` makes again, by the key the file was opened with.
+            assert!(check_signed_by(&signature, &message, &signature[..PUBLIC_KEY_SIZE]).is_ok());
+            assert!(check_signed_by(&forged, &message, &signature[..PUBLIC_KEY_SIZE]).is_err());
+        }
+    }
+
+    #[test]
+    fn a_key_that_expires() {
+        let (written, expires) = (1_000_000_000_000, 2_000_000_000_000);
+        assert!(check_expiry(expires, written, 1_500_000_000_000).is_ok());
+        assert!(check_expiry(expires, written, expires).is_ok());
+        assert!(matches!(check_expiry(expires, written, expires + 1), Err(Error::AccessExpired(_))));
+        // The clock may be five minutes behind the time of writing, and no more.
+        assert!(check_expiry(expires, written, written - CLOCK_TOLERANCE_MS).is_ok());
+        assert!(matches!(
+            check_expiry(expires, written, written - CLOCK_TOLERANCE_MS - 1),
+            Err(Error::AccessExpired(_))
+        ));
+    }
+}

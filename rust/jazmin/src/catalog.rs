@@ -8,19 +8,45 @@ use crate::value::Type;
 /// Columns may be nested this many levels below their column (spec 5.4).
 const MAX_NESTING_DEPTH: usize = 64;
 
-/// Where a section is: its offset and its length, envelope included.
+/// The SHA-256 of a whole section, envelope included (spec 7.6.5).
+pub(crate) type Digest = [u8; 32];
+
+/// Where a section is: its offset and its length, envelope included. In an access-controlled file, also its digest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SectionRef {
     pub offset: u64,
     pub length: u32,
+    pub digest: Option<Digest>,
+}
+
+impl SectionRef {
+    pub(crate) fn at(offset: u64, length: u32) -> SectionRef {
+        SectionRef { offset, length, digest: None }
+    }
+}
+
+fn read_digest(bytes: &[u8]) -> Result<Digest> {
+    bytes.try_into().map_err(|_| bad("Catalog: a section digest is not 32 bytes"))
+}
+
+/// Digests stored one after the other, 32 bytes each: `count` of them, or none at all.
+fn read_digests(bytes: &[u8], count: usize) -> Result<Vec<Digest>> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if count.checked_mul(32) != Some(bytes.len()) {
+        return Err(bad("Catalog: section digests do not match their sections"));
+    }
+    Ok(bytes.as_chunks::<32>().0.to_vec())
 }
 
 fn read_ref(buf: &[u8]) -> Result<SectionRef> {
-    let mut r = SectionRef { offset: 0, length: 0 };
+    let mut r = SectionRef::at(0, 0);
     read_message(buf, |f, v| {
         match f {
             1 => r.offset = v.num()?,
             2 => r.length = v.num32()?,
+            3 => r.digest = Some(read_digest(v.bytes()?)?),
             _ => {}
         }
         Ok(())
@@ -243,7 +269,61 @@ pub(crate) struct Header {
     pub metadata: String,
     pub tables: Vec<TableDef>,
     pub files: Option<FilesInfo>,
+    /// An access-controlled file's sections that only its owner reads (spec 7.6.5).
+    pub access: Option<AccessInfo>,
     pub deltas: Vec<SectionRef>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AccessInfo {
+    pub owner_directory: Option<SectionRef>,
+    pub owner_catalog: Option<SectionRef>,
+}
+
+/// A table's entry in the owner catalog (spec 7.6.5): its indexes, and where its chunk map is.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct OwnerTable {
+    pub table: u64,
+    pub indexes: Vec<IndexRef>,
+    pub chunk_map: Option<SectionRef>,
+    pub chunk_map_appended: Option<SectionRef>,
+    pub chunk_map_segment: u64,
+}
+
+/// An `OwnerCatalog` section.
+pub(crate) fn decode_owner_catalog(buf: &[u8]) -> Result<Vec<OwnerTable>> {
+    let mut tables = Vec::new();
+    read_message(buf, |f, v| {
+        if f == 1 {
+            let mut t = OwnerTable::default();
+            read_message(v.bytes()?, |tf, tv| {
+                match tf {
+                    1 => t.table = tv.num()?,
+                    2 => t.indexes.push(read_index_ref(tv.bytes()?)?),
+                    3 => t.chunk_map = Some(read_ref(tv.bytes()?)?),
+                    4 => t.chunk_map_appended = Some(read_ref(tv.bytes()?)?),
+                    5 => t.chunk_map_segment = tv.num()?,
+                    _ => {}
+                }
+                Ok(())
+            })?;
+            tables.push(t);
+        }
+        Ok(())
+    })?;
+    Ok(tables)
+}
+
+/// A `ColumnDefinitions` section: the columns of a restricted column group (spec 7.6.5).
+pub(crate) fn decode_column_definitions(buf: &[u8]) -> Result<Vec<ColumnDef>> {
+    let mut columns = Vec::new();
+    read_message(buf, |f, v| {
+        if f == 1 {
+            columns.push(read_column(v.bytes()?, 0)?);
+        }
+        Ok(())
+    })?;
+    Ok(columns)
 }
 
 /// The keyring of a file encrypted with a key or a password (spec 7.3): a random secret per group, empty when the
@@ -312,7 +392,16 @@ pub(crate) fn decode_header(buf: &[u8]) -> Result<Header> {
                 h.files = Some(files);
             }
             10 => {
-                v.bytes()?; // access: shared files
+                let mut access = AccessInfo::default();
+                read_message(v.bytes()?, |af, av| {
+                    match af {
+                        1 => access.owner_directory = Some(read_ref(av.bytes()?)?),
+                        2 => access.owner_catalog = Some(read_ref(av.bytes()?)?),
+                        _ => {}
+                    }
+                    Ok(())
+                })?;
+                h.access = Some(access);
             }
             11 => h.deltas.push(read_ref(v.bytes()?)?),
             _ => {}
@@ -426,6 +515,8 @@ pub(crate) struct ChunkDirectory {
     /// One part per column group per chunk, chunk by chunk.
     pub offsets: Vec<u64>,
     pub lengths: Vec<u32>,
+    /// Each part's digest, in an access-controlled file; empty otherwise.
+    pub digests: Vec<Digest>,
     /// The segment's statistics blocks (spec 6.4).
     pub statistics: Vec<StatisticsBlock>,
 }
@@ -435,6 +526,7 @@ pub(crate) fn decode_chunk_directory(buf: &[u8], group_count: usize) -> Result<C
     let mut d = ChunkDirectory::default();
     let mut row_counts = Vec::new();
     let mut lengths = Vec::new();
+    let mut digests: &[u8] = &[];
     read_message(buf, |f, v| {
         match f {
             1 => v.packed(&mut d.ordinals)?,
@@ -442,9 +534,7 @@ pub(crate) fn decode_chunk_directory(buf: &[u8], group_count: usize) -> Result<C
             3 => v.packed(&mut row_counts)?,
             4 => v.packed(&mut d.offsets)?,
             5 => v.packed(&mut lengths)?,
-            6 => {
-                v.bytes()?; // part digests: shared files
-            }
+            6 => digests = v.bytes()?,
             7 => {
                 let mut section = None;
                 let mut columns = Vec::new();
@@ -475,6 +565,7 @@ pub(crate) fn decode_chunk_directory(buf: &[u8], group_count: usize) -> Result<C
     }
     d.row_counts = all_u32(row_counts)?;
     d.lengths = all_u32(lengths)?;
+    d.digests = read_digests(digests, d.offsets.len())?;
     Ok(d)
 }
 
@@ -494,15 +585,14 @@ pub(crate) fn decode_index_directory(buf: &[u8]) -> Result<IndexDirectory> {
     let mut offsets = Vec::new();
     let mut lengths = Vec::new();
     let mut nulls = None;
+    let mut digests: &[u8] = &[];
     read_message(buf, |f, v| {
         match f {
             1 => first_keys.push(v.bytes()?.to_vec()),
             2 => v.packed(&mut counts)?,
             3 => v.packed(&mut offsets)?,
             4 => v.packed(&mut lengths)?,
-            5 => {
-                v.bytes()?; // page digests: shared files
-            }
+            5 => digests = v.bytes()?,
             6 => nulls = Some(read_ref(v.bytes()?)?),
             _ => {}
         }
@@ -517,8 +607,14 @@ pub(crate) fn decode_index_directory(buf: &[u8]) -> Result<IndexDirectory> {
         return Err(bad("Catalog: value out of range"));
     }
     let lengths = all_u32(lengths)?;
+    let digests = read_digests(digests, firsts)?;
+    let pages = offsets.iter().zip(lengths).enumerate().map(|(n, (&offset, length))| SectionRef {
+        offset,
+        length,
+        digest: digests.get(n).copied(),
+    });
     Ok(IndexDirectory {
-        pages: offsets.iter().zip(lengths).map(|(&offset, length)| SectionRef { offset, length }).collect(),
+        pages: pages.collect(),
         first_keys,
         entry_counts: counts,
         nulls,

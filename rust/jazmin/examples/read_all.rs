@@ -1,4 +1,5 @@
-//! Reads every row of every table of a file, one chunk in memory at a time, then checks the whole file.
+//! Reads every row of every table of a file, one chunk in memory at a time, then checks the whole file. With an
+//! access key (`jza1-...`) it reads the rows and columns the key was granted; only the owner key checks the file.
 //!
 //! ```text
 //! cargo run --release --example read_all -- people.jzm
@@ -13,7 +14,7 @@
 
 use std::time::Instant;
 
-use jazmin::{Json, OpenOptions, Query, Reader};
+use jazmin::{Error, Json, OpenOptions, Query, Reader};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args().nth(1).ok_or("usage: read_all <file.jzm> [filter]")?;
@@ -38,19 +39,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
     }
     let read = started.elapsed();
-    let verified = reader.verify()?;
     println!(
         "opened in {} ms; {rows} rows, {values} values read in {} ms",
         opened.as_millis(),
         read.as_millis()
     );
-    println!(
-        "{} sections ({} bytes) checked by {} in {} ms",
-        verified.sections,
-        verified.bytes,
-        verified.checked_by.name(),
-        (started.elapsed() - read).as_millis()
-    );
+    match reader.verify() {
+        Ok(verified) => println!(
+            "{} sections ({} bytes) checked by {} in {} ms",
+            verified.sections,
+            verified.bytes,
+            verified.checked_by.name(),
+            (started.elapsed() - read).as_millis()
+        ),
+        // An access key cannot open the sections of other keys.
+        Err(Error::Validation(why)) => println!("not checked: {why}"),
+        Err(other) => return Err(other.into()),
+    }
     // Linux: the peak resident set size of this process.
     if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
         if let Some(line) = status.lines().find(|line| line.starts_with("VmHWM:")) {

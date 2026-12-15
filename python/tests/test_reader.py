@@ -102,6 +102,35 @@ class Opening(unittest.TestCase):
     def test_every_error_of_the_library_is_a_jazmin_error(self):
         for kind in (jazmin.JazminFormatError, jazmin.JazminKeyError, jazmin.JazminValidationError, jazmin.JazminUnsupportedError):
             self.assertTrue(issubclass(kind, jazmin.JazminError))
+        # A key that needs an unlock token, and a key that has expired, are key errors of their own kind.
+        for kind in (jazmin.JazminUnlockRequiredError, jazmin.JazminAccessExpiredError):
+            self.assertTrue(issubclass(kind, jazmin.JazminKeyError))
+
+    def test_a_shared_file_gives_each_key_what_it_was_granted(self):
+        # Spec 7.6: Bob's key has the rows of country ZA, without the columns balance and blob; Sally's has BW and NA,
+        # with every column; the owner key has everything; Carol's is an online key.
+        shared = FIXTURES / "js-access.jzm"
+        with jazmin.open(shared, key=SECRETS["key"]) as owner:
+            self.assertEqual((owner.row_count, len(owner.columns)), (500, 9))
+            self.assertEqual(owner.verify()["checked_by"], "signature")
+            everything = list(owner)
+        with jazmin.open(shared, key=SECRETS["bob"]) as bob:
+            self.assertEqual(bob.row_count, 80)
+            self.assertEqual([c["name"] for c in bob.columns], ["id", "name", "country", "score", "joined", "active", "extra"])
+            rows = list(bob)
+            self.assertEqual(rows, [{k: v for k, v in r.items() if k not in ("balance", "blob")} for r in everything if r["country"] == "ZA"])
+            self.assertEqual(bob.count({"score": {"gte": 50}}), sum(1 for r in rows if r["score"] is not None and r["score"] >= 50))
+            # A column the key cannot see is an unknown column, and only the owner checks the whole file.
+            with self.assertRaises(jazmin.JazminValidationError):
+                bob.count({"balance": {"gt": 1}})
+            with self.assertRaises(jazmin.JazminValidationError):
+                bob.verify()
+        with jazmin.open(shared, key=SECRETS["sally"]) as sally:
+            self.assertEqual(list(sally), [r for r in everything if r["country"] in ("BW", "NA")])
+        with self.assertRaises(jazmin.JazminUnlockRequiredError):
+            jazmin.open(shared, key=SECRETS["carol"])
+        with self.assertRaises(jazmin.JazminKeyError):
+            jazmin.open(shared)
         self.assertTrue(issubclass(jazmin.JazminError, Exception))
 
     def test_a_secret_is_not_in_an_error_or_a_repr(self):

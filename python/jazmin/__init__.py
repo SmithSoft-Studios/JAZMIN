@@ -10,9 +10,11 @@ The reading is done by the same Rust core as the other new languages (https://ja
 """
 
 from ._core import (
+    JazminAccessExpiredError,
     JazminError,
     JazminFormatError,
     JazminKeyError,
+    JazminUnlockRequiredError,
     JazminUnsupportedError,
     JazminValidationError,
     Reader,
@@ -22,9 +24,11 @@ from ._core import (
 )
 
 __all__ = [
+    "JazminAccessExpiredError",
     "JazminError",
     "JazminFormatError",
     "JazminKeyError",
+    "JazminUnlockRequiredError",
     "JazminUnsupportedError",
     "JazminValidationError",
     "Reader",

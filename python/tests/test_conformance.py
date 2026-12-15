@@ -17,13 +17,15 @@ import jazmin
 SPEC = Path(__file__).resolve().parents[2] / "spec"
 
 # The levels of the suite this package passes.
-LEVELS = ["plain", "query", "encrypted"]
+LEVELS = ["plain", "query", "encrypted", "shared"]
 # The levels it does not pass yet.
-NOT_YET = ["shared"]
+NOT_YET = []
 
 KINDS = {
     jazmin.JazminFormatError: "format",
     jazmin.JazminKeyError: "key",
+    jazmin.JazminUnlockRequiredError: "unlock-required",
+    jazmin.JazminAccessExpiredError: "access-expired",
     jazmin.JazminValidationError: "validation",
     jazmin.JazminUnsupportedError: "unsupported",
 }
