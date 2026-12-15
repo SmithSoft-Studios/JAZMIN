@@ -27,6 +27,9 @@ its releases are under "Python package" headings.
   `JazminAccessExpiredError` and `JazminUnlockRequiredError` (both are `JazminKeyError`). Not yet: online keys
   (unlock tokens), masked columns (hidden), and the record of a key's last use. Not in Python package 0.1.0; no
   file-format change, and the JavaScript and .NET libraries are unchanged.
+- **Spec: clarifications for access-controlled files** (7.6.6, 7.7), found by writing the Rust reader from the
+  document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
+  whole-file check. No file or library changes.
 ### Fixed
 - **.NET: `Verify()` passed a file whose package settings cannot be read (#339).** A file whose package settings repeat
   a name in one object read its rows and passed `Verify()`, and failed only when the settings were asked for. The

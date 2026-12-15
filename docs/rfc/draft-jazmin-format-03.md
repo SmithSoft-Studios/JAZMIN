@@ -1511,18 +1511,34 @@ covers the whole file.
 3. Find the page that can hold the key's slot in the key-slot list (binary
    search), read it and verify it against its digest; then find the slot in
    the page (binary search). If there is none, fail with "not granted".
-   Unseal it (7.7) and decrypt the header.
+   Unseal it (7.7) and decrypt the header. A slot marked online cannot be
+   unsealed without its unlock token (7.7): a reader that has none fails
+   with "unlock required", before the bundle, and so its `expires`, can be
+   read.
 4. For each table, find the key's partitions (their ids are in the bundle)
    in the header's partitions and the partition table (6.3), and add the
    segments that deltas list for them. Read only their directory segments,
-   and the definitions of the granted column groups. The owner reads a
+   and the definitions of the granted column groups. A column group is
+   granted when the bundle's `columns` has its secret; this holds for the
+   default group `*` too, which a key may be without. The owner reads a
    partition's directory segments when a query needs that partition; with a
    chunk map (7.6.5), an index lookup needs only the partitions holding the
    rows it names.
 5. Apply what the key may see. Readers MUST NOT return other partitions'
    rows or other groups' columns, and SHOULD report how many rows are
    hidden. A filter or projection naming a column the key cannot see MUST
-   fail as if the column did not exist.
+   fail as if the column did not exist. Row ids are the table's, whatever
+   the key: a request for one row by its id, when the row is in a partition
+   the key cannot read, MUST fail with a key error, and MUST NOT say
+   whether the row exists.
+
+**Checking a whole file.** Only the owner key opens every section, so only
+it can check a whole file: the signature again, then every section the
+catalog names against its digest. A reader that offers such a check MUST
+refuse it for an access key, as a request that is wrong, not as damage. The
+signature section is in no digest and its envelope's reserved bytes (4.3)
+are not in its CRC-32, so the check MUST refuse a signature section whose
+reserved bytes are not 0.
 
 #### 7.6.7. Authority
 
@@ -1624,6 +1640,11 @@ token, or both: the locks of 6.8.1.
 
 A grant MAY carry an expiry and a mode. These live in the owner directory;
 the access bundle carries `expires` and, for online grants, `online: true`.
+`expires` is a date and time as text, in the form of [RFC3339] with `Z` or
+an offset; writers write UTC with milliseconds
+(`2099-01-01T00:00:00.000Z`). A reader MUST refuse to open a file with a
+bundle whose `expires` it cannot read (a format error): a key that expires
+must never open as one that does not.
 The owner directory also keeps an online grant's `share` (base64, 32 random
 bytes), which never goes into the bundle. Writers MUST omit grants whose
 expiry is not after the time of writing.
@@ -2513,6 +2534,14 @@ indexes, embedded files) written by both reference implementations.
   an absent key. The writers always wrote it so; the readers of releases
   1.0 to 1.4 refused such an index ("Index page has no first key") when the
   smallest indexed text was empty. Files need no change.
+- **Since format 1.0, clarifications (7.6.6, 7.7), found by writing a third
+  reader from this document:** the form of a bundle's `expires`, and that
+  one a reader cannot read is refused; the default column group `*` is
+  granted like any other; an online slot is refused before its bundle is
+  read; one row asked for by its id in a partition the key cannot read is a
+  key error; a whole-file check is the owner's, and refuses reserved bytes
+  in the signature section's envelope. No library's behaviour changes, and
+  files need no change.
 - **Since format 1.0, a clarification (7.9):** a sender's partitions and
   columns are checked against the table the document edits. The libraries of
   releases 1.4 to 1.6.0 checked them against the file's first table, so in a
