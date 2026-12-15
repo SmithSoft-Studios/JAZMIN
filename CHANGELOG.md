@@ -7,12 +7,13 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 279 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 322 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (56
   cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
-  expires, and what does not open such a file). Both libraries run every case on every build. No code or file-format
+  expires, and what does not open such a file) and the first part of `files` (43 cases: the embedded files a key
+  sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
   change.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
   format, which the Python package and later languages will be built on. It reads

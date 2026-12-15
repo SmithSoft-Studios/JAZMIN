@@ -211,7 +211,8 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
             reader.verify()?;
             Json::Object(Vec::new())
         }
-        op => panic!("Unknown op {op}"),
+        // An operation of a level this library does not claim: its cases fail in the progress report.
+        op => return Err(Error::Unsupported(format!("This library has no '{op}' yet"))),
     })
 }
 

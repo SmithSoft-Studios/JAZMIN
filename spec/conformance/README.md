@@ -31,9 +31,9 @@ An implementation claims levels. It passes a level when it passes every case in 
 | `query` | Filters: every operator, counts, paging, filters on lists and objects, filters a reader must refuse | 8, 9 |
 | `encrypted` | Files with a key or a password; what does not open them | 7.1-7.5 |
 | `shared` | Access-controlled files: the owner key, and access keys that see some partitions and column groups; a key that expires; what does not open them. **First part:** unlock tokens, expired keys, masked columns and submission keys are to come | 7.6, 7.7 |
+| `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. **First part:** package settings, export shapes, what viewers may do with a file, and locked files are to come | 6.8 |
 
-Levels to come, in the same form: `files` (embedded files, package settings, export shapes), `signed` (publisher
-signatures, spec 6.9) and the writing levels.
+Levels to come, in the same form: `signed` (publisher signatures, spec 6.9) and the writing levels.
 
 ## A case file
 
@@ -80,6 +80,9 @@ All keys in `fixtures` are made up and published on purpose.
 | `get` | `row`: a row number, from 0 | `row`: that row |
 | `verify` | | `verify.checkedBy`: how the whole file was checked: `checksum` (a file with no key), `encryption`, or `signature` (an access-controlled file, by its owner). With an access key it is a `validation` error: only the owner can open every section |
 | `read-all` | | `{}`: every table was described and read to its last row, and the whole file was checked |
+| `files` | | `files`: the embedded files the key sees (spec 6.8), sorted by `path` as text: each `path`, `type` (its media type), `size` in bytes and `sha256` (lower-case hex) |
+| `read-file` | `path` | `file`: the `size` and `sha256` of the bytes that were read. Work both out from the bytes: do not copy them from the list |
+| `read-file-range` | `path`, `start`, `end` (left out: the end of the file) | `bytes`: bytes `start` up to, not including, `end`, as base64. An `end` past the end of the file means the end of the file; a `start` past it is a `validation` error |
 
 - **`select`** names the columns to return. A row then has those columns only.
 - **`offset`** and **`limit`** count the rows that match, after deleted rows are left out.
@@ -113,7 +116,7 @@ Exactly one of these is in `expect`:
 
 | `expect` | The case passes when |
 |---|---|
-| a result (`rows`, `row`, `count`, `describe`, `verify`, or `{}`) | The operation gives exactly this |
+| a result (`rows`, `row`, `count`, `describe`, `verify`, `files`, `file`, `bytes`, or `{}`) | The operation gives exactly this |
 | `{ "error": "<kind>" }` | Opening the file or the operation is refused with an error of this kind |
 | `{ "errorIfAny": "<kind>" }` | The operation ends without an error, **or** is refused with an error of this kind. Any other error, a hang or a crash fails the case. Used for damaged files that a reader may or may not notice (below) |
 
@@ -123,7 +126,7 @@ Exactly one of these is in `expect`:
 |---|---|---|---|
 | `format` | The file is damaged or is not a JAZMIN file | `JazminFormatError` | `JazminFormatException` |
 | `key` | No key, the wrong key or the wrong kind of key | `JazminKeyError` | `JazminKeyException` |
-| `validation` | The request is wrong: an unknown column, table or operator, a row number out of range. With an access key, a column the key cannot see is an unknown column | `JazminValidationError` | `JazminValidationException` |
+| `validation` | The request is wrong: an unknown column, table or operator, a row number out of range, a path the file does not have. With an access key, a column the key cannot see is an unknown column, and an embedded file it was not granted is a path the file does not have | `JazminValidationError` | `JazminValidationException` |
 | `unlock-required` | The key is an online key and no unlock token was given (spec 7.7) | `JazminUnlockRequiredError` | `JazminUnlockRequiredException` |
 
 The levels to come add `access-expired`, `file-locked` and `submission-rejected`.

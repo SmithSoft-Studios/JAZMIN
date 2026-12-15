@@ -364,6 +364,50 @@ group('shared', 'layouts', 'Access-controlled files in the other layouts: rows r
   add('tables-verify', ['6.2', '7.6.4'], both('tables-access'), { op: 'verify' }, { open: owner });
 });
 
+// ---- level: files ----
+
+const WITH_FILES = [...both('files-key'), 'browser-files-key.jzm'];
+const SHARED_FILES = both('files-access');
+const BLOCK = 256 * 1024; // the reference writers' block size: docs/za.bin (600,000 bytes) is three blocks
+
+group('files', 'embedded', 'Embedded files (spec 6.8) in a file with a key: the list, each file whole (its length and SHA-256 are '
+  + 'worked out from the bytes read), and parts of a file, which a reader takes from the blocks that hold them. Two paths with '
+  + 'the same bytes are stored once.', (add) => {
+  const open = { key: KEY };
+  add('list', ['6.8'], WITH_FILES, { op: 'files' }, { open });
+  for (const [id, file] of [['a-small-file', 'index.html'], ['a-file-of-three-blocks', 'docs/za.bin'], ['the-same-bytes-by-another-path', 'docs/shared.bin'],
+    ['a-file-in-a-named-group', 'img/logo.svg'], ['an-empty-file', 'empty.txt']]) {
+    add(`read-${id}`, ['6.8'], WITH_FILES, { op: 'read-file', path: file }, { open });
+  }
+  add('range-at-the-start', ['6.8'], WITH_FILES, { op: 'read-file-range', path: 'docs/za.bin', start: 0, end: 16 }, { open });
+  add('range-across-two-blocks', ['6.8'], WITH_FILES, { op: 'read-file-range', path: 'docs/za.bin', start: BLOCK - 8, end: BLOCK + 8 }, { open });
+  add('range-to-the-end', ['6.8'], WITH_FILES, { op: 'read-file-range', path: 'docs/za.bin', start: 600_000 - 12 }, { open });
+  add('range-past-the-end', ['6.8'], WITH_FILES, { op: 'read-file-range', path: 'docs/za.bin', start: 600_000 - 4, end: 700_000 }, { open });
+  add('range-of-nothing', ['6.8'], WITH_FILES, { op: 'read-file-range', path: 'index.html', start: 5, end: 5 }, { open });
+  add('range-of-a-small-file', ['6.8'], WITH_FILES, { op: 'read-file-range', path: 'index.html', start: 4, end: 10 }, { open });
+  add('range-that-starts-past-the-end', ['6.8'], WITH_FILES, { op: 'read-file-range', path: 'index.html', start: 1000 }, { open });
+  add('a-path-the-file-does-not-have', ['6.8'], WITH_FILES, { op: 'read-file', path: 'docs/none.bin' }, { open });
+  add('a-file-without-embedded-files', ['6.8'], both('key'), { op: 'files' }, { open });
+  add('rows-beside-the-files', ['6.8'], WITH_FILES, { op: 'rows' }, { open, rows: 'dataset' });
+  add('verify', ['6.8'], WITH_FILES, { op: 'verify' }, { open });
+  add('without-a-key', ['7.5'], WITH_FILES, { op: 'files' });
+});
+
+group('files', 'shared', 'Embedded files in an access-controlled file (spec 6.8, 7.6): a file with no group is for every key; a '
+  + 'file in a group is for the keys granted that group, which is a partition (a key granted its rows) or a named file group. '
+  + 'A file a key was not granted is, to that key, not there.', (add) => {
+  for (const [who, key] of [['owner', KEY], ['bob', BOB], ['sally', SALLY], ['erin', ERIN]]) {
+    const open = { key };
+    add(`${who}-list`, ['6.8', '7.6.6'], SHARED_FILES, { op: 'files' }, { open });
+    for (const [id, file] of [['for-every-key', 'index.html'], ['of-partition-za', 'docs/za.bin'], ['of-partitions-bw-and-na', 'docs/shared.bin'],
+      ['of-the-group-template', 'img/logo.svg']]) {
+      add(`${who}-reads-the-file-${id}`, ['6.8', '7.6.6'], SHARED_FILES, { op: 'read-file', path: file }, { open });
+    }
+    add(`${who}-range`, ['6.8', '7.6.6'], SHARED_FILES, { op: 'read-file-range', path: 'docs/za.bin', start: BLOCK - 8, end: BLOCK + 8 }, { open });
+  }
+  add('online-key-without-its-token', ['7.7'], SHARED_FILES, { op: 'files' }, { open: { key: CAROL } });
+});
+
 // ---- write the files ----
 
 const sets = new Map(); // name -> rows written under spec/conformance/rows
