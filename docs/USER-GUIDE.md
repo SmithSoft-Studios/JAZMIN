@@ -6133,6 +6133,20 @@ for a part of a large one. With an access key, `files` lists the files that key 
 raises `JazminValidationError`, as a path the file does not have. A locked file (section 19.6) raises
 `JazminUnsupportedError`: Python cannot unlock one yet.
 
+**Package settings and actions** (section 19; from the release after 0.2.0). `reader.package` is the file's
+package settings as a dict (`entry`, `title`, `pages` and so on), or `None` for a file with none; every key reads
+them. Each entry of `reader.files` also has `actions`, what viewers may do with the file:
+
+```python
+with jazmin.open("report.jzm", key=key_text) as reader:
+    reader.package                 # {'entry': 'index.html', 'title': 'Report', ...} or None
+    for f in reader.files:
+        f["actions"]               # {'save': False} : everything but saving it; {} : everything
+```
+
+An action that is not in the dict is allowed. Actions steer viewers; they do not stop the library:
+`read_file` reads any file the key sees.
+
 ### 27.6 Errors
 
 | Exception | When |

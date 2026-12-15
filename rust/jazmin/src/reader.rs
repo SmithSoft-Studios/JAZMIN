@@ -518,6 +518,28 @@ impl Reader {
         Ok(self.inner.file_index()?.list())
     }
 
+    /// The file's package settings (spec 6.8), a JSON object as the file holds it: what a viewer shows and how
+    /// (`entry`, `title`, `pages`, page settings for PDFs and more). `None` for a file with none. They are in the
+    /// header, so every key reads them. A file whose grants limit what keys send back keeps its edit settings as
+    /// `editByKey` (spec 7.9.1): they are given here as `edit`, as in a file without limits.
+    pub fn package(&self) -> Result<Option<Json>> {
+        let Some(files) = &self.inner.header.files else { return Ok(None) };
+        if files.package.is_empty() {
+            return Ok(None);
+        }
+        let unreadable = || bad("Package settings are not valid JSON, or repeat a name in one object");
+        let Json::Object(mut settings) = Json::parse_unique(&files.package).ok_or_else(unreadable)? else {
+            return Err(bad("Package settings are not a JSON object"));
+        };
+        if let Some(at) = settings.iter().position(|(name, _)| name == "editByKey") {
+            let (_, by_key) = settings.remove(at);
+            if !settings.iter().any(|(name, _)| name == "edit") {
+                settings.push(("edit".into(), by_key));
+            }
+        }
+        Ok(Some(Json::Object(settings)))
+    }
+
     /// A whole embedded file, checked against its SHA-256. A path the key does not see is [`Error::Validation`],
     /// as a path the file does not have. The file is held in memory whole: for a part of a large file use
     /// [`Reader::read_file_range`].

@@ -19,7 +19,7 @@ implementation runs against the shared fixtures.
 | `query`: every filter operator | 136 | **passes all** |
 | `encrypted`: a key or a password | 23 | **passes all** |
 | `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire | 76 | **passes all** |
-| `files` (the first part): embedded files, listed and read whole or in part | 45 | **passes all** |
+| `files` (the first part): embedded files, listed and read whole or in part; package settings and actions | 62 | **passes all** |
 
 What this version does not handle is refused with an error that says so (`Error::Unsupported`), never answered
 wrongly.
@@ -48,9 +48,14 @@ chunk map.
 `read_file(path)` gives one whole, checked against its SHA-256; `read_file_range(path, start, end)` gives a part
 and reads only the blocks that hold it. In an access-controlled file a key sees the files with no group and those
 of the groups it was granted; any other file is, to that key, a path that is not there (`Error::Validation`), and
-each block is checked against its digest. `verify()` checks every embedded file's blocks. Not done yet: a locked
-file (spec 6.8.1) is `Error::Unsupported`; there are no calls for the package settings, saved export shapes, or what
-viewers may do with a file; and a whole file is given in memory, not as a stream.
+each block is checked against its digest. `verify()` checks every embedded file's blocks.
+
+`reader.package()` gives the file's package settings, a JSON object as the file holds it (settings stored as
+`editByKey`, spec 7.9.1, are given as `edit`), or `None`. Each file in `reader.files()` has `actions`: what viewers
+may do with it, as a reader takes them (the actions it knows, of the right types; page settings it does not know
+count as allowed; a file seen through two file groups may do what either allows). Not done yet: a locked file
+(spec 6.8.1) is `Error::Unsupported`; there are no calls for saved export shapes; and a whole file is given in
+memory, not as a stream.
 
 **A filter reads only the chunks that may hold its rows.** Each chunk of a table keeps the lowest and highest value
 and the number of nulls of every column (spec 6.4). A chunk whose figures show that no row can match is passed over

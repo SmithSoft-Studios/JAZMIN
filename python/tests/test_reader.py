@@ -227,6 +227,27 @@ class Opening(unittest.TestCase):
                 with self.assertRaises(TypeError):
                     use("erin", start, not_a_folder)
 
+    def test_package_settings_and_what_viewers_may_do_with_a_file(self):
+        # Spec 6.8: the settings are in the header, so every key reads them; actions steer viewers, not the library.
+        with jazmin.open(FIXTURES / "js-document-key.jzm", key=SECRETS["key"]) as reader:
+            self.assertEqual(reader.package, {"entry": "index.html", "title": "Document", "pdf": {"format": "Letter", "landscape": True, "scale": 0.9}})
+            actions = {f["path"]: f["actions"] for f in reader.files}
+            self.assertEqual(actions["data.csv"], {"open": False, "save": False})
+            self.assertEqual(actions["index.html"], {"print": False, "pdf": {"format": "A5", "margin": {"top": "12mm"}}})
+            self.assertEqual(actions["logo.svg"], {})
+            self.assertEqual(len(reader.read_file("data.csv")), 8)  # read whatever its actions say
+            reader.package["title"] = "changed"  # a copy: the reader's own is not changed
+            self.assertEqual(reader.package["title"], "Document")
+        with jazmin.open(FIXTURES / "js-files-access.jzm", key=SECRETS["bob"]) as bob:
+            self.assertEqual(bob.package, {"entry": "index.html", "title": "Interop"})
+        with jazmin.open(PLAIN) as reader:
+            self.assertIsNone(reader.package)
+            self.assertEqual(reader.files, [])
+        # A file whose grants limit what keys send back keeps its edit settings per key: given as edit.
+        with jazmin.open(FIXTURES / "edit-limits" / "js-edit-limits.jzm", key=SECRETS["sally"]) as sally:
+            self.assertEqual(sally.package["edit"]["key"], ["ack"])
+            self.assertNotIn("editByKey", sally.package)
+
     def test_a_secret_is_not_in_an_error_or_a_repr(self):
         wrong = "jzk1-" + "A" * 47
         with self.assertRaises(jazmin.JazminKeyError) as raised:

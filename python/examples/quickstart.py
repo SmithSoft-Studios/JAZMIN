@@ -84,6 +84,7 @@ with jazmin.open(FIXTURES / "js-access.jzm", key=SECRETS["carol"], unlock_token=
 
 print("11. Embedded files: other files kept in the same file, listed and read whole or in part")
 with jazmin.open(FIXTURES / "js-files-key.jzm", key=SECRETS["key"]) as reader:
+    print("   package settings:", reader.package)
     for f in reader.files:
         print(f"   {f['path']}: {f['type']}, {f['size']} bytes")
     print("   index.html:", reader.read_file("index.html").decode("utf-8"))

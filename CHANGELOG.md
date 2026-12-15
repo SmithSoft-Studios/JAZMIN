@@ -7,12 +7,12 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 344 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 361 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (76
   cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
-  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (45 cases: the embedded files a key
+  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (62 cases: the package settings, what viewers may do with a file, the embedded files a key
   sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
   change.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
@@ -30,6 +30,14 @@ its releases are under "Python package" headings.
   cases for both, with the unlock tokens of the JavaScript-written fixtures in `spec/conformance/unlock-tokens.json`; the JavaScript and .NET
   libraries pass them unchanged. Not yet in the core: masked columns. No
   file-format change. Not in a Python release yet.
+- **Rust core and Python package: package settings, and what viewers may do with a file** (#337; spec 6.8).
+  `reader.package` in Python (`Reader::package()` in the core) gives a file's package settings as the file holds
+  them, or `None`; every key reads them. Each entry of `reader.files` has `actions`: what viewers may do with the
+  file (`open`, `save`, `print`, `image`, `list`, `pdf`), as a reader takes them. An action that is not there is
+  allowed; page settings a reader does not know count as allowed; a file seen through two file groups may do what
+  either allows. They steer viewers: the library reads a file whatever they say. The conformance suite gains 17
+  cases for both (operations `package` and `actions`), which the JavaScript and .NET libraries pass unchanged.
+  Not yet in the core: locked files and saved export shapes. No file-format change. Not in a Python release yet.
 - **Rust core and Python package: a key that expires records when it was last used** (#337; spec 7.7, check 3).
   The core checked a key's expiry against the clock, but kept no record, so a clock set back after the key was used
   went unnoticed. It now keeps the record the JavaScript and .NET libraries keep, in the same folder
