@@ -1,31 +1,25 @@
-# Name placeholders
+# Name placeholder
 
-Two empty packages that hold the name `jazmin` where a look-alike could otherwise be published before the real
+An empty package that holds the name `jazmin` where a look-alike could otherwise be published before the real
 package exists (see [docs/design/more-languages.md](../../docs/design/more-languages.md), decision 7, and #337):
 
 | Folder | Registry | Name | Version |
 |---|---|---|---|
-| `pypi/` | PyPI (Python) | `jazmin` | 0.0.0 |
 | `crates/jazmin/` | crates.io (Rust) | `jazmin` | 0.0.0 |
 
-Each says plainly, in its description and its README, that it is a placeholder with nothing to use yet, and links to
-the plan. Neither contains any code. Version 0.0.0 is used so that every real version number stays free.
+It says plainly, in its description and its README, that it is a placeholder with nothing to use yet, and links to
+the plan. It contains no code. Version 0.0.0 is used so that every real version number stays free.
 
-**Only the owner publishes them**, with the workflow [reserve-names.yml](../../.github/workflows/reserve-names.yml).
-A pull request that touches this folder only builds and checks both packages.
+PyPI had a placeholder too (`jazmin` 0.0.0). The real Python package replaced it with version 0.1.0, and its
+folder and upload job were removed.
+
+**Only the owner publishes it**, with the workflow [reserve-names.yml](../../.github/workflows/reserve-names.yml).
+A pull request that touches this folder only builds and checks the package.
 
 ## Publishing (owner)
 
-Both uploads run in the `registry-names` environment of this repository (Settings, Environments). Create it first
-and add yourself as a required reviewer, so that every upload waits for your approval.
-
-### PyPI: no key stored
-
-1. On pypi.org: Your account, Publishing, "Add a new pending publisher" (GitHub):
-   project name `jazmin`, owner `SmithSoft-Studios`, repository `JAZMIN`, workflow `reserve-names.yml`,
-   environment `registry-names`.
-2. On GitHub: Actions, "Reserve package names", Run workflow, branch `main`, registry `PyPI`. Approve the run.
-3. Check https://pypi.org/project/jazmin/.
+The upload runs in the `registry-names` environment of this repository (Settings, Environments), with the owner as
+a required reviewer, so that it waits for approval.
 
 ### crates.io: a key for one upload
 
@@ -36,9 +30,9 @@ crates.io can trust a workflow only for a crate that already exists, so the firs
 3. Actions, "Reserve package names", Run workflow, branch `main`, registry `crates.io`. Approve the run.
 4. Check https://crates.io/crates/jazmin, then **delete the secret and revoke the key on crates.io**.
 
-Running the workflow again does no harm: a registry that already has the name is skipped.
+Running the workflow again does no harm: if crates.io already has the name, nothing is published.
 
-## When the real packages come
+## When the real crate comes
 
-The real Python package and Rust crate are published under these names with a higher version, and this folder and
-the workflow are removed in the same change.
+The real Rust crate is published under this name with a higher version, and this folder and the workflow are
+removed in the same change.

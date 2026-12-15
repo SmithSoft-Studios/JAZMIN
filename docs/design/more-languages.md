@@ -297,4 +297,5 @@ comparison of the crates: see it below.
    Reserving is the owner's action on each index.
    **Decided (owner, 2026-12-14): reserve now.** The two placeholders (version 0.0.0, no code) are in
    [packaging/name-placeholders](../../packaging/name-placeholders/README.md); the owner uploads them.
+   The PyPI placeholder was removed once the real package was published (0.1.0, 2026-12-15).
 8. **A read-only first Python release** is acceptable? Recommended: reading is what analysts need first.
