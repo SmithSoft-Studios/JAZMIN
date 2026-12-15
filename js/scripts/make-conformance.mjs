@@ -504,6 +504,10 @@ group('files', 'settings', 'What a file says to viewers (spec 6.8): its package 
   add('actions-of-a-file-that-is-not-there', ['6.8'], DOCUMENT, { op: 'actions', path: 'nothing.txt' }, { open });
   add('actions-none-given-in-a-shared-file', ['6.8', '7.6.6'], SHARED_FILES, { op: 'actions', path: 'index.html' }, { open: { key: BOB } });
   add('actions-of-a-file-the-key-was-not-granted', ['6.8', '7.6.6'], SHARED_FILES, { op: 'actions', path: 'docs/shared.bin' }, { open: { key: BOB } });
+  // Settings that are valid JSON and not an object: the file is damaged. Its rows read (plain/damaged).
+  const NOT_AN_OBJECT = ['damaged/package-not-an-object.jzm'];
+  add('package-that-is-not-an-object', ['6.8', '11'], NOT_AN_OBJECT, { op: 'package' });
+  add('package-that-is-not-an-object-fails-the-check', ['6.8', '11'], NOT_AN_OBJECT, { op: 'verify' });
   add('files-are-read-whatever-the-actions-say', ['6.8'], DOCUMENT, { op: 'read-file', path: 'data.csv' }, { open });
 });
 

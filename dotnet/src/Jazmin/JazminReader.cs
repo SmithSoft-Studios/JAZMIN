@@ -1771,7 +1771,9 @@ public sealed class JazminReader : IDisposable, IIndexProvider
         }
     }
 
-    private JsonObject? PackageJson => _header.Files is { Package.Length: > 0 } files ? Values.ParseJson(files.Package, "Package settings", uniqueNames: true) as JsonObject : null;
+    /// <summary>The package settings as the file holds them. Spec 6.8: a JSON object; any other JSON value is damage.</summary>
+    private JsonObject? PackageJson => _header.Files is not { Package.Length: > 0 } files ? null
+        : Values.ParseJson(files.Package, "Package settings", uniqueNames: true) as JsonObject ?? throw new JazminFormatException("Package settings are not a JSON object");
 
     /// <summary>Settings for viewers that render the embedded files, or null.</summary>
     public JazminPackage? Package => EmbeddedFiles.PackageFrom(PackageJson);

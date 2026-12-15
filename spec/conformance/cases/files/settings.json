@@ -18,6 +18,8 @@
     {"id":"files/settings/actions-of-a-file-that-is-not-there","spec":["6.8"],"files":["js-document-key.jzm","dotnet-document-key.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/key"}},"do":{"op":"actions","path":"nothing.txt"},"expect":{"error":"validation"}},
     {"id":"files/settings/actions-none-given-in-a-shared-file","spec":["6.8","7.6.6"],"files":["js-files-access.jzm","dotnet-files-access.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/bob"}},"do":{"op":"actions","path":"index.html"},"expect":{"actions":{}}},
     {"id":"files/settings/actions-of-a-file-the-key-was-not-granted","spec":["6.8","7.6.6"],"files":["js-files-access.jzm","dotnet-files-access.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/bob"}},"do":{"op":"actions","path":"docs/shared.bin"},"expect":{"error":"validation"}},
+    {"id":"files/settings/package-that-is-not-an-object","spec":["6.8","11"],"files":["damaged/package-not-an-object.jzm"],"do":{"op":"package"},"expect":{"error":"format"}},
+    {"id":"files/settings/package-that-is-not-an-object-fails-the-check","spec":["6.8","11"],"files":["damaged/package-not-an-object.jzm"],"do":{"op":"verify"},"expect":{"error":"format"}},
     {"id":"files/settings/files-are-read-whatever-the-actions-say","spec":["6.8"],"files":["js-document-key.jzm","dotnet-document-key.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/key"}},"do":{"op":"read-file","path":"data.csv"},"expect":{"file":{"size":8,"sha256":"492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470"}}}
   ]
 }

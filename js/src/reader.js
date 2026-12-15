@@ -1831,8 +1831,12 @@ export class JazminReader {
   }
 
   #rawPackage() {
-    const settings = this.#header.files?.package;
-    return settings ? parseJsonText(settings, 'Package settings', true) : undefined;
+    const text = this.#header.files?.package;
+    if (!text) return undefined;
+    const settings = parseJsonText(text, 'Package settings', true);
+    // Spec 6.8: the settings are a JSON object. Any other JSON value is damage, as text that is not JSON is.
+    if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) throw new JazminFormatError('Package settings are not a JSON object');
+    return settings;
   }
 
   /** Whether the file's grants limit what keys send back (spec 7.9.1): its writer feature, or editByKey. Worked out once. */
@@ -3166,6 +3170,9 @@ export class JazminReader {
     this.#header.deltas.forEach((ref, i) => add(ref, `delta/${i}`, keyOf(KEYRING_GROUPS.data, `delta/${i}`)));
     const files = this.#header.files;
     if (files) {
+      // The package settings are stored with the header, so the header's own check passes whatever they hold: they
+      // are read here, so that settings no reader can use fail the check (spec 6.8).
+      this.#rawPackage();
       const suffix = files.segment ? `/${files.segment}` : '';
       for (const dir of files.directories) add(dir.section, `files/dir${suffix}`, keyOf(KEYRING_GROUPS.files, `files/dir${suffix}`));
       for (const content of this.#files().contents.values()) {

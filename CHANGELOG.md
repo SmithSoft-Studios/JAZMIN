@@ -7,18 +7,18 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 361 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 364 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (76
   cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
-  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (62 cases: the package settings, what viewers may do with a file, the embedded files a key
+  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (64 cases: the package settings, what viewers may do with a file, the embedded files a key
   sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
   change.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
   format, which the Python package and later languages will be built on. It reads
   files with no key and files encrypted with a key or a password, and passes the conformance suite's levels `plain`
-  (64 cases, damaged files included), `query` (136 cases: the whole filter language; a chunk whose statistics rule it out is not read, sorted indexes find the rows of a value, and trigram indexes find text inside a value) and
+  (65 cases, damaged files included), `query` (136 cases: the whole filter language; a chunk whose statistics rule it out is not read, sorted indexes find the rows of a value, and trigram indexes find text inside a value) and
   `encrypted` (23 cases). It also reads files shared with access keys and embedded files (the first parts of the
   levels `shared` and `files`; described under "Python package 0.2.0" below). Its cryptography is aws-lc-rs, not its own. Not published. The JavaScript and .NET libraries are unchanged and stay the reference.
 - **Rust core and Python package: online keys open a file with their unlock token** (#337; spec 7.7). An online
@@ -35,8 +35,8 @@ its releases are under "Python package" headings.
   them, or `None`; every key reads them. Each entry of `reader.files` has `actions`: what viewers may do with the
   file (`open`, `save`, `print`, `image`, `list`, `pdf`), as a reader takes them. An action that is not there is
   allowed; page settings a reader does not know count as allowed; a file seen through two file groups may do what
-  either allows. They steer viewers: the library reads a file whatever they say. The conformance suite gains 17
-  cases for both (operations `package` and `actions`), which the JavaScript and .NET libraries pass unchanged.
+  either allows. They steer viewers: the library reads a file whatever they say. The conformance suite gains 19
+  cases for both (operations `package` and `actions`), which the JavaScript and .NET libraries pass (two of them after the fix under "Fixed").
   Not yet in the core: locked files and saved export shapes. No file-format change. Not in a Python release yet.
 - **Rust core and Python package: a key that expires records when it was last used** (#337; spec 7.7, check 3).
   The core checked a key's expiry against the clock, but kept no record, so a clock set back after the key was used
@@ -48,6 +48,10 @@ its releases are under "Python package" headings.
   `access_state=` in Python choose another folder, or keep none. **Changed behaviour:** opening a file with a key
   that expires now writes one small file in that folder, and fails if it cannot be written. No file-format change;
   the JavaScript and .NET libraries are unchanged. Not in a Python release yet.
+- **Spec: package settings that are not a JSON object are damage** (6.8), found by writing the Rust reader from the
+  document. The spec said the settings are "a JSON object as text" but not what a reader does with other valid
+  JSON (an array, a number, `null`). Now: asking for the settings is a format error and the whole-file check
+  fails, as for settings that repeat a name (#339); the file's rows still read. See "Fixed" for the libraries.
 - **Spec: clarifications for time-limited access** (7.7), found the same way: the record of a key's last use (its
   name, its MAC, a record that cannot be read, when it is written, where it is kept), with a test vector; and what
   a reader does with an unlock token that is not one, is another file's, or comes with a key that needs none. No
@@ -56,6 +60,13 @@ its releases are under "Python package" headings.
   document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
   whole-file check. No file or library changes.
 ### Fixed
+- **JavaScript, .NET and the browser reader: package settings that are not a JSON object are damage** (#337; spec
+  6.8). For a file whose settings are valid JSON of another kind (an array, a number, `null`), `reader.package`
+  gave the value as it was in JavaScript and no settings in .NET, and the whole-file check passed in both. Now
+  both fail with a format error ("Package settings are not a JSON object"), in `package` / `Package` and in
+  `verify()` / `Verify()`, and the browser reader, which reads the settings when it opens a file, refuses the
+  file. The file's rows still read in JavaScript and .NET. No writer writes such settings, so no conforming file
+  is affected. New fixture `spec/fixtures/damaged/package-not-an-object.jzm`. No file-format change.
 - **.NET: `Verify()` passed a file whose package settings cannot be read (#339).** A file whose package settings repeat
   a name in one object read its rows and passed `Verify()`, and failed only when the settings were asked for. The
   whole-file check now reads the settings and fails with a `JazminFormatException`, as `verify()` in JavaScript

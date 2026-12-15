@@ -672,6 +672,13 @@ text) and `segment` when an append wrote the directories.
   and `files`, the document's own files (below). Viewers MUST
   treat stored files as untrusted content and SHOULD derive the page's
   security policy from these settings only.
+- **Settings that cannot be read:** `package`, when it is not empty, MUST
+  be a JSON object. A file whose `package` is not JSON, repeats a name
+  (2), or is any other JSON value (an array, a number, text, `null`) is
+  damaged: a reader MUST fail with a format error when it is asked for the
+  settings, and a whole-file check MUST fail. A reader that does not need
+  the settings MAY still read the file's tables and embedded files; one that
+  reads them when it opens a file, as a viewer does, refuses the file.
 - **Documents that need the network:** `online` is `"required"` (the
   document does not work offline: it loads scripts, styles or data it needs
   from the https origins it may contact) or `"optional"` (it works offline
@@ -2581,6 +2588,12 @@ indexes, embedded files) written by both reference implementations.
   what a reader does with an unlock token that is not one, that is another
   file's, or that comes with a key that needs none. No change to files or to
   the reference libraries.
+- **Since format 1.0, a clarification (6.8), found the same way:** package
+  settings that are valid JSON and not an object are damage, as settings
+  that are not JSON are. The reference libraries differed: JavaScript gave
+  the value as it was and .NET gave no settings; both now fail with a format
+  error, as does their whole-file check. No conforming file is affected:
+  writers only write an object.
 - **Since format 1.0, a clarification (7.9):** a sender's partitions and
   columns are checked against the table the document edits. The libraries of
   releases 1.4 to 1.6.0 checked them against the file's first table, so in a

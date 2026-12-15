@@ -15,11 +15,11 @@ implementation runs against the shared fixtures.
 
 | Level | Cases | This crate |
 |---|---|---|
-| `plain`: files with no key, damaged files included | 64 | **passes all** |
+| `plain`: files with no key, damaged files included | 65 | **passes all** |
 | `query`: every filter operator | 136 | **passes all** |
 | `encrypted`: a key or a password | 23 | **passes all** |
 | `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire | 76 | **passes all** |
-| `files` (the first part): embedded files, listed and read whole or in part; package settings and actions | 62 | **passes all** |
+| `files` (the first part): embedded files, listed and read whole or in part; package settings and actions | 64 | **passes all** |
 
 What this version does not handle is refused with an error that says so (`Error::Unsupported`), never answered
 wrongly.

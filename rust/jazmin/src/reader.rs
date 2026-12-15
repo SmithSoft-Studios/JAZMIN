@@ -334,6 +334,16 @@ pub struct Verified {
     pub publisher_bytes: u64,
 }
 
+/// A file's package settings, read (spec 6.8): a JSON object in which no object repeats a name. Anything else is
+/// damage: the file's rows still read, and asking for the settings or checking the whole file says so.
+fn package_settings(text: &str) -> Result<Vec<(String, Json)>> {
+    match Json::parse_unique(text) {
+        Some(Json::Object(settings)) => Ok(settings),
+        Some(_) => Err(bad("Package settings are not a JSON object")),
+        None => Err(bad("Package settings are not valid JSON, or repeat a name in one object")),
+    }
+}
+
 impl Reader {
     /// Opens the file at `path`, which has no key.
     pub fn open_path(path: impl AsRef<Path>) -> Result<Reader> {
@@ -527,10 +537,7 @@ impl Reader {
         if files.package.is_empty() {
             return Ok(None);
         }
-        let unreadable = || bad("Package settings are not valid JSON, or repeat a name in one object");
-        let Json::Object(mut settings) = Json::parse_unique(&files.package).ok_or_else(unreadable)? else {
-            return Err(bad("Package settings are not a JSON object"));
-        };
+        let mut settings = package_settings(&files.package)?;
         if let Some(at) = settings.iter().position(|(name, _)| name == "editByKey") {
             let (_, by_key) = settings.remove(at);
             if !settings.iter().any(|(name, _)| name == "edit") {
@@ -653,7 +660,7 @@ impl Reader {
                 }
             }
             if !files.package.is_empty() {
-                Json::parse_unique(&files.package).ok_or_else(|| bad("Package settings are not valid JSON, or repeat a name in one object"))?;
+                package_settings(&files.package)?;
             }
         }
         for t in 0..inner.header.tables.len() {
@@ -828,7 +835,7 @@ impl Reader {
                 }
             }
             if !files.package.is_empty() {
-                Json::parse_unique(&files.package).ok_or_else(|| bad("Package settings are not valid JSON, or repeat a name in one object"))?;
+                package_settings(&files.package)?;
             }
         }
         for t in 0..inner.header.tables.len() {

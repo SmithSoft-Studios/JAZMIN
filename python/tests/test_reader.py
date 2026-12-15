@@ -248,6 +248,15 @@ class Opening(unittest.TestCase):
             self.assertEqual(sally.package["edit"]["key"], ["ack"])
             self.assertNotIn("editByKey", sally.package)
 
+    def test_package_settings_that_are_not_an_object_are_damage(self):
+        # Spec 6.8: the settings are a JSON object. The fixture's are an array: the rows read, the settings do not.
+        with jazmin.open(FIXTURES / "damaged" / "package-not-an-object.jzm") as reader:
+            self.assertEqual(reader.row_count, 10)
+            with self.assertRaisesRegex(jazmin.JazminFormatError, "not a JSON object"):
+                reader.package
+            with self.assertRaisesRegex(jazmin.JazminFormatError, "not a JSON object"):
+                reader.verify()
+
     def test_a_secret_is_not_in_an_error_or_a_repr(self):
         wrong = "jzk1-" + "A" * 47
         with self.assertRaises(jazmin.JazminKeyError) as raised:
