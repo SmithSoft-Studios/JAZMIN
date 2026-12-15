@@ -28,6 +28,12 @@ its releases are under "Python package" headings.
   `JazminAccessExpiredError` and `JazminUnlockRequiredError` (both are `JazminKeyError`). Not yet: online keys
   (unlock tokens), masked columns (hidden), and the record of a key's last use. Not in Python package 0.1.0; no
   file-format change, and the JavaScript and .NET libraries are unchanged.
+- **The Rust core and the Python package read embedded files** (#337; user guide section 19, spec 6.8): the list of
+  files a key sees, a file whole (checked against its SHA-256) and a part of a file, which reads only the blocks that
+  hold it. In an access-controlled file a key gets the files it was granted, and the whole-file check covers every
+  embedded file. In Python: `reader.files`, `reader.read_file(path)` and `reader.read_file_range(path, start, end)`.
+  They pass the conformance suite's 43 `files` cases. Not yet: locked files, package settings, export shapes. Not in
+  Python package 0.1.0; no file-format change, and the JavaScript and .NET libraries are unchanged.
 - **Spec: clarifications for access-controlled files** (7.6.6, 7.7), found by writing the Rust reader from the
   document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
   whole-file check. No file or library changes.

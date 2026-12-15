@@ -123,8 +123,8 @@ pub(crate) enum Scope<'a> {
     Definitions(&'a str),
     /// An index, or one of its pages.
     Index,
-    /// An embedded-file directory.
-    Files,
+    /// An embedded-file directory, of this file group (its id as text; `*` when the file is not access-controlled).
+    Files(&'a str),
     /// What only the owner reads: the owner catalog and the chunk maps.
     Owner,
 }
@@ -139,17 +139,42 @@ pub(crate) struct AccessKeys {
     /// An access key's partitions (ids as text) and column groups, each with its secret.
     partitions: Vec<(String, Secret)>,
     columns: Vec<(String, Secret)>,
+    /// An access key's file groups (ids as text), each with its secret `F(id)` (spec 6.8).
+    files: Vec<(String, Secret)>,
 }
 
 impl AccessKeys {
-    pub(crate) fn new(salt: [u8; 32], header: Secret, owner: Option<Secret>, partitions: Vec<(String, Secret)>, columns: Vec<(String, Secret)>) -> AccessKeys {
+    pub(crate) fn new(
+        salt: [u8; 32],
+        header: Secret,
+        owner: Option<Secret>,
+        partitions: Vec<(String, Secret)>,
+        columns: Vec<(String, Secret)>,
+        files: Vec<(String, Secret)>,
+    ) -> AccessKeys {
         AccessKeys {
             salt,
             header,
             owner,
             partitions,
             columns,
+            files,
         }
+    }
+
+    /// Whether the key opens this file group's directory (its id as text).
+    pub(crate) fn has_file_group(&self, id: &str) -> bool {
+        self.is_owner() || self.files.iter().any(|(known, _)| known == id)
+    }
+
+    /// `F(id)`: from the key's slot, or derived by the owner.
+    fn file_group(&self, id: &str) -> Result<Secret> {
+        if let Some(secret) = self.derived(format!("JAZMIN/1/file-group/{id}")) {
+            return Ok(secret);
+        }
+        let held = self.files.iter().find(|(known, _)| known == id);
+        held.map(|(_, secret)| Secret::new(secret.bytes().try_into().expect("a secret is 32 bytes")))
+            .ok_or_else(|| AccessKeys::not_granted("file group", id))
     }
 
     pub(crate) fn is_owner(&self) -> bool {
@@ -215,11 +240,7 @@ impl AccessKeys {
                 Some(owner) => from(owner.bytes()),
                 None => return Err(Error::Key("Only the owner key opens this part of the file".into())),
             },
-            Scope::Files => {
-                return Err(Error::Unsupported(
-                    "This version of the library does not read the embedded files of an access-controlled file".into(),
-                ))
-            }
+            Scope::Files(group) => from(self.file_group(group)?.bytes()),
         })
     }
 }
@@ -246,13 +267,21 @@ impl Keys {
             Keys::File(keys) => keys.section_key(
                 match scope {
                     Scope::Index => Group::Index,
-                    Scope::Files => Group::Files,
+                    Scope::Files(_) => Group::Files,
                     Scope::Owner => return Err(key_error("This file is not access-controlled")),
                     Scope::Catalog | Scope::Directory(_) | Scope::Part(..) | Scope::Definitions(_) => Group::Data,
                 },
                 id,
             ),
             Keys::Access(keys) => keys.section_key(scope, id),
+        }
+    }
+
+    /// The key of an embedded file's block: `HKDF-SHA256(content key, preamble.salt, "JAZMIN/1/" || section id)`.
+    pub(crate) fn content_key(&self, content_key: &[u8], id: &str) -> Secret {
+        match self {
+            Keys::File(keys) => keys.content_key(content_key, id),
+            Keys::Access(keys) => Derivation::new(content_key, &keys.salt).key(format!("JAZMIN/1/{id}").as_bytes()),
         }
     }
 

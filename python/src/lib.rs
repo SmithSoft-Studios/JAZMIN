@@ -546,6 +546,42 @@ impl Reader {
         Ok(out)
     }
 
+    /// The embedded files this key sees, in the order of their paths: a list of dicts with `path`, `type` (the
+    /// media type), `size` in bytes and `sha256` (hex). Empty when the file has none.
+    #[getter]
+    fn files<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let file = self.shared.file()?;
+        let files = py.detach(|| file.reader.files()).map_err(raise)?;
+        files
+            .iter()
+            .map(|f| {
+                let out = PyDict::new(py);
+                out.set_item("path", &f.path)?;
+                out.set_item("type", &f.media_type)?;
+                out.set_item("size", f.size)?;
+                out.set_item("sha256", &f.sha256)?;
+                Ok(out)
+            })
+            .collect()
+    }
+
+    /// A whole embedded file as bytes, checked against its SHA-256. A path this key does not see raises
+    /// `JazminValidationError`, as a path the file does not have.
+    fn read_file<'py>(&self, py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyBytes>> {
+        let file = self.shared.file()?;
+        let bytes = py.detach(|| file.reader.read_file(path)).map_err(raise)?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    /// Bytes `start` up to, not including, `end` of an embedded file (`end` left out: to its end). Only the parts
+    /// of the file that hold them are read.
+    #[pyo3(signature = (path, start=0, end=None))]
+    fn read_file_range<'py>(&self, py: Python<'py>, path: &str, start: u64, end: Option<u64>) -> PyResult<Bound<'py, PyBytes>> {
+        let file = self.shared.file()?;
+        let bytes = py.detach(|| file.reader.read_file_range(path, start, end)).map_err(raise)?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
     /// Reads and checks every part of the file. Raises `JazminFormatError` if any of it was changed or damaged.
     /// Gives a dict: `checked_by` (`checksum`; `encryption` for a file with a key; `signature` for a shared file,
     /// which only its owner key can check), `sections`, `bytes`,

@@ -1,4 +1,5 @@
-//! Reads every row of every table of a file, one chunk in memory at a time, then checks the whole file. With an
+//! Reads every row of every table of a file, one chunk in memory at a time, then every embedded file the key sees,
+//! then checks the whole file. With an
 //! access key (`jza1-...`) it reads the rows and columns the key was granted; only the owner key checks the file.
 //!
 //! ```text
@@ -39,11 +40,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
     }
     let read = started.elapsed();
+    // Embedded files (spec 6.8), when the file has any: each one whole. `JAZMIN_FILE_RANGE=start-end` reads that
+    // part of each instead, which takes only the blocks that hold it.
+    let range = std::env::var("JAZMIN_FILE_RANGE").ok().and_then(|text| {
+        let (start, end) = text.split_once('-')?;
+        Some((start.parse::<u64>().ok()?, end.parse::<u64>().ok()?))
+    });
+    let files = reader.files()?;
+    let mut file_bytes = 0u64;
+    for file in &files {
+        file_bytes += match range {
+            Some((start, end)) => reader.read_file_range(&file.path, start.min(file.size), Some(end))?.len() as u64,
+            None => reader.read_file(&file.path)?.len() as u64,
+        };
+    }
+    let files_read = started.elapsed() - read;
     println!(
         "opened in {} ms; {rows} rows, {values} values read in {} ms",
         opened.as_millis(),
         read.as_millis()
     );
+    if !files.is_empty() {
+        println!("{} embedded files, {file_bytes} bytes read in {} ms", files.len(), files_read.as_millis());
+    }
+    let read = started.elapsed();
     match reader.verify() {
         Ok(verified) => println!(
             "{} sections ({} bytes) checked by {} in {} ms",

@@ -439,6 +439,140 @@ fn an_access_key_gives_its_own_rows_or_an_error() {
     );
 }
 
+/// The 600,000 bytes of `docs/za.bin` and `docs/shared.bin` in the files fixtures.
+fn pattern() -> Vec<u8> {
+    (0..600_000u32).map(|i| ((i * 31 + 7) & 255) as u8).collect()
+}
+
+/// Embedded files (spec 6.8): the bytes that were stored come back, whole and in parts, from a file with a key
+/// and from an access-controlled file, by each key that was granted them.
+#[test]
+fn embedded_files_are_the_bytes_that_were_stored() {
+    let pattern = pattern();
+    for (file, who, sees) in [
+        (
+            "js-files-key.jzm",
+            "key",
+            vec!["docs/shared.bin", "docs/za.bin", "empty.txt", "img/logo.svg", "index.html"],
+        ),
+        (
+            "dotnet-files-key.jzm",
+            "key",
+            vec!["docs/shared.bin", "docs/za.bin", "empty.txt", "img/logo.svg", "index.html"],
+        ),
+        (
+            "js-files-access.jzm",
+            "key",
+            vec!["docs/shared.bin", "docs/za.bin", "empty.txt", "img/logo.svg", "index.html"],
+        ),
+        ("dotnet-files-access.jzm", "bob", vec!["docs/za.bin", "empty.txt", "img/logo.svg", "index.html"]),
+        ("js-files-access.jzm", "sally", vec!["docs/shared.bin", "empty.txt", "index.html"]),
+        (
+            "dotnet-files-access.jzm",
+            "erin",
+            vec!["docs/shared.bin", "docs/za.bin", "empty.txt", "index.html"],
+        ),
+    ] {
+        let reader = Reader::open_path_with(fixture(file), &OpenOptions::key(test_secret(who))).unwrap();
+        let listed = reader.files().unwrap();
+        assert_eq!(listed.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), sees, "{file} {who}");
+        for f in &listed {
+            let bytes = reader.read_file(&f.path).unwrap();
+            assert_eq!(bytes.len() as u64, f.size, "{file} {who} {}", f.path);
+            match f.path.as_str() {
+                "index.html" => assert_eq!(bytes, b"<h1>JAZMIN interop</h1>", "{file} {who}"),
+                "empty.txt" => assert!(bytes.is_empty() && f.media_type == "text/plain", "{file} {who}: {}", f.media_type),
+                "img/logo.svg" => assert_eq!(bytes, br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#, "{file} {who}"),
+                _ => assert!(bytes == pattern, "{file} {who} {}", f.path),
+            }
+        }
+        // Parts of a file of three blocks, at every edge of a block and of the file.
+        if let Some(path) = sees.iter().find(|path| path.ends_with(".bin")) {
+            const BLOCK: u64 = 256 * 1024;
+            for (start, end) in [
+                (0, 1),
+                (BLOCK - 1, BLOCK),
+                (BLOCK - 1, BLOCK + 1),
+                (BLOCK, 2 * BLOCK),
+                (2 * BLOCK - 3, 600_000),
+                (599_999, 600_000),
+                (600_000, 600_000),
+                (7, 7),
+            ] {
+                let part = reader.read_file_range(path, start, Some(end)).unwrap();
+                assert!(part == pattern[start as usize..end as usize], "{file} {who} {path} {start}..{end}");
+            }
+            assert!(reader.read_file_range(path, 599_990, None).unwrap() == pattern[599_990..]);
+            assert!(reader.read_file_range(path, 599_990, Some(u64::MAX)).unwrap() == pattern[599_990..]);
+            assert!(matches!(reader.read_file_range(path, 600_001, None), Err(Error::Validation(_))));
+            assert!(matches!(reader.read_file_range(path, 9, Some(8)), Err(Error::Validation(_))));
+        }
+        // A file this key was not granted is a path that is not there; so is one the file does not have.
+        for path in ["docs/shared.bin", "docs/za.bin", "img/logo.svg", "docs/none.bin", "", "/index.html"] {
+            if !sees.contains(&path) {
+                assert!(matches!(reader.read_file(path), Err(Error::Validation(_))), "{file} {who} {path}");
+                assert!(
+                    matches!(reader.read_file_range(path, 0, Some(1)), Err(Error::Validation(_))),
+                    "{file} {who} {path}"
+                );
+            }
+        }
+    }
+    // A file with no embedded files, and one with no key.
+    assert!(Reader::open_path(fixture("js-plain.jzm")).unwrap().files().unwrap().is_empty());
+}
+
+/// A changed byte in an embedded file is found: by the whole-file check alone, with nothing else read (a file with
+/// a key, and an access-controlled file by its owner), and by reading the files (an access key, which cannot check
+/// the whole file). A byte in each 4 KiB of the file is changed, and every byte of the last 2 KiB, so every block
+/// and every directory is met many times.
+#[test]
+fn a_changed_byte_of_an_embedded_file_is_found() {
+    for (file, who, whole_file) in [
+        ("js-files-key.jzm", "key", true),
+        ("dotnet-files-access.jzm", "key", true),
+        ("js-files-access.jzm", "bob", false),
+    ] {
+        let options = OpenOptions::key(test_secret(who));
+        let read_all = |bytes: Vec<u8>| -> jazmin::Result<Vec<u8>> {
+            let reader = Reader::open_with(bytes, &options)?;
+            let mut read = Vec::new();
+            if whole_file {
+                reader.verify()?;
+                return Ok(read);
+            }
+            for f in reader.files()? {
+                read.extend_from_slice(f.path.as_bytes());
+                read.extend_from_slice(&reader.read_file(&f.path)?);
+            }
+            Ok(read)
+        };
+        let original = bytes(file);
+        let expected = read_all(original.clone()).unwrap();
+        let (mut refused, mut unread) = (0u32, 0u32);
+        for at in (0..original.len()).filter(|at| at % 4096 == 1999 || at + 2048 >= original.len()) {
+            let change = [0x01u8, 0x80, 0xff][at % 3];
+            let mut damaged = original.clone();
+            damaged[at] ^= change;
+            match read_all(damaged) {
+                // Only an access key may meet a change it does not notice: in a part of the file it never reads.
+                Ok(read) if !whole_file => {
+                    assert!(read == expected, "{file} {who}, byte {at} ^ {change:#x}: other bytes");
+                    unread += 1;
+                }
+                Ok(_) => panic!("{file} {who}, byte {at} ^ {change:#x}: read with no error"),
+                Err(Error::Format(_) | Error::Key(_)) => refused += 1,
+                Err(other) => panic!("{file} {who}, byte {at} ^ {change:#x}: a {} error: {other}", other.kind()),
+            }
+        }
+        assert!(refused > 100, "{file} {who}: {refused} refused");
+        println!(
+            "{file} with {who}: of {} changes, {refused} are refused, {unread} are in parts this key does not read",
+            refused + unread
+        );
+    }
+}
+
 /// What an access-controlled file gives each key (spec 7.6.6), beyond the conformance cases: one row by its number,
 /// and what only the owner may do.
 #[test]

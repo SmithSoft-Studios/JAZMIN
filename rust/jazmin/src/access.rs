@@ -153,6 +153,8 @@ pub(crate) struct Bundle {
     pub partitions: Vec<(String, Secret)>,
     /// An access key's column groups, by name, each with its secret `C(g)`.
     pub columns: Vec<(String, Secret)>,
+    /// An access key's file groups, by id, each with its secret `F(id)` (spec 6.8).
+    pub files: Vec<(String, Secret)>,
     /// When the key expires, in milliseconds since 1970 (spec 7.7).
     pub expires: Option<i64>,
 }
@@ -194,6 +196,7 @@ pub(crate) fn unseal(sealed: &[u8], secret: &Secret, salt: &[u8; 32], file_id: &
         owner: bundle.get("owner").map(secret_of).transpose()?,
         partitions: secrets_of(&bundle, "partitions")?,
         columns: secrets_of(&bundle, "columns")?,
+        files: secrets_of(&bundle, "files")?,
         expires,
     })
 }
