@@ -48,7 +48,7 @@ runs against the same files. This package runs it through its Python API (`tests
 
 | Level | Cases | This package |
 |---|---|---|
-| `plain`: files with no key, damaged files included | 64 | **passes all** |
+| `plain`: files with no key, damaged files included | 65 | **passes all** |
 | `query`: every filter operator | 136 | **passes all** |
 | `encrypted`: a key or a password | 23 | **passes all** |
 
@@ -76,6 +76,7 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
     reader.files                                    # embedded files: [{'path': ..., 'type': ..., 'size': ..., 'sha256': ...}]
     reader.read_file("docs/terms.pdf")              # one of them, as bytes (since 0.2.0)
     reader.read_file_range("video.mp4", 0, 65536)   # a part of one: only that part is read
+    reader.package                                  # the package settings, a dict, or None (after 0.2.0)
 
     frame = reader.to_pandas({"country": "ZA"})     # needs pandas: pip install jazmin[pandas]
     lists = reader.to_columns(select=["id", "score"])   # {'id': [...], 'score': [...]}, no pandas needed

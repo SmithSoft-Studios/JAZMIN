@@ -156,7 +156,14 @@ def perform(case, file):
             reader.verify()
             return {}
         if op == "files":
-            return {"files": reader.files}
+            return {"files": [{name: f[name] for name in ("path", "type", "size", "sha256")} for f in reader.files]}
+        if op == "package":
+            return {"package": reader.package}
+        if op == "actions":
+            found = [f for f in reader.files if f["path"] == action["path"]]
+            if not found:  # a reader lists files; a path that is not in the list is the caller's mistake
+                raise jazmin.JazminValidationError(f"No file '{action['path']}' is visible with this key")
+            return {"actions": found[0]["actions"]}
         if op == "read-file":
             # What was read, not what the file says of it: the bytes' own length and SHA-256.
             data = reader.read_file(action["path"])

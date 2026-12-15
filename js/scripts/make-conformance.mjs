@@ -481,6 +481,36 @@ group('files', 'shared', 'Embedded files in an access-controlled file (spec 6.8,
   }
 });
 
+group('files', 'settings', 'What a file says to viewers (spec 6.8): its package settings, which are in the header and so are read '
+  + 'with any key, and what viewers may do with each embedded file (its actions). A reader gives the actions it knows, of '
+  + 'the right types; an action left out is allowed. Neither stops a key from reading a file it sees.', (add) => {
+  const open = { key: KEY };
+  const DOCUMENT = both('document-key');
+  add('package-of-a-document', ['6.8'], DOCUMENT, { op: 'package' }, { open });
+  add('package-with-edit-settings', ['6.8', '7.9'], both('edit-key'), { op: 'package' }, { open });
+  add('package-of-a-file-with-files', ['6.8'], both('files-key'), { op: 'package' }, { open });
+  add('package-with-the-owner-key', ['6.8', '7.6.5'], SHARED_FILES, { op: 'package' }, { open });
+  add('package-with-an-access-key', ['6.8', '7.6.5'], SHARED_FILES, { op: 'package' }, { open: { key: BOB } });
+  // A file whose grants limit what keys send back stores its edit settings as editByKey: a reader gives them as edit.
+  const LIMITS = ['edit-limits/js-edit-limits.jzm', 'edit-limits/dotnet-edit-limits.jzm'];
+  add('package-with-limits-per-key', ['6.8', '7.9.1'], LIMITS, { op: 'package' }, { open: { key: BOB } });
+  add('package-with-limits-per-key-for-the-owner', ['6.8', '7.9.1'], LIMITS, { op: 'package' }, { open });
+  add('no-package-with-a-key', ['6.8'], both('key'), { op: 'package' }, { open });
+  add('no-package-without-a-key', ['6.8'], PLAIN, { op: 'package' });
+  add('no-package-in-a-shared-file', ['6.8'], SHARED, { op: 'package' }, { open: { key: SALLY } });
+  add('actions-some-refused', ['6.8'], DOCUMENT, { op: 'actions', path: 'data.csv' }, { open });
+  add('actions-with-page-settings', ['6.8'], DOCUMENT, { op: 'actions', path: 'index.html' }, { open });
+  add('actions-none-given', ['6.8'], DOCUMENT, { op: 'actions', path: 'logo.svg' }, { open });
+  add('actions-of-a-file-that-is-not-there', ['6.8'], DOCUMENT, { op: 'actions', path: 'nothing.txt' }, { open });
+  add('actions-none-given-in-a-shared-file', ['6.8', '7.6.6'], SHARED_FILES, { op: 'actions', path: 'index.html' }, { open: { key: BOB } });
+  add('actions-of-a-file-the-key-was-not-granted', ['6.8', '7.6.6'], SHARED_FILES, { op: 'actions', path: 'docs/shared.bin' }, { open: { key: BOB } });
+  // Settings that are valid JSON and not an object: the file is damaged. Its rows read (plain/damaged).
+  const NOT_AN_OBJECT = ['damaged/package-not-an-object.jzm'];
+  add('package-that-is-not-an-object', ['6.8', '11'], NOT_AN_OBJECT, { op: 'package' });
+  add('package-that-is-not-an-object-fails-the-check', ['6.8', '11'], NOT_AN_OBJECT, { op: 'verify' });
+  add('files-are-read-whatever-the-actions-say', ['6.8'], DOCUMENT, { op: 'read-file', path: 'data.csv' }, { open });
+});
+
 // ---- write the files ----
 
 const sets = new Map(); // name -> rows written under spec/conformance/rows

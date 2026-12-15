@@ -1161,3 +1161,18 @@ fn an_index_finds_rows_that_statistics_cannot() {
         }
     }
 }
+
+/// Package settings are a JSON object (spec 6.8). The damaged fixture's are an array, valid JSON: the rows read, and
+/// asking for the settings or checking the whole file says the file is damaged.
+#[test]
+fn package_settings_that_are_not_an_object_are_damage() {
+    let reader = Reader::open_path(fixture("damaged/package-not-an-object.jzm")).unwrap();
+    assert_eq!(reader.table(None).unwrap().rows(&Query::default()).unwrap().rows.len(), 10);
+    assert_eq!(reader.files().unwrap().len(), 1);
+    assert!(matches!(reader.package(), Err(Error::Format(message)) if message.contains("not a JSON object")));
+    assert!(matches!(reader.verify(), Err(Error::Format(message)) if message.contains("not a JSON object")));
+    // Settings that repeat a name are damage of the same kind.
+    let reader = Reader::open_path(fixture("damaged/package-duplicate-name.jzm")).unwrap();
+    assert!(matches!(reader.package(), Err(Error::Format(_))));
+    assert!(matches!(reader.verify(), Err(Error::Format(_))));
+}

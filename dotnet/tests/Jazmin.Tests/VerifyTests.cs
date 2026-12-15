@@ -380,4 +380,19 @@ public sealed class VerifyTests
         Assert.Contains("Package settings", error.Message);
         Assert.Throws<JazminFormatException>(() => reader.Verify(quick: true));
     }
+
+    /// <summary>
+    /// Package settings are a JSON object (spec 6.8). The damaged fixture's are an array, valid JSON: the rows read, and
+    /// asking for the settings or checking the whole file says the file is damaged, as in JavaScript.
+    /// </summary>
+    [Fact]
+    public void Package_settings_that_are_not_an_object_fail_the_check()
+    {
+        var file = Path.Combine(Fixtures, "damaged", "package-not-an-object.jzm");
+        using var reader = JazminReader.Open(file);
+        Assert.Equal(10, reader.Rows().LongCount());
+        Assert.Contains("not a JSON object", Assert.Throws<JazminFormatException>(() => reader.Package).Message);
+        Assert.Contains("not a JSON object", Assert.Throws<JazminFormatException>(() => reader.Verify()).Message);
+        Assert.Throws<JazminFormatException>(() => reader.Verify(quick: true));
+    }
 }

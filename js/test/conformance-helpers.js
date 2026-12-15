@@ -118,6 +118,12 @@ function perform(reader, action) {
       const files = reader.files.map((f) => ({ path: f.path, type: f.type, size: f.size, sha256: f.sha256 }));
       return { files: files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) };
     }
+    case 'package': return { package: reader.package ?? null };
+    case 'actions': {
+      const file = reader.files.find((f) => f.path === action.path);
+      if (!file) throw new JazminValidationError(`No file '${action.path}' is visible with this key`);
+      return { actions: file.actions ?? {} };
+    }
     case 'read-file': {
       // What was read, not what the file says of it: the bytes' own length and SHA-256.
       const bytes = reader.readFile(action.path);

@@ -326,3 +326,19 @@ test('package settings that cannot be read fail the check', () => {
     reader.close();
   }
 });
+
+// Package settings are a JSON object (spec 6.8). The damaged fixture's are an array, valid JSON: the rows read, and
+// asking for the settings or checking the whole file says the file is damaged, in both libraries.
+test('package settings that are not an object fail the check', () => {
+  const file = path.join(fixtures, 'damaged', 'package-not-an-object.jzm');
+  const notAnObject = (e) => e instanceof JazminFormatError && /Package settings are not a JSON object/.test(e.message);
+  const reader = open(file);
+  try {
+    assert.equal([...reader.rows()].length, 10);
+    assert.throws(() => reader.package, notAnObject);
+    assert.throws(() => reader.verify(), notAnObject);
+    assert.throws(() => reader.verify({ quick: true }), notAnObject);
+  } finally {
+    reader.close();
+  }
+});

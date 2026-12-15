@@ -170,6 +170,18 @@ public sealed class ConformanceTests
                         ["path"] = f.Path, ["type"] = f.Type, ["size"] = f.Size, ["sha256"] = f.Sha256,
                     }).ToArray()),
                 };
+            case "package":
+                // The settings as the file holds them: the library's typed settings, written back as JSON.
+                return new JsonObject
+                {
+                    ["package"] = EmbeddedFiles.PackageJson(reader.Package, reader.Files.Select(f => f.Path).ToList(), reader.Tables.ToList()),
+                };
+            case "actions":
+            {
+                var path = (string)action["path"]!;
+                var file = reader.Files.FirstOrDefault(f => f.Path == path) ?? throw new JazminValidationException($"No file '{path}' is visible with this key");
+                return new JsonObject { ["actions"] = EmbeddedFiles.ActionsJson(file.Actions, path) ?? new JsonObject() };
+            }
             case "read-file":
             {
                 // What was read, not what the file says of it: the bytes' own length and SHA-256.

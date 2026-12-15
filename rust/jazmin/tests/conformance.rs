@@ -313,6 +313,15 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
             };
             result("files", Json::Array(reader.files()?.iter().map(file).collect()))
         }
+        "package" => result("package", reader.package()?.unwrap_or(Json::Null)),
+        "actions" => {
+            let path = action.get("path").and_then(Json::as_str).expect("actions has a path");
+            let files = reader.files()?;
+            let file = files.iter().find(|f| f.path == path);
+            // A reader lists files; a path that is not in the list is the caller's mistake.
+            let file = file.ok_or_else(|| Error::Validation(format!("No file '{path}' is visible with this key")))?;
+            result("actions", file.actions.clone())
+        }
         "read-file" => {
             // What was read, not what the file says of it: the bytes' own length and SHA-256.
             let bytes = reader.read_file(action.get("path").and_then(Json::as_str).expect("read-file has a path"))?;

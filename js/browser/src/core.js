@@ -3797,6 +3797,10 @@
 
     // A file whose grants limit what keys send back stores the document's edit settings as editByKey (spec 7.9.1).
     const storedPackage = header.files?.package ? parseJson(header.files.package, 'Package settings', true) : undefined;
+    // Spec 6.8: the settings are a JSON object. Any other JSON value is damage, as text that is not JSON is.
+    if (storedPackage !== undefined && (storedPackage === null || typeof storedPackage !== 'object' || Array.isArray(storedPackage))) {
+      throw new JazminFormatError('Package settings are not a JSON object');
+    }
     const settings = storedPackage?.editByKey === undefined ? storedPackage
       : (({ editByKey, ...rest }) => (rest.edit === undefined ? { ...rest, edit: editByKey } : rest))(storedPackage);
     const limitsFile = header.writerFeatures.includes('edit-limits') || storedPackage?.editByKey !== undefined;

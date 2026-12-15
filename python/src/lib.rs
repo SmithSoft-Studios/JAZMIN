@@ -546,8 +546,19 @@ impl Reader {
         Ok(out)
     }
 
+    /// The file's package settings (spec 6.8), a dict as the file holds them: what a viewer shows and how
+    /// (`entry`, `title`, `pages`, page settings for PDFs and more). `None` for a file with none. Every key reads them.
+    #[getter]
+    fn package<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let file = self.shared.file()?;
+        let settings = py.detach(|| file.reader.package()).map_err(raise)?;
+        settings.map(|settings| json_value(py, &settings)).transpose()
+    }
+
     /// The embedded files this key sees, in the order of their paths: a list of dicts with `path`, `type` (the
-    /// media type), `size` in bytes and `sha256` (hex). Empty when the file has none.
+    /// media type), `size` in bytes, `sha256` (hex) and `actions`: what viewers may do with the file, a dict of
+    /// `open`, `save`, `print`, `image`, `list` (each `True` or `False`) and `pdf` (`True`, `False` or page
+    /// settings). An action that is not there is allowed. Empty when the file has none.
     #[getter]
     fn files<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
         let file = self.shared.file()?;
@@ -560,6 +571,7 @@ impl Reader {
                 out.set_item("type", &f.media_type)?;
                 out.set_item("size", f.size)?;
                 out.set_item("sha256", &f.sha256)?;
+                out.set_item("actions", json_value(py, &f.actions)?)?;
                 Ok(out)
             })
             .collect()

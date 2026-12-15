@@ -56,3 +56,11 @@ test('files whose directory or package settings repeat a name fail with a Jazmin
       (e) => e instanceof JazminBrowser.JazminFormatError && /appears twice/.test(e.message), name);
   }
 });
+
+// Package settings are a JSON object (spec 6.8): the browser reader, which reads them when it opens a file, refuses
+// a file whose settings are an array, as it refuses settings that repeat a name.
+test('the browser reader refuses a file whose package settings are not an object', async () => {
+  const bytes = fs.readFileSync(path.join(damaged, 'package-not-an-object.jzm'));
+  await assert.rejects(JazminBrowser.open(bytes),
+    (e) => e instanceof JazminBrowser.JazminFormatError && /Package settings are not a JSON object/.test(e.message));
+});
