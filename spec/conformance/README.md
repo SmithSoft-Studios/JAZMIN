@@ -30,9 +30,10 @@ An implementation claims levels. It passes a level when it passes every case in 
 | `plain` | Files with no key: layout, sections, both codecs, every type, chunks, nested columns, several tables, appended and deleted rows, damaged files | 4, 5, 6.1-6.7, 11, 12 |
 | `query` | Filters: every operator, counts, paging, filters on lists and objects, filters a reader must refuse | 8, 9 |
 | `encrypted` | Files with a key or a password; what does not open them | 7.1-7.5 |
+| `shared` | Access-controlled files: the owner key, and access keys that see some partitions and column groups; a key that expires; what does not open them. **First part:** unlock tokens, expired keys, masked columns and submission keys are to come | 7.6, 7.7 |
 
-Levels to come, in the same form: `shared` (access-controlled files, spec 7.6-7.8), `files` (embedded files, package
-settings, export shapes), `signed` (publisher signatures, spec 6.9) and the writing levels.
+Levels to come, in the same form: `files` (embedded files, package settings, export shapes), `signed` (publisher
+signatures, spec 6.9) and the writing levels.
 
 ## A case file
 
@@ -77,7 +78,7 @@ All keys in `fixtures` are made up and published on purpose.
 | `find` | `filter` (spec 9), and the same four | `rows`: the rows the filter selects, in file order |
 | `count` | `filter` (left out: every row) | `count`: how many rows the filter selects |
 | `get` | `row`: a row number, from 0 | `row`: that row |
-| `verify` | | `verify.checkedBy`: how the whole file was checked: `checksum` (a file with no key) or `encryption` |
+| `verify` | | `verify.checkedBy`: how the whole file was checked: `checksum` (a file with no key), `encryption`, or `signature` (an access-controlled file, by its owner). With an access key it is a `validation` error: only the owner can open every section |
 | `read-all` | | `{}`: every table was described and read to its last row, and the whole file was checked |
 
 - **`select`** names the columns to return. A row then has those columns only.
@@ -95,6 +96,8 @@ All keys in `fixtures` are made up and published on purpose.
 | `columns` | Each column in order: `name`, `type`, `nullable`, and for a list its `item`, for an object its `fields` |
 | `indexes` | Each index as `column:kind`, sorted as text |
 | `sortedBy` | The table's sort columns (spec 6.7); `[]` when it has none |
+| `columns` with an access key | Only the columns of the groups the key was granted (spec 7.6.6) |
+| `indexes` with an access key | `[]`: only the owner has the indexes (spec 7.6.5) |
 | `rowCount` | The rows the key may see, deleted rows left out |
 | `metadata` | The file's metadata (spec 6.6) |
 | `readerFeatures`, `writerFeatures` | The header's feature lists (spec 12), sorted as text |
@@ -120,9 +123,13 @@ Exactly one of these is in `expect`:
 |---|---|---|---|
 | `format` | The file is damaged or is not a JAZMIN file | `JazminFormatError` | `JazminFormatException` |
 | `key` | No key, the wrong key or the wrong kind of key | `JazminKeyError` | `JazminKeyException` |
-| `validation` | The request is wrong: an unknown column, table or operator, a row number out of range | `JazminValidationError` | `JazminValidationException` |
+| `validation` | The request is wrong: an unknown column, table or operator, a row number out of range. With an access key, a column the key cannot see is an unknown column | `JazminValidationError` | `JazminValidationException` |
+| `unlock-required` | The key is an online key and no unlock token was given (spec 7.7) | `JazminUnlockRequiredError` | `JazminUnlockRequiredException` |
 
-The levels to come add `access-expired`, `unlock-required`, `file-locked` and `submission-rejected`.
+The levels to come add `access-expired`, `file-locked` and `submission-rejected`.
+
+**The clock.** A key that expires is checked against the time of the run (spec 7.7). The fixtures' keys expire in
+2099. A runner keeps no last-seen record: the suite only reads.
 
 **Nothing in a result depends on the bytes of a file.** Two writers never produce the same bytes (nonces and salts
 are random, compressors differ), so sizes, offsets and section counts are never expected.

@@ -102,6 +102,8 @@ public sealed class ConformanceTests
             else options.Key = JazminKey.Parse(text);
         }
         if (Resolve(given?["password"]) is { } password) options.Password = (string)password!;
+        // A key that expires keeps a record of when it was last used (spec 7.7). The suite reads files only: it keeps none.
+        options.CheckClockRollback = false;
         return options;
     }
 

@@ -18,6 +18,8 @@ SPEC = Path(__file__).resolve().parents[2] / "spec"
 
 # The levels of the suite this package passes.
 LEVELS = ["plain", "query", "encrypted"]
+# The levels it does not pass yet.
+NOT_YET = ["shared"]
 
 KINDS = {
     jazmin.JazminFormatError: "format",
@@ -216,7 +218,7 @@ class Conformance(unittest.TestCase):
     def test_every_level_of_the_suite_is_known(self):
         # A new level in the suite must be claimed here or named as not passed yet: none goes unnoticed.
         levels = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
-        self.assertEqual(levels, sorted(LEVELS))
+        self.assertEqual(levels, sorted(LEVELS + NOT_YET))
 
 
 if __name__ == "__main__":
