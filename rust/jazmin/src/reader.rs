@@ -14,7 +14,7 @@ use crate::columnar::decode_columnar;
 use crate::crypto;
 use crate::error::{bad, Error, Result};
 use crate::filter::{bound, Bounds, Filter, Key, Narrow};
-use crate::index::{decode_postings, intersect, SortedIndex};
+use crate::index::{decode_postings, intersect, search_trigrams, SortedIndex};
 use crate::json::Json;
 use crate::keys::{self, FileKeys, Group};
 use crate::section::{decode_section, payload_length, Seal, ENVELOPE_SIZE};
@@ -798,6 +798,8 @@ pub struct Table {
 /// The index lookups chosen for a filter, each with the index that answers it.
 enum Chosen<'a> {
     Lookup(&'a SortedIndex, &'a crate::index::Lookup),
+    /// A search in the trigram index of the column at this position, for these runs of three characters.
+    Search(usize, &'a [u64]),
     Both(Vec<Chosen<'a>>),
     Either(Vec<Chosen<'a>>),
 }
@@ -1068,6 +1070,11 @@ impl Table {
                 .sorted_index(*position)?
                 .map(|index| (index.cost(lookup), Chosen::Lookup(index, lookup)))
                 .filter(|(cost, _)| *cost <= budget),
+            Narrow::Search(position, grams) => {
+                // The index is one section for each write: a search reads all of it.
+                let cost: u64 = self.trigram_segments(*position).map(|(_, section)| u64::from(section.length)).sum();
+                (cost > 0 && cost <= budget).then_some((cost, Chosen::Search(*position, grams)))
+            }
             Narrow::Both(parts) => {
                 let mut usable = Vec::new();
                 for part in parts {
@@ -1099,32 +1106,71 @@ impl Table {
         })
     }
 
-    /// The ids of the rows the chosen lookups give, in order.
-    fn lookup_rows(&self, chosen: &Chosen) -> Result<Vec<u64>> {
+    /// The segments of a column's trigram index (spec 8.2, 8.3): each one's section id and where it is.
+    fn trigram_segments(&self, position: usize) -> impl Iterator<Item = (String, SectionRef)> + '_ {
+        let name = &self.columns[position].name;
+        self.def()
+            .indexes
+            .iter()
+            .filter(move |ix| ix.kind == "trigram" && ix.column == *name)
+            .map(|ix| {
+                let id = match ix.segment {
+                    0 => format!("{}/index/{}/trigram", self.index, ix.column),
+                    segment => format!("{}/index/{}/trigram/{segment}", self.index, ix.column),
+                };
+                (id, ix.section)
+            })
+    }
+
+    /// The ids of the rows the chosen lookups give, in order; `None` when they would not narrow a scan of
+    /// `scan_rows` rows. That is so for text that is common: its rarest three characters are in over a quarter of
+    /// those rows, spread over more than three quarters of them. Its rows are then in most chunks, and reading
+    /// the chunks checks each row for less. Common text in rows that lie together still uses the index, which
+    /// passes over the chunks around them.
+    fn lookup_rows(&self, chosen: &Chosen, scan_rows: u64) -> Result<Option<Vec<u64>>> {
         Ok(match chosen {
-            Chosen::Lookup(index, lookup) => index.rows(lookup, &|id, section| self.inner.section(section, id, Group::Index))?,
+            Chosen::Lookup(index, lookup) => Some(index.rows(lookup, &|id, section| self.inner.section(section, id, Group::Index))?),
+            Chosen::Search(position, grams) => {
+                // One segment of the index in memory at a time.
+                let (mut rows, mut rarest, mut span) = (Vec::new(), 0u64, 0u64);
+                for (id, section) in self.trigram_segments(*position) {
+                    let found = search_trigrams(&self.inner.section(section, &id, Group::Index)?, grams)?;
+                    rows.extend(found.rows);
+                    rarest += found.rarest;
+                    span += found.span;
+                }
+                if u128::from(rarest) * 4 > u128::from(scan_rows) && u128::from(span) * 4 > u128::from(scan_rows) * 3 {
+                    return Ok(None);
+                }
+                rows.sort_unstable();
+                rows.dedup();
+                Some(rows)
+            }
             Chosen::Both(parts) => {
                 let mut rows: Option<Vec<u64>> = None;
                 for part in parts {
                     if rows.as_ref().is_some_and(Vec::is_empty) {
                         break;
                     }
-                    let more = self.lookup_rows(part)?;
+                    // A part that does not narrow is left out.
+                    let Some(more) = self.lookup_rows(part, scan_rows)? else { continue };
                     rows = Some(match rows {
                         Some(rows) => intersect(&rows, &more),
                         None => more,
                     });
                 }
-                rows.unwrap_or_default()
+                rows
             }
             Chosen::Either(parts) => {
                 let mut rows = Vec::new();
                 for part in parts {
-                    rows.extend(self.lookup_rows(part)?);
+                    // A branch that does not narrow: every row may match.
+                    let Some(more) = self.lookup_rows(part, scan_rows)? else { return Ok(None) };
+                    rows.extend(more);
                 }
                 rows.sort_unstable();
                 rows.dedup();
-                rows
+                Some(rows)
             }
         })
     }
@@ -1142,12 +1188,13 @@ impl Table {
         let chunks = self.chunks()?;
         let n = chunks.row_count.len();
         let mut in_scan = vec![false; n];
-        let (mut scan_bytes, mut smallest) = (0u64, u64::MAX);
+        let (mut scan_bytes, mut smallest, mut scan_rows) = (0u64, u64::MAX, 0u64);
         for (o, scanned) in in_scan.iter_mut().enumerate() {
             if filter.may_match(u64::from(chunks.row_count[o]), |position| self.bounds(position, o)) {
                 *scanned = true;
                 let bytes: u64 = (0..chunks.groups).map(|g| u64::from(chunks.part(o, g).length)).sum();
                 scan_bytes += bytes;
+                scan_rows += u64::from(chunks.row_count[o]);
                 smallest = smallest.min(bytes);
             }
         }
@@ -1155,7 +1202,9 @@ impl Table {
         let Some((_, chosen)) = self.choose(&narrow, budget.max(SMALL_LOOKUP_BYTES))? else {
             return Ok(None);
         };
-        let mut rows = self.lookup_rows(&chosen)?;
+        let Some(mut rows) = self.lookup_rows(&chosen, scan_rows)? else {
+            return Ok(None);
+        };
         rows.retain(|id| {
             chunks
                 .row_start

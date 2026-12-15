@@ -12,9 +12,8 @@ with jazmin.open("customers.jzm") as reader:
 ```
 
 **Version 0.1 reads.** It opens files with no key and files encrypted with a key or a password. It does not write
-files yet, it does not read files shared with access keys, and a search inside text (`contains`, `icontains`) reads
-the whole table. Other filters read only the parts of the table that the file's statistics and sorted indexes say
-may hold their rows.
+files yet, and it does not read files shared with access keys. A filter reads only the parts of the table that the
+file's statistics and indexes say may hold its rows.
 
 ## Install
 
@@ -169,8 +168,7 @@ Where the time goes, by column type (200,000 values each, with the dict and the 
 to 77 ms.
 
 Known and not done yet: `to_pandas` builds Python values first and lets pandas convert them, which is about half its
-time; columns given straight to Arrow or NumPy would avoid a Python value for each cell. Trigram indexes (searches inside text) are not used yet
-(the core's next step). Sorted indexes and chunk statistics are: 100 rows of one chunk of this file, by a range of `id`, take 13 to 24
+time; columns given straight to Arrow or NumPy would avoid a Python value for each cell. Indexes and chunk statistics are used: 100 rows of one chunk of this file, by a range of `id`, take 13 to 24
 ms with the import, where reading every chunk took 37 to 42 ms.
 
 To repeat: `python bench/read_all.py big.jzm` (see the top of that file).

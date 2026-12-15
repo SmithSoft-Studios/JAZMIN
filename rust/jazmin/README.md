@@ -33,8 +33,13 @@ with rows the index named. Lookups are chosen by cost, as the other libraries ch
 reads less than the chunks it would save, and the conditions of an `and` are narrowed cheapest first. A count that
 one lookup answers exactly reads no chunk at all.
 
-Every row that is read is still checked against the whole filter. This version does not use trigram indexes yet
-(`contains`, `icontains`), or the statistics of the fields inside lists and objects.
+**A trigram index finds text inside a value** (spec 8.2): `contains` and `icontains` on a column that has one, for
+text of three characters or more (`icontains` only for ASCII text, which is all the index folds). The index is one
+section; a search walks it once and keeps only the row ids it needs. Text that is common (in over a quarter of the
+rows, all through the table) is searched for by reading the chunks, which is then cheaper.
+
+Every row that is read is still checked against the whole filter. This version does not use the statistics of the
+fields inside lists and objects.
 
 ## Use
 
@@ -144,7 +149,7 @@ cd rust
 cargo run --release --example read_all -- ../big.jzm                                           # every row
 cargo run --release --example read_all -- ../big.jzm '{"country":"ZA","score":{"gt":100}}'     # the rows of a filter
 cargo run --release --example read_all -- ../big.jzm '{"id":{"gte":150000,"lt":150100}}'       # rows of one chunk
-node rust/bench/make-file.mjs big-ix.jzm 200000 indexes   # the same rows, with sorted indexes on four columns
+node rust/bench/make-file.mjs big-ix.jzm 200000 indexes   # the same rows, with indexes (sorted on four columns, trigram on name)
 cargo run --release --example read_all -- ../big-ix.jzm '{"name":{"startsWith":"Person 1999"}}'   # an index lookup
 ```
 
@@ -157,8 +162,8 @@ first, and the other columns only for the rows that match (text is not checked o
 rest); a page of rows, or one row by its number, is built the same way; a chunk whose statistics rule it out is not
 read, and only the statistics of the filter's own columns are loaded.
 
-Known and not done yet: trigram indexes are not used, so a search inside text (`contains`, `icontains`) reads every
-chunk; a chunk is read and decompressed whole for one row an index named, so values that are in every chunk cost as
+Known and not done yet: a trigram index is read and walked whole by every search, none of it is kept; a chunk is
+read and decompressed whole for one row an index named, so values that are in every chunk cost as
 much as a scan (a group of columns is one section: reading less of it needs a format change); an index page is read
 again by the next lookup, none is kept; a range on the column a table is sorted by checks each chunk's statistics in
 turn, not by binary search; the statistics of fields inside lists and objects are not used; lists and objects are

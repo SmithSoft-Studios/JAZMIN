@@ -5,7 +5,7 @@
 //
 // With `key` as the third argument the file is encrypted with the test key of spec/fixtures/keys.json (made up, and
 // published on purpose: never a key for real data). With `indexes`, the columns name, country, score and joined have
-// a sorted index, to measure lookups.
+// a sorted index, and name a trigram index too, to measure lookups.
 import fs from 'node:fs';
 import { JazminWriter } from '../../js/src/index.js';
 
@@ -21,7 +21,7 @@ const columns = [
   { name: 'score', type: 'float' }, { name: 'balance', type: 'decimal' }, { name: 'joined', type: 'datetime' },
   { name: 'active', type: 'bool' }, { name: 'blob', type: 'binary' }, { name: 'extra', type: 'json' },
 ];
-if (protect === 'indexes') for (const c of columns) if (['name', 'country', 'score', 'joined'].includes(c.name)) c.index = ['sorted'];
+if (protect === 'indexes') for (const c of columns) if (['name', 'country', 'score', 'joined'].includes(c.name)) c.index = c.name === 'name' ? ['sorted', 'trigram'] : ['sorted'];
 const key = protect === 'key' ? JSON.parse(fs.readFileSync(new URL('../../spec/fixtures/keys.json', import.meta.url), 'utf8')).key : undefined;
 const writer = new JazminWriter(file, { columns, key });
 for (let i = 0; i < Number(rows); i++) {

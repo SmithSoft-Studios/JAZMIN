@@ -4,15 +4,15 @@
 //! A chunk's statistics (spec 6.4) can show that none of its rows matches, or that every row does (spec 9.4): the
 //! reader then passes over the chunk, or counts it, without reading it. Every row that is read is still checked
 //! against the whole filter. A filter also says what a column's sorted index could be asked to narrow the rows
-//! (`Filter::narrow`). This version does not use trigram indexes, or the statistics of the fields inside lists and
-//! objects.
+//! (`Filter::narrow`), and what a trigram index could for a search inside text. This version does not use the
+//! statistics of the fields inside lists and objects.
 
 use std::cmp::Ordering;
 
 use crate::bytes::ByteReader;
 use crate::decimal;
 use crate::error::{Error, Result};
-use crate::index::Lookup;
+use crate::index::{trigrams, Lookup};
 use crate::json::Json;
 use crate::value::{Column, Type, Value, MAX_DATE_MS};
 
@@ -44,8 +44,9 @@ enum Test {
     Compare(Op, Key),
     In(Vec<Key>),
     Contains(String),
-    /// The text to find, in lower case.
-    ContainsAnyCase(String),
+    /// The text to find, in lower case; and whether the text as given was ASCII, which is when a trigram index can
+    /// narrow the search (spec 8.2).
+    ContainsAnyCase(String, bool),
     StartsWith(String),
 }
 
@@ -223,7 +224,7 @@ fn leaf(position: usize, column: &Column, operator: &str, value: &Json) -> Resul
             let text = value.as_str().ok_or_else(|| invalid(format!("'{operator}' needs a string")))?;
             match operator {
                 "contains" => Test::Contains(text.to_owned()),
-                "icontains" => Test::ContainsAnyCase(text.to_lowercase()),
+                "icontains" => Test::ContainsAnyCase(text.to_lowercase(), text.is_ascii()),
                 _ => Test::StartsWith(text.to_owned()),
             }
         }
@@ -481,6 +482,9 @@ pub(crate) enum Narrow {
     Unknown,
     /// The rows this lookup gives, on the column at this position.
     Lookup(usize, Lookup),
+    /// The rows whose text, in the column at this position, holds every one of these runs of three characters
+    /// (`index::trigrams`, never empty): a trigram index's to answer.
+    Search(usize, Vec<u64>),
     /// Rows that are in every part's answer. Any part may be left out: the rows are then narrowed less.
     Both(Vec<Narrow>),
     /// Rows that are in some part's answer: every part is needed.
@@ -570,8 +574,18 @@ fn narrow(node: &Node) -> Narrow {
                     Lookup::In(values)
                 }
                 Test::StartsWith(text) => Lookup::Prefix(text.clone()),
-                // Searches inside text are a trigram index's to answer: not in this version.
-                Test::Contains(_) | Test::ContainsAnyCase(_) => return Narrow::Unknown,
+                // A search inside text is a trigram index's to answer (spec 8.2): not for text of fewer than three
+                // characters, and not without regard to case when the text has characters outside ASCII, which
+                // the index does not fold.
+                Test::Contains(text) | Test::ContainsAnyCase(text, true) => {
+                    let grams = trigrams(text);
+                    return if grams.is_empty() {
+                        Narrow::Unknown
+                    } else {
+                        Narrow::Search(*position, grams)
+                    };
+                }
+                Test::ContainsAnyCase(_, false) => return Narrow::Unknown,
             };
             Narrow::Lookup(*position, lookup)
         }
@@ -745,7 +759,7 @@ fn holds(test: &Test, value: &Value) -> bool {
         },
         (Test::In(keys), value) => keys.iter().any(|key| order(value, key) == Some(Some(Ordering::Equal))),
         (Test::Contains(text), Value::String(s)) => s.contains(text.as_str()),
-        (Test::ContainsAnyCase(lower), Value::String(s)) => s.to_lowercase().contains(lower.as_str()),
+        (Test::ContainsAnyCase(lower, _), Value::String(s)) => s.to_lowercase().contains(lower.as_str()),
         (Test::StartsWith(text), Value::String(s)) => s.starts_with(text.as_str()),
         _ => false,
     }
