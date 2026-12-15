@@ -18,12 +18,11 @@ file's statistics and indexes say may hold its rows.
 ## Install
 
 ```bash
-pip install jazmin            # from version 0.1.0
+pip install jazmin
 pip install jazmin[pandas]    # with pandas, for to_pandas()
 ```
 
-**Until 0.1.0 is released, `jazmin` on PyPI is an empty placeholder (0.0.0) that holds the name:** build the package
-from this folder instead ("Working on it", below).
+(Version 0.0.0 on PyPI was an empty placeholder that held the name.)
 
 There is a ready-built wheel for each of these, one for every Python from 3.9, so nothing is compiled on install:
 

@@ -1,7 +1,8 @@
 # Changelog
 
 Both libraries share a version number. File format versions are listed separately and
-are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
+are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md). The Python package has its own version numbers:
+its releases are under "Python package" headings.
 
 ## Unreleased
 
@@ -16,14 +17,6 @@ are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
   files with no key and files encrypted with a key or a password, and passes the conformance suite's levels `plain`
   (64 cases, damaged files included), `query` (136 cases: the whole filter language; a chunk whose statistics rule it out is not read, sorted indexes find the rows of a value, and trigram indexes find text inside a value) and
   `encrypted` (23 cases). Its cryptography is aws-lc-rs, not its own. Not published. The JavaScript and .NET libraries are unchanged and stay the reference.
-- **A Python package, reading** ([python](python/README.md), #337): `import jazmin`, built on the Rust core. It opens
-  files with no key and files with a key or a password; rows are dicts with Python's own types (`Decimal`, a UTC
-  `datetime`, `bytes`), read a part of the table at a time; filters are the format's filter language as dicts;
-  `to_pandas()` when pandas is installed. It passes the conformance suite's levels `plain`, `query` and `encrypted`
-  through its Python API. Not on PyPI yet (`jazmin` 0.0.0 there is the placeholder), no writing, no shared files.
-  Its release workflow (`release-python.yml`, tags `python-v*`) builds a wheel for Linux (x86-64 and arm64, glibc and
-  musl), Windows and macOS (x86-64 and arm64 each) and the source package, and tests each on its own system.
-
 ### Fixed
 - **.NET: `Verify()` passed a file whose package settings cannot be read (#339).** A file whose package settings repeat
   a name in one object read its rows and passed `Verify()`, and failed only when the settings were asked for. The
@@ -34,6 +27,35 @@ are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
 - **Where to find JAZMIN:** the READMEs (the repository's, npm's and both NuGet packages') link to the website, the
   browser playground, the demos and JAZMIN Scout; the packages' home page is https://jazmin.smithsoft.co.za/
   (the repository link stays), and they carry more search keywords. No code or file-format change.
+
+## Python package 0.1.0 - 2026-12-15 (file format 1.0)
+
+The first release of [`jazmin` on PyPI](https://pypi.org/project/jazmin/) (`pip install jazmin`, Python 3.9 or
+later; #337). It reads files; it does not write them yet. See [python/README.md](python/README.md) and section 27 of
+the [user guide](docs/USER-GUIDE.md#27-python-guide-reading).
+
+### Added
+- **`import jazmin`: reading JAZMIN files from Python**, through the Rust core of this repository
+  ([rust/jazmin](rust/jazmin/README.md)).
+  - **Opens** files with no key and files encrypted with a key or a password, from a path or from bytes; a file
+    with several tables; `verify()` checks every part of a file.
+  - **Rows are dicts with Python's own types:** `Decimal` with its digits as written, a UTC `datetime`, `bytes`,
+    lists and dicts. They are read a part of the table at a time, so a loop over a large file stays small in memory.
+  - **Filters** are the format's filter language as dicts, the same as in JavaScript and .NET, with `select`,
+    `offset`, `limit` and `reverse`; `count()` and `get()`.
+  - **A filter reads only what may hold its rows:** chunk statistics, sorted indexes and trigram indexes are used as
+    the other libraries use them.
+  - **`to_pandas()`** when pandas is installed (`pip install jazmin[pandas]`), and `to_columns()` without it.
+  - **Typed:** the package ships type stubs.
+- **Ready-built wheels** for Linux (x86-64 and arm64; glibc 2.28 or later, and musl), Windows (x86-64 and arm64) and
+  macOS (arm64 and x86-64), one for every Python from 3.9, and a source package. Each is installed and tested on its
+  own system before it is published (`release-python.yml`, tags `python-v*`).
+- **It passes the conformance suite's levels `plain`, `query` and `encrypted`** (223 cases) through its Python API.
+
+### Not in this release
+- Writing files.
+- Files shared with access keys: refused with `JazminUnsupportedError`, never answered wrongly.
+- Reading embedded files, and checking publisher signatures: the package has no calls for them yet.
 
 ## 1.8.4 - 2026-10-31 (file format 1.0)
 A fix to PDF rendering in the JavaScript server renderer; no change to the file format.

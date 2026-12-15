@@ -5,7 +5,7 @@ conformance suite is in [spec/conformance](../../spec/conformance/README.md), wi
 `encrypted`, and both libraries pass it. Step 2 has started: the core in [rust/jazmin](../../rust/jazmin/README.md)
 passes the levels `plain`, `query` (with chunk statistics and both kinds of index) and
 `encrypted`. The Python package, [python](../../python/README.md), reads through the core and passes the same levels;
-it is not released yet. Task L-1 in [TASKS.md](../TASKS.md). Nothing
+its first release is 0.1.0. Task L-1 in [TASKS.md](../TASKS.md). Nothing
 here changes the file format, the JavaScript library or the .NET library.
 
 No figure for Rust or Python appears in this note, because nothing has been built or measured. Each step below says
