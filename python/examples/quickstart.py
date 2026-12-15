@@ -76,7 +76,14 @@ try:
 except jazmin.JazminUnlockRequiredError as error:
     print("   an online key:", error)
 
-print("11. A table for analysis (pandas is optional: pip install jazmin[pandas])")
+print("11. Embedded files: other files kept in the same file, listed and read whole or in part")
+with jazmin.open(FIXTURES / "js-files-key.jzm", key=SECRETS["key"]) as reader:
+    for f in reader.files:
+        print(f"   {f['path']}: {f['type']}, {f['size']} bytes")
+    print("   index.html:", reader.read_file("index.html").decode("utf-8"))
+    print("   bytes 262140 to 262150 of docs/za.bin:", reader.read_file_range("docs/za.bin", 262_140, 262_150).hex())
+
+print("12. A table for analysis (pandas is optional: pip install jazmin[pandas])")
 with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
     try:
         frame = reader.to_pandas({"country": "ZA"}, select=["id", "score", "joined"])

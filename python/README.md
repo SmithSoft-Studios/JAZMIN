@@ -73,6 +73,10 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
 
     reader.verify()                                 # checks every part of the file
 
+    reader.files                                    # embedded files: [{'path': ..., 'type': ..., 'size': ..., 'sha256': ...}]
+    reader.read_file("docs/terms.pdf")              # one of them, as bytes (not in 0.1.0)
+    reader.read_file_range("video.mp4", 0, 65536)   # a part of one: only that part is read
+
     frame = reader.to_pandas({"country": "ZA"})     # needs pandas: pip install jazmin[pandas]
     lists = reader.to_columns(select=["id", "score"])   # {'id': [...], 'score': [...]}, no pandas needed
 

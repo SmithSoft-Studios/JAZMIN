@@ -14,6 +14,7 @@ use crate::catalog::{
 use crate::columnar::decode_columnar;
 use crate::crypto;
 use crate::error::{bad, Error, Result};
+use crate::files::{self, Content, EmbeddedFile, FileIndex};
 use crate::filter::{bound, Bounds, Filter, Key, Narrow};
 use crate::index::{decode_postings, intersect, search_trigrams, SortedIndex};
 use crate::json::Json;
@@ -80,6 +81,8 @@ struct Inner {
     valid_end: u64,
     recovered: bool,
     metadata: Json,
+    /// The embedded files the key sees, once they were asked for.
+    files: OnceLock<FileIndex>,
 }
 
 /// An open access-controlled file: who signed it, and where its key slots and signature are.
@@ -158,6 +161,81 @@ impl Inner {
         }
         let seal = key.as_ref().map(|key| Seal { key, file_id: &self.file_id });
         decode_section(&section, id, seal)
+    }
+
+    /// `/<s>` at the end of the id of a file directory that append `s` wrote (spec 6.8).
+    fn directory_suffix(&self) -> String {
+        match self.header.files.as_ref().map_or(0, |files| files.segment) {
+            0 => String::new(),
+            segment => format!("/{segment}"),
+        }
+    }
+
+    /// The section id of the file directory of `group`.
+    fn directory_id(&self, group: &str) -> String {
+        match self.shared {
+            None => format!("files/dir{}", self.directory_suffix()),
+            Some(_) => format!("files/dir/{group}{}", self.directory_suffix()),
+        }
+    }
+
+    /// The embedded files the key sees (spec 6.8): every directory the key opens, joined by path. Read once.
+    fn file_index(&self) -> Result<&FileIndex> {
+        if let Some(index) = self.files.get() {
+            return Ok(index);
+        }
+        let mut index = FileIndex::default();
+        if let Some(files) = &self.header.files {
+            for (group, r) in &files.directories {
+                // A file group this key was not given stays closed: its files are, to this key, not there.
+                if self.access_keys().is_some_and(|keys| !keys.has_file_group(group)) {
+                    continue;
+                }
+                let id = self.directory_id(group);
+                index.add(files::decode_directory(&self.section(*r, &id, Scope::Files(group))?)?);
+            }
+            index.check()?;
+        }
+        Ok(self.files.get_or_init(|| index))
+    }
+
+    /// The content of a path, for reading: a path the key does not see is a path that is not there.
+    fn file_content(&self, path: &str) -> Result<&Content> {
+        let index = self.file_index()?;
+        let entry = index
+            .entries
+            .get(path)
+            .ok_or_else(|| Error::Validation(format!("No file '{path}' is visible with this key")))?;
+        let content = &index.contents[&entry.content];
+        if let Some(lock) = &content.lock {
+            return Err(Error::Unsupported(format!(
+                "File '{path}' is locked (lock '{lock}'): this version of the library does not unlock files"
+            )));
+        }
+        Ok(content)
+    }
+
+    /// Block `b` of a content: the section `file/<id>/<b>`, opened with the content's key and, in an
+    /// access-controlled file, checked against the digest its directory gives.
+    fn file_block(&self, content: &Content, b: usize) -> Result<Vec<u8>> {
+        let r = content.blocks[b];
+        let id = format!("file/{}/{b}", content.id);
+        let section = self.stored(r, &id)?;
+        if self.shared.is_some() {
+            self.check_digest(&section, r, &id)?;
+        }
+        let key = match (&self.keys, &content.key) {
+            (None, _) => None,
+            (Some(keys), Some(content_key)) => Some(keys.content_key(content_key, &id)),
+            (Some(_), None) => return Err(bad(format!("Embedded content {} has no key in an encrypted file", content.id))),
+        };
+        let seal = key.as_ref().map(|key| Seal { key, file_id: &self.file_id });
+        let block = decode_section(&section, &id, seal)?;
+        let expected = content.block_size.min(content.size - b as u64 * content.block_size);
+        if block.len() as u64 != expected {
+            return Err(bad(format!("Section '{id}' has the wrong length for its embedded file")));
+        }
+        Ok(block)
     }
 }
 
@@ -280,6 +358,7 @@ impl Reader {
             valid_end: size,
             recovered: false,
             metadata: Json::Object(Vec::new()),
+            files: OnceLock::new(),
         };
         if size < PREAMBLE_SIZE + TRAILER_SIZE {
             return Err(bad("File is too small to be JAZMIN"));
@@ -415,6 +494,49 @@ impl Reader {
         self.inner.flags & FLAG_ENCRYPTED != 0
     }
 
+    /// The embedded files the key sees (spec 6.8), in the order of their paths as text. A file with none gives an
+    /// empty list. With an access key: the files with no group, and those of the groups the key was granted.
+    pub fn files(&self) -> Result<Vec<EmbeddedFile>> {
+        Ok(self.inner.file_index()?.list())
+    }
+
+    /// A whole embedded file, checked against its SHA-256. A path the key does not see is [`Error::Validation`],
+    /// as a path the file does not have. The file is held in memory whole: for a part of a large file use
+    /// [`Reader::read_file_range`].
+    pub fn read_file(&self, path: &str) -> Result<Vec<u8>> {
+        let content = self.inner.file_content(path)?;
+        let mut bytes = Vec::new();
+        for b in 0..content.blocks.len() {
+            bytes.extend_from_slice(&self.inner.file_block(content, b)?);
+        }
+        if files::hex(&crypto::sha256(&[&bytes])) != content.sha256 {
+            return Err(bad(format!("File '{path}' does not match its SHA-256")));
+        }
+        Ok(bytes)
+    }
+
+    /// Bytes `start` up to, not including, `end` of an embedded file (`None`: to its end). Only the blocks that
+    /// hold them are read. An `end` past the end of the file means its end; a `start` past it is
+    /// [`Error::Validation`].
+    pub fn read_file_range(&self, path: &str, start: u64, end: Option<u64>) -> Result<Vec<u8>> {
+        let content = self.inner.file_content(path)?;
+        let stop = end.unwrap_or(content.size).min(content.size);
+        if start > stop {
+            return Err(Error::Validation("Invalid file range".into()));
+        }
+        let size = content.block_size;
+        let mut bytes = Vec::new();
+        let mut b = start / size;
+        while b.saturating_mul(size) < stop {
+            let block = self.inner.file_block(content, b as usize)?;
+            let from = start.saturating_sub(b * size) as usize;
+            let to = (stop - b * size).min(block.len() as u64) as usize;
+            bytes.extend_from_slice(&block[from..to]);
+            b += 1;
+        }
+        Ok(bytes)
+    }
+
     /// When the file was written, in milliseconds since 1970-01-01T00:00Z.
     pub fn created(&self) -> i64 {
         self.inner.header.created
@@ -482,17 +604,12 @@ impl Reader {
         }
         let file_keys = inner.keys.as_ref().and_then(Keys::file);
         if let Some(files) = &inner.header.files {
-            let id = if files.segment == 0 {
-                "files/dir".to_owned()
-            } else {
-                format!("files/dir/{}", files.segment)
-            };
-            for r in &files.directories {
-                add(*r, id.clone(), KeyedBy::Group(Group::Files))?;
-                for (content, content_key, blocks) in file_directory(&inner.section(*r, &id, Scope::Files)?)? {
-                    for (b, block) in blocks.into_iter().enumerate() {
-                        add(block, format!("file/{content}/{b}"), KeyedBy::Content(content_key.clone()))?;
-                    }
+            for (group, r) in &files.directories {
+                add(*r, inner.directory_id(group), KeyedBy::Group(Group::Files))?;
+            }
+            for content in inner.file_index()?.contents.values() {
+                for (b, block) in content.blocks.iter().enumerate() {
+                    add(*block, format!("file/{}/{b}", content.id), KeyedBy::Content(content.key.clone()))?;
                 }
             }
             if !files.package.is_empty() {
@@ -618,11 +735,6 @@ impl Reader {
         if !fixed {
             return Err(bad("The preamble or trailer has values the format does not allow - the file was modified"));
         }
-        if inner.header.files.is_some() {
-            return Err(Error::Unsupported(
-                "This version of the library does not check the embedded files of an access-controlled file".into(),
-            ));
-        }
         let end = inner.valid_end - TRAILER_SIZE;
         let header_section = inner.stored(inner.header_ref, "header")?;
         let list_section = inner.stored(shared.key_slots, "keyslots")?;
@@ -664,6 +776,20 @@ impl Reader {
         }
         for (i, r) in inner.header.deltas.iter().enumerate() {
             add(*r, format!("delta/{i}"))?;
+        }
+        // The owner opens every file group's directory, so every embedded file's blocks are checked.
+        if let Some(files) = &inner.header.files {
+            for (group, r) in &files.directories {
+                add(*r, inner.directory_id(group))?;
+            }
+            for content in inner.file_index()?.contents.values() {
+                for (b, block) in content.blocks.iter().enumerate() {
+                    add(*block, format!("file/{}/{b}", content.id))?;
+                }
+            }
+            if !files.package.is_empty() {
+                Json::parse_unique(&files.package).ok_or_else(|| bad("Package settings are not valid JSON, or repeat a name in one object"))?;
+            }
         }
         for t in 0..inner.header.tables.len() {
             let table = Table::open(Arc::clone(inner), t)?;
@@ -807,7 +933,14 @@ fn open_shared(inner: &mut Inner, preamble: &[u8], trailer: &Trailer, options: &
     let mut salt = [0u8; 32];
     salt.copy_from_slice(&preamble[24..56]);
     let bundle = access::unseal(sealed, key.secret(), &salt, &inner.file_id, &id)?;
-    let keys = Keys::Access(AccessKeys::new(salt, bundle.header, bundle.owner, bundle.partitions, bundle.columns));
+    let keys = Keys::Access(AccessKeys::new(
+        salt,
+        bundle.header,
+        bundle.owner,
+        bundle.partitions,
+        bundle.columns,
+        bundle.files,
+    ));
     let header = decode_section(
         &header_section,
         "header",
@@ -882,76 +1015,6 @@ enum KeyedBy {
     Group(Group),
     /// An embedded file's block: the file's content key from its directory, or `None` for a file behind a lock.
     Content(Option<Vec<u8>>),
-}
-
-/// A stored file's content, from a directory: its id, its content key if the directory holds it, and its blocks.
-type FileContent = (u64, Option<Vec<u8>>, Vec<SectionRef>);
-
-fn file_directory(raw: &[u8]) -> Result<Vec<FileContent>> {
-    let malformed = || bad("An embedded-file directory is malformed");
-    let text = std::str::from_utf8(raw).map_err(|_| malformed())?;
-    let directory = Json::parse_unique(text).ok_or_else(|| bad("An embedded-file directory is not valid JSON, or repeats a name in one object"))?;
-    let text_or_absent = |v: Option<&Json>| v.is_none_or(|v| v.as_str().is_some());
-    let mut contents = Vec::new();
-    for c in directory.get("contents").and_then(Json::as_array).ok_or_else(malformed)? {
-        let id = c.get("id").and_then(Json::as_count).ok_or_else(malformed)?;
-        let size = c.get("size").and_then(Json::as_count).ok_or_else(malformed)?;
-        let block_size = c.get("blockSize").and_then(Json::as_count).filter(|b| *b > 0).ok_or_else(malformed)?;
-        let blocks = c.get("blocks").and_then(Json::as_array).ok_or_else(malformed)?;
-        let key = c.get("key");
-        if c.get("sha256").and_then(Json::as_str).is_none() || blocks.len() as u64 != size.div_ceil(block_size) || !text_or_absent(key) {
-            return Err(malformed());
-        }
-        if c.get("lock").is_some_and(|lock| lock.as_str().is_none() || key.is_some()) {
-            return Err(malformed());
-        }
-        let mut refs = Vec::with_capacity(blocks.len());
-        for b in blocks {
-            let offset = b.get("offset").and_then(Json::as_count).ok_or_else(malformed)?;
-            let length = b
-                .get("length")
-                .and_then(Json::as_count)
-                .and_then(|l| u32::try_from(l).ok())
-                .ok_or_else(malformed)?;
-            if !text_or_absent(b.get("digest")) {
-                return Err(malformed());
-            }
-            refs.push(SectionRef::at(offset, length));
-        }
-        let content_key = match key.and_then(Json::as_str) {
-            Some(text) => Some(keys::base64(text).ok_or_else(malformed)?),
-            None => None,
-        };
-        contents.push((id, content_key, refs));
-    }
-    for f in directory.get("files").and_then(Json::as_array).ok_or_else(malformed)? {
-        let content = f.get("content").and_then(Json::as_count).ok_or_else(malformed)?;
-        let path = f.get("path").and_then(Json::as_str).ok_or_else(malformed)?;
-        if f.get("type").and_then(Json::as_str).is_none() {
-            return Err(malformed());
-        }
-        if f.get("groups")
-            .is_some_and(|g| g.as_array().is_none_or(|g| g.iter().any(|name| name.as_str().is_none())))
-        {
-            return Err(malformed());
-        }
-        if !contents.iter().any(|(id, ..)| *id == content) {
-            return Err(bad(format!("Embedded file '{path}' refers to missing content")));
-        }
-    }
-    if let Some(locks) = directory.get("locks") {
-        for l in locks.as_array().ok_or_else(malformed)? {
-            let texts = ["id", "kind", "salt"].iter().all(|name| l.get(name).and_then(Json::as_str).is_some());
-            let keys = l
-                .get("keys")
-                .and_then(Json::as_object)
-                .is_some_and(|keys| keys.iter().all(|(_, k)| k.as_str().is_some()));
-            if !texts || !keys {
-                return Err(malformed());
-            }
-        }
-    }
-    Ok(contents)
 }
 
 /// One segment of a partition's chunk directory, as the whole-file check needs it.

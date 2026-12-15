@@ -106,6 +106,33 @@ class Opening(unittest.TestCase):
         for kind in (jazmin.JazminUnlockRequiredError, jazmin.JazminAccessExpiredError):
             self.assertTrue(issubclass(kind, jazmin.JazminKeyError))
 
+    def test_embedded_files_are_listed_and_read(self):
+        # Spec 6.8: docs/za.bin is 600,000 bytes in three blocks; in the shared file it is for the keys with ZA rows.
+        pattern = bytes((i * 31 + 7) & 255 for i in range(600_000))
+        with jazmin.open(FIXTURES / "js-files-key.jzm", key=SECRETS["key"]) as reader:
+            self.assertEqual([f["path"] for f in reader.files], ["docs/shared.bin", "docs/za.bin", "empty.txt", "img/logo.svg", "index.html"])
+            html = next(f for f in reader.files if f["path"] == "index.html")
+            self.assertEqual((html["type"], html["size"]), ("text/html", 23))
+            self.assertEqual(reader.read_file("index.html"), b"<h1>JAZMIN interop</h1>")
+            self.assertEqual(reader.read_file("empty.txt"), b"")
+            self.assertEqual(reader.read_file("docs/za.bin"), pattern)
+            self.assertEqual(reader.read_file_range("docs/za.bin", 262_140, 262_150), pattern[262_140:262_150])
+            self.assertEqual(reader.read_file_range("docs/za.bin", 599_990), pattern[599_990:])
+            self.assertEqual(reader.read_file_range("index.html"), b"<h1>JAZMIN interop</h1>")
+            with self.assertRaises(jazmin.JazminValidationError):
+                reader.read_file("docs/none.bin")
+            with self.assertRaises(jazmin.JazminValidationError):
+                reader.read_file_range("index.html", 24)
+            with self.assertRaises(OverflowError):
+                reader.read_file_range("index.html", -1)
+        with jazmin.open(FIXTURES / "dotnet-files-access.jzm", key=SECRETS["sally"]) as sally:
+            self.assertEqual([f["path"] for f in sally.files], ["docs/shared.bin", "empty.txt", "index.html"])
+            self.assertEqual(sally.read_file("docs/shared.bin"), pattern)
+            with self.assertRaises(jazmin.JazminValidationError):  # a file of another key's group: not there
+                sally.read_file("docs/za.bin")
+        with jazmin.open(FIXTURES / "js-plain.jzm") as plain:
+            self.assertEqual(plain.files, [])
+
     def test_a_shared_file_gives_each_key_what_it_was_granted(self):
         # Spec 7.6: Bob's key has the rows of country ZA, without the columns balance and blob; Sally's has BW and NA,
         # with every column; the owner key has everything; Carol's is an online key.

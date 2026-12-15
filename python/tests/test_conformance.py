@@ -5,6 +5,7 @@ and the result. A case with an operation this runner does not know fails; none i
 """
 
 import base64
+import hashlib
 import json
 import math
 import unittest
@@ -17,9 +18,9 @@ import jazmin
 SPEC = Path(__file__).resolve().parents[2] / "spec"
 
 # The levels of the suite this package passes.
-LEVELS = ["plain", "query", "encrypted", "shared"]
+LEVELS = ["plain", "query", "encrypted", "shared", "files"]
 # The levels it does not pass yet.
-NOT_YET = ["files"]
+NOT_YET = []
 
 KINDS = {
     jazmin.JazminFormatError: "format",
@@ -148,6 +149,15 @@ def perform(case, file):
                 rows_of(table, table)
             reader.verify()
             return {}
+        if op == "files":
+            return {"files": reader.files}
+        if op == "read-file":
+            # What was read, not what the file says of it: the bytes' own length and SHA-256.
+            data = reader.read_file(action["path"])
+            return {"file": {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}}
+        if op == "read-file-range":
+            data = reader.read_file_range(action["path"], action.get("start", 0), action.get("end"))
+            return {"bytes": base64.b64encode(data).decode("ascii")}
         raise AssertionError(f"Unknown op {op}")
 
 

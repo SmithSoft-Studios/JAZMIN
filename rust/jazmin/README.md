@@ -19,6 +19,7 @@ implementation runs against the shared fixtures.
 | `query`: every filter operator | 136 | **passes all** |
 | `encrypted`: a key or a password | 23 | **passes all** |
 | `shared` (the first part): access-controlled files, by their owner key and by access keys | 56 | **passes all** |
+| `files` (the first part): embedded files, listed and read whole or in part | 43 | **passes all** |
 
 What this version does not handle is refused with an error that says so (`Error::Unsupported`), never answered
 wrongly.
@@ -35,8 +36,16 @@ A key that expires (spec 7.7) is refused after its time, and when the computer's
 behind the time the file was written (`Error::AccessExpired`). Not done yet, and said in the error where it matters:
 an online key always gives `Error::UnlockRequired`, because unlock tokens are not read; no record is kept of the
 last time a key was used, so a clock set back after that is not noticed (spec 7.7 says a reader should keep one); a
-masked column is hidden, as an older reader hides it; `verify()` refuses an access-controlled file that has embedded
-files; and the owner reads every partition's chunk directory, not the chunk map.
+masked column is hidden, as an older reader hides it; and the owner reads every partition's chunk directory, not the
+chunk map.
+
+**Embedded files** (spec 6.8): `reader.files()` lists the files the key sees (path, media type, size, SHA-256);
+`read_file(path)` gives one whole, checked against its SHA-256; `read_file_range(path, start, end)` gives a part
+and reads only the blocks that hold it. In an access-controlled file a key sees the files with no group and those
+of the groups it was granted; any other file is, to that key, a path that is not there (`Error::Validation`), and
+each block is checked against its digest. `verify()` checks every embedded file's blocks. Not done yet: a locked
+file (spec 6.8.1) is `Error::Unsupported`; there are no calls for the package settings, saved export shapes, or what
+viewers may do with a file; and a whole file is given in memory, not as a stream.
 
 **A filter reads only the chunks that may hold its rows.** Each chunk of a table keeps the lowest and highest value
 and the number of nulls of every column (spec 6.4). A chunk whose figures show that no row can match is passed over
@@ -169,6 +178,7 @@ node rust/bench/make-file.mjs big-ix.jzm 200000 indexes   # the same rows, with 
 cargo run --release --example read_all -- ../big-ix.jzm '{"name":{"startsWith":"Person 1999"}}'   # an index lookup
 node rust/bench/make-file.mjs big-access.jzm 200000 access   # shared: partitions by country, two access keys (keys.json)
 JAZMIN_KEY=jza1-... cargo run --release --example read_all -- ../big-access.jzm   # the rows of one access key
+node rust/bench/make-file.mjs big-files.jzm 1000 files      # with a key, and two embedded files (64 MiB and 1 MiB)
 ```
 
 The example prints the time and, on Linux, the most memory the process held. To see where the time goes on Linux:

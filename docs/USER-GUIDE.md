@@ -5981,8 +5981,8 @@ Up to 1.8.0, a file without a publisher signature showed no bar at all.
 The Python package reads JAZMIN files: every row, the rows a filter selects, a count, one row by its number, and a
 whole-file check. **It does not write files yet:** write them with the JavaScript or .NET library. Version 0.1.0
 does not read files shared with access keys (section 15) and refuses them with `JazminUnsupportedError`; the version
-after it reads them (below). It has no calls yet for embedded files (section 19) or publisher signatures
-(section 26).
+after it reads them, and embedded files (section 19), which it lists and reads (both below). It has no calls yet
+for locked files (section 19.6), package settings and export shapes, or publisher signatures (section 26).
 
 The reading is done by a Rust core in this repository, behind a Python module, so no JavaScript or .NET is needed.
 A runnable tour of the same calls is [python/examples/quickstart.py](../python/examples/quickstart.py).
@@ -6097,6 +6097,21 @@ lists = reader.to_columns(select=["id", "score"])    # {'id': [...], 'score': [.
 
 Both take the same filter, `select`, `offset`, `limit` and `reverse` as `find`. They hold every selected value in
 memory at once; for a file larger than memory, loop over `find` or `rows`.
+
+**Embedded files** (section 19; after version 0.1.0):
+
+```python
+with jazmin.open("report.jzm", key=key_text) as reader:
+    for f in reader.files:                           # {'path', 'type', 'size', 'sha256'}, in the order of the paths
+        print(f["path"], f["type"], f["size"])
+    pdf = reader.read_file("docs/terms.pdf")         # the whole file, as bytes
+    start = reader.read_file_range("media/intro.mp4", 0, 65536)   # a part: only that part of the file is read
+```
+
+`read_file` checks the bytes against the file's SHA-256 and holds the whole file in memory; use `read_file_range`
+for a part of a large one. With an access key, `files` lists the files that key was granted, and any other path
+raises `JazminValidationError`, as a path the file does not have. A locked file (section 19.6) raises
+`JazminUnsupportedError`: Python cannot unlock one yet.
 
 ### 27.6 Errors
 

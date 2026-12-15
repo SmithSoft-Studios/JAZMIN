@@ -253,7 +253,8 @@ fn read_table(buf: &[u8]) -> Result<TableDef> {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FilesInfo {
-    pub directories: Vec<SectionRef>,
+    /// Each directory's group (`*`, or a file group's id in an access-controlled file) and its section.
+    pub directories: Vec<(String, SectionRef)>,
     pub package: String,
     pub segment: u64,
 }
@@ -368,17 +369,18 @@ pub(crate) fn decode_header(buf: &[u8]) -> Result<Header> {
                     match ff {
                         1 => {
                             let mut section = None;
+                            let mut group = String::new();
                             read_message(fv.bytes()?, |df, dv| {
                                 match df {
-                                    1 => {
-                                        dv.text()?;
-                                    }
+                                    1 => group = dv.text()?,
                                     2 => section = Some(read_ref(dv.bytes()?)?),
                                     _ => {}
                                 }
                                 Ok(())
                             })?;
-                            files.directories.push(section.ok_or_else(|| bad("Catalog: file directory without a section"))?);
+                            files
+                                .directories
+                                .push((group, section.ok_or_else(|| bad("Catalog: file directory without a section"))?));
                         }
                         2 => {
                             fv.num()?;
