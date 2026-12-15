@@ -19,21 +19,8 @@ its releases are under "Python package" headings.
   format, which the Python package and later languages will be built on. It reads
   files with no key and files encrypted with a key or a password, and passes the conformance suite's levels `plain`
   (64 cases, damaged files included), `query` (136 cases: the whole filter language; a chunk whose statistics rule it out is not read, sorted indexes find the rows of a value, and trigram indexes find text inside a value) and
-  `encrypted` (23 cases). Its cryptography is aws-lc-rs, not its own. Not published. The JavaScript and .NET libraries are unchanged and stay the reference.
-- **The Rust core and the Python package read files shared with access keys** (#337; user guide section 15, spec 7.6
-  and 7.7): with the owner key, or with an access key (`jza1-...`), which reads the rows and columns it was granted and
-  nothing else. The file's signature is checked before anything is read, and that it was signed by the owner of the
-  key; every section read is checked against its digest; a key that has expired is refused. They pass the
-  conformance suite's 56 `shared` cases. In Python: `jazmin.open(path, key=access_key)`, and two new exceptions,
-  `JazminAccessExpiredError` and `JazminUnlockRequiredError` (both are `JazminKeyError`). Not yet: online keys
-  (unlock tokens), masked columns (hidden), and the record of a key's last use. Not in Python package 0.1.0; no
-  file-format change, and the JavaScript and .NET libraries are unchanged.
-- **The Rust core and the Python package read embedded files** (#337; user guide section 19, spec 6.8): the list of
-  files a key sees, a file whole (checked against its SHA-256) and a part of a file, which reads only the blocks that
-  hold it. In an access-controlled file a key gets the files it was granted, and the whole-file check covers every
-  embedded file. In Python: `reader.files`, `reader.read_file(path)` and `reader.read_file_range(path, start, end)`.
-  They pass the conformance suite's 43 `files` cases. Not yet: locked files, package settings, export shapes. Not in
-  Python package 0.1.0; no file-format change, and the JavaScript and .NET libraries are unchanged.
+  `encrypted` (23 cases). It also reads files shared with access keys and embedded files (the first parts of the
+  levels `shared` and `files`; described under "Python package 0.2.0" below). Its cryptography is aws-lc-rs, not its own. Not published. The JavaScript and .NET libraries are unchanged and stay the reference.
 - **Spec: clarifications for access-controlled files** (7.6.6, 7.7), found by writing the Rust reader from the
   document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
   whole-file check. No file or library changes.
@@ -47,6 +34,32 @@ its releases are under "Python package" headings.
 - **Where to find JAZMIN:** the READMEs (the repository's, npm's and both NuGet packages') link to the website, the
   browser playground, the demos and JAZMIN Scout; the packages' home page is https://jazmin.smithsoft.co.za/
   (the repository link stays), and they carry more search keywords. No code or file-format change.
+
+## Python package 0.2.0 - 2026-12-15 (file format 1.0)
+
+`pip install --upgrade jazmin`. Reading only, as before; two kinds of file that 0.1.0 refused or had no calls for.
+Both are in the Rust core ([rust/jazmin](rust/jazmin/README.md)) that the package is built on. Section 27 of the
+[user guide](docs/USER-GUIDE.md#27-python-guide-reading) shows each call.
+
+### Added
+- **Files shared with access keys are read** (#337; user guide section 15, spec 7.6
+  and 7.7): with the owner key, or with an access key (`jza1-...`), which reads the rows and columns it was granted and
+  nothing else. The file's signature is checked before anything is read, and that it was signed by the owner of the
+  key; every section read is checked against its digest; a key that has expired is refused. They pass the
+  conformance suite's 56 `shared` cases. In Python: `jazmin.open(path, key=access_key)`, and two new exceptions,
+  `JazminAccessExpiredError` and `JazminUnlockRequiredError` (both are `JazminKeyError`). Not yet: online keys
+  (unlock tokens), masked columns (hidden), and the record of a key's last use. No file-format change, and the
+  JavaScript and .NET libraries are unchanged.
+- **Embedded files are listed and read** (#337; user guide section 19, spec 6.8): the list of
+  files a key sees, a file whole (checked against its SHA-256) and a part of a file, which reads only the blocks that
+  hold it. In an access-controlled file a key gets the files it was granted, and the whole-file check covers every
+  embedded file. In Python: `reader.files`, `reader.read_file(path)` and `reader.read_file_range(path, start, end)`.
+  They pass the conformance suite's 43 `files` cases. Not yet: locked files, package settings, export shapes. No
+  file-format change, and the JavaScript and .NET libraries are unchanged.
+
+### Changed
+- A file shared with access keys raised `JazminUnsupportedError` in 0.1.0. It now opens with its owner key or an
+  access key, or raises a `JazminKeyError`.
 
 ## Python package 0.1.0 - 2026-12-15 (file format 1.0)
 
