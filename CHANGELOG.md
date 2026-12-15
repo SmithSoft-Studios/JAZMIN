@@ -40,6 +40,10 @@ its releases are under "Python package" headings.
   `access_state=` in Python choose another folder, or keep none. **Changed behaviour:** opening a file with a key
   that expires now writes one small file in that folder, and fails if it cannot be written. No file-format change;
   the JavaScript and .NET libraries are unchanged. Not in a Python release yet.
+- **Spec: clarifications for time-limited access** (7.7), found the same way: the record of a key's last use (its
+  name, its MAC, a record that cannot be read, when it is written, where it is kept), with a test vector; and what
+  a reader does with an unlock token that is not one, is another file's, or comes with a key that needs none. No
+  file or library changes.
 - **Spec: clarifications for access-controlled files** (7.6.6, 7.7), found by writing the Rust reader from the
   document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
   whole-file check. No file or library changes.

@@ -1664,6 +1664,32 @@ hex>.<key id hex>.json`, containing `{ "lastSeen": <epoch ms>, "mac": <hex>
 "JAZMIN/1/last-seen"), decimal lastSeen)`. Readers MUST refuse when the MAC
 does not verify, and update `lastSeen` when the clock is later.
 
+- **The name.** `key id` is the access key's slot id (7.6.1), 16 lower-case
+  hexadecimal characters, as `file_id` is 32.
+- **The MAC** is over the ASCII decimal digits of `lastSeen`, a whole number
+  of milliseconds with no sign, fraction or exponent, and is written as 64
+  lower-case hexadecimal characters.
+- **A record that cannot be read** (not JSON, a member missing, a
+  `lastSeen` that is not a number) is refused as one whose MAC does not
+  verify. A reader MUST NOT write over a record it refuses.
+- **When it is written.** Only for a key whose bundle has `expires`, only
+  after checks 1 and 2 pass, and only when the current time is later than
+  `lastSeen`: a clock that is behind by 5 minutes or less opens the file and
+  leaves the record as it is. Writers of the record SHOULD replace it in one
+  step (write beside it, then rename).
+- **Where.** Implementations on one device SHOULD share the records, so that
+  a file opened with one of them is protected in all. The reference
+  libraries keep them in `%LOCALAPPDATA%\Jazmin\access-state` on Windows and
+  `~/.jazmin/access-state` elsewhere.
+- **A reader that keeps no record** (a browser, or software that only checks
+  files) applies checks 1 and 2 only.
+
+Test vector: for the access secret `00 01 02 ... 1f`, the file id
+`00 01 02 ... 0f` and `lastSeen` 1700000000000, the MAC key is
+`9285b4328a6d948d6e103c9710f9baa78a7e92501556a820daf347273e78224b` and the
+record is
+`{"lastSeen":1700000000000,"mac":"4b4888f5f036acce8f1b3b2e521f627eb0eca08407ff280a51d2fff5fbe544e9"}`.
+
 **Online grants (key-service-enforced).** The slot is sealed with `KEK =
 HKDF(access secret || share, salt, "JAZMIN/1/slot")` and marked online in the
 slot table. A reader cannot open it without the share, which the owner's key
@@ -1675,6 +1701,13 @@ other policy (authentication, 2FA, auditing). Readers MUST also apply the
 offline checks to online grants that carry `expires`. Shares stay the same
 across appends and rewrites, so stored tokens remain valid until the grant is
 revoked or expires.
+
+A reader given an unlock token checks its form first (the prefix, 36 bytes,
+the checksum) and refuses one that is not a token with a key error, whichever
+key it came with. A share that does not open the slot (another file's token,
+or another key's) is a key error too, not "unlock required". The share of a
+well-formed token given with a key whose slot is not online is not used: the
+file opens as it would without it.
 
 **Limits.** Offline expiry is enforced by readers: someone who controls their
 machine can delete the last-seen record or use a modified reader. Online
@@ -2542,6 +2575,12 @@ indexes, embedded files) written by both reference implementations.
   key error; a whole-file check is the owner's, and refuses reserved bytes
   in the signature section's envelope. No library's behaviour changes, and
   files need no change.
+- **Since format 1.0, clarifications (7.7), found the same way:** the record
+  of a key's last use (its name, the form of its MAC, a record that cannot
+  be read, when it is written, where it is kept) with a test vector; and
+  what a reader does with an unlock token that is not one, that is another
+  file's, or that comes with a key that needs none. No change to files or to
+  the reference libraries.
 - **Since format 1.0, a clarification (7.9):** a sender's partitions and
   columns are checked against the table the document edits. The libraries of
   releases 1.4 to 1.6.0 checked them against the file's first table, so in a

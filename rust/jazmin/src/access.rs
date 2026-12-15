@@ -358,6 +358,26 @@ pub(crate) fn check_expiry(expires: i64, written: i64, now: i64) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// The test vector of spec 7.7 for the record of a key's last use.
+    #[test]
+    fn the_record_of_a_last_use_is_the_one_in_the_spec() {
+        let secret: [u8; 32] = std::array::from_fn(|i| i as u8);
+        let file_id: [u8; 16] = std::array::from_fn(|i| i as u8);
+        let last_seen = LastSeen::new(&Secret::new(secret), &file_id, &[0xa0, 1, 2, 3, 4, 5, 6, 0xff]);
+        assert_eq!(last_seen.name, "000102030405060708090a0b0c0d0e0f.a0010203040506ff.json");
+        assert_eq!(
+            crate::files::hex(last_seen.key.bytes()),
+            "9285b4328a6d948d6e103c9710f9baa78a7e92501556a820daf347273e78224b"
+        );
+        let record = r#"{"lastSeen":1700000000000,"mac":"4b4888f5f036acce8f1b3b2e521f627eb0eca08407ff280a51d2fff5fbe544e9"}"#;
+        assert_eq!(last_seen.record(1_700_000_000_000), record);
+        assert_eq!(last_seen.read(record), Some(1_700_000_000_000));
+        // Read as the reference libraries write it, with or without spaces; and not when a digit is changed.
+        assert_eq!(last_seen.read(&record.replace(",", ", ")), Some(1_700_000_000_000));
+        assert_eq!(last_seen.read(&record.replace("1700000000000", "1700000000001")), None);
+        assert_eq!(last_seen.read(&record.replace("4b48", "4B48")), None);
+    }
+
     fn list(firsts: &[u8]) -> Vec<u8> {
         let mut out = (firsts.len() as u32).to_le_bytes().to_vec();
         for (n, first) in firsts.iter().enumerate() {
