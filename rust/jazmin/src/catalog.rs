@@ -481,22 +481,22 @@ pub(crate) fn decode_chunk_directory(buf: &[u8], group_count: usize) -> Result<C
 #[derive(Debug, Clone, Default)]
 pub(crate) struct IndexDirectory {
     pub pages: Vec<SectionRef>,
+    /// Each page's lowest key, in key-form bytes (spec 6.5), and how many keys it holds.
+    pub first_keys: Vec<Vec<u8>>,
+    pub entry_counts: Vec<u64>,
     pub nulls: Option<SectionRef>,
 }
 
 /// An `IndexDirectory` section (spec 8.1): where a sorted index's pages are.
 pub(crate) fn decode_index_directory(buf: &[u8]) -> Result<IndexDirectory> {
-    let mut firsts = 0usize;
+    let mut first_keys = Vec::new();
     let mut counts = Vec::new();
     let mut offsets = Vec::new();
     let mut lengths = Vec::new();
     let mut nulls = None;
     read_message(buf, |f, v| {
         match f {
-            1 => {
-                v.bytes()?;
-                firsts += 1;
-            }
+            1 => first_keys.push(v.bytes()?.to_vec()),
             2 => v.packed(&mut counts)?,
             3 => v.packed(&mut offsets)?,
             4 => v.packed(&mut lengths)?,
@@ -509,6 +509,7 @@ pub(crate) fn decode_index_directory(buf: &[u8]) -> Result<IndexDirectory> {
         Ok(())
     })?;
     cumulative(&mut offsets)?;
+    let firsts = first_keys.len();
     if counts.len() != firsts || offsets.len() != firsts || lengths.len() != firsts {
         return Err(bad("Catalog: index directory lists are inconsistent"));
     }
@@ -518,6 +519,8 @@ pub(crate) fn decode_index_directory(buf: &[u8]) -> Result<IndexDirectory> {
     let lengths = all_u32(lengths)?;
     Ok(IndexDirectory {
         pages: offsets.iter().zip(lengths).map(|(&offset, length)| SectionRef { offset, length }).collect(),
+        first_keys,
+        entry_counts: counts,
         nulls,
     })
 }

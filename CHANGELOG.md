@@ -14,7 +14,7 @@ are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
   format, which the Python package and later languages will be built on. It reads
   files with no key and files encrypted with a key or a password, and passes the conformance suite's levels `plain`
-  (64 cases, damaged files included), `query` (136 cases: the whole filter language; a chunk whose statistics rule it out is not read, indexes are not used yet) and
+  (64 cases, damaged files included), `query` (136 cases: the whole filter language; a chunk whose statistics rule it out is not read, and sorted indexes find the rows of a value; trigram indexes are not used yet) and
   `encrypted` (23 cases). Its cryptography is aws-lc-rs, not its own. Not published. The JavaScript and .NET libraries are unchanged and stay the reference.
 - **A Python package, reading** ([python](python/README.md), #337): `import jazmin`, built on the Rust core. It opens
   files with no key and files with a key or a password; rows are dicts with Python's own types (`Decimal`, a UTC

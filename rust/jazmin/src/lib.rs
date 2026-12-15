@@ -31,6 +31,7 @@ mod crypto;
 mod decimal;
 mod error;
 mod filter;
+mod index;
 mod json;
 mod keys;
 mod proto;

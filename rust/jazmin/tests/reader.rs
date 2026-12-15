@@ -570,17 +570,135 @@ fn a_filter_reads_only_the_chunks_that_may_hold_its_rows() {
     };
     let (rows, everything) = cost(&mut || table.rows(&Query::default()).unwrap().rows.len() as u64);
     assert_eq!(rows, 500);
-    // The file has 8 chunks, in the order of id: ten rows of one chunk.
+    // The file has 8 chunks, in the order of id: ten rows of one chunk, and the page of the id column's index.
     let (rows, few) = cost(&mut || table.rows(&query(r#"{"id":{"gte":300,"lt":310}}"#)).unwrap().rows.len() as u64);
     assert_eq!(rows, 10);
-    assert!(few * 4 < everything, "{few} of {everything} bytes were read for ten rows of one chunk");
+    assert!(few * 2 < everything, "{few} of {everything} bytes were read for ten rows of one chunk");
     // Rows that no chunk can hold: nothing is read.
     let (rows, none) = cost(&mut || table.rows(&query(r#"{"id":{"lt":-5}}"#)).unwrap().rows.len() as u64);
     assert_eq!((rows, none), (0, 0));
-    // A filter that every row meets is counted from the statistics, and so are whole chunks of a range.
-    let (rows, counted) = cost(&mut || table.count(Some(&Json::parse(r#"{"id":{"gte":0}}"#).unwrap())).unwrap());
+    // A filter that every row meets is counted from the statistics alone (an index is not asked about a `not`).
+    let (rows, counted) = cost(&mut || table.count(Some(&Json::parse(r#"{"not":{"id":{"lt":0}}}"#).unwrap())).unwrap());
     assert_eq!((rows, counted), (500, 0));
+    // A range is counted from the index: no chunk is read.
     let (rows, counted) = cost(&mut || table.count(Some(&Json::parse(r#"{"id":{"gte":300}}"#).unwrap())).unwrap());
     assert_eq!(rows, 200);
-    assert!(counted * 4 < everything, "{counted} of {everything} bytes were read to count rows from 300");
+    assert!(counted * 2 < everything, "{counted} of {everything} bytes were read to count rows from 300");
+}
+
+#[test]
+fn an_index_finds_rows_that_statistics_cannot() {
+    use std::sync::atomic::Ordering::Relaxed;
+    for file in [
+        "js-plain.jzm",
+        "dotnet-plain.jzm",
+        "js-appended.jzm",
+        "dotnet-appended.jzm",
+        "js-paged-compact.jzm",
+        "dotnet-paged-compact.jzm",
+        "js-key.jzm",
+    ] {
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let source = Counted {
+            bytes: bytes(file),
+            read: read.clone(),
+        };
+        let options = if file == "js-key.jzm" {
+            OpenOptions::key(test_secret("key"))
+        } else {
+            OpenOptions::default()
+        };
+        let table = Reader::open_with(source, &options).unwrap().table(None).unwrap();
+        assert!(table.indexes().iter().any(|index| index.column == "name" && index.kind == "sorted"), "{file}");
+        let all = table.rows(&Query::default()).unwrap();
+        let at = |name: &str| all.columns.iter().position(|c| c.name == name).unwrap();
+        let (name, country) = (at("name"), at("country"));
+        let cost = |call: &mut dyn FnMut() -> u64| {
+            let before = read.load(Relaxed);
+            let rows = call();
+            (rows, read.load(Relaxed) - before)
+        };
+        let (_, everything) = cost(&mut || table.rows(&Query::default()).unwrap().rows.len() as u64);
+        // Names are in no order in the file, so every chunk's statistics allow any name: a scan reads them all.
+        let wanted = all
+            .rows
+            .iter()
+            .rev()
+            .find_map(|row| if let Value::String(s) = &row[name] { Some(s.clone()) } else { None })
+            .unwrap();
+        let expected: Vec<&Vec<Value>> = all.rows.iter().filter(|row| row[name] == Value::String(wanted.clone())).collect();
+        let filter = Json::parse(&format!(r#"{{"name":{}}}"#, cell_json(&Value::String(wanted.clone())).unwrap())).unwrap();
+        let query = Query {
+            filter: Some(filter.clone()),
+            ..Query::default()
+        };
+        table.rows(&query).unwrap(); // the index's directory and the column's statistics are in memory after this
+        let mut found = Vec::new();
+        let (_, lookup) = cost(&mut || {
+            found = table.rows(&query).unwrap().rows;
+            found.len() as u64
+        });
+        assert!(found.iter().eq(expected.iter().copied()), "{file}: rows named {wanted}");
+        assert!(
+            lookup * 2 < everything,
+            "{file}: {lookup} of {everything} bytes were read for {} row(s) by name",
+            found.len()
+        );
+        // Counting the rows of one value, or of none, reads the index only.
+        let za = all.rows.iter().filter(|row| row[country] == Value::String("ZA".into())).count() as u64;
+        let (rows, counted) = cost(&mut || table.count(Some(&Json::parse(r#"{"country":"ZA"}"#).unwrap())).unwrap());
+        assert_eq!(rows, za, "{file}");
+        assert!(
+            za > 0 && counted * 2 < everything,
+            "{file}: {counted} of {everything} bytes were read to count a country"
+        );
+        let nulls = all.rows.iter().filter(|row| row[name] == Value::Null).count() as u64;
+        assert_eq!(table.count(Some(&Json::parse(r#"{"name":null}"#).unwrap())).unwrap(), nulls, "{file}");
+        // Lookups together: both, either, a start of text, a list, and values no row has.
+        let checks: Vec<(&str, Check)> = vec![
+            (r#"{"name":{"startsWith":"Person 4"},"country":"ZA"}"#, {
+                let check: Check =
+                    Box::new(move |row| matches!(&row[name], Value::String(s) if s.starts_with("Person 4")) && row[country] == Value::String("ZA".into()));
+                check
+            }),
+            (
+                r#"{"or":[{"country":"NA"},{"name":{"startsWith":"Person 49"}},{"name":null}]}"#,
+                Box::new(move |row| {
+                    row[country] == Value::String("NA".into())
+                        || matches!(&row[name], Value::String(s) if s.starts_with("Person 49"))
+                        || row[name] == Value::Null
+                }),
+            ),
+            (
+                r#"{"country":{"in":["BW","nowhere","ZW"]}}"#,
+                Box::new(move |row| matches!(&row[country], Value::String(s) if s == "BW" || s == "ZW")),
+            ),
+            (r#"{"country":"nowhere"}"#, Box::new(|_| false)),
+            (r#"{"name":{"gt":"Person 3","lte":"Person 31"},"country":{"ne":"ZA"}}"#, {
+                Box::new(move |row| {
+                    matches!(&row[name], Value::String(s) if s.as_str() > "Person 3" && s.as_str() <= "Person 31")
+                        && matches!(&row[country], Value::String(s) if s != "ZA")
+                })
+            }),
+        ];
+        for (filter, expected) in checks {
+            let wanted: Vec<&Vec<Value>> = all.rows.iter().filter(|row| expected(row)).collect();
+            let query = Query {
+                filter: Some(Json::parse(filter).unwrap()),
+                ..Query::default()
+            };
+            assert!(table.rows(&query).unwrap().rows.iter().eq(wanted.iter().copied()), "{file} {filter}");
+            assert_eq!(table.count(query.filter.as_ref()).unwrap(), wanted.len() as u64, "{file} {filter}: count");
+            let page = Query {
+                offset: 2,
+                limit: Some(9),
+                reverse: true,
+                ..query
+            };
+            assert!(
+                table.rows(&page).unwrap().rows.iter().eq(wanted.iter().rev().skip(2).take(9).copied()),
+                "{file} {filter}: a page"
+            );
+        }
+    }
 }
