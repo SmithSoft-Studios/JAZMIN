@@ -269,6 +269,101 @@ group('encrypted', 'refused', 'What does not open a file: no key, another key, t
   add('plain-file-with-a-password', ['7.5'], both('plain'), { op: 'open' }, { open: { password: PASSWORD } });
 });
 
+// ---- shared: access-controlled files (spec 7.6, 7.7) ----
+
+const BOB = ACCESS_KEY; // rows of country ZA, without the column group "pii" (balance, blob)
+const SALLY = { $ref: 'fixtures/keys.json#/sally' }; // rows of BW and NA, every column
+const CAROL = { $ref: 'fixtures/keys.json#/carol' }; // every row, without "pii"; online: needs an unlock token
+const ERIN = { $ref: 'fixtures/keys.json#/erin' }; // every row, without "pii"; expires in 2099
+const SHARED = both('access');
+const visible = (rows, hidden) => rows.map((r) => Object.fromEntries(Object.entries(r).filter(([name]) => !hidden.includes(name))));
+const PII = ['balance', 'blob'];
+SETS['shared-bob'] = { ref: 'conformance/rows/shared-bob.json', rows: visible(dataset.rows.filter((r) => r.country === 'ZA'), PII) };
+SETS['shared-sally'] = { ref: 'conformance/rows/shared-sally.json', rows: dataset.rows.filter((r) => r.country === 'BW' || r.country === 'NA') };
+SETS['shared-erin'] = { ref: 'conformance/rows/shared-erin.json', rows: visible(dataset.rows, PII) };
+
+group('shared', 'owner', 'An access-controlled file opened with its owner key (spec 7.6): every row and column, as from a file '
+  + 'with one key. The owner reads through the indexes, which only the owner has (7.6.5).', (add) => {
+  const open = { key: KEY };
+  add('rows', ['7.6.3', '7.6.6'], SHARED, { op: 'rows' }, { open, rows: 'dataset' });
+  add('describe', ['7.6.5'], SHARED, { op: 'describe' }, { open });
+  add('verify', ['7.6.4', '7.6.5'], SHARED, { op: 'verify' }, { open });
+  add('count', ['7.6.6'], SHARED, { op: 'count' }, { open });
+  add('get', ['7.6.6'], SHARED, { op: 'get', row: 499 }, { open });
+  add('find', ['7.6.6', '9.2'], SHARED, ids({ country: 'ZA', score: { gte: 50 } }), { open });
+  add('find-through-an-index', ['7.6.5', '8.1'], SHARED, ids({ name: { startsWith: 'Person 1' } }), { open });
+  add('find-text-through-an-index', ['7.6.5', '8.2'], SHARED, ids({ name: { icontains: 'ndlovu' } }), { open });
+  add('find-on-a-restricted-column', ['7.6.2', '9.2'], SHARED, ids({ balance: { gte: '499.5' } }), { open });
+  add('count-with-a-filter', ['7.6.6', '9.2'], SHARED, { op: 'count', filter: { active: true } }, { open });
+  add('reverse', ['7.6.6'], SHARED, { op: 'rows', reverse: true, limit: 3, select: ['id', 'balance'] }, { open });
+});
+
+group('shared', 'keys', 'The same file opened with access keys (spec 7.6.6): each key gets the partitions and column groups it was '
+  + 'granted and nothing else. Bob: the rows of country ZA, without balance and blob. Sally: the rows of BW and NA, every '
+  + 'column. Erin: every row, without balance and blob, with a key that expires in 2099 (7.7).', (add) => {
+  const bob = { key: BOB };
+  const sally = { key: SALLY };
+  const erin = { key: ERIN };
+  add('bob-rows', ['7.6.2', '7.6.6'], SHARED, { op: 'rows' }, { open: bob, rows: 'shared-bob' });
+  add('bob-describe', ['7.6.5', '7.6.6'], SHARED, { op: 'describe' }, { open: bob });
+  add('bob-count', ['7.6.6'], SHARED, { op: 'count' }, { open: bob });
+  // Only the owner can check the whole file: an access key cannot open the sections of other keys.
+  add('bob-verify', ['7.6.3'], SHARED, { op: 'verify' }, { open: bob });
+  add('bob-find', ['7.6.6', '9.2'], SHARED, ids({ score: { gte: 50 } }), { open: bob });
+  add('bob-find-another-partition', ['7.6.6'], SHARED, ids({ country: 'BW' }), { open: bob });
+  add('bob-find-text', ['7.6.6', '9.2'], SHARED, ids({ name: { icontains: 'ndlovu' } }), { open: bob });
+  add('bob-count-with-a-filter', ['7.6.6', '9.2'], SHARED, { op: 'count', filter: { name: null } }, { open: bob });
+  add('bob-filter-on-a-hidden-column', ['7.6.6'], SHARED, ids({ balance: { gte: 1 } }), { open: bob });
+  add('bob-select-a-hidden-column', ['7.6.6'], SHARED, { op: 'rows', select: ['id', 'balance'], limit: 2 }, { open: bob });
+  add('bob-paging', ['7.6.6', '9.4'], SHARED, { op: 'rows', offset: 5, limit: 4, select: ['id', 'country'] }, { open: bob });
+  add('bob-reverse', ['7.6.6', '9.4'], SHARED, { op: 'rows', reverse: true, limit: 3, select: ['id'] }, { open: bob });
+  add('sally-rows', ['7.6.2', '7.6.6'], SHARED, { op: 'rows' }, { open: sally, rows: 'shared-sally' });
+  add('sally-describe', ['7.6.5', '7.6.6'], SHARED, { op: 'describe' }, { open: sally });
+  add('sally-find-on-a-restricted-column', ['7.6.2', '9.2'], SHARED, ids({ balance: { gte: '400' } }), { open: sally });
+  add('erin-rows', ['7.6.6', '7.7'], SHARED, { op: 'rows' }, { open: erin, rows: 'shared-erin' });
+  add('erin-describe', ['7.6.6', '7.7'], SHARED, { op: 'describe' }, { open: erin });
+  add('erin-find', ['7.6.6', '7.7', '9.2'], SHARED, ids({ country: null }), { open: erin });
+});
+
+group('shared', 'refused', 'What does not open an access-controlled file (spec 7.6.6, 7.7): no key, a password, a master key that is '
+  + 'not its owner\'s, and an online key without its unlock token.', (add) => {
+  add('without-a-key', ['7.6'], SHARED, { op: 'open' });
+  add('with-a-password', ['7.6'], SHARED, { op: 'open' }, { open: { password: PASSWORD } });
+  add('with-another-master-key', ['7.6.6'], SHARED, { op: 'open' }, { open: { key: OTHER_KEY } });
+  add('online-key-without-its-token', ['7.7'], SHARED, { op: 'open' }, { open: { key: CAROL } });
+});
+
+group('shared', 'layouts', 'Access-controlled files in the other layouts: rows regrouped by partition when written, rows appended and '
+  + 'deleted (spec 11.2), more partitions than the header lists (6.3), and several tables (6.2), where a grant of a partition '
+  + 'covers it in every table (7.6.2).', (add) => {
+  const owner = { key: KEY };
+  const bob = { key: BOB };
+  const sally = { key: SALLY };
+  add('regrouped-owner-ids', ['7.6.2'], both('regrouped-access'), { op: 'rows', select: ['id'] }, { open: owner });
+  add('regrouped-owner-find', ['7.6.5', '8.1'], both('regrouped-access'), ids({ country: 'NA', score: { gt: 60 } }), { open: owner });
+  add('regrouped-bob-ids', ['7.6.6'], both('regrouped-access'), { op: 'rows', select: ['id'] }, { open: bob });
+  add('regrouped-sally-count', ['7.6.6'], both('regrouped-access'), { op: 'count' }, { open: sally });
+  add('regrouped-verify', ['7.6.4'], both('regrouped-access'), { op: 'verify' }, { open: owner });
+  add('appended-owner-rows', ['7.6.6', '11.2'], both('appended-access'), { op: 'rows' }, { open: owner, rows: 'appended' });
+  add('appended-owner-find', ['7.6.5', '11.2'], both('appended-access'), ids({ id: { gte: 395, lt: 405 } }), { open: owner });
+  add('appended-bob-ids', ['7.6.6', '11.2'], both('appended-access'), { op: 'rows', select: ['id'] }, { open: bob });
+  add('appended-bob-count', ['7.6.6', '11.2'], both('appended-access'), { op: 'count', filter: { id: { lt: 100 } } }, { open: bob });
+  add('appended-sally-find', ['7.6.6', '11.2'], both('appended-access'), ids({ id: { gte: 395, lt: 405 } }), { open: sally });
+  add('appended-verify', ['7.6.4', '11.2'], both('appended-access'), { op: 'verify' }, { open: owner });
+  add('partitions-owner-ids', ['6.3', '7.6.6'], both('many-partitions-access'), { op: 'rows', select: ['id'] }, { open: owner });
+  add('partitions-bob-rows', ['6.3', '7.6.6'], both('many-partitions-access'), { op: 'rows' }, { open: bob });
+  add('partitions-sally-count', ['6.3', '7.6.4'], both('many-partitions-access'), { op: 'count' }, { open: sally });
+  add('partitions-sally-find', ['6.3', '7.6.6'], both('many-partitions-access'), ids({ id: { gte: 95, lt: 105 } }), { open: sally });
+  add('partitions-verify', ['6.3', '7.6.4'], both('many-partitions-access'), { op: 'verify' }, { open: owner });
+  add('tables-owner-describe', ['6.2', '7.6.5'], both('tables-access'), { op: 'describe' }, { open: owner, table: 'countries', omit: ['indexes'] });
+  add('tables-owner-countries', ['6.2', '7.6.6'], both('tables-access'), { op: 'rows' }, { open: owner, table: 'countries', rows: 'countries' });
+  add('tables-bob-countries', ['6.2', '7.6.2'], both('tables-access'), { op: 'rows' }, { open: bob, table: 'countries' });
+  add('tables-bob-people', ['6.2', '7.6.2'], both('tables-access'), { op: 'rows' }, { open: bob, table: 'people', rows: 'shared-bob' });
+  add('tables-sally-countries', ['6.2', '7.6.2'], both('tables-access'), { op: 'rows' }, { open: sally, table: 'countries' });
+  add('tables-sally-describe', ['6.2', '7.6.5'], both('tables-access'), { op: 'describe' }, { open: sally });
+  add('tables-verify', ['6.2', '7.6.4'], both('tables-access'), { op: 'verify' }, { open: owner });
+});
+
 // ---- write the files ----
 
 const sets = new Map(); // name -> rows written under spec/conformance/rows

@@ -94,6 +94,8 @@ function openOptions(given = {}) {
   const key = resolve(given.key);
   if (key !== undefined) options.key = key.startsWith('jza1-') ? JazminAccessKey.parse(key) : JazminKey.parse(key);
   if (given.password !== undefined) options.password = resolve(given.password);
+  // A key that expires keeps a record of when it was last used (spec 7.7). The suite reads files only: it keeps none.
+  options.accessState = false;
   return options;
 }
 
