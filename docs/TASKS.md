@@ -152,6 +152,7 @@ pull request.
 | ⬜ H-7 | **Fixtures for what the suite cannot reach yet:** masked columns and locked embedded files, written by both libraries | Conformance cases for both, passed by all | No |
 | ⬜ H-8 | **One place for expectations.** Those written twice, in `fixture-helpers.js` and `InteropTests.cs`, move into the conformance suite (also listed under L-1) | Each expectation is in the suite once, and both test suites read it from there | No |
 | ⬜ H-9 | **The viewer test reaches Google Fonts.** A run can fail when that site is slow or blocked; serve the fonts locally or block the request in the test | `npm run test:viewer` passes with no network beyond the local server | No |
+| ⬜ H-10 | **A .NET test that fails now and then: `Writer_WaitsMaxDelayForMoreCallsBeforeWriting`.** Two calls 50 ms apart with a wait of 2 s should share one append; on a CI runner (Linux, 2026-12-16, a change to this page only) the second call got its own. The margin was already widened once from 200 ms. Find out whether the runner stalled for 2 s or the writer can start its append early, and make the test not depend on the clock | The cause is known; the test passes 1,000 runs in a row under load | No |
 
 ## Security
 
