@@ -1,5 +1,5 @@
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime
 from typing import Any, Literal, Optional, Union, final
 
@@ -14,11 +14,15 @@ __all__ = [
     "JazminValidationError",
     "Reader",
     "Rows",
+    "Writer",
     "__version__",
     "open",
+    "write",
 ]
 
 _Row = dict[str, Any]
+_Column = dict[str, Any]
+_RowToWrite = Union[dict[str, Any], Sequence[Any]]
 _Filter = dict[str, Any]
 
 class JazminError(Exception):
@@ -118,6 +122,61 @@ class Reader:
     def __len__(self) -> int: ...
     def __enter__(self) -> "Reader": ...
     def __exit__(self, *_error: object) -> None: ...
+
+@final
+class Writer:
+    """Writes a file of one table, a row at a time, with one chunk of rows in memory.
+
+    `file` is the path of the file to make (one that is there is replaced). `columns` is a list of dicts, as
+    `Reader.columns` gives them: `name`, `type` (bool, int, float, decimal, string, datetime, binary or json), and
+    when wanted `nullable` (True when left out), `description` and `attributes`. `metadata` is a dict kept in the
+    file. `codec` is "deflate" or "none"; `level` is 0 (fastest) to 10 (smallest).
+
+    Use it in a `with` block: the file is finished when the block ends, and removed if the block fails. This
+    version writes files with no key, whose columns are scalars."""
+
+    def __init__(
+        self,
+        file: Union[str, "os.PathLike[str]"],
+        columns: Iterable[_Column],
+        *,
+        metadata: Optional[dict[str, Any]] = None,
+        chunk_rows: int = 4096,
+        chunk_bytes: int = 1_048_576,
+        codec: Literal["deflate", "none"] = "deflate",
+        level: int = 6,
+    ) -> None: ...
+    @property
+    def columns(self) -> list[_Column]: ...
+    @property
+    def row_count(self) -> int: ...
+    @property
+    def closed(self) -> bool: ...
+    def write_row(self, row: _RowToWrite) -> None:
+        """Writes one row: a dict by the columns' names (a name left out is null), or a list or tuple of values in
+        the order of the columns. A row that is refused (JazminValidationError) is not written."""
+    def write_rows(self, rows: Iterable[_RowToWrite]) -> int:
+        """Writes every row of an iterable, read a row at a time, and gives their number."""
+    def finish(self) -> None:
+        """Finishes the file. A file that was not finished is not a JAZMIN file."""
+    def abort(self) -> None:
+        """Gives the file up: it is closed and removed. A finished file stays."""
+    def __enter__(self) -> "Writer": ...
+    def __exit__(self, error_type: object, error: object, traceback: object) -> bool: ...
+
+def write(
+    file: Union[str, "os.PathLike[str]"],
+    columns: Iterable[_Column],
+    rows: Iterable[_RowToWrite],
+    *,
+    metadata: Optional[dict[str, Any]] = None,
+    chunk_rows: int = 4096,
+    chunk_bytes: int = 1_048_576,
+    codec: Literal["deflate", "none"] = "deflate",
+    level: int = 6,
+) -> int:
+    """Writes a file of one table from an iterable of rows, and gives their number. The arguments are those of
+    `Writer`. If a row is refused, or the iterable fails, no file is left."""
 
 def open(
     file: Union[str, "os.PathLike[str]", bytes, bytearray],

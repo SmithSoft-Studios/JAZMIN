@@ -38,6 +38,16 @@ its releases are under "Python package" headings.
   cases for both, with the unlock tokens of the JavaScript-written fixtures in `spec/conformance/unlock-tokens.json`; the JavaScript and .NET
   libraries pass them unchanged. Not yet in the core: masked columns. No
   file-format change. Not in a Python release yet.
+- **Python package: a file is written** (#337). `jazmin.Writer` and `jazmin.write` write a file with no key, of one
+  table of scalar columns, through the core's writer: rows are dicts by the columns' names or tuples in their
+  order, a column is a dict as `Reader.columns` gives it (so a table that was read can be written again), and
+  one chunk of rows is in memory. A value must be of its column's Python type (`int`, `float`, `bool`, `str`,
+  `bytes`, `Decimal`, a `datetime` with a time zone, and for `json` what `json.dumps` takes); nothing is converted
+  that could lose something, and a row that is refused names its column and is not written. In a `with` block the
+  file is finished at the end and removed if the block fails. 200,000 rows of 9 columns, five runs: 671 to 1,135
+  ms from dicts (four runs 671 to 693 ms) and 611 to 650 ms from tuples, 14.5 to 14.8 MB; making the rows alone,
+  199 to 204 ms and 11.4 to 11.5 MB. Not written yet: keys and passwords, lists and objects, indexes, rows
+  straight from pandas or Arrow. Not in a Python release yet. No file-format change, no new dependency.
 - **Rust core: a file is written** (#337, the first part of writing). `Writer` takes rows and writes a file with no
   key, of one table whose columns are scalars (bool, int, float, decimal, string, datetime, binary, json), a chunk
   in memory at a time, with each chunk's statistics so that readers skip the chunks a filter rules out. Each
