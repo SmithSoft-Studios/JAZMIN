@@ -81,6 +81,8 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
     reader.to_json({"$groupBy": "country",          # an export shape run to JSON text (after 0.2.0)
                     "$rows": {"country": "country", "people": {"$count": True}}})
     reader.to_json("People by country")             # a saved shape, by its name
+    reader.to_json({"$rows": {"name": "name",       # with rows of another table of the file ($from)
+                              "orders": {"$from": "orders", "$on": {"client_id": "id"}, "$rows": "amount", "$limit": 3}}})
 
     frame = reader.to_pandas({"country": "ZA"})     # needs pandas: pip install jazmin[pandas]
     lists = reader.to_columns(select=["id", "score"])   # {'id': [...], 'score': [...]}, no pandas needed

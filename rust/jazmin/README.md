@@ -19,7 +19,7 @@ implementation runs against the shared fixtures.
 | `query`: every filter operator | 136 | **passes all** |
 | `encrypted`: a key or a password | 23 | **passes all** |
 | `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire | 76 | **passes all** |
-| `files` (the first part): embedded files, listed and read whole or in part; package settings, actions and saved shapes; an export shape run to JSON | 121 | **passes all** |
+| `files` (the first part): embedded files, listed and read whole or in part; package settings, actions and saved shapes; an export shape run to JSON, with links | 148 | **passes all** |
 
 What this version does not handle is refused with an error that says so (`Error::Unsupported`), never answered
 wrongly.
@@ -67,8 +67,14 @@ writes the JSON of a shape to anything that takes bytes; `table.shape_json` give
 character: numbers are exact (an int of any size, a decimal with its digits, a float with the shortest digits).
 A list in file order is written as its rows are read, one chunk in memory at a time; a sorted list with a limit
 keeps only the rows that can still be among the first; a group keeps its totals and the rows its own lists read.
-A sorted list without a limit keeps its rows until the last is read. Links to other tables (`$from`) are checked
-and then refused (`Error::Unsupported`); XML is not written yet. See `examples/shape_json.rs`.
+A sorted list without a limit keeps its rows until the last is read. XML is not written yet. See
+`examples/shape_json.rs`.
+
+**A shape links to the file's other tables** (`$from` with `$on`; spec 10.4, "Links"). The linked table is read
+once, before the first row is written, with the same key: an access key links only the rows and columns it was
+granted. By the values it is linked on, a link keeps what it can still write: for `$one` without lists, the first
+row and the totals; for a list with a limit and no groups, that many rows (the first ones in the list's order);
+otherwise every linked row, of the columns the link uses.
 
 Not done yet: a locked
 file (spec 6.8.1) is `Error::Unsupported`; and a whole file is given in memory, not as a stream.

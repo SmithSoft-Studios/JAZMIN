@@ -7,12 +7,12 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 421 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 448 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (76
   cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
-  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (121 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
+  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (148 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
   sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
   change.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
@@ -30,6 +30,24 @@ its releases are under "Python package" headings.
   cases for both, with the unlock tokens of the JavaScript-written fixtures in `spec/conformance/unlock-tokens.json`; the JavaScript and .NET
   libraries pass them unchanged. Not yet in the core: masked columns. No
   file-format change. Not in a Python release yet.
+- **Rust core and Python package: an export shape can link to the file's other tables** (#337; spec 10.4,
+  "Links"). A shape run by the core (`reader.to_json` in Python) now runs `$from` with `$on`: the rows of another
+  table that match a row, as a list (`$rows`, with its own filter, groups, sort and limit) or as one set (`$one`,
+  with first values and totals; null when no row is linked). A link can be written for each row, for a group or
+  for the whole set, inside another link, on several columns, and to the table the shape reads. The linked table
+  is read once, with the same key, so an access key links only the rows and columns it was granted. A link keeps
+  what it can still write: for `$one` without lists the first row and the totals of each key; for a list with a
+  limit that many rows of each key; otherwise the rows of the columns it uses. The text is the JavaScript
+  library's, character for character, on every shape tried. Measured on a file of 100,000 customers and
+  2,000,000 orders (three runs each, in a Linux container): each order with its customer's name and country
+  (163 MB of JSON) in 0.95 to 0.97 s with 48 MB of memory (JavaScript 0.81 to 0.83 s, 259 to 260 MB; .NET 1.18 to
+  2.33 s, 118 to 124 MB); each customer with the count, sum and latest of its orders in 0.52 to 0.55 s, 63 MB
+  (JavaScript 3.20 to 3.21 s, 388 to 402 MB; .NET 2.80 to 3.14 s, 164 to 168 MB); 20,000 customers each with
+  their last three orders in 0.62 to 0.68 s, 93 MB (JavaScript 0.65 to 0.66 s, 271 to 278 MB; .NET 0.72 to
+  0.78 s, 154 to 155 MB). The conformance suite gains 27 cases, which the JavaScript and .NET libraries pass
+  unchanged. Writing a shape's rows is also a little faster (every row of 2,000,000, seven columns: 1.31 to
+  1.33 s, was 1.44 to 1.46 s). Not yet in the core: XML output. No file-format change. Not in a Python release
+  yet.
 - **Rust core and Python package: an export shape is run, to JSON** (#337; spec 10.1, 10.4).
   `reader.to_json(shape, filter=None, pretty=False)` in Python gives the JSON text of an export shape: a dict, or
   the name of a shape saved in the file, which reads the table it was saved for. In the core:

@@ -286,12 +286,21 @@ class Opening(unittest.TestCase):
                 reader.to_json(["id"])
             with self.assertRaises(ValueError):
                 reader.to_json({"x": float("nan")})
-        # A saved shape by name reads the table it was saved for; one with a link is not run yet.
+        # A saved shape by name reads the table it was saved for.
         with jazmin.open(FIXTURES / "js-shapes-key.jzm", key=SECRETS["key"]) as reader:
             self.assertEqual(json.loads(reader.to_json("Countries"))[0], {"code": "BW", "people": 100})
             self.assertEqual(json.loads(reader.to_json("People by country", filter={"country": "ZA"})), [{"country": "ZA", "people": 80}])
-            with self.assertRaisesRegex(jazmin.JazminUnsupportedError, "not run"):
-                reader.to_json("People with country")
+            # A link to another table ($from): the country of each person, and the people of each country.
+            self.assertEqual(json.loads(reader.to_json("People with country"))[:2], [{"id": 0, "country": None}, {"id": 1, "country": {"people": 100}}])
+            people = {"$from": "people", "$on": {"country": "country"}}
+            shape = {"$rows": {"country": "country", "last": {**people, "$rows": "id", "$sort": ["-id"], "$limit": 2}, "all": {**people, "$one": {"$count": True}}}, "$limit": 1}
+            self.assertEqual(reader.table("countries").to_json(shape), '[{"country":"BW","last":[497,492],"all":100}]')
+            with self.assertRaisesRegex(jazmin.JazminValidationError, r"Shape at shape\[\]\.c\.\$from: unknown table 'towns'"):
+                reader.to_json({"$rows": {"c": {"$from": "towns", "$on": {"country": "country"}, "$one": "people"}}})
+        # The linked table is read with the same key: Bob links only the people he was granted.
+        with jazmin.open(FIXTURES / "js-shapes-access.jzm", key=SECRETS["bob"], access_state=False) as bob:
+            seen = {"$rows": {"country": "country", "seen": {"$from": "people", "$on": {"country": "country"}, "$one": {"$count": True}}}}
+            self.assertEqual(bob.table("countries").to_json(seen), '[{"country":"ZA","seen":80}]')
         with jazmin.open(FIXTURES / "js-shapes-access.jzm", key=SECRETS["bob"], access_state=False) as bob:
             with self.assertRaisesRegex(jazmin.JazminValidationError, "No saved shape 'Balances' is visible with this key"):
                 bob.to_json("Balances")

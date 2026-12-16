@@ -551,8 +551,8 @@ impl Reader {
     /// `shapes`), which reads the table it was saved for. `filter` narrows the rows the shape is given. With
     /// `pretty` the text is indented by two spaces and ends with a line break. The shape is checked before any row is
     /// read: a mistake is a `JazminValidationError` that names its place. Numbers are written exactly (an int of any
-    /// size, a decimal with its digits), so `json.loads(text, parse_float=decimal.Decimal)` loses nothing. Links to
-    /// other tables (`$from`) are not run yet: a `JazminUnsupportedError`.
+    /// size, a decimal with its digits), so `json.loads(text, parse_float=decimal.Decimal)` loses nothing. A shape
+    /// can link to the file's other tables (`$from`): each is read once, with the same key.
     #[pyo3(signature = (shape, *, filter=None, pretty=false))]
     fn to_json(&self, py: Python<'_>, shape: &Bound<'_, PyAny>, filter: Option<&Bound<'_, PyAny>>, pretty: bool) -> PyResult<String> {
         let (file, table) = self.open_table()?;

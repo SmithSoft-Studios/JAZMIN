@@ -531,7 +531,7 @@ group('files', 'shapes', 'Saved export shapes (spec 6.8): the named shapes a fil
 
 group('files', 'shape-json', 'Export shapes run to JSON (spec 10.4): a template that turns rows into nested JSON. The result is the JSON '
   + 'text with no whitespace (or, with "pretty", indented by two spaces and ended by a line break), compared as text: '
-  + 'see "The text of a shape" in the README. Links to other tables are not in these cases yet.', (add) => {
+  + 'see "The text of a shape" in the README. Links to other tables ($from) read the linked table with the same key.', (add) => {
   const DATA = [...both('plain'), 'browser-plain.jzm', ...both('paged-compact')];
   const run = (shape, more = {}) => ({ op: 'shape', shape, ...more });
   const key = { open: { key: KEY } };
@@ -594,6 +594,38 @@ group('files', 'shape-json', 'Export shapes run to JSON (spec 10.4): a template 
   add('a-saved-shape-with-an-access-key', ['6.8', '7.6.6'], SHARED_SAVED, run('People by country'), { open: { key: BOB } });
   add('a-saved-shape-the-key-cannot-use', ['6.8', '7.6.6'], SHARED_SAVED, run('Balances'), { open: { key: BOB } });
   add('no-saved-shape-of-that-name', ['6.8'], SAVED, run('Nothing'), key);
+  // Links to other tables (spec 10.4, "Links"): people and countries, paired on the country's code.
+  const TABLES = both('tables');
+  const countries = { table: 'countries' };
+  const country = (more) => ({ $from: 'countries', $on: { country: 'country' }, ...more });
+  const people = (more) => ({ $from: 'people', $on: { country: 'country' }, ...more });
+  add('a-link-for-each-row', ['10.4'], TABLES, run({ $rows: { id: 'id', country: 'country', about: country({ $one: { people: 'people', firstId: 'firstId' } }) }, $limit: 8 }));
+  add('a-link-to-a-value', ['10.4'], TABLES, run({ $rows: { id: 'id', people: country({ $one: 'people' }) }, $filter: { id: { gte: 494 } } }));
+  add('a-null-links-no-row', ['10.4'], TABLES, run({ $rows: { id: 'id', one: country({ $one: { people: 'people' } }), list: country({ $rows: 'people' }) }, $filter: { country: null }, $limit: 2 }));
+  add('linked-rows-as-a-list', ['10.4'], TABLES, run({ $rows: { country: 'country', first: people({ $rows: { id: 'id', name: 'name' }, $limit: 3 }) } }), countries);
+  add('linked-rows-sorted-and-limited', ['10.4'], TABLES, run({ $rows: { country: 'country', last: people({ $rows: 'id', $sort: ['-id'], $limit: 2 }), best: people({ $rows: { id: 'id', score: 'score' }, $sort: ['-score', 'id'], $limit: 2 }) } }), countries);
+  add('linked-rows-that-are-equal-keep-their-order', ['10.4'], TABLES, run({ $rows: { country: 'country', some: people({ $rows: { id: 'id', active: 'active' }, $sort: ['active'], $limit: 4 }), others: people({ $rows: 'id', $sort: ['-active'], $limit: 3 }), none: people({ $rows: 'id', $sort: ['id'], $limit: 0 }) } }), countries);
+  add('linked-rows-with-a-filter', ['10.4', '9'], TABLES, run({ $rows: { country: 'country', active: people({ $rows: 'id', $filter: { active: true, id: { lt: 40 } } }), none: people({ $rows: 'id', $filter: { id: { lt: 0 } } }), nothing: people({ $one: 'id', $filter: { id: { lt: 0 } } }) } }), countries);
+  add('linked-rows-in-groups', ['10.4'], TABLES, run({ $rows: { country: 'country', byActive: people({ $groupBy: 'active', $sort: ['active'], $rows: { active: 'active', people: { $count: true }, total: { $sum: 'balance' } } }) } }), countries);
+  add('linked-rows-as-one-set', ['10.4'], TABLES, run({ $rows: { country: 'country', said: 'people', found: people({ $one: { people: { $count: true }, total: { $sum: 'balance' }, first: 'name', since: { $min: 'joined' }, best: { $max: 'score' }, some: { $rows: 'id', $filter: { active: false }, $limit: 2 } } }) } }), countries);
+  add('the-first-values-and-totals-of-linked-rows', ['10.4'], TABLES, run({ $rows: { country: 'country', found: people({ $one: { first: 'name', id: 'id', people: { $count: true }, last: { $max: 'id' } } }) } }), countries);
+  add('nulls-on-both-sides-link-no-row', ['10.4'], TABLES, run({ $rows: { id: 'id', same: { $from: 'people', $on: { country: 'country' }, $one: { $count: true } }, list: { $from: 'people', $on: { country: 'country' }, $rows: 'id', $limit: 2 } }, $filter: { id: { in: [0, 1] } } }));
+  add('a-link-on-an-int', ['10.4'], TABLES, run({ $rows: { country: 'country', first: { $from: 'people', $on: { id: 'firstId' }, $one: { id: 'id', name: 'name', joined: 'joined' } } } }), countries);
+  add('a-link-on-two-columns', ['10.4'], TABLES, run({ $rows: { id: 'id', first: { $from: 'countries', $on: { country: 'country', firstId: 'id' }, $one: 'people' } }, $limit: 8 }));
+  add('a-link-in-a-set-uses-its-first-values', ['10.4'], TABLES, run({ first: 'country', about: country({ $one: { people: 'people' } }), list: country({ $rows: 'firstId' }) }, { filter: { country: 'ZA' } }));
+  add('a-link-in-a-set-with-no-rows', ['10.4'], TABLES, run({ about: country({ $one: { people: 'people' } }), list: country({ $rows: 'firstId' }) }, { filter: { id: { lt: 0 } } }));
+  add('a-link-at-the-top', ['10.4'], TABLES, run(country({ $rows: { country: 'country', people: 'people' } }), { filter: { id: 7 } }));
+  add('a-link-in-each-group', ['10.4'], TABLES, run({ $groupBy: 'country', $rows: { country: 'country', found: { $count: true }, about: country({ $one: { said: 'people' } }) } }));
+  add('a-link-inside-a-link', ['10.4'], TABLES, run({ $rows: { country: 'country', people: people({ $rows: { id: 'id', home: country({ $one: 'firstId' }) }, $limit: 2 }) }, $limit: 3 }), countries);
+  add('a-link-to-the-same-table', ['10.4'], TABLES, run({ $rows: { id: 'id', neighbours: { $from: 'people', $on: { country: 'country' }, $one: { people: { $count: true }, lowest: { $min: 'id' } } } }, $filter: { id: { in: [1, 2, 3] } } }));
+  add('a-link-on-a-decimal-and-a-datetime', ['10.4', '5.2'], TABLES, run({ $rows: { id: 'id', same: { $from: 'people', $on: { balance: 'balance', joined: 'joined' }, $rows: 'id' } }, $filter: { id: { in: [1, 250] } } }));
+  add('a-link-with-a-key', ['10.4', '7.3'], SAVED, run({ $rows: { country: 'country', people: people({ $one: { $count: true } }) } }), { ...key, ...countries });
+  add('a-saved-shape-with-a-link', ['6.8', '10.4'], SAVED, run('People with country'), key);
+  add('a-link-with-an-access-key', ['10.4', '7.6.6'], SHARED_SAVED, run({ $rows: { country: 'country', said: 'people', seen: people({ $one: { $count: true } }), ids: people({ $rows: 'id', $limit: 2 }) } }), { open: { key: BOB }, ...countries });
+  add('a-saved-shape-with-a-link-and-an-access-key', ['6.8', '7.6.6'], SHARED_SAVED, run('People with country'), { open: { key: SALLY } });
+  add('a-link-to-a-table-that-is-not-there', ['10.4'], TABLES, run({ $rows: { id: 'id', town: { $from: 'towns', $on: { country: 'country' }, $one: 'people' } } }));
+  add('a-link-on-columns-of-two-types', ['10.4'], TABLES, run({ $rows: { id: 'id', about: { $from: 'countries', $on: { people: 'country' }, $one: 'people' } } }));
+  add('a-link-with-a-column-the-key-cannot-see', ['10.4', '7.6.6'], SHARED_SAVED, run({ $rows: { country: 'country', total: people({ $one: { $sum: 'balance' } }) } }), { open: { key: BOB }, ...countries });
 });
 
 // ---- write the files ----
