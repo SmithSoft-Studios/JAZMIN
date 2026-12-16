@@ -6365,8 +6365,16 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   again with both: `jazmin.write("copy.jzm", reader.columns, reader, indexes=reader.indexes,
   sorted_by=reader.sorted_by)`. Indexes are built in memory while the rows are written, so their memory grows
   with the rows: 200,000 rows of 9 columns with five indexes took 43 MB, against 15 MB without.
+- Several tables (section 23): give `tables` in place of `columns`, each a dict with the table's `name` and
+  `columns`, and when wanted its own `indexes` and `sorted_by`. Rows go to the first table until
+  `writer.start_table("countries")` starts another; tables are written in any order, each once, the file lists
+  them in the order they were given, and one that is never started is written with no rows. In one call:
+  `jazmin.write("both.jzm", rows={"people": people, "countries": countries}, tables=tables)`, where a table left
+  out of `rows` is written with no rows. `writer.table` is the name of the table rows go to. What is wrong in a
+  table is refused before a file is made, and says which table. Read one with `jazmin.open("both.jzm",
+  table="countries")`.
 - Not yet: keys and passwords, access-controlled files, text orders that ignore case or read numbers
-  (`nocase`, `natural`), several tables, embedded files, appends, and rows straight from pandas or Arrow.
+  (`nocase`, `natural`), links between tables, embedded files, appends, and rows straight from pandas or Arrow.
 
 ### 27.8 Good to know
 

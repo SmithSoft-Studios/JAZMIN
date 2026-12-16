@@ -169,6 +169,15 @@ with tempfile.TemporaryDirectory() as folder:
         copied = jazmin.write(Path(folder) / "copy.jzm", reader.columns, reader, metadata=reader.metadata)
     with jazmin.open(Path(folder) / "copy.jzm") as copy:
         print("   copied", copied, "rows; ZA with a score over 40:", copy.count({"country": "ZA", "score": {"gt": 40}}))
+    # Several tables in one file: rows by table name, each table with its own columns, indexes and order.
+    tables = [
+        {"name": "payments", "columns": columns[:4], "indexes": [("name", "sorted")]},
+        {"name": "people", "columns": [{"name": "name", "type": "string"}, {"name": "town", "type": "string"}], "sorted_by": ["name"]},
+    ]
+    payments = [(1, "Thandi", Decimal("120.50"), None), (2, "Sipho", Decimal("80.00"), None)]
+    written = jazmin.write(Path(folder) / "both.jzm", rows={"payments": payments, "people": [("Sipho", "Paarl"), ("Thandi", "George")]}, tables=tables)
+    with jazmin.open(Path(folder) / "both.jzm", table="people") as people:
+        print("   tables:", people.tables, "rows in all:", written, "; Thandi lives in", next(iter(people.find({"name": "Thandi"})))["town"])
     # Indexes, and the order the rows come in: a filter then reads only the rows it is after.
     with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
         jazmin.write(Path(folder) / "indexed.jzm", reader.columns, reader, indexes=[("country", "sorted"), ("name", "trigram")], sorted_by=["id"])

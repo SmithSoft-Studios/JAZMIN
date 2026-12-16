@@ -550,5 +550,134 @@ class Indexes(Folder):
             self.assertEqual((reader.indexes, reader.sorted_by), ([], []))
 
 
+class Tables(Folder):
+    A = {"name": "a", "columns": [{"name": "id", "type": "int", "nullable": False}, {"name": "at", "type": "string"}], "indexes": [("id", "sorted")], "sorted_by": ["at"]}
+    B = {"name": "b", "columns": [{"name": "word", "type": "string"}]}
+    C = {**A, "name": "c"}
+
+    def test_a_file_of_several_tables_read_and_written_again(self):
+        tables, rows = [], {}
+        with jazmin.open(FIXTURES / "js-tables.jzm") as source:
+            self.assertEqual(source.tables, ["people", "countries"])
+            names = source.tables
+        for name in names:
+            with jazmin.open(FIXTURES / "js-tables.jzm", table=name) as table:
+                tables.append({"name": name, "columns": table.columns, "indexes": table.indexes, "sorted_by": table.sorted_by})
+                rows[name] = list(table)
+        self.assertEqual(jazmin.write(self.path, rows=rows, tables=tables, chunk_rows=64), 505)
+        with jazmin.open(self.path) as copy:
+            self.assertEqual(copy.tables, ["people", "countries"])
+            self.assertEqual(copy.verify()["checked_by"], "checksum")
+            # The first table is the one that is read when none is named.
+            self.assertEqual(list(copy), rows["people"])
+        for given in tables:
+            with jazmin.open(self.path, table=given["name"]) as copy, jazmin.open(FIXTURES / "js-tables.jzm", table=given["name"]) as source:
+                self.assertEqual(copy.columns, given["columns"])
+                self.assertEqual(list(copy), rows[given["name"]])
+                self.assertEqual(copy.sorted_by, given["sorted_by"])
+                for filter in [{"country": "ZA"}, {"country": {"gt": "NA"}}] + ([{"id": 250}, {"name": {"contains": "son"}}] if given["name"] == "people" else [{"people": {"gte": 100}}]):
+                    self.assertEqual(list(copy.find(filter)), list(source.find(filter)), filter)
+        with jazmin.open(self.path, table="people") as people, jazmin.open(self.path, table="countries") as countries:
+            self.assertEqual(people.indexes, tables[0]["indexes"])
+            # The countries are sorted by country: the sorted index asked for on it is not written.
+            self.assertEqual((tables[1]["indexes"], countries.indexes), ([{"column": "country", "kind": "sorted"}], []))
+
+    def test_tables_are_started_once_and_one_never_started_is_empty(self):
+        with jazmin.Writer(self.path, tables=[self.A, self.B, self.C]) as writer:
+            self.assertEqual((writer.table, [c["name"] for c in writer.columns]), ("a", ["id", "at"]))
+            writer.write_row({"id": 1, "at": "m"})
+            writer.write_row((2, "z"))
+            for wrong, message in [("nope", "start_table: no table 'nope' was declared"), ("a", "Table 'a' has already been written")]:
+                with self.assertRaises(jazmin.JazminValidationError) as refused:
+                    writer.start_table(wrong)
+                self.assertEqual(str(refused.exception), message)
+            self.assertEqual((writer.table, writer.row_count), ("a", 2))
+            # Out of the order they were declared in. Rows are now this table's: its names, its order from the start.
+            writer.start_table("c")
+            self.assertEqual((writer.table, writer.row_count, [c["name"] for c in writer.columns]), ("c", 0, ["id", "at"]))
+            writer.write_row({"id": 7, "at": "a"})
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "The table has no column 'word'"):
+                writer.write_row({"word": "x"})
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "Table 'a' has already been written"):
+                writer.start_table("a")
+            self.assertEqual(writer.row_count, 1)
+            with self.assertRaises(TypeError):
+                writer.start_table(5)
+        with jazmin.open(self.path) as reader:
+            self.assertEqual(reader.tables, ["a", "b", "c"])
+            reader.verify()
+        counts = {}
+        for name in ["a", "b", "c"]:
+            with jazmin.open(self.path, table=name) as table:
+                counts[name] = list(table)
+        self.assertEqual(counts, {"a": [{"id": 1, "at": "m"}, {"id": 2, "at": "z"}], "b": [], "c": [{"id": 7, "at": "a"}]})
+        with self.assertRaisesRegex(ValueError, "The writer is closed"):
+            writer.start_table("b")
+        # A file of one table has no table to start, and its table has no name.
+        with jazmin.Writer(self.path, COLUMNS) as one:
+            self.assertEqual(one.table, "")
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "no table 'a' was declared"):
+                one.start_table("a")
+
+    def test_write_takes_the_rows_of_each_table_by_its_name(self):
+        tables = [self.A, self.B, self.C]
+        # In the order the tables were declared, whatever the order of the dict; a table left out is empty; rows may be any iterable.
+        written = jazmin.write(self.path, rows={"c": iter([(1, "x")]), "a": [(5, "a"), (6, "b")]}, tables=tables)
+        self.assertEqual(written, 3)
+        with jazmin.open(self.path) as reader:
+            self.assertEqual(reader.tables, ["a", "b", "c"])
+            self.assertEqual([r["id"] for r in reader], [5, 6])
+        with jazmin.open(self.path, table="b") as b, jazmin.open(self.path, table="c") as c:
+            self.assertEqual((list(b), list(c)), ([], [{"id": 1, "at": "x"}]))
+        other = self.folder / "other.jzm"
+        for rows, error, message in [
+            ({"a": [], "nobody": []}, jazmin.JazminValidationError, "rows: no table 'nobody' in tables"),
+            ({"a": [], 5: []}, jazmin.JazminValidationError, "rows: no table 5 in tables"),
+            ({"a": [(2, "b"), (1, "a")]}, jazmin.JazminValidationError, "Row 1 is out of order for sorted_by [at]"),
+            ({"c": [("one", "a")]}, jazmin.JazminValidationError, "Column 'id' is int"),
+            ([(1, "a")], TypeError, "With tables, rows is a dict of rows by table name"),
+            (None, TypeError, "With tables, rows is a dict of rows by table name"),
+        ]:
+            with self.assertRaises(error) as refused:
+                jazmin.write(other, rows=rows, tables=tables)
+            self.assertIn(message, str(refused.exception))
+            self.assertFalse(other.exists(), rows)
+        with self.assertRaisesRegex(TypeError, "write takes the rows"):
+            jazmin.write(other, COLUMNS)
+        self.assertFalse(other.exists())
+
+    def test_tables_that_cannot_be_are_refused_before_a_file_is_made(self):
+        def refused(error, message, *given, **options):
+            with self.assertRaises(error) as raised:
+                jazmin.Writer(self.path, *given, **options)
+            self.assertIn(message, str(raised.exception))
+            self.assertFalse(self.path.exists())
+
+        both = "A writer takes the columns of its one table, or tables"
+        refused(TypeError, both)
+        refused(TypeError, both, COLUMNS, tables=[self.A])
+        refused(TypeError, both, None, tables=None)
+        for wrong in ["a", 5, [5], ["a"], [None], [[self.A]]]:
+            refused(TypeError, "A table is a dict", tables=wrong)
+        refused(jazmin.JazminValidationError, "At least one table is required", tables=[])
+        refused(jazmin.JazminValidationError, "Each table needs a name", tables=[{"columns": self.A["columns"]}])
+        refused(jazmin.JazminValidationError, "Each table needs a name", tables=[self.A, {**self.B, "name": ""}])
+        refused(jazmin.JazminValidationError, "Table 'a' is declared twice", tables=[self.A, self.B, self.A])
+        refused(jazmin.JazminValidationError, "Table 'x' needs its columns", tables=[{"name": "x"}])
+        refused(jazmin.JazminValidationError, "A table has its name, columns, indexes and sorted_by: 'colour' is not known", tables=[{**self.A, "colour": "red"}])
+        refused(jazmin.JazminValidationError, "With tables, give indexes and sorted_by in each table", tables=[self.A], indexes=[("id", "sorted")])
+        refused(jazmin.JazminValidationError, "With tables, give indexes and sorted_by in each table", tables=[self.A], sorted_by=["id"])
+        refused(jazmin.JazminValidationError, "Table 'b': Column 'word': a sorted index is not supported", tables=[self.A, {"name": "b", "columns": [{"name": "word", "type": "json"}], "indexes": [("word", "sorted")]}])
+        refused(jazmin.JazminValidationError, "Table 'c': sorted_by: unknown column 'nowhere'", tables=[self.A, self.B, {**self.C, "sorted_by": ["nowhere"]}])
+        refused(TypeError, "A table's name is text", tables=[{**self.A, "name": 5}])
+        refused(TypeError, "sorted_by is a list of column names", tables=[{**self.A, "sorted_by": "at"}])
+        refused(TypeError, "A column is a dict", tables=[{**self.A, "columns": ["id"]}])
+        # None for what a table may leave out is as left out.
+        with jazmin.Writer(self.path, tables=[{**self.B, "indexes": None, "sorted_by": None}]) as writer:
+            writer.write_row(("x",))
+        with jazmin.open(self.path) as reader:
+            self.assertEqual((reader.tables, list(reader)), (["b"], [{"word": "x"}]))
+
+
 if __name__ == "__main__":
     unittest.main()
