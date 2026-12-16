@@ -1,11 +1,12 @@
 # jazmin (Rust)
 
-A reader for [JAZMIN](https://jazmin.smithsoft.co.za/) files: a compact, indexed, optionally encrypted file format
+A reader, and the start of a writer, for [JAZMIN](https://jazmin.smithsoft.co.za/) files: a compact, indexed, optionally encrypted file format
 for tables of data. This crate is the shared core for the languages that come after JavaScript and .NET (the plan:
 [docs/design/more-languages.md](../../docs/design/more-languages.md)).
 
 **Version 0.1 reads files with no key, files encrypted with a key or a password, and files shared with access
-keys.** Nothing is written. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
+keys.** It writes files with no key, of one table of scalar columns ([Writing](#writing)); nothing else is written
+yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
 placeholder that holds the name.
 
 ## What it passes
@@ -15,7 +16,7 @@ implementation runs against the shared fixtures.
 
 | Level | Cases | This crate |
 |---|---|---|
-| `plain`: files with no key, damaged files included | 67 | **passes all** |
+| `plain`: files with no key, damaged files included | 68 | **passes all** |
 | `query`: every filter operator | 148 | **passes all** |
 | `encrypted`: a key or a password | 23 | **passes all** |
 | `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire, masked columns | 125 | **passes all** |
@@ -169,6 +170,43 @@ reader.verify()?;           // every section of the file, not only those that we
 ```
 
 `examples/read_all.rs` is a complete program: `cargo run --release --example read_all -- people.jzm`.
+
+## Writing
+
+```rust
+use jazmin::{Column, Type, Value, WriteOptions, Writer};
+
+let column = |name: &str, column_type, nullable| Column {
+    name: name.into(), column_type, nullable, description: None, attributes: None, item: None, fields: Vec::new(),
+};
+let columns = vec![column("id", Type::Int, false), column("name", Type::String, true)];
+let file = std::io::BufWriter::new(std::fs::File::create("people.jzm")?);
+let mut writer = Writer::new(file, columns, &WriteOptions::default())?;
+writer.write_row(vec![Value::Int(1), Value::String("Thandi".into())])?;
+writer.write_row(vec![Value::Int(2), Value::Null])?;
+writer.finish()?;        // a file that was not finished is not a JAZMIN file
+```
+
+A `Writer` writes to anything that is `std::io::Write`, front to back: it never goes back in what it wrote. A row is
+one value for each column; a value that is not of its column's type, or a null where the column allows none, is
+`Error::Validation`, names the column, and leaves the row out. Rows are kept by column until a chunk is full
+(`chunk_rows`, 4,096, or about `chunk_bytes`, 1 MB), so one chunk is in memory, however many rows are written. Each
+column of a chunk is then written the way the specification allows that takes the fewest bytes: numbers that run as
+differences, floats with few digits as scaled integers, text that repeats as a dictionary, booleans as bits; and
+each chunk's nulls, least and greatest value go in the statistics that let a reader pass over it. Sections are
+compressed with DEFLATE (`Codec::Deflate`, `level` 6) unless that makes them no smaller.
+
+This version writes a file with no key, of one table, whose columns are scalars. Not yet: lists and objects (a
+column of one is `Error::Unsupported`), indexes, a sort order, several tables, keys and passwords,
+access-controlled files, embedded files, appends and changes. The JavaScript and .NET libraries read what it writes:
+`spec/fixtures/rust-plain.jzm` is written by this crate's tests (`JAZMIN_WRITE_FIXTURES=1 cargo test --test writer`)
+and read by theirs, and by the conformance suite in all four.
+
+`cargo run --release --example write_rows -- people.jzm 200000` writes that many rows, reads the file back and
+checks it whole. Measured that way, in Docker on one machine, five runs: 200,000 rows of 9 columns in 288 to 289 ms,
+with 5.9 to 6.2 MB of memory, a file of 2.82 MB. The JavaScript writer, the same rows, on one thread: 392 to 475 ms,
+136 to 137 MB, 3.05 MB. Without compression the core took 170 to 187 ms (14.4 MB); see TASKS H-36 for what the
+compression level does.
 
 ## Arrow
 
