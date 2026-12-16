@@ -6357,8 +6357,16 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   file when a row is refused or the rows fail.
 - One chunk of rows is in memory (`chunk_rows`, 4,096, or about `chunk_bytes`, 1 MB), however many are written.
   `codec="none"` writes without compression; `level` is 0 (fastest) to 10 (smallest).
-- Not yet: keys and passwords, access-controlled files, indexes, a sort order, several tables,
-  embedded files, appends, and rows straight from pandas or Arrow.
+- `indexes=[("country", "sorted"), ("name", "trigram")]` gives the table indexes (section 7): each the pair
+  `(column, kind)` or a dict with `column` and `kind`, as `reader.indexes` gives them. `sorted_by=["country",
+  "name"]` says the rows come sorted by those columns, nulls first; the writer does not sort, and a row that is
+  out of the order is refused: `Row 7 is out of order for sorted_by [country, name]`. A sorted index on the
+  first column of the order is not written, because readers do not need it. A file that was read is written
+  again with both: `jazmin.write("copy.jzm", reader.columns, reader, indexes=reader.indexes,
+  sorted_by=reader.sorted_by)`. Indexes are built in memory while the rows are written, so their memory grows
+  with the rows: 200,000 rows of 9 columns with five indexes took 43 MB, against 15 MB without.
+- Not yet: keys and passwords, access-controlled files, text orders that ignore case or read numbers
+  (`nocase`, `natural`), several tables, embedded files, appends, and rows straight from pandas or Arrow.
 
 ### 27.8 Good to know
 

@@ -16,7 +16,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
 use ::jazmin as core;
-use core::{AccessState, Codec, Column, Cursor, Json, OpenOptions, Query, ShapeOptions, Table, Type, Value, WriteOptions};
+use core::{AccessState, Codec, Column, Cursor, Index, Json, OpenOptions, Query, ShapeOptions, Table, Type, Value, WriteOptions};
 
 pyo3::create_exception!(
     jazmin,
@@ -1143,6 +1143,71 @@ enum Writing {
     Aborted,
 }
 
+/// The indexes a writer was given: each a dict with `column` and `kind`, or the two as a pair.
+fn indexes_of(given: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<Index>> {
+    let Some(given) = given.filter(|given| !given.is_none()) else {
+        return Ok(Vec::new());
+    };
+    let unfit = || PyTypeError::new_err("An index is a dict, for example {'column': 'name', 'kind': 'sorted'}, or a pair: ('name', 'sorted')");
+    let part = || invalid("An index has its column and its kind");
+    // Text is an iterable too, of its letters: it is not a list of indexes.
+    if given.is_instance_of::<PyString>() || given.is_instance_of::<PyBytes>() {
+        return Err(unfit());
+    }
+    let mut indexes = Vec::new();
+    for index in given.try_iter().map_err(|_| unfit())? {
+        let index = index?;
+        let (mut column, mut kind) = (None, None);
+        if let Ok(dict) = index.cast::<PyDict>() {
+            for (member, value) in dict.iter() {
+                let member = member.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+                let text = Some(value.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned());
+                match member.as_str() {
+                    "column" => column = text,
+                    "kind" => kind = text,
+                    other => return Err(invalid(format!("An index has its column and its kind: '{other}' is not known"))),
+                }
+            }
+        } else if index.is_instance_of::<PyString>() || index.is_instance_of::<PyBytes>() {
+            return Err(unfit());
+        } else {
+            let mut parts = index.try_iter().map_err(|_| unfit())?;
+            let mut text = || -> PyResult<Option<String>> {
+                match parts.next() {
+                    Some(part) => Ok(Some(part?.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned())),
+                    None => Ok(None),
+                }
+            };
+            column = text()?;
+            kind = text()?;
+            if text()?.is_some() {
+                return Err(part());
+            }
+        }
+        indexes.push(Index {
+            column: column.ok_or_else(part)?,
+            kind: kind.ok_or_else(part)?,
+        });
+    }
+    Ok(indexes)
+}
+
+/// The names of the columns a writer was told its rows come sorted by.
+fn sorted_by_of(given: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<String>> {
+    let Some(given) = given.filter(|given| !given.is_none()) else {
+        return Ok(Vec::new());
+    };
+    let unfit = || PyTypeError::new_err("sorted_by is a list of column names, for example ['country', 'name']");
+    if given.is_instance_of::<PyString>() || given.is_instance_of::<PyBytes>() {
+        return Err(unfit());
+    }
+    let mut names = Vec::new();
+    for name in given.try_iter().map_err(|_| unfit())? {
+        names.push(name?.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned());
+    }
+    Ok(names)
+}
+
 /// Writes a file of one table, a row at a time.
 ///
 /// `file` is the path of the file to make (one that is there is replaced). `columns` is a list of dicts, as
@@ -1150,6 +1215,11 @@ enum Writing {
 /// when wanted `nullable` (True when left out), `description` and `attributes`. `metadata` is a dict kept in the
 /// file. Rows are held until a chunk is full (`chunk_rows`, or about `chunk_bytes`), so a file of any size is
 /// written with one chunk in memory. `codec` is "deflate" or "none"; `level` is 0 (fastest) to 10 (smallest).
+///
+/// `indexes` is a list of the table's indexes, as `Reader.indexes` gives them: each a dict with `column` and
+/// `kind` ("sorted" or "trigram"), or the pair `(column, kind)`. They are built in memory while the rows are
+/// written. `sorted_by` is a list of the names of the columns the rows come sorted by, nulls first: a row that
+/// is out of that order is refused.
 ///
 /// Use it in a `with` block: the file is finished when the block ends, and removed if the block fails. Without
 /// one, call `finish()`: a file that was not finished is not a JAZMIN file.
@@ -1353,7 +1423,7 @@ impl Writer {
 #[pymethods]
 impl Writer {
     #[new]
-    #[pyo3(signature = (file, columns, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6))]
+    #[pyo3(signature = (file, columns, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1364,6 +1434,8 @@ impl Writer {
         chunk_bytes: usize,
         codec: &str,
         level: u8,
+        indexes: Option<&Bound<'_, PyAny>>,
+        sorted_by: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Writer> {
         let unfit = || PyTypeError::new_err("A writer takes the path of the file to make (str or os.PathLike)");
         if file.is_instance_of::<PyBytes>() || file.is_instance_of::<PyByteArray>() {
@@ -1388,7 +1460,8 @@ impl Writer {
                 _ => None,
             },
             created: None,
-            ..WriteOptions::default()
+            indexes: indexes_of(indexes)?,
+            sorted_by: sorted_by_of(sorted_by)?,
         };
         if chunk_rows == 0 {
             return Err(invalid("chunk_rows is at least 1"));
@@ -1528,7 +1601,7 @@ impl Writer {
 /// Writes a file of one table from an iterable of rows, and gives their number. The arguments are those of
 /// `Writer`. If a row is refused, or the iterable fails, no file is left.
 #[pyfunction]
-#[pyo3(signature = (file, columns, rows, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6))]
+#[pyo3(signature = (file, columns, rows, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None))]
 #[allow(clippy::too_many_arguments)]
 fn write(
     py: Python<'_>,
@@ -1540,8 +1613,10 @@ fn write(
     chunk_bytes: usize,
     codec: &str,
     level: u8,
+    indexes: Option<&Bound<'_, PyAny>>,
+    sorted_by: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<u64> {
-    let writer = Writer::new(py, file, columns, metadata, chunk_rows, chunk_bytes, codec, level)?;
+    let writer = Writer::new(py, file, columns, metadata, chunk_rows, chunk_bytes, codec, level, indexes, sorted_by)?;
     let written = writer.write_rows(py, rows).and_then(|written| writer.finish(py).map(|_| written));
     if written.is_err() {
         writer.abort();

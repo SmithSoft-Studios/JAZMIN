@@ -133,6 +133,11 @@ class Writer:
     (a column) and an object its `fields` (a list of columns). A list's value is a list or tuple; an object's a dict. `metadata` is a dict kept in the
     file. `codec` is "deflate" or "none"; `level` is 0 (fastest) to 10 (smallest).
 
+    `indexes` is a list of the table's indexes, as `Reader.indexes` gives them: each a dict with `column` and `kind`
+    ("sorted" or "trigram"), or the pair `(column, kind)`. They are built in memory while the rows are written.
+    `sorted_by` is a list of the names of the columns the rows come sorted by, nulls first: a row that is out of
+    that order is refused.
+
     Use it in a `with` block: the file is finished when the block ends, and removed if the block fails. This
     version writes files with no key."""
 
@@ -146,6 +151,8 @@ class Writer:
         chunk_bytes: int = 1_048_576,
         codec: Literal["deflate", "none"] = "deflate",
         level: int = 6,
+        indexes: Optional[Iterable[Union[dict[str, str], tuple[str, str]]]] = None,
+        sorted_by: Optional[Iterable[str]] = None,
     ) -> None: ...
     @property
     def columns(self) -> list[_Column]: ...
@@ -175,6 +182,8 @@ def write(
     chunk_bytes: int = 1_048_576,
     codec: Literal["deflate", "none"] = "deflate",
     level: int = 6,
+    indexes: Optional[Iterable[Union[dict[str, str], tuple[str, str]]]] = None,
+    sorted_by: Optional[Iterable[str]] = None,
 ) -> int:
     """Writes a file of one table from an iterable of rows, and gives their number. The arguments are those of
     `Writer`. If a row is refused, or the iterable fails, no file is left."""

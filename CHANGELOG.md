@@ -61,6 +61,15 @@ its releases are under "Python package" headings.
   ms from dicts (four runs 671 to 693 ms) and 611 to 650 ms from tuples, 14.5 to 14.8 MB; making the rows alone,
   199 to 204 ms and 11.4 to 11.5 MB. Not written yet: keys and passwords, lists and objects, indexes, rows
   straight from pandas or Arrow. Not in a Python release yet. No file-format change, no new dependency.
+- **Python package: indexes and a sort order are written** (#337; spec 8, 6.7). `jazmin.Writer` and
+  `jazmin.write` take `indexes` (each the pair `(column, kind)` or a dict with `column` and `kind`, as
+  `reader.indexes` gives them; `sorted` or `trigram`) and `sorted_by` (the names of the columns the rows come
+  sorted by), so a file that was read can be written again with its indexes and its order. A row that is out of
+  the order is `JazminValidationError` and is not written; an index or an order that cannot be is refused before
+  a file is made; text where a list is meant is `TypeError`. 200,000 rows of 9 columns with five indexes and a
+  sort order, five runs: 946 to 992 ms from tuples and 1,035 to 1,062 ms from dicts, 42.9 to 43.3 MB (without
+  them, in the same runs, 618 to 639 ms, 674 to 719 ms, 14.7 to 14.8 MB); the file is the size of the one the
+  core writes from Rust. Not in a Python release yet. No file-format change.
 - **Rust core: indexes and a sort order are written** (#337; spec 8, 6.7). `WriteOptions` has `indexes`
   (a column and `sorted` or `trigram`, as a reader lists them) and `sorted_by` (the columns the rows come sorted
   by). A sorted index is on a column that has an order (bool, int, float, decimal, string, datetime), in pages of

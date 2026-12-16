@@ -16,8 +16,8 @@ shared with access keys and embedded files. A filter reads only the parts of the
 file's statistics and indexes say may hold its rows.
 
 **It writes plain files** (not in a release yet): a file with no key, of one table, lists and objects included, from rows that
-are dicts or tuples ([Writing](#writing)). Keys and passwords and indexes are not written yet:
-use the JavaScript or .NET library for those.
+are dicts or tuples, with indexes and a sort order when asked ([Writing](#writing)). Keys and passwords are not
+written yet: use the JavaScript or .NET library for those.
 
 ## Install
 
@@ -192,9 +192,21 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   `jazmin.write` leaves no file when a row is refused or the rows fail.
 - **Memory:** rows are held until a chunk is full (`chunk_rows`, 4,096, or about `chunk_bytes`, 1 MB), so one
   chunk is in memory however many rows are written.
+- **Indexes:** `indexes=[("country", "sorted"), ("name", "trigram")]` gives the table indexes, so that a filter
+  reads only the rows it is after. `sorted` is for a column that has an order (bool, int, float, decimal, string,
+  datetime) and serves equal to, one of, ranges and null; `trigram` is for a string column and serves text inside
+  it (`contains`). An index is the pair `(column, kind)` or a dict with `column` and `kind`, as `reader.indexes`
+  gives them, so a file that was read can be written again with its indexes:
+  `jazmin.write("copy.jzm", reader.columns, reader, indexes=reader.indexes, sorted_by=reader.sorted_by)`. An index
+  on a column that cannot have one is `JazminValidationError`, before a file is made. Indexes are built in memory
+  while the rows are written: see the figures below.
+- **A sort order:** `sorted_by=["country", "name"]` says the rows come sorted by those columns, nulls first, which
+  lets a reader find the first column's values quickly without an index (one asked for on it is not written). The
+  writer does not sort: a row that is out of the order is refused (`Row 7 is out of order for sorted_by [country,
+  name]`) and not written.
 - **Options:** `codec="none"` writes without compression; `level` is 0 (fastest) to 10 (smallest), 6 when not given.
-- **Not yet:** keys and passwords, access-controlled files, indexes,
-  a sort order, several tables, embedded files, appends; rows straight from a pandas DataFrame or an Arrow table
+- **Not yet:** keys and passwords, access-controlled files, text orders that ignore case or read numbers,
+  several tables, embedded files, appends; rows straight from a pandas DataFrame or an Arrow table
   (numpy values are not Python values, and are refused). A writer is for one thread at a time.
 
 Measured (in Docker on one machine, five runs, a new process each): 200,000 rows of 9 columns, one of each scalar
@@ -205,7 +217,12 @@ took 199 to 204 ms and 11.4 to 11.5 MB. The file is the one the core writes from
 34, string 40 to 44, datetime 49 to 55, decimal 68 to 77, json 111 to 118. Lists and objects: 200,000 rows of
 an id and a list of up to three dicts (a name, a `Decimal`, a bool and a list of text) in 480 to 502 ms and 14.2 to
 14.5 MB, of which making the rows is 135 to 141 ms; the file, 1.73 MB, holds the rows the core writes from Rust.
-The same rows in a `json` column: 584 to 605 ms and a file of 2.16 MB.
+The same rows in a `json` column: 584 to 605 ms and a file of 2.16 MB. With indexes (the 200,000 rows of 9 columns,
+a sorted index on four columns, a trigram index on the name, and a sort order): 946 to 992 ms from tuples and
+1,035 to 1,062 ms from dicts, with 42.9 to 43.3 MB, against 618 to 639 ms, 674 to 719 ms and 14.7 to 14.8 MB
+without them in the same runs; the file, 4.84 MB, is the size of the one the core writes from Rust, and the
+JavaScript library gets the same rows from it as from the JavaScript writer's for 15 filters. The memory of
+indexes grows with the rows (TASKS H-42).
 
 ### Errors
 

@@ -169,3 +169,9 @@ with tempfile.TemporaryDirectory() as folder:
         copied = jazmin.write(Path(folder) / "copy.jzm", reader.columns, reader, metadata=reader.metadata)
     with jazmin.open(Path(folder) / "copy.jzm") as copy:
         print("   copied", copied, "rows; ZA with a score over 40:", copy.count({"country": "ZA", "score": {"gt": 40}}))
+    # Indexes, and the order the rows come in: a filter then reads only the rows it is after.
+    with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
+        jazmin.write(Path(folder) / "indexed.jzm", reader.columns, reader, indexes=[("country", "sorted"), ("name", "trigram")], sorted_by=["id"])
+    with jazmin.open(Path(folder) / "indexed.jzm") as indexed:
+        print("   indexes:", indexed.indexes, "sorted by", indexed.sorted_by)
+        print("   in NA:", indexed.count({"country": "NA"}), "; with 'son 49' in the name:", [row["id"] for row in indexed.find({"name": {"contains": "son 49"}})][:3])

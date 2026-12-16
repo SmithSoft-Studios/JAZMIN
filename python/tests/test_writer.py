@@ -450,5 +450,105 @@ class Nested(Folder):
         refused(jazmin.JazminValidationError, "64 levels", {"name": "a", "type": "list", "item": deep})
 
 
+class Indexes(Folder):
+    def test_a_file_read_and_written_again_has_its_indexes(self):
+        with jazmin.open(PLAIN) as source:
+            columns, rows, indexes = source.columns, list(source), source.indexes
+        self.assertEqual(len(indexes), 6)
+        jazmin.write(self.path, columns, rows, chunk_rows=64, indexes=indexes)
+        plain = self.folder / "plain.jzm"
+        jazmin.write(plain, columns, rows, chunk_rows=64)
+        self.assertGreater(self.path.stat().st_size, plain.stat().st_size + 5000)
+        with jazmin.open(self.path) as copy, jazmin.open(plain) as scanned, jazmin.open(PLAIN) as source:
+            self.assertEqual(copy.indexes, indexes)
+            self.assertEqual(scanned.indexes, [])
+            self.assertEqual(copy.verify()["checked_by"], "checksum")
+            self.assertEqual(list(copy), rows)
+            for filter in [
+                {"id": 250},
+                {"id": {"in": [3, 499, 500]}},
+                {"name": {"contains": "son"}},
+                {"name": {"icontains": "NDLOVU"}},
+                {"name": None},
+                {"country": "ZA"},
+                {"country": {"in": ["NA", "BW"]}, "active": True},
+                {"joined": {"gte": "2020-01-01T00:00:00Z"}},
+                {"active": None},
+            ]:
+                expected = list(scanned.find(filter))
+                self.assertEqual(list(copy.find(filter)), expected, filter)
+                self.assertEqual(list(source.find(filter)), expected, filter)
+
+    def test_indexes_are_dicts_or_pairs_and_one_given_twice_is_one(self):
+        rows = [row(i) for i in range(300)]
+        with jazmin.Writer(self.path, COLUMNS, indexes=[{"column": "name", "kind": "trigram"}, ("score", "sorted"), ["name", "trigram"], iter(("balance", "sorted"))]) as writer:
+            writer.write_rows(rows)
+        with jazmin.open(self.path) as reader:
+            self.assertEqual(reader.indexes, [{"column": "name", "kind": "trigram"}, {"column": "score", "kind": "sorted"}, {"column": "balance", "kind": "sorted"}])
+            self.assertEqual([r["id"] for r in reader.find({"name": {"contains": "son 29"}})], [29, *range(290, 300)])
+            self.assertEqual([r["id"] for r in reader.find({"balance": "7.07"})], [7])
+            self.assertEqual([r["id"] for r in reader.find({"score": {"lt": -2.25}})], [0, 1])
+        self.assertEqual(self.read(), rows)
+
+    def test_rows_come_in_the_order_that_was_declared(self):
+        columns = [{"name": "group", "type": "string"}, {"name": "amount", "type": "decimal"}, {"name": "id", "type": "int"}]
+        rows = [(None, None, 0), (None, "5", 1), ("", "-1", 2), ("alpha", None, 3), ("alpha", "1.0", 4), ("alpha", "1.00", 5), ("alpha", "10", 6), ("beta", "2", 7)]
+        with jazmin.Writer(self.path, columns, sorted_by=("group", "amount"), indexes=[("group", "sorted"), ("amount", "sorted")], chunk_rows=3) as writer:
+            for n, values in enumerate(rows):
+                writer.write_row(values)
+                if n == 6:
+                    for early in [("alph", "99", 99), ("alpha", "9.99", 99), (None, None, 99), {"group": "alpha", "id": 99}]:
+                        with self.assertRaises(jazmin.JazminValidationError) as refused:
+                            writer.write_row(early)
+                        self.assertEqual(str(refused.exception), "Row 7 is out of order for sorted_by [group, amount]")
+                    self.assertEqual(writer.row_count, 7)
+        with jazmin.open(self.path) as reader:
+            self.assertEqual(reader.sorted_by, ["group", "amount"])
+            # A sorted index on the first column of the order is not written: its values are found without one.
+            self.assertEqual(reader.indexes, [{"column": "amount", "kind": "sorted"}])
+            self.assertEqual([r["id"] for r in reader], list(range(8)))
+            self.assertEqual([r["id"] for r in reader.find({"group": "alpha"})], [3, 4, 5, 6])
+            self.assertEqual([r["id"] for r in reader.find({"amount": "1"})], [4, 5])
+        # A file's order as its reader gives it; write() takes it too, and leaves no file when a row is out of order.
+        jazmin.write(self.path, columns, rows, sorted_by=["id"])
+        with jazmin.open(self.path) as reader:
+            self.assertEqual(reader.sorted_by, ["id"])
+            again = reader.sorted_by
+        jazmin.write(self.path, columns, rows, sorted_by=again)
+        other = self.folder / "other.jzm"
+        with self.assertRaisesRegex(jazmin.JazminValidationError, r"Row 2 is out of order for sorted_by \[amount\]"):
+            jazmin.write(other, columns, rows, sorted_by=["amount"])
+        self.assertFalse(other.exists())
+
+    def test_indexes_and_orders_that_cannot_be_are_refused_before_a_file_is_made(self):
+        def refused(error, message, **options):
+            with self.assertRaises(error) as raised:
+                jazmin.Writer(self.path, COLUMNS, **options)
+            self.assertIn(message, str(raised.exception))
+            self.assertFalse(self.path.exists())
+
+        refused(jazmin.JazminValidationError, "Column 'id': a trigram index is not supported on int", indexes=[("id", "trigram")])
+        refused(jazmin.JazminValidationError, "Column 'blob': a sorted index is not supported on binary", indexes=[("blob", "sorted")])
+        refused(jazmin.JazminValidationError, "Column 'extra': a sorted index is not supported on json", indexes=[{"column": "extra", "kind": "sorted"}])
+        refused(jazmin.JazminValidationError, "Column 'id': unknown index kind 'hash'", indexes=[("id", "hash")])
+        refused(jazmin.JazminValidationError, "'nowhere'", indexes=[("nowhere", "sorted")])
+        refused(jazmin.JazminValidationError, "sorted_by: unknown column 'nowhere'", sorted_by=["nowhere"])
+        refused(jazmin.JazminValidationError, "sorted_by: column 'id' is there twice", sorted_by=["id", "id"])
+        refused(jazmin.JazminValidationError, "sorted_by: a json column cannot be sorted ('extra')", sorted_by=["extra"])
+        refused(jazmin.JazminValidationError, "An index has its column and its kind: 'colour' is not known", indexes=[{"column": "id", "kind": "sorted", "colour": "red"}])
+        refused(jazmin.JazminValidationError, "An index has its column and its kind", indexes=[{"column": "id"}])
+        refused(jazmin.JazminValidationError, "An index has its column and its kind", indexes=[("id",)])
+        refused(jazmin.JazminValidationError, "An index has its column and its kind", indexes=[("id", "sorted", "more")])
+        for wrong in ["id", [5], [("id", 5)], [{"column": 1, "kind": "sorted"}], 5, [None]]:
+            refused(TypeError, "An index is", indexes=wrong)
+        for wrong in ["id", [5], 5, [None], [("id",)]]:
+            refused(TypeError, "sorted_by is a list of column names", sorted_by=wrong)
+        # None is as left out.
+        with jazmin.Writer(self.path, COLUMNS, indexes=None, sorted_by=None):
+            pass
+        with jazmin.open(self.path) as reader:
+            self.assertEqual((reader.indexes, reader.sorted_by), ([], []))
+
+
 if __name__ == "__main__":
     unittest.main()
