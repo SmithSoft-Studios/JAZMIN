@@ -143,6 +143,21 @@ fn write_string(f: &mut fmt::Formatter<'_>, s: &str) -> fmt::Result {
     f.write_str("\"")
 }
 
+/// Whether no two members of an object have the same name. A few names are compared with each other; more are
+/// sorted first, since comparing each with every other costs the square of their number: a key slot names every
+/// partition its key was granted.
+fn distinct(members: &[(String, Json)]) -> bool {
+    if members.len() <= 8 {
+        return members
+            .iter()
+            .enumerate()
+            .all(|(i, (name, _))| members[..i].iter().all(|(other, _)| other != name));
+    }
+    let mut names: Vec<&str> = members.iter().map(|(name, _)| name.as_str()).collect();
+    names.sort_unstable();
+    names.windows(2).all(|pair| pair[0] != pair[1])
+}
+
 struct Parser<'a> {
     text: &'a [u8],
     pos: usize,
@@ -220,9 +235,6 @@ impl Parser<'_> {
                         return None;
                     }
                     let name = self.string()?;
-                    if self.unique && members.iter().any(|(n, _)| *n == name) {
-                        return None;
-                    }
                     self.space();
                     if self.peek()? != b':' {
                         return None;
@@ -235,7 +247,7 @@ impl Parser<'_> {
                         b',' => self.pos += 1,
                         b'}' => {
                             self.pos += 1;
-                            return Some(Json::Object(members));
+                            return (!self.unique || distinct(&members)).then_some(Json::Object(members));
                         }
                         _ => return None,
                     }
@@ -391,5 +403,31 @@ mod tests {
         assert!(Json::parse_unique(text).is_none()); // "\u0063" is "c"
         assert!(Json::parse_unique(r#"{"a":1,"A":2,"b":[{"a":1},{"a":2}]}"#).is_some());
         assert_eq!(Json::parse(r#"{"a":1,"a":2}"#).unwrap().get("a").unwrap().as_f64(), Some(2.0));
+    }
+
+    /// An object of any size: a name is repeated or not wherever the two are, and the members keep their order.
+    #[test]
+    fn repeated_names_among_many() {
+        let object = |names: &[String]| format!("{{{}}}", names.iter().map(|n| format!("\"{n}\":0")).collect::<Vec<_>>().join(","));
+        for count in [1usize, 2, 3, 7, 8, 9, 10, 17, 100, 3000] {
+            // Not in order, so that the first and the last by name are in the middle.
+            let names: Vec<String> = (0..count).map(|i| format!("n{}", (i * 7 + 3) % count.max(11))).collect();
+            let parsed = Json::parse_unique(&object(&names)).unwrap_or_else(|| panic!("{count} names"));
+            let Json::Object(members) = &parsed else { panic!("{count} names") };
+            assert_eq!(members.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(), names, "{count} names");
+            // Each pair of places in a small object, and some in a large one.
+            let step = (count / 9).max(1);
+            for a in (0..count).step_by(step) {
+                for b in (0..count).step_by(step).chain([count - 1]).filter(|b| *b != a) {
+                    let mut twice = names.clone();
+                    twice[b] = names[a].clone();
+                    assert!(Json::parse_unique(&object(&twice)).is_none(), "{count} names, {a} and {b}");
+                    assert!(Json::parse(&object(&twice)).is_some(), "{count} names, {a} and {b}");
+                }
+            }
+            // The same names in an object inside, and beside it, are not repeated.
+            let nested = format!("{{\"a\":{0},\"b\":[{0},{0}]}}", object(&names));
+            assert!(Json::parse_unique(&nested).is_some(), "{count} names");
+        }
     }
 }

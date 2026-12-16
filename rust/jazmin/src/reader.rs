@@ -1531,6 +1531,29 @@ fn id_text(id: &[u8]) -> String {
     out
 }
 
+/// A table's partitions, one of each, from the list of them as they were named: a partition that is named again
+/// (by an append, for one) has those segments after its own, at the place where it was first named (spec 6.3).
+fn merged(mut named: Vec<(String, Vec<SectionRef>)>) -> Vec<(String, Vec<SectionRef>)> {
+    // The places in the order of their ids, and for one id in the order named. A search of the list for each
+    // partition cost the square of their number; a map from the ids would hold each id twice.
+    let mut order: Vec<usize> = (0..named.len()).collect();
+    order.sort_unstable_by(|a, b| named[*a].0.cmp(&named[*b].0).then(a.cmp(b)));
+    let mut again = vec![false; named.len()];
+    let mut first = 0;
+    for k in 1..order.len() {
+        if named[order[k]].0 == named[order[first]].0 {
+            let more = std::mem::take(&mut named[order[k]].1);
+            named[order[first]].1.extend(more);
+            again[order[k]] = true;
+        } else {
+            first = k;
+        }
+    }
+    let mut again = again.into_iter();
+    named.retain(|_| !again.next().unwrap_or(false));
+    named
+}
+
 impl Table {
     fn open(inner: Arc<Inner>, index: usize) -> Result<Table> {
         let def = &inner.header.tables[index];
@@ -1607,15 +1630,11 @@ impl Table {
         // Partitions (spec 6.3): those the header lists, those of the partition table, then what appends added. An
         // access key keeps only its own, and none when it can read no column.
         let readable = |id: &str| access.is_none_or(|keys| keys.has_partition(id) && !defs.is_empty());
-        let mut partitions: Vec<(String, Vec<SectionRef>)> = Vec::new();
+        let mut named: Vec<(String, Vec<SectionRef>)> = Vec::new();
         let mut merge = |id: &[u8], segments: &[SectionRef]| {
             let text = id_text(id);
-            if !readable(&text) {
-                return;
-            }
-            match partitions.iter_mut().find(|(known, _)| *known == text) {
-                Some((_, known)) => known.extend_from_slice(segments),
-                None => partitions.push((text, segments.to_vec())),
+            if readable(&text) {
+                named.push((text, segments.to_vec()));
             }
         };
         for p in &def.partitions {
@@ -1635,6 +1654,7 @@ impl Table {
                 }
             }
         }
+        let partitions = merged(named);
         let deleted = match def.deletes {
             Some(r) => decode_postings(
                 &inner.section(r, &format!("{index}/deletes/{}", def.deleted_count), Scope::Catalog)?,
@@ -2797,5 +2817,50 @@ mod tests {
             ..appended
         };
         assert_eq!(map.clone().join(&unlisted), None);
+    }
+
+    /// Spec 6.3: the header, the partition table and each append name partitions, and one may be named again. It
+    /// is then one partition, where it was first named, with its segments in the order they were named.
+    #[test]
+    fn a_partition_named_again_is_one_partition_with_every_segment() {
+        let named = |list: &[(&str, &[u64])]| -> Vec<(String, Vec<SectionRef>)> {
+            let segments = |at: &[u64]| at.iter().map(|at| SectionRef::at(*at, 1)).collect();
+            list.iter().map(|(id, at)| (id.to_string(), segments(at))).collect()
+        };
+        assert_eq!(merged(Vec::new()), Vec::new());
+        // Named once each: the list as it is, which is not in the order of the ids.
+        let once = named(&[("m", &[1]), ("b", &[2, 3]), ("z", &[]), ("a", &[4])]);
+        assert_eq!(merged(once.clone()), once);
+        // Named again, next to the first time and far from it, and three times; one with no segments stays.
+        let again = named(&[
+            ("m", &[1]),
+            ("m", &[2]),
+            ("b", &[3]),
+            ("z", &[]),
+            ("a", &[4]),
+            ("b", &[5, 6]),
+            ("m", &[7]),
+            ("z", &[8]),
+            ("c", &[9]),
+            ("b", &[]),
+        ]);
+        assert_eq!(
+            merged(again),
+            named(&[("m", &[1, 2, 7]), ("b", &[3, 5, 6]), ("z", &[8]), ("a", &[4]), ("c", &[9])])
+        );
+        // As many partitions as a large file has, each named again by an append: the same as a search for each.
+        let ids: Vec<String> = (0..3000u32).map(|i| id_text(&(i.wrapping_mul(2_654_435_761)).to_le_bytes())).collect();
+        let many: Vec<(String, Vec<SectionRef>)> = (0..2 * ids.len())
+            .map(|k| (ids[(k * 7) % ids.len()].clone(), vec![SectionRef::at(k as u64, 1)]))
+            .collect();
+        let mut expected: Vec<(String, Vec<SectionRef>)> = Vec::new();
+        for (id, segments) in &many {
+            match expected.iter_mut().find(|(known, _)| known == id) {
+                Some((_, known)) => known.extend_from_slice(segments),
+                None => expected.push((id.clone(), segments.clone())),
+            }
+        }
+        assert_eq!(expected.len(), ids.len());
+        assert_eq!(merged(many), expected);
     }
 }

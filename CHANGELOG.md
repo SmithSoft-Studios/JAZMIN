@@ -264,6 +264,23 @@ its releases are under "Python package" headings.
   already did. Found by the conformance suite. No file-format change.
 
 ### Changed
+- **Rust core and Python package: opening a shared file with thousands of partitions no longer costs the square of
+  their number** (H-30). Three places compared each name with every other: the merge of the partitions that the
+  header, the partition table and the appends name; the check that a key slot (and any JSON object the reader
+  checks) repeats no name; and an access key's look-up of each partition in its own list. Each now sorts once.
+  Measured in the core, 250,000 rows, best to worst median of three runs. Owner key, opening the table: 1,000
+  partitions 1.07 -> 0.20 ms; 5,000, 21.9 -> 1.04 to 1.06 ms; 10,000, 83.5 to 83.7 -> 2.39 to 2.42 ms; 100,
+  0.028 -> 0.023 ms. An access key that holds 5,000 of 10,000 partitions: opening the file 44.6 to 45.0 -> 3.22
+  to 3.26 ms, its table 111.5 to 112.3 -> 10.7 to 11.0 ms, reading its 125,000 rows 56.8 to 57.7 -> 37.9 to
+  38.7 ms; one that holds 500: 0.76 -> 0.36 ms and 10.0 to 10.2 -> 3.05 to 3.20 ms. Through Python, the file
+  opened and one row read by its id with the owner key: 1,000 partitions 1.49 to 1.50 -> 0.77 to 0.80 ms; 10,000,
+  71.6 to 73.6 -> 4.60 to 4.65 ms. Peak memory with one open in a process is as before (owner, 10,000
+  partitions: 8.1 to 8.6 MB -> 8.4 to 8.7 MB, the ranges of seven runs; an access key with 5,000: 11.4 to 11.7 ->
+  11.4 to 11.6 MB). Results do not change: a file whose key slot repeats a name is refused as before. Also
+  measured, and not changed: the slow first use in a new Python process is the extension module being read
+  from a mounted folder (first `open` 27 to 36 ms there, 0.22 to 0.48 ms from the container's own disk), not
+  the library or its cryptography (docs/TASKS.md, H-30, H-35, H-38, H-39). No file-format change. Not in a Python
+  release yet.
 - **Where to find JAZMIN:** the READMEs (the repository's, npm's and both NuGet packages') link to the website, the
   browser playground, the demos and JAZMIN Scout; the packages' home page is https://jazmin.smithsoft.co.za/
   (the repository link stays), and they carry more search keywords. No code or file-format change.
