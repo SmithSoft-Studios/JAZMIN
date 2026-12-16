@@ -650,15 +650,21 @@ impl Reader {
     /// [`Reader::table`] to read them. A [`Table`] taken before keeps the columns it had.
     pub fn unlock(&self, id: &str, password: Option<&str>, unlock_token: Option<&str>) -> Result<()> {
         let inner = &self.inner;
-        let lock = self
-            .lock(id)?
-            .ok_or_else(|| Error::Validation(format!("No lock '{id}' is visible with this key")))?;
-        if password.is_none() && lock.kind.needs_password() || unlock_token.is_none() && lock.kind.needs_token() {
-            return Err(Error::Validation(format!("Lock '{id}' needs {}", lock.kind.needs())));
+        let lock = self.lock(id)?;
+        // The owner key sees every lock of the file, also one that only masked columns use: all are open to it.
+        let kind = match (lock, inner.owner_directory()?.locks.get(id)) {
+            (Some(lock), _) => lock.kind,
+            (None, Some(owned)) => owned.kind,
+            (None, None) => return Err(Error::Validation(format!("No lock '{id}' is visible with this key"))),
+        };
+        if password.is_none() && kind.needs_password() || unlock_token.is_none() && kind.needs_token() {
+            return Err(Error::Validation(format!("Lock '{id}' needs {}", kind.needs())));
         }
         if inner.with_lock_key(id, |_| ())?.is_some() {
             return Ok(());
         }
+        // A lock that is not open is one of the key's own lists: the owner's are all open.
+        let Some(lock) = lock else { return Ok(()) };
         let groups = inner.shared.as_ref().map_or(&[][..], |shared| &shared.masks.groups);
         let masked: Vec<(&str, &MaskedGroup)> = groups.iter().filter(|(_, g)| g.lock == id).map(|(group, g)| (group.as_str(), g)).collect();
         let (key, groups) = lock.open(password, unlock_token, &masked)?;

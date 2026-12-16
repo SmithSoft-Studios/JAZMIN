@@ -457,7 +457,10 @@ group('shared', 'masks', 'Masked columns (spec 7.6.8): a key granted one is told
   add('password-missing', ['7.6.8'], files, { op: 'describe' }, { open: { key: BOB, unlock: [{ lock: 'scores' }] } });
   add('a-lock-the-key-was-not-granted', ['7.6.8'], files, { op: 'describe' }, { open: { key: BOB, unlock: [{ lock: 'dates', password: 'see-dates' }] } });
   add('a-key-with-no-masked-column-sees-no-lock', ['7.6.8'], files, { op: 'describe' }, { open: { key: ERIN, unlock: [scores] } });
-  add('the-owner-unlocks-nothing', ['7.6.8'], files, { op: 'describe' }, { open: { key: KEY, unlock: [scores] } });
+  // Every lock is open to the owner key: opening one does nothing, whatever is given for what it needs.
+  add('the-owner-unlocks-nothing', ['7.6.8'], files, { op: 'describe' }, { open: { key: KEY, unlock: [scores, { lock: 'scores', password: 'not the password' }] } });
+  add('the-owner-and-a-lock-given-less-than-it-needs', ['7.6.8'], files, { op: 'describe' }, { open: { key: KEY, unlock: [{ lock: 'scores' }] } });
+  add('the-owner-and-a-lock-the-file-does-not-have', ['7.6.8'], files, { op: 'describe' }, { open: { key: KEY, unlock: [{ lock: 'nobody', password: 'x' }] } });
   add('token-missing', ['7.6.8'], files, { op: 'describe' }, { open: { key: BOB, unlock: [{ lock: 'names', password: 'see-scores' }] } });
   add('token-that-is-not-one', ['7.6.8'], files, { op: 'describe' }, { open: { key: BOB, unlock: [{ lock: 'names', unlockToken: 'jzf1-AAAA' }] } });
   // An unlock token, and both: the tokens of the file the JavaScript library wrote.
