@@ -960,6 +960,53 @@ public class InteropTests
         AssertMatchesDataset(file, OutDir);
     }
 
+    // ---- decimals at several scales (spec 5.2, 10.4): spec/fixtures/decimals.json, each decimal as its text ----
+
+    private static readonly JsonObject DecimalsFixture = JsonNode.Parse(File.ReadAllText(Path.Combine(Dir, "decimals.json")))!.AsObject();
+
+    /// <summary>Shapes that group decimals.json, and their JSON: the text the JavaScript library and the Rust core give.</summary>
+    private static readonly (string Shape, string Json)[] DecimalGroups =
+    [
+        ("""{"$rows":{"price":"price","n":{"$count":true},"ids":{"$rows":"id"}},"$groupBy":"price"}""",
+            """[{"price":1,"n":4,"ids":[0,1,2,18]},{"price":0,"n":4,"ids":[3,4,5,6]},{"price":2.5,"n":2,"ids":[7,8]},{"price":null,"n":2,"ids":[9,15]},{"price":100,"n":2,"ids":[10,11]},{"price":-3.10,"n":2,"ids":[12,13]},{"price":3.1,"n":2,"ids":[14,19]},{"price":12345678901234567890.10,"n":2,"ids":[16,17]}]"""),
+        ("""{"$rows":{"item":"item","price":"price","n":{"$count":true},"sum":{"$sum":"paid"}},"$groupBy":["item","price"]}""",
+            """[{"item":"tea","price":1,"n":4,"sum":23.000},{"item":"milk","price":0,"n":4,"sum":16.500},{"item":"rice","price":2.5,"n":2,"sum":8.500},{"item":"rice","price":null,"n":1,"sum":9.5},{"item":"tea","price":100,"n":2,"sum":10.50},{"item":"salt","price":-3.10,"n":2,"sum":26.00},{"item":"salt","price":3.1,"n":2,"sum":14.500},{"item":null,"price":null,"n":1,"sum":null},{"item":"rice","price":12345678901234567890.10,"n":2,"sum":34.000}]"""),
+        ("""{"$rows":{"price":"price","n":{"$count":true},"low":{"$min":"paid"}},"$groupBy":"price","$sort":["-price"]}""",
+            """[{"price":12345678901234567890.10,"n":2,"low":16.50},{"price":100,"n":2,"low":10.50},{"price":3.1,"n":2,"low":14.500},{"price":2.5,"n":2,"low":8.500},{"price":1,"n":4,"low":0.5},{"price":0,"n":4,"low":4.50},{"price":-3.10,"n":2,"low":12.5},{"price":null,"n":2,"low":9.5}]"""),
+    ];
+
+    private static void AssertDecimals(string path)
+    {
+        var columns = DecimalsFixture["columns"]!.AsArray();
+        using var reader = JazminReader.Open(path);
+        var actual = reader.Rows().ToList();
+        var expected = DecimalsFixture["rows"]!.AsArray();
+        Assert.Equal(expected.Count, actual.Count);
+        for (var r = 0; r < expected.Count; r++)
+            foreach (var c in reader.Columns)
+            {
+                // -0.0 is written as 0.0: a decimal zero has no sign (spec 5.2).
+                var cell = Canonical(c.Type, expected[r]![c.Name]);
+                Assert.Equal(cell == "-0.0" ? "0.0" : cell, Canonical(c.Type, actual[r][c.Name]));
+            }
+        Assert.Equal(columns.Select(c => (string)c!["name"]!), reader.Columns.Select(c => c.Name));
+        foreach (var (shape, json) in DecimalGroups) Assert.Equal(json, JazminShape.Parse(shape).ToJson(reader));
+    }
+
+    [Fact]
+    public void ReadsDecimalsWrittenByJavaScript_AndGroupsThemByValue() => AssertDecimals(Path.Combine(Dir, "js-decimals.jzm"));
+
+    [Fact]
+    public void WritesDecimalsForJavaScript_AndGroupsThemByValue()
+    {
+        var columns = DecimalsFixture["columns"]!.AsArray().Select(c => NestedDefinition(c!, "")).ToArray();
+        var path = Path.Combine(OutDir, "dotnet-decimals.jzm");
+        using (var writer = JazminWriter.Create(path, columns, new JazminWriteOptions { ChunkRows = 4 }))
+            foreach (var row in DecimalsFixture["rows"]!.AsArray())
+                writer.WriteValues(columns.Select(c => FromDataset(c.Type, row![c.Name])).ToArray());
+        AssertDecimals(path);
+    }
+
     // ---- nested columns (spec 5.4): spec/fixtures/nested.json, in the form JSON output writes its rows ----
 
     private static readonly JsonObject NestedFixture = JsonNode.Parse(File.ReadAllText(Path.Combine(Dir, "nested.json")))!.AsObject();

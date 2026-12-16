@@ -6,6 +6,7 @@ import { JazminValidationError } from './errors.js';
 import { compileFilter, normalizeFilter } from './filter.js';
 import { READ_PRIORITY } from './reader.js';
 import { nestedJson, valueToText } from './formats/text.js';
+import { canonicalDecimal } from './decimal.js';
 import { compareKeys, keyId, toKey } from './types.js';
 
 const ORDERED = new Set(['bool', 'int', 'float', 'string', 'datetime', 'decimal']);
@@ -232,8 +233,17 @@ function typeOf(node) {
   return 'json';
 }
 
-const keyPart = (v) => (v === null || v === undefined ? '\u0000' : v instanceof Date ? `d${v.getTime()}` : `${typeof v}:${String(v)}`);
-const keyOf = (values) => values.map(keyPart).join('\u0001');
+/** A decimal's value as text, the same for 1, 1.0 and 1.00: its canonical text without the zeros at its end (no BigInt). */
+function decimalValue(v) {
+  const text = canonicalDecimal(v);
+  if (!text.includes('.')) return text;
+  let end = text.length;
+  while (text.charCodeAt(end - 1) === 48) end--;
+  if (text.charCodeAt(end - 1) === 46) end--;
+  return end === text.length ? text : text.slice(0, end);
+}
+// A decimal by its value (spec 10.4: key parts are equal as in filters), so 1, 1.0 and 1.00 are one group.
+const keyPart = (v, type) => (v === null || v === undefined ? '\u0000' : v instanceof Date ? `d${v.getTime()}` : type === 'decimal' ? `decimal:${decimalValue(v)}` : `${typeof v}:${String(v)}`);
 const and = (a, b) => (!a ? b ?? null : !b ? a : { and: [a, b] });
 
 // ---- output sinks ------------------------------------------------------------------------------------
@@ -1093,8 +1103,8 @@ function writeShapeOn(reader, shape, format, options, write) {
 
   function emitGroups(node, ctx) {
     const where = and(ctx.filter, node.filter);
-    const single = node.groupBy.length === 1 ? node.groupBy[0].name : null;
-    const keyOfRow = single ? (row) => keyPart(row[single]) : (row) => keyOf(node.groupBy.map((c) => row[c.name]));
+    const single = node.groupBy.length === 1 ? node.groupBy[0] : null;
+    const keyOfRow = single ? (row) => keyPart(row[single.name], single.type) : (row) => node.groupBy.map((c) => keyPart(row[c.name], c.type)).join('\u0001');
     // Rows sorted by the group columns arrive group by group: each group is written when the next begins.
     const contiguous = !ctx.source.inMemory && !node.sort.length
       && node.groupBy.every((c) => sortedBy.slice(0, node.groupBy.length).includes(c.name));

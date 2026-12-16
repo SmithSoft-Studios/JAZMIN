@@ -1,0 +1,8 @@
+{
+  "level": "plain",
+  "about": "Decimals written at several scales (spec 5.2; fixtures/decimals.json): equal values written in more than one way (1, 1.0, 1.00). Each reads back as it was written; a zero has no sign.",
+  "cases": [
+    {"id":"plain/decimals/rows","spec":["5.2"],"files":["js-decimals.jzm","dotnet-decimals.jzm"],"do":{"op":"rows"},"expect":{"rows":{"$ref":"conformance/rows/decimals.json"}}},
+    {"id":"plain/decimals/describe","spec":["5.2","6.2"],"files":["js-decimals.jzm","dotnet-decimals.jzm"],"do":{"op":"describe"},"expect":{"describe":{"tables":[""],"table":"","columns":[{"name":"id","type":"int","nullable":false},{"name":"item","type":"string","nullable":true},{"name":"price","type":"decimal","nullable":true},{"name":"paid","type":"decimal","nullable":true}],"indexes":[],"sortedBy":[],"rowCount":20,"metadata":{},"readerFeatures":[],"writerFeatures":[],"encrypted":false}}}
+  ]
+}

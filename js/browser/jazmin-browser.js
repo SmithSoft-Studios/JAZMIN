@@ -4688,8 +4688,8 @@
   }
 
   const shapeTypeOf = (node) => (node.kind === 'col' ? node.column.type : node.kind === 'agg' ? (node.op === 'count' ? 'int' : node.column.type) : 'json');
-  const groupPart = (v) => (v === null || v === undefined ? '\u0000' : v instanceof Date ? `d${v.getTime()}` : `${typeof v}:${String(v)}`);
-  const groupKey = (values) => values.map(groupPart).join('\u0001');
+  // A decimal by its value (spec 10.4: key parts are equal as in filters), so 1, 1.0 and 1.00 are one group.
+  const groupPart = (v, type) => (v === null || v === undefined ? '\u0000' : v instanceof Date ? `d${v.getTime()}` : type === 'decimal' ? `decimal:${keyHash(type, keyOf(type, v))}` : `${typeof v}:${String(v)}`);
   const andFilters = (a, b) => (!a ? b ?? null : !b ? a : { and: [a, b] });
 
   class ShapeJsonSink {
@@ -5319,8 +5319,8 @@
 
     async function emitGroups(node, ctx) {
       const where = andFilters(ctx.filter, node.filter);
-      const single = node.groupBy.length === 1 ? node.groupBy[0].name : null;
-      const keyOfRow = single ? (row) => groupPart(row[single]) : (row) => groupKey(node.groupBy.map((c) => row[c.name]));
+      const single = node.groupBy.length === 1 ? node.groupBy[0] : null;
+      const keyOfRow = single ? (row) => groupPart(row[single.name], single.type) : (row) => node.groupBy.map((c) => groupPart(row[c.name], c.type)).join('\u0001');
       const contiguous = !ctx.source.inMemory && !node.sort.length && node.groupBy.every((c) => sortedBy.slice(0, node.groupBy.length).includes(c.name));
 
       if (!shapeHasList(node.item)) {
