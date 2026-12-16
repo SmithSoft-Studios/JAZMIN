@@ -305,6 +305,14 @@ its releases are under "Python package" headings.
   already did. Found by the conformance suite. No file-format change.
 
 ### Changed
+- **Rust core: a candidate row in no chunk is a format error** (TASKS H-40 (2)). The cursor of a lookup took it that
+  the chunk it had been given for a candidate row held the row: for an owner of an access-controlled file that
+  rests on the check of the chunk directories against the chunk map (spec 7.6.5). With that check made wrong on
+  purpose, a lookup did not end, or stopped the program on an index out of range. The cursor now checks it and
+  gives a format error that names the row (spec 11). No file reaches it while the check is right, so no result
+  changes; with the check made wrong four ways, the conformance run now fails with the cases and files named.
+  Lookups take as long as before (seven runs, twice: 0.8 to 1.3 ms and 1.2 to 1.8 ms either way on the files
+  of 100 and 1,000 partitions), with the same peak memory.
 - **Rust core and Python package: opening a shared file with thousands of partitions no longer costs the square of
   their number** (H-30). Three places compared each name with every other: the merge of the partitions that the
   header, the partition table and the appends name; the check that a key slot (and any JSON object the reader
