@@ -30,6 +30,15 @@ its releases are under "Python package" headings.
   cases for both, with the unlock tokens of the JavaScript-written fixtures in `spec/conformance/unlock-tokens.json`; the JavaScript and .NET
   libraries pass them unchanged. Not yet in the core: masked columns. No
   file-format change. Not in a Python release yet.
+- **Rust core and Python package: the owner's lookups in a shared file read only the partitions that hold their
+  rows** (#337; the chunk map, spec 7.6.5, which the JavaScript and .NET libraries already use). With the owner
+  key, a filter that an index narrows, and a row by its number, read the chunk directories of those rows'
+  partitions; before, every partition's directory was read, and the statistics of the filter's columns for every
+  partition. One row by its id from 250,000 rows, file opened each time: 1,000 partitions, 8.6 to 8.9 ms ->
+  1.8 to 2.4 ms and 5.9 to 6.1 MB -> 4.6 to 4.9 MB; 100 partitions, 3.5 to 5.3 ms -> 0.56 to 0.65 ms. The
+  directories read are checked against the map, and every partition is read when they differ, when the file
+  has no map, and once reading a part at a time has cost half of reading them all. Results do not change.
+  No file-format change. Not in a Python release yet.
 - **Rust core and Python package: a table as Arrow** (#337). The core writes the rows of a query as an Arrow IPC
   stream (the Apache Arrow columnar format), which any Arrow library reads: `Table::write_arrow` and
   `Table::arrow`. Python: `reader.to_arrow()` gives a pyarrow `Table` (`pip install jazmin[arrow]`), and

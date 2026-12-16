@@ -1337,14 +1337,8 @@ impl Placed {
             return None;
         }
         // A partition of the map that no chunk is in need not be one of the table's.
-        let places: Vec<Option<usize>> = map
-            .partitions
-            .iter()
-            .map(|id| {
-                let text = id_text(id);
-                partitions.iter().position(|(known, _)| *known == text)
-            })
-            .collect();
+        let known: BTreeMap<&str, usize> = partitions.iter().enumerate().map(|(place, (id, _))| (id.as_str(), place)).collect();
+        let places: Vec<Option<usize>> = map.partitions.iter().map(|id| known.get(id_text(id).as_str()).copied()).collect();
         let mut placed = Placed {
             row_start: Vec::with_capacity(n),
             row_count: Vec::with_capacity(n),
