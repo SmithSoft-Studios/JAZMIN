@@ -509,11 +509,14 @@ public sealed class TransactionTests : IDisposable
     public async Task Writer_WaitsMaxDelayForMoreCallsBeforeWriting()
     {
         var path = Base("delay.jzm");
-        // A wide margin: a busy CI runner once took longer than 200 ms between the two calls.
-        await using var w = JazminFile.OpenWriter(path, maxDelay: TimeSpan.FromSeconds(2));
+        // The delay is far longer than any run, and a flush ends it: the test passes however long the machine stalls
+        // between the two calls. With 200 ms, and later 2 s, a stalled CI runner made the second call arrive too late.
+        await using var w = JazminFile.OpenWriter(path, maxDelay: TimeSpan.FromHours(1));
         var a = w.InsertAsync([Row(10, "x")]);
         await Task.Delay(50);
+        Assert.False(a.IsCompleted); // the writer is waiting for more calls
         var b = w.InsertAsync([Row(11, "y")]);
+        await w.FlushAsync();
         Assert.Equal(1, (await a).AppendCount);
         Assert.Equal(1, (await b).AppendCount); // the second call joined the first one's append
     }
