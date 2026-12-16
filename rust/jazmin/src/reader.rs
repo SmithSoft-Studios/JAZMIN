@@ -1411,6 +1411,10 @@ enum Chosen<'a> {
     Either(Vec<Chosen<'a>>),
 }
 
+/// The fewest rows of a record batch of [`Table::write_arrow`], but for the last: the rows of chunks are gathered
+/// until there are this many.
+const ARROW_BATCH_ROWS: usize = 4096;
+
 /// Index lookups this small are always made: the bytes are few, and no row is decoded for them.
 const SMALL_LOOKUP_BYTES: u64 = 8 * 1024;
 
@@ -2045,6 +2049,50 @@ impl Table {
         let lo = self.deleted.partition_point(|id| *id < start);
         let hi = self.deleted.partition_point(|id| *id < end);
         &self.deleted[lo..hi.max(lo)]
+    }
+
+    /// Writes the rows a query selects as an Arrow IPC stream (the Apache Arrow columnar format): the schema,
+    /// then record batches (the rows of a chunk of the table, or of several chunks that give few rows), then the
+    /// end of the stream. About one chunk of the table is in memory at a time. Gives the number of rows written.
+    /// Any Arrow library reads the stream: pyarrow, and through it pandas and polars, Arrow for Java, C++ and
+    /// JavaScript.
+    ///
+    /// `int` is a 64-bit integer, `float` a double, `datetime` a timestamp in milliseconds (UTC), `string` and
+    /// `binary` themselves, `list` a list and `object` a struct. A `decimal` is its canonical text (`12.50`),
+    /// because each value has its own number of digits after the point; its field has the metadata
+    /// `jazmin:type` = `decimal`. A `json` value is its JSON text, as the extension type `arrow.json`.
+    pub fn write_arrow(&self, query: &Query, out: &mut dyn std::io::Write) -> Result<u64> {
+        let mut cursor = self.cursor(query)?;
+        let columns = cursor.columns().to_vec();
+        crate::arrow::write_schema(&columns, out)?;
+        let mut written = 0u64;
+        // Chunks that give few rows (a filter, a file with many partitions) are gathered into one batch.
+        let mut gathered: Vec<Vec<Value>> = Vec::new();
+        while let Some(mut rows) = self.next_rows(&mut cursor)? {
+            if gathered.is_empty() {
+                gathered = rows;
+            } else {
+                gathered.append(&mut rows);
+            }
+            if gathered.len() >= ARROW_BATCH_ROWS {
+                crate::arrow::write_batch(&columns, &gathered, out)?;
+                written += gathered.len() as u64;
+                gathered.clear();
+            }
+        }
+        if !gathered.is_empty() {
+            crate::arrow::write_batch(&columns, &gathered, out)?;
+            written += gathered.len() as u64;
+        }
+        crate::arrow::write_end(out)?;
+        Ok(written)
+    }
+
+    /// The rows a query selects as an Arrow IPC stream, in memory: see [`Table::write_arrow`].
+    pub fn arrow(&self, query: &Query) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.write_arrow(query, &mut out)?;
+        Ok(out)
     }
 
     /// A place in the rows a query selects, to read them a chunk at a time with [`Table::next_rows`]: for a caller

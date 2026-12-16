@@ -155,6 +155,27 @@ reader.verify()?;           // every section of the file, not only those that we
 
 `examples/read_all.rs` is a complete program: `cargo run --release --example read_all -- people.jzm`.
 
+## Arrow
+
+`table.write_arrow(&query, &mut out)` writes the rows of a query as an Arrow IPC stream (the Apache Arrow columnar
+format), and `table.arrow(&query)` gives it in memory. Any Arrow library reads it: pyarrow, and through it pandas
+and polars, Arrow for Java, C++ and JavaScript. The stream is the schema, then record batches (the rows of a chunk
+of the table, or of several chunks that give few rows, at least 4,096 rows but for the last), then the end mark, so
+about one chunk of the table is in memory at a time. The crate writes the format itself, with no Arrow library.
+
+| Column type | Arrow |
+|---|---|
+| `bool`, `int`, `float` | `Bool`, `Int` (64 bits, signed), `FloatingPoint` (double) |
+| `string`, `binary` | `Utf8`, `Binary` |
+| `datetime` | `Timestamp` (milliseconds, `UTC`) |
+| `decimal` | `Utf8`: the canonical text, such as `12.50`, with the field metadata `jazmin:type` = `decimal`. Each value has its own number of digits after the point, up to 255; an Arrow decimal column has one scale and at most 76 digits |
+| `json` | `Utf8`: the JSON text, as the extension type `arrow.json` |
+| `list`, `object` | `List` of the item type (the field `item`); `Struct` of the fields |
+
+A column that cannot be null is a field that is not nullable; a field of an object that can be null is nullable.
+A column with more than 2 GB of text or bytes in one batch is `Error::Unsupported`. The streams of two fixtures are
+pinned in the crate's tests, and the Python package's tests have pyarrow read and validate them.
+
 ## Values
 
 | Column type | `Value` |

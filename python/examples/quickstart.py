@@ -115,6 +115,12 @@ with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
         print(frame.head(3).to_string(index=False))
     except ImportError as error:
         print("  ", error)
+    # As Arrow: the stream needs no other package; a pyarrow Table needs pyarrow (pip install jazmin[arrow]).
+    print("   an Arrow stream of the same rows:", len(reader.to_arrow_ipc({"country": "ZA"}, select=["id", "score", "joined"])), "bytes")
+    try:
+        print("  ", str(reader.to_arrow({"country": "ZA"}, select=["id", "score", "joined"]).schema).replace("\n", ", "))
+    except ImportError as error:
+        print("  ", error)
 
 print("14. Embedded files behind locks: a password opens one lock, and the owner key opens them all")
 with jazmin.open(FIXTURES / "js-locks-access.jzm", key=SECRETS["bob"]) as reader:

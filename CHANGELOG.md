@@ -30,6 +30,17 @@ its releases are under "Python package" headings.
   cases for both, with the unlock tokens of the JavaScript-written fixtures in `spec/conformance/unlock-tokens.json`; the JavaScript and .NET
   libraries pass them unchanged. Not yet in the core: masked columns. No
   file-format change. Not in a Python release yet.
+- **Rust core and Python package: a table as Arrow** (#337). The core writes the rows of a query as an Arrow IPC
+  stream (the Apache Arrow columnar format), which any Arrow library reads: `Table::write_arrow` and
+  `Table::arrow`. Python: `reader.to_arrow()` gives a pyarrow `Table` (`pip install jazmin[arrow]`), and
+  `reader.to_arrow_ipc()` the stream as `bytes`, with no other package, for polars, DuckDB or a file. Both take
+  the same filter, `select`, `offset`, `limit` and `reverse` as `find`. No Python value is made for a cell: on
+  200,000 rows of 9 columns `to_arrow()` took 248 to 276 ms and 101 MB (pyarrow alone holds 52 MB) where
+  `to_pandas()` took 836 to 893 ms and 322 to 324 MB, and `to_arrow().to_pandas()` 455 to 484 ms and 194 to
+  201 MB. Types: `int` is int64, `float` double, `datetime` a timestamp in milliseconds (UTC), `list` a list and
+  `object` a struct; a `decimal` is its text (`12.50`), because each value has its own number of digits after
+  the point, and a `json` value is its JSON text (the extension type `arrow.json`). The core writes the format
+  itself: no new dependency. `to_pandas` is unchanged. Not in a Python release yet.
 - **Rust core and Python package: masked columns are read** (#337; spec 7.6.8). In an access-controlled file a
   column can be masked: a key that was granted it is told it is there and sees what the owner chose to show, and
   reads its values only once its lock is opened, with a password, an unlock token, or both. Python:
