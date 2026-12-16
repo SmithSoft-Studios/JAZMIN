@@ -28,6 +28,7 @@ KINDS = {
     jazmin.JazminKeyError: "key",
     jazmin.JazminUnlockRequiredError: "unlock-required",
     jazmin.JazminAccessExpiredError: "access-expired",
+    jazmin.JazminFileLockedError: "file-locked",
     jazmin.JazminValidationError: "validation",
     jazmin.JazminUnsupportedError: "unsupported",
 }
@@ -160,12 +161,16 @@ def perform(case, file):
     action = case["do"]
     paging = {name: action[name] for name in ("select", "offset", "limit", "reverse") if name in action}
     options = resolve(case.get("open", {}))
+    unlocks = options.pop("unlock", [])
     if "unlockToken" in options:
         options["unlock_token"] = options.pop("unlockToken")
     if "now" in options:  # the time the reader takes as the current time (spec 7.7)
         options["now"] = datetime.strptime(options["now"], "%Y-%m-%dT%H:%M:%S.%f%z")
     # The suite only reads: no record of a key's last use is kept (README, "The clock").
     with jazmin.open(SPEC / "fixtures" / file, table=case.get("table"), access_state=False, **options) as reader:
+        # Locks of stored files (spec 6.8.1) are opened once the file is, in the order given.
+        for unlock in unlocks:
+            reader.unlock(unlock["lock"], password=unlock.get("password"), unlock_token=unlock.get("unlockToken"))
         op = action["op"]
         if op == "open":
             return {}
@@ -190,7 +195,11 @@ def perform(case, file):
             reader.verify()
             return {}
         if op == "files":
-            return {"files": [{name: f[name] for name in ("path", "type", "size", "sha256")} for f in reader.files]}
+            # The suite leaves a file's lock out when it has none; this package gives None.
+            return {"files": [{name: f[name] for name in ("path", "type", "size", "sha256", "lock") if f[name] is not None} for f in reader.files]}
+        if op == "locks":
+            names = {"id": "id", "kind": "kind", "unlocked": "unlocked", "key_service": "keyService"}
+            return {"locks": [{names[name]: value for name, value in lock.items() if value is not None} for lock in reader.locks]}
         if op == "shapes":
             # The suite leaves out what a shape does not give; this package gives None and False.
             return {

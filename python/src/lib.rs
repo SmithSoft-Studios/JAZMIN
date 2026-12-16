@@ -43,6 +43,12 @@ pyo3::create_exception!(
 );
 pyo3::create_exception!(
     jazmin,
+    JazminFileLockedError,
+    JazminKeyError,
+    "The embedded file is behind a lock that has not been opened: see Reader.unlock."
+);
+pyo3::create_exception!(
+    jazmin,
     JazminValidationError,
     JazminError,
     "The request is wrong: an unknown column, table or operator, a row number out of range."
@@ -63,6 +69,7 @@ fn raise(error: core::Error) -> PyErr {
         core::Error::Key(m) => JazminKeyError::new_err(m),
         core::Error::UnlockRequired(m) => JazminUnlockRequiredError::new_err(m),
         core::Error::AccessExpired(m) => JazminAccessExpiredError::new_err(m),
+        core::Error::FileLocked(m) => JazminFileLockedError::new_err(m),
         core::Error::Validation(m) => JazminValidationError::new_err(m),
         core::Error::Unsupported(m) => JazminUnsupportedError::new_err(m),
     }
@@ -635,7 +642,8 @@ impl Reader {
     /// The embedded files this key sees, in the order of their paths: a list of dicts with `path`, `type` (the
     /// media type), `size` in bytes, `sha256` (hex) and `actions`: what viewers may do with the file, a dict of
     /// `open`, `save`, `print`, `image`, `list` (each `True` or `False`) and `pdf` (`True`, `False` or page
-    /// settings). An action that is not there is allowed. Empty when the file has none.
+    /// settings). An action that is not there is allowed. `lock` is the id of the lock the file is behind, or
+    /// `None`: a locked file is read once `unlock` has opened its lock. Empty when the file has none.
     #[getter]
     fn files<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
         let file = self.shared.file()?;
@@ -649,9 +657,40 @@ impl Reader {
                 out.set_item("size", f.size)?;
                 out.set_item("sha256", &f.sha256)?;
                 out.set_item("actions", json_value(py, &f.actions)?)?;
+                out.set_item("lock", &f.lock)?;
                 Ok(out)
             })
             .collect()
+    }
+
+    /// The locks of the embedded files this key sees, in the order of their ids: a list of dicts with `id`,
+    /// `kind` (`"password"`, `"online"` or `"both"`), `unlocked` (always `True` with the owner key) and
+    /// `key_service`: for a lock that needs an unlock token, the address a viewer gets it from, or `None`.
+    #[getter]
+    fn locks<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let file = self.shared.file()?;
+        let locks = py.detach(|| file.reader.locks()).map_err(raise)?;
+        locks
+            .iter()
+            .map(|l| {
+                let out = PyDict::new(py);
+                out.set_item("id", &l.id)?;
+                out.set_item("kind", l.kind.name())?;
+                out.set_item("unlocked", l.unlocked)?;
+                out.set_item("key_service", &l.key_service)?;
+                Ok(out)
+            })
+            .collect()
+    }
+
+    /// Opens a lock of the embedded files for as long as the file is open: with `password` for a password
+    /// lock, `unlock_token` (`jzf1-...`, from the file owner's key service) for an online one, and both for a
+    /// lock of both kinds. A lock this key does not see, or that is given less than it needs, raises
+    /// `JazminValidationError`; a wrong password or token raises `JazminKeyError`.
+    #[pyo3(signature = (lock, *, password=None, unlock_token=None))]
+    fn unlock(&self, py: Python<'_>, lock: &str, password: Option<&str>, unlock_token: Option<&str>) -> PyResult<()> {
+        let file = self.shared.file()?;
+        py.detach(|| file.reader.unlock(lock, password, unlock_token)).map_err(raise)
     }
 
     /// A whole embedded file as bytes, checked against its SHA-256. A path this key does not see raises
@@ -865,6 +904,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("JazminUnsupportedError", py.get_type::<JazminUnsupportedError>())?;
     m.add("JazminUnlockRequiredError", py.get_type::<JazminUnlockRequiredError>())?;
     m.add("JazminAccessExpiredError", py.get_type::<JazminAccessExpiredError>())?;
+    m.add("JazminFileLockedError", py.get_type::<JazminFileLockedError>())?;
     m.add_class::<Reader>()?;
     m.add_class::<Rows>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;

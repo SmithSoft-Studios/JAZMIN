@@ -151,7 +151,7 @@ function perform(reader, action) {
     case 'get': return { row: rowOf(columns, reader.get(action.row)) };
     case 'verify': return { verify: { checkedBy: reader.verify().checkedBy } };
     case 'files': {
-      const files = reader.files.map((f) => ({ path: f.path, type: f.type, size: f.size, sha256: f.sha256 }));
+      const files = reader.files.map((f) => ({ path: f.path, type: f.type, size: f.size, sha256: f.sha256, ...(f.lock ? { lock: f.lock.id } : {}) }));
       return { files: files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) };
     }
     case 'shapes': {
@@ -160,6 +160,7 @@ function perform(reader, action) {
         name, ...(description === undefined ? {} : { description }), ...(first ? { default: true } : {}), ...(table === undefined ? {} : { table }), shape,
       })) };
     }
+    case 'locks': return { locks: reader.locks.map(({ id, kind, unlocked, keyService }) => ({ id, kind, unlocked, ...(keyService === undefined ? {} : { keyService }) })) };
     case 'package': return { package: reader.package ?? null };
     case 'shape': {
       const options = Object.fromEntries(Object.entries({ shape: action.shape, filter: action.filter, pretty: action.pretty }).filter(([, v]) => v !== undefined));
@@ -196,6 +197,10 @@ export function run(testCase) {
   let reader;
   try {
     reader = open(path.join(FIXTURES, testCase.file), openOptions(testCase.open));
+    // Locks of stored files (spec 6.8.1) are opened once the file is, in the order given.
+    for (const { lock, password, unlockToken } of testCase.open?.unlock ?? []) {
+      reader.unlock(lock, { ...(password === undefined ? {} : { password: resolve(password) }), ...(unlockToken === undefined ? {} : { unlockToken: resolve(unlockToken) }) });
+    }
     const table = testCase.table === undefined ? reader : reader.openTable(testCase.table);
     return perform(table, testCase.do);
   } catch (error) {

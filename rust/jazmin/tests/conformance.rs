@@ -395,6 +395,12 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
         access_state: AccessState::Off,
     };
     let reader = Reader::open_path_with(spec().join("fixtures").join(file), &options)?;
+    // Locks of stored files (spec 6.8.1) are opened once the file is, in the order given.
+    let unlocks = case.get("open").and_then(|open| open.get("unlock")).and_then(Json::as_array);
+    for unlock in unlocks.into_iter().flatten().map(resolve) {
+        let given = |name: &str| unlock.get(name).and_then(Json::as_str);
+        reader.unlock(given("lock").expect("an unlock names its lock"), given("password"), given("unlockToken"))?;
+    }
     let table = reader.table(case.get("table").map(|t| t.as_str().expect("table is a name")))?;
     let action = case.get("do").expect("a case has 'do'");
     Ok(match action.get("op").and_then(Json::as_str).expect("'do' has an op") {
@@ -426,14 +432,32 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
         }
         "files" => {
             let file = |f: &jazmin::EmbeddedFile| {
-                Json::Object(vec![
-                    ("path".into(), text(&f.path)),
+                let mut members = vec![
+                    ("path".to_owned(), text(&f.path)),
                     ("type".into(), text(&f.media_type)),
                     ("size".into(), number(f.size)),
                     ("sha256".into(), text(&f.sha256)),
-                ])
+                ];
+                if let Some(lock) = &f.lock {
+                    members.push(("lock".into(), text(lock)));
+                }
+                Json::Object(members)
             };
             result("files", Json::Array(reader.files()?.iter().map(file).collect()))
+        }
+        "locks" => {
+            let lock = |l: &jazmin::LockInfo| {
+                let mut members = vec![
+                    ("id".to_owned(), text(&l.id)),
+                    ("kind".into(), text(l.kind.name())),
+                    ("unlocked".into(), Json::Bool(l.unlocked)),
+                ];
+                if let Some(service) = &l.key_service {
+                    members.push(("keyService".into(), text(service)));
+                }
+                Json::Object(members)
+            };
+            result("locks", Json::Array(reader.locks()?.iter().map(lock).collect()))
         }
         "shapes" => {
             let shape = |s: &jazmin::SavedShape| {

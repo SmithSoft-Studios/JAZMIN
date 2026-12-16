@@ -205,6 +205,32 @@ export function filesAccessFixture(keys) {
 }
 
 /**
+ * *-locks-access.jzm (spec 6.8.1): the fixture grants (Bob also sees the 'template' file group) and stored files behind
+ * locks of each kind. One lock covers two files; one file is in several blocks; two files are not locked. Mirrored in
+ * the .NET InteropTests.
+ */
+export function lockFixtureFiles() {
+  const pattern = Buffer.from(Array.from({ length: 600_000 }, (_, i) => (i * 17 + 3) & 255));
+  return [
+    { path: 'index.html', content: '<h1>JAZMIN locks</h1>' },
+    { path: 'img/logo.svg', content: '<svg xmlns="http://www.w3.org/2000/svg"/>', groups: ['template'] },
+    { path: 'contracts/za.txt', content: 'Contract for ZA', groups: ['ZA'], lock: 'contracts' },
+    { path: 'contracts/terms.txt', content: 'Terms for every reader', lock: 'contracts' },
+    { path: 'pay/slips.bin', content: pattern, groups: ['BW', 'NA'], lock: 'payroll' },
+    { path: 'board/minutes.txt', content: 'Minutes of the board', lock: 'board' },
+  ];
+}
+
+/** The locks of *-locks-access.jzm: a password, an unlock token from a key service of its own, and both. */
+export const FIXTURE_LOCKS = {
+  contracts: { password: 'open-contracts', iterations: 1000 },
+  payroll: { online: true, keyService: 'https://pay.example/unlock' },
+  board: { password: 'board-password', online: true, iterations: 1000 },
+};
+
+export const LOCKS_PACKAGE = { entry: 'index.html', title: 'Interop locks', keyService: 'https://keys.example/jazmin' };
+
+/**
  * *-shapes-access.jzm: the tables fixture with the saved shapes of spec/fixtures/saved-shapes.json; Sally's key also sees
  * the named file group 'finance', whose shape uses balance.
  */

@@ -36,6 +36,9 @@ class JazminUnlockRequiredError(JazminKeyError):
 class JazminAccessExpiredError(JazminKeyError):
     """The key has expired, or the clock is behind the time the file was written."""
 
+class JazminFileLockedError(JazminKeyError):
+    """The embedded file is behind a lock that has not been opened: see Reader.unlock."""
+
 class JazminValidationError(JazminError):
     """The request is wrong: an unknown column, table or operator, a row number out of range."""
 
@@ -93,6 +96,9 @@ class Reader:
     def package(self) -> Optional[dict[str, Any]]: ...
     @property
     def files(self) -> list[dict[str, Any]]: ...
+    @property
+    def locks(self) -> list[dict[str, Any]]: ...
+    def unlock(self, lock: str, *, password: Optional[str] = None, unlock_token: Optional[str] = None) -> None: ...
     def read_file(self, path: str) -> bytes: ...
     def read_file_range(self, path: str, start: int = 0, end: Optional[int] = None) -> bytes: ...
     def to_columns(

@@ -75,6 +75,8 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
 
     reader.files                                    # embedded files: [{'path': ..., 'type': ..., 'size': ..., 'sha256': ...}]
     reader.read_file("docs/terms.pdf")              # one of them, as bytes (since 0.2.0)
+    reader.locks                                    # locks of embedded files: [{'id': 'contracts', 'kind': 'password', ...}]
+    reader.unlock("contracts", password="...")      # opens a lock while the file is open (after 0.2.0)
     reader.read_file_range("video.mp4", 0, 65536)   # a part of one: only that part is read
     reader.package                                  # the package settings, a dict, or None (after 0.2.0)
     reader.shapes                                   # the saved export shapes this key can use (after 0.2.0)
@@ -140,6 +142,7 @@ such a value raises `OverflowError`, which names the column and the value.
 | `jazmin.JazminFormatError` | The file is not a JAZMIN file, or is damaged |
 | `jazmin.JazminKeyError` | No key, the wrong key or password, a key for a file that has none, or a row that this access key cannot see |
 | `jazmin.JazminAccessExpiredError` | The access key has expired, or the clock is behind the time the file was written (a `JazminKeyError`) |
+| `jazmin.JazminFileLockedError` | The embedded file is behind a lock that `reader.unlock` has not opened (a `JazminKeyError`). After 0.2.0 |
 | `jazmin.JazminUnlockRequiredError` | The access key is an online key and no unlock token was given (a `JazminKeyError`). In 0.2.0: every online key |
 | `jazmin.JazminValidationError` | The request is wrong: an unknown column or table (or a column this access key cannot see), a bad filter, a row number out of range |
 | `jazmin.JazminUnsupportedError` | A part of a file this version does not read yet |

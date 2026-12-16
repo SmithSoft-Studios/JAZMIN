@@ -253,6 +253,121 @@ fn a_changed_byte_never_crashes_the_reader() {
 }
 
 /// A test key from `spec/fixtures/keys.json`: made up, and published on purpose.
+/// Spec 6.8.1. A file behind a lock is listed with its lock and read once the lock is opened: by a password, by
+/// an unlock token, or by both. The owner key opens every lock.
+#[test]
+fn a_locked_file_is_read_once_its_lock_is_opened() {
+    use jazmin::LockKind::{Both, Online, Password};
+    let tokens = Json::parse(&fs::read_to_string(fixture("../conformance/unlock-tokens.json")).unwrap()).unwrap();
+    let token = |lock: &str| {
+        tokens
+            .get("js-locks-access.jzm")
+            .unwrap()
+            .get(&format!("lock-{lock}"))
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let locks =
+        |reader: &Reader| -> Vec<(String, jazmin::LockKind, bool)> { reader.locks().unwrap().into_iter().map(|l| (l.id, l.kind, l.unlocked)).collect() };
+    let listed = |id: &str, kind, unlocked| (id.to_owned(), kind, unlocked);
+    for file in ["js-locks-access.jzm", "dotnet-locks-access.jzm"] {
+        let open = |who: &str| Reader::open_path_with(fixture(file), &with_key(test_secret(who))).unwrap();
+        // The owner: every lock is open, and each names where a viewer gets its token.
+        let owner = open("key");
+        assert_eq!(
+            locks(&owner),
+            [
+                listed("board", Both, true),
+                listed("contracts", Password, true),
+                listed("payroll", Online, true)
+            ],
+            "{file}"
+        );
+        let services: Vec<Option<String>> = owner.locks().unwrap().into_iter().map(|l| l.key_service).collect();
+        assert_eq!(
+            services,
+            [Some("https://keys.example/jazmin".into()), None, Some("https://pay.example/unlock".into())],
+            "{file}"
+        );
+        assert_eq!(owner.read_file("contracts/za.txt").unwrap(), b"Contract for ZA", "{file}");
+        assert_eq!(owner.read_file("pay/slips.bin").unwrap().len(), 600_000, "{file}");
+        owner.unlock("contracts", Some("anything"), None).unwrap();
+        // Bob sees the files of ZA: the payroll file and its lock are not his to know of.
+        let bob = open("bob");
+        assert_eq!(locks(&bob), [listed("board", Both, false), listed("contracts", Password, false)], "{file}");
+        let of = |path: &str| bob.files().unwrap().into_iter().find(|f| f.path == path).unwrap().lock;
+        assert_eq!((of("contracts/za.txt").as_deref(), of("index.html")), (Some("contracts"), None), "{file}");
+        assert_eq!(bob.read_file("index.html").unwrap(), b"<h1>JAZMIN locks</h1>", "{file}");
+        let locked = bob.read_file("contracts/za.txt").unwrap_err();
+        assert!(
+            matches!(&locked, Error::FileLocked(m) if m == "File 'contracts/za.txt' is locked (lock 'contracts'): unlock it with its password"),
+            "{locked}"
+        );
+        assert!(
+            matches!(bob.read_file_range("contracts/terms.txt", 0, Some(5)), Err(Error::FileLocked(_))),
+            "{file}"
+        );
+        assert!(
+            matches!(bob.unlock("contracts", Some("open-contract"), None), Err(Error::Key(m)) if m == "Wrong password for lock 'contracts'"),
+            "{file}"
+        );
+        assert!(
+            matches!(bob.unlock("contracts", None, Some("jzf1-AAAA")), Err(Error::Validation(m)) if m == "Lock 'contracts' needs its password"),
+            "{file}"
+        );
+        assert!(
+            matches!(bob.unlock("payroll", Some("x"), None), Err(Error::Validation(m)) if m == "No lock 'payroll' is visible with this key"),
+            "{file}"
+        );
+        assert!(matches!(bob.unlock("board", Some("board-password"), None), Err(Error::Validation(_))), "{file}");
+        assert!(matches!(bob.read_file("contracts/za.txt"), Err(Error::FileLocked(_))), "{file}");
+        // One password opens both files of the lock, in every copy of the reader, and leaves the other lock closed.
+        let copy = bob.clone();
+        bob.unlock("contracts", Some("open-contracts"), None).unwrap();
+        bob.unlock("contracts", Some("not looked at: the lock is open"), None).unwrap();
+        assert_eq!(copy.read_file("contracts/za.txt").unwrap(), b"Contract for ZA", "{file}");
+        assert_eq!(bob.read_file_range("contracts/terms.txt", 6, Some(9)).unwrap(), b"for", "{file}");
+        assert_eq!(locks(&copy), [listed("board", Both, false), listed("contracts", Password, true)], "{file}");
+        assert!(
+            matches!(bob.read_file("board/minutes.txt"), Err(Error::FileLocked(m)) if m.ends_with("its password and an unlock token from the file owner's key service")),
+            "{file}"
+        );
+        // Another reader of the same file starts with every lock closed.
+        assert!(matches!(open("bob").read_file("contracts/za.txt"), Err(Error::FileLocked(_))), "{file}");
+        // An online lock: a token, which only the file it was made for takes.
+        let sally = open("sally");
+        assert!(matches!(sally.unlock("payroll", None, None), Err(Error::Validation(_))), "{file}");
+        assert!(matches!(sally.unlock("payroll", None, Some("jzf1-AAAA")), Err(Error::Key(_))), "{file}");
+        assert!(
+            matches!(sally.unlock("payroll", None, Some(&token("board"))), Err(Error::Key(m)) if m == "Wrong unlock token for lock 'payroll'"),
+            "{file}"
+        );
+        if file.starts_with("js-") {
+            sally.unlock("payroll", None, Some(&token("payroll"))).unwrap();
+            let slips = sally.read_file("pay/slips.bin").unwrap();
+            assert!(slips.iter().enumerate().all(|(i, b)| *b == ((i * 17 + 3) & 255) as u8), "{file}");
+            assert_eq!(
+                sally.read_file_range("pay/slips.bin", 262_140, Some(262_148)).unwrap(),
+                slips[262_140..262_148],
+                "{file}"
+            );
+            assert!(
+                matches!(sally.unlock("board", Some("board-password"), Some(&token("payroll"))), Err(Error::Key(m)) if m == "Wrong password or unlock token for lock 'board'")
+            );
+            sally.unlock("board", Some("board-password"), Some(&token("board"))).unwrap();
+            assert_eq!(sally.read_file("board/minutes.txt").unwrap(), b"Minutes of the board");
+        } else {
+            assert!(matches!(sally.unlock("payroll", None, Some(&token("payroll"))), Err(Error::Key(_))), "{file}");
+        }
+    }
+    // A file with no locks.
+    let plain = Reader::open_path(fixture("js-plain.jzm")).unwrap();
+    assert!(plain.locks().unwrap().is_empty());
+    assert!(matches!(plain.unlock("contracts", Some("x"), None), Err(Error::Validation(_))));
+}
+
 fn test_secret(name: &str) -> String {
     let keys = Json::parse(&fs::read_to_string(fixture("keys.json")).unwrap()).unwrap();
     keys.get(name)

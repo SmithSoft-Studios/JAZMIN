@@ -7,12 +7,12 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 496 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 539 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (76
   cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
-  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (182 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
+  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (225 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
   sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
   change.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
@@ -30,6 +30,22 @@ its releases are under "Python package" headings.
   cases for both, with the unlock tokens of the JavaScript-written fixtures in `spec/conformance/unlock-tokens.json`; the JavaScript and .NET
   libraries pass them unchanged. Not yet in the core: masked columns. No
   file-format change. Not in a Python release yet.
+- **Rust core and Python package: embedded files behind locks are read** (#337; spec 6.8.1). In an
+  access-controlled file a stored file can be behind a lock: a key that sees it reads it only once the lock is
+  opened, with a password, with an unlock token from the owner's key service, or with both. Python:
+  `reader.locks` lists the locks of the files the key sees (`id`, `kind`, `unlocked`, and for a lock that needs a
+  token the `key_service` a viewer gets it from), each file in `reader.files` names its `lock`, and
+  `reader.unlock("contracts", password=..., unlock_token=...)` opens one for as long as the file is open. A file
+  whose lock is closed raises the new `JazminFileLockedError` (a `JazminKeyError`); a wrong password or token is
+  a `JazminKeyError`; a lock the key does not see, or one given less than it needs, a `JazminValidationError`.
+  The owner key opens every lock. In the core: `Reader::locks`, `Reader::unlock`, `EmbeddedFile::lock`,
+  `LockInfo`, `LockKind` and `Error::FileLocked` (a locked file was `Error::Unsupported`). New test files
+  `js-locks-access.jzm` and `dotnet-locks-access.jzm`, written by the two libraries with a lock of each kind,
+  and 43 conformance cases (operation `locks`, `lock` in the list of files, `unlock` when opening), which the
+  JavaScript and .NET libraries pass unchanged. The key derivations are the platform's (PBKDF2, HKDF and
+  AES-256-GCM from aws-lc-rs, through the functions the core already had). No file-format change. Not in a
+  Python release yet. For code that uses the core from Rust: `Error` has a new kind and `EmbeddedFile` a new
+  field.
 - **Rust core and Python package: an export shape is run to XML** (#337; spec 10.3, 10.4).
   `reader.to_xml(shape, filter=None, root="export")` in Python gives the XML of an export shape, for the same
   shapes as `to_json`: a dict or the name of a saved shape, with lists, groups, totals and links. In the core:

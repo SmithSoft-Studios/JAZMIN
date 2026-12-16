@@ -328,6 +328,40 @@ class Opening(unittest.TestCase):
         with jazmin.open(FIXTURES / "js-shapes-key.jzm", key=SECRETS["key"]) as reader:
             self.assertIn("<people>100</people>", reader.to_xml("People with country", root="people"))
 
+    def test_a_locked_file_is_read_once_its_lock_is_opened(self):
+        # Spec 6.8.1: a password, an unlock token, or both; the owner key opens every lock.
+        tokens = json.loads((FIXTURES.parent / "conformance" / "unlock-tokens.json").read_text(encoding="utf-8"))["js-locks-access.jzm"]
+        file = FIXTURES / "js-locks-access.jzm"
+        with jazmin.open(file, key=SECRETS["key"]) as owner:
+            self.assertEqual([(lock["id"], lock["kind"], lock["unlocked"]) for lock in owner.locks], [("board", "both", True), ("contracts", "password", True), ("payroll", "online", True)])
+            self.assertEqual([lock["key_service"] for lock in owner.locks], ["https://keys.example/jazmin", None, "https://pay.example/unlock"])
+            self.assertEqual(owner.read_file("contracts/za.txt"), b"Contract for ZA")
+        with jazmin.open(file, key=SECRETS["bob"]) as bob:
+            self.assertEqual({f["path"]: f["lock"] for f in bob.files}["contracts/za.txt"], "contracts")
+            self.assertIsNone({f["path"]: f["lock"] for f in bob.files}["index.html"])
+            with self.assertRaisesRegex(jazmin.JazminFileLockedError, r"File 'contracts/za.txt' is locked \(lock 'contracts'\): unlock it with its password"):
+                bob.read_file("contracts/za.txt")
+            self.assertTrue(issubclass(jazmin.JazminFileLockedError, jazmin.JazminKeyError))
+            with self.assertRaisesRegex(jazmin.JazminKeyError, "Wrong password for lock 'contracts'"):
+                bob.unlock("contracts", password="open-contract")
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "Lock 'contracts' needs its password"):
+                bob.unlock("contracts")
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "No lock 'payroll' is visible with this key"):
+                bob.unlock("payroll", password="x")
+            bob.unlock("contracts", password="open-contracts")
+            self.assertEqual(bob.read_file("contracts/za.txt"), b"Contract for ZA")
+            self.assertEqual(bob.read_file_range("contracts/terms.txt", 6, 9), b"for")
+            self.assertEqual([lock["unlocked"] for lock in bob.locks], [False, True])
+            bob.unlock("board", password="board-password", unlock_token=tokens["lock-board"])
+            self.assertEqual(bob.read_file("board/minutes.txt"), b"Minutes of the board")
+        with jazmin.open(file, key=SECRETS["sally"]) as sally:
+            with self.assertRaisesRegex(jazmin.JazminKeyError, "Wrong unlock token for lock 'payroll'"):
+                sally.unlock("payroll", unlock_token=tokens["lock-board"])
+            sally.unlock("payroll", unlock_token=tokens["lock-payroll"])
+            self.assertEqual(len(sally.read_file("pay/slips.bin")), 600_000)
+        with jazmin.open(PLAIN) as reader:
+            self.assertEqual(reader.locks, [])
+
     def test_package_settings_that_are_not_an_object_are_damage(self):
         # Spec 6.8: the settings are a JSON object. The fixture's are an array: the rows read, the settings do not.
         with jazmin.open(FIXTURES / "damaged" / "package-not-an-object.jzm") as reader:

@@ -8,6 +8,11 @@
   "js-files-access.jzm": {
     "carol": "jzu1-jX0xgYru4zI1nDNi0qyxD0wsNOpAwq5sJguB1j9X1pifW4PF"
   },
+  "js-locks-access.jzm": {
+    "carol": "jzu1-zpu1ohb2AHxVBXkO9naBAJZXZi321-fCZ7MfTsVHgOV2EGhj",
+    "lock-board": "jzf1-P7308-6HS3hM9wA--m2XwWXicCcuJ37c-_fuGKfiAVigm0gG",
+    "lock-payroll": "jzf1-zDugBB404JmwdonV80OjJja7jiAhttlC7auRpuM8SEQFFxxY"
+  },
   "js-regrouped-access.jzm": {
     "carol": "jzu1-68SzOnBjIGfGTwZSmHUt9gnBthimwqgYq5Uxx0_BYgZtbNrY"
   },
