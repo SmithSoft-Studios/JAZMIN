@@ -61,6 +61,20 @@ its releases are under "Python package" headings.
   ms from dicts (four runs 671 to 693 ms) and 611 to 650 ms from tuples, 14.5 to 14.8 MB; making the rows alone,
   199 to 204 ms and 11.4 to 11.5 MB. Not written yet: keys and passwords, lists and objects, indexes, rows
   straight from pandas or Arrow. Not in a Python release yet. No file-format change, no new dependency.
+- **Rust core: indexes and a sort order are written** (#337; spec 8, 6.7). `WriteOptions` has `indexes`
+  (a column and `sorted` or `trigram`, as a reader lists them) and `sorted_by` (the columns the rows come sorted
+  by). A sorted index is on a column that has an order (bool, int, float, decimal, string, datetime), in pages of
+  about 64 KiB with its directory and the rows of its nulls; a trigram index is on a string column. Rows that are
+  not in the order the table declares are refused (`Row 7 is out of order for sorted_by [group, amount]`), nulls
+  first; a sorted index on the first column of the order is not written, as in the other libraries, because
+  readers find its values from the chunks' statistics. An index on a column that cannot have one, or of an unknown
+  kind, is `Error::Validation`. `spec/fixtures/rust-plain.jzm` now has the six indexes of `js-plain.jzm`: the
+  JavaScript and .NET tests check that they use them and get the rows the JavaScript writer's file gives, and the
+  suite's `describe` and filters on it pass in all four implementations (699 cases, as before). Indexes are built
+  in memory (TASKS H-42). 200,000 rows of 9 columns with five indexes and a sort order, five runs: 600 to 611 ms
+  and 34.9 to 35.1 MB, a file of 4.84 MB (without indexes 284 to 294 ms, 6.0 to 6.2 MB, 2.82 MB); the JavaScript
+  writer, the same rows and indexes, one thread: 751 to 786 ms, 255 to 257 MB, 5.43 MB. Not yet in the Python
+  package's `Writer`. No file-format change, no new dependency.
 - **Python package: lists and objects are written** (#337; spec 5.4). A column given to `jazmin.Writer` or
   `jazmin.write` may be of type `list` (with its `item`, whose name may be left out) or `object` (with its
   `fields`), as `reader.columns` gives them, so a table with such columns that was read can be written again. A

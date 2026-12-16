@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use jazmin::{Codec, Column, Error, Json, Query, Reader, Type, Value, WriteOptions, Writer};
+use jazmin::{Codec, Column, Error, Index, Json, Query, Reader, Type, Value, WriteOptions, Writer};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)
@@ -619,6 +619,320 @@ fn a_list_or_object_that_is_not_as_its_column_says_is_refused() {
     assert_eq!(reader.table(None).unwrap().rows(&Query::default()).unwrap().rows, [good]);
 }
 
+fn index(column: &str, kind: &str) -> Index {
+    Index {
+        column: column.into(),
+        kind: kind.into(),
+    }
+}
+
+fn ids(table: &jazmin::Table, filter: &str) -> Vec<Value> {
+    table
+        .rows(&query(filter))
+        .unwrap_or_else(|error| panic!("{filter}: {error}"))
+        .rows
+        .into_iter()
+        .map(|row| row[0].clone())
+        .collect()
+}
+
+/// A file with indexes answers every filter as the same rows without indexes do, and as the JavaScript writer's
+/// file with the same indexes does.
+#[test]
+fn indexes_give_the_rows_that_reading_every_row_gives() {
+    let source = Reader::open_path(fixture("js-plain.jzm")).unwrap().table(None).unwrap();
+    let rows = source.rows(&Query::default()).unwrap().rows;
+    let indexed = WriteOptions {
+        chunk_rows: 64,
+        indexes: source.indexes(),
+        ..WriteOptions::default()
+    };
+    assert_eq!(source.indexes().len(), 6, "id, name (two), country, joined, active");
+    let plain = WriteOptions {
+        chunk_rows: 64,
+        ..WriteOptions::default()
+    };
+    let with = Reader::open(write(source.columns(), &rows, &indexed)).unwrap();
+    with.verify().unwrap();
+    let with = with.table(None).unwrap();
+    let without = Reader::open(write(source.columns(), &rows, &plain)).unwrap().table(None).unwrap();
+    assert_eq!(with.indexes(), source.indexes());
+    assert!(without.indexes().is_empty());
+    assert_eq!(with.rows(&Query::default()).unwrap().rows, rows);
+    for filter in [
+        r#"{"id":250}"#,
+        r#"{"id":{"in":[3,499,500,-1]}}"#,
+        r#"{"id":{"gte":490}}"#,
+        r#"{"id":{"lt":7}}"#,
+        r#"{"name":{"contains":"son"}}"#,
+        r#"{"name":{"icontains":"SMITH"}}"#,
+        r#"{"name":{"contains":"zz-nowhere"}}"#,
+        r#"{"name":{"startsWith":"Person 4"}}"#,
+        r#"{"name":null}"#,
+        r#"{"country":"ZA"}"#,
+        r#"{"country":{"in":["NA","BW"]},"active":true}"#,
+        r#"{"country":null}"#,
+        r#"{"joined":{"gte":"2020-01-01T00:00:00Z","lt":"2020-03-01T00:00:00Z"}}"#,
+        r#"{"active":false}"#,
+        r#"{"active":null}"#,
+        r#"{"or":[{"id":5},{"country":"ZW"}]}"#,
+        r#"{"country":"ZA","name":{"contains":"Smith"}}"#,
+    ] {
+        let expected = ids(&without, filter);
+        assert_eq!(ids(&with, filter), expected, "{filter}");
+        assert_eq!(ids(&source, filter), expected, "{filter}: the JavaScript writer's file");
+    }
+}
+
+/// Keys of every type that has an order, with what an index must get right: nulls, text in UTF-16 order, decimals
+/// that are equal with other digits, floats that are zero either way or not numbers; and enough keys for pages.
+#[test]
+fn a_sorted_index_of_each_type_and_of_many_pages() {
+    let columns = vec![
+        column("id", Type::Int, false),
+        column("text", Type::String, true),
+        column("amount", Type::Decimal, true),
+        column("score", Type::Float, true),
+        column("when", Type::DateTime, true),
+        column("on", Type::Bool, true),
+        column("n", Type::Int, true),
+    ];
+    let words = ["", "a", "B", "Zoë 👋", "\u{ffff}", "\u{10000}", "apple", "Apple"];
+    let amounts = ["1.0", "1.00", "1", "-0", "0.0", "12.50", "-12.5", "007"];
+    let scores = [0.0, -0.0, f64::NAN, 1.5, -1.5, f64::INFINITY, f64::NEG_INFINITY, 2.0];
+    let n = 40_000i64;
+    let rows: Vec<Vec<Value>> = (0..n)
+        .map(|i| {
+            let k = i as usize;
+            vec![
+                Value::Int(i),
+                // Many distinct keys, so that the index has several pages; a few that repeat; and nulls.
+                if i % 13 == 0 {
+                    Value::Null
+                } else if i % 5 == 0 {
+                    text(words[k % 8])
+                } else {
+                    // A third of them start past U+FFFF and a third just below it: in UTF-16 order the first come first.
+                    text(&format!("{}key {:06} {}", ["", "\u{ff5e}", "😀"][k % 3], (i * 7919) % n, "x".repeat(k % 9)))
+                },
+                if i % 11 == 0 { Value::Null } else { Value::Decimal(amounts[k % 8].into()) },
+                if i % 17 == 0 { Value::Null } else { Value::Float(scores[k % 8]) },
+                if i % 19 == 0 {
+                    Value::Null
+                } else {
+                    Value::DateTime(1_420_070_400_000 - (i % 1000) * 86_400_000)
+                },
+                if i % 3 == 0 { Value::Null } else { Value::Bool(i % 2 == 0) },
+                if i % 7 == 0 { Value::Null } else { Value::Int((i * 31) % 997 - 400) },
+            ]
+        })
+        .collect();
+    let indexed = WriteOptions {
+        indexes: vec![
+            index("text", "sorted"),
+            index("amount", "sorted"),
+            index("score", "sorted"),
+            index("when", "sorted"),
+            index("on", "sorted"),
+            index("n", "sorted"),
+            index("text", "trigram"),
+            index("text", "sorted"),
+        ],
+        ..WriteOptions::default()
+    };
+    let bytes = write(&columns, &rows, &indexed);
+    let plain = write(&columns, &rows, &WriteOptions::default());
+    // The index on the text has more than one page of 64 KiB: the file grew by more than that.
+    assert!(bytes.len() > plain.len() + 3 * 64 * 1024, "{} and {}", bytes.len(), plain.len());
+    let reader = Reader::open(bytes).unwrap();
+    reader.verify().unwrap();
+    let with = reader.table(None).unwrap();
+    let without = Reader::open(plain).unwrap().table(None).unwrap();
+    // An index named twice is there once.
+    assert_eq!(with.indexes().len(), 7);
+    for filter in [
+        r#"{"text":""}"#,
+        r#"{"text":"Apple"}"#,
+        r#"{"text":"\uffff"}"#,
+        r#"{"text":{"gte":"\uffff"}}"#,
+        r#"{"text":{"gt":"Zoë 👋"}}"#,
+        r#"{"text":{"lt":"B"}}"#,
+        r#"{"text":"key 000007 xxxxxxxx"}"#,
+        r#"{"text":"\uff5ekey 007919 x"}"#,
+        r#"{"text":"😀key 015838 xx"}"#,
+        r#"{"text":"key 023757 xxx"}"#,
+        r#"{"text":{"gte":"😀key 03"}}"#,
+        r#"{"text":{"gte":"😀key 03","lt":"\uff5e"}}"#,
+        r#"{"text":{"startsWith":"\uff5ekey 01"}}"#,
+        r#"{"text":{"startsWith":"😀key 0399"}}"#,
+        r#"{"text":{"gt":"\uff5ekey 039"}}"#,
+        r#"{"text":{"in":["key 020000 ","key 039999 xxx","none"]}}"#,
+        r#"{"text":{"startsWith":"key 0123"}}"#,
+        r#"{"text":{"gte":"key 039990"}}"#,
+        r#"{"text":{"lte":"key 000009 xxxxxxxxx","gte":"key"}}"#,
+        r#"{"text":{"contains":"0123 xx"}}"#,
+        r#"{"text":{"icontains":"APPLE"}}"#,
+        r#"{"text":null}"#,
+        r#"{"amount":"1"}"#,
+        r#"{"amount":"1.000"}"#,
+        r#"{"amount":"0"}"#,
+        r#"{"amount":{"gt":"0"}}"#,
+        r#"{"amount":{"lt":"0"}}"#,
+        r#"{"amount":{"in":["7","12.5"]}}"#,
+        r#"{"amount":null}"#,
+        r#"{"score":0}"#,
+        r#"{"score":{"gt":1.5}}"#,
+        r#"{"score":{"lte":-1.5}}"#,
+        r#"{"score":{"gte":0,"lt":2}}"#,
+        r#"{"score":null}"#,
+        r#"{"when":"2015-01-01T00:00:00Z"}"#,
+        r#"{"when":{"lt":"2012-06-01T00:00:00Z"}}"#,
+        r#"{"when":null}"#,
+        r#"{"on":true}"#,
+        r#"{"on":false}"#,
+        r#"{"on":null}"#,
+        r#"{"n":-400}"#,
+        r#"{"n":{"gte":590}}"#,
+        r#"{"n":{"in":[0,1,2,596]}}"#,
+        r#"{"n":null,"on":true}"#,
+    ] {
+        let expected = ids(&without, filter);
+        assert_eq!(ids(&with, filter), expected, "{filter}");
+        assert_eq!(with.count(query(filter).filter.as_ref()).unwrap(), expected.len() as u64, "{filter}");
+    }
+    assert!(!ids(&with, r#"{"text":"\uffff"}"#).is_empty());
+    for filter in [
+        r#"{"text":"\uff5ekey 007919 x"}"#,
+        r#"{"text":"😀key 015838 xx"}"#,
+        r#"{"text":"key 023757 xxx"}"#,
+        r#"{"text":{"startsWith":"😀key 0399"}}"#,
+    ] {
+        assert!(!ids(&with, filter).is_empty(), "{filter}");
+    }
+    assert!(!ids(&with, r#"{"amount":"1.000"}"#).is_empty());
+    assert!(!ids(&with, r#"{"score":0}"#).is_empty());
+
+    // A table with no rows lists its indexes, and one whose indexed column is all null has an index of no keys.
+    let empty = Reader::open(write(&columns, &[], &indexed)).unwrap();
+    empty.verify().unwrap();
+    assert_eq!(empty.table(None).unwrap().indexes().len(), 7);
+    assert!(ids(&empty.table(None).unwrap(), r#"{"text":"a"}"#).is_empty());
+    let nulls: Vec<Vec<Value>> = (0..10)
+        .map(|i| vec![Value::Int(i), Value::Null, Value::Null, Value::Null, Value::Null, Value::Null, Value::Null])
+        .collect();
+    let reader = Reader::open(write(&columns, &nulls, &indexed)).unwrap();
+    reader.verify().unwrap();
+    let table = reader.table(None).unwrap();
+    assert_eq!(ids(&table, r#"{"text":null,"n":null}"#).len(), 10);
+    assert!(ids(&table, r#"{"n":{"gte":0}}"#).is_empty());
+}
+
+#[test]
+fn rows_come_in_the_order_the_table_declares() {
+    let columns = vec![
+        column("id", Type::Int, false),
+        column("group", Type::String, true),
+        column("amount", Type::Decimal, true),
+        column("score", Type::Float, true),
+    ];
+    let options = WriteOptions {
+        chunk_rows: 4,
+        sorted_by: vec!["group".into(), "amount".into()],
+        indexes: vec![index("group", "sorted"), index("amount", "sorted"), index("group", "trigram")],
+        ..WriteOptions::default()
+    };
+    let row = |id: i64, group: Option<&str>, amount: Option<&str>| {
+        vec![
+            Value::Int(id),
+            group.map_or(Value::Null, text),
+            amount.map_or(Value::Null, |a| Value::Decimal(a.into())),
+            Value::Float(f64::NAN),
+        ]
+    };
+    // Nulls first; equal rows; decimals by value, text in UTF-16 order.
+    let rows = vec![
+        row(0, None, None),
+        row(1, None, Some("5")),
+        row(2, Some(""), Some("-1")),
+        row(3, Some("alpha"), None),
+        row(4, Some("alpha"), Some("1.0")),
+        row(5, Some("alpha"), Some("1.00")),
+        row(6, Some("alpha"), Some("10")),
+        row(7, Some("beta"), Some("2")),
+        // In UTF-16 order a character past U+FFFF, two units from D800, comes before U+FFFF.
+        row(8, Some("\u{10000}"), Some("0")),
+        row(9, Some("\u{ffff}"), Some("0")),
+    ];
+    let mut writer = Writer::new(Vec::new(), columns.clone(), &options).unwrap();
+    for (n, r) in rows.iter().enumerate() {
+        writer.write_row(r.clone()).unwrap();
+        if n == 6 {
+            // A row before the last one, by the first column and by the second; it is not written.
+            for early in [
+                row(99, Some("alph"), Some("99")),
+                row(99, Some("alpha"), Some("9.99")),
+                row(99, None, None),
+                row(99, Some("alpha"), None),
+            ] {
+                match writer.write_row(early) {
+                    Err(Error::Validation(message)) => assert_eq!(message, "Row 7 is out of order for sorted_by [group, amount]"),
+                    other => panic!("{other:?}"),
+                }
+            }
+            assert_eq!(writer.row_count(), 7);
+        }
+    }
+    let reader = Reader::open(writer.finish().unwrap()).unwrap();
+    reader.verify().unwrap();
+    let table = reader.table(None).unwrap();
+    assert_eq!(table.sorted_by(), ["group", "amount"]);
+    assert_eq!(shown(&table.rows(&Query::default()).unwrap().rows), shown(&rows));
+    // The first column of the order has no sorted index: its values are found from the chunks' statistics.
+    assert_eq!(table.indexes(), [index("amount", "sorted"), index("group", "trigram")]);
+    for (filter, expected) in [
+        (r#"{"group":"alpha"}"#, vec![3, 4, 5, 6]),
+        (r#"{"group":{"gte":"beta"}}"#, vec![7, 8, 9]),
+        (r#"{"group":null}"#, vec![0, 1]),
+        (r#"{"group":""}"#, vec![2]),
+        (r#"{"amount":"1"}"#, vec![4, 5]),
+        (r#"{"group":{"contains":"lph"}}"#, vec![3, 4, 5, 6]),
+        (r#"{"group":"alpha","amount":{"gte":"1"}}"#, vec![4, 5, 6]),
+    ] {
+        assert_eq!(ids(&table, filter), expected.into_iter().map(Value::Int).collect::<Vec<_>>(), "{filter}");
+    }
+
+    let refused = |options: WriteOptions, what: &str| match Writer::new(Vec::new(), columns.clone(), &options) {
+        Err(Error::Validation(message)) => assert!(message.contains(what), "{message}"),
+        other => panic!("{what}: {:?}", other.map(|_| ())),
+    };
+    let sorted_by = |names: &[&str]| WriteOptions {
+        sorted_by: names.iter().map(|name| name.to_string()).collect(),
+        ..WriteOptions::default()
+    };
+    let indexes = |indexes: Vec<Index>| WriteOptions {
+        indexes,
+        ..WriteOptions::default()
+    };
+    refused(sorted_by(&["nowhere"]), "sorted_by: unknown column 'nowhere'");
+    refused(sorted_by(&["id", "id"]), "sorted_by: column 'id' is there twice");
+    refused(indexes(vec![index("nowhere", "sorted")]), "'nowhere'");
+    refused(indexes(vec![index("id", "trigram")]), "Column 'id': a trigram index is not supported on int");
+    refused(indexes(vec![index("id", "hash")]), "Column 'id': unknown index kind 'hash'");
+    let other = vec![
+        column("j", Type::Json, true),
+        column("b", Type::Binary, true),
+        list("l", column("item", Type::Int, true), true),
+    ];
+    for (name, kind) in [("j", "json"), ("b", "binary"), ("l", "list")] {
+        for options in [sorted_by(&[name]), indexes(vec![index(name, "sorted")])] {
+            match Writer::new(Vec::new(), other.clone(), &options) {
+                Err(Error::Validation(message)) => assert!(message.contains(kind), "{message}"),
+                other => panic!("{name}: {:?}", other.map(|_| ())),
+            }
+        }
+    }
+}
+
 /// `spec/fixtures/rust-nested.jzm`: the rows of `nested.json` (as `js-nested.jzm` holds them), written by this
 /// writer. The JavaScript and .NET libraries read it in their own tests. `JAZMIN_WRITE_FIXTURES=1` writes it again.
 #[test]
@@ -653,6 +967,7 @@ fn the_fixture_that_the_other_libraries_read() {
         let options = WriteOptions {
             chunk_rows: 64,
             metadata: Some(source.metadata().clone()),
+            indexes: table.indexes(),
             ..WriteOptions::default()
         };
         std::fs::write(fixture("rust-plain.jzm"), write(table.columns(), &expected.rows, &options)).unwrap();
@@ -660,6 +975,7 @@ fn the_fixture_that_the_other_libraries_read() {
     let reader = Reader::open_path(fixture("rust-plain.jzm")).unwrap();
     let written = reader.table(None).unwrap();
     assert_eq!(written.columns(), table.columns());
+    assert_eq!(written.indexes(), table.indexes());
     assert_eq!(written.rows(&Query::default()).unwrap().rows, expected.rows);
     assert_eq!(reader.metadata(), source.metadata());
     reader.verify().unwrap();

@@ -332,6 +332,27 @@ for (const writer of ['js', 'dotnet']) {
   });
 }
 
+// rust-plain.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) with the indexes js-plain.jzm has.
+test('interop: the indexes the Rust core wrote are used, and give what its rows give', () => {
+  const reader = open(path.join(dir, 'rust-plain.jzm'));
+  const ours = open(path.join(dir, 'js-plain.jzm'));
+  try {
+    assert.deepEqual(reader.indexes, ours.indexes);
+    for (const filter of [{ id: 250 }, { name: 'Person 42 Ndlovu' }, { name: { startsWith: 'Person 4' } }, { name: null }, { country: 'ZA' }, { country: null },
+      { joined: { gte: '2020-01-01T00:00:00Z' } }, { active: true }, { active: null }, { country: { in: ['NA', 'BW'] }, active: false }]) {
+      assert.equal(reader.explain(filter).strategy, 'index', JSON.stringify(filter));
+      const found = [...reader.rows({ filter })];
+      assert.ok(found.length > 0, JSON.stringify(filter));
+      assert.deepEqual(found, [...ours.rows({ filter })], JSON.stringify(filter));
+    }
+    // A trigram index narrows the chunks to read, here to those with a "Ndlovu".
+    assert.deepEqual([...reader.rows({ filter: { name: { icontains: 'NDLOVU' } } })], [...ours.rows({ filter: { name: { icontains: 'NDLOVU' } } })]);
+  } finally {
+    reader.close();
+    ours.close();
+  }
+});
+
 // Nested columns (spec 5.4): files written by either library from spec/fixtures/nested.json read back as its rows.
 const nested = JSON.parse(fs.readFileSync(path.join(dir, 'nested.json'), 'utf8'));
 // rust-nested.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) from the rows of js-nested.jzm.
