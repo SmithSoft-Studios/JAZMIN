@@ -158,7 +158,11 @@ export const FINISH_ASYNC = Symbol('jazmin.finishAsync');
 /** Internal: overrides the sorted-index page size ({ pageBytes }), so tests and fixtures can use many small pages. */
 export const PAGING = Symbol('jazmin.paging');
 
-/** Internal: `[CHUNK_MAP]: false` writes no owner chunk map, as writers before it did (tests of older files). */
+/**
+ * Internal: `[CHUNK_MAP]: false` writes no owner chunk map, as writers before it did (tests of older files). A function
+ * is given the map section about to be written ({ rowCounts, partitions, partitionOf }) and returns the one to write:
+ * the fixtures whose map is wrong (spec/fixtures/chunk-map).
+ */
 export const CHUNK_MAP = Symbol('jazmin.chunkMap');
 
 /** Internal: the rows a write will hand the writer, when known, for progress (`total` of the 'write' stage). */
@@ -518,6 +522,7 @@ export class JazminWriter {
       pageBytes: options[PAGING]?.pageBytes ?? INDEX_PAGE_BYTES,
       keySlotPageBytes: options[PAGING]?.keySlotPageBytes ?? KEY_SLOT_PAGE_BYTES,
       chunkMap: options[CHUNK_MAP] !== false,
+      chunkMapChange: typeof options[CHUNK_MAP] === 'function' ? options[CHUNK_MAP] : null,
       // Sorted index entries held before they go to a temporary file (bounded memory for any number of keys).
       spillEntries: options[PAGING]?.spillEntries ?? INDEX_SPILL_ENTRIES[priority],
     };
@@ -819,9 +824,11 @@ export class JazminWriter {
     const cont = this.#continue;
     const written = this.#chunks.chunkMap(); // this writer's chunks
     const ownerKey = (sectionId) => sectionKeyFrom(this.#secrets.owner, this.#salt, sectionId);
+    const change = this.#options.chunkMapChange; // fixtures only: a map that is wrong
+    const encode = (map) => encodeChunkMap(change ? change({ rowCounts: [...map.rowCounts], partitions: [...map.partitions], partitionOf: [...map.partitionOf] }) : map);
     if (!cont) {
       const sectionId = `${this.#tableIndex}/chunkmap`;
-      return { chunkMap: this.#writeSection(encodeChunkMap(written), sectionId, ownerKey(sectionId)) };
+      return { chunkMap: this.#writeSection(encode(written), sectionId, ownerKey(sectionId)) };
     }
     const state = cont.chunkMap;
     if (!state || state.chunks !== this.#firstOrdinal) return {}; // the file has none, or it does not cover every chunk
@@ -829,7 +836,7 @@ export class JazminWriter {
     const sectionId = `${this.#tableIndex}/chunkmap/${segment}`;
     return {
       chunkMap: state.base,
-      chunkMapAppended: this.#writeSection(encodeChunkMap(appended), sectionId, ownerKey(sectionId)),
+      chunkMapAppended: this.#writeSection(encode(appended), sectionId, ownerKey(sectionId)),
       chunkMapSegment: segment,
     };
   }

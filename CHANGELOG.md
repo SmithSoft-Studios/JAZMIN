@@ -7,14 +7,27 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 672 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 698 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
-  operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (125
+  operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (151
   cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
   expires, read at a given time, an online key with its unlock token, masked columns and their locks, and what does not open such a file) and the first part of `files` (225 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
   sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
   change.
+- **Files whose chunk map is wrong, and conformance cases for them** (TASKS H-31; spec 7.6.5). The owner's chunk
+  map of an access-controlled file says which partition holds each chunk, so that a lookup reads only those
+  partitions. Seven new fixtures, `spec/fixtures/chunk-map/*.jzm`, hold the rows of `js-many-partitions-access.jzm`
+  and a map that is wrong, one way each: chunks named in another partition, rows counted in another chunk, chunks
+  with their true rows and a wrong first row, a chunk too few, a chunk too many, a partition the table does not have, and a partition the map's section does
+  not list. They are signed and open as any file does (`js/scripts/make-chunk-map-fixtures.mjs` writes them
+  through an internal option of the JavaScript writer; `npm test` checks that each committed file still holds
+  its wrong map). 26 new cases at the level `shared` (698 in the suite, 151 at the level) read them with the
+  owner key, by another indexed column, by row number and whole, and with access keys, and expect what the file
+  with the right map gives. The JavaScript and .NET libraries, the Rust core and the Python package pass them
+  unchanged: all read every partition's chunk directory when the map is wrong. The spec now also says that a
+  partition the table does not have, or one the map's section does not list, counts as such a difference, and
+  that a wrong map is never an error and never changes what a query returns. No reader or file-format change.
 - **The conformance suite's level `signed`: publisher signatures** (#337; spec 6.9). 83 cases with a new operation,
   `verify-publisher`, which gives a reader everything it holds (the roots it trusts, the time, a revocation list, an
   online status answer, the file's key or password) and expects what it must conclude: the status and its reason, the
