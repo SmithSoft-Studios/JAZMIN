@@ -128,12 +128,13 @@ class Writer:
     """Writes a file of one table, a row at a time, with one chunk of rows in memory.
 
     `file` is the path of the file to make (one that is there is replaced). `columns` is a list of dicts, as
-    `Reader.columns` gives them: `name`, `type` (bool, int, float, decimal, string, datetime, binary or json), and
-    when wanted `nullable` (True when left out), `description` and `attributes`. `metadata` is a dict kept in the
+    `Reader.columns` gives them: `name`, `type` (bool, int, float, decimal, string, datetime, binary, json, list or
+    object), and when wanted `nullable` (True when left out), `description` and `attributes`; a list has its `item`
+    (a column) and an object its `fields` (a list of columns). A list's value is a list or tuple; an object's a dict. `metadata` is a dict kept in the
     file. `codec` is "deflate" or "none"; `level` is 0 (fastest) to 10 (smallest).
 
     Use it in a `with` block: the file is finished when the block ends, and removed if the block fails. This
-    version writes files with no key, whose columns are scalars."""
+    version writes files with no key."""
 
     def __init__(
         self,

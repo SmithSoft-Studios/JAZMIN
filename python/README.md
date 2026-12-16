@@ -15,8 +15,8 @@ with jazmin.open("customers.jzm") as reader:
 shared with access keys and embedded files. A filter reads only the parts of the table that the
 file's statistics and indexes say may hold its rows.
 
-**It writes plain files** (not in a release yet): a file with no key, of one table of scalar columns, from rows that
-are dicts or tuples ([Writing](#writing)). Keys and passwords, lists and objects, and indexes are not written yet:
+**It writes plain files** (not in a release yet): a file with no key, of one table, lists and objects included, from rows that
+are dicts or tuples ([Writing](#writing)). Keys and passwords and indexes are not written yet:
 use the JavaScript or .NET library for those.
 
 ## Install
@@ -170,7 +170,15 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
 
 - **A column** is a dict, as `reader.columns` gives it, so a table that was read can be written again:
   `jazmin.write("copy.jzm", reader.columns, reader, metadata=reader.metadata)`. Its `type` is `bool`, `int`,
-  `float`, `decimal`, `string`, `datetime`, `binary` or `json`; `nullable` is `True` when left out.
+  `float`, `decimal`, `string`, `datetime`, `binary`, `json`, `list` or `object`; `nullable` is `True` when left
+  out.
+- **Lists and objects:** a column of type `list` has an `item` (a column; its name may be left out), and one of
+  type `object` has `fields` (a list of columns), to 64 levels: `{"name": "staff", "type": "list", "item": {"type":
+  "object", "fields": [{"name": "name", "type": "string"}, {"name": "tags", "type": "list", "item": {"type":
+  "string"}}]}}`. A list's value is a list or a tuple; an object's is a dict by its fields' names, where a field
+  left out is null and a name it has not is refused. They are stored by field, not as JSON text, so a filter on a
+  field inside (`{"staff": {"any": {"name": "Thandi"}}}`) passes over chunks. A value that does not fit names
+  where: `Column 'staff[].tags[]' is string: a value of type int cannot be written to it`.
 - **A row** is a dict by the columns' names, or a list or tuple in their order. A name left out of a dict is null; a
   name the table has not is refused.
 - **A value** must be of its column's Python type, the same types that reading gives (see [Types](#types)):
@@ -185,7 +193,7 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
 - **Memory:** rows are held until a chunk is full (`chunk_rows`, 4,096, or about `chunk_bytes`, 1 MB), so one
   chunk is in memory however many rows are written.
 - **Options:** `codec="none"` writes without compression; `level` is 0 (fastest) to 10 (smallest), 6 when not given.
-- **Not yet:** keys and passwords, access-controlled files, lists and objects (`JazminUnsupportedError`), indexes,
+- **Not yet:** keys and passwords, access-controlled files, indexes,
   a sort order, several tables, embedded files, appends; rows straight from a pandas DataFrame or an Arrow table
   (numpy values are not Python values, and are refused). A writer is for one thread at a time.
 
@@ -194,7 +202,10 @@ type and a json column, written from a generator of dicts in 671 to 1,135 ms (fo
 ms) and from tuples in 611 to 650 ms, with 14.5 to 14.8 MB of memory; making the same rows and throwing them away
 took 199 to 204 ms and 11.4 to 11.5 MB. The file is the one the core writes from Rust (2.82 MB). By type,
 200,000 values of one column, rows made beforehand: int 13 to 56 ms, bool 11 to 14, binary 14 to 18, float 24 to
-34, string 40 to 44, datetime 49 to 55, decimal 68 to 77, json 111 to 118.
+34, string 40 to 44, datetime 49 to 55, decimal 68 to 77, json 111 to 118. Lists and objects: 200,000 rows of
+an id and a list of up to three dicts (a name, a `Decimal`, a bool and a list of text) in 480 to 502 ms and 14.2 to
+14.5 MB, of which making the rows is 135 to 141 ms; the file, 1.73 MB, holds the rows the core writes from Rust.
+The same rows in a `json` column: 584 to 605 ms and a file of 2.16 MB.
 
 ### Errors
 
@@ -240,7 +251,7 @@ machine (Linux x86-64, Python 3.13); the peak is the process's own. Five runs ea
 |---|---|---|
 | `import jazmin` alone | | 9.2 MB |
 | Every row, one dict at a time (`for row in reader`) | 254 to 265 ms | 17.8 to 18.1 MB |
-| A filter that selects 9,992 rows | 58 to 71 ms | 14.3 to 14.6 MB |
+| A filter that selects 9,992 rows | 58 to 71 ms | 14.2 to 14.5 MB |
 | `to_columns()`: all 1,800,000 values kept | 385 to 403 ms | 187 to 188 MB |
 | `to_pandas()` (pandas alone holds 67 MB) | 800 to 842 ms | 266 to 268 MB |
 

@@ -1019,14 +1019,19 @@ fn json_of(value: &Bound<'_, PyAny>, depth: usize) -> Result<Json, String> {
 }
 
 /// A column to write, from a dict as `Reader.columns` gives one: `name`, `type`, and when wanted `nullable` (True
-/// when left out), `description` and `attributes`. A name the library does not know is refused, not passed over:
-/// it is most often a mistyped one.
-fn column_of(given: &Bound<'_, PyAny>) -> PyResult<Column> {
+/// when left out), `description` and `attributes`; a list's `item` (a column, whose name may be left out) and an
+/// object's `fields` (a list of columns). A name the library does not know is refused, not passed over: it is most
+/// often a mistyped one. `is_item`: a list's item; `depth`: the lists and objects around it.
+fn column_of(given: &Bound<'_, PyAny>, is_item: bool, depth: usize) -> PyResult<Column> {
     let given = given
         .cast::<PyDict>()
         .map_err(|_| PyTypeError::new_err("A column is a dict, for example {'name': 'id', 'type': 'int', 'nullable': False}"))?;
+    // The core refuses more than 64 levels; this is not to go further into what Python gave before it can.
+    if depth > 65 {
+        return Err(invalid("Lists and objects are nested more than 64 levels deep"));
+    }
     let mut column = Column {
-        name: String::new(),
+        name: if is_item { "item".into() } else { String::new() },
         column_type: Type::Int,
         nullable: true,
         description: None,
@@ -1081,29 +1086,54 @@ fn column_of(given: &Bound<'_, PyAny>) -> PyResult<Column> {
             "attributes" => {
                 column.attributes = Some(json_of(&value, 0).map_err(|why| invalid(format!("A column's attributes: {why}")))?);
             }
-            // A list's item and an object's fields: this package does not write these yet (refused below).
-            "item" | "fields" => {}
+            // Whether they are where they may be (a list's item, an object's fields) is for the core to say.
+            "item" if value.is_none() => {}
+            "item" => {
+                if !value.is_instance_of::<PyDict>() {
+                    return Err(PyTypeError::new_err("A list's item is a dict, for example {'type': 'string'}"));
+                }
+                column.item = Some(Box::new(column_of(&value, true, depth + 1)?));
+            }
+            "fields" if value.is_none() => {}
+            "fields" => {
+                if !(value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>()) {
+                    return Err(PyTypeError::new_err("An object's fields are a list of columns"));
+                }
+                for field in value.try_iter()? {
+                    column.fields.push(column_of(&field?, false, depth + 1)?);
+                }
+            }
             other => {
                 return Err(invalid(format!(
-                    "'{other}' is not part of a column: name, type, nullable, description, attributes"
+                    "'{other}' is not part of a column: name, type, nullable, description, attributes, item, fields"
                 )))
             }
         }
     }
-    if !named {
+    if !named && !is_item {
         return Err(invalid("A column needs a name"));
     }
     if !typed {
         return Err(invalid(format!("Column '{}' needs a type", column.name)));
     }
-    // The core writes lists and objects; this package does not hand it their values yet.
-    if matches!(column.column_type, Type::List | Type::Object) {
-        return Err(JazminUnsupportedError::new_err(format!(
-            "Column '{}': this version writes no list or object columns",
-            column.name
-        )));
-    }
     Ok(column)
+}
+
+/// Where a value is, for a message: a column, an item of a list (`tags[]`) or a field of an object (`head.name`).
+enum Place<'a> {
+    Column(&'a str),
+    Item(&'a Place<'a>),
+    Field(&'a Place<'a>, &'a str),
+}
+
+impl std::fmt::Display for Place<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Place::Column(name) => f.write_str(name),
+            Place::Item(list) => write!(f, "{list}[]"),
+            Place::Field(object, name) => write!(f, "{object}.{name}"),
+        }
+    }
 }
 
 /// A file being written, or what became of it.
@@ -1124,7 +1154,7 @@ enum Writing {
 /// Use it in a `with` block: the file is finished when the block ends, and removed if the block fails. Without
 /// one, call `finish()`: a file that was not finished is not a JAZMIN file.
 ///
-/// This version writes files with no key, whose columns are scalars.
+/// This version writes files with no key.
 #[pyclass(module = "jazmin")]
 struct Writer {
     state: Mutex<Writing>,
@@ -1139,17 +1169,18 @@ struct Writer {
 }
 
 impl Writer {
-    /// A Python value as the value of a column: only the Python type of that column's type, and for some a
-    /// second that loses nothing (an `int` in a float or a decimal column, text of digits in a decimal column).
-    fn value(&self, py: Python<'_>, column: &Column, value: &Bound<'_, PyAny>) -> PyResult<Value> {
+    /// A Python value as the value of a column, of a list's item or of an object's field: only the Python type of
+    /// its type, and for some a second that loses nothing (an `int` in a float or a decimal column, text of digits
+    /// in a decimal column). A list is a list or a tuple; an object is a dict by its fields' names, where a field
+    /// left out is null and a name it has not is refused. `place` names it in a message.
+    fn value(&self, py: Python<'_>, column: &Column, value: &Bound<'_, PyAny>, place: &Place<'_>) -> PyResult<Value> {
         if value.is_none() {
             return Ok(Value::Null);
         }
         let unfit = || -> PyErr {
             let given = value.get_type().name().map(|name| name.to_string()).unwrap_or_default();
             invalid(format!(
-                "Column '{}' is {}: a value of type {given} cannot be written to it",
-                column.name,
+                "Column '{place}' is {}: a value of type {given} cannot be written to it",
                 column.column_type.name()
             ))
         };
@@ -1159,14 +1190,14 @@ impl Writer {
             Type::Int if !is_bool && value.is_instance_of::<PyInt>() => Value::Int(
                 value
                     .extract::<i64>()
-                    .map_err(|_| invalid(format!("Column '{}': {value} does not fit in 64 bits", column.name)))?,
+                    .map_err(|_| invalid(format!("Column '{place}': {value} does not fit in 64 bits")))?,
             ),
             Type::Float if !is_bool => match value.cast::<PyFloat>() {
                 Ok(f) => Value::Float(f.value()),
                 Err(_) if value.is_instance_of::<PyInt>() => Value::Float(
                     value
                         .extract::<f64>()
-                        .map_err(|_| invalid(format!("Column '{}': {value} is too large for a float", column.name)))?,
+                        .map_err(|_| invalid(format!("Column '{place}': {value} is too large for a float")))?,
                 ),
                 Err(_) => return Err(unfit()),
             },
@@ -1196,8 +1227,7 @@ impl Writer {
                 }
                 if value.call_method0("utcoffset")?.is_none() {
                     return Err(invalid(format!(
-                        "Column '{}': a datetime must have a time zone (for example tzinfo=timezone.utc)",
-                        column.name
+                        "Column '{place}': a datetime must have a time zone (for example tzinfo=timezone.utc)"
                     )));
                 }
                 // Whole numbers only: the milliseconds since 1970, and what is less than one is cut off.
@@ -1214,7 +1244,47 @@ impl Writer {
                     return Err(unfit());
                 }
             }
-            Type::Json => Value::Json(json_of(value, 0).map_err(|why| invalid(format!("Column '{}': {why}", column.name)))?),
+            Type::Json => Value::Json(json_of(value, 0).map_err(|why| invalid(format!("Column '{place}': {why}")))?),
+            Type::List => {
+                let Some(item) = column.item.as_deref() else {
+                    return Err(unfit());
+                };
+                if !(value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>()) {
+                    return Err(unfit());
+                }
+                let place = Place::Item(place);
+                let mut items = Vec::with_capacity(value.len()?);
+                for value in value.try_iter()? {
+                    items.push(self.value(py, item, &value?, &place)?);
+                }
+                Value::List(items)
+            }
+            Type::Object => {
+                let by_name = value.cast::<PyDict>().map_err(|_| unfit())?;
+                let mut values = Vec::with_capacity(column.fields.len());
+                let mut found = 0;
+                for field in &column.fields {
+                    match by_name.get_item(field.name.as_str())? {
+                        Some(value) => {
+                            found += 1;
+                            values.push(self.value(py, field, &value, &Place::Field(place, &field.name))?);
+                        }
+                        None => values.push(Value::Null),
+                    }
+                }
+                if found != by_name.len() {
+                    for name in by_name.keys() {
+                        let known = match name.cast::<PyString>() {
+                            Ok(name) => column.fields.iter().any(|field| *field.name == *name.to_cow().unwrap_or_default()),
+                            Err(_) => false,
+                        };
+                        if !known {
+                            return Err(invalid(format!("Column '{place}' has no field {}", name.repr()?)));
+                        }
+                    }
+                }
+                Value::Object(values)
+            }
             _ => return Err(unfit()),
         })
     }
@@ -1229,7 +1299,7 @@ impl Writer {
                 match by_name.get_item(name.bind(py))? {
                     Some(value) => {
                         found += 1;
-                        values.push(self.value(py, column, &value)?);
+                        values.push(self.value(py, column, &value, &Place::Column(&column.name))?);
                     }
                     None => values.push(Value::Null),
                 }
@@ -1251,7 +1321,7 @@ impl Writer {
                 return Err(invalid(format!("A row has {given} values and the table {} columns", self.columns.len())));
             }
             for (column, value) in self.columns.iter().zip(row.try_iter()?) {
-                values.push(self.value(py, column, &value?)?);
+                values.push(self.value(py, column, &value?, &Place::Column(&column.name))?);
             }
         } else {
             return Err(PyTypeError::new_err(
@@ -1300,7 +1370,10 @@ impl Writer {
             return Err(unfit());
         }
         let path: PathBuf = file.extract().map_err(|_| unfit())?;
-        let columns = columns.try_iter()?.map(|column| column_of(&column?)).collect::<PyResult<Vec<Column>>>()?;
+        let columns = columns
+            .try_iter()?
+            .map(|column| column_of(&column?, false, 0))
+            .collect::<PyResult<Vec<Column>>>()?;
         let options = WriteOptions {
             chunk_rows,
             chunk_bytes,

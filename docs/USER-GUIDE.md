@@ -5984,7 +5984,7 @@ Up to 1.8.0, a file without a publisher signature showed no bar at all.
 
 The Python package reads JAZMIN files: every row, the rows a filter selects, a count, one row by its number, and a
 whole-file check. **It writes plain files only** (section 27.7, not in a release yet): for keys, passwords, shared
-files, lists and objects, and indexes, write with the JavaScript or .NET library. Since version 0.2.0
+files and indexes, write with the JavaScript or .NET library. Since version 0.2.0
 it reads files shared with access keys (section 15), which 0.1.0 refuses with `JazminUnsupportedError`, and lists
 and reads embedded files (section 19); both are below. It has no calls yet
 for locked files (section 19.6), package settings and export shapes, or publisher signatures (section 26).
@@ -6314,7 +6314,8 @@ The `Jazmin...Error` classes are all `jazmin.JazminError`. A key or a password i
 
 ### 27.7 Writing a file
 
-Not in a release yet (after 0.2.0). The package writes a file with no key, of one table whose columns are scalars.
+Not in a release yet (after 0.2.0). The package writes a file with no key, of one table; a column may be a list
+or an object (section 4.2).
 
 ```python
 import jazmin
@@ -6337,11 +6338,16 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
 ```
 
 - A column is a dict, as `reader.columns` gives it: `name`, `type` (`bool`, `int`, `float`, `decimal`, `string`,
-  `datetime`, `binary` or `json`), and when wanted `nullable` (`True` when left out), `description` and
+  `datetime`, `binary`, `json`, `list` or `object`), and when wanted `nullable` (`True` when left out), `description` and
   `attributes`. So a table that was read can be written again:
   `jazmin.write("copy.jzm", reader.columns, reader, metadata=reader.metadata)`.
 - A row is a dict by the columns' names (a name left out is null; a name the table has not is refused), or a list
   or tuple of values in the order of the columns.
+- A column of type `list` has an `item` (a column; its name may be left out), and one of type `object` has
+  `fields` (a list of columns), to 64 levels: `{"name": "tags", "type": "list", "item": {"type": "string"}}`. A
+  list's value is a list or a tuple; an object's is a dict by its fields' names, where a field left out is null and
+  a name it has not is refused. They are stored by field, so a filter on a field inside passes over chunks
+  (section 6.2). A value that does not fit names where: `Column 'staff[].tags[]' is string: ...`.
 - A value must be of its column's Python type, the types of section 27.4. An `int` is also taken in a `float` or
   a `decimal` column, and text of digits in a `decimal` column; a `bool` is not a number and a `float` is not a
   decimal. A `datetime` must have a time zone and is kept to the millisecond. A `json` value is what `json.dumps`
@@ -6351,7 +6357,7 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   file when a row is refused or the rows fail.
 - One chunk of rows is in memory (`chunk_rows`, 4,096, or about `chunk_bytes`, 1 MB), however many are written.
   `codec="none"` writes without compression; `level` is 0 (fastest) to 10 (smallest).
-- Not yet: keys and passwords, access-controlled files, lists and objects, indexes, a sort order, several tables,
+- Not yet: keys and passwords, access-controlled files, indexes, a sort order, several tables,
   embedded files, appends, and rows straight from pandas or Arrow.
 
 ### 27.8 Good to know
