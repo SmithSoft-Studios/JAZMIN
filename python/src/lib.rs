@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::io::BufWriter;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use pyo3::exceptions::{PyImportError, PyOverflowError, PyTypeError, PyValueError};
@@ -16,7 +16,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
 use ::jazmin as core;
-use core::{AccessState, Codec, Column, Cursor, Index, Json, OpenOptions, Query, ShapeOptions, Table, Type, Value, WriteOptions};
+use core::{AccessState, Codec, Column, Cursor, Index, Json, OpenOptions, Query, ShapeOptions, Table, Type, Value, WriteOptions, WriteTable};
 
 pyo3::create_exception!(
     jazmin,
@@ -1143,6 +1143,52 @@ enum Writing {
     Aborted,
 }
 
+/// A table a writer was given: a dict with its `name` and `columns`, and when wanted its `indexes` and `sorted_by`.
+fn table_of(given: &Bound<'_, PyAny>) -> PyResult<WriteTable> {
+    let unfit = || PyTypeError::new_err("A table is a dict, for example {'name': 'people', 'columns': [...]}");
+    let given = given.cast::<PyDict>().map_err(|_| unfit())?;
+    let mut table = WriteTable::default();
+    let mut columns = false;
+    for (member, value) in given.iter() {
+        let member = member.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+        match member.as_str() {
+            "name" => {
+                let name = value.cast::<PyString>().map_err(|_| PyTypeError::new_err("A table's name is text"))?;
+                table.name = name.to_cow()?.into_owned();
+            }
+            "columns" => {
+                table.columns = columns_of(&value)?;
+                columns = true;
+            }
+            "indexes" => table.indexes = indexes_of(Some(&value))?,
+            "sorted_by" => table.sorted_by = sorted_by_of(Some(&value))?,
+            other => return Err(invalid(format!("A table has its name, columns, indexes and sorted_by: '{other}' is not known"))),
+        }
+    }
+    if !columns && !table.name.is_empty() {
+        return Err(invalid(format!("Table '{}' needs its columns", table.name)));
+    }
+    Ok(table)
+}
+
+/// The columns a writer or a table was given: each a dict.
+fn columns_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<Column>> {
+    let unfit = || PyTypeError::new_err("A column is a dict, for example {'name': 'id', 'type': 'int', 'nullable': False}");
+    if given.is_instance_of::<PyString>() || given.is_instance_of::<PyBytes>() {
+        return Err(unfit());
+    }
+    given.try_iter().map_err(|_| unfit())?.map(|column| column_of(&column?, false, 0)).collect()
+}
+
+/// The core's writer of a file of one table with no name, or of the tables that were given.
+fn core_writer<W: std::io::Write>(out: W, named: bool, tables: &[WriteTable], options: &WriteOptions) -> core::Result<core::Writer<W>> {
+    if named {
+        core::Writer::with_tables(out, tables.to_vec(), options)
+    } else {
+        core::Writer::new(out, tables[0].columns.clone(), options)
+    }
+}
+
 /// The indexes a writer was given: each a dict with `column` and `kind`, or the two as a pair.
 fn indexes_of(given: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<Index>> {
     let Some(given) = given.filter(|given| !given.is_none()) else {
@@ -1229,9 +1275,11 @@ fn sorted_by_of(given: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<String>> {
 struct Writer {
     state: Mutex<Writing>,
     path: PathBuf,
-    columns: Vec<Column>,
-    /// The columns' names as Python text, to look up in a row that is a dict.
-    names: Vec<Py<PyString>>,
+    /// The file's tables as they were declared (one, with no name, in a file of one table), each with its
+    /// columns' names as Python text, to look up in a row that is a dict; and the one rows go to.
+    tables: Vec<(WriteTable, Vec<Py<PyString>>)>,
+    current: AtomicUsize,
+    /// The rows written to the table rows go to.
     rows: AtomicU64,
     decimal: Py<PyAny>,
     datetime: Py<PyAny>,
@@ -1362,10 +1410,12 @@ impl Writer {
     /// A row from Python: a dict by the columns' names (a name left out is null, a name the table has not is
     /// refused), or a list or tuple of values in the order of the columns.
     fn row(&self, py: Python<'_>, row: &Bound<'_, PyAny>) -> PyResult<Vec<Value>> {
-        let mut values = Vec::with_capacity(self.columns.len());
+        let (table, names) = &self.tables[self.current.load(Ordering::Relaxed)];
+        let columns = &table.columns;
+        let mut values = Vec::with_capacity(columns.len());
         if let Ok(by_name) = row.cast::<PyDict>() {
             let mut found = 0;
-            for (column, name) in self.columns.iter().zip(&self.names) {
+            for (column, name) in columns.iter().zip(names) {
                 match by_name.get_item(name.bind(py))? {
                     Some(value) => {
                         found += 1;
@@ -1377,7 +1427,7 @@ impl Writer {
             if found != by_name.len() {
                 for name in by_name.keys() {
                     let known = match name.cast::<PyString>() {
-                        Ok(name) => self.columns.iter().any(|column| *column.name == *name.to_cow().unwrap_or_default()),
+                        Ok(name) => columns.iter().any(|column| *column.name == *name.to_cow().unwrap_or_default()),
                         Err(_) => false,
                     };
                     if !known {
@@ -1387,10 +1437,10 @@ impl Writer {
             }
         } else if row.is_instance_of::<PyList>() || row.is_instance_of::<PyTuple>() {
             let given = row.len()?;
-            if given != self.columns.len() {
-                return Err(invalid(format!("A row has {given} values and the table {} columns", self.columns.len())));
+            if given != columns.len() {
+                return Err(invalid(format!("A row has {given} values and the table {} columns", columns.len())));
             }
-            for (column, value) in self.columns.iter().zip(row.try_iter()?) {
+            for (column, value) in columns.iter().zip(row.try_iter()?) {
                 values.push(self.value(py, column, &value?, &Place::Column(&column.name))?);
             }
         } else {
@@ -1423,12 +1473,12 @@ impl Writer {
 #[pymethods]
 impl Writer {
     #[new]
-    #[pyo3(signature = (file, columns, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None))]
+    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         file: &Bound<'_, PyAny>,
-        columns: &Bound<'_, PyAny>,
+        columns: Option<&Bound<'_, PyAny>>,
         metadata: Option<&Bound<'_, PyAny>>,
         chunk_rows: usize,
         chunk_bytes: usize,
@@ -1436,16 +1486,37 @@ impl Writer {
         level: u8,
         indexes: Option<&Bound<'_, PyAny>>,
         sorted_by: Option<&Bound<'_, PyAny>>,
+        tables: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Writer> {
         let unfit = || PyTypeError::new_err("A writer takes the path of the file to make (str or os.PathLike)");
         if file.is_instance_of::<PyBytes>() || file.is_instance_of::<PyByteArray>() {
             return Err(unfit());
         }
         let path: PathBuf = file.extract().map_err(|_| unfit())?;
-        let columns = columns
-            .try_iter()?
-            .map(|column| column_of(&column?, false, 0))
-            .collect::<PyResult<Vec<Column>>>()?;
+        // The columns of one table with no name, or tables, each with its name.
+        let (columns, tables) = (columns.filter(|given| !given.is_none()), tables.filter(|given| !given.is_none()));
+        let (named, tables) = match (columns, tables) {
+            (Some(columns), None) => {
+                let table = WriteTable {
+                    columns: columns_of(columns)?,
+                    ..WriteTable::default()
+                };
+                (false, vec![table])
+            }
+            (None, Some(tables)) => {
+                let unfit = || PyTypeError::new_err("A table is a dict, for example {'name': 'people', 'columns': [...]}");
+                if tables.is_instance_of::<PyString>() || tables.is_instance_of::<PyBytes>() {
+                    return Err(unfit());
+                }
+                let tables = tables
+                    .try_iter()
+                    .map_err(|_| unfit())?
+                    .map(|table| table_of(&table?))
+                    .collect::<PyResult<Vec<WriteTable>>>()?;
+                (true, tables)
+            }
+            _ => return Err(PyTypeError::new_err("A writer takes the columns of its one table, or tables: one of the two")),
+        };
         let options = WriteOptions {
             chunk_rows,
             chunk_bytes,
@@ -1470,9 +1541,9 @@ impl Writer {
             return Err(invalid("level is 0 (fastest) to 10 (smallest)"));
         }
         // What the core refuses, it refuses before a file is made: nothing is written to check it.
-        core::Writer::new(std::io::sink(), columns.clone(), &options).map_err(raise)?;
+        core_writer(std::io::sink(), named, &tables, &options).map_err(raise)?;
         let out = BufWriter::new(std::fs::File::create(&path)?);
-        let writer = match core::Writer::new(out, columns.clone(), &options) {
+        let writer = match core_writer(out, named, &tables, &options) {
             Ok(writer) => writer,
             Err(error) => {
                 let _ = std::fs::remove_file(&path);
@@ -1484,8 +1555,14 @@ impl Writer {
         Ok(Writer {
             state: Mutex::new(Writing::Open(Box::new(writer))),
             path,
-            names: columns.iter().map(|column| PyString::new(py, &column.name).unbind()).collect(),
-            columns,
+            tables: tables
+                .into_iter()
+                .map(|table| {
+                    let names = table.columns.iter().map(|column| PyString::new(py, &column.name).unbind()).collect();
+                    (table, names)
+                })
+                .collect(),
+            current: AtomicUsize::new(0),
             rows: AtomicU64::new(0),
             decimal: py.import("decimal")?.getattr("Decimal")?.unbind(),
             epoch: datetime.getattr("datetime")?.call1((1970, 1, 1, 0, 0, 0, 0, utc))?.unbind(),
@@ -1493,17 +1570,39 @@ impl Writer {
         })
     }
 
-    /// The table's columns in order, each a dict as `Reader.columns` gives it.
+    /// The name of the table rows go to: empty in a file of one table.
+    #[getter]
+    fn table(&self) -> String {
+        self.tables[self.current.load(Ordering::Relaxed)].0.name.clone()
+    }
+
+    /// Starts another of the tables the writer was given: rows written from now on go to it. Tables are written
+    /// in any order, each once; the table rows went to until now is done, and one that is never started is
+    /// written with no rows.
+    fn start_table(&self, name: &str) -> PyResult<()> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let Writing::Open(writer) = &mut *state else {
+            return Err(PyValueError::new_err("The writer is closed"));
+        };
+        writer.start_table(name).map_err(raise)?;
+        if let Some(index) = self.tables.iter().position(|(table, _)| table.name == name) {
+            self.current.store(index, Ordering::Relaxed);
+            self.rows.store(0, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// The columns of the table rows go to, in order, each a dict as `Reader.columns` gives it.
     #[getter]
     fn columns<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let out = PyList::empty(py);
-        for column in &self.columns {
+        for column in &self.tables[self.current.load(Ordering::Relaxed)].0.columns {
             out.append(column_dict(py, column)?)?;
         }
         Ok(out)
     }
 
-    /// How many rows have been written.
+    /// How many rows have been written to the table rows go to.
     #[getter]
     fn row_count(&self) -> u64 {
         self.rows.load(Ordering::Relaxed)
@@ -1598,16 +1697,17 @@ impl Writer {
     }
 }
 
-/// Writes a file of one table from an iterable of rows, and gives their number. The arguments are those of
-/// `Writer`. If a row is refused, or the iterable fails, no file is left.
+/// Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`. With
+/// `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
+/// row is refused, or the rows fail, no file is left.
 #[pyfunction]
-#[pyo3(signature = (file, columns, rows, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None))]
+#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None))]
 #[allow(clippy::too_many_arguments)]
 fn write(
     py: Python<'_>,
     file: &Bound<'_, PyAny>,
-    columns: &Bound<'_, PyAny>,
-    rows: &Bound<'_, PyAny>,
+    columns: Option<&Bound<'_, PyAny>>,
+    rows: Option<&Bound<'_, PyAny>>,
     metadata: Option<&Bound<'_, PyAny>>,
     chunk_rows: usize,
     chunk_bytes: usize,
@@ -1615,9 +1715,48 @@ fn write(
     level: u8,
     indexes: Option<&Bound<'_, PyAny>>,
     sorted_by: Option<&Bound<'_, PyAny>>,
+    tables: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<u64> {
-    let writer = Writer::new(py, file, columns, metadata, chunk_rows, chunk_bytes, codec, level, indexes, sorted_by)?;
-    let written = writer.write_rows(py, rows).and_then(|written| writer.finish(py).map(|_| written));
+    let rows = rows.filter(|rows| !rows.is_none());
+    let by_table = match (tables.filter(|tables| !tables.is_none()), rows) {
+        (Some(_), rows) => Some(
+            rows.and_then(|rows| rows.cast::<PyDict>().ok())
+                .ok_or_else(|| PyTypeError::new_err("With tables, rows is a dict of rows by table name: {'people': [...], 'countries': [...]}"))?,
+        ),
+        (None, None) => return Err(PyTypeError::new_err("write takes the rows to write: an iterable of dicts or tuples")),
+        (None, Some(_)) => None,
+    };
+    let writer = Writer::new(py, file, columns, metadata, chunk_rows, chunk_bytes, codec, level, indexes, sorted_by, tables)?;
+    let all = || -> PyResult<u64> {
+        let mut written = 0;
+        match (by_table, rows) {
+            (Some(by_table), _) => {
+                for name in by_table.keys() {
+                    let known = match name.cast::<PyString>() {
+                        Ok(name) => writer.tables.iter().any(|(table, _)| *table.name == *name.to_cow().unwrap_or_default()),
+                        Err(_) => false,
+                    };
+                    if !known {
+                        return Err(invalid(format!("rows: no table {} in tables", name.repr()?)));
+                    }
+                }
+                // In the order the tables were declared, each after the one before it is done.
+                for (index, (table, _)) in writer.tables.iter().enumerate() {
+                    if index > 0 {
+                        writer.start_table(&table.name)?;
+                    }
+                    if let Some(rows) = by_table.get_item(&table.name)? {
+                        written += writer.write_rows(py, &rows)?;
+                    }
+                }
+            }
+            (None, Some(rows)) => written = writer.write_rows(py, rows)?,
+            (None, None) => {}
+        }
+        writer.finish(py)?;
+        Ok(written)
+    };
+    let written = all();
     if written.is_err() {
         writer.abort();
     }

@@ -15,7 +15,7 @@ with jazmin.open("customers.jzm") as reader:
 shared with access keys and embedded files. A filter reads only the parts of the table that the
 file's statistics and indexes say may hold its rows.
 
-**It writes plain files** (not in a release yet): a file with no key, of one table, lists and objects included, from rows that
+**It writes plain files** (not in a release yet): a file with no key, of one table or several, lists and objects included, from rows that
 are dicts or tuples, with indexes and a sort order when asked ([Writing](#writing)). Keys and passwords are not
 written yet: use the JavaScript or .NET library for those.
 
@@ -205,8 +205,29 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   writer does not sort: a row that is out of the order is refused (`Row 7 is out of order for sorted_by [country,
   name]`) and not written.
 - **Options:** `codec="none"` writes without compression; `level` is 0 (fastest) to 10 (smallest), 6 when not given.
+- **Several tables:** give `tables` in place of `columns`, each a dict with the table's `name` and `columns`, and
+  when wanted its own `indexes` and `sorted_by`:
+
+  ```python
+  tables = [
+      {"name": "people", "columns": people_columns, "indexes": [("name", "trigram")]},
+      {"name": "countries", "columns": country_columns, "sorted_by": ["country"]},
+  ]
+  with jazmin.Writer("both.jzm", tables=tables) as writer:
+      writer.write_rows(people)              # rows go to the first table
+      writer.start_table("countries")        # and from here to this one
+      writer.write_rows(countries)
+
+  jazmin.write("both.jzm", rows={"people": people, "countries": countries}, tables=tables)   # the same in one call
+  ```
+
+  Tables are written in any order, each once: starting another ends the one rows went to. The file lists them in
+  the order they were given, and a table that is never started (or left out of `rows`) is written with no rows.
+  `writer.table` is the name of the table rows go to, and `writer.columns` and `writer.row_count` are that
+  table's. What is wrong in a table is refused before a file is made and says which: `Table 'countries':
+  sorted_by: unknown column 'nowhere'`. Read a table with `jazmin.open("both.jzm", table="countries")`.
 - **Not yet:** keys and passwords, access-controlled files, text orders that ignore case or read numbers,
-  several tables, embedded files, appends; rows straight from a pandas DataFrame or an Arrow table
+  links between tables, embedded files, appends; rows straight from a pandas DataFrame or an Arrow table
   (numpy values are not Python values, and are refused). A writer is for one thread at a time.
 
 Measured (in Docker on one machine, five runs, a new process each): 200,000 rows of 9 columns, one of each scalar

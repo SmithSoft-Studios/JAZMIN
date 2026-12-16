@@ -138,13 +138,17 @@ class Writer:
     `sorted_by` is a list of the names of the columns the rows come sorted by, nulls first: a row that is out of
     that order is refused.
 
+    For a file of several tables give `tables` in place of `columns`: a list of dicts, each with the table's `name`
+    and `columns`, and when wanted its own `indexes` and `sorted_by`. Rows go to the first table until
+    `start_table` starts another.
+
     Use it in a `with` block: the file is finished when the block ends, and removed if the block fails. This
     version writes files with no key."""
 
     def __init__(
         self,
         file: Union[str, "os.PathLike[str]"],
-        columns: Iterable[_Column],
+        columns: Optional[Iterable[_Column]] = None,
         *,
         metadata: Optional[dict[str, Any]] = None,
         chunk_rows: int = 4096,
@@ -153,7 +157,14 @@ class Writer:
         level: int = 6,
         indexes: Optional[Iterable[Union[dict[str, str], tuple[str, str]]]] = None,
         sorted_by: Optional[Iterable[str]] = None,
+        tables: Optional[Iterable[dict[str, Any]]] = None,
     ) -> None: ...
+    @property
+    def table(self) -> str:
+        """The name of the table rows go to: empty in a file of one table."""
+    def start_table(self, name: str) -> None:
+        """Starts another of the tables the writer was given: rows written from now on go to it. Tables are written
+        in any order, each once; one that is never started is written with no rows."""
     @property
     def columns(self) -> list[_Column]: ...
     @property
@@ -174,8 +185,8 @@ class Writer:
 
 def write(
     file: Union[str, "os.PathLike[str]"],
-    columns: Iterable[_Column],
-    rows: Iterable[_RowToWrite],
+    columns: Optional[Iterable[_Column]] = None,
+    rows: Union[Iterable[_RowToWrite], dict[str, Iterable[_RowToWrite]], None] = None,
     *,
     metadata: Optional[dict[str, Any]] = None,
     chunk_rows: int = 4096,
@@ -184,9 +195,11 @@ def write(
     level: int = 6,
     indexes: Optional[Iterable[Union[dict[str, str], tuple[str, str]]]] = None,
     sorted_by: Optional[Iterable[str]] = None,
+    tables: Optional[Iterable[dict[str, Any]]] = None,
 ) -> int:
-    """Writes a file of one table from an iterable of rows, and gives their number. The arguments are those of
-    `Writer`. If a row is refused, or the iterable fails, no file is left."""
+    """Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`. With
+    `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
+    row is refused, or the rows fail, no file is left."""
 
 def open(
     file: Union[str, "os.PathLike[str]", bytes, bytearray],

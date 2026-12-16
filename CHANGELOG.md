@@ -61,6 +61,14 @@ its releases are under "Python package" headings.
   ms from dicts (four runs 671 to 693 ms) and 611 to 650 ms from tuples, 14.5 to 14.8 MB; making the rows alone,
   199 to 204 ms and 11.4 to 11.5 MB. Not written yet: keys and passwords, lists and objects, indexes, rows
   straight from pandas or Arrow. Not in a Python release yet. No file-format change, no new dependency.
+- **Python package: several tables are written** (#337; spec 6.2). `jazmin.Writer` takes `tables` in place of
+  `columns` (each a dict with the table's `name` and `columns`, and when wanted its own `indexes` and
+  `sorted_by`), with `start_table(name)` and the property `table`; `jazmin.write` takes `rows` as a dict of
+  each table's rows by its name, where a table left out is written with no rows. Tables are written in any
+  order, each once, and the file lists them as they were given. What is wrong in a table is
+  `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
+  is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
+  Python release yet. No file-format change.
 - **Rust core: several tables are written** (#337; spec 6.2). `Writer::with_tables` takes the file's tables
   (`WriteTable`: a name, the columns, and the table's own indexes and sort order); rows go to the first table
   until `start_table` starts another. Tables are written in any order, each once; the file lists them as they
