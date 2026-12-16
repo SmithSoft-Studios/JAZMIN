@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { JazminAccessKey, applyChanges, issueUnlockToken, open, toJSON } from '../src/index.js';
+import { JazminAccessKey, JazminKey, JazminKeyError, applyChanges, issueUnlockToken, open, toJSON } from '../src/index.js';
 import { APPEND_STATE } from '../src/reader.js';
 import {
   ACCESS_VIEWS, COUNTRY_COLUMNS, COUNTRY_VIEWS, DOCUMENT_FILES, DOCUMENT_PACKAGE, EDIT_AFTER, EDIT_SETTINGS, FILES_VIEWS, FIXTURE_EXPIRY, FIXTURE_PACKAGE, PARTITIONS_SPLIT, PARTITION_VIEWS, appendedLive,
@@ -353,6 +353,34 @@ test('interop: the indexes the Rust core wrote are used, and give what its rows 
     ours.close();
   }
 });
+
+// rust-key.jzm and rust-password.jzm are written by the Rust core (rust/jazmin, tests/writer.rs) with the test key
+// and the test password of keys.json: every section opens with the key its name gives, and the indexes are used.
+for (const file of ['rust-key.jzm', 'rust-password.jzm']) {
+  test(`interop: ${file}, which the Rust core encrypted, opens with its key or password only`, () => {
+    const full = path.join(dir, file);
+    const reader = open(full, optionsFor(file));
+    const ours = open(path.join(dir, 'js-plain.jzm'));
+    try {
+      assert.equal(reader.encrypted, true);
+      assert.equal(reader.kdfIterations, file.includes('password') ? keys.kdfIterations : undefined);
+      const verified = reader.verify();
+      assert.equal(verified.checkedBy, 'encryption');
+      assert.equal(verified.unusedBytes, 0);
+      assert.deepEqual(reader.indexes, ours.indexes);
+      assert.deepEqual([...reader.rows()], [...ours.rows()]);
+      for (const filter of [{ id: 250 }, { name: { startsWith: 'Person 4' } }, { name: null }, { country: 'ZA' }, { active: true }]) {
+        assert.equal(reader.explain(filter).strategy, 'index', JSON.stringify(filter));
+        assert.deepEqual([...reader.rows({ filter })], [...ours.rows({ filter })], JSON.stringify(filter));
+      }
+    } finally {
+      reader.close();
+      ours.close();
+    }
+    const wrong = file.includes('password') ? [{}, { password: keys.password + '!' }, { key: keys.key }] : [{}, { key: JazminKey.generate() }, { password: keys.password }];
+    for (const options of wrong) assert.throws(() => open(full, options), JazminKeyError, JSON.stringify(Object.keys(options)));
+  });
+}
 
 // Nested columns (spec 5.4): files written by either library from spec/fixtures/nested.json read back as its rows.
 const nested = JSON.parse(fs.readFileSync(path.join(dir, 'nested.json'), 'utf8'));

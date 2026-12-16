@@ -49,6 +49,31 @@ pub(crate) fn base64(text: &str) -> Option<Vec<u8>> {
 }
 
 /// A master key from its text, `jzk1-...`: the checksum is checked before anything is tried with the key.
+/// Bytes as base64 in the URL alphabet, with no `=` at the end.
+fn base64_text(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().fold(0u32, |n, b| (n << 8) | u32::from(*b)) << (8 * (3 - chunk.len()));
+        for k in 0..=chunk.len() {
+            text.push(ALPHABET[(n >> (18 - 6 * k)) as usize & 63] as char);
+        }
+    }
+    text
+}
+
+/// A new master key as text (spec 7.2): 32 random bytes and the checksum that shows a mistyped key, `jzk1-...`.
+/// Whoever has this text reads the files written with it: keep it as a password is kept.
+pub fn generate_key() -> Result<String> {
+    let key = Secret::new(crypto::random_bytes::<KEY_SIZE>()?);
+    let mut raw = [0u8; KEY_SIZE + CHECKSUM_SIZE];
+    raw[..KEY_SIZE].copy_from_slice(key.bytes());
+    raw[KEY_SIZE..].copy_from_slice(&crypto::sha256(&[key.bytes()])[..CHECKSUM_SIZE]);
+    let text = format!("{KEY_PREFIX}{}", base64_text(&raw));
+    raw.fill(0);
+    Ok(text)
+}
+
 pub(crate) fn parse_key(text: &str) -> Result<Secret> {
     if text.starts_with(ACCESS_PREFIX) {
         return Err(key_error("This file is not access-controlled - use its master key"));
@@ -424,6 +449,37 @@ mod tests {
         assert_eq!(base64("-_-_").unwrap(), [0xfb, 0xff, 0xbf]);
         for wrong in ["Z", "Zm9v!", "Zh", "Zm 8"] {
             assert_eq!(base64(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_new_key_is_text_that_is_read_as_a_key() {
+        let (one, other) = (generate_key().unwrap(), generate_key().unwrap());
+        assert_ne!(one, other);
+        for text in [&one, &other] {
+            // "jzk1-" and 36 bytes as 48 letters.
+            assert_eq!(text.len(), 53, "{text}");
+            assert!(text.starts_with("jzk1-") && !text.contains('='));
+            let key = parse_key(text).unwrap();
+            assert_ne!(key.bytes(), [0u8; 32]);
+        }
+        // One letter changed is not a key: the checksum shows it.
+        let mut wrong = one.into_bytes();
+        wrong[20] = if wrong[20] == b'A' { b'B' } else { b'A' };
+        assert!(parse_key(std::str::from_utf8(&wrong).unwrap()).is_err());
+        // As base64 is written (RFC 4648, its test vectors, in the URL alphabet with no padding), and read back.
+        for (bytes, text) in [
+            (&b""[..], ""),
+            (b"f", "Zg"),
+            (b"fo", "Zm8"),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg"),
+            (b"fooba", "Zm9vYmE"),
+            (b"foobar", "Zm9vYmFy"),
+            (&[0xfb, 0xff, 0xfe], "-__-"),
+        ] {
+            assert_eq!(base64_text(bytes), text);
+            assert_eq!(base64(text).as_deref(), Some(bytes));
         }
     }
 
