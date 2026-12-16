@@ -103,7 +103,9 @@ viewer.
 - **Python (reading):** [`python/examples/quickstart.py`](../python/examples/quickstart.py): opening, rows, filters,
   a key and a password, several tables, nested values, a file shared with access keys (an online key with its unlock token), embedded files and files behind locks, masked columns, an export shape run to JSON and to XML, pandas, Arrow.
 - **Rust (the core, reading):** [`rust/jazmin/examples/read_all.rs`](../rust/jazmin/examples/read_all.rs); an export
-  shape run to JSON or XML: [`rust/jazmin/examples/shape_json.rs`](../rust/jazmin/examples/shape_json.rs).
+  shape run to JSON or XML: [`rust/jazmin/examples/shape_json.rs`](../rust/jazmin/examples/shape_json.rs). Writing a
+  file of rows (no key, scalar columns), read back and checked:
+  [`rust/jazmin/examples/write_rows.rs`](../rust/jazmin/examples/write_rows.rs).
 - **The browser reader in .NET (Blazor):** [`dotnet/samples/Jazmin.Blazor`](../dotnet/samples/Jazmin.Blazor).
 - **A key service with 2FA:** [`dotnet/samples/Jazmin.KeyService`](../dotnet/samples/Jazmin.KeyService).
 - **The command-line tool:** USER-GUIDE section 25.

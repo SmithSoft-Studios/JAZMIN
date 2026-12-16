@@ -70,7 +70,7 @@ const ids = (filter, options = {}) => ({ op: 'find', filter, select: ['id'], ...
 
 // ---- plain: files with no key ----
 
-const PLAIN = [...both('plain'), 'browser-plain.jzm', ...both('brotli'), ...both('paged-compact')];
+const PLAIN = [...both('plain'), 'browser-plain.jzm', 'rust-plain.jzm', ...both('brotli'), ...both('paged-compact')];
 
 group('plain', 'dataset', 'The shared dataset (fixtures/dataset.json) in files with no key: stored as it comes, with Brotli, written by '
   + 'the browser writer, and with sorted indexes in small pages (spec 8.3) whose keys are stored as differences (8.1).', (add) => {
@@ -78,6 +78,8 @@ group('plain', 'dataset', 'The shared dataset (fixtures/dataset.json) in files w
   add('describe', ['6.1', '6.2', '6.6'], both('plain'), { op: 'describe' });
   add('describe-brotli', ['4.3', '6.2'], both('brotli'), { op: 'describe' });
   add('describe-browser', ['6.2'], ['browser-plain.jzm'], { op: 'describe' });
+  // Written by the Rust core (rust/jazmin, tests/writer.rs): no indexes, like the browser writer's.
+  add('describe-rust', ['6.2'], ['rust-plain.jzm'], { op: 'describe' });
   add('describe-paged-compact', ['8.1', '8.3', '12'], both('paged-compact'), { op: 'describe' });
   add('verify', ['4.3'], PLAIN, { op: 'verify' });
   add('count', ['6.3'], PLAIN, { op: 'count' });
@@ -217,7 +219,7 @@ const REFUSED = [
 group('query', 'operators', 'Every operator of the filter language (spec 9.2) on the shared dataset: the ids of the rows each '
   + 'filter selects, in file order. The same from a scan and from the indexes of every layout (plain, small index pages, '
   + 'no indexes at all in the browser writer\'s file).', (add) => {
-  const files = [...both('plain'), ...both('paged-compact'), 'browser-plain.jzm'];
+  const files = [...both('plain'), ...both('paged-compact'), 'browser-plain.jzm', 'rust-plain.jzm'];
   for (const [name, filter] of FILTERS) add(name, name.includes('null') || name.includes('Null') ? ['9.2', '9.3'] : ['9.1', '9.2'], files, ids(filter));
 });
 
@@ -241,7 +243,7 @@ group('query', 'decimals', 'Filters on decimals written at several scales (spec 
 });
 
 group('query', 'counts', 'count() gives the number of rows find() gives (spec 9), from indexes and statistics where it can.', (add) => {
-  const files = [...both('plain'), ...both('paged-compact'), 'browser-plain.jzm'];
+  const files = [...both('plain'), ...both('paged-compact'), 'browser-plain.jzm', 'rust-plain.jzm'];
   for (const [name, filter] of FILTERS) add(name, ['9.2'], files, { op: 'count', filter });
 });
 
@@ -678,7 +680,7 @@ group('files', 'shapes', 'Saved export shapes (spec 6.8): the named shapes a fil
 group('files', 'shape-json', 'Export shapes run to JSON (spec 10.4): a template that turns rows into nested JSON. The result is the JSON '
   + 'text with no whitespace (or, with "pretty", indented by two spaces and ended by a line break), compared as text: '
   + 'see "The text of a shape" in the README. Links to other tables ($from) read the linked table with the same key.', (add) => {
-  const DATA = [...both('plain'), 'browser-plain.jzm', ...both('paged-compact')];
+  const DATA = [...both('plain'), 'browser-plain.jzm', 'rust-plain.jzm', ...both('paged-compact')];
   const run = (shape, more = {}) => ({ op: 'shape', shape, ...more });
   const key = { open: { key: KEY } };
   // Values: every type as a row's value, and what a set gives.
@@ -786,7 +788,7 @@ group('files', 'shape-json', 'Export shapes run to JSON (spec 10.4): a template 
 group('files', 'shape-xml', 'Export shapes run to XML (spec 10.3, 10.4): the same shapes with "format": "xml", and the name of the root element '
   + 'in "root" ("export" without it). The result is the text as written: the XML declaration, then one element to a line, indented by two '
   + 'spaces for each element that is open. Null values are left out.', (add) => {
-  const DATA = [...both('plain'), 'browser-plain.jzm', ...both('paged-compact')];
+  const DATA = [...both('plain'), 'browser-plain.jzm', 'rust-plain.jzm', ...both('paged-compact')];
   const TABLES = both('tables');
   const SAVED = both('shapes-key');
   const xml = (shape, more = {}) => ({ op: 'shape', format: 'xml', shape, ...more });

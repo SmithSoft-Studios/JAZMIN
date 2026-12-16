@@ -7,7 +7,7 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 588 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 589 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (125
@@ -18,7 +18,7 @@ its releases are under "Python package" headings.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
   format, which the Python package and later languages will be built on. It reads
   files with no key and files encrypted with a key or a password, and passes the conformance suite's levels `plain`
-  (67 cases, damaged files included), `query` (148 cases: the whole filter language; a chunk whose statistics rule it out is not read, sorted indexes find the rows of a value, and trigram indexes find text inside a value) and
+  (68 cases, damaged files included), `query` (148 cases: the whole filter language; a chunk whose statistics rule it out is not read, sorted indexes find the rows of a value, and trigram indexes find text inside a value) and
   `encrypted` (23 cases). It also reads files shared with access keys and embedded files (the first parts of the
   levels `shared` and `files`; described under "Python package 0.2.0" below). Its cryptography is aws-lc-rs, not its own. Not published. The JavaScript and .NET libraries are unchanged and stay the reference.
 - **Rust core and Python package: online keys open a file with their unlock token** (#337; spec 7.7). An online
@@ -30,6 +30,17 @@ its releases are under "Python package" headings.
   cases for both, with the unlock tokens of the JavaScript-written fixtures in `spec/conformance/unlock-tokens.json`; the JavaScript and .NET
   libraries pass them unchanged. Not yet in the core: masked columns. No
   file-format change. Not in a Python release yet.
+- **Rust core: a file is written** (#337, the first part of writing). `Writer` takes rows and writes a file with no
+  key, of one table whose columns are scalars (bool, int, float, decimal, string, datetime, binary, json), a chunk
+  in memory at a time, with each chunk's statistics so that readers skip the chunks a filter rules out. Each
+  column of a chunk is written in the encoding that takes the fewest bytes, by the rules of the JavaScript and
+  .NET writers. The JavaScript, .NET and Python readers read what it writes: `spec/fixtures/rust-plain.jzm` holds
+  the shared dataset written by the core, and the conformance suite reads it in every library (one more case,
+  589; 161 cases now read it among their files). 200,000 rows of 9 columns, five runs: 288 to 289 ms and 6 MB
+  of memory, the file 2.82 MB; the JavaScript writer, the same rows, one thread: 392 to 475 ms, 136 to 137 MB,
+  3.05 MB. Not written yet: lists and objects, indexes, a sort order, several tables, keys and passwords,
+  access-controlled files, appends; and Python has no `write` yet. No file-format change. No new dependency
+  (DEFLATE is in the decompression library the core already has).
 - **Rust core and Python package: the owner's lookups in a shared file read only the partitions that hold their
   rows** (#337; the chunk map, spec 7.6.5, which the JavaScript and .NET libraries already use). With the owner
   key, a filter that an index narrows, and a row by its number, read the chunk directories of those rows'

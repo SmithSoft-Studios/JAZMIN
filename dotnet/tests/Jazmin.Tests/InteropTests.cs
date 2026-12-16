@@ -1054,6 +1054,10 @@ public class InteropTests
     [InlineData("browser-password.jzm")]
     public void ReadsFilesWrittenByJavaScript(string file) => AssertMatchesDataset(file);
 
+    /// <summary>Written by the Rust core (rust/jazmin, tests/writer.rs): no indexes.</summary>
+    [Fact]
+    public void ReadsTheFileWrittenByTheRustCore() => AssertMatchesDataset("rust-plain.jzm");
+
     /// <summary>
     /// Sorted indexes in many small pages (spec 8.1), read back by the JavaScript tests; the compact one has keys and
     /// first row ids as differences (reader feature 'index-deltas').

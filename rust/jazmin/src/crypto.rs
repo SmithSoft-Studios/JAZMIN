@@ -39,6 +39,13 @@ impl Drop for Secret {
     }
 }
 
+/// Random bytes from the library's generator, which the system seeds: the id of a new file (spec 4.1).
+pub(crate) fn random_bytes<const N: usize>() -> crate::error::Result<[u8; N]> {
+    let mut bytes = [0u8; N];
+    aws_lc_rs::rand::fill(&mut bytes).map_err(|_| crate::error::Error::Io(std::io::Error::other("No random bytes could be made")))?;
+    Ok(bytes)
+}
+
 /// HMAC-SHA256 of `message` under `key`.
 pub(crate) fn hmac_sha256(key: &Secret, message: &[u8]) -> [u8; 32] {
     let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key.bytes()), message);
