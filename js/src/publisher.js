@@ -902,9 +902,10 @@ function rfc3339(s) {
   return Number.isFinite(t) ? t : null;
 }
 
+/** A time of the result (RFC 3339, UTC), always with its milliseconds: text of one length, which sorts by time. */
 function iso(ms) {
   const d = new Date(Number(ms));
-  return Number.isFinite(d.getTime()) ? d.toISOString().replace(/\.\d{3}Z$/, 'Z') : null;
+  return Number.isFinite(d.getTime()) ? d.toISOString() : null;
 }
 
 const b64url = (b) => b.toString('base64url');

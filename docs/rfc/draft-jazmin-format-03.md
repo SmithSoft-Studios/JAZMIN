@@ -1109,6 +1109,11 @@ X.509 processing is needed):
   proves is the time of signing; `signed_at` is only what the signer claimed,
   and readers use the timestamp. A token SHOULD
   NOT carry certificates the block already carries (6.9.6).
+- **Precision:** `signed_at` is in milliseconds (6.9.6), and a token's
+  `genTime` and the times of a statement (below) MAY have a fraction of a
+  second. A reader keeps at least the milliseconds of each of these times, in
+  what it compares and in the result it gives: it does not cut or round one
+  to the second.
 - **The log:** the certifier's transparency log is a Merkle tree as in
   [RFC9162] (2.1). The entry for a signature is
   `"JAZMIN/1/log" || SHA-256(PublisherSignatures.signed) || SHA-256(the signature's value)`,
@@ -1128,7 +1133,8 @@ X.509 processing is needed):
 - **Status, revocation lists and receipts** are JSON Web Signatures
   [RFC7515] in compact form, algorithm `ES256`. The protected header names
   the signer's certificate with `x5t#S256` (its SHA-256 thumbprint), and
-  carries it in `x5c` unless the block already does. Times are RFC 3339 UTC strings;
+  carries it in `x5c` unless the block already does. Times are RFC 3339 UTC strings
+  ending in `Z`, with or without a fraction of a second;
   digests and nonces are base64url without padding; serial numbers are
   lowercase hexadecimal; a certificate is named by `{ "issuer", "serial" }`,
   `issuer` being the base64url SHA-256 of its issuing certificate's DER
@@ -2622,6 +2628,11 @@ indexes, embedded files) written by both reference implementations.
   the value as it was and .NET gave no settings; both now fail with a format
   error, as does their whole-file check. No conforming file is affected:
   writers only write an object.
+- **Since format 1.0, a clarification (6.9.5):** the times of a publisher
+  signature (`signed_at`, a timestamp's `genTime`, a statement's `time`,
+  `issued` and `from`) may have a fraction of a second, and a reader keeps at
+  least their milliseconds. The JavaScript library gave the times of its
+  result cut to the second; .NET kept them. No file changes.
 - **Since format 1.0, a clarification (7.9):** a sender's partitions and
   columns are checked against the table the document edits. The libraries of
   releases 1.4 to 1.6.0 checked them against the file's first table, so in a

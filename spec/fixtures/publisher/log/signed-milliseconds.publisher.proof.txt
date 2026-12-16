@@ -1,0 +1,11 @@
+c2sp.org/tlog-proof@v1
+index 18
+Ev9wYj6mOL39F8G+vweEp8mnpYacOsXcYqZhoe+SXBc=
+Z1ZPMLjqYcSxllCsES6ffUCL8XNQe/krAEaNhxnCBgs=
+eBaZqfVyTS5VPvcUjAZ/+2bELVZuOhiTKKm7Qxnu320=
+
+log.jazmin.example/test
+20
+lAhMZMIIgj45uAi0zGXBIAhsz3cOrP3NJM9CRIIJ6C8=
+
+— log.jazmin.example/test 4cgTszBEAiAXEUhpj1pVoMnR/89S+/2Fh/n4kaikZMQr7yyG1zywkAIgGbbuCOzzsBu336uBJaX+G35FHH5XAJlYBKwlX57txSc=

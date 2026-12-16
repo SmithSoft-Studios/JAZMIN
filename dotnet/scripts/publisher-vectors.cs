@@ -8,9 +8,14 @@
 //
 //   dotnet run -c Release dotnet/scripts/publisher-vectors.cs               keeps the certificates in pki/ when they exist
 //   dotnet run -c Release dotnet/scripts/publisher-vectors.cs -- --new-pki  makes them again
+//   dotnet run -c Release dotnet/scripts/publisher-vectors.cs -- --add      writes only the signed files that aren't there yet
 //
 // Keys come from fixed seeds, so they are the same on every run. ECDSA signatures, and the file ids, salts and nonces
 // the library writes, are random: the fixtures' bytes change on every run, their expected results don't.
+//
+// --add is for a new vector at the end of the list below: no file that exists changes. The log grows (its entries stay,
+// the new ones follow them under a new checkpoint; the receipts already in files keep the checkpoint they were given),
+// and expected.json gets the new files' entries.
 using System.Buffers.Binary;
 using System.Formats.Asn1;
 using System.Formats.Cbor;
@@ -29,10 +34,13 @@ using Jazmin;
 var repo = Util.FindRepo();
 var outDir = Path.Combine(repo, "spec", "fixtures", "publisher");
 var newPki = args.Contains("--new-pki");
+var add = args.Contains("--add");
+if (add && newPki) throw new ArgumentException("--add keeps every file that exists: it can't be given with --new-pki");
 foreach (var sub in new[] { "pki", "test-keys", "status", "log" }) Directory.CreateDirectory(Path.Combine(outDir, sub));
-foreach (var old in Directory.GetFiles(outDir, "*.jzm").Concat(Directory.GetFiles(outDir, "*.qr.txt"))
-             .Concat(Directory.GetFiles(Path.Combine(outDir, "status"))).Concat(Directory.GetFiles(Path.Combine(outDir, "log"))))
-    File.Delete(old);
+if (!add)
+    foreach (var old in Directory.GetFiles(outDir, "*.jzm").Concat(Directory.GetFiles(outDir, "*.qr.txt"))
+                 .Concat(Directory.GetFiles(Path.Combine(outDir, "status"))).Concat(Directory.GetFiles(Path.Combine(outDir, "log"))))
+        File.Delete(old);
 if (newPki)
     foreach (var old in Directory.GetFiles(Path.Combine(outDir, "pki")).Concat(Directory.GetFiles(Path.Combine(outDir, "test-keys"))))
         File.Delete(old);
@@ -166,11 +174,30 @@ var specs = new List<Spec>
     new("self-signed.jzm", "Signed with one's own key: a self-signed certificate naming Sable Line Logistics, alone", selfSigned, [], null,
         At("2026-10-08T10:00:00Z"), "none", Payslip("••••1234", "2026-09", ("Basic salary", "earning", 16200.00m), ("PAYE", "deduction", -3105.20m)),
         "none", "signed") { Untrusted = true },
+    // Times that are not whole seconds: signed_at is in milliseconds (6.9.6), and a timestamp or a statement may have a fraction (6.9.5).
+    new("signed-milliseconds.jzm", "Times that are not whole seconds: signed_at, the timestamp and the time of the status stored at signing have milliseconds",
+        sable, Normal(), null, At("2026-10-13T09:30:00.250Z"), "none",
+        Payslip("••••8642", "2026-09", ("Basic salary", "earning", 18600.00m), ("PAYE", "deduction", -3611.25m), ("UIF", "deduction", -177.12m)), "valid", "certified")
+    { StatusTime = At("2026-10-13T09:30:05.750Z") },
+    new("superseded-milliseconds.jzm", "A payslip its publisher replaced, with times that are not whole seconds: the status at signing says superseded from a time with milliseconds",
+        sable, Normal(), null, At("2026-10-13T10:15:00.125Z"), "none",
+        Payslip("••••9753", "2026-09", ("Basic salary", "earning", 15250.00m), ("PAYE", "deduction", -2836.40m), ("UIF", "deduction", -152.50m)),
+        "superseded", "superseded") { StatusFrom = At("2026-10-14T00:00:00.500Z"), StatusTime = At("2026-10-14T09:00:00.875Z") },
 };
 
+// --add: only the files that aren't there yet, after the entries the log already holds.
+var logged = add ? JsonNode.Parse(File.ReadAllText(Path.Combine(outDir, "log", "leaves.json")))!["entries"]!.AsArray() : [];
+var todo = add ? specs.Where(s => !File.Exists(Path.Combine(outDir, s.File))).ToList() : specs;
+if (add && todo.Count == 0)
+{
+    Directory.Delete(tmp, true);
+    Console.WriteLine($"--add: every signed file is already in {outDir}");
+    return;
+}
+
 var docs = new List<Doc>();
-var tokenSerial = 0;
-foreach (var spec in specs)
+var tokenSerial = logged.Count; // a token per logged signature
+foreach (var spec in todo)
 {
     var file = spec.Content.Write(tmp, spec, password, masterKey, ownerKey, accessKey);
     var trailer = Jzm.ReadTrailer(file, file.Length) ?? throw new InvalidOperationException($"{spec.File}: no trailer");
@@ -215,15 +242,17 @@ Sig Sign(Cert signer, Cert[] chain, string role, byte[] signed, DateTimeOffset? 
 var origin = logCert.X.GetNameInfo(X509NameType.SimpleName, false); // the log certificate's commonName (6.9.5)
 var entries = docs.SelectMany(d => d.Sigs.Concat(d.Stripped).Where(s => s.StampedAt is not null).Select(s => (Doc: d, Sig: s)))
     .OrderBy(e => e.Sig.StampedAt).ToList();
-var leaves = entries.Select(e => Merkle.Entry(e.Doc.Signed, e.Sig.Value)).ToList();
+if (logged.Count > 0 && entries.Count > 0 && At((string)logged[^1]!["timestamp"]!) > entries[0].Sig.StampedAt)
+    throw new InvalidOperationException("--add: a new signature is timestamped before the log's last entry; the log is oldest first");
+var leaves = logged.Select(e => Convert.FromBase64String((string)e!["entry"]!)).Concat(entries.Select(e => Merkle.Entry(e.Doc.Signed, e.Sig.Value))).ToList();
 var rootHash = Merkle.Root(leaves, 0, leaves.Count);
 var (checkpoint, verifierKey) = Merkle.Checkpoint(origin, leaves.Count, rootHash, logCert);
 File.WriteAllText(Path.Combine(outDir, "log", "checkpoint.txt"), checkpoint);
 File.WriteAllText(Path.Combine(outDir, "log", "test-log.vkey"), verifierKey + "\n");
-var leafList = new JsonArray();
-for (var i = 0; i < entries.Count; i++)
+var leafList = new JsonArray(logged.Select(e => e!.DeepClone()).ToArray());
+for (var i = logged.Count; i < leaves.Count; i++)
 {
-    var (doc, sig) = entries[i];
+    var (doc, sig) = entries[i - logged.Count];
     sig.Receipt = Merkle.Proof(i, leaves, checkpoint);
     var stripped = doc.Stripped.Contains(sig);
     File.WriteAllText(Path.Combine(outDir, "log", $"{Path.GetFileNameWithoutExtension(doc.Spec.File)}.{sig.Role}.proof.txt"), sig.Receipt);
@@ -249,6 +278,38 @@ foreach (var doc in docs)
     finals[doc.Spec.File] = bytes;
     File.WriteAllBytes(Path.Combine(outDir, doc.Spec.File), bytes);
     if (doc.Status.Length > 0) File.WriteAllText(Path.Combine(outDir, "status", Path.GetFileNameWithoutExtension(doc.Spec.File) + ".status.jws"), doc.Status + "\n");
+}
+
+// An online status answer whose time is not a whole second, for a nonce of its own, about the file whose times aren't.
+JsonObject? OnlineWithMilliseconds()
+{
+    var doc = docs.SingleOrDefault(d => d.Spec.File == "signed-milliseconds.jzm");
+    if (doc is null) return null;
+    var nonce = Util.Seed("online-status-nonce/milliseconds", 16);
+    var time = At("2026-10-17T11:59:00.250Z");
+    var answer = Jws.Sign(Util.StatusAnswer(doc.Digest, sable, issuing, doc.Code, "valid", null, time, nonce), statusCert, issuing);
+    File.WriteAllText(Path.Combine(outDir, "status", "signed-milliseconds.online.jws"), answer + "\n");
+    return new JsonObject
+    {
+        ["file"] = "status/signed-milliseconds.online.jws", ["for"] = doc.Spec.File, ["nonce"] = Util.B64Url(nonce), ["status"] = "valid",
+        ["certificate"] = Util.CertName(sable, issuing), ["time"] = Util.Iso(time),
+    };
+}
+
+if (add)
+{
+    // expected.json keeps what it has: the new files' entries go after the signed files, before the damaged ones.
+    var kept = JsonNode.Parse(File.ReadAllText(Path.Combine(outDir, "expected.json")))!.AsObject();
+    var list = kept["fixtures"]!.AsArray();
+    var at = 0;
+    while (at < list.Count && !list[at]!.AsObject().ContainsKey("derivedFrom")) at++;
+    foreach (var doc in docs) list.Insert(at++, Fixture(doc));
+    kept["log"]!["treeSize"] = leaves.Count;
+    if (OnlineWithMilliseconds() is { } answer) kept["statusAnswers"]!.AsArray().Add(answer);
+    Util.WriteJson(Path.Combine(outDir, "expected.json"), kept);
+    Directory.Delete(tmp, true);
+    Console.WriteLine($"--add: wrote {string.Join(", ", docs.Select(d => d.Spec.File))}; the log has {leaves.Count} entries");
+    return;
 }
 
 // ---- damaged files ----------------------------------------------------------------------------------------------------
@@ -343,7 +404,8 @@ File.WriteAllText(Path.Combine(outDir, "signed-paper.qr.txt"), qr + "\n");
 
 // ---- expected.json --------------------------------------------------------------------------------------------------------
 var fixtures = new JsonArray();
-foreach (var doc in docs)
+foreach (var doc in docs) fixtures.Add(Fixture(doc));
+JsonObject Fixture(Doc doc)
 {
     var s = doc.Spec;
     var trusted = s.Expected is "certified" or "withdrawn" or "superseded";
@@ -354,19 +416,19 @@ foreach (var doc in docs)
         result["code"] = doc.Code;
         result["documentKind"] = s.Content.Kind;
         result["credential"] = Util.Credential(s.Publisher);
-        result["signedAt"] = Util.Iso(s.SignedAt);
-        result["timestamp"] = Util.Iso(s.SignedAt.AddSeconds(2));
+        result["signedAt"] = Util.ResultTime(s.SignedAt);
+        result["timestamp"] = Util.ResultTime(s.SignedAt.AddSeconds(2));
         result["cosigners"] = new JsonArray(doc.Sigs.Where(g => g.Role == "cosigner").Select(g => (JsonNode)identities[g.Signer].DeepClone()).ToArray());
         result["facts"] = s.Content.Facts.DeepClone();
         result["factsNeedKey"] = s.Encryption != "none";
-        if (s.Stapled != "none") result["statusAnswer"] = new JsonObject { ["status"] = s.Stapled, ["from"] = s.StatusFrom is null ? null : Util.Iso(s.StatusFrom.Value) };
+        if (s.Stapled != "none") result["statusAnswer"] = new JsonObject { ["status"] = s.Stapled, ["from"] = s.StatusFrom is null ? null : Util.ResultTime(s.StatusFrom.Value) };
     }
     else
     {
         foreach (var k in new[] { "name", "kind", "code", "facts" }) result[k] = null;
     }
     result["reason"] = s.Reason;
-    fixtures.Add(new JsonObject
+    return new JsonObject
     {
         ["file"] = s.File,
         ["description"] = s.Description,
@@ -377,7 +439,7 @@ foreach (var doc in docs)
         ["library"] = s.Encryption == "access"
             ? new JsonObject { ["reads"] = true, ["rows"] = s.Content.Rows.Count, ["accessRows"] = s.Content.Rows.Count(r => (string)r[0]! == "ACC-4410") }
             : new JsonObject { ["reads"] = true, ["rows"] = s.Content.Rows.Count },
-    });
+    };
 }
 foreach (var d in damaged)
 {
@@ -415,7 +477,7 @@ var expected = new JsonObject
     {
         ["file"] = "status/signed-plain.online.jws", ["for"] = "signed-plain.jzm", ["nonce"] = Util.B64Url(onlineNonce), ["status"] = "valid",
         ["certificate"] = Util.CertName(sable, issuing), ["time"] = "2026-10-17T11:59:00Z",
-    }),
+    }, OnlineWithMilliseconds()),
     ["revocations"] = new JsonArray(new JsonObject
     {
         ["certificate"] = Util.CertName(sablePayroll, issuing), ["file"] = "pki/sable-line-logistics-payroll.der", ["from"] = Util.Iso(revokedFrom), ["reason"] = "keyCompromise",
@@ -1187,7 +1249,12 @@ static class Util
 
     public static DateTimeOffset At(string iso) => DateTimeOffset.Parse(iso, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
 
-    public static string Iso(DateTimeOffset t) => t.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+    /// <summary>A time of a result in expected.json, as the JavaScript library gives it: always with its milliseconds.</summary>
+    public static string ResultTime(DateTimeOffset t) => t.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+
+    /// <summary>A time as the vectors write it in a statement: to the second, with its milliseconds when it has any.</summary>
+    public static string Iso(DateTimeOffset t) =>
+        t.UtcDateTime.ToString(t.Millisecond == 0 ? "yyyy-MM-dd'T'HH:mm:ss'Z'" : "yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
 
     public static string Money(decimal v) => v.ToString("0.00", CultureInfo.InvariantCulture);
 

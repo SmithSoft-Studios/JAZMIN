@@ -1,8 +1,8 @@
 {
   "comment": "Entries of the test transparency log (6.9.5): \"JAZMIN/1/log\" || SHA-256(signed) || SHA-256(value); leaf hash SHA-256(0x00 || entry)",
   "origin": "log.jazmin.example/test",
-  "treeSize": 18,
-  "rootHash": "8SQZKHOX/6bUtFmd9KUtBRA8pfXJQKNDEwIJnWIEyx0=",
+  "treeSize": 20,
+  "rootHash": "lAhMZMIIgj45uAi0zGXBIAhsz3cOrP3NJM9CRIIJ6C8=",
   "entries": [
     {
       "index": 0,
@@ -165,6 +165,24 @@
       "timestamp": "2026-10-10T12:00:02Z",
       "entry": "SkFaTUlOLzEvbG9nj9SbsyLLvyS09pGGgbQrrcaSGwFrZ2cn1CkkZ7gmy5TCnTcOCrIO7YjHv6sBVFWKVeGCnxDIzxXnpkXfPaeDKw==",
       "leafHash": "06DV3BCGXPuvJu5Z6Eag6ONNunOXMW9GyFkKBXWPhLE="
+    },
+    {
+      "index": 18,
+      "file": "signed-milliseconds.jzm",
+      "role": "publisher",
+      "inFile": true,
+      "timestamp": "2026-10-13T09:30:02.250Z",
+      "entry": "SkFaTUlOLzEvbG9nioYnSrdE6PdqkQzuLuRRYjK6gZv3YaW4R7cb2FmYsEw2/5H0SlNVW3seFKe9I7U9K7mar5vfwG6p3FY8SGo6sQ==",
+      "leafHash": "Ex0jyTxlX6CnMfa4V92wS5h0ayCjSW4vDPQzbjkj2y4="
+    },
+    {
+      "index": 19,
+      "file": "superseded-milliseconds.jzm",
+      "role": "publisher",
+      "inFile": true,
+      "timestamp": "2026-10-13T10:15:02.125Z",
+      "entry": "SkFaTUlOLzEvbG9nl/98iiFU1m28FHu3mpqyUiY93ISSrXi2mT9fYfHvLrhT4fGjzbBZzSjxunfOTHuMp+6aldA4esQJySq0LFYdhA==",
+      "leafHash": "Ev9wYj6mOL39F8G+vweEp8mnpYacOsXcYqZhoe+SXBc="
     }
   ]
 }

@@ -46,10 +46,11 @@ public sealed class PublisherTests : IDisposable
         return JazminFile.VerifyPublisher(Path.Combine(Dir, file), options, Trust);
     }
 
-    /// <summary>The result as expected.json writes it (the JavaScript library's form: times to the second).</summary>
+    /// <summary>The result as expected.json writes it (the JavaScript library's form: times always with their milliseconds).</summary>
     private static JsonObject Json(JazminPublisherResult r)
     {
-        static string? Iso(DateTimeOffset? t) => t?.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+        static string? Iso(DateTimeOffset? t) =>
+            t?.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
         return new JsonObject
         {
             ["status"] = r.Status == JazminPublisherStatus.NotVerified ? "not-verified" : r.Status.ToString().ToLowerInvariant(),
@@ -250,6 +251,25 @@ public sealed class PublisherTests : IDisposable
         var result = Verify("signed-plain.jzm", new JazminPublisherOptions { StatusAnswer = new JazminStatusAnswer(answer, nonce) });
         Assert.Equal(JazminPublisherStatus.Certified, result.Status);
         Assert.Equal(used, result.CheckedAt >= new DateTimeOffset(2026, 10, 17, 11, 59, 0, TimeSpan.Zero)); // else the older statements only
+    }
+
+    [Fact]
+    public void The_times_of_a_result_keep_their_milliseconds()
+    {
+        static DateTimeOffset At(string text) => DateTimeOffset.Parse(text, CultureInfo.InvariantCulture);
+        // signed-milliseconds.jzm: signed_at, the timestamp and the time of the stored status answer are not whole seconds.
+        var stored = JazminFile.VerifyPublisher(Path.Combine(Dir, "signed-milliseconds.jzm"), null, Trust);
+        Assert.Equal(At("2026-10-13T09:30:00.250Z"), stored.SignedAt);
+        Assert.Equal(At("2026-10-13T09:30:02.250Z"), stored.Timestamp);
+        Assert.Equal(At("2026-10-13T09:30:05.750Z"), stored.CheckedAt); // the stored status answer: the only statement held
+        var asked = Expected["statusAnswers"]!.AsArray().Single(a => (string)a!["for"]! == "signed-milliseconds.jzm")!;
+        var answer = File.ReadAllText(Path.Combine(Dir, (string)asked["file"]!)).Trim();
+        var online = Verify("signed-milliseconds.jzm", new JazminPublisherOptions { StatusAnswer = new JazminStatusAnswer(answer, (string)asked["nonce"]!) });
+        Assert.Equal(At("2026-10-17T11:59:00.250Z"), online.CheckedAt);
+        var superseded = JazminFile.VerifyPublisher(Path.Combine(Dir, "superseded-milliseconds.jzm"), null, Trust);
+        Assert.Equal(JazminPublisherStatus.Superseded, superseded.Status);
+        Assert.Equal(At("2026-10-14T00:00:00.500Z"), superseded.StatusAnswer!.From);
+        Assert.Equal(At("2026-10-14T09:00:00.875Z"), superseded.CheckedAt);
     }
 
     [Fact]

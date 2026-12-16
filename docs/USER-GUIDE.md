@@ -5814,9 +5814,9 @@ signed-plain.jzm: Certified: signed by Sable Line Logistics (Pty) Ltd (verified 
   Country:      ZA
   Domain:       sable.example
   Document:     JZ-SKWR6-7J7YZ (payslip)
-  Signed:       2026-10-01T09:00:02Z (time-stamp); the signer says 2026-10-01T09:00:00Z
+  Signed:       2026-10-01T09:00:02.000Z (time-stamp); the signer says 2026-10-01T09:00:00.000Z
   Facts:        currency ZAR, gross 18450.00, net 14102.37, period 2026-09, recipient ••••1234
-  Revocation:   checked 2026-10-01T09:00:05Z (16 days ago)
+  Revocation:   checked 2026-10-01T09:00:05.000Z (16 days ago)
 ```
 
 Several files, as the command shows them until SmithSoft's roots are built in, with the test files:
@@ -5854,6 +5854,10 @@ changed-byte.jzm: Not valid: it was changed after it was signed
 `signedAt` is the time the signer claims; `timestamp` is the time an independent time-stamp proves, which is what
 counts. A certificate that has expired since still verifies documents signed while it was valid. `checkedAt` says how
 fresh the revocation check is.
+
+In JavaScript these times, and `statusAnswer.from`, are text (RFC 3339, UTC), always with their milliseconds:
+`2026-10-01T09:00:02.000Z`, `2026-10-13T09:30:02.250Z`. The text is of one length, so it sorts by time. In .NET
+they are `DateTimeOffset` values.
 
 ### 26.3 Showing a result
 

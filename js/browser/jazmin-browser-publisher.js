@@ -181,13 +181,13 @@
       code: doc.code,
       documentKind: doc.kind,
       credential: doc.credential,
-      signedAt: isoSecond(doc.signedAt),
-      timestamp: isoSecond(times[0]),
+      signedAt: isoTime(doc.signedAt),
+      timestamp: isoTime(times[0]),
       cosigners: checked.slice(1).map((c) => identityOf(c.chain.leaf, ctx.ids)),
       facts,
       factsNeedKey: encrypted,
-      statusAnswer: stored ? { status: stored.status, from: stored.from === null ? null : isoSecond(stored.from) } : null,
-      checkedAt: checkedAt === null ? null : isoSecond(checkedAt),
+      statusAnswer: stored ? { status: stored.status, from: stored.from === null ? null : isoTime(stored.from) } : null,
+      checkedAt: checkedAt === null ? null : isoTime(checkedAt),
     };
   }
 
@@ -1077,9 +1077,10 @@
     return Number.isFinite(t) ? t : null;
   }
 
-  function isoSecond(ms) {
+  /** A time of the result (RFC 3339, UTC), always with its milliseconds: text of one length, which sorts by time. */
+  function isoTime(ms) {
     const d = new Date(Number(ms));
-    return Number.isFinite(d.getTime()) ? d.toISOString().replace(/\.\d{3}Z$/, 'Z') : null;
+    return Number.isFinite(d.getTime()) ? d.toISOString() : null;
   }
 
   /** Standard base64 with padding, strictly: bytes, or null. */
