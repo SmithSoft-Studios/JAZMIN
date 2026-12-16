@@ -2142,7 +2142,8 @@ table's rows.
 - With `$groupBy` (a column name, or an array of names, of ordered types):
   one item per distinct key, in the order keys first appear, each evaluated
   in the set of its rows. Key parts are equal as in filters (decimals by
-  value); null is a key of its own.
+  value); null is a key of its own. So is a float NaN: the rows whose
+  value is NaN are one group. −0 and 0 are the same key.
 - `$sort`: an array of column names of ordered types, each optionally
   preceded by `-` for descending. Items are ordered by those values (a
   group's first values), nulls first (5.3); items that compare equal keep
@@ -2602,6 +2603,10 @@ indexes, embedded files) written by both reference implementations.
   however it is written, and `$filter` or `$xmlItem` given as `null` is as
   if not given. One library refused `5.0`, `1e2` and a null `$xmlItem` that
   the other accepted. No file changes.
+- **Since format 1.0, a clarification (10.4), found by running the same
+  shapes in a third implementation:** in a `$groupBy` key, a float NaN is a
+  key of its own and −0 and 0 are the same key. It is what the reference
+  libraries do. No file or library changes.
 - **Since format 1.0, a clarification (6.8), found the same way:** package
   settings that are valid JSON and not an object are damage, as settings
   that are not JSON are. The reference libraries differed: JavaScript gave

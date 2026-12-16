@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   JazminAccessExpiredError, JazminAccessKey, JazminError, JazminFileLockedError, JazminFormatError, JazminKey, JazminKeyError,
-  JazminSubmissionRejectedError, JazminUnlockRequiredError, JazminValidationError, open,
+  JazminSubmissionRejectedError, JazminUnlockRequiredError, JazminValidationError, open, toJSON,
 } from '../src/index.js';
 
 export const SPEC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../spec');
@@ -102,6 +102,14 @@ function openOptions(given = {}) {
   return options;
 }
 
+/**
+ * JSON text in the form cases compare (README, "The text of a shape"): no whitespace between tokens, every string
+ * written one way (as JSON.stringify writes it), and everything else, numbers above all, as it was written.
+ */
+export function comparableJson(text) {
+  return text.replace(/"(?:[^"\\]|\\.)*"|\s+/g, (token) => (token[0] === '"' ? JSON.stringify(JSON.parse(token)) : ''));
+}
+
 const queryOptions = ({ select, offset, limit, reverse }) => Object.fromEntries(Object.entries({ select, offset, limit, reverse }).filter(([, v]) => v !== undefined));
 
 function perform(reader, action) {
@@ -125,6 +133,10 @@ function perform(reader, action) {
       })) };
     }
     case 'package': return { package: reader.package ?? null };
+    case 'shape': {
+      const options = Object.fromEntries(Object.entries({ shape: action.shape, filter: action.filter, pretty: action.pretty }).filter(([, v]) => v !== undefined));
+      return { json: comparableJson(toJSON(reader, options)) };
+    }
     case 'actions': {
       const file = reader.files.find((f) => f.path === action.path);
       if (!file) throw new JazminValidationError(`No file '${action.path}' is visible with this key`);

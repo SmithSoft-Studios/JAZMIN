@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Jazmin.Formats;
 using Jazmin.Query;
 using Xunit;
 
@@ -184,6 +185,15 @@ public sealed class ConformanceTests
                 }
                 return new JsonObject { ["shapes"] = shapes };
             }
+            case "shape":
+            {
+                // Text where a shape goes is the name of a saved shape.
+                var shape = action["shape"] is JsonValue named && named.TryGetValue<string>(out var name)
+                    ? JazminShape.FromFile(reader, name)
+                    : JazminShape.Parse(action["shape"]?.ToJsonString() ?? "null");
+                var filter = action["filter"] is { } given ? JazminFilter.Parse(given.ToJsonString()) : null;
+                return new JsonObject { ["json"] = ComparableJson(shape.ToJson(reader, filter, indented: action["pretty"]?.GetValue<bool>() ?? false)) };
+            }
             case "package":
                 // The settings as the file holds them: the library's typed settings, written back as JSON.
                 return new JsonObject
@@ -227,6 +237,26 @@ public sealed class ConformanceTests
         if (c.Fields is not null) column["fields"] = new JsonArray(c.Fields.Select(f => (JsonNode?)ColumnOf(f)).ToArray());
         return column;
     }
+
+    /// <summary>
+    /// JSON text in the form cases compare (README, "The text of a shape"): no whitespace between tokens, every string
+    /// written one way, and everything else, numbers above all, as it was written.
+    /// </summary>
+    internal static string ComparableJson(string text) =>
+        System.Text.RegularExpressions.Regex.Replace(text, @"""(?:[^""\\]|\\.)*""|\s+", token =>
+        {
+            if (token.Value[0] != '"') return "";
+            var value = JsonSerializer.Deserialize<string>(token.Value)!;
+            var written = new System.Text.StringBuilder("\"");
+            foreach (var c in value)
+                written.Append(c switch
+                {
+                    '"' => "\\\"", '\\' => "\\\\", '\b' => "\\b", '\f' => "\\f", '\n' => "\\n", '\r' => "\\r", '\t' => "\\t",
+                    < ' ' => $"\\u{(int)c:x4}",
+                    _ => c.ToString(),
+                });
+            return written.Append('"').ToString();
+        });
 
     private static JsonArray Texts(IEnumerable<string> values) => new(values.Order(StringComparer.Ordinal).Select(v => (JsonNode?)v).ToArray());
 

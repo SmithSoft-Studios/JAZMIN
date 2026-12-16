@@ -20,6 +20,7 @@ use crate::index::{decode_postings, intersect, search_trigrams, SortedIndex};
 use crate::json::Json;
 use crate::keys::{self, AccessKeys, FileKeys, Group, Keys, Scope};
 use crate::section::{decode_section, payload_length, Seal, ENVELOPE_SIZE};
+use crate::shape::ShapeOptions;
 use crate::source::{FileSource, Source};
 use crate::value::{Column, Type, Value};
 
@@ -549,6 +550,14 @@ impl Reader {
             shapes = crate::shape::usable(saved.values(), &tables);
         }
         Ok(self.inner.shapes.get_or_init(|| shapes))
+    }
+
+    /// Runs a saved export shape by name (spec 6.8, 10.4) and gives its JSON. The shape reads the table it was saved
+    /// for, or the first table. A name that is not in [`Reader::shapes`] is [`Error::Validation`].
+    pub fn saved_shape_json(&self, name: &str, options: &ShapeOptions) -> Result<String> {
+        let saved = self.shapes()?.iter().find(|shape| shape.name == name);
+        let saved = saved.ok_or_else(|| Error::Validation(format!("No saved shape '{name}' is visible with this key")))?;
+        self.table(saved.table.as_deref())?.shape_json(&saved.shape, options)
     }
 
     /// The file's package settings (spec 6.8), a JSON object as the file holds it: what a viewer shows and how
@@ -2079,6 +2088,30 @@ impl Table {
         let mut rows = Vec::new();
         self.scan(query, false, |row| rows.push(row))?;
         Ok(Rows { columns, rows })
+    }
+
+    /// Runs an export shape on this table and writes its JSON to `out` (spec 10.4): a template that turns rows into
+    /// nested JSON, with lists, groups, sorts, limits and totals. The shape is checked before any row is read: a
+    /// mistake is [`Error::Validation`] and names its place. A list without `$groupBy` or `$sort` is written as its
+    /// rows are read; a sorted list holds its rows, and a grouped list its groups (and their rows, when the groups
+    /// have lists of their own). Links to other tables (`$from`) are [`Error::Unsupported`] for now.
+    pub fn write_shape_json(&self, shape: &Json, options: &ShapeOptions, out: &mut dyn std::io::Write) -> Result<()> {
+        // The columns the key sees of every table, for the check of a link.
+        let mut tables: Vec<(String, Vec<Column>)> = Vec::new();
+        if crate::shape::has_link(shape) {
+            for (index, table) in self.inner.header.tables.iter().enumerate() {
+                tables.push((table.name.clone(), Table::open(Arc::clone(&self.inner), index)?.columns));
+            }
+        }
+        let columns_of = |name: &str| tables.iter().find(|(table, _)| table == name).map(|(_, columns)| columns.as_slice());
+        crate::shape::write_json(self, &self.columns, &self.inner.metadata, shape, options, &columns_of, out)
+    }
+
+    /// The JSON an export shape gives for this table, as text: see [`Table::write_shape_json`].
+    pub fn shape_json(&self, shape: &Json, options: &ShapeOptions) -> Result<String> {
+        let mut out = Vec::new();
+        self.write_shape_json(shape, options, &mut out)?;
+        String::from_utf8(out).map_err(|_| Error::Format("The shape's output is not UTF-8".into()))
     }
 
     /// How many rows a filter selects; every row that was not deleted with `None`.

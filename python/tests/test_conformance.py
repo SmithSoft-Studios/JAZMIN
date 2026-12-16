@@ -8,6 +8,7 @@ import base64
 import hashlib
 import json
 import math
+import re
 import unittest
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -171,6 +172,17 @@ def perform(case, file):
                     for s in reader.shapes
                 ]
             }
+        if op == "shape":
+            # The suite compares the text with no whitespace between tokens (README, "The text of a shape"). Strings
+            # and numbers stay as the package wrote them.
+            if not isinstance(action["shape"], (dict, str)):
+                # The package refuses a shape that is not a dict with Python's TypeError: its way of saying the same.
+                try:
+                    reader.to_json(action["shape"])
+                except TypeError as error:
+                    raise jazmin.JazminValidationError(str(error)) from None
+            text = reader.to_json(action["shape"], filter=action.get("filter"), pretty=action.get("pretty", False))
+            return {"json": re.sub(r'"(?:[^"\\]|\\.)*"|\s+', lambda token: token.group(0) if token.group(0)[0] == '"' else "", text)}
         if op == "package":
             return {"package": reader.package}
         if op == "actions":

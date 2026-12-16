@@ -527,6 +527,75 @@ group('files', 'shapes', 'Saved export shapes (spec 6.8): the named shapes a fil
   add('the-second-table-lists-the-same-shapes', ['6.8'], WITH_KEY, { op: 'shapes' }, { open: { key: KEY }, table: 'countries' });
 });
 
+// ---- files: running an export shape ----
+
+group('files', 'shape-json', 'Export shapes run to JSON (spec 10.4): a template that turns rows into nested JSON. The result is the JSON '
+  + 'text with no whitespace (or, with "pretty", indented by two spaces and ended by a line break), compared as text: '
+  + 'see "The text of a shape" in the README. Links to other tables are not in these cases yet.', (add) => {
+  const DATA = [...both('plain'), 'browser-plain.jzm', ...both('paged-compact')];
+  const run = (shape, more = {}) => ({ op: 'shape', shape, ...more });
+  const key = { open: { key: KEY } };
+  // Values: every type as a row's value, and what a set gives.
+  add('rows-with-every-type', ['10.1', '10.4'], DATA, run({ $rows: { id: 'id', name: 'name', country: 'country', score: 'score', balance: 'balance', joined: 'joined', active: 'active', blob: 'blob', extra: 'extra' }, $limit: 12 }));
+  add('a-list-of-values', ['10.4'], DATA, run({ $rows: 'name', $filter: { country: 'ZA' }, $limit: 5 }));
+  add('the-last-rows-with-text-beyond-ascii', ['10.1', '10.4'], DATA, run({ $rows: { id: 'id', name: 'name', country: 'country' }, $filter: { id: { gte: 497 } } }));
+  add('the-shape-as-a-list', ['10.4'], DATA, run({ $rows: 'id', $limit: 3 }));
+  add('an-empty-shape', ['10.4'], DATA, run({}));
+  add('first-values-of-the-set', ['10.4'], DATA, run({ id: 'id', name: 'name', joined: 'joined', nested: { country: 'country', extra: 'extra' } }));
+  add('first-values-with-an-export-filter', ['10.4'], DATA, run({ id: 'id', name: 'name', blob: 'blob' }, { filter: { country: 'ZW' } }));
+  add('literals-and-metadata', ['10.4'], DATA, run({ title: { $meta: 'title' }, version: { $meta: 'version' }, missing: { $meta: 'nothing' }, n: 3, half: 2.5, yes: true, no: false, none: null, text: { $value: 'as given, not a column' }, list: { $value: [1, 'two', null, { $three: [true] }] }, empty: {} }));
+  add('totals', ['10.4'], DATA, run({ rows: { $count: true }, ids: { $sum: 'id' }, scores: { $sum: 'score' }, balances: { $sum: 'balance' },
+    first: { id: { $min: 'id' }, name: { $min: 'name' }, score: { $min: 'score' }, balance: { $min: 'balance' }, joined: { $min: 'joined' }, active: { $min: 'active' }, country: { $min: 'country' } },
+    last: { id: { $max: 'id' }, name: { $max: 'name' }, score: { $max: 'score' }, balance: { $max: 'balance' }, joined: { $max: 'joined' }, active: { $max: 'active' }, country: { $max: 'country' } } }));
+  add('totals-with-an-export-filter', ['10.4', '9'], DATA, run({ rows: { $count: true }, balances: { $sum: 'balance' }, first: 'name' }, { filter: { country: { in: ['ZA', 'BW'] }, active: true } }));
+  add('a-set-with-no-rows', ['10.4'], DATA, run({ first: 'name', rows: { $count: true }, ids: { $sum: 'id' }, scores: { $sum: 'score' }, balances: { $sum: 'balance' }, low: { $min: 'id' }, high: { $max: 'joined' }, list: { $rows: 'id' }, groups: { $groupBy: 'country', $rows: 'country' } }, { filter: { country: 'nowhere' } }));
+  add('a-sum-of-nulls-is-null', ['10.4'], DATA, run({ rows: { $count: true }, balances: { $sum: 'balance' }, scores: { $sum: 'score' }, low: { $min: 'score' } }, { filter: { id: 0 } }));
+  // Lists: filters, sorts, limits.
+  add('a-list-filter-with-an-export-filter', ['10.4', '9'], DATA, run({ active: { $rows: 'id', $filter: { active: true }, $limit: 4 }, others: { $rows: 'id', $filter: { active: false }, $limit: 4 }, all: { $count: true } }, { filter: { country: 'NA' } }));
+  add('sorted-by-text-descending', ['10.4', '5.2'], DATA, run({ $rows: { id: 'id', name: 'name' }, $sort: ['-name'], $limit: 6 }));
+  add('sorted-with-nulls-first', ['10.4', '5.3'], DATA, run({ $rows: { id: 'id', country: 'country' }, $sort: ['country', '-id'], $limit: 6 }));
+  add('sorted-by-a-decimal', ['10.4', '5.2'], DATA, run({ $rows: { id: 'id', balance: 'balance' }, $sort: ['-balance'], $limit: 5, $filter: { id: { lt: 120 } } }));
+  add('sorted-by-a-datetime-and-a-bool', ['10.4', '5.2'], DATA, run({ $rows: { id: 'id', active: 'active', joined: 'joined' }, $sort: ['-active', '-joined'], $limit: 5 }));
+  add('sorted-by-a-float', ['10.4', '5.2'], DATA, run({ $rows: { id: 'id', score: 'score' }, $sort: ['score', 'id'], $limit: 5 }));
+  add('equal-items-keep-their-order', ['10.4'], DATA, run({ $rows: { id: 'id', active: 'active' }, $sort: ['active'], $filter: { id: { lt: 12 } } }));
+  add('a-limit-of-none', ['10.4'], DATA, run({ $rows: 'id', $limit: 0 }));
+  add('a-limit-written-with-a-fraction', ['10.4'], DATA, run({ $rows: 'id', $limit: 3.0, $xmlItem: null, $filter: null }));
+  add('the-item-name-is-for-xml-only', ['10.4'], DATA, run({ people: { $rows: 'id', $limit: 2, $xmlItem: 'person' } }));
+  // Groups.
+  add('groups', ['10.4'], DATA, run({ $groupBy: 'country', $rows: { country: 'country', people: { $count: true }, total: { $sum: 'balance' }, first: 'name', since: { $min: 'joined' }, best: { $max: 'score' } } }));
+  add('groups-by-two-columns', ['10.4'], DATA, run({ $groupBy: ['country', 'active'], $rows: { country: 'country', active: 'active', people: { $count: true }, ids: { $sum: 'id' } } }));
+  add('groups-sorted-and-limited', ['10.4'], DATA, run({ byCountry: { $groupBy: 'country', $sort: ['-country'], $limit: 3, $rows: { country: 'country', people: { $count: true } } } }));
+  add('groups-sorted-by-a-first-value', ['10.4'], DATA, run({ $groupBy: 'country', $sort: ['-joined'], $rows: { country: 'country', joined: 'joined' }, $filter: { id: { gte: 250 } } }));
+  add('groups-by-a-bool-a-float-and-a-datetime', ['10.4', '5.2'], DATA, run({ active: { $groupBy: 'active', $rows: { active: 'active', n: { $count: true } } }, score: { $groupBy: 'score', $rows: 'score', $limit: 4 }, joined: { $groupBy: 'joined', $rows: { joined: 'joined', n: { $count: true } }, $limit: 3 } }));
+  add('groups-of-a-filtered-list', ['10.4', '9'], DATA, run({ $groupBy: 'country', $filter: { active: true, id: { lt: 100 } }, $rows: { country: 'country', ids: { $sum: 'id' } } }, { filter: { country: { in: ['ZA', 'NA', 'ZW'] } } }));
+  add('groups-with-their-rows', ['10.4'], DATA, run({ $groupBy: 'country', $sort: ['country'], $rows: { country: 'country', people: { $count: true }, first: { $rows: { id: 'id', name: 'name' }, $limit: 2 }, active: { $rows: 'id', $filter: { active: true }, $limit: 3 }, newest: { $rows: 'joined', $sort: ['-joined'], $limit: 1 } } }));
+  add('groups-inside-groups', ['10.4'], DATA, run({ $groupBy: 'country', $rows: { country: 'country', byActive: { $groupBy: 'active', $sort: ['active'], $rows: { active: 'active', people: { $count: true }, total: { $sum: 'balance' }, ids: { $rows: 'id', $limit: 2 } } } }, $filter: { id: { lt: 60 } } }));
+  add('pretty', ['10.4'], DATA, run({ title: { $meta: 'title' }, people: { $count: true }, none: { $rows: 'id', $limit: 0 }, empty: {}, byCountry: { $groupBy: 'country', $limit: 2, $rows: { country: 'country', ids: { $rows: 'id', $limit: 2 }, extra: 'extra' } } }, { pretty: true }));
+  // Other files: a key, nested columns, a second table, rows deleted by appending.
+  add('with-a-key', ['10.4', '7.3'], WITH_KEY, run({ people: { $count: true }, total: { $sum: 'balance' }, some: { $rows: { id: 'id', blob: 'blob' }, $limit: 3, $filter: { id: { gt: 0 } } } }), key);
+  add('nested-columns', ['10.1', '5.4'], both('nested'), run({ $rows: Object.fromEntries(read('../conformance/rows/nested.json').length ? Object.keys(read('../conformance/rows/nested.json')[0]).map((name) => [name, name]) : []), $limit: 4 }));
+  add('the-second-table', ['10.4', '6.2'], both('tables'), run({ $rows: { country: 'country' }, $sort: ['-country'], $limit: 3 }), { table: 'countries' });
+  add('after-appends-and-deletes', ['10.4'], both('appended'), run({ rows: { $count: true }, low: { $min: 'id' }, first: { $rows: 'id', $limit: 3 } }));
+  // Access keys: the rows and columns of the grant.
+  add('an-access-key-sees-its-rows', ['10.4', '7.6.6'], SHARED, run({ rows: { $count: true }, byCountry: { $groupBy: 'country', $rows: { country: 'country', people: { $count: true } } } }), { open: { key: BOB } });
+  add('an-access-key-with-every-column', ['10.4', '7.6.6'], SHARED, run({ $groupBy: 'country', $sort: ['country'], $rows: { country: 'country', total: { $sum: 'balance' } } }), { open: { key: SALLY } });
+  add('a-column-the-key-cannot-see', ['10.4', '7.6.6'], SHARED, run({ $rows: { id: 'id', balance: 'balance' } }), { open: { key: BOB } });
+  // Mistakes: found before any row is read.
+  add('an-unknown-column', ['10.4'], DATA, run({ people: { $rows: { id: 'id', town: 'town' } } }));
+  add('a-shape-that-is-not-an-object', ['10.4'], DATA, run([{ $rows: 'id' }]));
+  add('an-export-filter-that-does-not-fit', ['10.4', '9'], DATA, run({ $rows: 'id' }, { filter: { town: 'x' } }));
+  // Saved shapes, by name (spec 6.8).
+  const SAVED = both('shapes-key');
+  const SHARED_SAVED = both('shapes-access');
+  add('a-saved-shape', ['6.8', '10.4'], SAVED, run('People by country'), key);
+  add('a-saved-shape-with-a-limit', ['6.8', '10.4'], SAVED, run('Balances'), key);
+  add('a-saved-shape-of-another-table', ['6.8', '10.4'], SAVED, run('Countries'), key);
+  add('a-saved-shape-with-an-export-filter', ['6.8', '10.4'], SAVED, run('People by country', { filter: { country: { in: ['ZA', 'BW'] } } }), key);
+  add('a-saved-shape-with-an-access-key', ['6.8', '7.6.6'], SHARED_SAVED, run('People by country'), { open: { key: BOB } });
+  add('a-saved-shape-the-key-cannot-use', ['6.8', '7.6.6'], SHARED_SAVED, run('Balances'), { open: { key: BOB } });
+  add('no-saved-shape-of-that-name', ['6.8'], SAVED, run('Nothing'), key);
+});
+
 // ---- write the files ----
 
 const sets = new Map(); // name -> rows written under spec/conformance/rows

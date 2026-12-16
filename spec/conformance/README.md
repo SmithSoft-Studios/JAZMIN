@@ -31,7 +31,7 @@ An implementation claims levels. It passes a level when it passes every case in 
 | `query` | Filters: every operator, counts, paging, filters on lists and objects, filters a reader must refuse | 8, 9 |
 | `encrypted` | Files with a key or a password; what does not open them | 7.1-7.5 |
 | `shared` | Access-controlled files: the owner key, and access keys that see some partitions and column groups; a key that expires, read at a given time; an online key with its unlock token; what does not open them. **First part:** masked columns and submission keys are to come | 7.6, 7.7 |
-| `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. The package settings, what viewers may do with a file, and the saved export shapes a key can use. **First part:** running a shape and locked files are to come | 6.8 |
+| `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. The package settings, what viewers may do with a file, the saved export shapes a key can use, and an export shape run to JSON. **First part:** links in a shape, XML output and locked files are to come | 6.8, 10.1, 10.4 |
 
 Levels to come, in the same form: `signed` (publisher signatures, spec 6.9) and the writing levels.
 
@@ -97,9 +97,18 @@ filter's. The messages of the libraries here have the form `Shape at <place>: <m
 | `files` | | `files`: the embedded files the key sees (spec 6.8), sorted by `path` as text: each `path`, `type` (its media type), `size` in bytes and `sha256` (lower-case hex) |
 | `read-file` | `path` | `file`: the `size` and `sha256` of the bytes that were read. Work both out from the bytes: do not copy them from the list |
 | `shapes` | | `shapes`: the saved export shapes the key can use (spec 6.8), in the order of their names as text: each `name`, `shape`, and `description`, `default` (only when `true`) and `table` when the file gives them. The file groups a shape is for are not part of the result |
+| `shape` | `shape`: an export shape (spec 10.4), or as text the name of a saved shape, which reads the table it was saved for; `filter` (the rows the shape is given); `pretty` | `json`: the shape's JSON, in the form below. A shape with a mistake, a filter with one, and a name that is not a saved shape the key can use are `validation` |
 | `package` | | `package`: the file's package settings (spec 6.8) as the file holds them, a JSON object, or `null` for a file with none. Settings stored as `editByKey` (spec 7.9.1) are given as `edit` |
 | `actions` | `path` | `actions`: what viewers may do with that embedded file, as a reader takes it: of `open`, `save`, `print`, `image`, `list` and `pdf`, the ones the file gives with a value of the right type. `{}` when it gives none: everything is allowed. A path the key does not see is `validation` |
 | `read-file-range` | `path`, `start`, `end` (left out: the end of the file) | `bytes`: bytes `start` up to, not including, `end`, as base64. An `end` past the end of the file means the end of the file; a `start` past it is a `validation` error |
+
+**The text of a shape.** The `json` of a `shape` case is the text the implementation wrote, with two things done to
+it so that implementations that write the same JSON values compare equal: whitespace between tokens is taken out
+(so a `pretty` case tests that the text is still the same JSON, not its indents), and each string is written the
+shortest way (`"`, `\` and the characters below U+0020 escaped, as `\b`, `\f`, `\n`, `\r`, `\t` or `\u00XX`;
+every other character as it is). Numbers are compared as text, as written: an int with its digits, a decimal
+with its digits and scale (`1.50` is not `1.5`), a float with the shortest digits that give the same double
+back, in the form JavaScript writes a number (`0.1`, `1e+21`, `1e-7`). Members are in the shape's order.
 
 **Names as text are in the order of their UTF-16 code units** (the paths of `files`, the names of `shapes`): the
 order JavaScript's and .NET's plain string comparison gives. It differs from the order of the UTF-8 bytes only where

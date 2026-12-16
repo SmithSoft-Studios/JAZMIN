@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use jazmin::{AccessState, CheckedBy, Error, Json, OpenOptions, Query, Reader, Value};
+use jazmin::{AccessState, CheckedBy, Error, Json, OpenOptions, Query, Reader, ShapeOptions, Value};
 
 fn fixture(name: &str) -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)
@@ -1175,4 +1175,98 @@ fn package_settings_that_are_not_an_object_are_damage() {
     let reader = Reader::open_path(fixture("damaged/package-duplicate-name.jzm")).unwrap();
     assert!(matches!(reader.package(), Err(Error::Format(_))));
     assert!(matches!(reader.verify(), Err(Error::Format(_))));
+}
+
+/// Spec 10.4. The text is the JavaScript library's for the same shape and file, character for character.
+#[test]
+fn a_shape_gives_the_text_the_javascript_library_gives() {
+    let reader = Reader::open_path(fixture("js-plain.jzm")).unwrap();
+    let table = reader.table(None).unwrap();
+    let shape = r#"{"title":{"$meta":"title"},"none":{"$rows":"id","$limit":0},"empty":{},"byCountry":{"$groupBy":"country","$limit":2,"$rows":{"country":"country","n":{"$count":true},"ids":{"$rows":"id","$limit":2},"extra":"extra"}}}"#;
+    let shape = Json::parse(shape).unwrap();
+    let pretty = ShapeOptions {
+        pretty: true,
+        ..ShapeOptions::default()
+    };
+    let expected = r#"{
+  "title": "JAZMIN interop dataset",
+  "none": [],
+  "empty": {},
+  "byCountry": [
+    {
+      "country": null,
+      "n": 20,
+      "ids": [
+        0,
+        25
+      ],
+      "extra": null
+    },
+    {
+      "country": "NA",
+      "n": 100,
+      "ids": [
+        1,
+        6
+      ],
+      "extra": {"i":1,"tags":["x",false]}
+    }
+  ]
+}
+"#;
+    assert_eq!(table.shape_json(&shape, &pretty).unwrap(), expected);
+    let compact = r#"{"title":"JAZMIN interop dataset","none":[],"empty":{},"byCountry":[{"country":null,"n":20,"ids":[0,25],"extra":null},{"country":"NA","n":100,"ids":[1,6],"extra":{"i":1,"tags":["x",false]}}]}"#;
+    assert_eq!(table.shape_json(&shape, &ShapeOptions::default()).unwrap(), compact);
+    assert_eq!(
+        table.shape_json(&Json::parse(r#"{"$rows":"id","$limit":2}"#).unwrap(), &pretty).unwrap(),
+        "[\n  0,\n  1\n]\n"
+    );
+    assert_eq!(table.shape_json(&Json::parse("{}").unwrap(), &pretty).unwrap(), "{}\n");
+}
+
+/// A shape is written as its rows are read, to anything that takes bytes; what the writer refuses is the error.
+#[test]
+fn a_shape_is_written_to_a_writer() {
+    struct Refuses;
+    impl std::io::Write for Refuses {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("no room"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let reader = Reader::open_path(fixture("js-plain.jzm")).unwrap();
+    let table = reader.table(None).unwrap();
+    let shape = Json::parse(r#"{"$rows":{"id":"id","name":"name"}}"#).unwrap();
+    let mut out = Vec::new();
+    table.write_shape_json(&shape, &ShapeOptions::default(), &mut out).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), table.shape_json(&shape, &ShapeOptions::default()).unwrap());
+    assert!(matches!(table.write_shape_json(&shape, &ShapeOptions::default(), &mut Refuses), Err(Error::Io(error)) if error.to_string() == "no room"));
+}
+
+/// Links to other tables are checked as every shape is, and not run yet: the caller is told so, and nothing is read.
+#[test]
+fn a_shape_with_a_link_is_checked_and_not_run_yet() {
+    let reader = Reader::open_path_with(fixture("js-shapes-key.jzm"), &OpenOptions::key(test_secret("key"))).unwrap();
+    let table = reader.table(None).unwrap();
+    let run = |shape: &str| table.shape_json(&Json::parse(shape).unwrap(), &ShapeOptions::default());
+    let link = r#"{"$rows":{"id":"id","country":{"$from":"countries","$on":{"country":"country"},"$one":{"people":"people"}}}}"#;
+    assert!(matches!(run(link), Err(Error::Unsupported(message)) if message.contains("Shape at shape[].country") && message.contains("not run")));
+    assert!(
+        matches!(run(r#"{"$from":"countries","$on":{"country":"country"},"$rows":"people"}"#), Err(Error::Unsupported(message)) if message.contains("Shape at shape:"))
+    );
+    // A mistake in the link comes first, as in every library.
+    let mistake = r#"{"$rows":{"c":{"$from":"towns","$on":{"country":"country"},"$one":"people"}}}"#;
+    assert!(matches!(run(mistake), Err(Error::Validation(message)) if message == "Shape at shape[].c.$from: unknown table 'towns'"));
+    assert!(matches!(
+        reader.saved_shape_json("People with country", &ShapeOptions::default()),
+        Err(Error::Unsupported(_))
+    ));
+    // Saved shapes without links run by name, each on the table it was saved for.
+    let saved = reader.saved_shape_json("Countries", &ShapeOptions::default()).unwrap();
+    assert!(saved.starts_with(r#"[{"code":"BW","people":100},"#), "{saved}");
+    assert!(
+        matches!(reader.saved_shape_json("Nothing", &ShapeOptions::default()), Err(Error::Validation(message)) if message == "No saved shape 'Nothing' is visible with this key")
+    );
 }

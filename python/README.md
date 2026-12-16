@@ -78,6 +78,9 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
     reader.read_file_range("video.mp4", 0, 65536)   # a part of one: only that part is read
     reader.package                                  # the package settings, a dict, or None (after 0.2.0)
     reader.shapes                                   # the saved export shapes this key can use (after 0.2.0)
+    reader.to_json({"$groupBy": "country",          # an export shape run to JSON text (after 0.2.0)
+                    "$rows": {"country": "country", "people": {"$count": True}}})
+    reader.to_json("People by country")             # a saved shape, by its name
 
     frame = reader.to_pandas({"country": "ZA"})     # needs pandas: pip install jazmin[pandas]
     lists = reader.to_columns(select=["id", "score"])   # {'id': [...], 'score': [...]}, no pandas needed
