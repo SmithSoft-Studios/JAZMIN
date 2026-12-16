@@ -282,6 +282,7 @@ over-read or another kind of error.
 |---|---|
 | `wrong-partition.jzm` | Names each chunk of the first write in another chunk's partition |
 | `wrong-rows.jzm` | Has the right number of chunks and rows, with each odd chunk's rows counted in the chunk before it |
+| `shifted-rows.jzm` | Counts chunk 20 a row too many and chunk 80 a row too few: chunks 21 to 79 have their true partition and row count, and a first row one too high |
 | `short.jzm` | Does not cover the table: the last chunk is missing |
 | `long.jzm` | Covers one chunk more than the table has |
 | `unknown-partition.jzm` | Names one chunk (the row with id 42) in a partition the table does not have |

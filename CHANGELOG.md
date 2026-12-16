@@ -17,9 +17,9 @@ its releases are under "Python package" headings.
   change.
 - **Files whose chunk map is wrong, and conformance cases for them** (TASKS H-31; spec 7.6.5). The owner's chunk
   map of an access-controlled file says which partition holds each chunk, so that a lookup reads only those
-  partitions. Six new fixtures, `spec/fixtures/chunk-map/*.jzm`, hold the rows of `js-many-partitions-access.jzm`
-  and a map that is wrong, one way each: chunks named in another partition, rows counted in another chunk, a
-  chunk too few, a chunk too many, a partition the table does not have, and a partition the map's section does
+  partitions. Seven new fixtures, `spec/fixtures/chunk-map/*.jzm`, hold the rows of `js-many-partitions-access.jzm`
+  and a map that is wrong, one way each: chunks named in another partition, rows counted in another chunk, chunks
+  with their true rows and a wrong first row, a chunk too few, a chunk too many, a partition the table does not have, and a partition the map's section does
   not list. They are signed and open as any file does (`js/scripts/make-chunk-map-fixtures.mjs` writes them
   through an internal option of the JavaScript writer; `npm test` checks that each committed file still holds
   its wrong map). 26 new cases at the level `shared` (693 in the suite, 151 at the level) read them with the
