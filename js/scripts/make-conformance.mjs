@@ -942,7 +942,8 @@ group('signed', 'keys', 'A key or a password only reads the facts (spec 6.9.3, 6
 
 group('signed', 'status', 'What a reader holds about revocation and status (spec 6.9.5): a revocation list, an online status answer for '
   + 'its own nonce, or neither. A statement that does not verify, that is about another file, that answers another nonce or that is '
-  + 'another kind of statement is not used, as if it were not held. checkedAt is the time of the newest statement used.', (add) => {
+  + 'another kind of statement is not used, as if it were not held. checkedAt is the time of the newest statement used. '
+  + 'A time that is not a whole second (signed_at, a timestamp, the time or from of a statement) keeps its milliseconds in the result.', (add) => {
   const status = (id, file, held) => add(id, ['6.9.5', '6.9.8'], signedFile(file), verifyPublisher(held));
   const answer = { file: `${PUBLISHER}/${online.file}`, nonce: online.nonce };
   const list = `${PUBLISHER}/${vectors.revocationList}`;
@@ -963,6 +964,12 @@ group('signed', 'status', 'What a reader holds about revocation and status (spec
   status('no-list-and-a-co-signer', 'signed-cosigned', { revocationList: undefined });
   status('no-list-and-a-withdrawn-document', 'withdrawn', { revocationList: undefined });
   status('no-list-and-a-superseded-document', 'superseded', { revocationList: undefined });
+  // Times with milliseconds: with no list, checkedAt is the time of the stored status answer, or of an online one.
+  const onlineMs = vectors.statusAnswers.find((a) => a.for === 'signed-milliseconds.jzm');
+  assert.notEqual(new Date(onlineMs.time).getUTCMilliseconds(), 0);
+  status('no-list-and-times-with-milliseconds', 'signed-milliseconds', { revocationList: undefined });
+  status('an-online-answer-with-milliseconds', 'signed-milliseconds', { statusAnswer: { file: `${PUBLISHER}/${onlineMs.file}`, nonce: onlineMs.nonce } });
+  status('no-list-and-a-superseded-document-with-milliseconds', 'superseded-milliseconds', { revocationList: undefined });
 });
 
 group('signed', 'roots', 'The roots a reader trusts decide between certified and signed (spec 6.9.4, 6.9.8). A file is given a result '

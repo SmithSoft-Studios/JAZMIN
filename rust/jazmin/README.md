@@ -21,7 +21,7 @@ implementation runs against the shared fixtures.
 | `encrypted`: a key or a password | 23 | **passes all** |
 | `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire, masked columns, an owner's chunk map that is wrong | 151 | **passes all** |
 | `files` (the first part): embedded files, listed and read whole or in part; package settings, actions and saved shapes; an export shape run to JSON and to XML, with links; files behind locks | 225 | **passes all** |
-| `signed`: publisher signatures (spec 6.9) | 78 | not yet: the core does not verify them |
+| `signed`: publisher signatures (spec 6.9) | 83 | not yet: the core does not verify them |
 
 What this version does not handle is refused with an error that says so (`Error::Unsupported`), never answered
 wrongly.

@@ -182,7 +182,9 @@ is not an error. Text that is not a key at all (a mistyped one) is a `key` error
 | `statusAnswer` | The status stored in the block, when it verifies: `status` (`valid`, `revoked`, `withdrawn` or `superseded`) and `from` |
 | `checkedAt` | How fresh the revocation check is: the time of the newest statement used about the publisher's certificate (the stored status, the list, the online answer) |
 
-Times are `YYYY-MM-DDTHH:MM:SS.mmmZ`, as a `datetime` is. Only `certified`, `withdrawn` and `superseded` show
+Times are `YYYY-MM-DDTHH:MM:SS.mmmZ`, as a `datetime` is: a runner writes each time its library gives in that form, and a
+library that cut a time to the second fails the cases whose times have milliseconds (`signed-milliseconds`,
+`superseded-milliseconds`). Only `certified`, `withdrawn` and `superseded` show
 anything: with every other status, each member but `status` and `reason` is `null`, `[]` or `false` (spec
 6.9.8: a reader must not show a name, a code or facts from a signature it does not trust).
 

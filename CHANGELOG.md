@@ -7,7 +7,7 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 693 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 698 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (151
@@ -22,19 +22,19 @@ its releases are under "Python package" headings.
   with their true rows and a wrong first row, a chunk too few, a chunk too many, a partition the table does not have, and a partition the map's section does
   not list. They are signed and open as any file does (`js/scripts/make-chunk-map-fixtures.mjs` writes them
   through an internal option of the JavaScript writer; `npm test` checks that each committed file still holds
-  its wrong map). 26 new cases at the level `shared` (693 in the suite, 151 at the level) read them with the
+  its wrong map). 26 new cases at the level `shared` (698 in the suite, 151 at the level) read them with the
   owner key, by another indexed column, by row number and whole, and with access keys, and expect what the file
   with the right map gives. The JavaScript and .NET libraries, the Rust core and the Python package pass them
   unchanged: all read every partition's chunk directory when the map is wrong. The spec now also says that a
   partition the table does not have, or one the map's section does not list, counts as such a difference, and
   that a wrong map is never an error and never changes what a query returns. No reader or file-format change.
-- **The conformance suite's level `signed`: publisher signatures** (#337; spec 6.9). 78 cases with a new operation,
+- **The conformance suite's level `signed`: publisher signatures** (#337; spec 6.9). 83 cases with a new operation,
   `verify-publisher`, which gives a reader everything it holds (the roots it trusts, the time, a revocation list, an
   online status answer, the file's key or password) and expects what it must conclude: the status and its reason, the
   publisher, the document's code, the times, the co-signers, the facts. Every file of `spec/fixtures/publisher` gives
-  the answer of its `expected.json`, with no key and with each of its keys (33 cases); 11 cases give keys that do not
-  read the facts, 15 a revocation list, an online status answer or neither, and 19 other roots than the test root, or
-  none. The JavaScript and .NET libraries pass all 78 and agree on each; the Rust core and the Python package do not
+  the answer of its `expected.json`, with no key and with each of its keys (35 cases); 11 cases give keys that do not
+  read the facts, 18 a revocation list, an online status answer or neither, and 19 other roots than the test root, or
+  none. The JavaScript and .NET libraries pass all 83 and agree on each; the Rust core and the Python package do not
   verify publisher signatures yet and do not claim the level. No library or file-format change.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
   format, which the Python package and later languages will be built on. It reads
@@ -232,6 +232,22 @@ its releases are under "Python package" headings.
   document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
   whole-file check. No file or library changes.
 ### Fixed
+- **JavaScript: the times of a publisher result keep their milliseconds** (spec 6.9.5, 6.9.6; H-32).
+  `verifyPublisher` (the library, the browser reader and `jazmin verify`) gave `signedAt`, `timestamp`,
+  `checkedAt` and `statusAnswer.from` cut to the whole second: a status answer timed `2026-10-17T11:59:00.250Z`
+  gave `checkedAt` `2026-10-17T11:59:00Z`, where .NET gives the milliseconds. All four can have a fraction:
+  `signed_at` is in milliseconds, and a timestamp's time and a statement's `time` and `from` may carry one. Every
+  one of these times is now written with its milliseconds, three digits, **a whole second too**
+  (`2026-10-17T11:59:00.250Z`, `2026-10-17T11:59:00.000Z`): text of one length, which sorts by time, and the form
+  the libraries write a time in elsewhere. **This changes the text of every such time** (it was
+  `2026-10-17T11:59:00Z`): a caller that compares one with stored text must compare instants or store the new
+  form, and `jazmin verify` prints the longer text. These times are only given for a certified, withdrawn or
+  superseded result, which needs a trusted root, and no release has one built in yet.
+  Nothing about what is verified changes, and .NET does not change. Two new vectors in `spec/fixtures/publisher`
+  have such times (`signed-milliseconds.jzm`, `superseded-milliseconds.jzm`, and an online status answer), with
+  5 more conformance cases in the level `signed` (83; the suite has 672), which the JavaScript library failed
+  before the fix. The vectors' generator has a new `--add`, which writes a new vector and changes no signed
+  file that exists. The spec now says that a reader keeps the milliseconds (6.9.5). No file-format change.
 - **The owner key and a lock that only masked columns use** (spec 7.6.8; H-23). `reader.locks` listed such a lock
   to the owner as open, yet `reader.unlock` of it with the owner key was refused: "No lock ... is visible with
   this key". It now does nothing, as for a lock of embedded files: every lock is open to the owner key. The
