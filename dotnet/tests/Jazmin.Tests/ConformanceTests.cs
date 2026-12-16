@@ -15,7 +15,7 @@ namespace Jazmin.Tests;
 [Collection("Fixture files")] // reads the fixtures, which InteropTests writes: not at the same time (Windows refuses)
 public sealed class ConformanceTests
 {
-    private static readonly string Spec = FindSpec();
+    internal static readonly string Spec = FindSpec();
     private static readonly Dictionary<string, JsonNode> Documents = new();
 
     private static string FindSpec()

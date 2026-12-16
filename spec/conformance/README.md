@@ -75,6 +75,13 @@ file has its own, so a case that uses one names one file. They were worked out w
 is published too. Only the fixtures the JavaScript library wrote have one: a token belongs to one writing of a
 file, and the `dotnet-*.jzm` fixtures are written again by the .NET tests on every build.
 
+**The check of an export shape.** [shape-check.json](shape-check.json) is apart from the cases: it needs no file.
+It gives two tables' columns and 72 export shapes (spec 10.4) as JSON text, each read from the table named in
+`reads`. A shape is accepted (`ok`), or refused with the place of its first mistake (`at`; an empty string is the
+shape itself). An implementation that checks shapes must agree on `ok` and `at` for every one. `message` is the
+JavaScript library's wording, which an implementation may use but need not; it is left out where the wording is a
+filter's. The messages of the libraries here have the form `Shape at <place>: <message>`, or `Shape: <message>`.
+
 ## Operations
 
 | `do.op` | Other members of `do` | Result in `expect` |

@@ -57,6 +57,12 @@ its releases are under "Python package" headings.
   `access_state=` in Python choose another folder, or keep none. **Changed behaviour:** opening a file with a key
   that expires now writes one small file in that folder, and fails if it cannot be written. No file-format change;
   the JavaScript and .NET libraries are unchanged. Not in a Python release yet.
+- **Shared vectors for the check of an export shape** ([spec/conformance/shape-check.json](spec/conformance/shape-check.json),
+  spec 10.4): 72 shapes, each accepted or refused at a named place. The JavaScript library, the browser reader, the
+  .NET library and the Rust core run them on every build (`shape-check.test.js`, `ShapeCheckTests`, the core's
+  unit test); they agree on every one, and their messages are the same word for word (a filter's wording apart, which is not compared).
+- **Spec: clarifications for export shapes** (10.4): a `$limit` is a whole number however it is written (`5`, `5.0`,
+  `0.5e1`), and `$filter` or `$xmlItem` given as `null` is as if not given. No file changes; .NET changed (see Fixed).
 - **Spec: a clarification for saved export shapes** (6.8): a shape whose `table` the file does not have, or that
   links to a table it does not have, is not listed, as a shape that uses a column the key cannot see. It is what
   the JavaScript and .NET libraries do. No file or library changes.
@@ -72,6 +78,11 @@ its releases are under "Python package" headings.
   document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
   whole-file check. No file or library changes.
 ### Fixed
+- **.NET: an export shape's `$limit` written as `5.0` or `1e2`, and a null `$xmlItem`, are accepted** (spec 10.4),
+  as the JavaScript library, the browser reader and the Rust core accept them. .NET refused them ("must be a
+  non-negative integer", "must be a valid XML element name"), so a shape written by hand, or saved in a file by the
+  JavaScript library, could run in one library and be refused, or left out of the list of saved shapes, in the
+  other. A limit too large for .NET to count is no limit. Found by the shared vectors below. `ShapeTests`.
 - **JavaScript, .NET and the browser reader: package settings that are not a JSON object are damage** (#337; spec
   6.8). For a file whose settings are valid JSON of another kind (an array, a number, `null`), `reader.package`
   gave the value as it was in JavaScript and no settings in .NET, and the whole-file check passed in both. Now
