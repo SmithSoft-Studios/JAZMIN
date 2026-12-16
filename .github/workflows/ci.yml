@@ -156,6 +156,46 @@ jobs:
       - name: Progress on the levels it does not pass yet (a report, not a check)
         run: cargo test --locked --test conformance -- --ignored --nocapture
 
+  # What the Rust core writes, read by the other libraries in the same run: the core writes its fixtures again
+  # (rust-plain.jzm with indexes, rust-nested.jzm, rust-tables.jzm), and the JavaScript and .NET tests that read
+  # them, the conformance suite among them, then run on the new files. A mistake in the writer that only another
+  # library's reader notices (the statistics of nested columns, an index) fails here, not when a developer next
+  # writes the fixtures.
+  core-writes:
+    name: Core writes, JavaScript and .NET read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          check-latest: true
+          cache: npm
+          cache-dependency-path: js/package-lock.json
+      - name: Toolchain
+        working-directory: rust
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: The core writes its fixtures again
+        working-directory: rust
+        env:
+          JAZMIN_WRITE_FIXTURES: "1"
+        run: cargo test --locked --test writer
+      - name: Each of them was written in this run
+        run: |
+          git status --porcelain -- spec/fixtures
+          test "$(git status --porcelain -- spec/fixtures/rust-plain.jzm spec/fixtures/rust-nested.jzm spec/fixtures/rust-tables.jzm | wc -l)" -eq 3
+      - name: The JavaScript library reads them (interop tests and the conformance suite)
+        working-directory: js
+        run: |
+          npm ci
+          node --test test/interop.test.js test/conformance.test.js
+      - name: The .NET library reads them (interop tests and the conformance suite)
+        working-directory: dotnet
+        run: dotnet test --configuration Release --filter "FullyQualifiedName~InteropTests|FullyQualifiedName~Conformance"
+
   # The Rust core's dependencies (rust/Cargo.lock) against the RustSec advisory database: a known vulnerability in
   # one of them, the cryptography library above all, fails the build.
   rust-advisories:

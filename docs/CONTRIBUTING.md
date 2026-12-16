@@ -44,6 +44,7 @@ dotnet run --project samples/Jazmin.Samples
 
 # Rust core (in rust/)
 cargo test --locked            # its tests and the conformance suite's levels it passes
+JAZMIN_WRITE_FIXTURES=1 cargo test --locked --test writer   # also write spec/fixtures/rust-*.jzm again (CI does, and has the other libraries read them)
 cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
 
 # Python package (in python/, in a virtual environment with maturin)
