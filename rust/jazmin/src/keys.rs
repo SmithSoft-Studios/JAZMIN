@@ -159,6 +159,10 @@ pub(crate) struct AccessKeys {
     owner: Option<Secret>,
     /// An access key's partitions (ids as text) and column groups, each with its secret.
     partitions: Vec<(String, Secret)>,
+    /// The places of `partitions` in the order of their ids. A key may hold thousands, and each partition of a
+    /// table is looked up: a partition is found by halving this list, not by a search of that one. The secrets
+    /// stay where they are.
+    partition_order: Vec<usize>,
     columns: Vec<(String, Secret)>,
     /// An access key's file groups (ids as text), each with its secret `F(id)` (spec 6.8).
     files: Vec<(String, Secret)>,
@@ -176,11 +180,14 @@ impl AccessKeys {
         columns: Vec<(String, Secret)>,
         files: Vec<(String, Secret)>,
     ) -> AccessKeys {
+        let mut partition_order: Vec<usize> = (0..partitions.len()).collect();
+        partition_order.sort_unstable_by(|a, b| partitions[*a].0.cmp(&partitions[*b].0).then(a.cmp(b)));
         AccessKeys {
             salt,
             header,
             owner,
             partitions,
+            partition_order,
             columns,
             files,
             unmasked: RwLock::new(Vec::new()),
@@ -223,7 +230,14 @@ impl AccessKeys {
 
     /// Whether the key opens this partition (its id as text).
     pub(crate) fn has_partition(&self, id: &str) -> bool {
-        self.is_owner() || self.partitions.iter().any(|(known, _)| known == id)
+        self.is_owner() || self.held_partition(id).is_some()
+    }
+
+    /// The secret of a partition the key holds (its id as text), from its slot.
+    fn held_partition(&self, id: &str) -> Option<&Secret> {
+        let held = |place: &usize| self.partitions[*place].0.as_str();
+        let at = self.partition_order.binary_search_by(|place| held(place).cmp(id)).ok()?;
+        Some(&self.partitions[self.partition_order[at]].1)
     }
 
     /// Whether the key opens this column group.
@@ -244,8 +258,8 @@ impl AccessKeys {
         if let Some(secret) = self.derived(format!("JAZMIN/1/partition/{id}")) {
             return Ok(secret);
         }
-        let held = self.partitions.iter().find(|(known, _)| known == id);
-        held.map(|(_, secret)| Secret::new(secret.bytes().try_into().expect("a secret is 32 bytes")))
+        let held = self.held_partition(id);
+        held.map(|secret| Secret::new(secret.bytes().try_into().expect("a secret is 32 bytes")))
             .ok_or_else(|| AccessKeys::not_granted("partition", id))
     }
 
@@ -450,5 +464,46 @@ mod tests {
         assert!(kind(&format!("{}A", &token[..token.len() - 1])).contains("checksum"));
         assert!(kind(&text).contains("jzu1-"));
         assert!(matches!(parse_unlock_token("jzu1-"), Err(Error::Key(_))));
+    }
+
+    /// An access key opens the partitions of its slot, each with its own secret, however many it holds and in
+    /// whatever order the slot lists them; and no other (spec 7.6.3).
+    #[test]
+    fn an_access_key_opens_its_partitions_and_no_other() {
+        let salt = [7u8; 32];
+        let secret = |n: usize| {
+            let mut bytes = [0u8; KEY_SIZE];
+            bytes[..8].copy_from_slice(&(n as u64 + 1).to_le_bytes());
+            bytes
+        };
+        for count in [0usize, 1, 2, 3, 10, 1000] {
+            // Not in the order of the ids, and ids that begin with another id.
+            let ids: Vec<String> = (0..count).map(|i| format!("P{}", (i * 7 + 3) % count.max(11))).collect();
+            let held = ids.iter().enumerate().map(|(n, id)| (id.clone(), Secret::new(secret(n)))).collect();
+            let keys = AccessKeys::new(salt, Secret::new([1; KEY_SIZE]), None, held, Vec::new(), Vec::new());
+            for (n, id) in ids.iter().enumerate() {
+                assert!(keys.has_partition(id), "{count}: {id}");
+                let key = keys.section_key(Scope::Directory(id), "0/dir/x").unwrap();
+                let expected = Derivation::new(&secret(n), &salt).key(b"JAZMIN/1/0/dir/x");
+                assert_eq!(key.bytes(), expected.bytes(), "{count}: {id}");
+            }
+            for id in ["", "P", "*", "P-1", "P99999", "p3", "P3 ", "Q3"] {
+                assert!(!keys.has_partition(id), "{count}: '{id}'");
+                assert!(
+                    matches!(keys.section_key(Scope::Directory(id), "0/dir/x"), Err(Error::Key(_))),
+                    "{count}: '{id}'"
+                );
+            }
+        }
+        // The owner key holds none and opens every one, with a secret derived for each.
+        let owner = AccessKeys::new(
+            salt,
+            Secret::new([1; KEY_SIZE]),
+            Some(Secret::new([2; KEY_SIZE])),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert!(owner.has_partition("P3") && owner.section_key(Scope::Directory("P3"), "0/dir/x").is_ok());
     }
 }
