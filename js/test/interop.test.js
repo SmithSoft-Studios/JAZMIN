@@ -10,7 +10,7 @@ import { JazminAccessKey, applyChanges, issueUnlockToken, open, toJSON } from '.
 import { APPEND_STATE } from '../src/reader.js';
 import {
   ACCESS_VIEWS, COUNTRY_COLUMNS, COUNTRY_VIEWS, DOCUMENT_FILES, DOCUMENT_PACKAGE, EDIT_AFTER, EDIT_SETTINGS, FILES_VIEWS, FIXTURE_EXPIRY, FIXTURE_PACKAGE, PARTITIONS_SPLIT, PARTITION_VIEWS, appendedLive,
-  NESTED_COLUMNS, NESTED_GROWN_SPLIT, countryRows, fixtureFiles, nestedRowBefore, regroupedOrder, toCanonical,
+  DECIMAL_COLUMNS, DECIMAL_GROUPS, NESTED_COLUMNS, NESTED_GROWN_SPLIT, countryRows, fixtureFiles, nestedRowBefore, regroupedOrder, toCanonical,
 } from './fixture-helpers.js';
 
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../spec/fixtures');
@@ -28,7 +28,7 @@ function optionsFor(file) {
 }
 
 // The shared dataset's files (nested and edit fixtures have tables of their own, checked below).
-const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jzm') && !f.endsWith('-access.jzm') && !f.includes('-nested') && !f.includes('-edit-'));
+const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jzm') && !f.endsWith('-access.jzm') && !f.includes('-nested') && !f.includes('-decimals') && !f.includes('-edit-'));
 const accessFiles = fs.readdirSync(dir).filter((f) => f.endsWith('-access.jzm'));
 /** Dataset rows a fixture should contain: appended fixtures have rows with id < 10 deleted; regrouped ones are reordered. */
 const liveRows = (file) => {
@@ -305,6 +305,26 @@ for (const file of files) {
         expectIds({ id: { lte: '20' } }, (r) => BigInt(r.id) <= 20n);
         expectIds({ country: { isNull: true } }, (r) => r.country === null);
       }
+    } finally {
+      reader.close();
+    }
+  });
+}
+
+// Decimals at several scales (spec 5.2, 10.4): each value reads back as it was written, and a shape's groups hold equal
+// values together however they were written.
+const decimals = JSON.parse(fs.readFileSync(path.join(dir, 'decimals.json'), 'utf8'));
+for (const writer of ['js', 'dotnet']) {
+  test(`interop: ${writer}-decimals.jzm reads back as decimals.json, and its groups are by value`, (t) => {
+    const full = path.join(dir, `${writer}-decimals.jzm`);
+    if (!fs.existsSync(full)) return t.skip(`run the ${writer === 'js' ? 'fixture script' : '.NET tests'} to generate ${writer}-decimals.jzm`);
+    const reader = open(full);
+    try {
+      assert.deepEqual(decimals.columns, DECIMAL_COLUMNS);
+      // -0.0 is written as 0.0: a decimal zero has no sign (spec 5.2).
+      const expected = decimals.rows.map((r) => (r.price === '-0.0' ? { ...r, price: '0.0' } : r));
+      assert.deepEqual([...reader.rows()].map((r) => toCanonical(DECIMAL_COLUMNS, r)), expected);
+      for (const [shape, text] of DECIMAL_GROUPS) assert.equal(toJSON(reader, { shape }), text, JSON.stringify(shape));
     } finally {
       reader.close();
     }

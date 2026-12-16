@@ -249,6 +249,37 @@ export const NESTED_COLUMNS = [
   { name: 'grid', type: 'list', item: { type: 'list', item: { type: 'int' } } },
 ];
 
+/**
+ * Decimals at several scales (spec 5.2, 10.4): spec/fixtures/decimals.json holds these columns and rows, each decimal as
+ * its text. Each library writes <writer>-decimals.jzm from it. Equal values are written in more than one way (`1`,
+ * `1.0`, `1.00`; `0`, `0.0`, `-0.0`), so the file shows what compares by value.
+ */
+export const DECIMAL_COLUMNS = [
+  { name: 'id', type: 'int', nullable: false },
+  { name: 'item', type: 'string' },
+  { name: 'price', type: 'decimal' },
+  { name: 'paid', type: 'decimal' },
+];
+
+export function decimalFixtureRows() {
+  const prices = [
+    ['tea', '1'], ['tea', '1.0'], ['tea', '1.00'], ['milk', '0'], ['milk', '0.0'], ['milk', '-0.0'], ['milk', '0.00'], ['rice', '2.5'], ['rice', '2.50'],
+    ['rice', null], ['tea', '100'], ['tea', '100.00'], ['salt', '-3.10'], ['salt', '-3.1'], ['salt', '3.1'], [null, null],
+    ['rice', '12345678901234567890.10'], ['rice', '12345678901234567890.1'], ['tea', '1.000'], ['salt', '3.10'],
+  ];
+  return prices.map(([item, price], i) => ({ id: String(i), item, price, paid: i % 4 === 3 ? null : `${i}.${'5'.padEnd(1 + (i % 3), '0')}` }));
+}
+
+/** Shapes that group decimals.json, each with its JSON: the same from every implementation (the Rust core gave it first). */
+export const DECIMAL_GROUPS = [
+  [{ $rows: { price: 'price', n: { $count: true }, ids: { $rows: 'id' } }, $groupBy: 'price' },
+    '[{"price":1,"n":4,"ids":[0,1,2,18]},{"price":0,"n":4,"ids":[3,4,5,6]},{"price":2.5,"n":2,"ids":[7,8]},{"price":null,"n":2,"ids":[9,15]},{"price":100,"n":2,"ids":[10,11]},{"price":-3.10,"n":2,"ids":[12,13]},{"price":3.1,"n":2,"ids":[14,19]},{"price":12345678901234567890.10,"n":2,"ids":[16,17]}]'],
+  [{ $rows: { item: 'item', price: 'price', n: { $count: true }, sum: { $sum: 'paid' } }, $groupBy: ['item', 'price'] },
+    '[{"item":"tea","price":1,"n":4,"sum":23.000},{"item":"milk","price":0,"n":4,"sum":16.500},{"item":"rice","price":2.5,"n":2,"sum":8.500},{"item":"rice","price":null,"n":1,"sum":9.5},{"item":"tea","price":100,"n":2,"sum":10.50},{"item":"salt","price":-3.10,"n":2,"sum":26.00},{"item":"salt","price":3.1,"n":2,"sum":14.500},{"item":null,"price":null,"n":1,"sum":null},{"item":"rice","price":12345678901234567890.10,"n":2,"sum":34.000}]'],
+  [{ $rows: { price: 'price', n: { $count: true }, low: { $min: 'paid' } }, $groupBy: 'price', $sort: ['-price'] },
+    '[{"price":12345678901234567890.10,"n":2,"low":16.50},{"price":100,"n":2,"low":10.50},{"price":3.1,"n":2,"low":14.500},{"price":2.5,"n":2,"low":8.500},{"price":1,"n":4,"low":0.5},{"price":0,"n":4,"low":4.50},{"price":-3.10,"n":2,"low":12.5},{"price":null,"n":2,"low":9.5}]'],
+];
+
 export function nestedFixtureRows() {
   return Array.from({ length: 150 }, (_, i) => ({
     id: i,

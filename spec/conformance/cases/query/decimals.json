@@ -1,0 +1,18 @@
+{
+  "level": "query",
+  "about": "Filters on decimals written at several scales (spec 5.2, 9.2): a decimal is compared by its value, so 1 selects the rows written 1, 1.0, 1.00 and 1.000. The ids of the rows, in file order.",
+  "cases": [
+    {"id":"query/decimals/eq","spec":["5.2","9.2"],"files":["js-decimals.jzm","dotnet-decimals.jzm"],"do":{"op":"find","filter":{"price":1},"select":["id"]},"expect":{"rows":[{"id":"0"},{"id":"1"},{"id":"2"},{"id":"18"}]}},
+    {"id":"query/decimals/eq-as-text-with-zeros","spec":["5.2","9.2"],"files":["js-decimals.jzm","dotnet-decimals.jzm"],"do":{"op":"find","filter":{"price":"1.0000"},"select":["id"]},"expect":{"rows":[{"id":"0"},{"id":"1"},{"id":"2"},{"id":"18"}]}},
+    {"id":"query/decimals/eq-zero","spec":["5.2","9.2"],"files":["js-decimals.jzm","dotnet-decimals.jzm"],"do":{"op":"find","filter":{"price":0},"select":["id"]},"expect":{"rows":[{"id":"3"},{"id":"4"},{"id":"5"},{"id":"6"}]}},
+    {"id":"query/decimals/eq-negative","spec":["5.2","9.2"],"files":["js-decimals.jzm","dotnet-decimals.jzm"],"do":{"op":"find","filter":{"price":"-3.1"},"select":["id"]},"expect":{"rows":[{"id":"12"},{"id":"13"}]}},
+    {"id":"query/decimals/eq-beyond-a-double","spec":["5.2","9.2"],"files":["js-decimals.jzm","dotnet-decimals.jzm"],"do":{"op":"find","filter":{"price":"12345678901234567890.1"},"select":["id"]},"expect":{"rows":[{"id":"16"},{"id":"17"}]}},
+    {"id":"query/decimals/ne","spec":["5.2","9.2"],"files":["js-decimals.jzm","dotnet-decimals.jzm"],"do":{"op":"find","filter":{"price":{"ne":"1.0"}},"select":["id"]},"expect":{"rows":[{"id":"3"},{"id":"4"},{"id":"5"},{"id":"6"},{"id":"7"},{"id":"8"},{"id":"10"},{"id":"11"},{"id":"12"},{"id":"13"},{"id":"14"},{"id":"16"},{"id":"17"},{"id":"19"}]}},
+    {"id":"query/decimals/in","spec":["5.2","9.2"],"files":["js-decimals.jzm","dotnet-decimals.jzm"],"do":{"op":"find","filter":{"price":{"in":["0.00","3.10","7"]}},"select":["id"]},"expect":{"rows":[{"id":"3"},{"id":"4"},{"id":"5"},{"id":"6"},{"id":"14"},{"id":"19"}]}},
+    {"id":"query/decimals/gt","spec":["5.2","9.2"],"files":["js-decimals.jzm","dotnet-decimals.jzm"],"do":{"op":"find","filter":{"price":{"gt":"2.50"}},"select":["id"]},"expect":{"rows":[{"id":"10"},{"id":"11"},{"id":"14"},{"id":"16"},{"id":"17"},{"id":"19"}]}},
+    {"id":"query/decimals/gte-and-lte","spec":["5.2","9.2"],"files":["js-decimals.jzm","dotnet-decimals.jzm"],"do":{"op":"find","filter":{"price":{"gte":"2.5","lte":"100.0"}},"select":["id"]},"expect":{"rows":[{"id":"7"},{"id":"8"},{"id":"10"},{"id":"11"},{"id":"14"},{"id":"19"}]}},
+    {"id":"query/decimals/lt-zero","spec":["5.2","9.2"],"files":["js-decimals.jzm","dotnet-decimals.jzm"],"do":{"op":"find","filter":{"price":{"lt":0}},"select":["id"]},"expect":{"rows":[{"id":"12"},{"id":"13"}]}},
+    {"id":"query/decimals/null","spec":["9.2","9.3"],"files":["js-decimals.jzm","dotnet-decimals.jzm"],"do":{"op":"find","filter":{"price":null},"select":["id"]},"expect":{"rows":[{"id":"9"},{"id":"15"}]}},
+    {"id":"query/decimals/count","spec":["5.2","9.2"],"files":["js-decimals.jzm","dotnet-decimals.jzm"],"do":{"op":"count","filter":{"price":"100.000"}},"expect":{"count":2}}
+  ]
+}

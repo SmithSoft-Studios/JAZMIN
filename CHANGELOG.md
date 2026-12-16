@@ -7,18 +7,18 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 448 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 468 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (76
   cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
-  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (148 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
+  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (154 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
   sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
   change.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
   format, which the Python package and later languages will be built on. It reads
   files with no key and files encrypted with a key or a password, and passes the conformance suite's levels `plain`
-  (65 cases, damaged files included), `query` (136 cases: the whole filter language; a chunk whose statistics rule it out is not read, sorted indexes find the rows of a value, and trigram indexes find text inside a value) and
+  (67 cases, damaged files included), `query` (148 cases: the whole filter language; a chunk whose statistics rule it out is not read, sorted indexes find the rows of a value, and trigram indexes find text inside a value) and
   `encrypted` (23 cases). It also reads files shared with access keys and embedded files (the first parts of the
   levels `shared` and `files`; described under "Python package 0.2.0" below). Its cryptography is aws-lc-rs, not its own. Not published. The JavaScript and .NET libraries are unchanged and stay the reference.
 - **Rust core and Python package: online keys open a file with their unlock token** (#337; spec 7.7). An online
@@ -116,6 +116,20 @@ its releases are under "Python package" headings.
   document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
   whole-file check. No file or library changes.
 ### Fixed
+- **An export shape's groups hold equal decimals together, however each was written** (spec 10.4; JavaScript
+  library, browser reader and .NET). `$groupBy` on a decimal column made a group for each way a value was written:
+  `1`, `1.0` and `1.00` were three groups, each with a part of the count and the totals. They are one group now, as
+  the spec says ("key parts are equal as in filters: decimals by value"), as the Rust core and the Python package
+  already did, and as filters, sorts, `$min`, `$max` and the keys of a link always compared them. The group's own
+  columns show the value as its first row wrote it. **What changes for you:** only the output of a shape that
+  groups by a decimal column holding one value at more than one scale: fewer groups, with their counts and totals
+  combined. A file whose decimal column is written at one scale gives the output it gave. No file changes.
+  Measured on a file of 2,000,000 rows, each shape five times before and after, in turn: 200,000 groups by a
+  decimal column take 324 to 357 ms in JavaScript (293 to 317 ms before) and 438 to 490 ms in .NET (415 to 430 ms
+  before), with the memory they took (JavaScript 255 to 315 MB, before 250 to 314 MB; .NET 159 to 164 MB, before
+  154 to 159 MB); groups by a string column, and the output of every shape measured, are unchanged. New test
+  files `js-decimals.jzm` and `dotnet-decimals.jzm` (from `spec/fixtures/decimals.json`: equal decimals written in
+  several ways) and 20 conformance cases for them: rows as written, filters by value, groups, totals and sorts.
 - **.NET: an export shape's `$limit` written as `5.0` or `1e2`, and a null `$xmlItem`, are accepted** (spec 10.4),
   as the JavaScript library, the browser reader and the Rust core accept them. .NET refused them ("must be a
   non-negative integer", "must be a valid XML element name"), so a shape written by hand, or saved in a file by the

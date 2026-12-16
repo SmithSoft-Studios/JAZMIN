@@ -7,7 +7,7 @@ import { JazminKey, append, open, toJSON, write, writeChanges } from '../src/ind
 import { CHUNK_MAP, PAGING } from '../src/writer.js';
 import {
   APPEND_DELETE, APPEND_SPLIT, COUNTRY_COLUMNS, DOCUMENT_FILES, DOCUMENT_PACKAGE, EDIT_CHANGES, EDIT_COLUMNS, EDIT_ROWS, EDIT_SETTINGS, FIXTURE_PACKAGE, PARTITIONS_SPLIT, accessFixture, countryRows, filesAccessFixture, fixtureFiles,
-  NESTED_COLUMNS, NESTED_FILTERS, editLimitsChangeColumns, editLimitsChangeRows, editLimitsOptions, NESTED_GROWN_SPLIT, fromCanonical, nestedColumnsBefore, nestedFixtureRows, nestedRowBefore, partitionsFixture, shapesAccessFixture, tablesFixture,
+  DECIMAL_COLUMNS, decimalFixtureRows, NESTED_COLUMNS, NESTED_FILTERS, editLimitsChangeColumns, editLimitsChangeRows, editLimitsOptions, NESTED_GROWN_SPLIT, fromCanonical, nestedColumnsBefore, nestedFixtureRows, nestedRowBefore, partitionsFixture, shapesAccessFixture, tablesFixture,
 } from '../test/fixture-helpers.js';
 
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../spec/fixtures');
@@ -160,6 +160,11 @@ const nestedRows = nestedFixtureRows();
 fs.writeFileSync(path.join(dir, 'nested.json'), `${JSON.stringify({ columns: NESTED_COLUMNS, rows: nestedRows }, null, 1)}
 `);
 write(path.join(dir, 'js-nested.jzm'), nestedRows, { columns: NESTED_COLUMNS, chunkRows: 64 });
+// Decimals at several scales (spec 5.2, 10.4): the columns and rows both libraries write their *-decimals.jzm from.
+const decimalRows = decimalFixtureRows();
+fs.writeFileSync(path.join(dir, 'decimals.json'), `${JSON.stringify({ columns: DECIMAL_COLUMNS, rows: decimalRows }, null, 1)}
+`);
+write(path.join(dir, 'js-decimals.jzm'), decimalRows.map((r) => fromCanonical(DECIMAL_COLUMNS, r)), { columns: DECIMAL_COLUMNS, chunkRows: 4 });
 // Filters on nested columns (spec 9.2), with the ids each selects in nested.json.
 fs.writeFileSync(path.join(dir, 'nested-filters.json'), `${JSON.stringify(NESTED_FILTERS.map(([filter, test]) => ({ filter, ids: nestedRows.filter(test).map((r) => r.id) })), null, 1)}
 `);

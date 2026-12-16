@@ -4505,7 +4505,7 @@ List options:
 | Option | Meaning |
 |---|---|
 | `$filter` | Only rows matching this filter (section 8). The filters of enclosing lists and groups apply too |
-| `$groupBy` | One item per distinct value (or combination, given an array of columns), in order of first appearance |
+| `$groupBy` | One item per distinct value (or combination, given an array of columns), in order of first appearance. Decimals are equal by value: `1`, `1.0` and `1.00` are one group, shown as its first row wrote it |
 | `$sort` | For example `["-amount", "date"]` (`-` means descending; nulls come first) |
 | `$limit` | At most this many items |
 | `$xmlItem` | XML element name of each item (default `item`) |

@@ -50,6 +50,8 @@ const SETS = {
   appended: { ref: 'conformance/rows/appended.json', rows: dataset.rows.filter((r) => BigInt(r.id) >= 10n) }, // rows with id < 10 were deleted
   countries: { ref: 'conformance/rows/countries.json' },
   nested: { ref: 'conformance/rows/nested.json' },
+  // As fixtures/decimals.json, but for its one -0.0, which is written as 0.0 (spec 5.2).
+  decimals: { ref: 'conformance/rows/decimals.json', rows: read('decimals.json').rows.map((r) => (r.price === '-0.0' ? { ...r, price: '0.0' } : r)) },
   'nested-grown': { ref: 'conformance/rows/nested-grown.json' },
 };
 
@@ -133,6 +135,12 @@ group('plain', 'nested', 'Lists and objects (spec 5.4), and fields added to them
   add('grown-verify', ['5.4', '4.3'], both('nested-grown'), { op: 'verify' });
 });
 
+group('plain', 'decimals', 'Decimals written at several scales (spec 5.2; fixtures/decimals.json): equal values written in more '
+  + 'than one way (1, 1.0, 1.00). Each reads back as it was written; a zero has no sign.', (add) => {
+  add('rows', ['5.2'], both('decimals'), { op: 'rows' }, { rows: 'decimals' });
+  add('describe', ['5.2', '6.2'], both('decimals'), { op: 'describe' });
+});
+
 group('plain', 'damaged', 'Damaged files (fixtures/damaged), each of which once made a reader fail the wrong way. Reading everything '
   + 'in the file ends in a format error: never another error, a hang or a crash (spec 11).', (add) => {
   for (const name of fs.readdirSync(path.join(FIXTURES, 'damaged')).filter((f) => f.endsWith('.jzm')).sort()) {
@@ -209,6 +217,25 @@ group('query', 'operators', 'Every operator of the filter language (spec 9.2) on
   + 'no indexes at all in the browser writer\'s file).', (add) => {
   const files = [...both('plain'), ...both('paged-compact'), 'browser-plain.jzm'];
   for (const [name, filter] of FILTERS) add(name, name.includes('null') || name.includes('Null') ? ['9.2', '9.3'] : ['9.1', '9.2'], files, ids(filter));
+});
+
+group('query', 'decimals', 'Filters on decimals written at several scales (spec 5.2, 9.2): a decimal is compared by its value, '
+  + 'so 1 selects the rows written 1, 1.0, 1.00 and 1.000. The ids of the rows, in file order.', (add) => {
+  const files = both('decimals');
+  for (const [name, filter, expected] of [
+    ['eq', { price: 1 }, [0, 1, 2, 18]],
+    ['eq-as-text-with-zeros', { price: '1.0000' }, [0, 1, 2, 18]],
+    ['eq-zero', { price: 0 }, [3, 4, 5, 6]],
+    ['eq-negative', { price: '-3.1' }, [12, 13]],
+    ['eq-beyond-a-double', { price: '12345678901234567890.1' }, [16, 17]],
+    ['ne', { price: { ne: '1.0' } }, [3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 19]],
+    ['in', { price: { in: ['0.00', '3.10', '7'] } }, [3, 4, 5, 6, 14, 19]],
+    ['gt', { price: { gt: '2.50' } }, [10, 11, 14, 16, 17, 19]],
+    ['gte-and-lte', { price: { gte: '2.5', lte: '100.0' } }, [7, 8, 10, 11, 14, 19]],
+    ['lt-zero', { price: { lt: 0 } }, [12, 13]],
+    ['null', { price: null }, [9, 15]],
+  ]) add(name, name === 'null' ? ['9.2', '9.3'] : ['5.2', '9.2'], files, ids(filter), { ids: expected });
+  add('count', ['5.2', '9.2'], files, { op: 'count', filter: { price: '100.000' } });
 });
 
 group('query', 'counts', 'count() gives the number of rows find() gives (spec 9), from indexes and statistics where it can.', (add) => {
@@ -571,6 +598,13 @@ group('files', 'shape-json', 'Export shapes run to JSON (spec 10.4): a template 
   add('groups-with-their-rows', ['10.4'], DATA, run({ $groupBy: 'country', $sort: ['country'], $rows: { country: 'country', people: { $count: true }, first: { $rows: { id: 'id', name: 'name' }, $limit: 2 }, active: { $rows: 'id', $filter: { active: true }, $limit: 3 }, newest: { $rows: 'joined', $sort: ['-joined'], $limit: 1 } } }));
   add('groups-inside-groups', ['10.4'], DATA, run({ $groupBy: 'country', $rows: { country: 'country', byActive: { $groupBy: 'active', $sort: ['active'], $rows: { active: 'active', people: { $count: true }, total: { $sum: 'balance' }, ids: { $rows: 'id', $limit: 2 } } } }, $filter: { id: { lt: 60 } } }));
   add('pretty', ['10.4'], DATA, run({ title: { $meta: 'title' }, people: { $count: true }, none: { $rows: 'id', $limit: 0 }, empty: {}, byCountry: { $groupBy: 'country', $limit: 2, $rows: { country: 'country', ids: { $rows: 'id', $limit: 2 }, extra: 'extra' } } }, { pretty: true }));
+  // Decimals written at several scales: equal values are one group, shown as its first row wrote the value.
+  add('groups-of-decimals-are-by-value', ['10.4', '5.2'], both('decimals'), run({ $groupBy: 'price', $rows: { price: 'price', n: { $count: true }, ids: { $rows: 'id' } } }));
+  add('groups-by-a-string-and-a-decimal', ['10.4', '5.2'], both('decimals'), run({ $groupBy: ['item', 'price'], $rows: { item: 'item', price: 'price', n: { $count: true }, sum: { $sum: 'paid' } } }));
+  add('groups-of-decimals-sorted', ['10.4', '5.2'], both('decimals'), run({ $groupBy: 'price', $sort: ['-price'], $rows: { price: 'price', n: { $count: true }, low: { $min: 'paid' } } }));
+  add('groups-of-decimals-limited-and-filtered', ['10.4', '5.2'], both('decimals'), run({ $groupBy: 'price', $limit: 2, $filter: { item: { ne: 'tea' } }, $rows: { price: 'price', items: { $rows: 'item' } } }));
+  add('decimals-as-written-and-their-totals', ['10.4', '5.2'], both('decimals'), run({ rows: { $rows: { id: 'id', price: 'price', paid: 'paid' } }, sum: { $sum: 'price' }, low: { $min: 'price' }, high: { $max: 'price' }, paid: { $sum: 'paid' }, n: { $count: true } }));
+  add('decimals-sorted-by-value', ['10.4', '5.2'], both('decimals'), run({ $rows: { id: 'id', price: 'price' }, $sort: ['-price', 'id'] }));
   // Other files: a key, nested columns, a second table, rows deleted by appending.
   add('with-a-key', ['10.4', '7.3'], WITH_KEY, run({ people: { $count: true }, total: { $sum: 'balance' }, some: { $rows: { id: 'id', blob: 'blob' }, $limit: 3, $filter: { id: { gt: 0 } } } }), key);
   add('nested-columns', ['10.1', '5.4'], both('nested'), run({ $rows: Object.fromEntries(read('../conformance/rows/nested.json').length ? Object.keys(read('../conformance/rows/nested.json')[0]).map((name) => [name, name]) : []), $limit: 4 }));

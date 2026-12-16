@@ -9,6 +9,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { open, shapeSchema, toJSON, toXML, write } from '../src/index.js';
+import { DECIMAL_GROUPS } from './fixture-helpers.js';
 import { cases, columns, jsonOnlyRows, metadata, rows } from './shape-golden-cases.js';
 import '../browser/jazmin-browser.js';
 
@@ -28,6 +29,13 @@ test('shapes: the golden output, as JSON, pretty JSON, filtered, and as XML', as
     assert.equal(await JazminBrowser.toJSON(jsonReader, { shape, filter: { country: { in: ['ZA', 'BW'] } } }), golden[`${name} | filtered json`], `${name} | filtered`);
     assert.equal(await JazminBrowser.toXML(xmlReader, { shape }), golden[`${name} | xml`], `${name} | xml`);
     assert.equal(await JazminBrowser.toXML(xmlReader, { shape, root: 'golden', filter: { country: 'NA' } }), golden[`${name} | xml root`], `${name} | xml root`);
+  }
+});
+
+test('shapes: groups of decimals are by value, however each was written', async () => {
+  for (const name of ['js-decimals.jzm', 'dotnet-decimals.jzm']) {
+    const reader = await JazminBrowser.open(fs.readFileSync(path.join(fixtures, name)));
+    for (const [shape, text] of DECIMAL_GROUPS) assert.equal(await JazminBrowser.toJSON(reader, { shape }), text, `${name}: ${JSON.stringify(shape)}`);
   }
 });
 
