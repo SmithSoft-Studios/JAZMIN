@@ -417,6 +417,53 @@ group('shared', 'layouts', 'Access-controlled files in the other layouts: rows r
   add('tables-verify', ['6.2', '7.6.4'], both('tables-access'), { op: 'verify' }, { open: owner });
 });
 
+// ---- shared: an owner's chunk map that is wrong (spec 7.6.5) ----
+
+// fixtures/chunk-map: js-many-partitions-access.jzm written again with a chunk map that is wrong, one way per file
+// (scripts/make-chunk-map-fixtures.mjs). The files whose map is right come first, so every case's answer is theirs.
+const WRONG_MAPS = ['wrong-partition', 'wrong-rows', 'short', 'long', 'unknown-partition', 'unlisted-partition'].map((name) => `chunk-map/${name}.jzm`);
+
+group('shared', 'chunk-map', 'The owner\'s chunk map (spec 7.6.5) only says where to look. The files of fixtures/chunk-map hold the rows of '
+  + 'js-many-partitions-access.jzm (120 rows, a partition each, the rows with an id under 10 deleted) and a map that is wrong: '
+  + 'chunks named in another partition (wrong-partition), rows counted in another chunk (wrong-rows), a chunk too few (short) or '
+  + 'too many (long), a partition the table does not have (unknown-partition), and one its section does not list '
+  + '(unlisted-partition). A reader gives what it gives for the file whose map is right, whatever it does with the map; an '
+  + 'access key never reads the map.', (add) => {
+  const files = [...both('many-partitions-access'), ...WRONG_MAPS];
+  const owner = { key: KEY };
+  const bob = { key: BOB };
+  const sally = { key: SALLY };
+  // The table is partitioned by id, so a filter on id names its partitions and needs no map (7.6.6). A filter on
+  // another indexed column gives row ids, and the map says which partitions hold them.
+  const name = (i) => `Person ${i} ${['Johnson', 'Smith', 'Ndlovu', 'Zoë 👋'][i % 4]}`;
+  add('owner-find-by-name', ['7.6.5', '8.1'], files, { op: 'find', filter: { name: name(42) } }, { open: owner });
+  add('owner-find-by-name-odd-chunk', ['7.6.5', '8.1'], files, { op: 'find', filter: { name: name(57) } }, { open: owner });
+  add('owner-find-by-name-last-chunk', ['7.6.5', '8.1'], files, { op: 'find', filter: { name: name(119) } }, { open: owner });
+  add('owner-find-by-names', ['7.6.5', '8.1'], files, ids({ name: { in: [5, 11, 42, 100, 119].map(name).concat('Nobody') } }), { open: owner });
+  add('owner-find-a-range-of-dates', ['7.6.5', '8.1', '11.2'], files, ids({ joined: { gte: '2015-01-28T17:00:00.000Z', lt: '2015-01-31T15:00:00.000Z' } }), { open: owner });
+  add('owner-find-text-in-a-name', ['7.6.5', '8.2'], files, ids({ name: { icontains: 'person 11' } }), { open: owner });
+  add('owner-find-by-index-and-more', ['7.6.5', '8.1', '9.2'], files, ids({ country: 'ZA', score: { gte: -20 } }), { open: owner });
+  add('owner-find-reverse', ['7.6.5', '9.4'], files, ids({ name: { startsWith: 'Person 5' } }, { reverse: true, offset: 2, limit: 3 }), { open: owner });
+  add('owner-count-by-name', ['7.6.5', '8.1'], files, { op: 'count', filter: { name: { in: [3, 42, 57, 119].map(name) } } }, { open: owner });
+  add('owner-find-by-partition', ['7.6.5', '7.6.6'], files, { op: 'find', filter: { id: 42 } }, { open: owner });
+  add('owner-find-by-partitions', ['7.6.5', '7.6.6'], files, ids({ id: { in: [5, 11, 42, 99, 100, 119, 500] } }), { open: owner });
+  add('owner-get', ['7.6.5'], files, { op: 'get', row: 42 }, { open: owner });
+  add('owner-get-odd-chunk', ['7.6.5'], files, { op: 'get', row: 57 }, { open: owner });
+  add('owner-get-appended', ['7.6.5', '11.2'], files, { op: 'get', row: 100 }, { open: owner });
+  add('owner-get-last', ['7.6.5', '11.2'], files, { op: 'get', row: 119 }, { open: owner });
+  add('owner-get-deleted', ['7.6.5', '11.2'], files, { op: 'get', row: 3 }, { open: owner });
+  add('owner-get-past-the-end', ['7.6.5'], files, { op: 'get', row: 120 }, { open: owner });
+  add('owner-rows', ['7.6.5', '7.6.6'], files, { op: 'rows' }, { open: owner });
+  add('owner-count', ['7.6.5'], files, { op: 'count' }, { open: owner });
+  add('bob-rows', ['7.6.5', '7.6.6'], files, { op: 'rows' }, { open: bob });
+  add('bob-find-by-id', ['7.6.5', '7.6.6'], files, { op: 'find', filter: { id: 42 } }, { open: bob });
+  add('bob-get', ['7.6.5', '7.6.6'], files, { op: 'get', row: 105 }, { open: bob });
+  add('bob-get-a-row-of-another-partition', ['7.6.5', '7.6.6'], files, { op: 'get', row: 57 }, { open: bob });
+  add('sally-rows', ['7.6.5', '7.6.6'], files, { op: 'rows', select: ['id', 'balance'] }, { open: sally });
+  add('sally-find-by-ids', ['7.6.5', '7.6.6'], files, ids({ id: { in: [5, 11, 42, 99, 100, 119, 500] } }), { open: sally });
+  add('sally-get-last', ['7.6.5', '7.6.6'], files, { op: 'get', row: 119 }, { open: sally });
+});
+
 // ---- shared: online keys and the clock (spec 7.7) ----
 
 const TOKEN = (file) => ({ $ref: `conformance/unlock-tokens.json#/${file}/carol` });

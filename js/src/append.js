@@ -9,7 +9,7 @@ import { APPEND_STATE, JazminReader, OWNER_GRANTS, ROWS_WITH_IDS, checkWriterFea
 import { normalizeOrder, orderComparer, orderKeyMaker } from './sort-keys.js';
 import { keyId, normalizeValue, toKey } from './types.js';
 import { accessFor, checkAppendGrants, columnsWithIndexes, updateUnlocked } from './update.js';
-import { CONTINUE, FINISH_ASYNC, JazminWriter } from './writer.js';
+import { CHUNK_MAP, CONTINUE, FINISH_ASYNC, JazminWriter } from './writer.js';
 
 /** Marks the refusal of rows that would break a sorted table's order (internal: applyChanges rewrites instead). */
 export const SORT_ORDER = Symbol('jazmin.sortOrder');
@@ -223,6 +223,7 @@ function startAppend(path, options, calls, atClash) {
       shapes: addShapes,
       ...(locks !== undefined ? { locks } : {}),
       [CONTINUE]: { ...state, deleted: [...allDeleted], grown, shapeTables },
+      [CHUNK_MAP]: options[CHUNK_MAP],
     });
     try {
       writer.writeRows(incoming);

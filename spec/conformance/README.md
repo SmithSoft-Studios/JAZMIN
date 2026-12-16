@@ -30,7 +30,7 @@ An implementation claims levels. It passes a level when it passes every case in 
 | `plain` | Files with no key: layout, sections, both codecs, every type, chunks, nested columns, several tables, appended and deleted rows, damaged files | 4, 5, 6.1-6.7, 11, 12 |
 | `query` | Filters: every operator, counts, paging, filters on lists and objects, filters a reader must refuse | 8, 9 |
 | `encrypted` | Files with a key or a password; what does not open them | 7.1-7.5 |
-| `shared` | Access-controlled files: the owner key, and access keys that see some partitions and column groups; a key that expires, read at a given time; an online key with its unlock token; what does not open them. **First part:** masked columns, read once their locks are opened. Submission keys are to come | 7.6, 7.6.8, 7.7 |
+| `shared` | Access-controlled files: the owner key, and access keys that see some partitions and column groups; a key that expires, read at a given time; an online key with its unlock token; what does not open them; an owner's chunk map that is wrong. **First part:** masked columns, read once their locks are opened. Submission keys are to come | 7.6, 7.6.8, 7.7 |
 | `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. The package settings, what viewers may do with a file, the saved export shapes a key can use, and an export shape run to JSON and to XML, with its links to other tables. Files behind locks: opened by a password, by an unlock token, by both, and by the owner key | 6.8, 6.8.1, 10.1, 10.3, 10.4 |
 | `signed` | Publisher signatures: what a reader concludes about each file of `fixtures/publisher`, as its `expected.json` says, with no key and with each of the file's keys; keys that do not read the facts; a revocation list, an online status answer, or neither; other roots than the test root, and none | 6.9 |
 
@@ -272,6 +272,27 @@ over-read or another kind of error.
 - Where the damage is met by reading every row, the case expects `{ "error": "format" }`.
 - Where it is not (the damage sits in an index or in statistics that a plain read does not use), the case expects
   `{ "errorIfAny": "format" }`: a reader that notices and a reader that does not are both right.
+
+## Files whose chunk map is wrong
+
+`cases/shared/chunk-map.json` reads the files of `fixtures/chunk-map`. Each holds the rows of
+`fixtures/js-many-partitions-access.jzm` and an owner's chunk map (spec 7.6.5) that is wrong in one way:
+
+| File | Its map |
+|---|---|
+| `wrong-partition.jzm` | Names each chunk of the first write in another chunk's partition |
+| `wrong-rows.jzm` | Has the right number of chunks and rows, with each odd chunk's rows counted in the chunk before it |
+| `short.jzm` | Does not cover the table: the last chunk is missing |
+| `long.jzm` | Covers one chunk more than the table has |
+| `unknown-partition.jzm` | Names one chunk (the row with id 42) in a partition the table does not have |
+| `unlisted-partition.jzm` | Names the last appended chunk in a partition its section does not list |
+
+Every other section is what a writer writes, so the files are signed and open. The map only says where to look: each
+case lists the files whose map is right first, and expects the same result from all of them. The table is partitioned
+by `id`, so a filter on `id` names its partitions and needs no map; the cases that make an owner use the map look
+rows up by another indexed column (`name`, `joined`, `country`) or by row number. An access key never reads the map.
+
+The files are written by `js/scripts/make-chunk-map-fixtures.mjs` (with `--check`: checks the ones that are there).
 
 ## Adding an implementation
 

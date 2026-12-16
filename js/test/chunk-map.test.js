@@ -5,6 +5,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { JazminKey, append, compact, open, write } from '../src/index.js';
 import { CHUNK_MAP } from '../src/writer.js';
+import { FIXTURES, RIGHT_MAP, assertWrongMap, wrongMapFile } from './chunk-map-helpers.js';
+import { WRONG_CHUNK_MAPS } from './fixture-helpers.js';
 
 // The owner's chunk map (spec 7.6.5): in a shared file, an owner's index lookup reads only the chunk directories of the
 // partitions holding its rows, not every partition's. Files without a map (written before it) read as before.
@@ -159,5 +161,30 @@ test('chunk map: an append to a sorted shared file checks the order against the 
     } finally {
       reader.close();
     }
+  }
+});
+
+// spec/fixtures/chunk-map: files whose map is wrong (scripts/make-chunk-map-fixtures.mjs). The conformance suite reads
+// their rows in every library (shared/chunk-map); here, that each committed file still holds the wrong map it is named
+// after, and that the reader found it wrong: a lookup reads every partition's chunk directory, as without a map.
+test('chunk map: each fixture with a wrong map holds that map, and a lookup of a row it misplaces reads every partition', () => {
+  const key = JSON.parse(fs.readFileSync(path.join(FIXTURES, 'keys.json'), 'utf8')).key;
+  const name = (id) => `Person ${id} ${['Johnson', 'Smith', 'Ndlovu', 'Zoë 👋'][id % 4]}`; // the table is partitioned by id: a filter on id needs no map
+  const bytes = (file, id) => {
+    const reader = open(file, { key });
+    try {
+      const { bytesRead } = reader.explain({ name: name(id) }, { analyze: true });
+      assert.deepEqual([...reader.find({ name: name(id) })].map((r) => r.id), [id], `${file}: id ${id}`);
+      return bytesRead;
+    } finally {
+      reader.close();
+    }
+  };
+  const right = path.join(FIXTURES, RIGHT_MAP);
+  for (const [name, change] of Object.entries(WRONG_CHUNK_MAPS)) {
+    assertWrongMap(name, key);
+    const id = change.base ? 42 : 119; // a row whose chunk the file's map misplaces or leaves out
+    const wrong = bytes(wrongMapFile(name), id);
+    assert.ok(wrong > bytes(right, id) * 2, `${name}: ${wrong} bytes read, ${bytes(right, id)} with the right map`);
   }
 });

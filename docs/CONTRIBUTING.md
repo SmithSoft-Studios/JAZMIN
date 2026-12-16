@@ -34,6 +34,7 @@ npm run test:viewer            # the viewer in every browser found (Safari: run 
 npm run test:viewer -- --browser ios   # Safari in the iPhone simulator (a Mac with Xcode; boot a simulator first)
 node scripts/build-browser.mjs # after changing js/browser/src: writes jazmin-browser.js, the core and its add-ons
 node scripts/make-conformance.mjs   # after changing the suite's cases: writes spec/conformance (see below)
+node scripts/make-chunk-map-fixtures.mjs --check   # spec/fixtures/chunk-map: each file still holds its wrong chunk map
 node examples/quickstart.mjs
 
 # .NET (in dotnet/)

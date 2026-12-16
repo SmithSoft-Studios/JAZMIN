@@ -1499,7 +1499,11 @@ covers the whole file.
     count or total row count differs from the table's. A map only says
     where to look: readers MUST check the chunk directories they then read
     against it, and on any difference read every partition's directory
-    instead.
+    instead. A chunk the map puts in a partition the table does not have,
+    or in one its section does not list, is such a difference. A map that
+    is wrong is not an error and never changes what a query returns: the
+    rows, the counts and the errors are those of the same file without a
+    map.
   - **Files without a map** remain valid; readers then read every
     partition's chunk directory, as before.
 - The owner directory (`owner`, UTF-8 JSON) holds `{ "partitions": [names],
@@ -2628,6 +2632,14 @@ indexes, embedded files) written by both reference implementations.
   file of several tables whose edited table was not first (or had another
   partition column or groups), a sender's allowed changes could be refused.
   Change files and files need no change.
+- **Since format 1.0, a clarification (7.6.5):** what a reader does with a
+  chunk map that is wrong. The text said to ignore a map whose chunk count
+  or row count differs from the table's and to check the chunk directories
+  against it; it did not say that a partition the table does not have, or
+  one the map's section does not list, is treated the same way, nor that a
+  wrong map is never an error and never changes what a query returns. The
+  three implementations already agreed (`spec/fixtures/chunk-map`, the
+  conformance cases `shared/chunk-map`). No file is affected.
 - **Since format 1.0, limits per key (7.9.1):** a grant's `edit`, in the owner
   directory and the access bundle; the document's settings stored as
   `package.editByKey` in a file with limits; the writer feature

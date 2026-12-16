@@ -124,6 +124,31 @@ export const PARTITION_VIEWS = [
   ['sally', () => true, []],
 ];
 
+/** A partition id no table has, as long as `id` (base64url): made up, the same on every run. */
+export const madeUpPartition = (id) => Buffer.alloc(Buffer.from(id, 'base64url').length, 0x5a).toString('base64url');
+
+/**
+ * spec/fixtures/chunk-map/*.jzm: js-many-partitions-access.jzm written again (the same rows, options, append and
+ * deletes) with an owner's chunk map (spec 7.6.5) that is wrong, one way per file. Every other section is as the
+ * writer writes it, so the file is signed and opens; a reader must give the rows it gives for the file whose map is
+ * right. `base` changes the map of the full write (chunks 0 to 99, one row and one partition each), `appended` the
+ * section of the chunks appended since (100 to 119). Each takes and returns { rowCounts, partitions, partitionOf }.
+ */
+export const WRONG_CHUNK_MAPS = {
+  // Each chunk of the full write is named in another chunk's partition: the chunk directories read do not hold it.
+  'wrong-partition': { base: (m) => ({ ...m, partitionOf: [...m.partitionOf].reverse() }) },
+  // The right number of chunks and of rows, but each odd chunk's rows are counted in the chunk before it.
+  'wrong-rows': { base: (m) => ({ ...m, rowCounts: m.rowCounts.map((n, o) => (o % 2 ? 0 : n + (m.rowCounts[o + 1] ?? 0))) }) },
+  // The map does not cover the table: its last chunk is missing.
+  short: { appended: (m) => ({ ...m, rowCounts: m.rowCounts.slice(0, -1), partitionOf: m.partitionOf.slice(0, -1) }) },
+  // The map covers a chunk more than the table has.
+  long: { appended: (m) => ({ ...m, rowCounts: [...m.rowCounts, 1], partitionOf: [...m.partitionOf, 0] }) },
+  // One chunk (42, which holds the row of id 42) is named in a partition the table does not have.
+  'unknown-partition': { base: (m) => ({ ...m, partitions: m.partitions.map((id, p) => (p === m.partitionOf[42] ? madeUpPartition(id) : id)) }) },
+  // The last appended chunk names a partition its section does not list.
+  'unlisted-partition': { appended: (m) => ({ ...m, partitionOf: [...m.partitionOf.slice(0, -1), m.partitions.length] }) },
+};
+
 /**
  * *-regrouped-access.jzm: the dataset written with the access fixture's options, chunkRows 64 and regroup (issue #275).
  * The order both writers store its rows in: rows held per partition (country), a partition's rows written once it holds
