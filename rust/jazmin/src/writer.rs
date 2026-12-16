@@ -1,9 +1,10 @@
 //! Writing a file (spec 4, 5.3, 6.1 to 6.4, 11.1): rows in, one chunk of them in memory at a time.
 //!
-//! This first writer makes a file with no key, of one table whose columns are scalars. Values are kept by column
-//! until a chunk is full, then encoded the way the specification allows that takes the fewest bytes (differences
-//! for numbers that run, scaled integers for floats with few digits, a dictionary for text that repeats), with the
-//! chunk's statistics, so that readers skip chunks a filter rules out.
+//! This writer makes a file with no key, of one table. Values are kept by column until a chunk is full, then
+//! encoded the way the specification allows that takes the fewest bytes (differences for numbers that run, scaled
+//! integers for floats with few digits, a dictionary for text that repeats), with the chunk's statistics, so that
+//! readers skip chunks a filter rules out. A list or an object keeps its parts in columns of their own (spec 5.4),
+//! with the statistics of each part.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -28,6 +29,11 @@ const DELTA: u8 = 1;
 const DICTIONARY: u8 = 2;
 const BITMAP: u8 = 3;
 const SCALED: u8 = 4;
+const NESTED: u8 = 5;
+/// How many levels of lists and objects a column may hold below it (spec 5.1).
+const MAX_NESTING_DEPTH: usize = 64;
+/// The reader feature of a file with a list or an object column (spec 12).
+const NESTED_COLUMNS: &str = "nested-columns";
 /// The most digits after the point a float is written with as a scaled integer; and the largest such integer.
 const MAX_WRITE_SCALE: usize = 15;
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
@@ -74,7 +80,7 @@ impl Default for WriteOptions {
     }
 }
 
-/// The values of one column of the chunk being gathered.
+/// The values of one column of the chunk being gathered, or of the items of a list or a field of an object.
 enum Values {
     Bool(Vec<bool>),
     /// `int` and `datetime`.
@@ -83,6 +89,13 @@ enum Values {
     /// `string`, `decimal` (its canonical text) and `json` (its text).
     Text(Vec<String>),
     Binary(Vec<Vec<u8>>),
+    /// The number of items of each list that is not null, and the items of them all, one after the other.
+    List {
+        lengths: Vec<i64>,
+        items: Box<Buffer>,
+    },
+    /// A buffer for each field, with an entry for each object that is not null.
+    Object(Vec<Buffer>),
 }
 
 /// The least and the greatest value of a column in a chunk (spec 6.4).
@@ -99,16 +112,31 @@ enum Bounds {
 struct Buffer {
     column_type: Type,
     values: Values,
-    /// One bit per row of the chunk, set for a null; and how many are set.
+    /// The entries so far, null or not: the chunk's rows for a column, the items of its lists for a list's items,
+    /// the objects that are not null for a field.
+    entries: usize,
+    /// One bit per entry, set for a null; and how many are set.
     nulls: Vec<u8>,
     null_count: u64,
     bounds: Bounds,
 }
 
 /// A column's statistics for the chunks written so far: per chunk, its nulls and its bounds in key form (empty for
-/// none).
+/// none). For a list or an object, also those of its leaves (spec 6.4).
 #[derive(Default)]
 struct ColumnLog {
+    nulls: Vec<u64>,
+    min: Vec<Vec<u8>>,
+    max: Vec<Vec<u8>>,
+    leaves: Vec<LeafLog>,
+}
+
+/// The statistics of a leaf of a nested column: a field or an item that is not a list or an object itself. `path`
+/// is the field positions that lead to it (a list's item adds none); `counts` its entries in each chunk.
+#[derive(Default)]
+struct LeafLog {
+    path: Vec<u64>,
+    counts: Vec<u64>,
     nulls: Vec<u64>,
     min: Vec<Vec<u8>>,
     max: Vec<Vec<u8>>,
@@ -287,34 +315,95 @@ fn text_order(a: &str, b: &str) -> Ordering {
     }
 }
 
+/// Writes an int stream's values the way that takes the fewest bytes (spec 5.3) and gives the encoding: differences,
+/// when they take fewer bytes and none overflows.
+fn put_ints(values: &[i64], body: &mut Vec<u8>) -> u8 {
+    let plain: usize = values.iter().map(|v| var_uint_size(zigzag(*v))).sum();
+    let mut delta = values.first().map_or(0, |v| var_uint_size(zigzag(*v)));
+    let mut fits = values.len() > 1;
+    for pair in values.windows(2) {
+        match pair[1].checked_sub(pair[0]) {
+            Some(d) => delta += var_uint_size(zigzag(d)),
+            None => {
+                fits = false;
+                break;
+            }
+        }
+    }
+    if fits && delta < plain {
+        let mut previous = 0i64;
+        for v in values {
+            put_var_int(body, v - previous);
+            previous = *v;
+        }
+        DELTA
+    } else {
+        for v in values {
+            put_var_int(body, *v);
+        }
+        PLAIN
+    }
+}
+
 impl Buffer {
-    fn new(column_type: Type) -> Buffer {
+    fn new(column: &Column) -> Buffer {
         Buffer {
-            column_type,
-            values: match column_type {
+            column_type: column.column_type,
+            values: match column.column_type {
                 Type::Bool => Values::Bool(Vec::new()),
                 Type::Int | Type::DateTime => Values::Int(Vec::new()),
                 Type::Float => Values::Float(Vec::new()),
                 Type::Binary => Values::Binary(Vec::new()),
+                Type::List => Values::List {
+                    lengths: Vec::new(),
+                    // `Writer::new` lets no list through without its item.
+                    items: Box::new(column.item.as_deref().map_or_else(|| Buffer::new(column), Buffer::new)),
+                },
+                Type::Object => Values::Object(column.fields.iter().map(Buffer::new).collect()),
                 _ => Values::Text(Vec::new()),
             },
+            entries: 0,
             nulls: Vec::new(),
             null_count: 0,
             bounds: Bounds::None,
         }
     }
 
-    /// Adds the value of row `row` of the chunk, which [`check`] passed. Gives about the bytes it will take.
-    fn add(&mut self, row: usize, value: Value) -> usize {
-        if row.is_multiple_of(8) {
+    /// The statistics of the leaves inside a list or an object, depth first (spec 6.4): the entries of each, its
+    /// nulls and its bounds. In the order of [`leaf_paths`].
+    fn leaves(&self, into: &mut Vec<(u64, u64, Vec<u8>, Vec<u8>)>) {
+        let mut one = |part: &Buffer| match part.values {
+            Values::List { .. } | Values::Object(_) => part.leaves(into),
+            _ => {
+                let (min, max) = part.bounds();
+                into.push((part.entries as u64, part.null_count, min, max));
+            }
+        };
+        match &self.values {
+            Values::List { items, .. } => one(items),
+            Values::Object(fields) => fields.iter().for_each(one),
+            _ => {}
+        }
+    }
+
+    /// Adds the next entry, which [`check`] passed. Gives about the bytes it will take.
+    fn add(&mut self, value: Value) -> usize {
+        let entry = self.entries;
+        self.entries += 1;
+        if entry.is_multiple_of(8) {
             self.nulls.push(0);
         }
         match (value, &mut self.values) {
             (Value::Null, _) => {
-                self.nulls[row / 8] |= 1 << (row % 8);
+                self.nulls[entry / 8] |= 1 << (entry % 8);
                 self.null_count += 1;
                 0
             }
+            (Value::List(list), Values::List { lengths, items }) => {
+                lengths.push(list.len() as i64);
+                1 + list.into_iter().map(|item| items.add(item)).sum::<usize>()
+            }
+            (Value::Object(values), Values::Object(fields)) => fields.iter_mut().zip(values).map(|(field, value)| field.add(value)).sum(),
             (Value::Bool(v), Values::Bool(values)) => {
                 self.bounds = match self.bounds {
                     Bounds::Bool(min, max) => Bounds::Bool(min & v, max | v),
@@ -432,11 +521,32 @@ impl Buffer {
         (min, max)
     }
 
-    /// Writes the column's stream for `rows` rows (spec 5.3): its length, flags, the null bitmap when a row is
-    /// null, then the values that are not null, in the encoding that takes the fewest bytes. The buffer is emptied.
-    fn encode(&mut self, rows: usize, out: &mut Vec<u8>, body: &mut Vec<u8>) {
+    /// Writes the stream of the entries (spec 5.3): its length, flags, the null bitmap when an entry is null, then
+    /// the values that are not null, in the encoding that takes the fewest bytes. A list's or an object's values
+    /// are the streams of its parts (spec 5.4). The buffer is emptied. `body` is room to work in.
+    fn encode(&mut self, out: &mut Vec<u8>, body: &mut Vec<u8>) {
+        let rows = self.entries;
+        // The streams of a list's or an object's parts: `body` is theirs to work in.
+        let mut parts = Vec::new();
         body.clear();
+        match &mut self.values {
+            Values::List { lengths, items } => {
+                let encoding = put_ints(lengths, body);
+                put_var_uint(&mut parts, (1 + body.len()) as u64);
+                parts.push(encoding);
+                parts.extend_from_slice(body);
+                items.encode(&mut parts, body);
+                lengths.clear();
+            }
+            Values::Object(fields) => {
+                for field in fields {
+                    field.encode(&mut parts, body);
+                }
+            }
+            _ => {}
+        }
         let encoding = match &self.values {
+            Values::List { .. } | Values::Object(_) => NESTED,
             Values::Bool(values) => {
                 body.resize(values.len().div_ceil(8), 0);
                 for (i, v) in values.iter().enumerate() {
@@ -446,39 +556,12 @@ impl Buffer {
                 }
                 BITMAP
             }
-            Values::Int(values) => {
-                // Differences, when they take fewer bytes and none overflows.
-                let plain: usize = values.iter().map(|v| var_uint_size(zigzag(*v))).sum();
-                let mut delta = values.first().map_or(0, |v| var_uint_size(zigzag(*v)));
-                let mut fits = values.len() > 1;
-                for pair in values.windows(2) {
-                    match pair[1].checked_sub(pair[0]) {
-                        Some(d) => delta += var_uint_size(zigzag(d)),
-                        None => {
-                            fits = false;
-                            break;
-                        }
-                    }
-                }
-                if fits && delta < plain {
-                    let mut previous = 0i64;
-                    for v in values {
-                        put_var_int(body, v - previous);
-                        previous = *v;
-                    }
-                    DELTA
-                } else {
-                    for v in values {
-                        put_var_int(body, *v);
-                    }
-                    PLAIN
-                }
-            }
+            Values::Int(values) => put_ints(values, body),
             Values::Float(values) => {
-                let parts: Vec<Option<(u8, i64)>> = values.iter().map(|v| scaled(*v)).collect();
-                let size: usize = parts.iter().map(|p| p.map_or(9, |(_, m)| 1 + var_uint_size(zigzag(m)))).sum();
+                let scaled: Vec<Option<(u8, i64)>> = values.iter().map(|v| scaled(*v)).collect();
+                let size: usize = scaled.iter().map(|p| p.map_or(9, |(_, m)| 1 + var_uint_size(zigzag(m)))).sum();
                 if size < values.len() * 8 {
-                    for (v, part) in values.iter().zip(&parts) {
+                    for (v, part) in values.iter().zip(&scaled) {
                         match part {
                             Some((s, m)) => {
                                 body.push(*s);
@@ -546,6 +629,7 @@ impl Buffer {
                 PLAIN
             }
         };
+        let body: &[u8] = if encoding == NESTED { &parts } else { body };
         let null_bytes = if self.null_count > 0 { rows.div_ceil(8) } else { 0 };
         put_var_uint(out, (1 + null_bytes + body.len()) as u64);
         out.push(encoding | if null_bytes > 0 { HAS_NULLS } else { 0 });
@@ -557,26 +641,118 @@ impl Buffer {
             Values::Float(values) => values.clear(),
             Values::Text(values) => values.clear(),
             Values::Binary(values) => values.clear(),
+            // Emptied as their streams were written.
+            Values::List { .. } | Values::Object(_) => {}
         }
+        self.entries = 0;
         self.nulls.clear();
         self.null_count = 0;
         self.bounds = Bounds::None;
     }
 }
 
-/// Whether a value may be written in a column: an error that names the column otherwise.
+/// Whether a column, a list's item or an object's field is one this writer writes (spec 5.4, 6.2): a list with its
+/// item and an object with its fields, 64 levels below the column at most. `path` names it: `staff[].name`.
+fn check_definition(column: &Column, path: &str, depth: usize) -> Result<()> {
+    let wrong = |what: &str| Err(invalid(format!("Column '{path}': {what}")));
+    if depth > MAX_NESTING_DEPTH {
+        return wrong(&format!("lists and objects are nested more than {MAX_NESTING_DEPTH} levels deep"));
+    }
+    if column.attributes.as_ref().is_some_and(|attributes| attributes.as_object().is_none()) {
+        return wrong("attributes must be a JSON object");
+    }
+    match (column.column_type, &column.item, column.fields.is_empty()) {
+        (Type::List, Some(item), true) => check_definition(item, &format!("{path}[]"), depth + 1),
+        (Type::List, None, _) => wrong("a list needs its item"),
+        (Type::List, _, false) => wrong("a list has no fields"),
+        (Type::Object, None, false) => {
+            for (i, field) in column.fields.iter().enumerate() {
+                if field.name.is_empty() {
+                    return wrong("every field needs a non-empty name");
+                }
+                let path = format!("{path}.{}", field.name);
+                if column.fields[..i].iter().any(|other| other.name == field.name) {
+                    return Err(invalid(format!("Column '{path}': the field is there twice")));
+                }
+                check_definition(field, &path, depth + 1)?;
+            }
+            Ok(())
+        }
+        (Type::Object, Some(_), _) => wrong("an object has no item"),
+        (Type::Object, None, true) => wrong("an object needs at least one field"),
+        (_, Some(_), _) => wrong("only a list has an item"),
+        (_, None, false) => wrong("only an object has fields"),
+        (_, None, true) => Ok(()),
+    }
+}
+
+/// The paths of the leaves inside a list or an object, depth first (spec 6.4): the field positions that lead to
+/// each. In the order of [`Buffer::leaves`].
+fn leaf_paths(column: &Column, path: &mut Vec<u64>, into: &mut Vec<Vec<u64>>) {
+    let mut one = |part: &Column, path: &mut Vec<u64>| match part.column_type {
+        Type::List | Type::Object => leaf_paths(part, path, into),
+        _ => into.push(path.clone()),
+    };
+    if let Some(item) = &column.item {
+        one(item, path);
+    }
+    for (position, field) in column.fields.iter().enumerate() {
+        path.push(position as u64);
+        one(field, path);
+        path.pop();
+    }
+}
+
+/// Whether a value may be written in a column: an error that names the column otherwise, and the item or field
+/// inside it (`staff[].name`).
 fn check(column: &Column, value: &Value) -> Result<()> {
-    let wrong = |what: &str| invalid(format!("Column '{}': {what}", column.name));
+    check_part(column, value).map_err(|(mut path, what)| {
+        path.reverse();
+        invalid(format!("Column '{}{}': {what}", column.name, path.concat()))
+    })
+}
+
+/// [`check`] for a column, an item or a field. What is wrong comes with the steps to it from here, innermost first.
+fn check_part(column: &Column, value: &Value) -> std::result::Result<(), (Vec<String>, String)> {
+    let wrong = |what: &str| Err((Vec::new(), what.to_string()));
     match (column.column_type, value) {
-        (_, Value::Null) if column.nullable => Ok(()),
-        (_, Value::Null) => Err(wrong("null in a column that cannot be null")),
+        (_, Value::Null) if column.nullable => return Ok(()),
+        (_, Value::Null) => return wrong("null in a column that cannot be null"),
+        (Type::List, Value::List(items)) => {
+            let Some(item) = &column.item else {
+                return wrong("a list needs its item");
+            };
+            for value in items {
+                check_part(item, value).map_err(|(mut path, what)| {
+                    path.push("[]".into());
+                    (path, what)
+                })?;
+            }
+            return Ok(());
+        }
+        (Type::Object, Value::Object(values)) => {
+            if values.len() != column.fields.len() {
+                return wrong(&format!("an object of {} fields has {} values", column.fields.len(), values.len()));
+            }
+            for (field, value) in column.fields.iter().zip(values) {
+                check_part(field, value).map_err(|(mut path, what)| {
+                    path.push(format!(".{}", field.name));
+                    (path, what)
+                })?;
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    match (column.column_type, value) {
         (Type::Bool, Value::Bool(_)) | (Type::Int, Value::Int(_)) | (Type::Float, Value::Float(_)) => Ok(()),
         (Type::String, Value::String(_)) | (Type::Binary, Value::Binary(_)) | (Type::Json, Value::Json(_)) => Ok(()),
         (Type::DateTime, Value::DateTime(ms)) if (-MAX_DATE_MS..=MAX_DATE_MS).contains(ms) => Ok(()),
-        (Type::DateTime, Value::DateTime(_)) => Err(wrong("the datetime is out of range")),
+        (Type::DateTime, Value::DateTime(_)) => wrong("the datetime is out of range"),
         (Type::Decimal, Value::Decimal(text)) if is_decimal_text(text) => Ok(()),
-        (Type::Decimal, Value::Decimal(text)) => Err(wrong(&format!("'{text}' is not a decimal"))),
-        (column_type, _) => Err(wrong(&format!("the value is not a {}", column_type.name()))),
+        (Type::Decimal, Value::Decimal(text)) => wrong(&format!("'{text}' is not a decimal")),
+        (column_type @ (Type::Int | Type::Object), _) => wrong(&format!("the value is not an {}", column_type.name())),
+        (column_type, _) => wrong(&format!("the value is not a {}", column_type.name())),
     }
 }
 
@@ -637,8 +813,8 @@ fn differences(values: impl Iterator<Item = u64>) -> impl Iterator<Item = u64> {
 }
 
 impl<W: Write> Writer<W> {
-    /// Starts a file of one table with these columns. A column is a scalar: lists and objects are
-    /// [`Error::Unsupported`] in this version. A column's name is not empty and not another column's.
+    /// Starts a file of one table with these columns. A column's name is not empty and not another column's; a
+    /// list has its item and an object its fields, at most 64 levels below the column.
     pub fn new(out: W, columns: Vec<Column>, options: &WriteOptions) -> Result<Writer<W>> {
         if columns.is_empty() {
             return Err(invalid("At least one column is required"));
@@ -650,15 +826,7 @@ impl<W: Write> Writer<W> {
             if columns[..i].iter().any(|other| other.name == column.name) {
                 return Err(invalid(format!("Duplicate column '{}'", column.name)));
             }
-            if matches!(column.column_type, Type::List | Type::Object) {
-                return Err(Error::Unsupported(format!(
-                    "Column '{}': this version writes no list or object columns",
-                    column.name
-                )));
-            }
-            if column.attributes.as_ref().is_some_and(|attributes| attributes.as_object().is_none()) {
-                return Err(invalid(format!("Column '{}': attributes must be a JSON object", column.name)));
-            }
+            check_definition(column, &column.name, 0)?;
         }
         if options.chunk_rows < 1 || options.chunk_rows > u32::MAX as usize {
             return Err(invalid("chunk_rows must be a positive integer"));
@@ -672,8 +840,18 @@ impl<W: Write> Writer<W> {
         let mut writer = Writer {
             out,
             position: 0,
-            buffers: columns.iter().map(|column| Buffer::new(column.column_type)).collect(),
-            log: columns.iter().map(|_| ColumnLog::default()).collect(),
+            buffers: columns.iter().map(Buffer::new).collect(),
+            log: columns
+                .iter()
+                .map(|column| {
+                    let mut paths = Vec::new();
+                    leaf_paths(column, &mut Vec::new(), &mut paths);
+                    ColumnLog {
+                        leaves: paths.into_iter().map(|path| LeafLog { path, ..LeafLog::default() }).collect(),
+                        ..ColumnLog::default()
+                    }
+                })
+                .collect(),
             columns,
             options: options.clone(),
             chunk_rows: 0,
@@ -749,7 +927,7 @@ impl<W: Write> Writer<W> {
             check(column, value)?;
         }
         for (buffer, value) in self.buffers.iter_mut().zip(row) {
-            self.chunk_bytes += buffer.add(self.chunk_rows, value);
+            self.chunk_bytes += buffer.add(value);
         }
         self.chunk_rows += 1;
         self.rows += 1;
@@ -765,12 +943,22 @@ impl<W: Write> Writer<W> {
         }
         let rows = self.chunk_rows;
         let (mut raw, mut body) = (Vec::with_capacity(self.chunk_bytes), Vec::new());
+        let mut leaves = Vec::new();
         for (buffer, log) in self.buffers.iter_mut().zip(&mut self.log) {
             let (min, max) = buffer.bounds();
             log.nulls.push(buffer.null_count);
             log.min.push(min);
             log.max.push(max);
-            buffer.encode(rows, &mut raw, &mut body);
+            if !log.leaves.is_empty() {
+                buffer.leaves(&mut leaves);
+                for (leaf, (count, nulls, min, max)) in log.leaves.iter_mut().zip(leaves.drain(..)) {
+                    leaf.counts.push(count);
+                    leaf.nulls.push(nulls);
+                    leaf.min.push(min);
+                    leaf.max.push(max);
+                }
+            }
+            buffer.encode(&mut raw, &mut body);
         }
         let (offset, length) = self.section(&raw, self.options.codec)?;
         self.chunks.push(ChunkEntry {
@@ -806,6 +994,19 @@ impl<W: Write> Writer<W> {
                 for bound in &log.max {
                     column.always(3, bound);
                 }
+                for leaf in &log.leaves {
+                    let mut message = Message::default();
+                    message.packed(1, leaf.path.iter().copied());
+                    message.packed(2, leaf.counts.iter().copied());
+                    message.packed(3, leaf.nulls.iter().copied());
+                    for bound in &leaf.min {
+                        message.always(4, bound);
+                    }
+                    for bound in &leaf.max {
+                        message.always(5, bound);
+                    }
+                    column.always(4, &message.0);
+                }
                 let mut statistics = Message::default();
                 statistics.always(1, &column.0);
                 blocks.push(self.catalog_section(&statistics.0)?);
@@ -830,16 +1031,7 @@ impl<W: Write> Writer<W> {
         let mut group = Message::default();
         group.bytes(1, b"*");
         for (position, column) in self.columns.iter().enumerate() {
-            let mut definition = Message::default();
-            definition.uint(1, position as u64);
-            definition.bytes(2, column.name.as_bytes());
-            definition.uint(3, type_id(column.column_type));
-            definition.uint(4, u64::from(!column.nullable));
-            definition.bytes(5, column.description.as_deref().unwrap_or("").as_bytes());
-            if let Some(attributes) = &column.attributes {
-                definition.bytes(6, attributes.to_string().as_bytes());
-            }
-            group.always(2, &definition.0);
+            group.always(2, &definition(column, position).0);
         }
         let mut table = Message::default();
         table.uint(2, self.columns.len() as u64);
@@ -857,6 +1049,9 @@ impl<W: Write> Writer<W> {
         };
         let metadata = self.options.metadata.as_ref().map_or_else(|| "{}".to_string(), Json::to_string);
         let mut header = Message::default();
+        if self.columns.iter().any(|column| matches!(column.column_type, Type::List | Type::Object)) {
+            header.bytes(1, NESTED_COLUMNS.as_bytes());
+        }
         header.uint(3, created as u64);
         header.bytes(6, metadata.as_bytes());
         header.always(7, &table.0);
@@ -875,6 +1070,26 @@ impl<W: Write> Writer<W> {
         }
         Ok(self.out)
     }
+}
+
+/// A column's definition (spec 6.2), or that of a list's item or an object's field, with those inside it.
+fn definition(column: &Column, position: usize) -> Message {
+    let mut definition = Message::default();
+    definition.uint(1, position as u64);
+    definition.bytes(2, column.name.as_bytes());
+    definition.uint(3, type_id(column.column_type));
+    definition.uint(4, u64::from(!column.nullable));
+    definition.bytes(5, column.description.as_deref().unwrap_or("").as_bytes());
+    if let Some(attributes) = &column.attributes {
+        definition.bytes(6, attributes.to_string().as_bytes());
+    }
+    for (position, field) in column.fields.iter().enumerate() {
+        definition.always(8, &self::definition(field, position).0);
+    }
+    if let Some(item) = &column.item {
+        definition.always(9, &self::definition(item, 0).0);
+    }
+    definition
 }
 
 fn type_id(column_type: Type) -> u64 {

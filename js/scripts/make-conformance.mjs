@@ -70,6 +70,7 @@ const ids = (filter, options = {}) => ({ op: 'find', filter, select: ['id'], ...
 
 // ---- plain: files with no key ----
 
+const NESTED = [...both('nested'), 'rust-nested.jzm'];
 const PLAIN = [...both('plain'), 'browser-plain.jzm', 'rust-plain.jzm', ...both('brotli'), ...both('paged-compact')];
 
 group('plain', 'dataset', 'The shared dataset (fixtures/dataset.json) in files with no key: stored as it comes, with Brotli, written by '
@@ -130,10 +131,12 @@ group('plain', 'tables', 'Several tables in one file (spec 6.2): the dataset as 
 group('plain', 'nested', 'Lists and objects (spec 5.4), and fields added to them by a later append: rows written before read the '
   + 'new fields as null.', (add) => {
   add('describe', ['5.4', '12'], both('nested'), { op: 'describe' });
-  add('rows', ['5.4'], both('nested'), { op: 'rows' }, { rows: 'nested' });
-  add('get', ['5.4'], both('nested'), { op: 'get', row: 37 });
-  add('select-nested-columns', ['5.4'], both('nested'), { op: 'rows', select: ['head', 'grid'], offset: 20, limit: 4 });
-  add('verify', ['5.4', '4.3'], both('nested'), { op: 'verify' });
+  // Written by the Rust core (rust/jazmin, tests/writer.rs) from the rows of js-nested.jzm.
+  add('describe-rust', ['5.4', '12'], ['rust-nested.jzm'], { op: 'describe' });
+  add('rows', ['5.4'], NESTED, { op: 'rows' }, { rows: 'nested' });
+  add('get', ['5.4'], NESTED, { op: 'get', row: 37 });
+  add('select-nested-columns', ['5.4'], NESTED, { op: 'rows', select: ['head', 'grid'], offset: 20, limit: 4 });
+  add('verify', ['5.4', '4.3'], NESTED, { op: 'verify' });
   add('grown-describe', ['5.4', '11.2'], both('nested-grown'), { op: 'describe' });
   add('grown-rows', ['5.4', '11.2'], both('nested-grown'), { op: 'rows' }, { rows: 'nested-grown' });
   add('grown-verify', ['5.4', '4.3'], both('nested-grown'), { op: 'verify' });
@@ -279,7 +282,7 @@ group('query', 'appended', 'Filters on files that were appended to: deleted rows
 });
 
 group('query', 'nested', 'Filters on lists and objects (spec 9.2: any, all, match), with the ids fixtures/nested-filters.json lists.', (add) => {
-  nestedFilters.forEach((item, i) => add(`filter-${String(i + 1).padStart(2, '0')}`, ['5.4', '9.2', '9.3'], both('nested'), ids(item.filter), { ids: item.ids }));
+  nestedFilters.forEach((item, i) => add(`filter-${String(i + 1).padStart(2, '0')}`, ['5.4', '9.2', '9.3'], NESTED, ids(item.filter), { ids: item.ids }));
 });
 
 // ---- encrypted: files with a key or a password (spec 7.1-7.5) ----

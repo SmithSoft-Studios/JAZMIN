@@ -16,7 +16,7 @@ implementation runs against the shared fixtures.
 
 | Level | Cases | This crate |
 |---|---|---|
-| `plain`: files with no key, damaged files included | 68 | **passes all** |
+| `plain`: files with no key, damaged files included | 69 | **passes all** |
 | `query`: every filter operator | 148 | **passes all** |
 | `encrypted`: a key or a password | 23 | **passes all** |
 | `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire, masked columns, an owner's chunk map that is wrong | 151 | **passes all** |
@@ -196,17 +196,38 @@ differences, floats with few digits as scaled integers, text that repeats as a d
 each chunk's nulls, least and greatest value go in the statistics that let a reader pass over it. Sections are
 compressed with DEFLATE (`Codec::Deflate`, `level` 6) unless that makes them no smaller.
 
-This version writes a file with no key, of one table, whose columns are scalars. Not yet: lists and objects (a
-column of one is `Error::Unsupported`), indexes, a sort order, several tables, keys and passwords,
-access-controlled files, embedded files, appends and changes. The JavaScript and .NET libraries read what it writes:
-`spec/fixtures/rust-plain.jzm` is written by this crate's tests (`JAZMIN_WRITE_FIXTURES=1 cargo test --test writer`)
-and read by theirs, and by the conformance suite in all four.
+A column may be a list or an object (spec 5.4): a `Column` of `Type::List` with its `item`, or of `Type::Object`
+with its `fields`, to 64 levels below the column. Their values are `Value::List` (the items) and `Value::Object`
+(a value for each field, in the fields' order):
+
+```rust
+let tags = Column { item: Some(Box::new(column("item", Type::String, true))), ..column("tags", Type::List, true) };
+let head = Column { fields: vec![column("name", Type::String, false), tags], ..column("head", Type::Object, true) };
+let mut writer = Writer::new(file, vec![column("id", Type::Int, false), head], &WriteOptions::default())?;
+writer.write_row(vec![
+    Value::Int(1),
+    Value::Object(vec![Value::String("Thandi".into()), Value::List(vec![Value::String("lead".into())])]),
+])?;
+```
+
+The parts of a list or an object are kept in streams of their own, each encoded as a column of its type is, and
+the statistics of each part (the leaves of spec 6.4) are written, so that the JavaScript and .NET readers pass
+over chunks for a filter on a field inside. A value that is not as its column says names where: `Column
+'head.tags[]': the value is not a string`. A file with such a column lists the reader feature `nested-columns`.
+
+This version writes a file with no key, of one table. Not yet: indexes, a sort order, several tables, keys and
+passwords, access-controlled files, embedded files, appends and changes. The JavaScript and .NET libraries read
+what it writes: `spec/fixtures/rust-plain.jzm` and `rust-nested.jzm` (lists and objects) are written by this
+crate's tests (`JAZMIN_WRITE_FIXTURES=1 cargo test --test writer`) and read by theirs, and by the conformance
+suite in all four.
 
 `cargo run --release --example write_rows -- people.jzm 200000` writes that many rows, reads the file back and
 checks it whole. Measured that way, in Docker on one machine, five runs: 200,000 rows of 9 columns in 288 to 289 ms,
 with 5.9 to 6.2 MB of memory, a file of 2.82 MB. The JavaScript writer, the same rows, on one thread: 392 to 475 ms,
 136 to 137 MB, 3.05 MB. Without compression the core took 170 to 187 ms (14.4 MB); see TASKS H-36 for what the
-compression level does.
+compression level does. Rows of an id and a list of up to three objects (a name, a decimal, a boolean and a list
+of text), 200,000 of them, five runs: 246 to 252 ms, 5.8 to 6.1 MB, a file of 1.73 MB; the JavaScript writer, one
+thread: 401 to 440 ms, 138 to 157 MB, 1.77 MB. The JavaScript library reads the same rows from both files.
 
 ## Arrow
 

@@ -248,7 +248,10 @@ fn what_cannot_be_written_is_refused_and_names_its_column() {
         refused(vec![column("a", Type::Int, true), column("a", Type::Bool, true)], &defaults),
         ("validation", "Duplicate column 'a'".into())
     );
-    assert_eq!(refused(vec![column("tags", Type::List, true)], &defaults).0, "unsupported");
+    assert_eq!(
+        refused(vec![column("tags", Type::List, true)], &defaults),
+        ("validation", "Column 'tags': a list needs its item".into())
+    );
     assert_eq!(
         refused(
             columns.clone(),
@@ -282,7 +285,10 @@ fn what_cannot_be_written_is_refused_and_names_its_column() {
         refuse(vec![Value::Null, Value::Null, Value::Null]),
         "Column 'id': null in a column that cannot be null"
     );
-    assert_eq!(refuse(vec![Value::Float(1.0), Value::Null, Value::Null]), "Column 'id': the value is not a int");
+    assert_eq!(
+        refuse(vec![Value::Float(1.0), Value::Null, Value::Null]),
+        "Column 'id': the value is not an int"
+    );
     assert_eq!(
         refuse(vec![Value::Int(1), Value::DateTime(8_640_000_000_000_001), Value::Null]),
         "Column 'when': the datetime is out of range"
@@ -350,6 +356,289 @@ fn metadata_and_what_describes_a_column_are_kept() {
     assert_eq!(reader.table(None).unwrap().columns(), [amount]);
     assert_eq!(Some(reader.metadata()), options.metadata.as_ref());
     assert_eq!(reader.created(), 1_420_070_400_000);
+}
+
+fn list(name: &str, item: Column, nullable: bool) -> Column {
+    Column {
+        item: Some(Box::new(item)),
+        ..column(name, Type::List, nullable)
+    }
+}
+
+fn object(name: &str, fields: Vec<Column>, nullable: bool) -> Column {
+    Column {
+        fields,
+        ..column(name, Type::Object, nullable)
+    }
+}
+
+fn text(v: &str) -> Value {
+    Value::String(v.into())
+}
+
+/// The example of spec 5.4, byte for byte: a list of objects with a text and a list of text, in three rows.
+#[test]
+fn the_specifications_example_of_a_nested_column() {
+    let staff = list(
+        "staff",
+        object(
+            "item",
+            vec![column("name", Type::String, true), list("tags", column("item", Type::String, true), true)],
+            true,
+        ),
+        true,
+    );
+    let rows = vec![
+        vec![Value::List(vec![
+            Value::Object(vec![text("A"), Value::List(vec![text("x")])]),
+            Value::Object(vec![Value::Null, Value::List(vec![])]),
+        ])],
+        vec![Value::Null],
+        vec![Value::List(vec![])],
+    ];
+    let options = WriteOptions {
+        codec: Codec::None,
+        ..WriteOptions::default()
+    };
+    let file = write(std::slice::from_ref(&staff), &rows, &options);
+    let part: [u8; 24] = [
+        0x17, 0x15, 0x02, 0x03, 0x00, 0x04, 0x00, 0x10, 0x05, 0x04, 0x10, 0x02, 0x01, 0x41, 0x09, 0x05, 0x03, 0x00, 0x02, 0x00, 0x03, 0x00, 0x01, 0x78,
+    ];
+    assert!(file.windows(part.len()).any(|bytes| bytes == part), "the chunk part of spec 5.4");
+    let reader = Reader::open(file).unwrap();
+    let table = reader.table(None).unwrap();
+    assert_eq!(table.columns(), [staff]);
+    // A reader that does not know lists and objects must refuse the file (spec 12); one of scalars says nothing.
+    assert_eq!(reader.reader_features(), ["nested-columns"]);
+    let plain = write(&[column("id", Type::Int, false)], &[vec![Value::Int(1)]], &options);
+    assert!(Reader::open(plain).unwrap().reader_features().is_empty());
+    assert_eq!(table.rows(&Query::default()).unwrap().rows, rows);
+    assert_eq!(table.get(0).unwrap(), rows[0]);
+    reader.verify().unwrap();
+}
+
+/// Lists and objects of every type, inside each other, over many chunks: what is written is what is read.
+#[test]
+fn lists_and_objects_are_read_back_as_written() {
+    let columns = vec![
+        column("id", Type::Int, false),
+        list("numbers", column("item", Type::Int, false), false),
+        list("grid", list("item", column("item", Type::Float, true), true), true),
+        object(
+            "head",
+            vec![
+                column("name", Type::String, false),
+                column("since", Type::DateTime, true),
+                column("pay", Type::Decimal, true),
+                column("on", Type::Bool, true),
+                column("raw", Type::Binary, true),
+                column("more", Type::Json, true),
+                object(
+                    "at",
+                    vec![column("city", Type::String, true), list("codes", column("item", Type::Int, true), true)],
+                    true,
+                ),
+            ],
+            true,
+        ),
+    ];
+    let rows: Vec<Vec<Value>> = (0..300i64)
+        .map(|i| {
+            let numbers = Value::List((0..i % 5).map(|k| Value::Int(i * 10 + k)).collect());
+            let grid = match i % 7 {
+                0 => Value::Null,
+                1 => Value::List(vec![]),
+                _ => Value::List(
+                    (0..i % 3 + 1)
+                        .map(|r| {
+                            if (i + r) % 4 == 0 {
+                                Value::Null
+                            } else {
+                                Value::List((0..r + 1).map(|c| if c == 2 { Value::Null } else { Value::Float(c as f64 / 4.0) }).collect())
+                            }
+                        })
+                        .collect(),
+                ),
+            };
+            let head = if i % 11 == 0 {
+                Value::Null
+            } else {
+                Value::Object(vec![
+                    text(["Ann", "Bob", "Zoë 👋"][i as usize % 3]),
+                    if i % 4 == 0 {
+                        Value::Null
+                    } else {
+                        Value::DateTime(1_420_070_400_000 + i * 86_400_000)
+                    },
+                    if i % 5 == 0 {
+                        Value::Null
+                    } else {
+                        Value::Decimal(format!("{}.{:02}", i * 3, i % 100))
+                    },
+                    if i % 6 == 0 { Value::Null } else { Value::Bool(i % 2 == 0) },
+                    if i % 9 == 0 {
+                        Value::Null
+                    } else {
+                        Value::Binary(vec![i as u8; (i % 4) as usize])
+                    },
+                    if i % 8 == 0 {
+                        Value::Null
+                    } else {
+                        Value::Json(Json::parse(&format!(r#"{{"n":{i},"l":[1,null]}}"#)).unwrap())
+                    },
+                    if i % 3 == 0 {
+                        Value::Null
+                    } else {
+                        Value::Object(vec![
+                            if i % 2 == 0 { Value::Null } else { text(["Durban", "Paarl"][i as usize % 2]) },
+                            if i % 10 == 1 {
+                                Value::Null
+                            } else {
+                                Value::List((0..i % 4).map(|k| if k == 1 { Value::Null } else { Value::Int(k - 2) }).collect())
+                            },
+                        ])
+                    },
+                ])
+            };
+            vec![Value::Int(i), numbers, grid, head]
+        })
+        .collect();
+    for (chunk_rows, codec) in [(4096, Codec::Deflate), (7, Codec::None), (1, Codec::Deflate)] {
+        let options = WriteOptions {
+            chunk_rows,
+            codec,
+            ..WriteOptions::default()
+        };
+        let reader = Reader::open(write(&columns, &rows, &options)).unwrap();
+        let table = reader.table(None).unwrap();
+        assert_eq!(table.columns(), columns);
+        assert_eq!(table.rows(&Query::default()).unwrap().rows, rows, "chunks of {chunk_rows}");
+        assert_eq!(table.get(299).unwrap(), rows[299]);
+        // A filter on a scalar column still passes over chunks, beside nested columns.
+        let found = table.rows(&query(r#"{"id":{"gte":290}}"#)).unwrap();
+        assert_eq!(found.rows, rows[290..]);
+        reader.verify().unwrap();
+    }
+    // Lists that grow by one: their lengths are kept as differences.
+    let long = [list("long", column("item", Type::Bool, false), false)];
+    let rows: Vec<Vec<Value>> = (0..40)
+        .map(|i| vec![Value::List((0..100 + i).map(|k| Value::Bool(k % 3 == 0)).collect())])
+        .collect();
+    let reader = Reader::open(write(&long, &rows, &WriteOptions::default())).unwrap();
+    assert_eq!(reader.table(None).unwrap().rows(&Query::default()).unwrap().rows, rows);
+    // A table with no rows, and one whose lists and objects are all null or empty.
+    let reader = Reader::open(write(&columns[2..], &[], &WriteOptions::default())).unwrap();
+    assert_eq!(reader.table(None).unwrap().columns(), &columns[2..]);
+    let empty = vec![vec![Value::Null, Value::Null], vec![Value::List(vec![]), Value::Null]];
+    let reader = Reader::open(write(&columns[2..], &empty, &WriteOptions::default())).unwrap();
+    assert_eq!(reader.table(None).unwrap().rows(&Query::default()).unwrap().rows, empty);
+}
+
+#[test]
+fn a_list_or_object_that_is_not_as_its_column_says_is_refused() {
+    let new = |column: Column| Writer::new(Vec::new(), vec![column], &WriteOptions::default());
+    let refused = |column: Column, what: &str| match new(column) {
+        Err(Error::Validation(message)) => assert!(message.contains(what), "{message}"),
+        other => panic!("{what}: {:?}", other.map(|_| ())),
+    };
+    refused(column("a", Type::List, true), "a list needs its item");
+    refused(column("a", Type::Object, true), "an object needs at least one field");
+    refused(
+        Column {
+            fields: vec![column("x", Type::Int, true)],
+            ..list("a", column("item", Type::Int, true), true)
+        },
+        "a list has no fields",
+    );
+    refused(
+        Column {
+            item: Some(Box::new(column("item", Type::Int, true))),
+            ..object("a", vec![column("x", Type::Int, true)], true)
+        },
+        "an object has no item",
+    );
+    refused(
+        Column {
+            item: Some(Box::new(column("item", Type::Int, true))),
+            ..column("a", Type::Int, true)
+        },
+        "only a list has an item",
+    );
+    refused(
+        Column {
+            fields: vec![column("x", Type::Int, true)],
+            ..column("a", Type::String, true)
+        },
+        "only an object has fields",
+    );
+    refused(object("a", vec![column("x", Type::Int, true), column("x", Type::String, true)], true), "'a.x'");
+    refused(object("a", vec![column("", Type::Int, true)], true), "non-empty name");
+    refused(list("a", object("item", vec![column("x", Type::List, true)], true), true), "'a[].x'");
+    let mut bad_attributes = column("x", Type::Int, true);
+    bad_attributes.attributes = Json::parse("[1]");
+    refused(object("a", vec![bad_attributes], true), "attributes");
+    // 64 levels below the column are written; one more is not (spec 5.1).
+    let deep = |levels: usize| (0..levels).fold(column("item", Type::Int, true), |inner, _| list("item", inner, true));
+    assert!(new(list("a", deep(63), true)).is_ok());
+    refused(list("a", deep(64), true), "more than 64 levels");
+
+    let columns = vec![
+        list("tags", column("item", Type::String, false), true),
+        object(
+            "head",
+            vec![column("name", Type::String, false), list("codes", column("item", Type::Int, true), true)],
+            false,
+        ),
+    ];
+    let good = vec![Value::List(vec![text("a")]), Value::Object(vec![text("Ann"), Value::Null])];
+    let mut writer = Writer::new(Vec::new(), columns.clone(), &WriteOptions::default()).unwrap();
+    let mut refused = |at: usize, value: Value, what: &str| {
+        let mut row = good.clone();
+        row[at] = value;
+        match writer.write_row(row) {
+            Err(Error::Validation(message)) => assert!(message.contains(what), "{message}"),
+            other => panic!("{what}: {other:?}"),
+        }
+    };
+    refused(0, text("a"), "Column 'tags': the value is not a list");
+    refused(0, Value::List(vec![text("a"), Value::Null]), "Column 'tags[]': null");
+    refused(0, Value::List(vec![Value::Int(1)]), "Column 'tags[]': the value is not a string");
+    refused(1, Value::Null, "Column 'head': null");
+    refused(1, Value::List(vec![]), "Column 'head': the value is not an object");
+    refused(1, Value::Object(vec![text("Ann")]), "Column 'head': an object of 2 fields has 1 values");
+    refused(1, Value::Object(vec![Value::Null, Value::Null]), "Column 'head.name': null");
+    refused(
+        1,
+        Value::Object(vec![text("Ann"), Value::List(vec![Value::Int(1), text("2")])]),
+        "Column 'head.codes[]': the value is not an int",
+    );
+    // A refused row leaves nothing behind: the rows around it are the file.
+    writer.write_row(good.clone()).unwrap();
+    assert_eq!(writer.row_count(), 1);
+    let reader = Reader::open(writer.finish().unwrap()).unwrap();
+    assert_eq!(reader.table(None).unwrap().rows(&Query::default()).unwrap().rows, [good]);
+}
+
+/// `spec/fixtures/rust-nested.jzm`: the rows of `nested.json` (as `js-nested.jzm` holds them), written by this
+/// writer. The JavaScript and .NET libraries read it in their own tests. `JAZMIN_WRITE_FIXTURES=1` writes it again.
+#[test]
+fn the_nested_fixture_that_the_other_libraries_read() {
+    let source = Reader::open_path(fixture("js-nested.jzm")).unwrap();
+    let table = source.table(None).unwrap();
+    let expected = table.rows(&Query::default()).unwrap();
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        let options = WriteOptions {
+            chunk_rows: 16,
+            metadata: Some(source.metadata().clone()),
+            ..WriteOptions::default()
+        };
+        std::fs::write(fixture("rust-nested.jzm"), write(table.columns(), &expected.rows, &options)).unwrap();
+    }
+    let reader = Reader::open_path(fixture("rust-nested.jzm")).unwrap();
+    let written = reader.table(None).unwrap();
+    assert_eq!(written.columns(), table.columns());
+    assert_eq!(written.rows(&Query::default()).unwrap().rows, expected.rows);
+    reader.verify().unwrap();
 }
 
 /// `spec/fixtures/rust-plain.jzm`: the rows of the shared dataset, written by this writer. The JavaScript and .NET
