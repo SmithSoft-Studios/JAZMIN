@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use crate::decimal;
 use crate::error::{Error, Result};
-use crate::export::{js_number, json_string, json_text, value_json};
+use crate::export::{js_number, json_string, json_text, value_json, value_xml, xml_escape};
 use crate::files::{text_order, SavedShape};
 use crate::filter::Filter;
 use crate::json::Json;
@@ -73,7 +73,43 @@ struct List {
     /// The `$sort` columns, each with whether it is descending.
     sort: Vec<(usize, bool)>,
     limit: Option<u64>,
+    /// `$xmlItem`: the name of each item's element in XML.
+    item_name: Rc<Name>,
     item: Node,
+}
+
+/// A member's or an item's name, in the forms it is written in. It is written for every row, so they are made once.
+struct Name {
+    /// As JSON text, with its quotes.
+    json: String,
+    /// As an XML element, its start and end tags. A name that is not an XML name, or that starts with `xml`, is
+    /// written as `<field name="...">` (spec 10.3).
+    open: String,
+    close: String,
+    /// The name has a character XML 1.0 cannot hold: writing it as XML is an error.
+    not_xml: bool,
+}
+
+impl Name {
+    fn new(name: &str) -> Rc<Name> {
+        let mut json = String::new();
+        json_string(&mut json, name);
+        let reserved = name.get(..3).is_some_and(|start| start.eq_ignore_ascii_case("xml"));
+        let (open, close, not_xml) = if xml_name(name) && !reserved {
+            (format!("<{name}>"), format!("</{name}>"), false)
+        } else {
+            let mut open = String::from("<field name=\"");
+            let fits = xml_escape(&mut open, name);
+            open.push_str("\">");
+            (open, String::from("</field>"), !fits)
+        };
+        Rc::new(Name { json, open, close, not_xml })
+    }
+
+    /// The name of a list's items: `$xmlItem`, which was checked, or `item`.
+    fn of_items(list: &Json) -> Rc<Name> {
+        Name::new(list.get("$xmlItem").and_then(Json::as_str).unwrap_or("item"))
+    }
 }
 
 /// A checked template. Columns are positions in the columns of the table the shape reads.
@@ -81,8 +117,8 @@ enum Node {
     Column(usize),
     Literal(Json),
     Meta(String),
-    /// The members in the shape's order, each with its name as JSON text: it is written for every row.
-    Object(Vec<(Rc<str>, Node)>),
+    /// The members in the shape's order.
+    Object(Vec<(Rc<Name>, Node)>),
     Aggregate(Op, Option<usize>),
     List(Box<List>),
     Link(Box<Link>),
@@ -270,6 +306,7 @@ impl Check<'_> {
                 group_by: None,
                 sort: Vec::new(),
                 limit: None,
+                item_name: Name::new("item"),
                 item: self.node(&linked, one, &child(if path.is_empty() { "shape" } else { path }, "$one"), false)?,
             },
             (None, Some(rows)) => {
@@ -280,6 +317,7 @@ impl Check<'_> {
                     group_by,
                     sort,
                     limit,
+                    item_name: Name::of_items(value),
                     item,
                 }
             }
@@ -309,9 +347,7 @@ impl Check<'_> {
         if special == 0 {
             let mut compiled = Vec::with_capacity(members.len());
             for (name, member) in members {
-                let mut quoted = String::new();
-                json_string(&mut quoted, name);
-                compiled.push((Rc::from(quoted), self.node(scope, member, &child(path, name), in_row)?));
+                compiled.push((Name::new(name), self.node(scope, member, &child(path, name), in_row)?));
             }
             return Ok(Node::Object(compiled));
         }
@@ -337,6 +373,7 @@ impl Check<'_> {
                 group_by,
                 sort,
                 limit,
+                item_name: Name::of_items(value),
                 item,
             })));
         }
@@ -663,67 +700,218 @@ struct Group {
     rows: Vec<Vec<Value>>,
 }
 
-/// JSON text as it is written: commas, names and, when pretty, line breaks and indents are added here.
+/// One object or list that is open.
+struct Frame {
+    /// Whether anything was written in it. In JSON a comma comes before the next value.
+    wrote: bool,
+    /// JSON: the bracket that ends it.
+    bracket: char,
+    /// XML: the element that is open.
+    element: Option<Rc<Name>>,
+    /// XML: for a list, the name of each item's element.
+    item: Option<Rc<Name>>,
+}
+
+/// A shape's output as it is written. JSON: commas, names and, when pretty, line breaks and indents are added
+/// here. XML (spec 10.4): an object's members are child elements, a list is an element whose items are child
+/// elements, other values are text, and a value that is null is left out; each element is on a line of its own,
+/// indented by two spaces for each element that is open.
 struct Sink<'w> {
     out: &'w mut dyn Write,
     buffer: String,
     pretty: bool,
-    /// For each open array or object: whether anything was written in it.
-    open: Vec<bool>,
-    /// The name of the member that comes next, as JSON text.
-    name: Option<Rc<str>>,
-    failed: Option<std::io::Error>,
+    /// XML, with the name of the root element; `None` for JSON.
+    root: Option<Rc<Name>>,
+    open: Vec<Frame>,
+    /// The name of the member that comes next.
+    name: Option<Rc<Name>>,
+    /// The first thing that went wrong: the output could not be written, or a value cannot be written as XML.
+    failed: Option<Error>,
+    /// XML: the text of one value, before it is escaped.
+    text: String,
 }
 
 const FLUSH: usize = 64 * 1024;
 
 impl Sink<'_> {
-    /// What comes before a value: a comma, a line break and indent, a member's name.
+    /// JSON: what comes before a value: a comma, a line break and indent, a member's name.
     fn before(&mut self) {
-        if let Some(wrote) = self.open.last_mut() {
-            if *wrote {
+        if self.buffer.len() >= FLUSH {
+            self.flush();
+        }
+        if let Some(frame) = self.open.last_mut() {
+            if frame.wrote {
                 self.buffer.push(',');
             }
-            *wrote = true;
+            frame.wrote = true;
             if self.pretty {
                 self.buffer.push('\n');
                 self.buffer.push_str(&"  ".repeat(self.open.len()));
             }
         }
         if let Some(name) = self.name.take() {
-            self.buffer.push_str(&name);
+            self.buffer.push_str(&name.json);
             self.buffer.push_str(if self.pretty { ": " } else { ":" });
         }
     }
 
-    fn start(&mut self, bracket: char) {
-        self.before();
-        self.buffer.push(bracket);
-        self.open.push(false);
+    /// XML: the indent and start tag of the element that comes next. It is the root, a member by its name, or an
+    /// item of the list that is open.
+    fn start_tag(&mut self) -> Rc<Name> {
+        let member = self.name.take();
+        let name = match self.open.last() {
+            None => self.root.clone(),
+            Some(frame) => member.or_else(|| frame.item.clone()),
+        };
+        let name = name.unwrap_or_else(|| Name::new("item"));
+        if name.not_xml {
+            self.fail_xml();
+        }
+        if self.buffer.len() >= FLUSH {
+            self.flush();
+        }
+        self.buffer.push_str(&"  ".repeat(self.open.len()));
+        self.buffer.push_str(&name.open);
+        name
     }
 
-    fn end(&mut self, bracket: char) {
-        let wrote = self.open.pop().unwrap_or(false);
-        if wrote && self.pretty {
+    fn start(&mut self, opens: char, bracket: char, item: Option<&Rc<Name>>) {
+        let element = if self.root.is_some() {
+            let name = self.start_tag();
             self.buffer.push('\n');
-            self.buffer.push_str(&"  ".repeat(self.open.len()));
+            Some(name)
+        } else {
+            self.before();
+            self.buffer.push(opens);
+            None
+        };
+        self.open.push(Frame {
+            wrote: false,
+            bracket,
+            element,
+            item: item.cloned(),
+        });
+    }
+
+    fn start_object(&mut self) {
+        self.start('{', '}', None);
+    }
+
+    /// A list, whose items are named `item` in XML.
+    fn start_list(&mut self, item: &Rc<Name>) {
+        self.start('[', ']', Some(item));
+    }
+
+    /// Ends the object or list that was started last.
+    fn end(&mut self) {
+        let Some(frame) = self.open.pop() else { return };
+        match &frame.element {
+            Some(name) => {
+                self.buffer.push_str(&"  ".repeat(self.open.len()));
+                self.buffer.push_str(&name.close);
+                self.buffer.push('\n');
+            }
+            None => {
+                if frame.wrote && self.pretty {
+                    self.buffer.push('\n');
+                    self.buffer.push_str(&"  ".repeat(self.open.len()));
+                }
+                self.buffer.push(frame.bracket);
+            }
         }
-        self.buffer.push(bracket);
         if self.buffer.len() >= FLUSH {
             self.flush();
         }
     }
 
-    /// The text buffer, ready for a value to be written to it.
+    /// JSON: the text buffer, ready for a value to be written to it.
     fn value(&mut self) -> &mut String {
         self.before();
         &mut self.buffer
     }
 
+    /// XML: the value whose text is in `text`, as an element.
+    fn element(&mut self) {
+        let text = std::mem::take(&mut self.text);
+        let name = self.start_tag();
+        if !xml_escape(&mut self.buffer, &text) {
+            self.fail_xml();
+        }
+        self.buffer.push_str(&name.close);
+        self.buffer.push('\n');
+        self.text = text;
+    }
+
+    /// A null: `null` in JSON, and nothing in XML.
+    fn null(&mut self) {
+        if self.root.is_some() {
+            self.name = None;
+        } else {
+            self.value().push_str("null");
+        }
+    }
+
+    /// A column's value (spec 10.1, 10.3).
+    fn column(&mut self, column: &Column, value: &Value) {
+        if self.root.is_none() {
+            value_json(self.value(), column, value);
+            return;
+        }
+        self.text.clear();
+        if value_xml(&mut self.text, column, value) {
+            self.element();
+        } else {
+            self.name = None;
+        }
+    }
+
+    /// A value the shape or the file's metadata gives. In XML a string is its text, and any other value its JSON.
+    fn constant(&mut self, value: &Json) {
+        if self.root.is_none() {
+            json_text(self.value(), value);
+            return;
+        }
+        self.text.clear();
+        match value {
+            Json::Null => {
+                self.name = None;
+                return;
+            }
+            Json::String(text) => self.text.push_str(text),
+            other => json_text(&mut self.text, other),
+        }
+        self.element();
+    }
+
+    /// A count, a sum, or a lowest or highest value of `column`.
+    fn aggregate(&mut self, aggregate: &Aggregate, column: Option<&Column>) {
+        if self.root.is_none() {
+            aggregate.json(self.value(), column);
+            return;
+        }
+        if let (Aggregate::Extreme(Some(value), _), Some(column)) = (aggregate, column) {
+            self.column(column, value);
+            return;
+        }
+        self.text.clear();
+        aggregate.json(&mut self.text, column);
+        if self.text == "null" {
+            self.name = None;
+        } else {
+            self.element();
+        }
+    }
+
+    fn fail_xml(&mut self) {
+        if self.failed.is_none() {
+            self.failed = Some(Error::Validation("Value contains characters that XML 1.0 cannot represent".into()));
+        }
+    }
+
     fn flush(&mut self) {
         if self.failed.is_none() {
             if let Err(error) = self.out.write_all(self.buffer.as_bytes()) {
-                self.failed = Some(error);
+                self.failed = Some(Error::Io(error));
             }
         }
         self.buffer.clear();
@@ -1029,7 +1217,7 @@ impl Run<'_> {
             }
             Some(_) => of_link.set(sink, &link.list.item, &set),
             None => {
-                sink.value().push_str("null");
+                sink.null();
                 Ok(())
             }
         }
@@ -1038,26 +1226,26 @@ impl Run<'_> {
     /// A literal or a metadata member; anything else here is null.
     fn constant(&self, sink: &mut Sink<'_>, node: &Node) {
         match node {
-            Node::Literal(value) => json_text(sink.value(), value),
+            Node::Literal(value) => sink.constant(value),
             Node::Meta(member) => match self.metadata.get(member) {
-                Some(value) => json_text(sink.value(), value),
-                None => sink.value().push_str("null"),
+                Some(value) => sink.constant(value),
+                None => sink.null(),
             },
-            _ => sink.value().push_str("null"),
+            _ => sink.null(),
         }
     }
 
     /// A template evaluated for one row: an item of a list without groups.
     fn row_item(&self, sink: &mut Sink<'_>, node: &Node, row: &Row<'_>) -> Result<()> {
         match node {
-            Node::Column(position) => value_json(sink.value(), &self.columns[*position], row.get(*position)),
+            Node::Column(position) => sink.column(&self.columns[*position], row.get(*position)),
             Node::Object(members) => {
-                sink.start('{');
+                sink.start_object();
                 for (name, member) in members {
                     sink.name = Some(name.clone());
                     self.row_item(sink, member, row)?;
                 }
-                sink.end('}');
+                sink.end();
             }
             Node::Link(link) => self.link(sink, link, Some(row))?,
             other => self.constant(sink, other),
@@ -1078,22 +1266,22 @@ impl Run<'_> {
         match node {
             Node::Column(position) => {
                 let value = first.map_or(&NULL, |row| row.get(*position));
-                value_json(sink.value(), &self.columns[*position], value);
+                sink.column(&self.columns[*position], value);
             }
             Node::Aggregate(_, column) => {
                 let column = column.map(|position| &self.columns[position]);
                 match aggregates.next() {
-                    Some(aggregate) => aggregate.json(sink.value(), column),
-                    None => sink.value().push_str("null"),
+                    Some(aggregate) => sink.aggregate(aggregate, column),
+                    None => sink.null(),
                 }
             }
             Node::Object(members) => {
-                sink.start('{');
+                sink.start_object();
                 for (name, member) in members {
                     sink.name = Some(name.clone());
                     self.set_item(sink, member, first, aggregates, set)?;
                 }
-                sink.end('}');
+                sink.end();
             }
             Node::List(list) => self.list(sink, list, set)?,
             Node::Link(link) => self.link(sink, link, first)?,
@@ -1136,12 +1324,12 @@ impl Run<'_> {
     }
 
     fn list(&self, sink: &mut Sink<'_>, list: &List, set: &Set<'_>) -> Result<()> {
-        sink.start('[');
+        sink.start_list(&list.item_name);
         match &list.group_by {
             None => self.rows(sink, list, set)?,
             Some(group_by) => self.groups(sink, list, group_by, set)?,
         }
-        sink.end(']');
+        sink.end();
         Ok(())
     }
 
@@ -1251,30 +1439,41 @@ impl Run<'_> {
     }
 }
 
-/// Runs a shape on a table and writes its JSON (spec 10.4). `columns` are the columns the key sees of the table,
-/// and `tables` the file's tables by name, opened with the same key, for links (empty for a shape without one).
-pub(crate) fn write_json(
+/// Runs a shape on a table and writes its JSON, or with `root` its XML under a root element of that name (spec
+/// 10.4). `columns` are the columns the key sees of the table, and `tables` the file's tables by name, opened with
+/// the same key, for links (empty for a shape without one).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write(
     table: &Table,
     columns: &[Column],
     metadata: &Json,
     shape: &Json,
     options: &ShapeOptions,
     tables: &[(String, Table)],
+    root: Option<&str>,
     out: &mut dyn Write,
 ) -> Result<()> {
+    let root = match root {
+        Some(name) if !xml_name(name) => return Err(Error::Validation(format!("'{name}' is not a valid XML element name"))),
+        Some(name) => Some(Name::new(name)),
+        None => None,
+    };
     let columns_of = |name: &str| tables.iter().find(|(table, _)| table == name).map(|(_, table)| table.columns());
     let node = compile(columns, shape, &columns_of)?;
     // The export's filter is checked before any row is read, as the shape is.
     if let Some(filter) = &options.filter {
         Filter::compile(filter, columns)?;
     }
+    let xml = root.is_some();
     let mut sink = Sink {
         out,
-        buffer: String::new(),
-        pretty: options.pretty,
+        buffer: String::from(if xml { "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" } else { "" }),
+        pretty: options.pretty && !xml,
+        root,
         open: Vec::new(),
         name: None,
         failed: None,
+        text: String::new(),
     };
     let links = RefCell::new(HashMap::new());
     let run = Run {
@@ -1286,14 +1485,11 @@ pub(crate) fn write_json(
     };
     run.read_links(&node)?;
     run.set(&mut sink, &node, &Set::Table(options.filter.clone()))?;
-    if options.pretty {
+    if sink.pretty {
         sink.buffer.push('\n');
     }
     sink.flush();
-    match sink.failed.take() {
-        Some(error) => Err(Error::Io(error)),
-        None => Ok(()),
-    }
+    sink.failed.take().map_or(Ok(()), Err)
 }
 
 /// Whether a shape has a link to another table, anywhere in it.

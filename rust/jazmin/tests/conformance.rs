@@ -234,6 +234,109 @@ fn number(n: u64) -> Json {
     Json::Number(n.to_string())
 }
 
+/// XML text in the form cases compare (README, "The XML of a shape"): the declaration and the whitespace between
+/// elements are dropped, an empty element is a start tag and an end tag, and text and attribute values are written
+/// with `&`, `<`, `>` and `"` escaped and no other character reference.
+fn comparable_xml(text: &str) -> String {
+    const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+    fn escaped(out: &mut String, text: &str) {
+        for c in text.chars() {
+            match c {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' => out.push_str("&quot;"),
+                c => out.push(c),
+            }
+        }
+    }
+    // Text with its references resolved, then escaped the one way.
+    fn encode(out: &mut String, mut rest: &str) {
+        while let Some(at) = rest.find('&') {
+            escaped(out, &rest[..at]);
+            let tail = &rest[at + 1..];
+            let reference = tail.find(';').map(|end| (&tail[..end], &tail[end + 1..]));
+            let resolved = reference.and_then(|(name, after)| {
+                let c = match name {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    _ => match name.strip_prefix("#x") {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok().and_then(char::from_u32),
+                        None => name.strip_prefix('#').and_then(|digits| digits.parse().ok()).and_then(char::from_u32),
+                    },
+                };
+                c.map(|c| (c, after))
+            });
+            match resolved {
+                Some((c, after)) => {
+                    escaped(out, c.encode_utf8(&mut [0; 4]));
+                    rest = after;
+                }
+                None => {
+                    out.push_str("&amp;");
+                    rest = tail;
+                }
+            }
+        }
+        escaped(out, rest);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        if !rest[..at].trim_matches(SPACE).is_empty() {
+            encode(&mut out, &rest[..at]);
+        }
+        // A tag ends at the first `>` that is not inside an attribute's quotes.
+        let tag = &rest[at..];
+        let mut quoted = false;
+        let end = tag.find(|c| {
+            quoted ^= c == '"';
+            c == '>' && !quoted
+        });
+        let end = end.unwrap_or(tag.len() - 1);
+        let (inner, after) = (&tag[1..end], &tag[end + 1..]);
+        rest = after;
+        if inner.starts_with('?') {
+            continue;
+        }
+        if let Some(name) = inner.strip_prefix('/') {
+            out.push_str(&format!("</{}>", name.trim_matches(SPACE)));
+            continue;
+        }
+        let (inner, empty) = match inner.strip_suffix('/') {
+            Some(inner) => (inner, true),
+            None => (inner, false),
+        };
+        let name_end = inner.find(SPACE).unwrap_or(inner.len());
+        let name = &inner[..name_end];
+        out.push('<');
+        out.push_str(name);
+        let mut attributes = &inner[name_end..];
+        while let Some(equals) = attributes.find('=') {
+            let value = &attributes[equals + 1..];
+            let Some(open) = value.find('"') else { break };
+            let Some(close) = value[open + 1..].find('"') else { break };
+            out.push(' ');
+            out.push_str(attributes[..equals].trim_matches(SPACE));
+            out.push_str("=\"");
+            encode(&mut out, &value[open + 1..open + 1 + close]);
+            out.push('"');
+            attributes = &value[open + close + 2..];
+        }
+        out.push('>');
+        if empty {
+            out.push_str(&format!("</{name}>"));
+        }
+    }
+    if !rest.trim_matches(SPACE).is_empty() {
+        encode(&mut out, rest);
+    }
+    out
+}
+
 /// JSON text in the form cases compare (README, "The text of a shape"): no whitespace between tokens. Strings and
 /// numbers stay as the library wrote them: it writes strings in the suite's one way already, and a case that shows
 /// otherwise should fail.
@@ -356,7 +459,16 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
                 pretty: action.get("pretty").and_then(Json::as_bool).unwrap_or(false),
             };
             // Text where a shape goes is the name of a saved shape, which reads the table it was saved for.
-            let json = match action.get("shape").expect("shape has a shape") {
+            let shape = action.get("shape").expect("shape has a shape");
+            if action.get("format").and_then(Json::as_str) == Some("xml") {
+                let root = action.get("root").and_then(Json::as_str).unwrap_or("export");
+                let xml = match shape {
+                    Json::String(name) => reader.saved_shape_xml(name, &options, root)?,
+                    shape => table.shape_xml(shape, &options, root)?,
+                };
+                return Ok(result("xml", text(&comparable_xml(&xml))));
+            }
+            let json = match shape {
                 Json::String(name) => reader.saved_shape_json(name, &options)?,
                 shape => table.shape_json(shape, &options)?,
             };

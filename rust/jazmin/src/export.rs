@@ -98,6 +98,37 @@ pub(crate) fn json_text(out: &mut String, value: &Json) {
     }
 }
 
+/// Adds text to XML character data or to an attribute's value, with `&`, `<`, `>` and `"` escaped. `false` when
+/// the text has a character XML 1.0 cannot hold (spec 10.3): what was added is then of no use.
+pub(crate) fn xml_escape(out: &mut String, text: &str) -> bool {
+    for c in text.chars() {
+        let code = c as u32;
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ if (code < 0x20 && !matches!(code, 0x9 | 0xA | 0xD)) || code == 0xFFFE || code == 0xFFFF => return false,
+            _ => out.push(c),
+        }
+    }
+    true
+}
+
+/// A column's value as the text of an XML element (spec 10.3): the forms of 10.1, a string, a datetime and bytes
+/// without the quotes JSON gives them. `false` for a value that is left out: null, and a float that is not finite.
+pub(crate) fn value_xml(out: &mut String, column: &Column, value: &Value) -> bool {
+    match value {
+        Value::Null => return false,
+        Value::Float(f) if !f.is_finite() => return false,
+        Value::String(text) => out.push_str(text),
+        Value::DateTime(ms) => out.push_str(&datetime_text(*ms)),
+        Value::Binary(bytes) => base64(out, bytes),
+        other => value_json(out, column, other),
+    }
+    true
+}
+
 /// A column's value as JSON text (spec 10.1). A list's items and an object's fields are written in the forms of
 /// their types, every field in order, a null one as `null`.
 pub(crate) fn value_json(out: &mut String, column: &Column, value: &Value) {
@@ -178,6 +209,57 @@ mod tests {
             (123.456, "123.456"),
         ] {
             assert_eq!(js_number(value), text);
+        }
+    }
+
+    #[test]
+    fn values_as_xml_text() {
+        let column = |column_type| Column {
+            name: "c".into(),
+            column_type,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        };
+        let text = |column_type, value: Value| {
+            let mut out = String::new();
+            value_xml(&mut out, &column(column_type), &value).then_some(out)
+        };
+        assert_eq!(text(Type::String, Value::String("a \"b\" <c>".into())).as_deref(), Some("a \"b\" <c>"));
+        assert_eq!(text(Type::String, Value::String(String::new())).as_deref(), Some(""));
+        assert_eq!(text(Type::Int, Value::Int(-5)).as_deref(), Some("-5"));
+        assert_eq!(text(Type::Decimal, Value::Decimal("1.50".into())).as_deref(), Some("1.50"));
+        assert_eq!(text(Type::Float, Value::Float(1e21)).as_deref(), Some("1e+21"));
+        assert_eq!(text(Type::Float, Value::Float(-0.0)).as_deref(), Some("0"));
+        assert_eq!(text(Type::Bool, Value::Bool(true)).as_deref(), Some("true"));
+        assert_eq!(text(Type::DateTime, Value::DateTime(0)).as_deref(), Some("1970-01-01T00:00:00.000Z"));
+        assert_eq!(text(Type::Binary, Value::Binary(vec![1, 0, 255])).as_deref(), Some("AQD/"));
+        assert_eq!(
+            text(Type::Json, Value::Json(Json::parse(r#"{"a":"b"}"#).unwrap())).as_deref(),
+            Some(r#"{"a":"b"}"#)
+        );
+        assert_eq!(text(Type::Json, Value::Json(Json::String("text".into()))).as_deref(), Some("\"text\""));
+        // Left out: a null, and a float that is not finite.
+        assert_eq!(text(Type::String, Value::Null), None);
+        assert_eq!(text(Type::Float, Value::Float(f64::NAN)), None);
+        assert_eq!(text(Type::Float, Value::Float(f64::NEG_INFINITY)), None);
+    }
+
+    #[test]
+    fn text_is_escaped_for_xml() {
+        let escape = |text: &str| {
+            let mut out = String::new();
+            xml_escape(&mut out, text).then_some(out)
+        };
+        assert_eq!(escape("a & b < c > d \"e\" 'f'").as_deref(), Some("a &amp; b &lt; c &gt; d &quot;e&quot; 'f'"));
+        assert_eq!(
+            escape("tab\tline\nreturn\r \u{E9} \u{1F44B} \u{FFFD}").as_deref(),
+            Some("tab\tline\nreturn\r \u{E9} \u{1F44B} \u{FFFD}")
+        );
+        for bad in ["\u{0}", "a\u{8}", "\u{B}", "\u{C}", "\u{E}", "\u{1F}b", "\u{FFFE}", "\u{FFFF}"] {
+            assert_eq!(escape(bad), None, "{bad:?}");
         }
     }
 

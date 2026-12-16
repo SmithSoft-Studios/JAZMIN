@@ -305,6 +305,29 @@ class Opening(unittest.TestCase):
             with self.assertRaisesRegex(jazmin.JazminValidationError, "No saved shape 'Balances' is visible with this key"):
                 bob.to_json("Balances")
 
+    def test_an_export_shape_gives_xml(self):
+        # Spec 10.3, 10.4. The text is what the JavaScript library gives for the same shape and file.
+        shape = {"people": {"$rows": {"id": "id", "name": "name", "score": "score"}, "$filter": {"id": {"in": [0, 1]}}, "$xmlItem": "person"}, "first name": "name", "n": {"$count": True}}
+        expected = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n<export>\n  <people>\n    <person>\n      <id>0</id>\n    </person>\n'
+            "    <person>\n      <id>1</id>\n      <name>Person 1 Smith</name>\n      <score>-39.75</score>\n    </person>\n  </people>\n"
+            "  <n>500</n>\n</export>\n"
+        )
+        with jazmin.open(PLAIN) as reader:
+            self.assertEqual(reader.to_xml(shape), expected)
+            self.assertEqual(reader.to_xml({"$rows": "id", "$limit": 2}, root="ids"), '<?xml version="1.0" encoding="UTF-8"?>\n<ids>\n  <item>0</item>\n  <item>1</item>\n</ids>\n')
+            self.assertEqual(reader.to_xml({"n": {"$count": True}}, filter={"country": "ZA", "score": {"gt": 0}}).splitlines()[2], "  <n>48</n>")
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "'two words' is not a valid XML element name"):
+                reader.to_xml(shape, root="two words")
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "characters that XML 1.0 cannot represent"):
+                reader.to_xml({"bell": {"$value": "a\x07b"}})
+            with self.assertRaisesRegex(jazmin.JazminValidationError, r"Shape at people\[\]\.town: unknown or hidden column 'town'"):
+                reader.to_xml({"people": {"$rows": {"town": "town"}}})
+            with self.assertRaises(TypeError):
+                reader.to_xml(["id"])
+        with jazmin.open(FIXTURES / "js-shapes-key.jzm", key=SECRETS["key"]) as reader:
+            self.assertIn("<people>100</people>", reader.to_xml("People with country", root="people"))
+
     def test_package_settings_that_are_not_an_object_are_damage(self):
         # Spec 6.8: the settings are a JSON object. The fixture's are an array: the rows read, the settings do not.
         with jazmin.open(FIXTURES / "damaged" / "package-not-an-object.jzm") as reader:

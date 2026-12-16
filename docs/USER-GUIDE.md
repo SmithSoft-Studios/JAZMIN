@@ -6211,8 +6211,20 @@ with jazmin.open("statements.jzm", key=key_text) as reader:
 ```
 
 A link keeps in memory what it can still write: the totals of each client for `$one`, three rows of each for the
-list above. A linked list without a limit keeps every linked row of the columns it uses. Not yet in Python: XML
-output.
+list above. A linked list without a limit keeps every linked row of the columns it uses.
+
+`reader.to_xml(shape)` gives the same shape as XML (section 21): an object's members are child elements, a list
+is an element whose items are child elements, and a null is left out.
+
+```python
+    text = reader.to_xml(clients)                            # <?xml ...?><export><item><name>...
+    text = reader.to_xml(clients, root="clients")            # the root element's name
+    text = reader.to_xml("People by country", filter={"active": True})
+```
+
+A list's items are named `item`, or what the list's `$xmlItem` says. A name that is not an XML name is written as
+`<field name="first name">`. A value with a character XML 1.0 cannot hold (a control character other than tab
+and line breaks) is a `JazminValidationError`: nothing is changed silently.
 
 ### 27.6 Errors
 

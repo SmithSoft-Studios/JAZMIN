@@ -122,6 +122,39 @@ def describe(reader):
     }
 
 
+def comparable_xml(text):
+    """XML text in the form cases compare (README, "The XML of a shape"): no declaration, no whitespace between
+    elements, an empty element as a start tag and an end tag, and no character reference but the four escapes."""
+    named = {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'"}
+
+    def decode(match):
+        entity = match.group(1)
+        if entity[0] != "#":
+            return named[entity]
+        return chr(int(entity[2:], 16) if entity[1] == "x" else int(entity[1:]))
+
+    def encode(part):
+        part = re.sub(r"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);", decode, part)
+        return part.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+    out = []
+    for token in re.findall(r'<\?[^>]*\?>|<[^>"]*(?:"[^"]*"[^>"]*)*>|[^<]+', text):
+        if token.startswith("<?"):
+            continue
+        if token[0] != "<":
+            if token.strip(" \t\r\n"):
+                out.append(encode(token))
+        elif token[1] == "/":
+            out.append("</" + token[2:-1].strip(" \t\r\n") + ">")
+        else:
+            empty = token.endswith("/>")
+            inner = token[1 : -2 if empty else -1]
+            name = re.match(r"[^ \t\r\n]+", inner).group(0)
+            attributes = "".join(f' {n}="{encode(v)}"' for n, v in re.findall(r'[ \t\r\n]([^ \t\r\n=]+)[ \t\r\n]*=[ \t\r\n]*"([^"]*)"', inner))
+            out.append(f"<{name}{attributes}>" + (f"</{name}>" if empty else ""))
+    return "".join(out)
+
+
 def perform(case, file):
     """Opens the file and does the case's one operation: the result as the suite writes it."""
     action = case["do"]
@@ -181,6 +214,8 @@ def perform(case, file):
                     reader.to_json(action["shape"])
                 except TypeError as error:
                     raise jazmin.JazminValidationError(str(error)) from None
+            if action.get("format") == "xml":
+                return {"xml": comparable_xml(reader.to_xml(action["shape"], filter=action.get("filter"), root=action.get("root", "export")))}
             text = reader.to_json(action["shape"], filter=action.get("filter"), pretty=action.get("pretty", False))
             return {"json": re.sub(r'"(?:[^"\\]|\\.)*"|\s+', lambda token: token.group(0) if token.group(0)[0] == '"' else "", text)}
         if op == "package":

@@ -1433,8 +1433,22 @@ public sealed class JazminShape
             else
             {
                 _w.WriteStartElement("field");
-                _w.WriteAttributeString("name", name);
+                _w.WriteAttributeString("name", Checked(name));
             }
+        }
+
+        /// <summary>
+        /// Text as XML 1.0 can hold it (spec 10.3). A character it cannot hold is in the caller's data, so it is
+        /// reported as such, before the XML writer refuses it with an error of its own.
+        /// </summary>
+        private static string Checked(string text)
+        {
+            foreach (var c in text)
+            {
+                if ((c < 0x20 && c != 0x9 && c != 0xA && c != 0xD) || c == 0xFFFE || c == 0xFFFF)
+                    throw new JazminValidationException("Value contains characters that XML 1.0 cannot represent");
+            }
+            return text;
         }
 
         public void Key(string name) => _pendingKey = name;
@@ -1467,7 +1481,7 @@ public sealed class JazminShape
                 return;
             }
             Open();
-            _w.WriteString(value is BigInteger big ? big.ToString(CultureInfo.InvariantCulture) : TextValues.ToText(type, value));
+            _w.WriteString(Checked(value is BigInteger big ? big.ToString(CultureInfo.InvariantCulture) : TextValues.ToText(type, value)));
             _w.WriteEndElement();
         }
 
@@ -1479,7 +1493,7 @@ public sealed class JazminShape
                 return;
             }
             Open();
-            _w.WriteString(value is JsonValue v && v.TryGetValue<string>(out var text) ? text : value.ToJsonString());
+            _w.WriteString(Checked(value is JsonValue v && v.TryGetValue<string>(out var text) ? text : value.ToJsonString()));
             _w.WriteEndElement();
         }
 

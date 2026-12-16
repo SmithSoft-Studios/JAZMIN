@@ -1287,6 +1287,73 @@ fn a_shape_links_to_another_table() {
     );
 }
 
+/// Spec 10.3, 10.4. The text is the JavaScript library's for the same shape and file, character for character.
+#[test]
+fn a_shape_gives_the_xml_the_javascript_library_gives() {
+    let reader = Reader::open_path(fixture("js-plain.jzm")).unwrap();
+    let table = reader.table(None).unwrap();
+    let shape = r#"{"title":{"$meta":"title"},"none":{"$rows":"id","$limit":0},"first name":{"$rows":{"id":"id","name":"name","extra":"extra","score":"score"},"$filter":{"id":{"in":[0,1]}},"$xmlItem":"person"},"text":{"$value":"<&>\"'"},"n":{"$count":true}}"#;
+    let shape = Json::parse(shape).unwrap();
+    let options = ShapeOptions::default();
+    let expected = r#"<?xml version="1.0" encoding="UTF-8"?>
+<people>
+  <title>JAZMIN interop dataset</title>
+  <none>
+  </none>
+  <field name="first name">
+    <person>
+      <id>0</id>
+    </person>
+    <person>
+      <id>1</id>
+      <name>Person 1 Smith</name>
+      <extra>{&quot;i&quot;:1,&quot;tags&quot;:[&quot;x&quot;,false]}</extra>
+      <score>-39.75</score>
+    </person>
+  </field>
+  <text>&lt;&amp;&gt;&quot;'</text>
+  <n>500</n>
+</people>
+"#;
+    assert_eq!(table.shape_xml(&shape, &options, "people").unwrap(), expected);
+    // To a writer, the same bytes; and `pretty` changes nothing.
+    let mut out = Vec::new();
+    let pretty = ShapeOptions {
+        pretty: true,
+        ..ShapeOptions::default()
+    };
+    table.write_shape_xml(&shape, &pretty, "people", &mut out).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), expected);
+    // An empty shape, and the root's name.
+    let empty = Json::parse("{}").unwrap();
+    assert_eq!(
+        table.shape_xml(&empty, &options, "export").unwrap(),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<export>\n</export>\n"
+    );
+    assert_eq!(
+        table.shape_xml(&empty, &options, "xmlThing").unwrap(),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<field name=\"xmlThing\">\n</field>\n"
+    );
+    for root in ["two words", "1st", "", "a<b"] {
+        assert!(
+            matches!(table.shape_xml(&empty, &options, root), Err(Error::Validation(message)) if message == format!("'{root}' is not a valid XML element name")),
+            "{root}"
+        );
+    }
+    // A character XML 1.0 cannot hold, in a value or in a name, is the caller's mistake.
+    for shape in [r#"{"bell":{"$value":"a\u0007b"}}"#, r#"{"a\u0001b":"id"}"#, r#"{"end":{"$value":"￾"}}"#] {
+        let refused = table.shape_xml(&Json::parse(shape).unwrap(), &options, "export");
+        assert!(
+            matches!(refused, Err(Error::Validation(message)) if message == "Value contains characters that XML 1.0 cannot represent"),
+            "{shape}"
+        );
+    }
+    let lines = table
+        .shape_xml(&Json::parse(r#"{"lines":{"$value":"a\tb\nc"}}"#).unwrap(), &options, "export")
+        .unwrap();
+    assert!(lines.contains("<lines>a\tb\nc</lines>"), "{lines}");
+}
+
 /// The linked table is read with the same key: an access key links only the rows it was granted.
 #[test]
 fn a_link_reads_what_the_key_sees() {

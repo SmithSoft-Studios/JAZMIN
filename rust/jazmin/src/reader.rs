@@ -560,6 +560,14 @@ impl Reader {
         self.table(saved.table.as_deref())?.shape_json(&saved.shape, options)
     }
 
+    /// Runs a saved export shape by name and gives its XML under a root element named `root`: see
+    /// [`Reader::saved_shape_json`] and [`Table::write_shape_xml`].
+    pub fn saved_shape_xml(&self, name: &str, options: &ShapeOptions, root: &str) -> Result<String> {
+        let saved = self.shapes()?.iter().find(|shape| shape.name == name);
+        let saved = saved.ok_or_else(|| Error::Validation(format!("No saved shape '{name}' is visible with this key")))?;
+        self.table(saved.table.as_deref())?.shape_xml(&saved.shape, options, root)
+    }
+
     /// The file's package settings (spec 6.8), a JSON object as the file holds it: what a viewer shows and how
     /// (`entry`, `title`, `pages`, page settings for PDFs and more). `None` for a file with none. They are in the
     /// header, so every key reads them. A file whose grants limit what keys send back keeps its edit settings as
@@ -2097,6 +2105,28 @@ impl Table {
     /// have lists of their own). A link to another table of the file (`$from`) reads that table once, with the
     /// same key, before the first row is written.
     pub fn write_shape_json(&self, shape: &Json, options: &ShapeOptions, out: &mut dyn std::io::Write) -> Result<()> {
+        self.write_shape(shape, options, None, out)
+    }
+
+    /// Runs an export shape on this table and writes its XML (spec 10.3, 10.4): after the XML declaration, an
+    /// element named `root` (`export` is the name the other libraries use) holds the shape's value. An object's
+    /// members are child elements, a list is an element whose items are child elements (`item`, or the list's
+    /// `$xmlItem`), and other values are text. A null, a float that is not finite and a `$one` that links no row
+    /// are left out. A name that is not an XML name is written as `<field name="...">`. A value with a character
+    /// XML 1.0 cannot hold is [`Error::Validation`], and what was written before it is of no use. `pretty` has no
+    /// meaning here: each element is on its own line, indented by two spaces.
+    pub fn write_shape_xml(&self, shape: &Json, options: &ShapeOptions, root: &str, out: &mut dyn std::io::Write) -> Result<()> {
+        self.write_shape(shape, options, Some(root), out)
+    }
+
+    /// The XML an export shape gives for this table, as text: see [`Table::write_shape_xml`].
+    pub fn shape_xml(&self, shape: &Json, options: &ShapeOptions, root: &str) -> Result<String> {
+        let mut out = Vec::new();
+        self.write_shape_xml(shape, options, root, &mut out)?;
+        String::from_utf8(out).map_err(|_| Error::Format("The shape's output is not UTF-8".into()))
+    }
+
+    fn write_shape(&self, shape: &Json, options: &ShapeOptions, root: Option<&str>, out: &mut dyn std::io::Write) -> Result<()> {
         // Every table of the file, opened with the same key, for a shape with links: the key's partitions and
         // column groups apply to the linked rows too.
         let mut tables: Vec<(String, Table)> = Vec::new();
@@ -2105,7 +2135,7 @@ impl Table {
                 tables.push((table.name.clone(), Table::open(Arc::clone(&self.inner), index)?));
             }
         }
-        crate::shape::write_json(self, &self.columns, &self.inner.metadata, shape, options, &tables, out)
+        crate::shape::write(self, &self.columns, &self.inner.metadata, shape, options, &tables, root, out)
     }
 
     /// The JSON an export shape gives for this table, as text: see [`Table::write_shape_json`].

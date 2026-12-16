@@ -401,6 +401,38 @@ struct Reader {
 }
 
 impl Reader {
+    /// A shape run to JSON, or with `root` to XML under a root element of that name.
+    fn run_shape(&self, py: Python<'_>, shape: &Bound<'_, PyAny>, filter: Option<&Bound<'_, PyAny>>, pretty: bool, root: Option<&str>) -> PyResult<String> {
+        let (file, table) = self.open_table()?;
+        let options = ShapeOptions {
+            filter: query(filter, None, 0, None, false)?.filter,
+            pretty,
+        };
+        if shape.is_instance_of::<PyString>() {
+            let name: String = shape.extract()?;
+            let run = || match root {
+                Some(root) => file.reader.saved_shape_xml(&name, &options, root),
+                None => file.reader.saved_shape_json(&name, &options),
+            };
+            return py.detach(run).map_err(raise);
+        }
+        if !shape.is_instance_of::<PyDict>() {
+            return Err(PyTypeError::new_err(
+                "A shape is a dict, for example {'$rows': {'id': 'id'}, '$limit': 10}, or the name of a saved shape",
+            ));
+        }
+        // The dict as JSON text, by Python's own json module: members stay in their order.
+        let arguments = PyDict::new(py);
+        arguments.set_item("allow_nan", false)?;
+        let text: String = py.import("json")?.call_method("dumps", (shape,), Some(&arguments))?.extract()?;
+        let shape = Json::parse(&text).ok_or_else(|| PyValueError::new_err("The shape could not be read as JSON"))?;
+        let run = || match root {
+            Some(root) => table.shape_xml(&shape, &options, root),
+            None => table.shape_json(&shape, &options),
+        };
+        py.detach(run).map_err(raise)
+    }
+
     fn open_table(&self) -> PyResult<(Arc<File>, Arc<Table>)> {
         let file = self.shared.file()?;
         let table = file.table(&self.table)?;
@@ -555,26 +587,18 @@ impl Reader {
     /// can link to the file's other tables (`$from`): each is read once, with the same key.
     #[pyo3(signature = (shape, *, filter=None, pretty=false))]
     fn to_json(&self, py: Python<'_>, shape: &Bound<'_, PyAny>, filter: Option<&Bound<'_, PyAny>>, pretty: bool) -> PyResult<String> {
-        let (file, table) = self.open_table()?;
-        let options = ShapeOptions {
-            filter: query(filter, None, 0, None, false)?.filter,
-            pretty,
-        };
-        if shape.is_instance_of::<PyString>() {
-            let name: String = shape.extract()?;
-            return py.detach(|| file.reader.saved_shape_json(&name, &options)).map_err(raise);
-        }
-        if !shape.is_instance_of::<PyDict>() {
-            return Err(PyTypeError::new_err(
-                "A shape is a dict, for example {'$rows': {'id': 'id'}, '$limit': 10}, or the name of a saved shape",
-            ));
-        }
-        // The dict as JSON text, by Python's own json module: members stay in their order.
-        let arguments = PyDict::new(py);
-        arguments.set_item("allow_nan", false)?;
-        let text: String = py.import("json")?.call_method("dumps", (shape,), Some(&arguments))?.extract()?;
-        let shape = Json::parse(&text).ok_or_else(|| PyValueError::new_err("The shape could not be read as JSON"))?;
-        py.detach(|| table.shape_json(&shape, &options)).map_err(raise)
+        self.run_shape(py, shape, filter, pretty, None)
+    }
+
+    /// Runs an export shape (spec 10.4) and gives its XML as text: as `to_json`, with the same shapes. After the
+    /// XML declaration, an element named `root` holds the shape's value: an object's members are child elements, a
+    /// list is an element whose items are child elements (`item`, or the list's `$xmlItem`), and other values are
+    /// text. A null, a float that is not finite and a `$one` that links no row are left out. A name that is not an
+    /// XML name is written as `<field name="...">`. A value with a character XML 1.0 cannot hold, and a `root` that
+    /// is not an XML name, are a `JazminValidationError`.
+    #[pyo3(signature = (shape, *, filter=None, root="export"))]
+    fn to_xml(&self, py: Python<'_>, shape: &Bound<'_, PyAny>, filter: Option<&Bound<'_, PyAny>>, root: &str) -> PyResult<String> {
+        self.run_shape(py, shape, filter, false, Some(root))
     }
 
     /// The saved export shapes this key can use (spec 6.8), in the order of their names: a list of dicts with

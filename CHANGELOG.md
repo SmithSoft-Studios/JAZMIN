@@ -7,12 +7,12 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 448 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 476 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (76
   cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
-  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (148 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
+  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (176 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
   sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
   change.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
@@ -29,6 +29,25 @@ its releases are under "Python package" headings.
   clock (`OpenOptions::now`; in Python `now=`, a `datetime` with a time zone). The conformance suite gains 22
   cases for both, with the unlock tokens of the JavaScript-written fixtures in `spec/conformance/unlock-tokens.json`; the JavaScript and .NET
   libraries pass them unchanged. Not yet in the core: masked columns. No
+  file-format change. Not in a Python release yet.
+- **Rust core and Python package: an export shape is run to XML** (#337; spec 10.3, 10.4).
+  `reader.to_xml(shape, filter=None, root="export")` in Python gives the XML of an export shape, for the same
+  shapes as `to_json`: a dict or the name of a saved shape, with lists, groups, totals and links. In the core:
+  `Table::write_shape_xml` (to anything that takes bytes, as the rows are read), `Table::shape_xml` and
+  `Reader::saved_shape_xml`. After the XML declaration a root element holds the shape's value: an object's
+  members are child elements, a list is an element whose items are child elements (`item`, or the list's
+  `$xmlItem`), other values are text. A null, a float that is not finite and a `$one` that links no row are left
+  out; a name that is not an XML name is written as `<field name="...">`; a value or a name with a character
+  XML 1.0 cannot hold, and a root that is not an XML name, are a validation error. The text is the JavaScript
+  library's, character for character, on every shape tried. Measured on a file of 2,000,000 rows (three runs
+  each, in a Linux container): every row of seven columns (453 MB of XML) in 1.62 to 1.66 s with 6 MB of memory
+  (JavaScript 4.40 to 4.58 s, 279 to 287 MB; .NET 2.49 to 3.61 s, 94 to 97 MB); groups with their first three
+  rows in 0.38 to 0.39 s, 5 MB (JavaScript 2.44 to 2.52 s, 302 to 303 MB; .NET 2.12 to 3.26 s, 175 to 199 MB);
+  2,000,000 orders each with its customer from another table (317 MB) in 1.53 to 1.54 s, 48 MB (JavaScript 1.58
+  to 1.66 s, 272 to 273 MB). A shape's JSON takes the time it took, but for one shape with a link in every row,
+  which is about 3% slower (five runs each, in turn: 947 to 975 ms before, 973 to 1,014 ms now). The conformance
+  suite gains 28 cases (operation `shape` with `"format": "xml"`), compared by their elements, attributes and
+  text, not their layout; the JavaScript library passes them unchanged and .NET after the fix under "Fixed". No
   file-format change. Not in a Python release yet.
 - **Rust core and Python package: an export shape can link to the file's other tables** (#337; spec 10.4,
   "Links"). A shape run by the core (`reader.to_json` in Python) now runs `$from` with `$on`: the rows of another
@@ -98,6 +117,10 @@ its releases are under "Python package" headings.
   unit test); they agree on every one, and their messages are the same word for word (a filter's wording apart, which is not compared).
 - **Spec: clarifications for export shapes** (10.4): a `$limit` is a whole number however it is written (`5`, `5.0`,
   `0.5e1`), and `$filter` or `$xmlItem` given as `null` is as if not given. No file changes; .NET changed (see Fixed).
+- **Spec: a clarification for the XML of an export shape** (10.4): two exports of the same shape and rows have the
+  same elements, attributes and text; the whitespace between elements, the form of an empty element (`<a></a>` or
+  `<a/>`) and the way a character is escaped are not significant. The JavaScript and .NET libraries differ in all
+  three and always did. No file or library changes.
 - **Spec: a clarification for groups in export shapes** (10.4): in a `$groupBy` key a float that is not a number
   (NaN) is a key of its own, as null is, and −0 and 0 are the same key. It is what the JavaScript and .NET
   libraries and the Rust core do. No file or library changes.
@@ -116,6 +139,11 @@ its releases are under "Python package" headings.
   document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
   whole-file check. No file or library changes.
 ### Fixed
+- **.NET: an export shape's XML with a character XML 1.0 cannot hold is a `JazminValidationException`** (spec
+  10.3, 10.4), as in the JavaScript library, with the same message. A value or a member's name with such a
+  character (a control character other than tab, line feed and carriage return; U+FFFE; U+FFFF) gave the XML
+  writer's own `ArgumentException`. Found by the conformance suite's new XML cases. Nothing that was written
+  before changes.
 - **.NET: an export shape's `$limit` written as `5.0` or `1e2`, and a null `$xmlItem`, are accepted** (spec 10.4),
   as the JavaScript library, the browser reader and the Rust core accept them. .NET refused them ("must be a
   non-negative integer", "must be a valid XML element name"), so a shape written by hand, or saved in a file by the
