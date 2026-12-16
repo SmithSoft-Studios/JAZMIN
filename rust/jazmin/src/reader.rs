@@ -1316,6 +1316,29 @@ impl Chunks {
             digest: self.part_digest.get(k).copied(),
         }
     }
+
+    /// The chunk a cursor reads next for its candidate rows, with the candidates that chunk holds: the first of
+    /// `rest` (rising, not empty) and those after it, or the last and those before it when reading backwards.
+    /// Candidates are kept only when a chunk holds them, and an owner's come with the chunks the chunk map names
+    /// for them, checked against it (spec 7.6.5): one that is in no chunk here is a format error, so that a
+    /// mistake in those checks cannot read a wrong row or never end.
+    fn run<'a>(&self, rest: &'a [u64], reverse: bool) -> Result<(usize, &'a [u64])> {
+        let id = if reverse { rest[rest.len() - 1] } else { rest[0] };
+        // Chunks are in row order (spec 6.3): the last one that starts at or before the row.
+        let o = self
+            .row_start
+            .partition_point(|start| *start <= id)
+            .checked_sub(1)
+            .filter(|o| id - self.row_start[*o] < u64::from(self.row_count[*o]))
+            .ok_or_else(|| bad(format!("Row {id} is in no chunk")))?;
+        let (from, end) = (self.row_start[o], self.row_start[o] + u64::from(self.row_count[o]));
+        let run = if reverse {
+            &rest[rest.partition_point(|id| *id < from)..]
+        } else {
+            &rest[..rest.partition_point(|id| *id < end)]
+        };
+        Ok((o, run))
+    }
 }
 
 /// Where the owner's chunk map says each chunk of a table is (spec 7.6.5), by ordinal, once it was found to cover
@@ -2412,17 +2435,11 @@ impl Table {
             let (o, among) = match candidates {
                 Some(ids) => {
                     let rest = if reverse { &ids[..ids.len() - *step] } else { &ids[*step..] };
-                    let Some(id) = (if reverse { rest.last() } else { rest.first() }) else {
+                    if rest.is_empty() {
                         break;
-                    };
-                    // Candidates are kept only when a chunk holds them, so one starts at or before this id.
-                    let o = chunks.row_start.partition_point(|start| start <= id) - 1;
-                    let (from, end) = (chunks.row_start[o], chunks.row_start[o] + u64::from(chunks.row_count[o]));
-                    let run = if reverse {
-                        &rest[rest.partition_point(|id| *id < from)..]
-                    } else {
-                        &rest[..rest.partition_point(|id| *id < end)]
-                    };
+                    }
+                    let (o, run) = chunks.run(rest, reverse)?;
+                    let from = chunks.row_start[o];
                     *step += run.len();
                     let mut among = vec![false; chunks.row_count[o] as usize];
                     for id in run {
@@ -2801,6 +2818,22 @@ mod tests {
             "another first row"
         );
         assert!(!placed.agrees(&read(vec![0, 2], vec![0, 0], vec![0, 15], vec![10, 6]), &first), "other rows");
+
+        // The cursor's next chunk: the one holding the next candidate, with the candidates it holds.
+        let held = read(vec![0, 2], vec![0, 0], vec![0, 15], vec![10, 7]);
+        assert_eq!(held.run(&[3, 9, 15, 21], false).unwrap(), (0, &[3u64, 9][..]));
+        assert_eq!(held.run(&[3, 9, 15, 21], true).unwrap(), (1, &[15u64, 21][..]));
+        assert_eq!(held.run(&[21], false).unwrap(), (1, &[21u64][..]));
+        // A candidate in none of the chunks is a format error, forwards and backwards: not a wrong index, and
+        // not an empty run that would never end.
+        for (rest, reverse) in [(&[12u64, 15][..], false), (&[9, 12][..], true), (&[22][..], false), (&[22][..], true)] {
+            let error = held.run(rest, reverse).unwrap_err();
+            assert_eq!(error.kind(), "format", "{rest:?} {reverse}");
+        }
+        let later = read(vec![2], vec![0], vec![15], vec![7]);
+        assert_eq!(later.run(&[3], false).unwrap_err().kind(), "format", "before the first chunk");
+        assert_eq!(later.run(&[3, 16], true).unwrap(), (0, &[16u64][..]));
+        assert_eq!(read(vec![], vec![], vec![], vec![]).run(&[0], false).unwrap_err().kind(), "format", "no chunk");
 
         // The chunks appended since a full write follow its chunks, with one list of partitions.
         let appended = ChunkMap {
