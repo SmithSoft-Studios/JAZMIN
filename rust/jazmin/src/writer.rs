@@ -1497,3 +1497,46 @@ fn type_id(column_type: Type) -> u64 {
         Type::Object => 10,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each file has its own id and its own keyring (spec 7.3, 7.5): a section's key is made from the master key and
+    /// a keyring secret, so with secrets of its own no file shares a section key with another file of the same key.
+    #[test]
+    fn each_file_has_an_id_and_keyring_secrets_of_its_own() {
+        let columns = vec![Column {
+            name: "id".into(),
+            column_type: Type::Int,
+            nullable: false,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        }];
+        let options = WriteOptions {
+            key: Some(keys::generate_key().unwrap()),
+            ..WriteOptions::default()
+        };
+        let one = Writer::new(Vec::new(), columns.clone(), &options).unwrap();
+        let two = Writer::new(Vec::new(), columns.clone(), &options).unwrap();
+        let (one, two) = (one.sealing.as_ref().unwrap(), two.sealing.as_ref().unwrap());
+        let secrets = [one.data.bytes(), one.index.bytes(), two.data.bytes(), two.index.bytes()];
+        for (i, a) in secrets.iter().enumerate() {
+            assert_ne!(*a, [0u8; 32]);
+            for b in &secrets[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        assert_ne!(one.file_id, two.file_id);
+        // The key of a section is of its file, of its group and of its name.
+        let key = |sealing: &Sealing, group, id: &str| sealing.keys.section_key(group, id).unwrap().bytes().to_vec();
+        assert_ne!(key(one, Group::Data, "0/chunk/0/*"), key(two, Group::Data, "0/chunk/0/*"));
+        assert_ne!(key(one, Group::Data, "0/chunk/0/*"), key(one, Group::Index, "0/chunk/0/*"));
+        assert_ne!(key(one, Group::Data, "0/chunk/0/*"), key(one, Group::Data, "0/chunk/1/*"));
+        assert_ne!(one.keys.header_key().bytes(), two.keys.header_key().bytes());
+        // A file with no key has none of it.
+        assert!(Writer::new(Vec::new(), columns, &WriteOptions::default()).unwrap().sealing.is_none());
+    }
+}

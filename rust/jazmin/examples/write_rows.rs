@@ -8,13 +8,20 @@
 //! With `indexed` the file has a sorted index on `name`, `country`, `joined` and `active`, a trigram index on
 //! `name`, and declares that its rows are sorted by `id`.
 //!
+//! With a key in the environment variable `JAZMIN_KEY` (`jzk1-...`), or a password in `JAZMIN_PASSWORD`, the file is
+//! encrypted with it (a key belongs in neither a command line nor a source file):
+//!
+//! ```text
+//! JAZMIN_KEY=jzk1-... cargo run --release --example write_rows -- people.jzm 200000
+//! ```
+//!
 //! Prints the rows written, the file's size, the time taken and, on Linux, the most memory the process held.
 
 use std::fs::File;
 use std::io::BufWriter;
 use std::time::Instant;
 
-use jazmin::{Column, Index, Json, Reader, Type, Value, WriteOptions, Writer};
+use jazmin::{Column, Index, Json, OpenOptions, Reader, Type, Value, WriteOptions, Writer};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args().nth(1).ok_or("usage: write_rows <file.jzm> [rows] [indexed]")?;
@@ -37,6 +44,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         Some(other) => return Err(format!("'{other}' is not known: indexed").into()),
         None => WriteOptions::default(),
+    };
+    // A key or a password from the environment: the file is encrypted with it, and read back with it.
+    let secret = |name: &str| std::env::var(name).ok().filter(|text| !text.is_empty());
+    let options = WriteOptions {
+        key: secret("JAZMIN_KEY"),
+        password: secret("JAZMIN_PASSWORD"),
+        ..options
+    };
+    let open = OpenOptions {
+        key: options.key.clone(),
+        password: options.password.clone(),
+        ..OpenOptions::default()
     };
     let column = |name: &str, column_type: Type, nullable: bool| Column {
         name: name.into(),
@@ -87,7 +106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let reader = Reader::open_path(&path)?;
+    let reader = Reader::open_path_with(&path, &open)?;
     let table = reader.table(None)?;
     let verified = reader.verify()?;
     println!("read back: {} rows, checked by {}", table.row_count(), verified.checked_by.name());
