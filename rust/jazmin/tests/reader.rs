@@ -1759,3 +1759,109 @@ fn a_link_reads_what_the_key_sees() {
         "bob"
     );
 }
+
+/// The owner's chunk map (spec 7.6.5): an index lookup, and a row by its number, read the chunk directories of the
+/// partitions that hold the rows and no others. What is found is what reading every partition finds.
+#[test]
+fn the_owner_finds_rows_through_the_chunk_map() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let options = with_key(test_secret("key"));
+    let query = |filter: &str| Query {
+        filter: Some(Json::parse(filter).unwrap()),
+        ..Query::default()
+    };
+    for writer in ["js", "dotnet"] {
+        // The last of these has no chunk map: it is read as before.
+        for name in [
+            "access",
+            "appended-access",
+            "many-partitions-access",
+            "regrouped-access",
+            "tables-access",
+            "files-access",
+        ] {
+            let file = format!("{writer}-{name}.jzm");
+            let all = bytes(&file);
+            let whole = Reader::open_with(all.clone(), &options).unwrap();
+            for table_name in whole.tables() {
+                // A table that has read every partition, and one that has read nothing yet for each question.
+                let full = whole.table(Some(table_name)).unwrap();
+                let expected = full.rows(&Query::default()).unwrap();
+                let fresh = || Reader::open_with(all.clone(), &options).unwrap().table(Some(table_name)).unwrap();
+                let column = full.columns()[0].name.clone();
+                let n = expected.rows.len();
+                let value = |k: usize| cell_json(&expected.rows[k][0]).unwrap();
+                let mut filters = vec![format!(r#"{{"{column}":{{"in":[{},{},{}]}}}}"#, value(0), value(n / 2), value(n - 1))];
+                for k in [0, n / 2, n - 1] {
+                    filters.push(format!(r#"{{"{column}":{}}}"#, value(k)));
+                    filters.push(format!(r#"{{"{column}":{{"gte":{},"lte":{}}}}}"#, value(k.saturating_sub(2)), value(k)));
+                }
+                let again = fresh();
+                for filter in &filters {
+                    let found = full.rows(&query(filter)).unwrap().rows;
+                    assert!(!found.is_empty(), "{file} {table_name} {filter}");
+                    for table in [&fresh(), &again] {
+                        assert_eq!(table.rows(&query(filter)).unwrap().rows, found, "{file} {table_name} {filter}");
+                        assert_eq!(
+                            table.count(query(filter).filter.as_ref()).unwrap(),
+                            found.len() as u64,
+                            "{file} {table_name} {filter}"
+                        );
+                    }
+                    let paged = Query {
+                        reverse: true,
+                        offset: 1,
+                        limit: Some(2),
+                        select: Some(vec![column.clone()]),
+                        ..query(filter)
+                    };
+                    assert_eq!(
+                        fresh().rows(&paged).unwrap().rows,
+                        full.rows(&paged).unwrap().rows,
+                        "{file} {table_name} {filter} paged"
+                    );
+                }
+                // A row by its number: also one that was deleted, and one past the end.
+                let one = fresh();
+                for row in 0..n as u64 + 30 {
+                    let found = format!("{:?}", full.get(row));
+                    assert_eq!(format!("{:?}", one.get(row)), found, "{file} {table_name} row {row}");
+                    if row % 37 == 0 {
+                        assert_eq!(format!("{:?}", fresh().get(row)), found, "{file} {table_name} row {row}");
+                    }
+                }
+                // After the lookups, everything is still there.
+                assert_eq!(again.rows(&Query::default()).unwrap().rows, expected.rows, "{file} {table_name}");
+                assert_eq!(one.rows(&Query::default()).unwrap().rows, expected.rows, "{file} {table_name}");
+            }
+        }
+
+        // What is read: this file has a partition for each row, 120 of them. Bytes are counted from when the table
+        // is open, by a reader that has read nothing else.
+        let cost = |call: &dyn Fn(&jazmin::Table) -> usize| {
+            let read = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let source = Counted {
+                bytes: bytes(&format!("{writer}-many-partitions-access.jzm")),
+                read: read.clone(),
+            };
+            let table = Reader::open_with(source, &options).unwrap().table(None).unwrap();
+            let before = read.load(Relaxed);
+            let rows = call(&table);
+            (rows, read.load(Relaxed) - before)
+        };
+        // No row has this score, which the statistics show: every chunk directory is read, and no chunk.
+        let (rows, every_directory) = cost(&|table| table.rows(&query(r#"{"score":{"lt":-1000000}}"#)).unwrap().rows.len());
+        assert_eq!(rows, 0);
+        let (rows, lookup) = cost(&|table| table.rows(&query(r#"{"id":57}"#)).unwrap().rows.len());
+        assert_eq!(rows, 1);
+        assert!(
+            lookup * 2 < every_directory,
+            "{writer}: a lookup read {lookup} bytes; every chunk directory is {every_directory}"
+        );
+        let (_, one_row) = cost(&|table| table.get(57).unwrap().len());
+        assert!(
+            one_row * 2 < every_directory,
+            "{writer}: a row by its number read {one_row} bytes; every chunk directory is {every_directory}"
+        );
+    }
+}

@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use crate::access::{self, AccessState, LastSeen};
 use crate::bytes::{crc32, u16_at, u32_at, u64_at};
 use crate::catalog::{
-    decode_chunk_directory, decode_column_definitions, decode_delta, decode_header, decode_index_directory, decode_owner_catalog, decode_partition_table,
-    decode_statistics, ColumnDef, Digest, Header, IndexRef, SectionRef, StatisticsBlock, TableDef,
+    decode_chunk_directory, decode_chunk_map, decode_column_definitions, decode_delta, decode_header, decode_index_directory, decode_owner_catalog,
+    decode_partition_table, decode_statistics, ChunkMap, ColumnDef, Digest, Header, IndexRef, SectionRef, StatisticsBlock, TableDef,
 };
 use crate::columnar::decode_columnar;
 use crate::crypto;
@@ -1265,6 +1265,7 @@ enum KeyedBy {
 }
 
 /// One segment of a partition's chunk directory, as the whole-file check needs it.
+#[derive(Debug)]
 struct Segment {
     /// The partition's id as text.
     partition: String,
@@ -1288,7 +1289,9 @@ struct ColumnStats {
 }
 
 /// Where the table's chunks are that the key can read, in ordinal order. With a key that sees everything that is
-/// every chunk, and a chunk's place here is its ordinal.
+/// every chunk, and a chunk's place here is its ordinal; but for an owner's lookup through the chunk map, which
+/// holds the chunks of some partitions only (see [`Table::chunks_holding`]).
+#[derive(Debug)]
 struct Chunks {
     groups: usize,
     /// Each chunk's ordinal in the table, and its partition's place in the table's list.
@@ -1313,6 +1316,71 @@ impl Chunks {
             digest: self.part_digest.get(k).copied(),
         }
     }
+}
+
+/// Where the owner's chunk map says each chunk of a table is (spec 7.6.5), by ordinal, once it was found to cover
+/// the table.
+#[derive(Debug, PartialEq, Eq)]
+struct Placed {
+    row_start: Vec<u64>,
+    row_count: Vec<u64>,
+    /// Each chunk's partition: its place in the table's list.
+    partition: Vec<usize>,
+}
+
+impl Placed {
+    /// A chunk map as the places of a table's chunks. `None` for a map to ignore: one that does not cover the
+    /// table's chunks and rows exactly (spec 7.6.5), or that names a partition the table does not have.
+    fn of(map: &ChunkMap, chunk_count: u64, row_count: u64, partitions: &[(String, Vec<SectionRef>)]) -> Option<Placed> {
+        let n = usize::try_from(chunk_count).ok()?;
+        if map.row_counts.len() != n || map.partition_of.len() != n {
+            return None;
+        }
+        // A partition of the map that no chunk is in need not be one of the table's.
+        let known: BTreeMap<&str, usize> = partitions.iter().enumerate().map(|(place, (id, _))| (id.as_str(), place)).collect();
+        let places: Vec<Option<usize>> = map.partitions.iter().map(|id| known.get(id_text(id).as_str()).copied()).collect();
+        let mut placed = Placed {
+            row_start: Vec::with_capacity(n),
+            row_count: Vec::with_capacity(n),
+            partition: Vec::with_capacity(n),
+        };
+        let mut rows = 0u64;
+        for (count, p) in map.row_counts.iter().zip(&map.partition_of) {
+            placed.partition.push((*places.get(usize::try_from(*p).ok()?)?)?);
+            placed.row_start.push(rows);
+            placed.row_count.push(*count);
+            rows = rows.checked_add(*count)?;
+        }
+        (rows == row_count).then_some(placed)
+    }
+
+    /// The chunk that holds a row.
+    fn chunk_of(&self, row: u64) -> Option<usize> {
+        let o = self.row_start.partition_point(|start| *start <= row).checked_sub(1)?;
+        (row - self.row_start[o] < self.row_count[o]).then_some(o)
+    }
+
+    /// Whether the chunk directories read for some partitions say what the map says of those partitions' chunks:
+    /// the same chunks, each with the same rows.
+    fn agrees(&self, chunks: &Chunks, read: &[bool]) -> bool {
+        chunks.ordinal.len() == self.partition.iter().filter(|p| read[**p]).count()
+            && (0..chunks.ordinal.len()).all(|k| {
+                let o = chunks.ordinal[k];
+                self.partition[o] == chunks.partition[k] && self.row_start[o] == chunks.row_start[k] && self.row_count[o] == u64::from(chunks.row_count[k])
+            })
+    }
+}
+
+/// What an owner's lookups through the chunk map have read of a table so far.
+#[derive(Debug, Default)]
+struct Partial {
+    /// The chunks of the partitions read, and which those are (by their place in the table's list).
+    chunks: Option<Arc<Chunks>>,
+    read: Vec<bool>,
+    /// The chunk directories read this way, counting one again each time it was read. Once this is half the
+    /// table's partitions, every partition is read, once, and kept: reading a part at a time never costs more
+    /// than half as much again as reading everything at first.
+    spent: usize,
 }
 
 /// An index of a table (spec 8).
@@ -1360,6 +1428,9 @@ pub struct Cursor {
     for_all: Vec<bool>,
     /// The ids of the rows that may match, in order, when indexes narrowed the filter: only these rows are checked.
     candidates: Option<Vec<u64>>,
+    /// The chunks of the partitions that hold the candidates, when the owner's chunk map named them (spec 7.6.5):
+    /// the cursor then reads these, and not every partition's.
+    chunks: Option<Arc<Chunks>>,
     reverse: bool,
     /// The chunks passed (the candidates passed, with candidates), the matching rows still to pass over, and the
     /// rows still to give.
@@ -1396,6 +1467,12 @@ pub struct Table {
     /// Each partition's id as text and its directory segments, oldest first.
     partitions: Vec<(String, Vec<SectionRef>)>,
     chunks: OnceLock<Chunks>,
+    /// The owner's chunk map (spec 7.6.5): where its section is, and the section of the chunks appended since with
+    /// the number of the append that wrote it; then the map itself, read when a lookup first asks (`None` when the
+    /// file has none, or it does not cover the table); and what lookups have read through it.
+    map_sections: Option<(SectionRef, Option<(SectionRef, u64)>)>,
+    map: OnceLock<Option<Placed>>,
+    partial: Mutex<Partial>,
     /// Each column's statistics, read the first time a filter names the column.
     stats: Vec<OnceLock<ColumnStats>>,
     /// Each column's sorted index (`None` where an index would not help), found the first time a filter could use it.
@@ -1567,13 +1644,19 @@ impl Table {
         };
         // Indexes describe every partition, so in an access-controlled file only the owner has them, in the owner
         // catalog (spec 7.6.5).
-        let indexes = match (shared, inner.header.access.as_ref().and_then(|info| info.owner_catalog)) {
-            (false, _) => def.indexes.clone(),
-            (true, Some(r)) if inner.sees_everything() => {
+        let owned = match inner.header.access.as_ref().and_then(|info| info.owner_catalog) {
+            Some(r) if shared && inner.sees_everything() => {
                 let tables = decode_owner_catalog(&inner.section(r, "owner/catalog", Scope::Owner)?)?;
-                tables.into_iter().find(|t| t.table == index as u64).map(|t| t.indexes).unwrap_or_default()
+                tables.into_iter().find(|t| t.table == index as u64)
             }
-            (true, _) => Vec::new(),
+            _ => None,
+        };
+        let map_sections = owned
+            .as_ref()
+            .and_then(|t| Some((t.chunk_map?, t.chunk_map_appended.map(|r| (r, t.chunk_map_segment)))));
+        let indexes = match (shared, owned) {
+            (false, _) => def.indexes.clone(),
+            (true, owned) => owned.map(|t| t.indexes).unwrap_or_default(),
         };
         let sees_everything = inner.sees_everything();
         let mut table = Table {
@@ -1590,6 +1673,9 @@ impl Table {
             deleted,
             partitions,
             chunks: OnceLock::new(),
+            map_sections,
+            map: OnceLock::new(),
+            partial: Mutex::new(Partial::default()),
         };
         if !sees_everything {
             // An access key reads its own chunk directories now: its row count is theirs.
@@ -1613,6 +1699,110 @@ impl Table {
         if let Some(chunks) = self.chunks.get() {
             return Ok(chunks);
         }
+        let chunks = self.read_chunks(None)?;
+        Ok(self.chunks.get_or_init(|| chunks))
+    }
+
+    /// The owner's chunk map (spec 7.6.5), read the first time it is asked for. `None` when the file has none, and
+    /// when it does not cover the table: every partition's chunk directory is then read, as before there were maps.
+    fn chunk_map(&self) -> Result<Option<&Placed>> {
+        if let Some(map) = self.map.get() {
+            return Ok(map.as_ref());
+        }
+        let placed = match self.map_sections {
+            Some((whole, appended)) => {
+                let read = |r: SectionRef, id: String| decode_chunk_map(&self.inner.section(r, &id, Scope::Owner)?);
+                let map = read(whole, format!("{}/chunkmap", self.index))?;
+                // The appended chunks' section is named after the append that wrote it.
+                let map = match appended {
+                    Some((r, segment)) => map.join(&read(r, format!("{}/chunkmap/{segment}", self.index))?),
+                    None => Some(map),
+                };
+                map.and_then(|map| Placed::of(&map, self.def().chunk_count, self.def().row_count, &self.partitions))
+            }
+            None => None,
+        };
+        Ok(self.map.get_or_init(|| placed).as_ref())
+    }
+
+    /// Whether a lookup may still read some partitions' chunk directories and not all (spec 7.6.5): for the owner
+    /// of an access-controlled file with several partitions, until every directory was read or reading parts has
+    /// cost half as much.
+    fn reads_a_part(&self) -> bool {
+        self.map_sections.is_some()
+            && self.partitions.len() > 1
+            && self.chunks.get().is_none()
+            && self.partial.lock().unwrap_or_else(PoisonError::into_inner).spent * 2 < self.partitions.len()
+    }
+
+    /// The chunks of the partitions that hold these rows, by the owner's chunk map, with the chunks of the
+    /// partitions earlier lookups read: only those chunk directories are read, and they are checked against the
+    /// map. `None` to read every partition's: without a map, for a row the map does not have, when the directories
+    /// differ from the map (spec 7.6.5), and once reading a part at a time has cost enough.
+    fn chunks_holding(&self, rows: &[u64]) -> Result<Option<Arc<Chunks>>> {
+        if !self.reads_a_part() {
+            return Ok(None);
+        }
+        let Some(map) = self.chunk_map()? else {
+            return Ok(None);
+        };
+        let mut wanted = vec![false; self.partitions.len()];
+        for row in rows {
+            let Some(o) = map.chunk_of(*row) else {
+                return Ok(None);
+            };
+            wanted[map.partition[o]] = true;
+        }
+        // One at a time: what a lookup reads, the next one finds.
+        let mut partial = self.partial.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(chunks) = &partial.chunks {
+            if wanted.iter().zip(&partial.read).all(|(wanted, read)| *read || !*wanted) {
+                return Ok(Some(Arc::clone(chunks)));
+            }
+            for (wanted, read) in wanted.iter_mut().zip(&partial.read) {
+                *wanted |= *read;
+            }
+        }
+        let count = wanted.iter().filter(|wanted| **wanted).count();
+        if (partial.spent + count) * 2 > self.partitions.len() {
+            partial.spent = self.partitions.len();
+            return Ok(None);
+        }
+        partial.spent += count;
+        let chunks = self.read_chunks(Some(&wanted))?;
+        if !map.agrees(&chunks, &wanted) {
+            partial.spent = self.partitions.len();
+            return Ok(None);
+        }
+        let chunks = Arc::new(chunks);
+        partial.chunks = Some(Arc::clone(&chunks));
+        partial.read = wanted;
+        Ok(Some(chunks))
+    }
+
+    /// The rows an index gives for a filter and the chunks that hold them, for the owner of an access-controlled
+    /// file whose chunk directories are not read yet (spec 7.6.5): the chunk map names the partitions of those
+    /// rows, and only their directories are read. The alternative reads a directory, and the statistics of the
+    /// filter's columns, for every partition, so a lookup may cost a small lookup for each partition. `None` when
+    /// this is not such a table, no index narrows the filter for that, or the map cannot be used.
+    fn owner_lookup(&self, filter: &Filter) -> Result<Option<(Arc<Chunks>, Vec<u64>)>> {
+        if !self.reads_a_part() || self.chunk_map()?.is_none() {
+            return Ok(None);
+        }
+        let narrow = filter.narrow();
+        let budget = SMALL_LOOKUP_BYTES.saturating_mul(self.partitions.len() as u64);
+        let Some((_, chosen)) = self.choose(&narrow, budget)? else {
+            return Ok(None);
+        };
+        let Some(rows) = self.lookup_rows(&chosen, self.def().row_count)? else {
+            return Ok(None);
+        };
+        Ok(self.chunks_holding(&rows)?.map(|chunks| (chunks, rows)))
+    }
+
+    /// Reads chunk directories: every partition's, or those of the partitions marked in `only` (by their place in
+    /// the table's list).
+    fn read_chunks(&self, only: Option<&[bool]>) -> Result<Chunks> {
         let n = self.def().chunk_count as usize;
         let g = self.groups.len();
         let shared = self.inner.shared.is_some();
@@ -1620,6 +1810,9 @@ impl Table {
         let mut listed: Vec<(usize, usize, usize)> = Vec::new();
         let mut directories = Vec::new();
         for (p, (partition, segments)) in self.partitions.iter().enumerate() {
+            if only.is_some_and(|only| !only[p]) {
+                continue;
+            }
             for (k, section) in segments.iter().enumerate() {
                 let suffix = if k == 0 { String::new() } else { format!("/{k}") };
                 let id = format!("{}/dir/{partition}{suffix}", self.index);
@@ -1642,7 +1835,7 @@ impl Table {
             return Err(bad("Chunk ordinals are inconsistent"));
         }
         // A key that sees everything has every chunk, so a chunk's place in these lists is its ordinal.
-        if self.inner.sees_everything() && listed.len() != n {
+        if only.is_none() && self.inner.sees_everything() && listed.len() != n {
             let missing = (0..n).find(|o| listed.get(*o).is_none_or(|(listed, ..)| listed != o)).unwrap_or(n);
             return Err(bad(format!("Chunk {missing} is in no chunk directory")));
         }
@@ -1685,7 +1878,7 @@ impl Table {
                 statistics: d.statistics,
             });
         }
-        Ok(self.chunks.get_or_init(|| chunks))
+        Ok(chunks)
     }
 
     /// A column's statistics for every chunk (spec 6.4), read the first time they are asked for. A segment's block
@@ -2123,15 +2316,27 @@ impl Table {
         for position in &selected {
             for_all[*position] = true;
         }
-        // The statistics of the filter's columns: they may show that a chunk need not be read (spec 9.4).
-        for (position, named) in for_filter.iter().enumerate() {
-            if *named {
-                self.column_stats(position)?;
-            }
-        }
-        let candidates = match &filter {
-            Some(filter) => self.candidates(filter)?,
+        // The owner of an access-controlled file, with an index that narrows the filter: the chunk map names the
+        // partitions to read (spec 7.6.5), and statistics, a section for each partition, would narrow no further.
+        let found = match &filter {
+            Some(filter) => self.owner_lookup(filter)?,
             None => None,
+        };
+        let (chunks, candidates) = match found {
+            Some((chunks, rows)) => (Some(chunks), Some(rows)),
+            None => {
+                // The statistics of the filter's columns: they may show that a chunk need not be read (spec 9.4).
+                for (position, named) in for_filter.iter().enumerate() {
+                    if *named {
+                        self.column_stats(position)?;
+                    }
+                }
+                let candidates = match &filter {
+                    Some(filter) => self.candidates(filter)?,
+                    None => None,
+                };
+                (None, candidates)
+            }
         };
         Ok(Cursor {
             columns: selected.iter().map(|p| self.columns[*p].clone()).collect(),
@@ -2142,6 +2347,7 @@ impl Table {
             wanted,
             for_all,
             candidates,
+            chunks,
             reverse: query.reverse,
             step: 0,
             skip: query.offset,
@@ -2167,6 +2373,7 @@ impl Table {
             wanted,
             for_all,
             candidates,
+            chunks,
             reverse,
             step,
             skip,
@@ -2175,7 +2382,10 @@ impl Table {
         } = cursor;
         let (selected, filter, for_filter, for_rows, wanted, for_all, candidates, reverse) =
             (&*selected, &*filter, &*for_filter, &*for_rows, &*wanted, &*for_all, &*candidates, *reverse);
-        let chunks = self.chunks()?;
+        let chunks = match chunks {
+            Some(chunks) => &**chunks,
+            None => self.chunks()?,
+        };
         let n = chunks.row_count.len();
         while *left > 0 {
             // The next chunk: the one that holds the next candidates, with those of them it holds; or the next in turn.
@@ -2405,7 +2615,12 @@ impl Table {
         if row >= self.def().row_count {
             return Err(Error::Validation(format!("Row {row} is out of range")));
         }
-        let chunks = self.chunks()?;
+        // The owner's chunk map names the row's partition (spec 7.6.5): only its chunk directory is read.
+        let held = self.chunks_holding(&[row])?;
+        let chunks = match &held {
+            Some(chunks) => &**chunks,
+            None => self.chunks()?,
+        };
         // Chunks are in row order (spec 6.3): the last one that starts at or before the row.
         let after = chunks.row_start.partition_point(|start| *start <= row);
         let o = after
@@ -2491,5 +2706,96 @@ mod tests {
             assert!(matches!(carol(expires + 1), Err(Error::AccessExpired(_))), "{file}");
             assert!(matches!(carol(written - 5 * 60 * 1000 - 1), Err(Error::AccessExpired(_))), "{file}");
         }
+    }
+
+    #[test]
+    fn a_chunk_map_that_does_not_cover_the_table_is_ignored() {
+        let section = SectionRef {
+            offset: 0,
+            length: 0,
+            digest: None,
+        };
+        let partitions = vec![("*".to_string(), vec![section]), (id_text(&[1, 2, 3]), vec![section])];
+        let map = ChunkMap {
+            row_counts: vec![10, 5, 7],
+            partitions: vec![vec![1, 2, 3], vec![], vec![9, 9, 9]],
+            partition_of: vec![1, 0, 1],
+        };
+        // Partitions are known by their ids, in whatever order the map lists them; one that no chunk is in need
+        // not be the table's.
+        let placed = Placed::of(&map, 3, 22, &partitions).unwrap();
+        assert_eq!(
+            (&placed.row_start[..], &placed.row_count[..], &placed.partition[..]),
+            (&[0, 10, 15][..], &[10, 5, 7][..], &[0, 1, 0][..])
+        );
+        let chunk_of: Vec<Option<usize>> = [0, 9, 10, 14, 15, 21, 22, u64::MAX].iter().map(|row| placed.chunk_of(*row)).collect();
+        assert_eq!(chunk_of, [Some(0), Some(0), Some(1), Some(1), Some(2), Some(2), None, None]);
+
+        // A map with other chunks or other rows than the table has, or that is not whole, is no map (spec 7.6.5).
+        assert_eq!(Placed::of(&map, 4, 22, &partitions), None);
+        assert_eq!(Placed::of(&map, 2, 22, &partitions), None);
+        assert_eq!(Placed::of(&map, 3, 21, &partitions), None);
+        assert_eq!(Placed::of(&map, 3, 23, &partitions), None);
+        let with = |change: &dyn Fn(&mut ChunkMap)| {
+            let mut changed = map.clone();
+            change(&mut changed);
+            Placed::of(&changed, 3, 22, &partitions)
+        };
+        assert_eq!(with(&|map| map.partition_of[1] = 3), None, "a partition past the map's list");
+        assert_eq!(with(&|map| map.partition_of[1] = 2), None, "a partition the table does not have");
+        assert_eq!(with(&|map| map.partition_of.truncate(2)), None);
+        assert_eq!(with(&|map| map.row_counts = vec![u64::MAX, 5, 7]), None, "more rows than can be counted");
+        assert!(Placed::of(&ChunkMap::default(), 0, 0, &partitions).is_some_and(|placed| placed.chunk_of(0).is_none()));
+
+        // The chunk directories read for some partitions must say what the map says of them.
+        let read = |ordinal: Vec<usize>, partition: Vec<usize>, row_start: Vec<u64>, row_count: Vec<u32>| Chunks {
+            groups: 0,
+            ordinal,
+            partition,
+            row_start,
+            row_count,
+            part_offset: Vec::new(),
+            part_length: Vec::new(),
+            part_digest: Vec::new(),
+            segments: Vec::new(),
+        };
+        let first = [true, false];
+        assert!(placed.agrees(&read(vec![0, 2], vec![0, 0], vec![0, 15], vec![10, 7]), &first));
+        assert!(placed.agrees(&read(vec![1], vec![1], vec![10], vec![5]), &[false, true]));
+        assert!(placed.agrees(&read(vec![0, 1, 2], vec![0, 1, 0], vec![0, 10, 15], vec![10, 5, 7]), &[true, true]));
+        assert!(placed.agrees(&read(vec![], vec![], vec![], vec![]), &[false, false]));
+        assert!(
+            !placed.agrees(&read(vec![0], vec![0], vec![0], vec![10]), &first),
+            "a chunk of the map is in no directory"
+        );
+        assert!(
+            !placed.agrees(&read(vec![0, 1, 2], vec![0, 0, 0], vec![0, 10, 15], vec![10, 5, 7]), &first),
+            "a chunk the map puts elsewhere"
+        );
+        assert!(
+            !placed.agrees(&read(vec![0, 1], vec![0, 0], vec![0, 10], vec![10, 5]), &first),
+            "another chunk than the map's"
+        );
+        assert!(
+            !placed.agrees(&read(vec![0, 2], vec![0, 0], vec![0, 16], vec![10, 7]), &first),
+            "another first row"
+        );
+        assert!(!placed.agrees(&read(vec![0, 2], vec![0, 0], vec![0, 15], vec![10, 6]), &first), "other rows");
+
+        // The chunks appended since a full write follow its chunks, with one list of partitions.
+        let appended = ChunkMap {
+            row_counts: vec![4, 2],
+            partitions: vec![vec![7], vec![]],
+            partition_of: vec![0, 1],
+        };
+        let joined = map.clone().join(&appended).unwrap();
+        assert_eq!(joined.row_counts, [10, 5, 7, 4, 2]);
+        assert_eq!(joined.partitions, [vec![1, 2, 3], vec![], vec![9, 9, 9], vec![7]]);
+        assert_eq!(joined.partition_of, [1, 0, 1, 3, 1]);
+        let unlisted = ChunkMap {
+            partition_of: vec![0, 2],
+            ..appended
+        };
+        assert_eq!(map.clone().join(&unlisted), None);
     }
 }

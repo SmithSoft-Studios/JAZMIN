@@ -40,8 +40,14 @@ instead of the system clock. An online key opens the file with its unlock token 
 JavaScript and .NET libraries use (`%LOCALAPPDATA%\Jazmin\access-state` on Windows, `~/.jazmin/access-state`
 elsewhere), so the three share it: a clock set back by more than five minutes since then, or a record that was
 changed, is `Error::AccessExpired`. `OpenOptions::access_state` gives another folder (`AccessState::Directory`) or
-keeps no record (`AccessState::Off`). Not done yet: the owner reads every partition's chunk directory, not the
-chunk map.
+keeps no record (`AccessState::Off`).
+
+With the owner key, a lookup that an index narrows, and `Table::get`, read the chunk directories of the partitions
+that hold their rows, which the owner's chunk map names (spec 7.6.5), and no statistics. The directories read are
+checked against the map; every partition is read when they differ, when the file has no map, for a filter no index
+narrows, and once lookups have read half as many directories as the table has partitions (they are then read once
+and kept). One row by its id from 250,000 rows in 1,000 partitions, the file opened each time: 1.8 to 2.4 ms, where
+reading every partition took 8.6 to 8.9 ms.
 
 **Masked columns** (spec 7.6.8): a key that was granted a masked column is told it is there, and reads it only
 once its lock is opened. `table.masked()` lists them: the column, its type as text, its column group, its lock,
