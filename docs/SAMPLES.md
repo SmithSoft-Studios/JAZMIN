@@ -100,6 +100,8 @@ viewer.
 ## Elsewhere
 
 - **TypeScript:** [`js/examples/typescript`](../js/examples/typescript).
+- **Python (writing):** the last step of the same quickstart writes a file of rows and reads it back
+  (`jazmin.Writer`, `jazmin.write`).
 - **Python (reading):** [`python/examples/quickstart.py`](../python/examples/quickstart.py): opening, rows, filters,
   a key and a password, several tables, nested values, a file shared with access keys (an online key with its unlock token), embedded files and files behind locks, masked columns, an export shape run to JSON and to XML, pandas, Arrow.
 - **Rust (the core, reading):** [`rust/jazmin/examples/read_all.rs`](../rust/jazmin/examples/read_all.rs); an export

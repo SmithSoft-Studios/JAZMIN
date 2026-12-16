@@ -1,4 +1,5 @@
-"""Reader for JAZMIN files: a compact, indexed, optionally encrypted file format for tables of data.
+"""Reader, and the start of a writer, for JAZMIN files: a compact, indexed, optionally encrypted file format for
+tables of data.
 
     import jazmin
 
@@ -6,7 +7,10 @@
         for row in reader.find({"country": "ZA", "name": {"icontains": "smith"}}):
             print(row["name"])
 
-The reading is done by the same Rust core as the other new languages (https://jazmin.smithsoft.co.za/).
+    jazmin.write("people.jzm", [{"name": "id", "type": "int"}, {"name": "name", "type": "string"}],
+                 [{"id": 1, "name": "Thandi"}, {"id": 2, "name": None}])
+
+The work is done by the same Rust core as the other new languages (https://jazmin.smithsoft.co.za/).
 """
 
 from ._core import (
@@ -20,8 +24,10 @@ from ._core import (
     JazminValidationError,
     Reader,
     Rows,
+    Writer,
     __version__,
     open,
+    write,
 )
 
 __all__ = [
@@ -35,6 +41,8 @@ __all__ = [
     "JazminValidationError",
     "Reader",
     "Rows",
+    "Writer",
     "__version__",
     "open",
+    "write",
 ]
