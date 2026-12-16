@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use jazmin::{Codec, Column, Error, Index, Json, Query, Reader, Type, Value, WriteOptions, Writer};
+use jazmin::{Codec, Column, Error, Index, Json, Query, Reader, Type, Value, WriteOptions, WriteTable, Writer};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)
@@ -930,6 +930,237 @@ fn rows_come_in_the_order_the_table_declares() {
                 other => panic!("{name}: {:?}", other.map(|_| ())),
             }
         }
+    }
+}
+
+/// The tables of `js-tables.jzm` as a writer takes them, and their rows.
+fn tables_fixture() -> (Vec<WriteTable>, Vec<Vec<Vec<Value>>>, Json) {
+    let source = Reader::open_path(fixture("js-tables.jzm")).unwrap();
+    assert_eq!(source.tables(), ["people", "countries"]);
+    let mut tables = Vec::new();
+    let mut rows = Vec::new();
+    for name in ["people", "countries"] {
+        let table = source.table(Some(name)).unwrap();
+        tables.push(WriteTable {
+            name: name.into(),
+            columns: table.columns().to_vec(),
+            indexes: table.indexes(),
+            sorted_by: table.sorted_by().to_vec(),
+        });
+        rows.push(table.rows(&Query::default()).unwrap().rows);
+    }
+    assert_eq!((rows[0].len(), rows[1].len()), (500, 5));
+    (tables, rows, source.metadata().clone())
+}
+
+#[test]
+fn several_tables_are_read_back_as_written() {
+    let (tables, rows, _) = tables_fixture();
+    let options = WriteOptions {
+        chunk_rows: 64,
+        ..WriteOptions::default()
+    };
+    let mut writer = Writer::with_tables(Vec::new(), tables.clone(), &options).unwrap();
+    // Rows go to the first table until another is started.
+    assert_eq!(writer.table(), "people");
+    assert_eq!(writer.columns().len(), 9);
+    for row in &rows[0] {
+        writer.write_row(row.clone()).unwrap();
+    }
+    assert_eq!(writer.row_count(), 500);
+    writer.start_table("countries").unwrap();
+    assert_eq!((writer.table(), writer.columns().len(), writer.row_count()), ("countries", 3, 0));
+    for row in &rows[1] {
+        writer.write_row(row.clone()).unwrap();
+    }
+    assert_eq!(writer.row_count(), 5);
+    let bytes = writer.finish().unwrap();
+
+    let reader = Reader::open(bytes).unwrap();
+    reader.verify().unwrap();
+    assert_eq!(reader.tables(), ["people", "countries"]);
+    let source = Reader::open_path(fixture("js-tables.jzm")).unwrap();
+    for (n, name) in ["people", "countries"].into_iter().enumerate() {
+        let table = reader.table(Some(name)).unwrap();
+        assert_eq!(table.columns(), tables[n].columns.as_slice(), "{name}");
+        assert_eq!(shown(&table.rows(&Query::default()).unwrap().rows), shown(&rows[n]), "{name}");
+        assert_eq!(table.row_count(), rows[n].len() as u64);
+        assert_eq!(table.sorted_by(), tables[n].sorted_by.as_slice());
+    }
+    // The first table is the one that is read when none is named.
+    assert_eq!(reader.table(None).unwrap().row_count(), 500);
+    let (people, countries) = (reader.table(Some("people")).unwrap(), reader.table(Some("countries")).unwrap());
+    assert_eq!(people.indexes(), tables[0].indexes);
+    // The countries are sorted by country: the sorted index asked for on it is not written.
+    assert_eq!(tables[1].indexes, [index("country", "sorted")]);
+    assert!(countries.indexes().is_empty());
+    // Each table's rows are numbered from 0, and its indexes and statistics are its own.
+    for filter in [
+        r#"{"id":250}"#,
+        r#"{"country":"ZA"}"#,
+        r#"{"name":{"contains":"son"}}"#,
+        r#"{"active":null}"#,
+        r#"{"score":{"gt":40}}"#,
+    ] {
+        assert_eq!(ids(&people, filter), ids(&source.table(Some("people")).unwrap(), filter), "{filter}");
+    }
+    for filter in [
+        r#"{"country":"ZA"}"#,
+        r#"{"people":{"gte":100}}"#,
+        r#"{"country":{"gt":"NA"}}"#,
+        r#"{"firstId":null}"#,
+    ] {
+        assert_eq!(ids(&countries, filter), ids(&source.table(Some("countries")).unwrap(), filter), "{filter}");
+        assert_eq!(
+            countries.count(query(filter).filter.as_ref()).unwrap(),
+            ids(&countries, filter).len() as u64,
+            "{filter}"
+        );
+    }
+    assert_eq!(ids(&countries, r#"{"country":"ZA"}"#).len(), 1);
+    match reader.table(Some("nobody")) {
+        Err(Error::Validation(message)) => assert!(message.contains("'people', 'countries'"), "{message}"),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+#[test]
+fn tables_are_started_once_and_one_never_started_is_empty() {
+    let id = |name: &str| WriteTable {
+        name: name.into(),
+        columns: vec![column("id", Type::Int, false), column("at", Type::String, true)],
+        indexes: vec![index("id", "sorted")],
+        sorted_by: vec!["at".into()],
+    };
+    let nested = WriteTable {
+        name: "deep".into(),
+        columns: vec![list("tags", column("item", Type::String, true), true)],
+        ..WriteTable::default()
+    };
+    let tables = vec![id("a"), id("b"), id("c"), nested, id("e")];
+    let mut writer = Writer::with_tables(Vec::new(), tables.clone(), &WriteOptions::default()).unwrap();
+    let row = |n: i64, at: &str| vec![Value::Int(n), text(at)];
+    writer.write_row(row(1, "m")).unwrap();
+    writer.write_row(row(2, "z")).unwrap();
+    let refused = |result: jazmin::Result<()>, what: &str| match result {
+        Err(Error::Validation(message)) => assert_eq!(message, what),
+        other => panic!("{what}: {other:?}"),
+    };
+    refused(writer.write_row(row(3, "a")), "Row 2 is out of order for sorted_by [at]");
+    refused(writer.start_table("nope"), "start_table: no table 'nope' was declared");
+    refused(writer.start_table("a"), "Table 'a' has already been written");
+    // Another table, out of the order they were declared in. Its order starts again: "a" may follow the "z" of a.
+    writer.start_table("c").unwrap();
+    writer.write_row(row(7, "a")).unwrap();
+    refused(writer.write_row(vec![Value::Int(1)]), "A row has 1 values and the table 2 columns");
+    refused(writer.start_table("a"), "Table 'a' has already been written");
+    refused(writer.start_table("c"), "Table 'c' has already been written");
+    writer.start_table("deep").unwrap();
+    writer.write_row(vec![Value::List(vec![text("x")])]).unwrap();
+    writer.start_table("b").unwrap();
+    refused(writer.start_table("c"), "Table 'c' has already been written");
+    for n in 0..10_000 {
+        writer.write_row(row(n, &format!("{n:05}"))).unwrap();
+    }
+    let reader = Reader::open(writer.finish().unwrap()).unwrap();
+    reader.verify().unwrap();
+    // As they were declared; "e" was never started.
+    assert_eq!(reader.tables(), ["a", "b", "c", "deep", "e"]);
+    assert_eq!(reader.reader_features(), ["nested-columns"]);
+    let counts: Vec<u64> = reader.tables().iter().map(|name| reader.table(Some(name)).unwrap().row_count()).collect();
+    assert_eq!(counts, [2, 10_000, 1, 1, 0]);
+    for name in ["a", "b", "c", "e"] {
+        let table = reader.table(Some(name)).unwrap();
+        assert_eq!(table.indexes(), [index("id", "sorted")], "{name}");
+        assert_eq!(table.sorted_by(), ["at"], "{name}");
+    }
+    assert_eq!(ids(&reader.table(Some("a")).unwrap(), r#"{"id":2}"#), [Value::Int(2)]);
+    assert_eq!(
+        ids(&reader.table(Some("b")).unwrap(), r#"{"id":{"gte":9998}}"#),
+        [Value::Int(9998), Value::Int(9999)]
+    );
+    assert_eq!(ids(&reader.table(Some("b")).unwrap(), r#"{"at":"00007"}"#), [Value::Int(7)]);
+    assert_eq!(ids(&reader.table(Some("c")).unwrap(), r#"{"id":{"lte":7}}"#), [Value::Int(7)]);
+    assert!(ids(&reader.table(Some("e")).unwrap(), r#"{"id":7}"#).is_empty());
+    assert_eq!(
+        reader.table(Some("deep")).unwrap().rows(&Query::default()).unwrap().rows,
+        [vec![Value::List(vec![text("x")])]]
+    );
+
+    // A file of one table has no table to start, and its table has no name.
+    let mut one = Writer::new(Vec::new(), vec![column("id", Type::Int, false)], &WriteOptions::default()).unwrap();
+    assert_eq!(one.table(), "");
+    refused(one.start_table(""), "Table '' has already been written");
+    refused(one.start_table("a"), "start_table: no table 'a' was declared");
+    assert_eq!(Reader::open(one.finish().unwrap()).unwrap().tables(), [""]);
+
+    let declared = |tables: Vec<WriteTable>, options: WriteOptions, what: &str| match Writer::with_tables(Vec::new(), tables, &options) {
+        Err(Error::Validation(message)) => assert_eq!(message, what),
+        other => panic!("{what}: {:?}", other.map(|_| ())),
+    };
+    declared(Vec::new(), WriteOptions::default(), "At least one table is required");
+    declared(vec![id("a"), id("")], WriteOptions::default(), "Each table needs a name");
+    declared(vec![id("a"), id("b"), id("a")], WriteOptions::default(), "Table 'a' is declared twice");
+    let with = WriteOptions {
+        indexes: vec![index("id", "sorted")],
+        ..WriteOptions::default()
+    };
+    declared(vec![id("a")], with, "With tables, give indexes and sorted_by in each table");
+    let with = WriteOptions {
+        sorted_by: vec!["id".into()],
+        ..WriteOptions::default()
+    };
+    declared(vec![id("a")], with, "With tables, give indexes and sorted_by in each table");
+    // What is wrong in a table is found before anything is written, and says which table.
+    let mut wrong = id("b");
+    wrong.indexes = vec![index("at", "hash")];
+    declared(
+        vec![id("a"), wrong],
+        WriteOptions::default(),
+        "Table 'b': Column 'at': unknown index kind 'hash'",
+    );
+    let mut wrong = id("c");
+    wrong.sorted_by = vec!["nowhere".into()];
+    declared(
+        vec![id("a"), id("b"), wrong],
+        WriteOptions::default(),
+        "Table 'c': sorted_by: unknown column 'nowhere'",
+    );
+    let mut wrong = id("b");
+    wrong.columns.clear();
+    declared(vec![id("a"), wrong], WriteOptions::default(), "Table 'b': At least one column is required");
+}
+
+/// `spec/fixtures/rust-tables.jzm`: the two tables of `js-tables.jzm`, read by the other libraries' tests and by the
+/// conformance suite. Written again with `JAZMIN_WRITE_FIXTURES=1`.
+#[test]
+fn the_tables_fixture_that_the_other_libraries_read() {
+    let (tables, rows, metadata) = tables_fixture();
+    if std::env::var("JAZMIN_WRITE_FIXTURES").is_ok() {
+        let options = WriteOptions {
+            chunk_rows: 64,
+            metadata: Some(metadata.clone()),
+            ..WriteOptions::default()
+        };
+        let mut writer = Writer::with_tables(Vec::new(), tables.clone(), &options).unwrap();
+        for (n, table) in rows.iter().enumerate() {
+            if n > 0 {
+                writer.start_table(&tables[n].name).unwrap();
+            }
+            for row in table {
+                writer.write_row(row.clone()).unwrap();
+            }
+        }
+        std::fs::write(fixture("rust-tables.jzm"), writer.finish().unwrap()).unwrap();
+    }
+    let reader = Reader::open_path(fixture("rust-tables.jzm")).unwrap();
+    reader.verify().unwrap();
+    assert_eq!(reader.tables(), ["people", "countries"]);
+    assert_eq!(reader.metadata(), &metadata);
+    for (n, table) in tables.iter().enumerate() {
+        let written = reader.table(Some(&table.name)).unwrap();
+        assert_eq!(written.columns(), table.columns.as_slice());
+        assert_eq!(shown(&written.rows(&Query::default()).unwrap().rows), shown(&rows[n]));
     }
 }
 

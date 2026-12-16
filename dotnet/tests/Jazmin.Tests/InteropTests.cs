@@ -961,6 +961,10 @@ public class InteropTests
     [InlineData("js-tables-access.jzm", true)]
     public void ReadsTablesWrittenByJavaScript(string file, bool accessControlled) => AssertTablesViews(file, null, accessControlled);
 
+    /// <summary>Written by the Rust core (rust/jazmin, tests/writer.rs) from the tables of js-tables.jzm.</summary>
+    [Fact]
+    public void ReadsTablesWrittenByTheRustCore() => AssertTablesViews("rust-tables.jzm", null, false);
+
     [Theory]
     [InlineData("dotnet-tables.jzm", false)]
     [InlineData("dotnet-tables-access.jzm", true)]

@@ -242,8 +242,9 @@ for (const writer of ['js', 'dotnet']) {
 
 // Several tables (D-3): the first table is the dataset (checked above); the second is a lookup table of countries.
 const expectedCountries = countryRows(dataset.rows);
-for (const writer of ['js', 'dotnet']) {
-  for (const [file, views] of [[`${writer}-tables.jzm`, [['plain', () => true]]], [`${writer}-tables-access.jzm`, COUNTRY_VIEWS]]) {
+// rust-tables.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) from the tables of js-tables.jzm.
+for (const writer of ['js', 'dotnet', 'rust']) {
+  for (const [file, views] of [[`${writer}-tables.jzm`, [['plain', () => true]]], ...(writer === 'rust' ? [] : [[`${writer}-tables-access.jzm`, COUNTRY_VIEWS]])]) {
     for (const [keyName, visible] of views) {
       test(`interop: ${file} opened with the ${keyName === 'key' ? 'owner' : keyName} key reads its second table by name`, (t) => {
         const full = path.join(dir, file);

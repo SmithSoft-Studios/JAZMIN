@@ -61,6 +61,18 @@ its releases are under "Python package" headings.
   ms from dicts (four runs 671 to 693 ms) and 611 to 650 ms from tuples, 14.5 to 14.8 MB; making the rows alone,
   199 to 204 ms and 11.4 to 11.5 MB. Not written yet: keys and passwords, lists and objects, indexes, rows
   straight from pandas or Arrow. Not in a Python release yet. No file-format change, no new dependency.
+- **Rust core: several tables are written** (#337; spec 6.2). `Writer::with_tables` takes the file's tables
+  (`WriteTable`: a name, the columns, and the table's own indexes and sort order); rows go to the first table
+  until `start_table` starts another. Tables are written in any order, each once; the file lists them as they
+  were declared, and one that is never started is written with no rows, as the JavaScript and .NET writers do.
+  Each table's rows are numbered from 0 and its chunks, statistics and indexes are its own. What is wrong in a
+  table is refused before anything is written and says which (`Table 'b': Column 'at': unknown index kind
+  'hash'`); a table declared twice, without a name, or started twice is `Error::Validation`.
+  `spec/fixtures/rust-tables.jzm` holds the two tables of `js-tables.jzm` written by the core: the JavaScript and
+  .NET tests read it (the shape that links the two tables among them) and the suite's eight cases on several
+  tables include it in all four implementations. A file of one table is written as before, in the time it took:
+  200,000 rows in 288 to 292 ms, and 603 to 611 ms with five indexes (284 to 294 and 600 to 611 ms before), five
+  runs. Not yet in the Python package's `Writer`. No file-format change, no new dependency.
 - **Python package: indexes and a sort order are written** (#337; spec 8, 6.7). `jazmin.Writer` and
   `jazmin.write` take `indexes` (each the pair `(column, kind)` or a dict with `column` and `kind`, as
   `reader.indexes` gives them; `sorted` or `trigram`) and `sorted_by` (the names of the columns the rows come
