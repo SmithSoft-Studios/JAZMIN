@@ -421,11 +421,11 @@ group('shared', 'layouts', 'Access-controlled files in the other layouts: rows r
 
 // fixtures/chunk-map: js-many-partitions-access.jzm written again with a chunk map that is wrong, one way per file
 // (scripts/make-chunk-map-fixtures.mjs). The files whose map is right come first, so every case's answer is theirs.
-const WRONG_MAPS = ['wrong-partition', 'wrong-rows', 'short', 'long', 'unknown-partition', 'unlisted-partition'].map((name) => `chunk-map/${name}.jzm`);
+const WRONG_MAPS = ['wrong-partition', 'wrong-rows', 'shifted-rows', 'short', 'long', 'unknown-partition', 'unlisted-partition'].map((name) => `chunk-map/${name}.jzm`);
 
 group('shared', 'chunk-map', 'The owner\'s chunk map (spec 7.6.5) only says where to look. The files of fixtures/chunk-map hold the rows of '
   + 'js-many-partitions-access.jzm (120 rows, a partition each, the rows with an id under 10 deleted) and a map that is wrong: '
-  + 'chunks named in another partition (wrong-partition), rows counted in another chunk (wrong-rows), a chunk too few (short) or '
+  + 'chunks named in another partition (wrong-partition), rows counted in another chunk (wrong-rows), chunks with their true rows and a wrong first row (shifted-rows), a chunk too few (short) or '
   + 'too many (long), a partition the table does not have (unknown-partition), and one its section does not list '
   + '(unlisted-partition). A reader gives what it gives for the file whose map is right, whatever it does with the map; an '
   + 'access key never reads the map.', (add) => {

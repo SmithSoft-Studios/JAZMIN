@@ -139,6 +139,9 @@ export const WRONG_CHUNK_MAPS = {
   'wrong-partition': { base: (m) => ({ ...m, partitionOf: [...m.partitionOf].reverse() }) },
   // The right number of chunks and of rows, but each odd chunk's rows are counted in the chunk before it.
   'wrong-rows': { base: (m) => ({ ...m, rowCounts: m.rowCounts.map((n, o) => (o % 2 ? 0 : n + (m.rowCounts[o + 1] ?? 0))) }) },
+  // Chunk 20 is counted a row too many and chunk 80 a row too few: the chunks between them (21 to 79) have their true
+  // partition and their true row count, and a first row that is one too high.
+  'shifted-rows': { base: (m) => ({ ...m, rowCounts: m.rowCounts.map((n, o) => (o === 20 ? n + 1 : o === 80 ? n - 1 : n)) }) },
   // The map does not cover the table: its last chunk is missing.
   short: { appended: (m) => ({ ...m, rowCounts: m.rowCounts.slice(0, -1), partitionOf: m.partitionOf.slice(0, -1) }) },
   // The map covers a chunk more than the table has.

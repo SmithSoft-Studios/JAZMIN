@@ -3,7 +3,8 @@
 // way, with the writer asked to write another map than the true one: every section is signed as usual, so the file
 // opens, and a reader must find the map wrong and read every partition's chunk directory instead.
 //
-//   node scripts/make-chunk-map-fixtures.mjs           write the files, then check them
+//   node scripts/make-chunk-map-fixtures.mjs           write the files that are not there yet, then check them all
+//   node scripts/make-chunk-map-fixtures.mjs --all     write every file again, then check them
 //   node scripts/make-chunk-map-fixtures.mjs --check   check the files that are there
 //
 // The files differ on every run (file ids, salts and nonces are random); what they hold does not. `npm test` checks
@@ -34,6 +35,7 @@ if (!process.argv.includes('--check')) {
   for (const [name, change] of Object.entries(WRONG_CHUNK_MAPS)) {
     // As make-fixtures.js writes js-many-partitions-access.jzm.
     const file = wrongMapFile(name);
+    if (fs.existsSync(file) && !process.argv.includes('--all')) continue; // a committed file stays as it is
     write(file, rows.slice(0, PARTITIONS_SPLIT[0]), {
       columns: dataset.columns, metadata: dataset.metadata, chunkRows: 64, key: keys.key, access: partitionsFixture(keys), [CHUNK_MAP]: change.base,
     });
