@@ -234,6 +234,25 @@ fn number(n: u64) -> Json {
     Json::Number(n.to_string())
 }
 
+/// JSON text in the form cases compare (README, "The text of a shape"): no whitespace between tokens. Strings and
+/// numbers stay as the library wrote them: it writes strings in the suite's one way already, and a case that shows
+/// otherwise should fail.
+fn comparable_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let (mut in_string, mut escaped) = (false, false);
+    for c in text.chars() {
+        if in_string {
+            out.push(c);
+            in_string = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+        } else if !c.is_whitespace() {
+            out.push(c);
+            in_string = c == '"';
+        }
+    }
+    out
+}
+
 fn result(name: &str, value: Json) -> Json {
     Json::Object(vec![(name.into(), value)])
 }
@@ -331,6 +350,18 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
             result("shapes", Json::Array(reader.shapes()?.iter().map(shape).collect()))
         }
         "package" => result("package", reader.package()?.unwrap_or(Json::Null)),
+        "shape" => {
+            let options = jazmin::ShapeOptions {
+                filter: action.get("filter").cloned(),
+                pretty: action.get("pretty").and_then(Json::as_bool).unwrap_or(false),
+            };
+            // Text where a shape goes is the name of a saved shape, which reads the table it was saved for.
+            let json = match action.get("shape").expect("shape has a shape") {
+                Json::String(name) => reader.saved_shape_json(name, &options)?,
+                shape => table.shape_json(shape, &options)?,
+            };
+            result("json", text(&comparable_json(&json)))
+        }
         "actions" => {
             let path = action.get("path").and_then(Json::as_str).expect("actions has a path");
             let files = reader.files()?;

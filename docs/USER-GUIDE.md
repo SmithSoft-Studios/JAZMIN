@@ -6159,8 +6159,40 @@ with jazmin.open("clients.jzm", key=key_text) as reader:
         s["shape"]                     # the export shape, a dict
 ```
 
-With an access key, a shape that uses a column the key cannot see is left out. Python lists shapes; it does not
-run them yet.
+With an access key, a shape that uses a column the key cannot see is left out.
+
+**Running an export shape** (section 21; from the release after 0.2.0). `reader.to_json(shape)` gives the JSON
+text of an export shape: a template that turns the table's rows into nested JSON, with lists, groups, sorts,
+limits and totals. The shape is a dict, or the name of a shape saved in the file:
+
+```python
+import json
+from decimal import Decimal
+
+with jazmin.open("clients.jzm", key=key_text) as reader:
+    by_country = {
+        "$groupBy": "country",
+        "$sort": ["country"],
+        "$rows": {
+            "country": "country",
+            "people": {"$count": True},
+            "total": {"$sum": "balance"},
+            "first": {"$rows": {"id": "id", "name": "name"}, "$limit": 3},
+        },
+    }
+    text = reader.to_json(by_country)                        # '[{"country":null,"people":20,"total":...'
+    text = reader.to_json(by_country, pretty=True)           # indented by two spaces
+    text = reader.to_json(by_country, filter={"active": True})   # only the rows the filter selects
+    text = reader.to_json("People by country")               # a saved shape, by its name
+
+    data = json.loads(text, parse_float=Decimal)             # numbers are exact in the text: keep them so
+```
+
+The text is the same as the JavaScript library writes for the shape. A mistake in the shape is a
+`JazminValidationError` that names its place (`Shape at people[].town: unknown or hidden column 'town'`), before
+any row is read. A saved shape reads the table it was saved for; a shape given as a dict reads the reader's table
+(`reader.table("fees").to_json(...)` for another). Not yet in Python: links to other tables (`$from`), which are
+a `JazminUnsupportedError`, and XML output.
 
 ### 27.6 Errors
 

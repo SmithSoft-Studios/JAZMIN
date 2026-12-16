@@ -14,7 +14,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
 use ::jazmin as core;
-use core::{AccessState, Column, Cursor, Json, OpenOptions, Query, Table, Type, Value};
+use core::{AccessState, Column, Cursor, Json, OpenOptions, Query, ShapeOptions, Table, Type, Value};
 
 pyo3::create_exception!(
     jazmin,
@@ -544,6 +544,37 @@ impl Reader {
             out.set_item(&column.name, python.value(py, column, value)?)?;
         }
         Ok(out)
+    }
+
+    /// Runs an export shape (spec 10.4) and gives its JSON as text: a template, as a dict, that turns this table's
+    /// rows into nested JSON, with lists, groups, sorts, limits and totals; or the name of a saved shape (see
+    /// `shapes`), which reads the table it was saved for. `filter` narrows the rows the shape is given. With
+    /// `pretty` the text is indented by two spaces and ends with a line break. The shape is checked before any row is
+    /// read: a mistake is a `JazminValidationError` that names its place. Numbers are written exactly (an int of any
+    /// size, a decimal with its digits), so `json.loads(text, parse_float=decimal.Decimal)` loses nothing. Links to
+    /// other tables (`$from`) are not run yet: a `JazminUnsupportedError`.
+    #[pyo3(signature = (shape, *, filter=None, pretty=false))]
+    fn to_json(&self, py: Python<'_>, shape: &Bound<'_, PyAny>, filter: Option<&Bound<'_, PyAny>>, pretty: bool) -> PyResult<String> {
+        let (file, table) = self.open_table()?;
+        let options = ShapeOptions {
+            filter: query(filter, None, 0, None, false)?.filter,
+            pretty,
+        };
+        if shape.is_instance_of::<PyString>() {
+            let name: String = shape.extract()?;
+            return py.detach(|| file.reader.saved_shape_json(&name, &options)).map_err(raise);
+        }
+        if !shape.is_instance_of::<PyDict>() {
+            return Err(PyTypeError::new_err(
+                "A shape is a dict, for example {'$rows': {'id': 'id'}, '$limit': 10}, or the name of a saved shape",
+            ));
+        }
+        // The dict as JSON text, by Python's own json module: members stay in their order.
+        let arguments = PyDict::new(py);
+        arguments.set_item("allow_nan", false)?;
+        let text: String = py.import("json")?.call_method("dumps", (shape,), Some(&arguments))?.extract()?;
+        let shape = Json::parse(&text).ok_or_else(|| PyValueError::new_err("The shape could not be read as JSON"))?;
+        py.detach(|| table.shape_json(&shape, &options)).map_err(raise)
     }
 
     /// The saved export shapes this key can use (spec 6.8), in the order of their names: a list of dicts with

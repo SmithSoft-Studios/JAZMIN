@@ -19,7 +19,7 @@ implementation runs against the shared fixtures.
 | `query`: every filter operator | 136 | **passes all** |
 | `encrypted`: a key or a password | 23 | **passes all** |
 | `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire | 76 | **passes all** |
-| `files` (the first part): embedded files, listed and read whole or in part; package settings, actions and saved shapes | 73 | **passes all** |
+| `files` (the first part): embedded files, listed and read whole or in part; package settings, actions and saved shapes; an export shape run to JSON | 121 | **passes all** |
 
 What this version does not handle is refused with an error that says so (`Error::Unsupported`), never answered
 wrongly.
@@ -57,7 +57,20 @@ count as allowed; a file seen through two file groups may do what either allows)
 
 `reader.shapes()` lists the saved export shapes the key can use, in the order of their names (`SavedShape`: name,
 description, default, table, shape). A shape that uses a column the key cannot see, in the table it reads or one it
-links to, is left out: each is checked as spec 10.4 checks a shape. Not done yet: a shape is not run; a locked
+links to, is left out: each is checked as spec 10.4 checks a shape.
+
+**An export shape is run to JSON** (spec 10.4). `table.write_shape_json(&shape, &ShapeOptions::default(), &mut out)`
+writes the JSON of a shape to anything that takes bytes; `table.shape_json` gives it as a `String`, and
+`reader.saved_shape_json(name, &options)` runs a saved shape on the table it was saved for. `ShapeOptions` has a
+`filter` for the rows the shape is given, and `pretty`. The shape is checked first: a mistake is
+`Error::Validation` with its place, and no row is read. The text is the JavaScript library's, character for
+character: numbers are exact (an int of any size, a decimal with its digits, a float with the shortest digits).
+A list in file order is written as its rows are read, one chunk in memory at a time; a sorted list with a limit
+keeps only the rows that can still be among the first; a group keeps its totals and the rows its own lists read.
+A sorted list without a limit keeps its rows until the last is read. Links to other tables (`$from`) are checked
+and then refused (`Error::Unsupported`); XML is not written yet. See `examples/shape_json.rs`.
+
+Not done yet: a locked
 file (spec 6.8.1) is `Error::Unsupported`; and a whole file is given in memory, not as a stream.
 
 **A filter reads only the chunks that may hold its rows.** Each chunk of a table keeps the lowest and highest value

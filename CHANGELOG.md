@@ -7,12 +7,12 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 373 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 421 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (76
   cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
-  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (73 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, the embedded files a key
+  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (121 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
   sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
   change.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
@@ -30,6 +30,23 @@ its releases are under "Python package" headings.
   cases for both, with the unlock tokens of the JavaScript-written fixtures in `spec/conformance/unlock-tokens.json`; the JavaScript and .NET
   libraries pass them unchanged. Not yet in the core: masked columns. No
   file-format change. Not in a Python release yet.
+- **Rust core and Python package: an export shape is run, to JSON** (#337; spec 10.1, 10.4).
+  `reader.to_json(shape, filter=None, pretty=False)` in Python gives the JSON text of an export shape: a dict, or
+  the name of a shape saved in the file, which reads the table it was saved for. In the core:
+  `Table::write_shape_json` (to anything that takes bytes, as the rows are read), `Table::shape_json` and
+  `Reader::saved_shape_json`. Lists, groups, sorts, limits, filters, counts, sums, lowest and highest values,
+  literal values and metadata are run; numbers are exact in the text (an int of any size, a decimal with its
+  digits, a float with the shortest digits that give it back). The text is the JavaScript library's, character
+  for character, on every shape tried. A list in file order is written as it is read; a sorted list with a limit
+  keeps only the rows that can still be among the first; a group keeps its totals, and the rows its own lists
+  read. Measured on a file of 2,000,000 rows (30 MB; three runs each, in a Linux container): 299 MB of JSON for
+  every row in 1.44 to 1.46 s with 5 MB of memory at most (JavaScript 2.69 to 2.74 s, 280 to 290 MB; .NET 1.43 to
+  2.58 s, 90 to 92 MB); groups with totals in 0.47 to 0.48 s, 5 MB (JavaScript 1.01 to 1.06 s, 171 to 174 MB;
+  .NET 0.62 to 1.90 s, 88 to 89 MB); the ten highest of a sort in 0.20 s, 4 to 5 MB (JavaScript 0.91 to 0.94 s,
+  423 to 432 MB; .NET 0.51 to 0.57 s, 276 to 282 MB). The conformance suite gains 48 cases (operation `shape`),
+  which the JavaScript and .NET libraries pass unchanged. Not yet in the core: links to other tables (`$from`),
+  which are checked and then refused as not supported, and XML output. A new example:
+  `rust/jazmin/examples/shape_json.rs`. No file-format change. Not in a Python release yet.
 - **Rust core and Python package: the saved export shapes a key can use are listed** (#337; spec 6.8, 10.4).
   `reader.shapes` in Python (`Reader::shapes()` in the core) gives a file's saved shapes in the order of their
   names: each `name`, `description`, `default`, `table` and `shape`. With an access key: the shapes of the file
@@ -63,6 +80,9 @@ its releases are under "Python package" headings.
   unit test); they agree on every one, and their messages are the same word for word (a filter's wording apart, which is not compared).
 - **Spec: clarifications for export shapes** (10.4): a `$limit` is a whole number however it is written (`5`, `5.0`,
   `0.5e1`), and `$filter` or `$xmlItem` given as `null` is as if not given. No file changes; .NET changed (see Fixed).
+- **Spec: a clarification for groups in export shapes** (10.4): in a `$groupBy` key a float that is not a number
+  (NaN) is a key of its own, as null is, and −0 and 0 are the same key. It is what the JavaScript and .NET
+  libraries and the Rust core do. No file or library changes.
 - **Spec: a clarification for saved export shapes** (6.8): a shape whose `table` the file does not have, or that
   links to a table it does not have, is not listed, as a shape that uses a column the key cannot see. It is what
   the JavaScript and .NET libraries do. No file or library changes.

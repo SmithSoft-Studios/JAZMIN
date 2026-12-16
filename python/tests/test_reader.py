@@ -267,6 +267,35 @@ class Opening(unittest.TestCase):
         with jazmin.open(PLAIN) as reader:
             self.assertEqual(reader.shapes, [])
 
+    def test_an_export_shape_gives_json(self):
+        # Spec 10.4. The text is what the JavaScript library gives for the same shape and file.
+        shape = {"$groupBy": "country", "$sort": ["-country"], "$limit": 2, "$rows": {"country": "country", "people": {"$count": True}, "total": {"$sum": "balance"}, "ids": {"$rows": "id", "$limit": 2}}}
+        with jazmin.open(PLAIN) as reader:
+            text = reader.to_json(shape)
+            self.assertEqual(text, '[{"country":"ZW","people":100,"total":23173.26,"ids":[3,8]},{"country":"ZA","people":80,"total":18541.05,"ids":[5,10]}]')
+            # Numbers are exact in the text; a caller chooses how to read them.
+            self.assertEqual(json.loads(text, parse_float=Decimal)[0]["total"], Decimal("23173.26"))
+            self.assertEqual(reader.to_json({"$rows": "id", "$limit": 2}, pretty=True), "[\n  0,\n  1\n]\n")
+            self.assertEqual(reader.to_json({"n": {"$count": True}}, filter={"country": "ZA", "score": {"gt": 0}}), '{"n":48}')
+            self.assertEqual(reader.to_json({"big": {"$max": "id"}}), '{"big":9007199254740993}')
+            with self.assertRaisesRegex(jazmin.JazminValidationError, r"Shape at people\[\]\.town: unknown or hidden column 'town'"):
+                reader.to_json({"people": {"$rows": {"town": "town"}}})
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "No saved shape 'Nothing'"):
+                reader.to_json("Nothing")
+            with self.assertRaises(TypeError):
+                reader.to_json(["id"])
+            with self.assertRaises(ValueError):
+                reader.to_json({"x": float("nan")})
+        # A saved shape by name reads the table it was saved for; one with a link is not run yet.
+        with jazmin.open(FIXTURES / "js-shapes-key.jzm", key=SECRETS["key"]) as reader:
+            self.assertEqual(json.loads(reader.to_json("Countries"))[0], {"code": "BW", "people": 100})
+            self.assertEqual(json.loads(reader.to_json("People by country", filter={"country": "ZA"})), [{"country": "ZA", "people": 80}])
+            with self.assertRaisesRegex(jazmin.JazminUnsupportedError, "not run"):
+                reader.to_json("People with country")
+        with jazmin.open(FIXTURES / "js-shapes-access.jzm", key=SECRETS["bob"], access_state=False) as bob:
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "No saved shape 'Balances' is visible with this key"):
+                bob.to_json("Balances")
+
     def test_package_settings_that_are_not_an_object_are_damage(self):
         # Spec 6.8: the settings are a JSON object. The fixture's are an array: the rows read, the settings do not.
         with jazmin.open(FIXTURES / "damaged" / "package-not-an-object.jzm") as reader:

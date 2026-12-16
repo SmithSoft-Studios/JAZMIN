@@ -90,7 +90,19 @@ with jazmin.open(FIXTURES / "js-files-key.jzm", key=SECRETS["key"]) as reader:
     print("   index.html:", reader.read_file("index.html").decode("utf-8"))
     print("   bytes 262140 to 262150 of docs/za.bin:", reader.read_file_range("docs/za.bin", 262_140, 262_150).hex())
 
-print("12. A table for analysis (pandas is optional: pip install jazmin[pandas])")
+print("12. An export shape: rows as nested JSON, with groups and totals; and a shape saved in the file, by name")
+with jazmin.open(FIXTURES / "js-shapes-key.jzm", key=SECRETS["key"]) as reader:
+    shape = {
+        "$groupBy": "country",
+        "$sort": ["-country"],
+        "$limit": 2,
+        "$rows": {"country": "country", "people": {"$count": True}, "total": {"$sum": "balance"}, "first": {"$rows": "name", "$limit": 2}},
+    }
+    print("  ", reader.to_json(shape))
+    print("   saved shapes:", ", ".join(s["name"] for s in reader.shapes))
+    print("   'People by country', for South Africa:", reader.to_json("People by country", filter={"country": "ZA"}))
+
+print("13. A table for analysis (pandas is optional: pip install jazmin[pandas])")
 with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
     try:
         frame = reader.to_pandas({"country": "ZA"}, select=["id", "score", "joined"])
