@@ -91,6 +91,18 @@ impl Default for WriteOptions {
     }
 }
 
+/// A table of a file of several tables ([`Writer::with_tables`]).
+#[derive(Debug, Clone, Default)]
+pub struct WriteTable {
+    /// Its name: not empty, and not another table's.
+    pub name: String,
+    pub columns: Vec<Column>,
+    /// Its indexes, as [`WriteOptions::indexes`].
+    pub indexes: Vec<Index>,
+    /// The columns its rows come sorted by, as [`WriteOptions::sorted_by`].
+    pub sorted_by: Vec<String>,
+}
+
 /// An index being built.
 enum IndexBuilder {
     Sorted(SortedBuilder),
@@ -171,6 +183,11 @@ struct ChunkEntry {
 pub struct Writer<W: Write> {
     out: W,
     position: u64,
+    /// The tables as they were declared, the one rows go to, and the table message (spec 6.2) of each that is done.
+    tables: Vec<WriteTable>,
+    current: usize,
+    written: Vec<Option<Vec<u8>>>,
+    /// The columns of the table rows go to, and what follows is that table's too.
     columns: Vec<Column>,
     options: WriteOptions,
     buffers: Vec<Buffer>,
@@ -834,22 +851,105 @@ fn differences(values: impl Iterator<Item = u64>) -> impl Iterator<Item = u64> {
     })
 }
 
+/// Checks a table as it was declared, and gives the places of the columns of its sort order and its indexes, ready
+/// to be built.
+#[allow(clippy::type_complexity)]
+fn prepare(table: &WriteTable) -> Result<(Vec<usize>, Vec<(usize, &'static str, IndexBuilder)>)> {
+    let columns = &table.columns;
+    if columns.is_empty() {
+        return Err(invalid("At least one column is required"));
+    }
+    for (i, column) in columns.iter().enumerate() {
+        if column.name.is_empty() {
+            return Err(invalid("Every column needs a non-empty name"));
+        }
+        if columns[..i].iter().any(|other| other.name == column.name) {
+            return Err(invalid(format!("Duplicate column '{}'", column.name)));
+        }
+        check_definition(column, &column.name, 0)?;
+    }
+    let ordered = |column: &Column| {
+        matches!(
+            column.column_type,
+            Type::Bool | Type::Int | Type::Float | Type::Decimal | Type::String | Type::DateTime
+        )
+    };
+    let mut sort_columns = Vec::with_capacity(table.sorted_by.len());
+    for name in &table.sorted_by {
+        let at = columns
+            .iter()
+            .position(|column| column.name == *name)
+            .ok_or_else(|| invalid(format!("sorted_by: unknown column '{name}'")))?;
+        if !ordered(&columns[at]) {
+            return Err(invalid(format!(
+                "sorted_by: a {} column cannot be sorted ('{name}')",
+                columns[at].column_type.name()
+            )));
+        }
+        if sort_columns.contains(&at) {
+            return Err(invalid(format!("sorted_by: column '{name}' is there twice")));
+        }
+        sort_columns.push(at);
+    }
+    let mut indexes: Vec<(usize, &'static str, IndexBuilder)> = Vec::new();
+    for index in &table.indexes {
+        let name = &index.column;
+        let at = columns
+            .iter()
+            .position(|column| column.name == *name)
+            .ok_or_else(|| invalid(format!("An index is on a column the table has not: '{name}'")))?;
+        let column_type = columns[at].column_type;
+        let (kind, builder) = match index.kind.as_str() {
+            "sorted" if ordered(&columns[at]) => ("sorted", IndexBuilder::Sorted(SortedBuilder::new(column_type))),
+            "trigram" if column_type == Type::String => ("trigram", IndexBuilder::Trigram(TrigramBuilder::default())),
+            kind @ ("sorted" | "trigram") => return Err(invalid(format!("Column '{name}': a {kind} index is not supported on {}", column_type.name()))),
+            kind => return Err(invalid(format!("Column '{name}': unknown index kind '{kind}'"))),
+        };
+        // An index named twice is one index. A reader finds the first column of the sort order from the
+        // chunks' statistics and does not use a sorted index on it (spec 6.7): it is not written.
+        let twice = indexes.iter().any(|(other, other_kind, _)| *other == at && *other_kind == kind);
+        if !twice && !(kind == "sorted" && sort_columns.first() == Some(&at)) {
+            indexes.push((at, kind, builder));
+        }
+    }
+    Ok((sort_columns, indexes))
+}
+
 impl<W: Write> Writer<W> {
     /// Starts a file of one table with these columns. A column's name is not empty and not another column's; a
     /// list has its item and an object its fields, at most 64 levels below the column.
     pub fn new(out: W, columns: Vec<Column>, options: &WriteOptions) -> Result<Writer<W>> {
-        if columns.is_empty() {
-            return Err(invalid("At least one column is required"));
+        let table = WriteTable {
+            name: String::new(),
+            columns,
+            indexes: options.indexes.clone(),
+            sorted_by: options.sorted_by.clone(),
+        };
+        Writer::begin(out, vec![table], options)
+    }
+
+    /// Starts a file of several tables (spec 6.2), each with a name, its columns, and its own indexes and sort
+    /// order (those of `options` are for a file of one table, and are refused here). Rows go to the first table
+    /// until [`Writer::start_table`] starts another. The file lists the tables in this order.
+    pub fn with_tables(out: W, tables: Vec<WriteTable>, options: &WriteOptions) -> Result<Writer<W>> {
+        if tables.is_empty() {
+            return Err(invalid("At least one table is required"));
         }
-        for (i, column) in columns.iter().enumerate() {
-            if column.name.is_empty() {
-                return Err(invalid("Every column needs a non-empty name"));
-            }
-            if columns[..i].iter().any(|other| other.name == column.name) {
-                return Err(invalid(format!("Duplicate column '{}'", column.name)));
-            }
-            check_definition(column, &column.name, 0)?;
+        if !options.indexes.is_empty() || !options.sorted_by.is_empty() {
+            return Err(invalid("With tables, give indexes and sorted_by in each table"));
         }
+        for (i, table) in tables.iter().enumerate() {
+            if table.name.is_empty() {
+                return Err(invalid("Each table needs a name"));
+            }
+            if tables[..i].iter().any(|other| other.name == table.name) {
+                return Err(invalid(format!("Table '{}' is declared twice", table.name)));
+            }
+        }
+        Writer::begin(out, tables, options)
+    }
+
+    fn begin(out: W, tables: Vec<WriteTable>, options: &WriteOptions) -> Result<Writer<W>> {
         if options.chunk_rows < 1 || options.chunk_rows > u32::MAX as usize {
             return Err(invalid("chunk_rows must be a positive integer"));
         }
@@ -859,76 +959,33 @@ impl<W: Write> Writer<W> {
         if options.metadata.as_ref().is_some_and(|metadata| metadata.as_object().is_none()) {
             return Err(invalid("metadata must be a JSON object"));
         }
-        let ordered = |column: &Column| {
-            matches!(
-                column.column_type,
-                Type::Bool | Type::Int | Type::Float | Type::Decimal | Type::String | Type::DateTime
-            )
-        };
-        let mut sort_columns = Vec::with_capacity(options.sorted_by.len());
-        for name in &options.sorted_by {
-            let at = columns
-                .iter()
-                .position(|column| column.name == *name)
-                .ok_or_else(|| invalid(format!("sorted_by: unknown column '{name}'")))?;
-            if !ordered(&columns[at]) {
-                return Err(invalid(format!(
-                    "sorted_by: a {} column cannot be sorted ('{name}')",
-                    columns[at].column_type.name()
-                )));
-            }
-            if sort_columns.contains(&at) {
-                return Err(invalid(format!("sorted_by: column '{name}' is there twice")));
-            }
-            sort_columns.push(at);
-        }
-        let mut indexes: Vec<(usize, &'static str, IndexBuilder)> = Vec::new();
-        for index in &options.indexes {
-            let name = &index.column;
-            let at = columns
-                .iter()
-                .position(|column| column.name == *name)
-                .ok_or_else(|| invalid(format!("An index is on a column the table has not: '{name}'")))?;
-            let column_type = columns[at].column_type;
-            let (kind, builder) = match index.kind.as_str() {
-                "sorted" if ordered(&columns[at]) => ("sorted", IndexBuilder::Sorted(SortedBuilder::new(column_type))),
-                "trigram" if column_type == Type::String => ("trigram", IndexBuilder::Trigram(TrigramBuilder::default())),
-                kind @ ("sorted" | "trigram") => return Err(invalid(format!("Column '{name}': a {kind} index is not supported on {}", column_type.name()))),
-                kind => return Err(invalid(format!("Column '{name}': unknown index kind '{kind}'"))),
-            };
-            // An index named twice is one index. A reader finds the first column of the sort order from the
-            // chunks' statistics and does not use a sorted index on it (spec 6.7): it is not written.
-            let twice = indexes.iter().any(|(other, other_kind, _)| *other == at && *other_kind == kind);
-            if !twice && !(kind == "sorted" && sort_columns.first() == Some(&at)) {
-                indexes.push((at, kind, builder));
-            }
+        // Every table is checked before anything is written; what is wrong in a table with a name says which.
+        for table in &tables {
+            prepare(table).map_err(|error| match error {
+                Error::Validation(message) if !table.name.is_empty() => invalid(format!("Table '{}': {message}", table.name)),
+                other => other,
+            })?;
         }
         let mut writer = Writer {
             out,
             position: 0,
-            buffers: columns.iter().map(Buffer::new).collect(),
-            log: columns
-                .iter()
-                .map(|column| {
-                    let mut paths = Vec::new();
-                    leaf_paths(column, &mut Vec::new(), &mut paths);
-                    ColumnLog {
-                        leaves: paths.into_iter().map(|path| LeafLog { path, ..LeafLog::default() }).collect(),
-                        ..ColumnLog::default()
-                    }
-                })
-                .collect(),
-            columns,
+            written: tables.iter().map(|_| None).collect(),
+            tables,
+            current: 0,
+            columns: Vec::new(),
             options: options.clone(),
+            buffers: Vec::new(),
             chunk_rows: 0,
             chunk_bytes: 0,
             rows: 0,
             chunks: Vec::new(),
-            indexes,
-            sort_columns,
+            log: Vec::new(),
+            indexes: Vec::new(),
+            sort_columns: Vec::new(),
             last_sorted: Vec::new(),
             failed: false,
         };
+        writer.begin_table(0)?;
         // The preamble (spec 4.1): no flags, the file's id, and no salt or iterations in a file with no key.
         let mut preamble = [0u8; PREAMBLE_SIZE];
         preamble[..4].copy_from_slice(MAGIC);
@@ -937,12 +994,61 @@ impl<W: Write> Writer<W> {
         Ok(writer)
     }
 
-    /// The table's columns.
+    /// Makes a declared table the one rows go to, with nothing of the table before it left.
+    fn begin_table(&mut self, index: usize) -> Result<()> {
+        let (sort_columns, indexes) = prepare(&self.tables[index])?;
+        let columns = self.tables[index].columns.clone();
+        self.buffers = columns.iter().map(Buffer::new).collect();
+        self.log = columns
+            .iter()
+            .map(|column| {
+                let mut paths = Vec::new();
+                leaf_paths(column, &mut Vec::new(), &mut paths);
+                ColumnLog {
+                    leaves: paths.into_iter().map(|path| LeafLog { path, ..LeafLog::default() }).collect(),
+                    ..ColumnLog::default()
+                }
+            })
+            .collect();
+        self.columns = columns;
+        self.indexes = indexes;
+        self.sort_columns = sort_columns;
+        self.last_sorted.clear();
+        self.chunks.clear();
+        self.chunk_rows = 0;
+        self.chunk_bytes = 0;
+        self.rows = 0;
+        self.current = index;
+        Ok(())
+    }
+
+    /// The name of the table rows go to: empty in a file of one table.
+    pub fn table(&self) -> &str {
+        &self.tables[self.current].name
+    }
+
+    /// Starts another of the tables that were declared: rows written from now on go to it. Tables are written in
+    /// any order, each once; the table rows went to until now is done, and one that is never started is written
+    /// with no rows.
+    pub fn start_table(&mut self, name: &str) -> Result<()> {
+        if self.failed {
+            return Err(invalid("Writing failed earlier: this file cannot be finished"));
+        }
+        let declared = self.tables.iter().position(|table| table.name == name);
+        let index = declared.ok_or_else(|| invalid(format!("start_table: no table '{name}' was declared")))?;
+        if index == self.current || self.written[index].is_some() {
+            return Err(invalid(format!("Table '{name}' has already been written")));
+        }
+        self.end_table()?;
+        self.begin_table(index)
+    }
+
+    /// The columns of the table rows go to.
     pub fn columns(&self) -> &[Column] {
         &self.columns
     }
 
-    /// The rows written so far.
+    /// The rows written so far to the table rows go to.
     pub fn row_count(&self) -> u64 {
         self.rows
     }
@@ -1007,7 +1113,7 @@ impl<W: Write> Writer<W> {
                 return Err(invalid(format!(
                     "Row {} is out of order for sorted_by [{}]",
                     self.rows,
-                    self.options.sorted_by.join(", ")
+                    self.tables[self.current].sorted_by.join(", ")
                 )));
             }
             self.last_sorted.clear();
@@ -1065,12 +1171,9 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    /// Ends the file: the last chunk, the chunks' statistics and directory, the header and the trailer. Gives back
-    /// what was written to.
-    pub fn finish(mut self) -> Result<W> {
-        if self.failed {
-            return Err(invalid("Writing failed earlier: this file cannot be finished"));
-        }
+    /// Ends the table rows go to: its last chunk, its indexes, its chunks' statistics and directory. What the
+    /// header says of it is kept for when the file is finished.
+    fn end_table(&mut self) -> Result<()> {
         self.end_chunk()?;
 
         // The indexes (spec 8). A sorted index: its pages, the rows of its null cells, then its directory, which
@@ -1160,16 +1263,17 @@ impl<W: Write> Writer<W> {
             directory = Some(self.catalog_section(&message.0)?);
         }
 
-        // The header (spec 6.1, 6.2): the table, its columns in the default column group, and its one partition.
+        // The table (spec 6.2): its name, its columns in the default column group, and its one partition.
         let mut group = Message::default();
         group.bytes(1, b"*");
         for (position, column) in self.columns.iter().enumerate() {
             group.always(2, &definition(column, position).0);
         }
         let mut table = Message::default();
+        table.bytes(1, self.tables[self.current].name.as_bytes());
         table.uint(2, self.columns.len() as u64);
         table.always(3, &group.0);
-        for name in &self.options.sorted_by {
+        for name in &self.tables[self.current].sorted_by {
             table.bytes(4, name.as_bytes());
         }
         table.uint(6, self.rows);
@@ -1182,18 +1286,41 @@ impl<W: Write> Writer<W> {
         for index in &index_refs {
             table.always(11, index);
         }
+        self.written[self.current] = Some(table.0);
+        Ok(())
+    }
+
+    /// Ends the file: the last chunk, the chunks' statistics and directory, the header and the trailer. Gives back
+    /// what was written to.
+    pub fn finish(mut self) -> Result<W> {
+        if self.failed {
+            return Err(invalid("Writing failed earlier: this file cannot be finished"));
+        }
+        self.end_table()?;
+        // A table that was declared and never started is written with no rows.
+        for index in 0..self.tables.len() {
+            if self.written[index].is_none() {
+                self.begin_table(index)?;
+                self.end_table()?;
+            }
+        }
+
+        // The header (spec 6.1): the tables in the order they were declared.
         let created = match self.options.created {
             Some(ms) => ms,
             None => SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64),
         };
         let metadata = self.options.metadata.as_ref().map_or_else(|| "{}".to_string(), Json::to_string);
         let mut header = Message::default();
-        if self.columns.iter().any(|column| matches!(column.column_type, Type::List | Type::Object)) {
+        let nested = |column: &Column| matches!(column.column_type, Type::List | Type::Object);
+        if self.tables.iter().any(|table| table.columns.iter().any(nested)) {
             header.bytes(1, NESTED_COLUMNS.as_bytes());
         }
         header.uint(3, created as u64);
         header.bytes(6, metadata.as_bytes());
-        header.always(7, &table.0);
+        for table in self.written.iter().flatten() {
+            header.always(7, table);
+        }
         let (offset, length) = self.section(&header.0, self.options.codec)?;
 
         // The trailer (spec 4.2): where the header is, nothing for key slots and a signature, a CRC-32, the magic.

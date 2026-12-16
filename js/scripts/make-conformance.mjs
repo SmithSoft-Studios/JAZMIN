@@ -79,7 +79,7 @@ group('plain', 'dataset', 'The shared dataset (fixtures/dataset.json) in files w
   add('describe', ['6.1', '6.2', '6.6'], both('plain'), { op: 'describe' });
   add('describe-brotli', ['4.3', '6.2'], both('brotli'), { op: 'describe' });
   add('describe-browser', ['6.2'], ['browser-plain.jzm'], { op: 'describe' });
-  // Written by the Rust core (rust/jazmin, tests/writer.rs): no indexes, like the browser writer's.
+  // Written by the Rust core (rust/jazmin, tests/writer.rs), with the indexes js-plain.jzm has.
   add('describe-rust', ['6.2'], ['rust-plain.jzm'], { op: 'describe' });
   add('describe-paged-compact', ['8.1', '8.3', '12'], both('paged-compact'), { op: 'describe' });
   add('verify', ['4.3'], PLAIN, { op: 'verify' });
@@ -115,7 +115,8 @@ group('plain', 'appended', 'Files that were appended to (spec 11.2): 400 rows wr
 });
 
 group('plain', 'tables', 'Several tables in one file (spec 6.2): the dataset as "people", and a lookup table "countries".', (add) => {
-  const files = both('tables');
+  // rust-tables.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) from the tables of js-tables.jzm.
+  const files = [...both('tables'), 'rust-tables.jzm'];
   add('describe-first-table', ['6.2'], files, { op: 'describe' });
   add('rows-first-table', ['6.2'], files, { op: 'rows' }, { rows: 'dataset' });
   add('describe-people', ['6.2'], files, { op: 'describe' }, { table: 'people' });

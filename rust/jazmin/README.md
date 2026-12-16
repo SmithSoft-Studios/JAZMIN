@@ -238,10 +238,32 @@ its values from the chunks' statistics. The indexes are built in memory while th
 when the file is finished: about 16 bytes for each row and sorted index, each distinct text of a text column
 once, and a trigram index at about its size in the file (TASKS H-42).
 
-This version writes a file with no key, of one table. Not yet: text orders that ignore case or read numbers
-(`sort`), several tables, keys and passwords, access-controlled files, embedded files, appends and changes. The
-JavaScript and .NET libraries read what it writes, and use its indexes: `spec/fixtures/rust-plain.jzm` (with the
-indexes of `js-plain.jzm`) and `rust-nested.jzm` (lists and objects) are written by this
+A file may hold several tables (spec 6.2), each with a name, its columns, and its own indexes and sort order:
+
+```rust
+use jazmin::WriteTable;
+
+let tables = vec![
+    WriteTable { name: "people".into(), columns: people_columns, ..WriteTable::default() },
+    WriteTable { name: "countries".into(), columns: country_columns, sorted_by: vec!["country".into()], ..WriteTable::default() },
+];
+let mut writer = Writer::with_tables(file, tables, &WriteOptions::default())?;
+writer.write_row(person)?;              // rows go to the first table
+writer.start_table("countries")?;       // and from here to this one
+writer.write_row(country)?;
+writer.finish()?;
+```
+
+Tables are written in any order, each once: starting another ends the one rows went to. The file lists them in the
+order they were declared, and a table that is never started is written with no rows. `writer.table()` is the name
+of the table rows go to, and `columns()` and `row_count()` are that table's. What is wrong in a table is refused
+before anything is written, and says which: `Table 'countries': sorted_by: unknown column 'nowhere'`. A reader
+opens a table by name (`reader.table(Some("countries"))`), and the first when none is named.
+
+This version writes a file with no key. Not yet: text orders that ignore case or read numbers
+(`sort`), links between tables, keys and passwords, access-controlled files, embedded files, appends and changes.
+The JavaScript and .NET libraries read what it writes, and use its indexes: `spec/fixtures/rust-plain.jzm` (with the
+indexes of `js-plain.jzm`), `rust-tables.jzm` (two tables) and `rust-nested.jzm` (lists and objects) are written by this
 crate's tests (`JAZMIN_WRITE_FIXTURES=1 cargo test --test writer`) and read by theirs, and by the conformance
 suite in all four.
 
