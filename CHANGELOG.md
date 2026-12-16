@@ -61,6 +61,12 @@ its releases are under "Python package" headings.
   ms from dicts (four runs 671 to 693 ms) and 611 to 650 ms from tuples, 14.5 to 14.8 MB; making the rows alone,
   199 to 204 ms and 11.4 to 11.5 MB. Not written yet: keys and passwords, lists and objects, indexes, rows
   straight from pandas or Arrow. Not in a Python release yet. No file-format change, no new dependency.
+- **CI: what the Rust core writes is read by the JavaScript and .NET libraries in the same run** (#337; TASKS
+  H-37). A new job has the core write its fixtures again (`rust-plain.jzm`, `rust-nested.jzm`,
+  `rust-tables.jzm`), checks that they were written, and runs the JavaScript and .NET interop tests and
+  conformance suite on the new files. Until now those libraries read the committed files only, so a mistake in
+  the writer that the core's own reader does not notice (the statistics of nested columns) showed when a
+  developer next wrote the fixtures. No change to any library.
 - **Python package: several tables are written** (#337; spec 6.2). `jazmin.Writer` takes `tables` in place of
   `columns` (each a dict with the table's `name` and `columns`, and when wanted its own `indexes` and
   `sorted_by`), with `start_table(name)` and the property `table`; `jazmin.write` takes `rows` as a dict of
