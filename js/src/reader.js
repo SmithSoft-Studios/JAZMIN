@@ -1957,7 +1957,8 @@ export class JazminReader {
    * both for one of both kinds. Throws JazminKeyError when they are wrong.
    */
   unlock(id, { password, unlockToken } = {}) {
-    const lock = this.#lockRecord(id);
+    // The owner key sees every lock of the file, also one that only masked columns use: all are open to it.
+    const lock = this.#lockRecord(id) ?? (this.#access?.isOwner ? this.#ownerLocks().get(id) : undefined);
     if (!lock) throw new JazminValidationError(`No lock '${id}' is visible with this key`);
     if ((lock.kind !== 'online' && password === undefined) || (lock.kind !== 'password' && unlockToken === undefined)) {
       throw new JazminValidationError(`Lock '${id}' needs ${lockNeeds(lock.kind)}`);

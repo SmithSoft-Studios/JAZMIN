@@ -7,10 +7,10 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 586 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 588 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
-  operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (123
+  operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (125
   cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
   expires, read at a given time, an online key with its unlock token, masked columns and their locks, and what does not open such a file) and the first part of `files` (225 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
   sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
@@ -170,6 +170,11 @@ its releases are under "Python package" headings.
   document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
   whole-file check. No file or library changes.
 ### Fixed
+- **The owner key and a lock that only masked columns use** (spec 7.6.8; H-23). `reader.locks` listed such a lock
+  to the owner as open, yet `reader.unlock` of it with the owner key was refused: "No lock ... is visible with
+  this key". It now does nothing, as for a lock of embedded files: every lock is open to the owner key. The
+  JavaScript and .NET libraries and the Rust core (and so the Python package). A lock the file does not have is
+  still refused, and so is one given less than its kind needs. Two more conformance cases. No file-format change.
 - **.NET: an export shape's XML with a character XML 1.0 cannot hold is a `JazminValidationException`** (spec
   10.3, 10.4), as in the JavaScript library, with the same message. A value or a member's name with such a
   character (a control character other than tab, line feed and carriage return; U+FFFE; U+FFFF) gave the XML

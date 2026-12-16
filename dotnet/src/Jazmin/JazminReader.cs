@@ -1980,7 +1980,10 @@ public sealed class JazminReader : IDisposable, IIndexProvider
     public void Unlock(string lockId, string? password = null, string? unlockToken = null)
     {
         FileIndex();
-        var l = LockRecord(lockId) ?? throw new JazminValidationException($"No lock '{lockId}' is visible with this key");
+        var l = LockRecord(lockId);
+        // The owner key sees every lock of the file, also one that only masked columns use: all are open to it.
+        if (l is null && OwnerLockStates()?.GetValueOrDefault(lockId) is { } owned) l = new DirectoryLock(lockId, owned.Kind, owned.Salt, owned.Iterations, [], owned.KeyService);
+        if (l is null) throw new JazminValidationException($"No lock '{lockId}' is visible with this key");
         if ((Jazmin.Locks.NeedsPassword(l.Kind) && password is null) || (Jazmin.Locks.NeedsSecret(l.Kind) && unlockToken is null))
             throw new JazminValidationException($"Lock '{lockId}' needs {Jazmin.Locks.Needs(l.Kind)}");
         if (LockKeyOf(lockId) is not null) return;
