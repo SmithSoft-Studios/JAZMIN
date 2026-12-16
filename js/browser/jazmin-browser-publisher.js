@@ -1077,10 +1077,10 @@
     return Number.isFinite(t) ? t : null;
   }
 
-  /** A time of the result (RFC 3339, UTC): to the second, with its milliseconds when it has any. */
+  /** A time of the result (RFC 3339, UTC), always with its milliseconds: text of one length, which sorts by time. */
   function isoTime(ms) {
     const d = new Date(Number(ms));
-    return Number.isFinite(d.getTime()) ? d.toISOString().replace(/\.000Z$/, 'Z') : null;
+    return Number.isFinite(d.getTime()) ? d.toISOString() : null;
   }
 
   /** Standard base64 with padding, strictly: bytes, or null. */

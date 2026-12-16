@@ -46,11 +46,11 @@ public sealed class PublisherTests : IDisposable
         return JazminFile.VerifyPublisher(Path.Combine(Dir, file), options, Trust);
     }
 
-    /// <summary>The result as expected.json writes it (the JavaScript library's form: times to the second, with their milliseconds when they have any).</summary>
+    /// <summary>The result as expected.json writes it (the JavaScript library's form: times always with their milliseconds).</summary>
     private static JsonObject Json(JazminPublisherResult r)
     {
         static string? Iso(DateTimeOffset? t) =>
-            t?.UtcDateTime.ToString(t.Value.Millisecond == 0 ? "yyyy-MM-dd'T'HH:mm:ss'Z'" : "yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+            t?.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
         return new JsonObject
         {
             ["status"] = r.Status == JazminPublisherStatus.NotVerified ? "not-verified" : r.Status.ToString().ToLowerInvariant(),

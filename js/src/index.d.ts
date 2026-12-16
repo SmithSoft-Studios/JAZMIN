@@ -1379,7 +1379,7 @@ export interface PublisherResult extends PublisherIdentity {
   documentKind: string | null;
   /** Which credential signed, as SmithSoft names it. */
   credential: string | null;
-  /** When the signer says it signed (RFC 3339 UTC: '2026-10-01T09:00:00Z', or with its milliseconds when it has any, '2026-10-01T09:00:00.250Z'; so with the other times here. Compare as instants, not as text). */
+  /** When the signer says it signed (RFC 3339 UTC, always with milliseconds: '2026-10-01T09:00:00.000Z'; so with the other times here. Text of one length, so it sorts by time). */
   signedAt: string | null;
   /** When it was signed, as the time-stamp proves (RFC 3339 UTC). */
   timestamp: string | null;

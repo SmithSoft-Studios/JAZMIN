@@ -416,12 +416,12 @@ JsonObject Fixture(Doc doc)
         result["code"] = doc.Code;
         result["documentKind"] = s.Content.Kind;
         result["credential"] = Util.Credential(s.Publisher);
-        result["signedAt"] = Util.Iso(s.SignedAt);
-        result["timestamp"] = Util.Iso(s.SignedAt.AddSeconds(2));
+        result["signedAt"] = Util.ResultTime(s.SignedAt);
+        result["timestamp"] = Util.ResultTime(s.SignedAt.AddSeconds(2));
         result["cosigners"] = new JsonArray(doc.Sigs.Where(g => g.Role == "cosigner").Select(g => (JsonNode)identities[g.Signer].DeepClone()).ToArray());
         result["facts"] = s.Content.Facts.DeepClone();
         result["factsNeedKey"] = s.Encryption != "none";
-        if (s.Stapled != "none") result["statusAnswer"] = new JsonObject { ["status"] = s.Stapled, ["from"] = s.StatusFrom is null ? null : Util.Iso(s.StatusFrom.Value) };
+        if (s.Stapled != "none") result["statusAnswer"] = new JsonObject { ["status"] = s.Stapled, ["from"] = s.StatusFrom is null ? null : Util.ResultTime(s.StatusFrom.Value) };
     }
     else
     {
@@ -1249,7 +1249,10 @@ static class Util
 
     public static DateTimeOffset At(string iso) => DateTimeOffset.Parse(iso, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
 
-    /// <summary>A time as the vectors write it: to the second, with its milliseconds when it has any.</summary>
+    /// <summary>A time of a result in expected.json, as the JavaScript library gives it: always with its milliseconds.</summary>
+    public static string ResultTime(DateTimeOffset t) => t.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+
+    /// <summary>A time as the vectors write it in a statement: to the second, with its milliseconds when it has any.</summary>
     public static string Iso(DateTimeOffset t) =>
         t.UtcDateTime.ToString(t.Millisecond == 0 ? "yyyy-MM-dd'T'HH:mm:ss'Z'" : "yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
 

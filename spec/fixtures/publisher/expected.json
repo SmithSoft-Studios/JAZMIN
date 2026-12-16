@@ -46,8 +46,8 @@
         "code": "JZ-SKWR6-7J7YZ",
         "documentKind": "payslip",
         "credential": "sable-line-logistics/2026",
-        "signedAt": "2026-10-01T09:00:00Z",
-        "timestamp": "2026-10-01T09:00:02Z",
+        "signedAt": "2026-10-01T09:00:00.000Z",
+        "timestamp": "2026-10-01T09:00:02.000Z",
         "cosigners": [],
         "facts": {
           "period": "2026-09",
@@ -87,8 +87,8 @@
         "code": "JZ-CEYSY-DHH6Z",
         "documentKind": "payslip",
         "credential": "sable-line-logistics/2026",
-        "signedAt": "2026-10-01T09:05:00Z",
-        "timestamp": "2026-10-01T09:05:02Z",
+        "signedAt": "2026-10-01T09:05:00.000Z",
+        "timestamp": "2026-10-01T09:05:02.000Z",
         "cosigners": [],
         "facts": {
           "period": "2026-09",
@@ -129,8 +129,8 @@
         "code": "JZ-Y2B7Y-RKT9B",
         "documentKind": "statement",
         "credential": "sable-line-logistics/2026",
-        "signedAt": "2026-10-02T10:00:00Z",
-        "timestamp": "2026-10-02T10:00:02Z",
+        "signedAt": "2026-10-02T10:00:00.000Z",
+        "timestamp": "2026-10-02T10:00:02.000Z",
         "cosigners": [],
         "facts": {
           "period": "2026-09",
@@ -168,8 +168,8 @@
         "code": "JZ-J8S5N-C4QE4",
         "documentKind": "invoice",
         "credential": "tm-bookkeeping/2026",
-        "signedAt": "2026-10-03T14:30:00Z",
-        "timestamp": "2026-10-03T14:30:02Z",
+        "signedAt": "2026-10-03T14:30:00.000Z",
+        "timestamp": "2026-10-03T14:30:02.000Z",
         "cosigners": [],
         "facts": {
           "number": "TMB-2026-0142",
@@ -209,8 +209,8 @@
         "code": "JZ-QPDHM-9J0YM",
         "documentKind": "annual-financial-statements",
         "credential": "sable-line-logistics/2026",
-        "signedAt": "2026-10-08T11:00:00Z",
-        "timestamp": "2026-10-08T11:00:02Z",
+        "signedAt": "2026-10-08T11:00:00.000Z",
+        "timestamp": "2026-10-08T11:00:02.000Z",
         "cosigners": [
           {
             "name": "Khumalo & Partners Incorporated",
@@ -257,8 +257,8 @@
         "code": "JZ-3E5N9-8EMWX",
         "documentKind": "tax-certificate",
         "credential": "sable-line-logistics/2026",
-        "signedAt": "2026-10-10T12:00:00Z",
-        "timestamp": "2026-10-10T12:00:02Z",
+        "signedAt": "2026-10-10T12:00:00.000Z",
+        "timestamp": "2026-10-10T12:00:02.000Z",
         "cosigners": [],
         "facts": {
           "year": "2026",
@@ -293,8 +293,8 @@
         "code": "JZ-Z06R5-5D43Y",
         "documentKind": "payslip",
         "credential": "sable-line-logistics/2026",
-        "signedAt": "2026-10-01T09:10:00Z",
-        "timestamp": "2026-10-01T09:10:02Z",
+        "signedAt": "2026-10-01T09:10:00.000Z",
+        "timestamp": "2026-10-01T09:10:02.000Z",
         "cosigners": [],
         "facts": {
           "period": "2026-09",
@@ -332,8 +332,8 @@
         "code": "JZ-VJBZT-FVAAZ",
         "documentKind": "payslip",
         "credential": "sable-line-logistics/2026-root-2",
-        "signedAt": "2026-10-06T08:00:00Z",
-        "timestamp": "2026-10-06T08:00:02Z",
+        "signedAt": "2026-10-06T08:00:00.000Z",
+        "timestamp": "2026-10-06T08:00:02.000Z",
         "cosigners": [],
         "facts": {
           "period": "2026-09",
@@ -371,8 +371,8 @@
         "code": "JZ-3BXRJ-WBJWB",
         "documentKind": "payslip",
         "credential": "sable-line-logistics/2025",
-        "signedAt": "2025-06-02T08:00:00Z",
-        "timestamp": "2025-06-02T08:00:02Z",
+        "signedAt": "2025-06-02T08:00:00.000Z",
+        "timestamp": "2025-06-02T08:00:02.000Z",
         "cosigners": [],
         "facts": {
           "period": "2025-05",
@@ -429,8 +429,8 @@
         "code": "JZ-BSS35-7KCNS",
         "documentKind": "payslip",
         "credential": "sable-line-logistics/payroll-2026",
-        "signedAt": "2026-09-01T08:00:00Z",
-        "timestamp": "2026-09-01T08:00:02Z",
+        "signedAt": "2026-09-01T08:00:00.000Z",
+        "timestamp": "2026-09-01T08:00:02.000Z",
         "cosigners": [],
         "facts": {
           "period": "2026-08",
@@ -525,8 +525,8 @@
         "code": "JZ-365ET-N35BP",
         "documentKind": "payslip",
         "credential": "sable-line-logistics/2026",
-        "signedAt": "2026-10-09T08:00:00Z",
-        "timestamp": "2026-10-09T08:00:02Z",
+        "signedAt": "2026-10-09T08:00:00.000Z",
+        "timestamp": "2026-10-09T08:00:02.000Z",
         "cosigners": [],
         "facts": {
           "period": "2026-09",
@@ -538,7 +538,7 @@
         "factsNeedKey": false,
         "statusAnswer": {
           "status": "superseded",
-          "from": "2026-10-12T00:00:00Z"
+          "from": "2026-10-12T00:00:00.000Z"
         },
         "reason": null
       },
@@ -564,8 +564,8 @@
         "code": "JZ-GYZBX-AWEPW",
         "documentKind": "payslip",
         "credential": "sable-line-logistics/2026",
-        "signedAt": "2026-10-10T08:00:00Z",
-        "timestamp": "2026-10-10T08:00:02Z",
+        "signedAt": "2026-10-10T08:00:00.000Z",
+        "timestamp": "2026-10-10T08:00:02.000Z",
         "cosigners": [],
         "facts": {
           "period": "2026-09",
@@ -577,7 +577,7 @@
         "factsNeedKey": false,
         "statusAnswer": {
           "status": "withdrawn",
-          "from": "2026-10-11T00:00:00Z"
+          "from": "2026-10-11T00:00:00.000Z"
         },
         "reason": null
       },

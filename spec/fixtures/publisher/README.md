@@ -114,8 +114,8 @@ read these the same way:
 - A **revocation with a reason name the reader doesn't know** still revokes; a list that doesn't verify, or lacks
   `revoked` or an entry's `from`, isn't used. A certificate listed twice is revoked from the earlier `from`.
 - **Times** in statements are RFC 3339 UTC strings ending in `Z`; `+02:00`, no zone or an empty fraction make the
-  statement unusable. A time may have a fraction of a second, and a result keeps its milliseconds. `expected.json`
-  writes a whole second without a fraction (`2026-10-01T09:00:00Z`) and any other time with three digits
-  (`2026-10-13T09:30:00.250Z`), which is the text the JavaScript library gives.
+  statement unusable. A time may have a fraction of a second, and a result keeps its milliseconds. In a `result`,
+  `expected.json` writes every time with three digits (`2026-10-01T09:00:00.000Z`, `2026-10-13T09:30:00.250Z`), which
+  is the text the JavaScript library gives; elsewhere it writes a time as the statement has it.
 - A status answer whose `from` is present but malformed isn't used. Of statements with the same time, the first of the
   stored status, the list and the online answer counts.

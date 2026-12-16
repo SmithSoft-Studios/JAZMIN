@@ -223,10 +223,13 @@ its releases are under "Python package" headings.
   `verifyPublisher` (the library, the browser reader and `jazmin verify`) gave `signedAt`, `timestamp`,
   `checkedAt` and `statusAnswer.from` cut to the whole second: a status answer timed `2026-10-17T11:59:00.250Z`
   gave `checkedAt` `2026-10-17T11:59:00Z`, where .NET gives the milliseconds. All four can have a fraction:
-  `signed_at` is in milliseconds, and a timestamp's time and a statement's `time` and `from` may carry one. A time
-  with milliseconds is now written with them, three digits (`2026-10-17T11:59:00.250Z`); **a whole second is
-  written as before** (`2026-10-17T11:59:00Z`), so a result that had no fraction is the same text. Compare these
-  times as instants (`new Date(...)`), not as text: text with and without a fraction does not sort by time.
+  `signed_at` is in milliseconds, and a timestamp's time and a statement's `time` and `from` may carry one. Every
+  one of these times is now written with its milliseconds, three digits, **a whole second too**
+  (`2026-10-17T11:59:00.250Z`, `2026-10-17T11:59:00.000Z`): text of one length, which sorts by time, and the form
+  the libraries write a time in elsewhere. **This changes the text of every such time** (it was
+  `2026-10-17T11:59:00Z`): a caller that compares one with stored text must compare instants or store the new
+  form, and `jazmin verify` prints the longer text. These times are only given for a certified, withdrawn or
+  superseded result, which needs a trusted root, and no release has one built in yet.
   Nothing about what is verified changes, and .NET does not change. Two new vectors in `spec/fixtures/publisher`
   have such times (`signed-milliseconds.jzm`, `superseded-milliseconds.jzm`, and an online status answer), with
   5 more conformance cases in the level `signed` (83; the suite has 672), which the JavaScript library failed
