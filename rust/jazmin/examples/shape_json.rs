@@ -1,4 +1,4 @@
-//! Runs an export shape (spec 10.4) on a file and writes its JSON to standard output: a template that turns a
+//! Runs an export shape (spec 10.4) on a file and writes its JSON, or its XML, to standard output: a template that turns a
 //! table's rows into nested JSON, with lists, groups, sorts, limits and totals.
 //!
 //! ```text
@@ -11,7 +11,7 @@
 //! (spec 9) that narrows the rows the shape is given. A file's key or password is taken from the environment
 //! (`JAZMIN_KEY`, `JAZMIN_PASSWORD`), so that it is not left in the shell's history. `JAZMIN_PRETTY=1` indents the
 //! output. `JAZMIN_TABLE` names the table a shape reads, in a file of several: the first one without it. A shape
-//! can link to the file's other tables (`$from`).
+//! can link to the file's other tables (`$from`). `JAZMIN_XML=export` writes XML, under a root element of that name.
 //!
 //! Prints, to standard error, the bytes written, the time taken and, on Linux, the most memory the process held.
 
@@ -60,13 +60,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out: std::io::BufWriter::new(std::io::stdout().lock()),
         bytes: 0,
     };
-    match Json::parse(&shape) {
+    let xml = std::env::var("JAZMIN_XML").ok();
+    match (Json::parse(&shape), &xml) {
         // The shape itself: it reads the table named, or the file's first, and is written as its rows are read.
-        Some(shape) => reader
-            .table(std::env::var("JAZMIN_TABLE").ok().as_deref())?
-            .write_shape_json(&shape, &shape_options, &mut out)?,
+        (Some(shape), root) => {
+            let table = reader.table(std::env::var("JAZMIN_TABLE").ok().as_deref())?;
+            match root {
+                Some(root) => table.write_shape_xml(&shape, &shape_options, root, &mut out)?,
+                None => table.write_shape_json(&shape, &shape_options, &mut out)?,
+            }
+        }
         // Not JSON: the name of a saved shape, which reads the table it was saved for.
-        None => out.write_all(reader.saved_shape_json(&shape, &shape_options)?.as_bytes())?,
+        (None, Some(root)) => out.write_all(reader.saved_shape_xml(&shape, &shape_options, root)?.as_bytes())?,
+        (None, None) => out.write_all(reader.saved_shape_json(&shape, &shape_options)?.as_bytes())?,
     }
     out.flush()?;
     eprintln!("{} bytes written in {} ms", out.bytes, started.elapsed().as_millis());

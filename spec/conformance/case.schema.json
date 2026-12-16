@@ -53,7 +53,9 @@
             "start": { "type": "integer", "minimum": 0 },
             "end": { "type": "integer", "minimum": 0 },
             "shape": {},
-            "pretty": { "type": "boolean" }
+            "pretty": { "type": "boolean" },
+            "format": { "enum": ["json", "xml"] },
+            "root": { "type": "string" }
           }
         },
         "expect": {
@@ -87,6 +89,7 @@
             "actions": { "type": "object" },
             "shapes": { "type": "array" },
             "json": { "type": "string" },
+            "xml": { "type": "string" },
             "describe": { "$ref": "#/$defs/description" },
             "verify": {
               "type": "object",

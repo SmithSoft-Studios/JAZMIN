@@ -2185,7 +2185,10 @@ linked table's, and `$filter` narrows the linked rows.
   text). Null values, non-finite floats and a `$one` that links no row are
   omitted. Names that are not valid XML names, or that start with `xml`,
   are written as `<field name="…">`. Values with characters XML 1.0 can't
-  hold are an error, as in 10.3.
+  hold are an error, as in 10.3. Two exports of the same shape and rows
+  MUST have the same elements, attributes and text; whitespace between
+  elements, the form of an empty element (`<a></a>` or `<a/>`) and the
+  way a character is escaped are not significant.
 
 Informative: the reference implementations also give a JSON Schema (draft
 2020-12) of a shape's JSON output, read each list as a query (only the
@@ -2603,6 +2606,12 @@ indexes, embedded files) written by both reference implementations.
   however it is written, and `$filter` or `$xmlItem` given as `null` is as
   if not given. One library refused `5.0`, `1e2` and a null `$xmlItem` that
   the other accepted. No file changes.
+- **Since format 1.0, a clarification (10.4), found by comparing the XML
+  of three implementations:** two exports of a shape are the same when
+  their elements, attributes and text are; whitespace between elements,
+  the form of an empty element and the way a character is escaped are not
+  significant. The reference libraries differ in all three. No file or
+  library changes.
 - **Since format 1.0, a clarification (10.4), found by running the same
   shapes in a third implementation:** in a `$groupBy` key, a float NaN is a
   key of its own and −0 and 0 are the same key. It is what the reference

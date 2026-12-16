@@ -81,6 +81,7 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
     reader.to_json({"$groupBy": "country",          # an export shape run to JSON text (after 0.2.0)
                     "$rows": {"country": "country", "people": {"$count": True}}})
     reader.to_json("People by country")             # a saved shape, by its name
+    reader.to_xml("People by country", root="people")   # the same shapes as XML (after 0.2.0)
     reader.to_json({"$rows": {"name": "name",       # with rows of another table of the file ($from)
                               "orders": {"$from": "orders", "$on": {"client_id": "id"}, "$rows": "amount", "$limit": 3}}})
 

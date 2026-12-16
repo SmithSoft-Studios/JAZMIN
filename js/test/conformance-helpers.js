@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   JazminAccessExpiredError, JazminAccessKey, JazminError, JazminFileLockedError, JazminFormatError, JazminKey, JazminKeyError,
-  JazminSubmissionRejectedError, JazminUnlockRequiredError, JazminValidationError, open, toJSON,
+  JazminSubmissionRejectedError, JazminUnlockRequiredError, JazminValidationError, open, toJSON, toXML,
 } from '../src/index.js';
 
 export const SPEC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../spec');
@@ -106,6 +106,34 @@ function openOptions(given = {}) {
  * JSON text in the form cases compare (README, "The text of a shape"): no whitespace between tokens, every string
  * written one way (as JSON.stringify writes it), and everything else, numbers above all, as it was written.
  */
+/**
+ * XML text in the form cases compare (README, "The XML of a shape"): the declaration and the whitespace between
+ * elements are dropped, an empty element is a start tag and an end tag, and text and attribute values are written
+ * with `&`, `<`, `>` and `"` escaped and no other character reference.
+ */
+export function comparableXml(text) {
+  const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  const decode = (s) => s.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/g,
+    (_, e) => (e[0] !== '#' ? named[e] : String.fromCodePoint(e[1] === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10))));
+  const encode = (s) => decode(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  let out = '';
+  for (const token of text.match(/<\?[^>]*\?>|<[^>"]*(?:"[^"]*"[^>"]*)*>|[^<]+/g) ?? []) {
+    if (token.startsWith('<?')) continue;
+    if (token[0] !== '<') {
+      if (!/^[ \t\r\n]*$/.test(token)) out += encode(token);
+    } else if (token[1] === '/') {
+      out += `</${token.slice(2, -1).trim()}>`;
+    } else {
+      const empty = token.endsWith('/>');
+      const inner = token.slice(1, empty ? -2 : -1);
+      const name = inner.match(/^[^ \t\r\n]+/)[0];
+      const attributes = [...inner.matchAll(/[ \t\r\n]([^ \t\r\n=]+)[ \t\r\n]*=[ \t\r\n]*"([^"]*)"/g)].map(([, n, v]) => ` ${n}="${encode(v)}"`).join('');
+      out += `<${name}${attributes}>${empty ? `</${name}>` : ''}`;
+    }
+  }
+  return out;
+}
+
 export function comparableJson(text) {
   return text.replace(/"(?:[^"\\]|\\.)*"|\s+/g, (token) => (token[0] === '"' ? JSON.stringify(JSON.parse(token)) : ''));
 }
@@ -135,6 +163,7 @@ function perform(reader, action) {
     case 'package': return { package: reader.package ?? null };
     case 'shape': {
       const options = Object.fromEntries(Object.entries({ shape: action.shape, filter: action.filter, pretty: action.pretty }).filter(([, v]) => v !== undefined));
+      if (action.format === 'xml') return { xml: comparableXml(toXML(reader, { ...options, ...(action.root === undefined ? {} : { root: action.root }) })) };
       return { json: comparableJson(toJSON(reader, options)) };
     }
     case 'actions': {

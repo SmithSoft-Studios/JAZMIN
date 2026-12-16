@@ -662,6 +662,56 @@ group('files', 'shape-json', 'Export shapes run to JSON (spec 10.4): a template 
   add('a-link-with-a-column-the-key-cannot-see', ['10.4', '7.6.6'], SHARED_SAVED, run({ $rows: { country: 'country', total: people({ $one: { $sum: 'balance' } }) } }), { open: { key: BOB }, ...countries });
 });
 
+// ---- files: an export shape as XML ----
+
+group('files', 'shape-xml', 'Export shapes run to XML (spec 10.3, 10.4): the same shapes with "format": "xml", and the name of the root element '
+  + 'in "root" ("export" without it). The result is the text as written: the XML declaration, then one element to a line, indented by two '
+  + 'spaces for each element that is open. Null values are left out.', (add) => {
+  const DATA = [...both('plain'), 'browser-plain.jzm', ...both('paged-compact')];
+  const TABLES = both('tables');
+  const SAVED = both('shapes-key');
+  const xml = (shape, more = {}) => ({ op: 'shape', format: 'xml', shape, ...more });
+  const key = { open: { key: KEY } };
+  const countries = { table: 'countries' };
+  add('rows-with-every-type', ['10.3', '10.4'], DATA, xml({ $rows: { id: 'id', name: 'name', country: 'country', score: 'score', balance: 'balance', joined: 'joined', active: 'active', blob: 'blob', extra: 'extra' }, $limit: 4 }));
+  add('text-beyond-ascii', ['10.3'], DATA, xml({ $rows: { id: 'id', name: 'name', country: 'country' }, $filter: { id: { gte: 497 } } }));
+  add('a-root-element-by-name', ['10.4'], DATA, xml({ $rows: 'id', $limit: 2 }, { root: 'people' }));
+  add('a-root-name-that-starts-with-xml', ['10.3', '10.4'], DATA, xml({ rows: { $count: true } }, { root: 'xmlExport' }));
+  add('items-by-name', ['10.4'], DATA, xml({ people: { $rows: { id: 'id', name: 'name' }, $xmlItem: 'person', $limit: 2 }, ids: { $rows: 'id', $limit: 3 }, named: { $rows: 'id', $limit: 2, $xmlItem: 'id' } }));
+  add('names-that-are-not-xml-names', ['10.3', '10.4'], DATA, xml({ $rows: { 'first name': 'name', xmlId: 'id', XMLid: 'id', '1st': 'id', 'a&b<c>"d\'e': 'country', 'dotted.name-1_x': 'id', '': 'id', 'é': 'id' }, $limit: 1, $filter: { id: 1 } }));
+  add('an-empty-shape', ['10.4'], DATA, xml({}));
+  add('empty-objects-and-lists', ['10.4'], DATA, xml({ none: { $rows: 'id', $limit: 0 }, empty: {}, deep: { empty: {}, none: { $rows: { id: 'id' }, $filter: { id: { lt: 0 } } } } }));
+  add('literals-and-metadata', ['10.4'], DATA, xml({ title: { $meta: 'title' }, version: { $meta: 'version' }, missing: { $meta: 'nothing' }, n: 3, half: 2.5, yes: true, no: false, none: null,
+    text: { $value: 'as given, with <tags> & "quotes"' }, list: { $value: [1, 'two', null, { three: 3 }] }, object: { $value: { a: 1, b: ['x'] } }, nothing: { $value: null }, blank: { $value: '' } }));
+  add('nulls-are-left-out', ['10.3', '10.4'], DATA, xml({ $rows: { id: 'id', name: 'name', country: 'country', score: 'score', active: 'active', extra: 'extra' }, $filter: { id: { in: [0, 97] } } }));
+  add('totals', ['10.4'], DATA, xml({ rows: { $count: true }, ids: { $sum: 'id' }, scores: { $sum: 'score' }, balances: { $sum: 'balance' },
+    first: { id: { $min: 'id' }, name: { $min: 'name' }, score: { $min: 'score' }, balance: { $min: 'balance' }, joined: { $min: 'joined' }, active: { $min: 'active' } },
+    last: { id: { $max: 'id' }, name: { $max: 'name' }, joined: { $max: 'joined' }, active: { $max: 'active' } } }));
+  add('a-set-with-no-rows', ['10.4'], DATA, xml({ first: 'name', rows: { $count: true }, ids: { $sum: 'id' }, scores: { $sum: 'score' }, balances: { $sum: 'balance' }, low: { $min: 'id' }, list: { $rows: 'id' } }, { filter: { id: { lt: 0 } } }));
+  add('groups-with-their-rows', ['10.4'], DATA, xml({ $groupBy: 'country', $sort: ['country'], $xmlItem: 'country', $limit: 3,
+    $rows: { code: 'country', people: { $count: true }, total: { $sum: 'balance' }, first: { $rows: { id: 'id', name: 'name' }, $limit: 2, $xmlItem: 'person' },
+      byActive: { $groupBy: 'active', $sort: ['active'], $rows: { active: 'active', people: { $count: true } } } } }));
+  add('with-an-export-filter', ['10.4', '9'], DATA, xml({ rows: { $count: true }, some: { $rows: 'id', $limit: 3 } }, { filter: { country: 'ZW', active: true } }));
+  // A list or an object is its JSON text. The columns here hold no text beyond ASCII: how such text is written inside the JSON is not compared.
+  add('nested-columns', ['10.3', '5.4'], both('nested'), xml({ $rows: { id: 'id', grid: 'grid' }, $limit: 4 }));
+  add('with-a-key', ['10.4', '7.3'], WITH_KEY, xml({ people: { $count: true }, some: { $rows: { id: 'id', blob: 'blob' }, $limit: 2, $filter: { id: { gt: 0 } } } }), key);
+  // Links: a link that finds no row is left out, as a null is.
+  add('a-link-for-each-row', ['10.4'], TABLES, xml({ $rows: { id: 'id', about: { $from: 'countries', $on: { country: 'country' }, $one: { people: 'people', firstId: 'firstId' } }, said: { $from: 'countries', $on: { country: 'country' }, $one: 'people' } }, $limit: 3 }));
+  add('linked-rows-as-a-list', ['10.4'], TABLES, xml({ $rows: { country: 'country', people: { $from: 'people', $on: { country: 'country' }, $rows: { id: 'id', name: 'name' }, $sort: ['-id'], $limit: 2, $xmlItem: 'person' },
+    totals: { $from: 'people', $on: { country: 'country' }, $one: { people: { $count: true }, total: { $sum: 'balance' } } } }, $limit: 2, $xmlItem: 'country' }), countries);
+  add('a-linked-list-at-the-top', ['10.4'], TABLES, xml({ $from: 'countries', $on: { country: 'country' }, $rows: { country: 'country', people: 'people' } }, { filter: { id: 7 }, root: 'countries' }));
+  add('a-saved-shape', ['6.8', '10.4'], SAVED, xml('People by country'), key);
+  add('a-saved-shape-with-a-link', ['6.8', '10.4'], SAVED, xml('People with country', { root: 'people' }), key);
+  add('an-access-key-sees-its-rows', ['10.4', '7.6.6'], both('shapes-access'), xml({ rows: { $count: true }, byCountry: { $groupBy: 'country', $rows: { country: 'country', people: { $count: true } } } }), { open: { key: BOB } });
+  // What cannot be written.
+  add('a-root-name-that-is-not-a-name', ['10.4'], DATA, xml({ $rows: 'id', $limit: 1 }, { root: 'two words' }));
+  add('a-root-name-that-starts-with-a-digit', ['10.4'], DATA, xml({ $rows: 'id', $limit: 1 }, { root: '1st' }));
+  add('a-value-xml-cannot-hold', ['10.3', '10.4'], DATA, xml({ rows: { $count: true }, bell: { $value: 'a\u0007b' } }));
+  add('a-name-xml-cannot-hold', ['10.3', '10.4'], DATA, xml({ rows: { $count: true }, 'a\u0001b': 'id' }));
+  add('an-unknown-column', ['10.4'], DATA, xml({ people: { $rows: { id: 'id', town: 'town' } } }));
+  add('no-saved-shape-of-that-name', ['6.8'], SAVED, xml('Nothing'), key);
+});
+
 // ---- write the files ----
 
 const sets = new Map(); // name -> rows written under spec/conformance/rows

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Jazmin.Formats;
 using Jazmin.Query;
 using Xunit;
@@ -192,6 +193,8 @@ public sealed class ConformanceTests
                     ? JazminShape.FromFile(reader, name)
                     : JazminShape.Parse(action["shape"]?.ToJsonString() ?? "null");
                 var filter = action["filter"] is { } given ? JazminFilter.Parse(given.ToJsonString()) : null;
+                if ((string?)action["format"] == "xml")
+                    return new JsonObject { ["xml"] = ComparableXml(shape.ToXml(reader, filter, (string?)action["root"] ?? "export")) };
                 return new JsonObject { ["json"] = ComparableJson(shape.ToJson(reader, filter, indented: action["pretty"]?.GetValue<bool>() ?? false)) };
             }
             case "package":
@@ -242,6 +245,52 @@ public sealed class ConformanceTests
     /// JSON text in the form cases compare (README, "The text of a shape"): no whitespace between tokens, every string
     /// written one way, and everything else, numbers above all, as it was written.
     /// </summary>
+    /// <summary>
+    /// XML text in the form cases compare (README, "The XML of a shape"): the declaration and the whitespace between
+    /// elements are dropped, an empty element is a start tag and an end tag, and text and attribute values are
+    /// written with &amp;, &lt;, &gt; and the double quote escaped and no other character reference.
+    /// </summary>
+    internal static string ComparableXml(string text)
+    {
+        static string Encode(string s)
+        {
+            var decoded = Regex.Replace(s, "&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);", m =>
+            {
+                var e = m.Groups[1].Value;
+                if (e[0] == '#')
+                    return char.ConvertFromUtf32(e[1] == 'x' ? Convert.ToInt32(e[2..], 16) : int.Parse(e[1..], System.Globalization.CultureInfo.InvariantCulture));
+                return e switch { "amp" => "&", "lt" => "<", "gt" => ">", "quot" => "\"", _ => "'" };
+            });
+            return decoded.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
+        }
+        var result = new System.Text.StringBuilder();
+        foreach (Match match in Regex.Matches(text, "<\\?[^>]*\\?>|<[^>\"]*(?:\"[^\"]*\"[^>\"]*)*>|[^<]+"))
+        {
+            var token = match.Value;
+            if (token.StartsWith("<?", StringComparison.Ordinal)) continue;
+            if (token[0] != '<')
+            {
+                if (token.Trim(' ', '\t', '\r', '\n').Length > 0) result.Append(Encode(token));
+            }
+            else if (token[1] == '/')
+            {
+                result.Append("</").Append(token[2..^1].Trim(' ', '\t', '\r', '\n')).Append('>');
+            }
+            else
+            {
+                var empty = token.EndsWith("/>", StringComparison.Ordinal);
+                var inner = token[1..^(empty ? 2 : 1)];
+                var name = Regex.Match(inner, "^[^ \\t\\r\\n]+").Value;
+                result.Append('<').Append(name);
+                foreach (Match attribute in Regex.Matches(inner, "[ \\t\\r\\n]([^ \\t\\r\\n=]+)[ \\t\\r\\n]*=[ \\t\\r\\n]*\"([^\"]*)\""))
+                    result.Append(' ').Append(attribute.Groups[1].Value).Append("=\"").Append(Encode(attribute.Groups[2].Value)).Append('"');
+                result.Append('>');
+                if (empty) result.Append("</").Append(name).Append('>');
+            }
+        }
+        return result.ToString();
+    }
+
     internal static string ComparableJson(string text) =>
         System.Text.RegularExpressions.Regex.Replace(text, @"""(?:[^""\\]|\\.)*""|\s+", token =>
         {

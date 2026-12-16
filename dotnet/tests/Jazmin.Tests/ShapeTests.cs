@@ -81,6 +81,23 @@ public class ShapeTests
         Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(JazminShape.Parse(Statement).ToJson(reader, indented: true))));
     }
 
+    /// <summary>
+    /// Spec 10.3, 10.4: a value or a name with a character XML 1.0 cannot hold is the caller's data, reported as a
+    /// JAZMIN error as the JavaScript library does. It was the XML writer's ArgumentException.
+    /// </summary>
+    [Fact]
+    public void ACharacterXmlCannotHold_IsAValidationError()
+    {
+        using var reader = Reader();
+        string Xml(string shape) => JazminShape.Parse(shape).ToXml(reader);
+        const string message = "Value contains characters that XML 1.0 cannot represent";
+        Assert.Equal(message, Assert.Throws<JazminValidationException>(() => Xml("""{ "bell": { "$value": "a\u0007b" } }""")).Message);
+        Assert.Equal(message, Assert.Throws<JazminValidationException>(() => Xml("""{ "a\u0001b": "client" }""")).Message);
+        Assert.Equal(message, Assert.Throws<JazminValidationException>(() => Xml("""{ "end": { "$value": "￾" } }""")).Message);
+        // A tab, a line feed and a carriage return are characters XML can hold.
+        Assert.Contains("<lines>", Xml("""{ "lines": { "$value": "a\tb\nc\rd" } }"""));
+    }
+
     /// <summary>What the shared vectors (ShapeCheckTests) showed .NET refused and the JavaScript library took.</summary>
     [Fact]
     public void ALimitWrittenAnyWayAndANullItemName_RunAsThePlainFormsDo()

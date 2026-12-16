@@ -19,7 +19,7 @@ implementation runs against the shared fixtures.
 | `query`: every filter operator | 148 | **passes all** |
 | `encrypted`: a key or a password | 23 | **passes all** |
 | `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire | 76 | **passes all** |
-| `files` (the first part): embedded files, listed and read whole or in part; package settings, actions and saved shapes; an export shape run to JSON, with links | 154 | **passes all** |
+| `files` (the first part): embedded files, listed and read whole or in part; package settings, actions and saved shapes; an export shape run to JSON and to XML, with links | 182 | **passes all** |
 
 What this version does not handle is refused with an error that says so (`Error::Unsupported`), never answered
 wrongly.
@@ -67,8 +67,15 @@ writes the JSON of a shape to anything that takes bytes; `table.shape_json` give
 character: numbers are exact (an int of any size, a decimal with its digits, a float with the shortest digits).
 A list in file order is written as its rows are read, one chunk in memory at a time; a sorted list with a limit
 keeps only the rows that can still be among the first; a group keeps its totals and the rows its own lists read.
-A sorted list without a limit keeps its rows until the last is read. XML is not written yet. See
-`examples/shape_json.rs`.
+A sorted list without a limit keeps its rows until the last is read. See `examples/shape_json.rs`.
+
+**The same shape as XML** (spec 10.3, 10.4): `table.write_shape_xml(&shape, &options, "export", &mut out)`,
+`table.shape_xml` and `reader.saved_shape_xml`, each with the root element's name. An object's members are child
+elements, a list is an element whose items are child elements (`item`, or the list's `$xmlItem`), other values
+are text; a null, a float that is not finite and a `$one` that links no row are left out. A name that is not an
+XML name is written as `<field name="...">`. A value or a name with a character XML 1.0 cannot hold is
+`Error::Validation`; what was written before it is of no use. The text is the JavaScript library's, character
+for character, one element to a line.
 
 **A shape links to the file's other tables** (`$from` with `$on`; spec 10.4, "Links"). The linked table is read
 once, before the first row is written, with the same key: an access key links only the rows and columns it was
