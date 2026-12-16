@@ -215,9 +215,33 @@ the statistics of each part (the leaves of spec 6.4) are written, so that the Ja
 over chunks for a filter on a field inside. A value that is not as its column says names where: `Column
 'head.tags[]': the value is not a string`. A file with such a column lists the reader feature `nested-columns`.
 
-This version writes a file with no key, of one table. Not yet: indexes, a sort order, several tables, keys and
-passwords, access-controlled files, embedded files, appends and changes. The JavaScript and .NET libraries read
-what it writes: `spec/fixtures/rust-plain.jzm` and `rust-nested.jzm` (lists and objects) are written by this
+A table may have indexes (spec 8) and declare the order its rows come in (spec 6.7):
+
+```rust
+use jazmin::Index;
+
+let options = WriteOptions {
+    indexes: vec![
+        Index { column: "country".into(), kind: "sorted".into() },   // equal to, one of, ranges, null
+        Index { column: "name".into(), kind: "trigram".into() },     // text inside the name
+    ],
+    sorted_by: vec!["id".into()],
+    ..WriteOptions::default()
+};
+```
+
+A `sorted` index is for a column that has an order (bool, int, float, decimal, string, datetime) and a `trigram`
+index for a string column; another column, or another kind, is `Error::Validation`. With `sorted_by`, a row that
+comes before the row before it (nulls first, then the order of spec 5.2) is refused: `Row 7 is out of order for
+sorted_by [group, amount]`. A sorted index on the first column of the order is not written, because readers find
+its values from the chunks' statistics. The indexes are built in memory while the rows are written and written
+when the file is finished: about 16 bytes for each row and sorted index, each distinct text of a text column
+once, and a trigram index at about its size in the file (TASKS H-42).
+
+This version writes a file with no key, of one table. Not yet: text orders that ignore case or read numbers
+(`sort`), several tables, keys and passwords, access-controlled files, embedded files, appends and changes. The
+JavaScript and .NET libraries read what it writes, and use its indexes: `spec/fixtures/rust-plain.jzm` (with the
+indexes of `js-plain.jzm`) and `rust-nested.jzm` (lists and objects) are written by this
 crate's tests (`JAZMIN_WRITE_FIXTURES=1 cargo test --test writer`) and read by theirs, and by the conformance
 suite in all four.
 
@@ -228,6 +252,12 @@ with 5.9 to 6.2 MB of memory, a file of 2.82 MB. The JavaScript writer, the same
 compression level does. Rows of an id and a list of up to three objects (a name, a decimal, a boolean and a list
 of text), 200,000 of them, five runs: 246 to 252 ms, 5.8 to 6.1 MB, a file of 1.73 MB; the JavaScript writer, one
 thread: 401 to 440 ms, 138 to 157 MB, 1.77 MB. The JavaScript library reads the same rows from both files.
+
+With `indexed` after the number of rows, the example writes a sorted index on four columns, a trigram index on the
+name, and the sort order. The same 200,000 rows, five runs: 600 to 611 ms and 34.9 to 35.1 MB, a file of 4.84 MB;
+the JavaScript writer with the same indexes, one thread: 751 to 786 ms, 255 to 257 MB, 5.43 MB. One million rows,
+one run: 3.1 s and 148 MB (1.4 s and 6.3 MB without indexes). Fifteen filters gave the same rows from both files
+in the JavaScript library, which used the indexes of both alike.
 
 ## Arrow
 

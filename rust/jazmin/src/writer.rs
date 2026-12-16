@@ -4,7 +4,8 @@
 //! encoded the way the specification allows that takes the fewest bytes (differences for numbers that run, scaled
 //! integers for floats with few digits, a dictionary for text that repeats), with the chunk's statistics, so that
 //! readers skip chunks a filter rules out. A list or an object keeps its parts in columns of their own (spec 5.4),
-//! with the statistics of each part.
+//! with the statistics of each part. The table's indexes (spec 8) are built as the rows come and written when the
+//! file is finished, and a table may declare the order of its rows (spec 6.7).
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -16,8 +17,10 @@ use crate::crypto;
 use crate::decimal::{compare_text, is_decimal_text};
 use crate::error::{Error, Result};
 use crate::json::Json;
+use crate::reader::Index;
 use crate::section::ENVELOPE_SIZE;
 use crate::value::{Column, Type, Value, MAX_DATE_MS};
+use crate::write_index::{sort_order, SortedBuilder, TrigramBuilder, PAGE_BYTES};
 
 const MAGIC: &[u8; 4] = b"JZM1";
 const PREAMBLE_SIZE: usize = 64;
@@ -65,6 +68,12 @@ pub struct WriteOptions {
     pub metadata: Option<Json>,
     /// When the file was made, in milliseconds since 1970-01-01T00:00Z. `None`: now.
     pub created: Option<i64>,
+    /// The table's indexes (spec 8): `sorted` on a column that has an order (bool, int, float, decimal, string,
+    /// datetime), `trigram` on a string column, for filters that look for text inside it.
+    pub indexes: Vec<Index>,
+    /// The columns the rows come sorted by (spec 6.7), nulls first: a row that breaks the order is refused. A
+    /// reader finds the first column's values from the chunks' statistics, so a sorted index on it is not written.
+    pub sorted_by: Vec<String>,
 }
 
 impl Default for WriteOptions {
@@ -76,8 +85,16 @@ impl Default for WriteOptions {
             level: 6,
             metadata: None,
             created: None,
+            indexes: Vec::new(),
+            sorted_by: Vec::new(),
         }
     }
+}
+
+/// An index being built.
+enum IndexBuilder {
+    Sorted(SortedBuilder),
+    Trigram(TrigramBuilder),
 }
 
 /// The values of one column of the chunk being gathered, or of the items of a list or a field of an object.
@@ -162,6 +179,11 @@ pub struct Writer<W: Write> {
     rows: u64,
     chunks: Vec<ChunkEntry>,
     log: Vec<ColumnLog>,
+    /// The indexes: each one's column (its place) and kind.
+    indexes: Vec<(usize, &'static str, IndexBuilder)>,
+    /// The places of the columns of the sort order, and their values in the last row written (empty before one).
+    sort_columns: Vec<usize>,
+    last_sorted: Vec<Value>,
     /// Set when writing failed: what was written is of no use, and nothing more is.
     failed: bool,
 }
@@ -170,7 +192,7 @@ fn invalid(message: impl Into<String>) -> Error {
     Error::Validation(message.into())
 }
 
-fn put_var_uint(out: &mut Vec<u8>, mut v: u64) {
+pub(crate) fn put_var_uint(out: &mut Vec<u8>, mut v: u64) {
     while v >= 0x80 {
         out.push((v as u8 & 0x7f) | 0x80);
         v >>= 7;
@@ -182,7 +204,7 @@ fn zigzag(v: i64) -> u64 {
     ((v << 1) ^ (v >> 63)) as u64
 }
 
-fn put_var_int(out: &mut Vec<u8>, v: i64) {
+pub(crate) fn put_var_int(out: &mut Vec<u8>, v: i64) {
     put_var_uint(out, zigzag(v));
 }
 
@@ -195,7 +217,7 @@ fn var_uint_size(mut v: u64) -> usize {
     n
 }
 
-fn put_blob(out: &mut Vec<u8>, bytes: &[u8]) {
+pub(crate) fn put_blob(out: &mut Vec<u8>, bytes: &[u8]) {
     put_var_uint(out, bytes.len() as u64);
     out.extend_from_slice(bytes);
 }
@@ -272,7 +294,7 @@ fn put_decimal(out: &mut Vec<u8>, text: &str) {
 }
 
 /// A decimal in key form (spec 5.2): without the zeros that end its fraction, so that equal values have one form.
-fn put_decimal_key(out: &mut Vec<u8>, text: &str) {
+pub(crate) fn put_decimal_key(out: &mut Vec<u8>, text: &str) {
     let (negative, magnitude, scale) = decimal_parts(text);
     let mut digits = magnitude.as_str();
     let mut scale = scale;
@@ -307,7 +329,7 @@ fn scaled(v: f64) -> Option<(u8, i64)> {
 }
 
 /// The order of text in statistics and filters: by UTF-16 code unit (spec 5.2).
-fn text_order(a: &str, b: &str) -> Ordering {
+pub(crate) fn text_order(a: &str, b: &str) -> Ordering {
     if a.is_ascii() && b.is_ascii() {
         a.cmp(b)
     } else {
@@ -837,6 +859,50 @@ impl<W: Write> Writer<W> {
         if options.metadata.as_ref().is_some_and(|metadata| metadata.as_object().is_none()) {
             return Err(invalid("metadata must be a JSON object"));
         }
+        let ordered = |column: &Column| {
+            matches!(
+                column.column_type,
+                Type::Bool | Type::Int | Type::Float | Type::Decimal | Type::String | Type::DateTime
+            )
+        };
+        let mut sort_columns = Vec::with_capacity(options.sorted_by.len());
+        for name in &options.sorted_by {
+            let at = columns
+                .iter()
+                .position(|column| column.name == *name)
+                .ok_or_else(|| invalid(format!("sorted_by: unknown column '{name}'")))?;
+            if !ordered(&columns[at]) {
+                return Err(invalid(format!(
+                    "sorted_by: a {} column cannot be sorted ('{name}')",
+                    columns[at].column_type.name()
+                )));
+            }
+            if sort_columns.contains(&at) {
+                return Err(invalid(format!("sorted_by: column '{name}' is there twice")));
+            }
+            sort_columns.push(at);
+        }
+        let mut indexes: Vec<(usize, &'static str, IndexBuilder)> = Vec::new();
+        for index in &options.indexes {
+            let name = &index.column;
+            let at = columns
+                .iter()
+                .position(|column| column.name == *name)
+                .ok_or_else(|| invalid(format!("An index is on a column the table has not: '{name}'")))?;
+            let column_type = columns[at].column_type;
+            let (kind, builder) = match index.kind.as_str() {
+                "sorted" if ordered(&columns[at]) => ("sorted", IndexBuilder::Sorted(SortedBuilder::new(column_type))),
+                "trigram" if column_type == Type::String => ("trigram", IndexBuilder::Trigram(TrigramBuilder::default())),
+                kind @ ("sorted" | "trigram") => return Err(invalid(format!("Column '{name}': a {kind} index is not supported on {}", column_type.name()))),
+                kind => return Err(invalid(format!("Column '{name}': unknown index kind '{kind}'"))),
+            };
+            // An index named twice is one index. A reader finds the first column of the sort order from the
+            // chunks' statistics and does not use a sorted index on it (spec 6.7): it is not written.
+            let twice = indexes.iter().any(|(other, other_kind, _)| *other == at && *other_kind == kind);
+            if !twice && !(kind == "sorted" && sort_columns.first() == Some(&at)) {
+                indexes.push((at, kind, builder));
+            }
+        }
         let mut writer = Writer {
             out,
             position: 0,
@@ -858,6 +924,9 @@ impl<W: Write> Writer<W> {
             chunk_bytes: 0,
             rows: 0,
             chunks: Vec::new(),
+            indexes,
+            sort_columns,
+            last_sorted: Vec::new(),
             failed: false,
         };
         // The preamble (spec 4.1): no flags, the file's id, and no salt or iterations in a file with no key.
@@ -926,6 +995,30 @@ impl<W: Write> Writer<W> {
         for (column, value) in self.columns.iter().zip(&row) {
             check(column, value)?;
         }
+        if !self.sort_columns.is_empty() {
+            // Rows may be equal in the order, never before the row before them.
+            let order = self
+                .last_sorted
+                .iter()
+                .zip(&self.sort_columns)
+                .map(|(last, at)| sort_order(last, &row[*at]))
+                .find(|order| order.is_ne());
+            if order == Some(Ordering::Greater) {
+                return Err(invalid(format!(
+                    "Row {} is out of order for sorted_by [{}]",
+                    self.rows,
+                    self.options.sorted_by.join(", ")
+                )));
+            }
+            self.last_sorted.clear();
+            self.last_sorted.extend(self.sort_columns.iter().map(|at| row[*at].clone()));
+        }
+        for (at, _, builder) in &mut self.indexes {
+            match builder {
+                IndexBuilder::Sorted(builder) => builder.add(self.rows, &row[*at]),
+                IndexBuilder::Trigram(builder) => builder.add(self.rows, &row[*at]),
+            }
+        }
         for (buffer, value) in self.buffers.iter_mut().zip(row) {
             self.chunk_bytes += buffer.add(value);
         }
@@ -979,6 +1072,46 @@ impl<W: Write> Writer<W> {
             return Err(invalid("Writing failed earlier: this file cannot be finished"));
         }
         self.end_chunk()?;
+
+        // The indexes (spec 8). A sorted index: its pages, the rows of its null cells, then its directory, which
+        // says where they are. A table with no rows lists its indexes too.
+        let codec = self.options.codec;
+        let mut index_refs = Vec::with_capacity(self.indexes.len());
+        for (at, kind, builder) in std::mem::take(&mut self.indexes) {
+            let section = match builder {
+                IndexBuilder::Trigram(builder) => self.section(&builder.section(), codec)?,
+                IndexBuilder::Sorted(mut builder) => {
+                    let nulls = std::mem::take(&mut builder.nulls);
+                    let mut pages = Vec::new();
+                    builder.pages(PAGE_BYTES, |page| {
+                        let (offset, length) = self.section(&page.raw, codec)?;
+                        pages.push((page.first, page.count, offset, length));
+                        Ok::<(), Error>(())
+                    })?;
+                    let nulls = if nulls.is_empty() {
+                        None
+                    } else {
+                        Some(self.section(&nulls.section(), codec)?)
+                    };
+                    let mut directory = Message::default();
+                    for (first, ..) in &pages {
+                        directory.always(1, first);
+                    }
+                    directory.packed(2, pages.iter().map(|page| page.1));
+                    directory.packed(3, differences(pages.iter().map(|page| page.2)));
+                    directory.packed(4, pages.iter().map(|page| page.3));
+                    if let Some(nulls) = nulls {
+                        directory.section(6, nulls);
+                    }
+                    self.catalog_section(&directory.0)?
+                }
+            };
+            let mut index = Message::default();
+            index.bytes(1, self.columns[at].name.as_bytes());
+            index.bytes(2, kind.as_bytes());
+            index.section(3, section);
+            index_refs.push(index.0);
+        }
 
         // Statistics (spec 6.4), a section for each column so that a filter reads its own columns' only; then the
         // chunk directory of the table's one partition (spec 6.3). A table with no rows has neither.
@@ -1036,12 +1169,18 @@ impl<W: Write> Writer<W> {
         let mut table = Message::default();
         table.uint(2, self.columns.len() as u64);
         table.always(3, &group.0);
+        for name in &self.options.sorted_by {
+            table.bytes(4, name.as_bytes());
+        }
         table.uint(6, self.rows);
         table.uint(8, self.chunks.len() as u64);
         if let Some(directory) = directory {
             let mut partition = Message::default();
             partition.section(2, directory);
             table.always(9, &partition.0);
+        }
+        for index in &index_refs {
+            table.always(11, index);
         }
         let created = match self.options.created {
             Some(ms) => ms,

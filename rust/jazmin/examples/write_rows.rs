@@ -2,7 +2,11 @@
 //!
 //! ```text
 //! cargo run --release --example write_rows -- people.jzm 200000
+//! cargo run --release --example write_rows -- people.jzm 200000 indexed
 //! ```
+//!
+//! With `indexed` the file has a sorted index on `name`, `country`, `joined` and `active`, a trigram index on
+//! `name`, and declares that its rows are sorted by `id`.
 //!
 //! Prints the rows written, the file's size, the time taken and, on Linux, the most memory the process held.
 
@@ -10,11 +14,30 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::time::Instant;
 
-use jazmin::{Column, Json, Reader, Type, Value, WriteOptions, Writer};
+use jazmin::{Column, Index, Json, Reader, Type, Value, WriteOptions, Writer};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let path = std::env::args().nth(1).ok_or("usage: write_rows <file.jzm> [rows]")?;
+    let path = std::env::args().nth(1).ok_or("usage: write_rows <file.jzm> [rows] [indexed]")?;
     let rows: i64 = std::env::args().nth(2).map_or(Ok(1000), |text| text.parse())?;
+    let index = |column: &str, kind: &str| Index {
+        column: column.into(),
+        kind: kind.into(),
+    };
+    let options = match std::env::args().nth(3).as_deref() {
+        Some("indexed") => WriteOptions {
+            indexes: vec![
+                index("name", "sorted"),
+                index("name", "trigram"),
+                index("country", "sorted"),
+                index("joined", "sorted"),
+                index("active", "sorted"),
+            ],
+            sorted_by: vec!["id".into()],
+            ..WriteOptions::default()
+        },
+        Some(other) => return Err(format!("'{other}' is not known: indexed").into()),
+        None => WriteOptions::default(),
+    };
     let column = |name: &str, column_type: Type, nullable: bool| Column {
         name: name.into(),
         column_type,
@@ -39,7 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let countries = ["ZA", "NA", "BW", "ZW", "Côte d’Ivoire"];
 
     let started = Instant::now();
-    let mut writer = Writer::new(BufWriter::new(File::create(&path)?), columns, &WriteOptions::default())?;
+    let mut writer = Writer::new(BufWriter::new(File::create(&path)?), columns, &options)?;
     for i in 0..rows {
         let text = |value: Option<String>| value.map_or(Value::Null, Value::String);
         writer.write_row(vec![
@@ -68,5 +91,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let table = reader.table(None)?;
     let verified = reader.verify()?;
     println!("read back: {} rows, checked by {}", table.row_count(), verified.checked_by.name());
+    if !table.indexes().is_empty() {
+        let started = Instant::now();
+        let found = table.count(Json::parse(r#"{"name":{"contains":"99999"}}"#).as_ref())?;
+        println!(
+            "{} indexes; {found} rows whose name contains 99999, found in {} microseconds",
+            table.indexes().len(),
+            started.elapsed().as_micros()
+        );
+    }
     Ok(())
 }

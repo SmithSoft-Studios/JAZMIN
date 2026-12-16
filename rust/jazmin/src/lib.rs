@@ -46,6 +46,7 @@ mod section;
 mod shape;
 mod source;
 mod value;
+mod write_index;
 mod writer;
 
 pub use access::AccessState;

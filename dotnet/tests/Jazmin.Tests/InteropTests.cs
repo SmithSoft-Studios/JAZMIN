@@ -1054,9 +1054,30 @@ public class InteropTests
     [InlineData("browser-password.jzm")]
     public void ReadsFilesWrittenByJavaScript(string file) => AssertMatchesDataset(file);
 
-    /// <summary>Written by the Rust core (rust/jazmin, tests/writer.rs): no indexes.</summary>
+    /// <summary>Written by the Rust core (rust/jazmin, tests/writer.rs), with the indexes js-plain.jzm has.</summary>
     [Fact]
     public void ReadsTheFileWrittenByTheRustCore() => AssertMatchesDataset("rust-plain.jzm");
+
+    /// <summary>The indexes the Rust core wrote are used, and give the rows the JavaScript writer's file gives.</summary>
+    [Fact]
+    public void UsesTheIndexesWrittenByTheRustCore()
+    {
+        using var reader = JazminReader.Open(File.ReadAllBytes(Path.Combine(Dir, "rust-plain.jzm")));
+        using var ours = JazminReader.Open(File.ReadAllBytes(Path.Combine(Dir, "js-plain.jzm")));
+        var filters = new[]
+        {
+            JazminFilter.Eq("id", 250), JazminFilter.Eq("country", "ZA"), JazminFilter.Eq("active", true),
+            JazminFilter.Eq("name", "Person 42 Ndlovu"), JazminFilter.IsNull("country"),
+        };
+        foreach (var filter in filters)
+        {
+            Assert.Equal("index", reader.Explain(filter).Strategy);
+            Assert.Equal(ours.Count(filter), reader.Count(filter));
+        }
+        var contains = JazminFilter.IContains("name", "NDLOVU");
+        Assert.Equal(ours.Count(contains), reader.Count(contains));
+        Assert.True(reader.Count(contains) > 0);
+    }
 
     /// <summary>
     /// Sorted indexes in many small pages (spec 8.1), read back by the JavaScript tests; the compact one has keys and

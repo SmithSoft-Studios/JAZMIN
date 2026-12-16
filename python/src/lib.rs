@@ -1388,6 +1388,7 @@ impl Writer {
                 _ => None,
             },
             created: None,
+            ..WriteOptions::default()
         };
         if chunk_rows == 0 {
             return Err(invalid("chunk_rows is at least 1"));
