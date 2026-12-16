@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::access::{self, AccessState, LastSeen};
 use crate::bytes::{crc32, u16_at, u32_at, u64_at};
@@ -19,6 +19,7 @@ use crate::filter::{bound, Bounds, Filter, Key, Narrow};
 use crate::index::{decode_postings, intersect, search_trigrams, SortedIndex};
 use crate::json::Json;
 use crate::keys::{self, AccessKeys, FileKeys, Group, Keys, Scope};
+use crate::locks::{self, LockInfo, OwnerLock};
 use crate::section::{decode_section, payload_length, Seal, ENVELOPE_SIZE};
 use crate::shape::ShapeOptions;
 use crate::source::{FileSource, Source};
@@ -86,6 +87,10 @@ struct Inner {
     files: OnceLock<FileIndex>,
     /// The saved shapes the key can use, once they were asked for.
     shapes: OnceLock<Vec<SavedShape>>,
+    /// The owner directory's locks, once they were asked for: empty unless the key is the owner's.
+    owner_locks: OnceLock<BTreeMap<String, OwnerLock>>,
+    /// The keys of the locks that `unlock` has opened, by lock id (spec 6.8.1). They last while the file is open.
+    unlocked: Mutex<BTreeMap<String, crypto::Secret>>,
 }
 
 /// An open access-controlled file: who signed it, and where its key slots and signature are.
@@ -202,32 +207,68 @@ impl Inner {
         Ok(self.files.get_or_init(|| index))
     }
 
-    /// The content of a path, for reading: a path the key does not see is a path that is not there.
-    fn file_content(&self, path: &str) -> Result<&Content> {
+    /// The locks the owner directory keeps (spec 7.6.5): the owner holds every lock's key. Empty for any other key.
+    fn owner_locks(&self) -> Result<&BTreeMap<String, OwnerLock>> {
+        if let Some(known) = self.owner_locks.get() {
+            return Ok(known);
+        }
+        let owner = self.access_keys().is_some_and(AccessKeys::is_owner);
+        let directory = self.header.access.as_ref().and_then(|access| access.owner_directory).filter(|_| owner);
+        let found = match directory {
+            Some(r) => locks::owner_locks(&self.section(r, "owner", Scope::Owner)?)?,
+            None => BTreeMap::new(),
+        };
+        Ok(self.owner_locks.get_or_init(|| found))
+    }
+
+    /// Does `with` with the key of a lock: the owner's, or the one `unlock` found. `None` while the lock is closed.
+    fn with_lock_key<T>(&self, id: &str, with: impl FnOnce(&crypto::Secret) -> T) -> Result<Option<T>> {
+        if let Some(lock) = self.owner_locks()?.get(id) {
+            return Ok(Some(with(&lock.key)));
+        }
+        let unlocked = self.unlocked.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(unlocked.get(id).map(with))
+    }
+
+    /// The content of a path and its key `K`, for reading: a path the key does not see is a path that is not
+    /// there, and a file behind a lock that is closed is [`Error::FileLocked`].
+    fn file_content(&self, path: &str) -> Result<(&Content, Option<Vec<u8>>)> {
         let index = self.file_index()?;
         let entry = index
             .entries
             .get(path)
             .ok_or_else(|| Error::Validation(format!("No file '{path}' is visible with this key")))?;
         let content = &index.contents[&entry.content];
-        if let Some(lock) = &content.lock {
-            return Err(Error::Unsupported(format!(
-                "File '{path}' is locked (lock '{lock}'): this version of the library does not unlock files"
+        let Some(id) = &content.lock else { return Ok((content, content.key.clone())) };
+        // A library from before locks that appended to the file wrote its directories without them.
+        let lock = index.locks.get(id).ok_or_else(|| {
+            bad(format!(
+                "File '{path}' names lock '{id}', which the file no longer has: its key is lost (a JAZMIN library older than 1.7 may have appended to the file)"
+            ))
+        })?;
+        let Some(key) = self.with_lock_key(id, |key| lock.content_key(key, content.id))? else {
+            return Err(Error::FileLocked(format!(
+                "File '{path}' is locked (lock '{id}'): unlock it with {}",
+                lock.kind.needs()
             )));
+        };
+        match key {
+            Some(key) => Ok((content, Some(key))),
+            None if lock.sealed.contains_key(&content.id) => Err(Error::Key(format!("Lock '{id}' does not open file '{path}'"))),
+            None => Err(bad(format!("Embedded content {} has no key for lock '{id}'", content.id))),
         }
-        Ok(content)
     }
 
     /// Block `b` of a content: the section `file/<id>/<b>`, opened with the content's key and, in an
     /// access-controlled file, checked against the digest its directory gives.
-    fn file_block(&self, content: &Content, b: usize) -> Result<Vec<u8>> {
+    fn file_block(&self, content: &Content, content_key: Option<&[u8]>, b: usize) -> Result<Vec<u8>> {
         let r = content.blocks[b];
         let id = format!("file/{}/{b}", content.id);
         let section = self.stored(r, &id)?;
         if self.shared.is_some() {
             self.check_digest(&section, r, &id)?;
         }
-        let key = match (&self.keys, &content.key) {
+        let key = match (&self.keys, content_key) {
             (None, _) => None,
             (Some(keys), Some(content_key)) => Some(keys.content_key(content_key, &id)),
             (Some(_), None) => return Err(bad(format!("Embedded content {} has no key in an encrypted file", content.id))),
@@ -390,6 +431,8 @@ impl Reader {
             metadata: Json::Object(Vec::new()),
             files: OnceLock::new(),
             shapes: OnceLock::new(),
+            owner_locks: OnceLock::new(),
+            unlocked: Mutex::new(BTreeMap::new()),
         };
         if size < PREAMBLE_SIZE + TRAILER_SIZE {
             return Err(bad("File is too small to be JAZMIN"));
@@ -532,6 +575,62 @@ impl Reader {
         Ok(self.inner.file_index()?.list())
     }
 
+    /// The locks of the embedded files the key sees (spec 6.8.1), in the order of their ids as text: a file
+    /// behind a lock is read only once the lock is opened, with [`Reader::unlock`]. The owner key opens every
+    /// lock, and lists every lock of the file. A file with no locks gives an empty list.
+    pub fn locks(&self) -> Result<Vec<LockInfo>> {
+        let inner = &self.inner;
+        let index = inner.file_index()?;
+        let owner = inner.owner_locks()?;
+        // The key service of the locks that name none of their own (spec 6.8.2): the file's.
+        let of_file = match self.package()? {
+            Some(settings) => locks::key_service_address(settings.get("keyService")),
+            None => None,
+        };
+        let mut ids: Vec<&String> = index.locks.keys().chain(owner.keys().filter(|id| !index.locks.contains_key(*id))).collect();
+        ids.sort_by(|a, b| files::text_order(a, b));
+        let mut list = Vec::with_capacity(ids.len());
+        for id in ids {
+            let (kind, own_service) = match (index.locks.get(id), owner.get(id)) {
+                (Some(lock), _) => (lock.kind, &lock.key_service),
+                (None, Some(lock)) => (lock.kind, &lock.key_service),
+                (None, None) => continue,
+            };
+            list.push(LockInfo {
+                id: id.clone(),
+                kind,
+                unlocked: inner.with_lock_key(id, |_| ())?.is_some(),
+                key_service: if kind.needs_token() {
+                    own_service.clone().or_else(|| of_file.clone())
+                } else {
+                    None
+                },
+            });
+        }
+        Ok(list)
+    }
+
+    /// Opens a lock of the embedded files (spec 6.8.1) for as long as the file is open, in every copy of this
+    /// reader: with the password of a password lock, the unlock token (`jzf1-...`, from the file owner's key
+    /// service) of an online one, and both for a lock of both kinds. What the lock does not need is not looked
+    /// at. A lock the key does not see, or that is given less than it needs, is [`Error::Validation`]; a wrong
+    /// password or token is [`Error::Key`]. Opening a lock that is open, as every lock is to the owner key,
+    /// does nothing.
+    pub fn unlock(&self, id: &str, password: Option<&str>, unlock_token: Option<&str>) -> Result<()> {
+        let inner = &self.inner;
+        let lock = inner.file_index()?.locks.get(id);
+        let lock = lock.ok_or_else(|| Error::Validation(format!("No lock '{id}' is visible with this key")))?;
+        if password.is_none() && lock.kind.needs_password() || unlock_token.is_none() && lock.kind.needs_token() {
+            return Err(Error::Validation(format!("Lock '{id}' needs {}", lock.kind.needs())));
+        }
+        if inner.with_lock_key(id, |_| ())?.is_some() {
+            return Ok(());
+        }
+        let key = lock.open(password, unlock_token)?;
+        inner.unlocked.lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned(), key);
+        Ok(())
+    }
+
     /// The saved export shapes the key can use (spec 6.8), in the order of their names as text. A file with none
     /// gives an empty list. With an access key: the shapes of the file groups the key sees, less any that uses a
     /// column, in any table it reads, that the key cannot see (checked as spec 10.4 checks a shape).
@@ -591,10 +690,10 @@ impl Reader {
     /// as a path the file does not have. The file is held in memory whole: for a part of a large file use
     /// [`Reader::read_file_range`].
     pub fn read_file(&self, path: &str) -> Result<Vec<u8>> {
-        let content = self.inner.file_content(path)?;
+        let (content, key) = self.inner.file_content(path)?;
         let mut bytes = Vec::new();
         for b in 0..content.blocks.len() {
-            bytes.extend_from_slice(&self.inner.file_block(content, b)?);
+            bytes.extend_from_slice(&self.inner.file_block(content, key.as_deref(), b)?);
         }
         if files::hex(&crypto::sha256(&[&bytes])) != content.sha256 {
             return Err(bad(format!("File '{path}' does not match its SHA-256")));
@@ -606,7 +705,7 @@ impl Reader {
     /// hold them are read. An `end` past the end of the file means its end; a `start` past it is
     /// [`Error::Validation`].
     pub fn read_file_range(&self, path: &str, start: u64, end: Option<u64>) -> Result<Vec<u8>> {
-        let content = self.inner.file_content(path)?;
+        let (content, key) = self.inner.file_content(path)?;
         let stop = end.unwrap_or(content.size).min(content.size);
         if start > stop {
             return Err(Error::Validation("Invalid file range".into()));
@@ -615,7 +714,7 @@ impl Reader {
         let mut bytes = Vec::new();
         let mut b = start / size;
         while b.saturating_mul(size) < stop {
-            let block = self.inner.file_block(content, b as usize)?;
+            let block = self.inner.file_block(content, key.as_deref(), b as usize)?;
             let from = start.saturating_sub(b * size) as usize;
             let to = (stop - b * size).min(block.len() as u64) as usize;
             bytes.extend_from_slice(&block[from..to]);

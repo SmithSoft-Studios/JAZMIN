@@ -81,6 +81,13 @@ public sealed class ConformanceTests
         JsonNode.Parse(File.ReadAllText(Path.Combine(Spec, "conformance", "cases", caseFile)))!.AsObject();
 
     /// <summary>The value a <c>{ "$ref": "fixtures/keys.json#/key" }</c> names: a file under spec/, and a JSON Pointer into it.</summary>
+    /// <summary>The object with a member more, when it has a value.</summary>
+    private static JsonNode? With(JsonObject o, string name, string? value)
+    {
+        if (value is not null) o[name] = value;
+        return o;
+    }
+
     private static JsonNode? Resolve(JsonNode? value)
     {
         if (value is not JsonObject o || o["$ref"] is not { } reference) return value;
@@ -118,6 +125,9 @@ public sealed class ConformanceTests
         try
         {
             using var reader = JazminReader.Open(Path.Combine(Spec, "fixtures", file), OpenOptions(testCase["open"]));
+            // Locks of stored files (spec 6.8.1) are opened once the file is, in the order given.
+            foreach (var unlock in testCase["open"]?["unlock"]?.AsArray() ?? [])
+                reader.Unlock((string)unlock!["lock"]!, (string?)Resolve(unlock["password"]), (string?)Resolve(unlock["unlockToken"]));
             if (testCase["table"] is null) return Perform(reader, testCase["do"]!.AsObject());
             using var table = reader.OpenTable((string)testCase["table"]!);
             return Perform(table, testCase["do"]!.AsObject());
@@ -167,10 +177,18 @@ public sealed class ConformanceTests
             case "files":
                 return new JsonObject
                 {
-                    ["files"] = new JsonArray(reader.Files.OrderBy(f => f.Path, StringComparer.Ordinal).Select(f => (JsonNode?)new JsonObject
+                    ["files"] = new JsonArray(reader.Files.OrderBy(f => f.Path, StringComparer.Ordinal).Select(f => With(new JsonObject
                     {
                         ["path"] = f.Path, ["type"] = f.Type, ["size"] = f.Size, ["sha256"] = f.Sha256,
-                    }).ToArray()),
+                    }, "lock", f.Lock?.Id)).ToArray()),
+                };
+            case "locks":
+                return new JsonObject
+                {
+                    ["locks"] = new JsonArray(reader.Locks.Select(l => With(new JsonObject
+                    {
+                        ["id"] = l.Id, ["kind"] = l.Kind?.ToString().ToLowerInvariant(), ["unlocked"] = l.Unlocked,
+                    }, "keyService", l.KeyService)).ToArray()),
                 };
             case "shapes":
             {

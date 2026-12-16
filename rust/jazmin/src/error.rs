@@ -14,6 +14,8 @@ pub enum Error {
     UnlockRequired(String),
     /// The key has expired, or the clock is behind the time the file was written (spec 7.7).
     AccessExpired(String),
+    /// The embedded file is behind a lock that this reader has not opened (spec 6.8.1): see `Reader::unlock`.
+    FileLocked(String),
     /// The request is wrong: an unknown column, table or operator, a row number out of range.
     Validation(String),
     /// The request is right, but this version of the library does not do it yet: a file shared with access keys.
@@ -30,6 +32,7 @@ impl Error {
             Error::Key(_) => "key",
             Error::UnlockRequired(_) => "unlock-required",
             Error::AccessExpired(_) => "access-expired",
+            Error::FileLocked(_) => "file-locked",
             Error::Validation(_) => "validation",
             Error::Unsupported(_) => "unsupported",
             Error::Io(_) => "io",
@@ -40,9 +43,13 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Format(m) | Error::Key(m) | Error::UnlockRequired(m) | Error::AccessExpired(m) | Error::Validation(m) | Error::Unsupported(m) => {
-                f.write_str(m)
-            }
+            Error::Format(m)
+            | Error::Key(m)
+            | Error::UnlockRequired(m)
+            | Error::AccessExpired(m)
+            | Error::FileLocked(m)
+            | Error::Validation(m)
+            | Error::Unsupported(m) => f.write_str(m),
             Error::Io(e) => write!(f, "The file could not be read: {e}"),
         }
     }

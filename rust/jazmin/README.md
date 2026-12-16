@@ -19,7 +19,7 @@ implementation runs against the shared fixtures.
 | `query`: every filter operator | 148 | **passes all** |
 | `encrypted`: a key or a password | 23 | **passes all** |
 | `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire | 76 | **passes all** |
-| `files` (the first part): embedded files, listed and read whole or in part; package settings, actions and saved shapes; an export shape run to JSON and to XML, with links | 182 | **passes all** |
+| `files` (the first part): embedded files, listed and read whole or in part; package settings, actions and saved shapes; an export shape run to JSON and to XML, with links; files behind locks | 225 | **passes all** |
 
 What this version does not handle is refused with an error that says so (`Error::Unsupported`), never answered
 wrongly.
@@ -83,8 +83,15 @@ granted. By the values it is linked on, a link keeps what it can still write: fo
 row and the totals; for a list with a limit and no groups, that many rows (the first ones in the list's order);
 otherwise every linked row, of the columns the link uses.
 
-Not done yet: a locked
-file (spec 6.8.1) is `Error::Unsupported`; and a whole file is given in memory, not as a stream.
+**Files behind locks** (spec 6.8.1): in an access-controlled file a stored file can be behind a lock, opened by
+a password, by an unlock token from the owner's key service (`jzf1-...`), or by both. `reader.locks()` lists the
+locks of the files the key sees, each file names its `lock`, and `reader.unlock(id, password, unlock_token)`
+opens one for as long as the file is open, in every copy of the reader. Until then reading the file is
+`Error::FileLocked`. A wrong password or token is `Error::Key`; a lock the key does not see, or one given less
+than it needs, `Error::Validation`. The owner key opens every lock. A password lock can be guessed by whoever
+has the file and a key that sees the locked file, as fast as PBKDF2 allows; an online lock cannot.
+
+Not done yet: a whole file is given in memory, not as a stream.
 
 **A filter reads only the chunks that may hold its rows.** Each chunk of a table keeps the lowest and highest value
 and the number of nulls of every column (spec 6.4). A chunk whose figures show that no row can match is passed over

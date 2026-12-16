@@ -6,6 +6,7 @@ use crate::catalog::SectionRef;
 use crate::error::{bad, Result};
 use crate::json::Json;
 use crate::keys;
+use crate::locks::{self, Lock};
 
 /// An embedded file that the key can see (spec 6.8).
 #[derive(Debug, Clone, PartialEq)]
@@ -23,6 +24,9 @@ pub struct EmbeddedFile {
     /// not there is allowed, so an empty object allows everything. These steer viewers: they do not stop a key
     /// that sees the file from reading it.
     pub actions: Json,
+    /// The id of the lock the file is behind (spec 6.8.1), in an access-controlled file: its bytes are read once
+    /// `Reader::unlock` has opened that lock. `None` for a file with no lock.
+    pub lock: Option<String>,
 }
 
 /// A saved export shape (spec 6.8): a named shape that a file keeps, for viewers and tools to offer by name.
@@ -181,6 +185,7 @@ pub(crate) struct Directory {
     pub files: Vec<(String, Entry)>,
     pub contents: Vec<Content>,
     pub shapes: Vec<SavedShape>,
+    pub locks: Vec<Lock>,
 }
 
 /// Reads and checks a file directory, a JSON section.
@@ -255,20 +260,14 @@ pub(crate) fn decode_directory(raw: &[u8]) -> Result<Directory> {
         };
         files.push((path.to_owned(), entry));
     }
-    if let Some(locks) = directory.get("locks") {
-        for l in locks.as_array().ok_or_else(malformed)? {
-            let texts = ["id", "kind", "salt"].iter().all(|name| l.get(name).and_then(Json::as_str).is_some());
-            let keys = l
-                .get("keys")
-                .and_then(Json::as_object)
-                .is_some_and(|keys| keys.iter().all(|(_, k)| k.as_str().is_some()));
-            if !texts || !keys {
-                return Err(malformed());
-            }
-        }
-    }
+    let locks = locks::directory_locks(&directory).ok_or_else(malformed)?;
     let shapes = directory_shapes(&directory);
-    Ok(Directory { files, contents, shapes })
+    Ok(Directory {
+        files,
+        contents,
+        shapes,
+        locks,
+    })
 }
 
 /// The embedded files of an open file that its key sees: the directories the key opens, joined (spec 6.8).
@@ -280,6 +279,9 @@ pub(crate) struct FileIndex {
     pub contents: BTreeMap<u64, Content>,
     /// The saved shapes of the directories the key opens, by name. A shape that several list is the same in each.
     pub shapes: BTreeMap<String, SavedShape>,
+    /// The locks of the directories the key opens, by id (spec 6.8.1): each directory has the sealed keys of its
+    /// own contents.
+    pub locks: BTreeMap<String, Lock>,
 }
 
 impl FileIndex {
@@ -289,6 +291,18 @@ impl FileIndex {
         }
         for shape in directory.shapes {
             self.shapes.entry(shape.name.clone()).or_insert(shape);
+        }
+        for mut lock in directory.locks {
+            match self.locks.get_mut(&lock.id) {
+                Some(known) => {
+                    for (content, sealed) in std::mem::take(&mut lock.sealed) {
+                        known.sealed.entry(content).or_insert(sealed);
+                    }
+                }
+                None => {
+                    self.locks.insert(lock.id.clone(), lock);
+                }
+            }
         }
         for (path, entry) in directory.files {
             match self.entries.entry(path) {
@@ -321,6 +335,7 @@ impl FileIndex {
                 size: content.size,
                 sha256: content.sha256.clone(),
                 actions: Json::Object(entry.actions.clone()),
+                lock: content.lock.clone(),
             }
         };
         let mut files: Vec<EmbeddedFile> = self.entries.iter().map(file).collect();

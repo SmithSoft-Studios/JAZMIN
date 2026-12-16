@@ -11,6 +11,7 @@ The reading is done by the same Rust core as the other new languages (https://ja
 
 from ._core import (
     JazminAccessExpiredError,
+    JazminFileLockedError,
     JazminError,
     JazminFormatError,
     JazminKeyError,
@@ -25,6 +26,7 @@ from ._core import (
 
 __all__ = [
     "JazminAccessExpiredError",
+    "JazminFileLockedError",
     "JazminError",
     "JazminFormatError",
     "JazminKeyError",

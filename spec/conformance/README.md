@@ -31,7 +31,7 @@ An implementation claims levels. It passes a level when it passes every case in 
 | `query` | Filters: every operator, counts, paging, filters on lists and objects, filters a reader must refuse | 8, 9 |
 | `encrypted` | Files with a key or a password; what does not open them | 7.1-7.5 |
 | `shared` | Access-controlled files: the owner key, and access keys that see some partitions and column groups; a key that expires, read at a given time; an online key with its unlock token; what does not open them. **First part:** masked columns and submission keys are to come | 7.6, 7.7 |
-| `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. The package settings, what viewers may do with a file, the saved export shapes a key can use, and an export shape run to JSON and to XML, with its links to other tables. **First part:** locked files are to come | 6.8, 10.1, 10.3, 10.4 |
+| `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. The package settings, what viewers may do with a file, the saved export shapes a key can use, and an export shape run to JSON and to XML, with its links to other tables. Files behind locks: opened by a password, by an unlock token, by both, and by the owner key | 6.8, 6.8.1, 10.1, 10.3, 10.4 |
 
 Levels to come, in the same form: `signed` (publisher signatures, spec 6.9) and the writing levels.
 
@@ -75,6 +75,13 @@ file has its own, so a case that uses one names one file. They were worked out w
 is published too. Only the fixtures the JavaScript library wrote have one: a token belongs to one writing of a
 file, and the `dotnet-*.jzm` fixtures are written again by the .NET tests on every build.
 
+The same file has the unlock tokens of the locks of stored files (spec 6.8.1, `jzf1-...`), as `lock-<lock id>`
+beside the keys' names.
+
+**Locks of stored files.** A case's `open` may have `unlock`: a list of `{ "lock", "password", "unlockToken" }`,
+each a lock to open once the file is open, in the order given, with what is given (spec 6.8.1). An error from
+opening a lock is the case's result, as an error from opening the file is.
+
 **The check of an export shape.** [shape-check.json](shape-check.json) is apart from the cases: it needs no file.
 It gives two tables' columns and 72 export shapes (spec 10.4) as JSON text, each read from the table named in
 `reads`. A shape is accepted (`ok`), or refused with the place of its first mistake (`at`; an empty string is the
@@ -94,7 +101,8 @@ filter's. The messages of the libraries here have the form `Shape at <place>: <m
 | `get` | `row`: a row number, from 0 | `row`: that row |
 | `verify` | | `verify.checkedBy`: how the whole file was checked: `checksum` (a file with no key), `encryption`, or `signature` (an access-controlled file, by its owner). With an access key it is a `validation` error: only the owner can open every section |
 | `read-all` | | `{}`: every table was described and read to its last row, and the whole file was checked |
-| `files` | | `files`: the embedded files the key sees (spec 6.8), sorted by `path` as text: each `path`, `type` (its media type), `size` in bytes and `sha256` (lower-case hex) |
+| `files` | | `files`: the embedded files the key sees (spec 6.8), sorted by `path` as text: each `path`, `type` (its media type), `size` in bytes and `sha256` (lower-case hex), and for a file behind a lock `lock`, the lock's id |
+| `locks` | | `locks`: the locks of the embedded files the key sees (spec 6.8.1), sorted by `id` as text: each `id`, `kind` (`password`, `online` or `both`), `unlocked` (whether it is open: always for the owner key) and, for a lock that needs an unlock token and a file that names a key service (the lock's own, else the file's, spec 6.8.2), `keyService` |
 | `read-file` | `path` | `file`: the `size` and `sha256` of the bytes that were read. Work both out from the bytes: do not copy them from the list |
 | `shapes` | | `shapes`: the saved export shapes the key can use (spec 6.8), in the order of their names as text: each `name`, `shape`, and `description`, `default` (only when `true`) and `table` when the file gives them. The file groups a shape is for are not part of the result |
 | `shape` | `shape`: an export shape (spec 10.4), or as text the name of a saved shape, which reads the table it was saved for; `filter` (the rows the shape is given); `pretty`; `format` (`"xml"` for XML; JSON without it) and, for XML, `root` (the root element's name; `export` without it) | `json`: the shape's JSON, or `xml`: its XML, each in the form below. A shape with a mistake, a filter with one, and a name that is not a saved shape the key can use are `validation` |
@@ -175,10 +183,12 @@ Exactly one of these is in `expect`:
 | `validation` | The request is wrong: an unknown column, table or operator, a row number out of range, a path the file does not have. With an access key, a column the key cannot see is an unknown column, and an embedded file it was not granted is a path the file does not have | `JazminValidationError` | `JazminValidationException` |
 | `unlock-required` | The key is an online key and no unlock token was given (spec 7.7) | `JazminUnlockRequiredError` | `JazminUnlockRequiredException` |
 | `access-expired` | The key has expired, or the clock is more than five minutes behind the time the file was written (spec 7.7) | `JazminAccessExpiredError` | `JazminAccessExpiredException` |
+| `file-locked` | The embedded file is behind a lock that was not opened (spec 6.8.1) | `JazminFileLockedError` | `JazminFileLockedException` |
 
-`unlock-required` and `access-expired` are kinds of their own, not `key`, though each library's error for them is
-also a key error. An unlock token that is mistyped, or is another file's, is `key`. The levels to come add
-`file-locked` and `submission-rejected`.
+`unlock-required`, `access-expired` and `file-locked` are kinds of their own, not `key`, though each library's
+error for them is also a key error. An unlock token that is mistyped, or is another file's or another lock's, is
+`key`, and so is a wrong password of a lock. A lock that the key does not see, and a lock given less than it
+needs (a token without the password), are `validation`. The levels to come add `submission-rejected`.
 
 **The clock.** A key that expires is checked against the current time (spec 7.7). A case that gives `open.now`
 (`YYYY-MM-DDTHH:MM:SS.mmmZ`) is run as at that time: an implementation needs a way to be given the time, as the

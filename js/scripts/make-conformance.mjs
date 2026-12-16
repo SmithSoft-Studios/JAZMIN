@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { JazminKey, listUnlockTokens } from '../src/index.js';
+import { JazminKey, listFileUnlockTokens, listUnlockTokens } from '../src/index.js';
 import { FIXTURES, SUITE, run } from '../test/conformance-helpers.js';
 
 const check = process.argv.includes('--check');
@@ -30,7 +30,9 @@ const both = (name) => [`js-${name}.jzm`, `dotnet-${name}.jzm`];
 const tokens = {};
 for (const file of fs.readdirSync(FIXTURES).filter((f) => /^js-.*access\.jzm$/.test(f)).sort()) {
   const found = listUnlockTokens(path.join(FIXTURES, file), JazminKey.parse(read('keys.json').key));
-  if (found.length) tokens[file] = Object.fromEntries(found.map((t) => [t.label.toLowerCase(), t.token]));
+  // And of its online locks of stored files (spec 6.8.1), as `lock-<id>`.
+  const locks = listFileUnlockTokens(path.join(FIXTURES, file), JazminKey.parse(read('keys.json').key));
+  if (found.length || locks.length) tokens[file] = Object.fromEntries([...found.map((t) => [t.label.toLowerCase(), t.token]), ...locks.map((t) => [`lock-${t.lockId}`, t.token])]);
 }
 const TOKENS_FILE = path.join(SUITE, 'unlock-tokens.json');
 const tokensText = `${JSON.stringify(tokens, null, 2)}\n`;
@@ -506,6 +508,65 @@ group('files', 'shared', 'Embedded files in an access-controlled file (spec 6.8,
     add(`online-key-${file.replace('.jzm', '')}-list`, ['6.8', '7.7'], [file], { op: 'files' }, { open });
     add(`online-key-${file.replace('.jzm', '')}-read`, ['6.8', '7.7'], [file], { op: 'read-file', path: 'index.html' }, { open });
   }
+});
+
+group('files', 'locks', 'Stored files behind locks (spec 6.8.1) in an access-controlled file: a lock opened by a password '
+  + '("contracts", which covers two files), by an unlock token from a key service ("payroll", a file of three blocks) and by '
+  + 'both ("board"). A key lists the locks of the files it sees and reads a locked file only once its lock is opened; the '
+  + 'owner key opens every lock. The tokens are those of the file the JavaScript library wrote.', (add) => {
+  const files = both('locks-access');
+  const JS = 'js-locks-access.jzm';
+  const LOCK_TOKEN = (lock) => ({ $ref: `conformance/unlock-tokens.json#/${JS}/lock-${lock}` });
+  const contracts = { lock: 'contracts', password: 'open-contracts' };
+  const payroll = { lock: 'payroll', unlockToken: LOCK_TOKEN('payroll') };
+  const board = { lock: 'board', password: 'board-password', unlockToken: LOCK_TOKEN('board') };
+  const read = (file) => ({ op: 'read-file', path: file });
+  // What each key is told: the locks of the files it sees, and each file's lock.
+  for (const [who, key] of [['owner', KEY], ['bob', ACCESS_KEY], ['sally', SALLY]]) {
+    add(`${who}-locks`, ['6.8.1'], files, { op: 'locks' }, { open: { key } });
+    add(`${who}-files`, ['6.8.1'], files, { op: 'files' }, { open: { key } });
+  }
+  // The owner key opens every lock.
+  for (const file of ['contracts/za.txt', 'contracts/terms.txt', 'pay/slips.bin', 'board/minutes.txt']) {
+    add(`owner-reads-${file.replace(/[/.]/g, '-')}`, ['6.8.1', '7.6.5'], files, read(file), { open: { key: KEY } });
+  }
+  add('owner-reads-a-part', ['6.8.1'], files, { op: 'read-file-range', path: 'pay/slips.bin', start: BLOCK - 8, end: BLOCK + 8 }, { open: { key: KEY } });
+  add('owner-unlocks-again', ['6.8.1'], files, read('contracts/terms.txt'), { open: { key: KEY, unlock: [contracts] } });
+  // Locked until its lock is opened; a file with no lock is read as ever.
+  add('locked', ['6.8.1'], files, read('contracts/za.txt'), { open: { key: ACCESS_KEY } });
+  add('locked-part', ['6.8.1'], files, { op: 'read-file-range', path: 'contracts/terms.txt', start: 0, end: 5 }, { open: { key: ACCESS_KEY } });
+  add('locked-online', ['6.8.1'], files, read('pay/slips.bin'), { open: { key: SALLY } });
+  add('not-locked', ['6.8.1'], files, read('index.html'), { open: { key: ACCESS_KEY } });
+  // A password.
+  add('password', ['6.8.1'], files, read('contracts/za.txt'), { open: { key: ACCESS_KEY, unlock: [contracts] } });
+  add('password-opens-every-file-of-the-lock', ['6.8.1'], files, read('contracts/terms.txt'), { open: { key: ACCESS_KEY, unlock: [contracts] } });
+  add('password-part', ['6.8.1'], files, { op: 'read-file-range', path: 'contracts/terms.txt', start: 6, end: 9 }, { open: { key: SALLY, unlock: [contracts] } });
+  add('password-locks-after', ['6.8.1'], files, { op: 'locks' }, { open: { key: SALLY, unlock: [contracts] } });
+  add('password-twice', ['6.8.1'], files, read('contracts/terms.txt'), { open: { key: ACCESS_KEY, unlock: [contracts, contracts] } });
+  add('password-leaves-other-locks', ['6.8.1'], files, read('board/minutes.txt'), { open: { key: ACCESS_KEY, unlock: [contracts] } });
+  add('password-wrong', ['6.8.1'], files, read('contracts/za.txt'), { open: { key: ACCESS_KEY, unlock: [{ lock: 'contracts', password: 'open-contract' }] } });
+  add('password-missing', ['6.8.1'], files, read('contracts/za.txt'), { open: { key: ACCESS_KEY, unlock: [{ lock: 'contracts' }] } });
+  add('password-of-another-lock', ['6.8.1'], files, read('contracts/za.txt'), { open: { key: ACCESS_KEY, unlock: [{ lock: 'contracts', password: 'board-password' }] } });
+  add('no-such-lock', ['6.8.1'], files, { op: 'locks' }, { open: { key: ACCESS_KEY, unlock: [{ lock: 'vault', password: 'open-contracts' }] } });
+  add('a-lock-the-key-does-not-see', ['6.8.1', '7.6.6'], files, { op: 'locks' }, { open: { key: ACCESS_KEY, unlock: [{ lock: 'payroll', password: 'open-contracts' }] } });
+  add('online-lock-without-a-token', ['6.8.1'], files, read('pay/slips.bin'), { open: { key: SALLY, unlock: [{ lock: 'payroll' }] } });
+  add('online-lock-with-a-password', ['6.8.1'], files, read('pay/slips.bin'), { open: { key: SALLY, unlock: [{ lock: 'payroll', password: 'open-contracts' }] } });
+  add('both-with-the-password-alone', ['6.8.1'], files, read('board/minutes.txt'), { open: { key: SALLY, unlock: [{ lock: 'board', password: 'board-password' }] } });
+  add('token-that-is-not-one', ['6.8.1'], files, read('pay/slips.bin'), { open: { key: SALLY, unlock: [{ lock: 'payroll', unlockToken: 'jzf1-AAAA' }] } });
+  add('token-of-an-online-key', ['6.8.1', '7.7'], files, read('pay/slips.bin'), { open: { key: SALLY, unlock: [{ lock: 'payroll', unlockToken: TOKEN('js-files-access.jzm') }] } });
+  // An unlock token, and both: the tokens of the file the JavaScript library wrote.
+  add('token', ['6.8.1'], [JS], read('pay/slips.bin'), { open: { key: SALLY, unlock: [payroll] } });
+  add('token-part', ['6.8.1'], [JS], { op: 'read-file-range', path: 'pay/slips.bin', start: 2 * BLOCK - 3, end: 2 * BLOCK + 5 }, { open: { key: SALLY, unlock: [payroll] } });
+  add('token-of-another-lock', ['6.8.1'], [JS], read('pay/slips.bin'), { open: { key: SALLY, unlock: [{ lock: 'payroll', unlockToken: LOCK_TOKEN('board') }] } });
+  add('token-of-another-file', ['6.8.1'], ['dotnet-locks-access.jzm'], read('pay/slips.bin'), { open: { key: SALLY, unlock: [payroll] } });
+  add('both', ['6.8.1'], [JS], read('board/minutes.txt'), { open: { key: ACCESS_KEY, unlock: [board] } });
+  add('both-with-a-wrong-password', ['6.8.1'], [JS], read('board/minutes.txt'), { open: { key: ACCESS_KEY, unlock: [{ ...board, password: 'open-contracts' }] } });
+  add('both-with-the-token-of-another-lock', ['6.8.1'], [JS], read('board/minutes.txt'), { open: { key: ACCESS_KEY, unlock: [{ ...board, unlockToken: LOCK_TOKEN('payroll') }] } });
+  add('every-lock-opened', ['6.8.1'], [JS], { op: 'locks' }, { open: { key: SALLY, unlock: [contracts, payroll, board] } });
+  // The rest of the file is read as ever, locks opened or not.
+  add('rows-are-not-locked', ['6.8.1', '7.6.6'], files, { op: 'count' }, { open: { key: ACCESS_KEY } });
+  add('describe', ['6.8.1', '12'], files, { op: 'describe' }, { open: { key: KEY } });
+  add('verify', ['6.8.1', '7.6.5'], files, { op: 'verify' }, { open: { key: KEY } });
 });
 
 group('files', 'settings', 'What a file says to viewers (spec 6.8): its package settings, which are in the header and so are read '

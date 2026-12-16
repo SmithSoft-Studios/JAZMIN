@@ -6226,12 +6226,32 @@ A list's items are named `item`, or what the list's `$xmlItem` says. A name that
 `<field name="first name">`. A value with a character XML 1.0 cannot hold (a control character other than tab
 and line breaks) is a `JazminValidationError`: nothing is changed silently.
 
+**Files behind locks.** In a shared file the owner can put embedded files behind a lock (section 19.6): a key that
+sees such a file reads it only once the lock is opened, with a password, with an unlock token from the owner's
+key service, or with both.
+
+```python
+with jazmin.open("clients.jzm", key=access_key) as reader:
+    reader.locks        # [{'id': 'contracts', 'kind': 'password', 'unlocked': False, 'key_service': None}]
+    [f["lock"] for f in reader.files]                        # each file's lock: 'contracts', or None
+    reader.unlock("contracts", password="the password")      # a password lock
+    reader.unlock("payroll", unlock_token="jzf1-...")        # an online lock: the token from the key service
+    reader.unlock("board", password="...", unlock_token="jzf1-...")   # a lock of both kinds
+    contract = reader.read_file("contracts/2026.pdf")
+```
+
+A lock stays open while the file is open. Reading a file whose lock is closed raises `JazminFileLockedError`; a
+wrong password or token raises `JazminKeyError`; a lock the key does not see raises `JazminValidationError`. The
+owner key opens every lock. For an online lock, `key_service` is the address the owner chose for getting its
+token: this package does not contact it.
+
 ### 27.6 Errors
 
 | Exception | When |
 |---|---|
 | `jazmin.JazminFormatError` | The file is not a JAZMIN file, or is damaged |
 | `jazmin.JazminKeyError` | No key, the wrong key or password, a key for a file that has none, or a row that this access key cannot see |
+| `jazmin.JazminFileLockedError` | The embedded file is behind a lock that `reader.unlock` has not opened (a `JazminKeyError`) |
 | `jazmin.JazminAccessExpiredError` | The access key has expired, or the clock is behind the time the file was written (a `JazminKeyError`) |
 | `jazmin.JazminUnlockRequiredError` | The access key is an online key and no unlock token was given (a `JazminKeyError`). In 0.2.0: every online key |
 | `jazmin.JazminValidationError` | The request is wrong: an unknown column or table (or one this access key cannot see), a bad filter, a row that is not there |

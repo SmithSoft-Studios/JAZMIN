@@ -62,7 +62,13 @@ for (const name of files) {
         assert.deepEqual(reader.package, expected.package);
         const list = await reader.files();
         assert.deepEqual(list.map((f) => [f.path, f.size, f.sha256, f.actions]), expected.files.map((f) => [f.path, f.size, f.sha256, f.actions]).sort());
-        for (const f of list) assert.ok(Buffer.from(await reader.readFile(f.path)).equals(expected.readFile(f.path)), f.path);
+        for (const f of list) {
+          // A file behind a lock (spec 6.8.1) is refused by both until its lock is opened.
+          if (f.lock && !f.lock.unlocked) {
+            await assert.rejects(reader.readFile(f.path), { name: 'JazminFileLockedError' }, f.path);
+            assert.throws(() => expected.readFile(f.path), { name: 'JazminFileLockedError' }, f.path);
+          } else assert.ok(Buffer.from(await reader.readFile(f.path)).equals(expected.readFile(f.path)), f.path);
+        }
         if (reader.tables.length > 1) {
           const other = await reader.openTable(reader.tables[1]);
           const expectedOther = expected.openTable(reader.tables[1]);

@@ -7,7 +7,7 @@ import { JazminKey, append, open, toJSON, write, writeChanges } from '../src/ind
 import { CHUNK_MAP, PAGING } from '../src/writer.js';
 import {
   APPEND_DELETE, APPEND_SPLIT, COUNTRY_COLUMNS, DOCUMENT_FILES, DOCUMENT_PACKAGE, EDIT_CHANGES, EDIT_COLUMNS, EDIT_ROWS, EDIT_SETTINGS, FIXTURE_PACKAGE, PARTITIONS_SPLIT, accessFixture, countryRows, filesAccessFixture, fixtureFiles,
-  DECIMAL_COLUMNS, decimalFixtureRows, NESTED_COLUMNS, NESTED_FILTERS, editLimitsChangeColumns, editLimitsChangeRows, editLimitsOptions, NESTED_GROWN_SPLIT, fromCanonical, nestedColumnsBefore, nestedFixtureRows, nestedRowBefore, partitionsFixture, shapesAccessFixture, tablesFixture,
+  DECIMAL_COLUMNS, FIXTURE_LOCKS, LOCKS_PACKAGE, decimalFixtureRows, lockFixtureFiles, NESTED_COLUMNS, NESTED_FILTERS, editLimitsChangeColumns, editLimitsChangeRows, editLimitsOptions, NESTED_GROWN_SPLIT, fromCanonical, nestedColumnsBefore, nestedFixtureRows, nestedRowBefore, partitionsFixture, shapesAccessFixture, tablesFixture,
 } from '../test/fixture-helpers.js';
 
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../spec/fixtures');
@@ -79,6 +79,8 @@ const withFiles = { ...base, files: fixtureFiles(), package: FIXTURE_PACKAGE };
 write(path.join(dir, 'js-files-key.jzm'), rows, { ...withFiles, key: keys.key });
 // Written as before the owner chunk map (spec 7.6.5), so readers keep reading such files.
 write(path.join(dir, 'js-files-access.jzm'), rows, { ...withFiles, key: keys.key, access: filesAccessFixture(keys), [CHUNK_MAP]: false });
+// Stored files behind locks (spec 6.8.1): a password, an unlock token, and both.
+write(path.join(dir, 'js-locks-access.jzm'), rows, { ...base, files: lockFixtureFiles(), package: LOCKS_PACKAGE, locks: FIXTURE_LOCKS, key: keys.key, access: filesAccessFixture(keys) });
 // A document: what viewers may do with its files, and its page settings for PDFs (format 1.4).
 write(path.join(dir, 'js-document-key.jzm'), rows, { ...base, key: keys.key, files: DOCUMENT_FILES, package: DOCUMENT_PACKAGE });
 // A document that changes its rows, and a change file for it (spec 7.9).

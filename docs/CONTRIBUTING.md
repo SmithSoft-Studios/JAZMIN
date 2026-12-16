@@ -148,7 +148,7 @@ checking it.
    baseline.
 5. **No custom cryptography.** Use the platform's AES-GCM, HKDF and PBKDF2
    only. Any change under `keys.js` / `Crypto.cs` needs a second reviewer, and so
-   does `rust/jazmin/src/crypto.rs` and `keys.rs`: the Rust core takes its
+   does `rust/jazmin/src/crypto.rs`, `keys.rs` and `locks.rs`: the Rust core takes its
    cryptography from aws-lc-rs (docs/design/core-cryptography.md).
 6. **Errors explain themselves.** Every exception says what was wrong and
    where (row, column, section).

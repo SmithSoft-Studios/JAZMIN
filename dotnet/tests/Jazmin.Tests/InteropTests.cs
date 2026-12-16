@@ -218,6 +218,78 @@ public class InteropTests
         ];
     }
 
+    // ---- stored files behind locks (spec 6.8.1), mirrored from lockFixtureFiles and FIXTURE_LOCKS in fixture-helpers.js ----
+
+    private static List<JazminFileInput> LockFixtureFiles()
+    {
+        var pattern = Enumerable.Range(0, 600_000).Select(i => (byte)((i * 17 + 3) & 255)).ToArray();
+        byte[] Text(string text) => System.Text.Encoding.UTF8.GetBytes(text);
+        return
+        [
+            new JazminFileInput("index.html", Text("<h1>JAZMIN locks</h1>")),
+            new JazminFileInput("img/logo.svg", Text("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")) { Groups = ["template"] },
+            new JazminFileInput("contracts/za.txt", Text("Contract for ZA")) { Groups = ["ZA"], Lock = "contracts" },
+            new JazminFileInput("contracts/terms.txt", Text("Terms for every reader")) { Lock = "contracts" },
+            new JazminFileInput("pay/slips.bin", pattern) { Groups = ["BW", "NA"], Lock = "payroll" },
+            new JazminFileInput("board/minutes.txt", Text("Minutes of the board")) { Lock = "board" },
+        ];
+    }
+
+    private static void AssertLocks(string path)
+    {
+        var files = LockFixtureFiles().ToDictionary(f => f.Path, f => f.Content!);
+        // The owner key opens every lock.
+        using (var owner = JazminReader.Open(path, new JazminReadOptions { Key = JazminKey.Parse((string)Keys["key"]!) }))
+        {
+            Assert.Equal(["board:Both:True", "contracts:Password:True", "payroll:Online:True"], owner.Locks.Select(l => $"{l.Id}:{l.Kind}:{l.Unlocked}"));
+            Assert.Equal("https://pay.example/unlock", owner.Locks[2].KeyService);
+            Assert.Equal("https://keys.example/jazmin", owner.Locks[0].KeyService);
+            foreach (var (name, content) in files) Assert.Equal(content, owner.ReadFile(name));
+        }
+        // Bob sees the files of ZA: the lock on the payroll file is not his to know of.
+        using var bob = JazminReader.Open(path, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys["bob"]!), CheckClockRollback = false });
+        Assert.Equal(["board:Both:False", "contracts:Password:False"], bob.Locks.Select(l => $"{l.Id}:{l.Kind}:{l.Unlocked}"));
+        Assert.Equal(files["index.html"], bob.ReadFile("index.html"));
+        Assert.Throws<JazminFileLockedException>(() => bob.ReadFile("contracts/za.txt"));
+        Assert.Throws<JazminKeyException>(() => bob.Unlock("contracts", password: "not the password"));
+        Assert.Throws<JazminFileLockedException>(() => bob.ReadFile("contracts/terms.txt"));
+        bob.Unlock("contracts", password: "open-contracts");
+        Assert.Equal(files["contracts/za.txt"], bob.ReadFile("contracts/za.txt"));
+        Assert.Equal(files["contracts/terms.txt"], bob.ReadFile("contracts/terms.txt"));
+        Assert.Throws<JazminFileLockedException>(() => bob.ReadFile("board/minutes.txt"));
+    }
+
+    [Fact]
+    public void ReadsLockedFilesWrittenByJavaScript() => AssertLocks(Path.Combine(Dir, "js-locks-access.jzm"));
+
+    [Fact]
+    public void WritesLockedFilesForJavaScript()
+    {
+        var columns = DatasetColumns();
+        var path = Path.Combine(OutDir, "dotnet-locks-access.jzm");
+        using (var writer = JazminWriter.Create(path, columns, new JazminWriteOptions
+        {
+            ChunkRows = 64,
+            Metadata = Dataset["metadata"]!.DeepClone().AsObject(),
+            Key = JazminKey.Parse((string)Keys["key"]!),
+            Access = FilesAccessFixture(),
+            Files = LockFixtureFiles(),
+            Package = new JazminPackage { Entry = "index.html", Title = "Interop locks", KeyService = "https://keys.example/jazmin" },
+            Locks = new Dictionary<string, JazminLockOptions?>
+            {
+                ["contracts"] = new() { Password = "open-contracts", Iterations = 1000 },
+                ["payroll"] = new() { Online = true, KeyService = "https://pay.example/unlock" },
+                ["board"] = new() { Password = "board-password", Online = true, Iterations = 1000 },
+            },
+        }))
+        {
+            foreach (var row in DatasetRows())
+                writer.WriteValues(columns.Select(c => FromDataset(c.Type, row[c.Name])).ToArray());
+        }
+        AssertAccessViews("dotnet-locks-access.jzm", OutDir);
+        AssertLocks(path);
+    }
+
     // A document (format 1.4): what viewers may do with its files, and page settings for its PDFs. Mirrored from
     // DOCUMENT_FILES and DOCUMENT_PACKAGE in js/test/fixture-helpers.js.
     private static List<JazminFileInput> DocumentFiles() =>

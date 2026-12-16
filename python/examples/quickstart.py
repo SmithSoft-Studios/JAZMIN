@@ -115,3 +115,13 @@ with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
         print(frame.head(3).to_string(index=False))
     except ImportError as error:
         print("  ", error)
+
+print("14. Embedded files behind locks: a password opens one lock, and the owner key opens them all")
+with jazmin.open(FIXTURES / "js-locks-access.jzm", key=SECRETS["bob"]) as reader:
+    print("   locks:", [(lock["id"], lock["kind"], lock["unlocked"]) for lock in reader.locks])
+    try:
+        reader.read_file("contracts/za.txt")
+    except jazmin.JazminFileLockedError as error:
+        print("  ", error)
+    reader.unlock("contracts", password="open-contracts")
+    print("   after unlock:", reader.read_file("contracts/za.txt").decode())
