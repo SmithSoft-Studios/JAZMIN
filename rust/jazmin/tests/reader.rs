@@ -256,6 +256,194 @@ fn a_changed_byte_never_crashes_the_reader() {
 /// Spec 6.8.1. A file behind a lock is listed with its lock and read once the lock is opened: by a password, by
 /// an unlock token, or by both. The owner key opens every lock.
 #[test]
+fn a_masked_column_is_a_column_once_its_lock_is_opened() {
+    use jazmin::LockKind::{Both, Online, Password};
+    let tokens = Json::parse(&fs::read_to_string(fixture("../conformance/unlock-tokens.json")).unwrap()).unwrap();
+    let token = |lock: &str| {
+        let of_file = tokens.get("js-masks-access.jzm").unwrap();
+        of_file.get(&format!("lock-{lock}")).unwrap().as_str().unwrap().to_owned()
+    };
+    let names = |table: &jazmin::Table| -> Vec<String> { table.columns().iter().map(|c| c.name.clone()).collect() };
+    let masked = |table: &jazmin::Table| -> Vec<(String, String, String, jazmin::LockKind, bool, usize)> {
+        let list = table.masked().unwrap().into_iter();
+        list.map(|m| (m.column, m.type_name, m.lock.id, m.lock.kind, m.lock.unlocked, m.at)).collect()
+    };
+    let listed = |column: &str, type_name: &str, lock: &str, kind, unlocked, at| (column.to_owned(), type_name.to_owned(), lock.to_owned(), kind, unlocked, at);
+    let one = |table: &jazmin::Table, id: u64, column: &str| {
+        let query = Query {
+            select: Some(vec![column.into()]),
+            filter: Some(Json::parse(&format!("{{\"id\":{id}}}")).unwrap()),
+            ..Query::default()
+        };
+        table.rows(&query).map(|found| found.rows[0][0].clone())
+    };
+    for file in ["js-masks-access.jzm", "dotnet-masks-access.jzm"] {
+        let open = |who: &str| Reader::open_path_with(fixture(file), &with_key(test_secret(who))).unwrap();
+        // The owner reads every column, and is told which are masked for others.
+        let owner = open("key");
+        let table = owner.table(None).unwrap();
+        assert_eq!(
+            names(&table),
+            [
+                "id",
+                "name",
+                "country",
+                "score",
+                "balance",
+                "joined",
+                "active",
+                "blob",
+                "extra",
+                "name_shown",
+                "name_unmasked"
+            ],
+            "{file}"
+        );
+        assert_eq!(
+            masked(&table),
+            [
+                listed("name", "string", "names", Online, true, 1),
+                listed("score", "float", "scores", Password, true, 3),
+                listed("joined", "datetime", "dates", Both, true, 5)
+            ],
+            "{file}"
+        );
+        assert_eq!(one(&table, 155, "score").unwrap(), Value::Float(-1.25), "{file}");
+        // Bob was granted two of the three: they are listed, and are not columns yet.
+        let bob = open("bob");
+        let before = bob.table(None).unwrap();
+        let closed = ["id", "country", "active", "extra", "name_shown", "name_unmasked"];
+        assert_eq!(names(&before), closed, "{file}");
+        assert_eq!(
+            masked(&before),
+            [
+                listed("name", "string", "names", Online, false, 1),
+                listed("score", "float", "scores", Password, false, 2)
+            ],
+            "{file}"
+        );
+        let name = &before.masked().unwrap()[0];
+        assert_eq!(
+            (name.group.as_str(), name.shown.as_deref(), name.unmasked.as_deref()),
+            ("mask.name", Some("name_shown"), Some("name_unmasked")),
+            "{file}"
+        );
+        assert_eq!(before.masked().unwrap()[1].shown, None, "{file}");
+        let locks: Vec<(String, bool)> = bob.locks().unwrap().into_iter().map(|l| (l.id, l.unlocked)).collect();
+        assert_eq!(locks, [("names".to_owned(), false), ("scores".to_owned(), false)], "{file}");
+        assert_eq!(one(&before, 155, "score").unwrap_err().kind(), "validation", "{file}");
+        // What a masked name shows, and the names of the rows that are not masked, are ordinary columns.
+        assert!(
+            matches!(one(&before, 155, "name_shown").unwrap(), Value::String(shown) if shown.starts_with("P••••")),
+            "{file}"
+        );
+        assert_eq!(one(&before, 155, "name_unmasked").unwrap(), Value::Null, "{file}");
+        assert_eq!(one(&before, 5, "name_unmasked").unwrap(), Value::String("Person 5 Smith".into()), "{file}");
+        assert_eq!(one(&before, 5, "name_shown").unwrap(), Value::Null, "{file}");
+        // A wrong password, a lock given less than it needs, a lock that is not his.
+        let refused = |lock: &str, password: Option<&str>, token: Option<&str>| {
+            let error = bob.unlock(lock, password, token).unwrap_err();
+            (error.kind(), error.to_string())
+        };
+        assert_eq!(
+            refused("scores", Some("see-score"), None),
+            ("key", "Wrong password for lock 'scores'".into()),
+            "{file}"
+        );
+        assert_eq!(
+            refused("scores", None, None),
+            ("validation", "Lock 'scores' needs its password".into()),
+            "{file}"
+        );
+        assert_eq!(
+            refused("dates", Some("see-dates"), None),
+            ("validation", "No lock 'dates' is visible with this key".into()),
+            "{file}"
+        );
+        assert_eq!(
+            refused("names", Some("x"), None),
+            ("validation", "Lock 'names' needs an unlock token from the file owner's key service".into()),
+            "{file}"
+        );
+        assert_eq!(names(&bob.table(None).unwrap()), closed, "{file}");
+        // The password: the column is where it was defined, in a table taken from any copy of the reader.
+        let copy = bob.clone();
+        bob.unlock("scores", Some("see-scores"), None).unwrap();
+        bob.unlock("scores", Some("anything"), None).unwrap();
+        let after = copy.table(None).unwrap();
+        assert_eq!(
+            names(&after),
+            ["id", "country", "score", "active", "extra", "name_shown", "name_unmasked"],
+            "{file}"
+        );
+        assert_eq!(one(&after, 155, "score").unwrap(), Value::Float(-1.25), "{file}");
+        assert_eq!(
+            masked(&after),
+            [
+                listed("name", "string", "names", Online, false, 1),
+                listed("score", "float", "scores", Password, true, 2)
+            ],
+            "{file}"
+        );
+        // A table taken before keeps the columns it had.
+        assert_eq!(names(&before), closed, "{file}");
+        assert_eq!(one(&before, 155, "score").unwrap_err().kind(), "validation", "{file}");
+        // Erin was granted none of them: to her the file has no masked column and no lock.
+        let erin = open("erin");
+        assert!(erin.table(None).unwrap().masked().unwrap().is_empty(), "{file}");
+        assert!(erin.locks().unwrap().is_empty(), "{file}");
+        assert_eq!(names(&erin.table(None).unwrap()), ["id", "country", "active", "extra"], "{file}");
+        assert_eq!(
+            erin.unlock("scores", Some("see-scores"), None).unwrap_err().to_string(),
+            "No lock 'scores' is visible with this key",
+            "{file}"
+        );
+    }
+    // An unlock token, and a password with one: the tokens of the file the JavaScript library wrote.
+    let sally = Reader::open_path_with(fixture("js-masks-access.jzm"), &with_key(test_secret("sally"))).unwrap();
+    let wrong = sally.unlock("names", None, Some(&token("dates"))).unwrap_err();
+    assert_eq!((wrong.kind(), wrong.to_string()), ("key", "Wrong unlock token for lock 'names'".into()));
+    let wrong = sally.unlock("dates", Some("see-scores"), Some(&token("dates"))).unwrap_err();
+    assert_eq!(wrong.to_string(), "Wrong password or unlock token for lock 'dates'");
+    sally.unlock("names", None, Some(&token("names"))).unwrap();
+    sally.unlock("dates", Some("see-dates"), Some(&token("dates"))).unwrap();
+    let table = sally.table(None).unwrap();
+    assert_eq!(
+        names(&table),
+        [
+            "id",
+            "name",
+            "country",
+            "balance",
+            "joined",
+            "active",
+            "blob",
+            "extra",
+            "name_shown",
+            "name_unmasked"
+        ]
+    );
+    assert_eq!(one(&table, 152, "name").unwrap(), Value::String("Person 152 Johnson".into()));
+    assert_eq!(
+        jazmin::datetime_text(match one(&table, 152, "joined").unwrap() {
+            Value::DateTime(ms) => ms,
+            other => panic!("{other:?}"),
+        }),
+        "2015-02-14T08:00:00.000Z"
+    );
+    let unlocked: Vec<bool> = sally.locks().unwrap().into_iter().map(|l| l.unlocked).collect();
+    assert_eq!(unlocked, [true, true, false]);
+    // A file with no access keys has no masked columns.
+    assert!(Reader::open_path(fixture("js-plain.jzm"))
+        .unwrap()
+        .table(None)
+        .unwrap()
+        .masked()
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn a_locked_file_is_read_once_its_lock_is_opened() {
     use jazmin::LockKind::{Both, Online, Password};
     let tokens = Json::parse(&fs::read_to_string(fixture("../conformance/unlock-tokens.json")).unwrap()).unwrap();

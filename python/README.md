@@ -75,8 +75,10 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
 
     reader.files                                    # embedded files: [{'path': ..., 'type': ..., 'size': ..., 'sha256': ...}]
     reader.read_file("docs/terms.pdf")              # one of them, as bytes (since 0.2.0)
-    reader.locks                                    # locks of embedded files: [{'id': 'contracts', 'kind': 'password', ...}]
+    reader.locks                                    # locks of files and masked columns: [{'id': 'contracts', 'kind': 'password', ...}]
     reader.unlock("contracts", password="...")      # opens a lock while the file is open (after 0.2.0)
+    reader.masked                                   # masked columns: [{'column': 'salary', 'lock': {...}, 'shown': 'salary_shown', ...}]
+    reader.unlock("pay", password="...")            # a masked column's lock: 'salary' is now in reader.columns (after 0.2.0)
     reader.read_file_range("video.mp4", 0, 65536)   # a part of one: only that part is read
     reader.package                                  # the package settings, a dict, or None (after 0.2.0)
     reader.shapes                                   # the saved export shapes this key can use (after 0.2.0)

@@ -157,6 +157,8 @@ pub(crate) struct Bundle {
     pub columns: Vec<(String, Secret)>,
     /// An access key's file groups, by id, each with its secret `F(id)` (spec 6.8).
     pub files: Vec<(String, Secret)>,
+    /// The masked columns the key was granted, with their locks (spec 7.6.8).
+    pub masks: crate::locks::Masks,
     /// When the key expires, in milliseconds since 1970 (spec 7.7).
     pub expires: Option<i64>,
 }
@@ -217,6 +219,7 @@ pub(crate) fn unseal(sealed: &[u8], secret: &Secret, share: Option<&Secret>, sal
         partitions: secrets_of(&bundle, "partitions")?,
         columns: secrets_of(&bundle, "columns")?,
         files: secrets_of(&bundle, "files")?,
+        masks: crate::locks::slot_masks(bundle.get("masks"))?,
         expires,
     })
 }

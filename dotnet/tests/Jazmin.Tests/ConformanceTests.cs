@@ -190,6 +190,26 @@ public sealed class ConformanceTests
                         ["id"] = l.Id, ["kind"] = l.Kind?.ToString().ToLowerInvariant(), ["unlocked"] = l.Unlocked,
                     }, "keyService", l.KeyService)).ToArray()),
                 };
+            case "masked":
+                // How the owner masked a column (its rule, its rows) is the owner's to read, and is not part of this level.
+                return new JsonObject
+                {
+                    ["masked"] = new JsonArray(reader.Masked.Select(m =>
+                    {
+                        var entry = new JsonObject
+                        {
+                            ["column"] = m.Column, ["type"] = TypeNames.ToName(m.Type), ["group"] = m.Group,
+                            ["lock"] = With(new JsonObject
+                            {
+                                ["id"] = m.Lock.Id, ["kind"] = m.Lock.Kind?.ToString().ToLowerInvariant(), ["unlocked"] = m.Lock.Unlocked,
+                            }, "keyService", m.Lock.KeyService),
+                        };
+                        With(entry, "shown", m.Shown);
+                        With(entry, "unmasked", m.Unmasked);
+                        entry["at"] = m.At;
+                        return (JsonNode?)entry;
+                    }).ToArray()),
+                };
             case "shapes":
             {
                 var shapes = new JsonArray();

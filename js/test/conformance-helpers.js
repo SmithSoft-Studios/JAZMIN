@@ -161,6 +161,13 @@ function perform(reader, action) {
       })) };
     }
     case 'locks': return { locks: reader.locks.map(({ id, kind, unlocked, keyService }) => ({ id, kind, unlocked, ...(keyService === undefined ? {} : { keyService }) })) };
+    case 'masked': {
+      // How the owner masked a column (its rule, its rows) is the owner's to read, and is not part of this level.
+      const lockOf = ({ id, kind, unlocked, keyService }) => ({ id, kind, unlocked, ...(keyService === undefined ? {} : { keyService }) });
+      return { masked: reader.masked.map(({ column, type, group, lock, shown, unmasked, at }) => ({
+        column, type, group, lock: lockOf(lock), ...(shown === undefined ? {} : { shown }), ...(unmasked === undefined ? {} : { unmasked }), at,
+      })) };
+    }
     case 'package': return { package: reader.package ?? null };
     case 'shape': {
       const options = Object.fromEntries(Object.entries({ shape: action.shape, filter: action.filter, pretty: action.pretty }).filter(([, v]) => v !== undefined));

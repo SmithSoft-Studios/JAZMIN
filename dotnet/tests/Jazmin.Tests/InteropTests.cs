@@ -290,6 +290,79 @@ public class InteropTests
         AssertLocks(path);
     }
 
+    // ---- masked columns (spec 7.6.8), mirrored from maskFixtureColumns, MASK_LOCKS and masksAccessFixture in fixture-helpers.js ----
+
+    private static string Described(JazminMaskedColumn m) => $"{m.Column}:{m.Type}:{m.Group}:{m.Lock.Id}:{m.Lock.Kind}:{m.Lock.Unlocked}:{m.Shown}:{m.Unmasked}:{m.At}";
+
+    private static void AssertMasks(string path)
+    {
+        // The owner sees every column, and how each is masked.
+        using (var owner = JazminReader.Open(path, new JazminReadOptions { Key = JazminKey.Parse((string)Keys["key"]!) }))
+        {
+            Assert.Equal(["id", "name", "country", "score", "balance", "joined", "active", "blob", "extra", "name_shown", "name_unmasked"], owner.Columns.Select(c => c.Name));
+            Assert.Equal(
+                ["name:String:mask.name:names:Online:True:name_shown:name_unmasked:1", "score:Float:mask.score:scores:Password:True:::3", "joined:DateTime:mask.joined:dates:Both:True:::5"],
+                owner.Masked.Select(Described));
+        }
+        // Bob was granted two of the three: listed, and not among his columns until their locks are opened.
+        using var bob = JazminReader.Open(path, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys["bob"]!), CheckClockRollback = false });
+        Assert.Equal(["id", "country", "active", "extra", "name_shown", "name_unmasked"], bob.Columns.Select(c => c.Name));
+        Assert.Equal(["name:String:mask.name:names:Online:False:name_shown:name_unmasked:1", "score:Float:mask.score:scores:Password:False:::2"], bob.Masked.Select(Described));
+        Assert.Equal(["names:Online:False", "scores:Password:False"], bob.Locks.Select(l => $"{l.Id}:{l.Kind}:{l.Unlocked}"));
+        Assert.Throws<JazminKeyException>(() => bob.Unlock("scores", password: "not the password"));
+        bob.Unlock("scores", password: "see-scores");
+        Assert.Equal(["id", "country", "score", "active", "extra", "name_shown", "name_unmasked"], bob.Columns.Select(c => c.Name));
+        var row = bob.Find(JazminFilter.Eq("id", 155L)).Single();
+        Assert.Equal(-1.25, row["score"]);
+        Assert.StartsWith("P••••", (string)row["name_shown"]!);
+        Assert.Null(row["name_unmasked"]);
+        Assert.Equal("Person 5 Smith", bob.Find(JazminFilter.Eq("id", 5L)).Single()["name_unmasked"]);
+        // Erin was granted none: to her the file has no masked column and no lock.
+        using var erin = JazminReader.Open(path, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys["erin"]!), CheckClockRollback = false });
+        Assert.Empty(erin.Masked);
+        Assert.Empty(erin.Locks);
+        Assert.Equal(["id", "country", "active", "extra"], erin.Columns.Select(c => c.Name));
+    }
+
+    [Fact]
+    public void ReadsMaskedColumnsWrittenByJavaScript() => AssertMasks(Path.Combine(Dir, "js-masks-access.jzm"));
+
+    [Fact]
+    public void WritesMaskedColumnsForJavaScript()
+    {
+        var masks = new Dictionary<string, JazminMask>
+        {
+            ["score"] = new("scores"),
+            ["name"] = new("names") { Show = JazminMaskShow.FirstAndLast(1, 2), Rows = JazminFilter.Gte("id", 100L) },
+            ["joined"] = new("dates"),
+        };
+        var columns = DatasetColumns().Select(c => masks.TryGetValue(c.Name, out var mask)
+            ? new JazminColumn(c.Name, c.Type) { Nullable = c.Nullable, Description = c.Description, Attributes = c.Attributes, Indexes = c.Indexes, Mask = mask }
+            : c).ToList();
+        var access = AccessFixture();
+        var bob = access.Grants[0];
+        access.Grants[0] = new JazminGrant(bob.Key) { Rows = bob.Rows, Columns = ["*", "mask.score", "mask.name"], Label = bob.Label };
+        var path = Path.Combine(OutDir, "dotnet-masks-access.jzm");
+        using (var writer = JazminWriter.Create(path, columns, new JazminWriteOptions
+        {
+            ChunkRows = 64,
+            Metadata = Dataset["metadata"]!.DeepClone().AsObject(),
+            Key = JazminKey.Parse((string)Keys["key"]!),
+            Access = access,
+            Locks = new Dictionary<string, JazminLockOptions?>
+            {
+                ["scores"] = new() { Password = "see-scores", Iterations = 1000 },
+                ["names"] = new() { Online = true },
+                ["dates"] = new() { Password = "see-dates", Online = true, Iterations = 1000 },
+            },
+        }))
+        {
+            foreach (var row in DatasetRows())
+                writer.WriteRow(columns.ToDictionary(c => c.Name, c => FromDataset(c.Type, row[c.Name])));
+        }
+        AssertMasks(path);
+    }
+
     // A document (format 1.4): what viewers may do with its files, and page settings for its PDFs. Mirrored from
     // DOCUMENT_FILES and DOCUMENT_PACKAGE in js/test/fixture-helpers.js.
     private static List<JazminFileInput> DocumentFiles() =>

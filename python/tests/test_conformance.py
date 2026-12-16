@@ -200,6 +200,22 @@ def perform(case, file):
         if op == "locks":
             names = {"id": "id", "kind": "kind", "unlocked": "unlocked", "key_service": "keyService"}
             return {"locks": [{names[name]: value for name, value in lock.items() if value is not None} for lock in reader.locks]}
+        if op == "masked":
+            # The suite leaves out what a masked column does not have; this package gives None.
+            lock = {"id": "id", "kind": "kind", "unlocked": "unlocked", "key_service": "keyService"}
+            return {
+                "masked": [
+                    {
+                        "column": m["column"],
+                        "type": m["type"],
+                        "group": m["group"],
+                        "lock": {lock[name]: value for name, value in m["lock"].items() if value is not None},
+                        **{name: m[name] for name in ("shown", "unmasked") if m[name] is not None},
+                        "at": m["at"],
+                    }
+                    for m in reader.masked
+                ]
+            }
         if op == "shapes":
             # The suite leaves out what a shape does not give; this package gives None and False.
             return {

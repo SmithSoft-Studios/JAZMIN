@@ -328,6 +328,56 @@ class Opening(unittest.TestCase):
         with jazmin.open(FIXTURES / "js-shapes-key.jzm", key=SECRETS["key"]) as reader:
             self.assertIn("<people>100</people>", reader.to_xml("People with country", root="people"))
 
+    def test_a_masked_column_is_a_column_once_its_lock_is_opened(self):
+        # Spec 7.6.8: a key granted a masked column is told it is there, and reads it once its lock is opened.
+        tokens = json.loads((FIXTURES.parent / "conformance" / "unlock-tokens.json").read_text(encoding="utf-8"))["js-masks-access.jzm"]
+        file = FIXTURES / "js-masks-access.jzm"
+        names = lambda reader: [c["name"] for c in reader.columns]
+        with jazmin.open(file, key=SECRETS["key"], access_state=False) as owner:
+            self.assertEqual([(m["column"], m["type"], m["lock"]["id"], m["lock"]["unlocked"], m["at"]) for m in owner.masked], [("name", "string", "names", True, 1), ("score", "float", "scores", True, 3), ("joined", "datetime", "dates", True, 5)])
+            self.assertEqual(len(owner.columns), 11)
+        with jazmin.open(file, key=SECRETS["bob"], access_state=False) as bob:
+            closed = ["id", "country", "active", "extra", "name_shown", "name_unmasked"]
+            self.assertEqual(names(bob), closed)
+            self.assertEqual(
+                bob.masked,
+                [
+                    {"column": "name", "type": "string", "group": "mask.name", "lock": {"id": "names", "kind": "online", "unlocked": False, "key_service": None}, "shown": "name_shown", "unmasked": "name_unmasked", "at": 1},
+                    {"column": "score", "type": "float", "group": "mask.score", "lock": {"id": "scores", "kind": "password", "unlocked": False, "key_service": None}, "shown": None, "unmasked": None, "at": 2},
+                ],
+            )
+            self.assertEqual([lock["id"] for lock in bob.locks], ["names", "scores"])
+            with self.assertRaises(jazmin.JazminValidationError):
+                list(bob.find({"score": {"gt": 0}}))
+            self.assertTrue(next(bob.find({"id": 155}))["name_shown"].startswith("P••••"))
+            self.assertEqual(next(bob.find({"id": 5}))["name_unmasked"], "Person 5 Smith")
+            with self.assertRaisesRegex(jazmin.JazminKeyError, "Wrong password for lock 'scores'"):
+                bob.unlock("scores", password="see-score")
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "No lock 'dates' is visible with this key"):
+                bob.unlock("dates", password="see-dates")
+            rows = bob.rows(limit=2)
+            bob.unlock("scores", password="see-scores")
+            self.assertEqual(names(bob), ["id", "country", "score", "active", "extra", "name_shown", "name_unmasked"])
+            self.assertEqual(next(bob.find({"id": 155}))["score"], -1.25)
+            self.assertEqual([r["id"] for r in bob.find({"score": {"gt": 80}})], [485, 490])
+            self.assertEqual([m["lock"]["unlocked"] for m in bob.masked], [False, True])
+            # Rows that were being read keep the columns they started with.
+            self.assertEqual(rows.columns, closed)
+            self.assertEqual([list(r) for r in rows], [closed, closed])
+            bob.unlock("names", unlock_token=tokens["lock-names"])
+            self.assertEqual(names(bob)[:2], ["id", "name"])
+            self.assertTrue(next(bob.find({"id": 155}))["name"].startswith("Person 155 "))
+            self.assertIsNone(next(bob.find({"id": 5}))["name"])
+        with jazmin.open(file, key=SECRETS["sally"], access_state=False) as sally:
+            with self.assertRaisesRegex(jazmin.JazminKeyError, "Wrong password or unlock token for lock 'dates'"):
+                sally.unlock("dates", password="see-dates", unlock_token=tokens["lock-names"])
+            sally.unlock("dates", password="see-dates", unlock_token=tokens["lock-dates"])
+            self.assertEqual(next(sally.find({"id": 152}))["joined"].isoformat(), "2015-02-14T08:00:00+00:00")
+        with jazmin.open(file, key=SECRETS["erin"], access_state=False) as erin:
+            self.assertEqual((erin.masked, erin.locks), ([], []))
+        with jazmin.open(FIXTURES / "js-plain.jzm") as plain:
+            self.assertEqual(plain.masked, [])
+
     def test_a_locked_file_is_read_once_its_lock_is_opened(self):
         # Spec 6.8.1: a password, an unlock token, or both; the owner key opens every lock.
         tokens = json.loads((FIXTURES.parent / "conformance" / "unlock-tokens.json").read_text(encoding="utf-8"))["js-locks-access.jzm"]

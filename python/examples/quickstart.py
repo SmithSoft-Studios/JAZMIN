@@ -125,3 +125,12 @@ with jazmin.open(FIXTURES / "js-locks-access.jzm", key=SECRETS["bob"]) as reader
         print("  ", error)
     reader.unlock("contracts", password="open-contracts")
     print("   after unlock:", reader.read_file("contracts/za.txt").decode())
+
+print("15. Masked columns: a key sees what a value shows, and the value once the column's lock is opened")
+with jazmin.open(FIXTURES / "js-masks-access.jzm", key=SECRETS["bob"]) as reader:
+    print("   masked:", [(m["column"], m["lock"]["id"], m["lock"]["kind"], m["shown"]) for m in reader.masked])
+    print("   columns:", [c["name"] for c in reader.columns])
+    print("   a masked name shows:", next(reader.find({"id": 155}))["name_shown"])
+    reader.unlock("scores", password="see-scores")
+    print("   columns after unlock:", [c["name"] for c in reader.columns])
+    print("   score of row 155:", next(reader.find({"id": 155}))["score"])

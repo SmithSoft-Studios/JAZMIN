@@ -18,7 +18,7 @@ implementation runs against the shared fixtures.
 | `plain`: files with no key, damaged files included | 67 | **passes all** |
 | `query`: every filter operator | 148 | **passes all** |
 | `encrypted`: a key or a password | 23 | **passes all** |
-| `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire | 76 | **passes all** |
+| `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire, masked columns | 123 | **passes all** |
 | `files` (the first part): embedded files, listed and read whole or in part; package settings, actions and saved shapes; an export shape run to JSON and to XML, with links; files behind locks | 225 | **passes all** |
 
 What this version does not handle is refused with an error that says so (`Error::Unsupported`), never answered
@@ -40,9 +40,18 @@ instead of the system clock. An online key opens the file with its unlock token 
 JavaScript and .NET libraries use (`%LOCALAPPDATA%\Jazmin\access-state` on Windows, `~/.jazmin/access-state`
 elsewhere), so the three share it: a clock set back by more than five minutes since then, or a record that was
 changed, is `Error::AccessExpired`. `OpenOptions::access_state` gives another folder (`AccessState::Directory`) or
-keeps no record (`AccessState::Off`). Not done yet: a
-masked column is hidden, as an older reader hides it; and the owner reads every partition's chunk directory, not the
+keeps no record (`AccessState::Off`). Not done yet: the owner reads every partition's chunk directory, not the
 chunk map.
+
+**Masked columns** (spec 7.6.8): a key that was granted a masked column is told it is there, and reads it only
+once its lock is opened. `table.masked()` lists them: the column, its type as text, its column group, its lock,
+the columns that hold what its values show (`shown`) and its values in the rows that are not masked
+(`unmasked`), and `at`, its place among the columns. Until then it is not among `table.columns()` and rows do
+not have it; the shown and unmasked columns are ordinary columns. `reader.unlock(id, password, unlock_token)`
+opens the lock, as for a file behind a lock (below): a table taken after that with `reader.table(...)` has the
+column, and a `Table` taken before keeps the columns it had. `reader.locks()` lists these locks with those of
+the files. The owner key reads every column. Not done: one merged column that gives each row's value or what
+it shows, as the JavaScript and .NET libraries can; a caller puts the three columns together.
 
 **Embedded files** (spec 6.8): `reader.files()` lists the files the key sees (path, media type, size, SHA-256);
 `read_file(path)` gives one whole, checked against its SHA-256; `read_file_range(path, start, end)` gives a part
