@@ -46,6 +46,7 @@ mod section;
 mod shape;
 mod source;
 mod value;
+mod writer;
 
 pub use access::AccessState;
 pub use error::{Error, Result};
@@ -56,3 +57,4 @@ pub use reader::{CheckedBy, Cursor, Index, OpenOptions, Query, Reader, Rows, Tab
 pub use shape::ShapeOptions;
 pub use source::{FileSource, Source};
 pub use value::{datetime_text, Column, Type, Value};
+pub use writer::{Codec, WriteOptions, Writer};
