@@ -101,7 +101,7 @@ viewer.
 
 - **TypeScript:** [`js/examples/typescript`](../js/examples/typescript).
 - **Python (reading):** [`python/examples/quickstart.py`](../python/examples/quickstart.py): opening, rows, filters,
-  a key and a password, several tables, nested values, a file shared with access keys (an online key with its unlock token), embedded files and files behind locks, masked columns, an export shape run to JSON and to XML, pandas.
+  a key and a password, several tables, nested values, a file shared with access keys (an online key with its unlock token), embedded files and files behind locks, masked columns, an export shape run to JSON and to XML, pandas, Arrow.
 - **Rust (the core, reading):** [`rust/jazmin/examples/read_all.rs`](../rust/jazmin/examples/read_all.rs); an export
   shape run to JSON or XML: [`rust/jazmin/examples/shape_json.rs`](../rust/jazmin/examples/shape_json.rs).
 - **The browser reader in .NET (Blazor):** [`dotnet/samples/Jazmin.Blazor`](../dotnet/samples/Jazmin.Blazor).

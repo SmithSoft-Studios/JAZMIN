@@ -175,7 +175,8 @@ jobs:
 
   # The Python package (python/): the Rust core behind a Python module. The wheel is built as a user would get it and
   # installed; the tests and the conformance suite then run against the installed package, from another folder, on
-  # the oldest and the newest Python. pandas is installed in one of the runs, so both ways of to_pandas are tested.
+  # the oldest and the newest Python. pandas and pyarrow are installed in one of the runs, so both ways of to_pandas
+  # and of to_arrow are tested.
   python:
     name: Python package (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
@@ -211,9 +212,9 @@ jobs:
           python -m pip install maturin==1.16.0
           maturin build --release --locked --out dist
           python -m pip install --no-index --find-links dist jazmin
-      - name: pandas, in one of the runs
+      - name: pandas and pyarrow, in one of the runs
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.14'
-        run: python -m pip install pandas
+        run: python -m pip install pandas pyarrow
       - name: Tests and the conformance suite, against the installed package
         working-directory: python/tests
         run: python -m unittest discover -v

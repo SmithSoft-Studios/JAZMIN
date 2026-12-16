@@ -255,6 +255,83 @@ fn a_changed_byte_never_crashes_the_reader() {
 /// A test key from `spec/fixtures/keys.json`: made up, and published on purpose.
 /// Spec 6.8.1. A file behind a lock is listed with its lock and read once the lock is opened: by a password, by
 /// an unlock token, or by both. The owner key opens every lock.
+/// FNV-1a, 64 bits: enough to say that a stream is the one that was checked.
+fn fingerprint(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+#[test]
+fn rows_as_an_arrow_stream() {
+    let table = |name: &str| Reader::open_path(fixture(name)).unwrap().table(None).unwrap();
+    let filter = |text: &str| Query {
+        filter: Some(Json::parse(text).unwrap()),
+        ..Query::default()
+    };
+    const END: [u8; 8] = [0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0];
+    // The streams pyarrow 26.0.1 read and found valid, with every value equal to the rows (python/tests has the
+    // same check for every build that has pyarrow). A change to the bytes shows here, with no Arrow library.
+    for (name, rows, length, expected) in [
+        ("js-plain.jzm", 500, PLAIN_LENGTH, PLAIN_STREAM),
+        ("js-nested.jzm", 150, NESTED_LENGTH, NESTED_STREAM),
+    ] {
+        let mut stream = Vec::new();
+        assert_eq!(table(name).write_arrow(&Query::default(), &mut stream).unwrap(), rows, "{name}");
+        assert_eq!((stream.len(), fingerprint(&stream)), (length, expected), "{name}");
+        assert_eq!(
+            (&stream[..4], &stream[stream.len() - 8..], stream.len() % 8),
+            (&[0xff; 4][..], &END[..], 0),
+            "{name}"
+        );
+        assert_eq!(table(name).arrow(&Query::default()).unwrap(), stream, "{name}");
+    }
+    // The two libraries' files hold the same rows in the same chunks: the same stream.
+    assert_eq!(fingerprint(&table("dotnet-plain.jzm").arrow(&Query::default()).unwrap()), PLAIN_STREAM);
+    assert_eq!(fingerprint(&table("dotnet-nested.jzm").arrow(&Query::default()).unwrap()), NESTED_STREAM);
+    // A query: its rows and its columns only. With no rows the stream is the schema and the end.
+    let plain = table("js-plain.jzm");
+    let mut some = Vec::new();
+    let query = Query {
+        select: Some(vec!["score".into(), "id".into()]),
+        limit: Some(7),
+        ..filter(r#"{"country":"ZA"}"#)
+    };
+    assert_eq!(plain.write_arrow(&query, &mut some).unwrap(), 7);
+    let none = plain.arrow(&filter(r#"{"id":-1}"#)).unwrap();
+    let all = plain.arrow(&Query::default()).unwrap();
+    assert!(
+        some.len() < all.len() / 10 && none.len() < 1500 && none.ends_with(&END),
+        "{} {} {}",
+        some.len(),
+        none.len(),
+        all.len()
+    );
+    // Few rows from each of many chunks are one record batch, not one for each chunk.
+    let sparse = plain.arrow(&filter(r#"{"id":{"in":[1,100,200,300,400,499]}}"#)).unwrap();
+    assert_eq!(sparse.windows(4).filter(|w| *w == [0xff; 4]).count(), 3, "schema, one batch, end");
+    // A query that does not fit the table writes nothing.
+    let mut out = Vec::new();
+    assert_eq!(plain.write_arrow(&filter(r#"{"nobody":1}"#), &mut out).unwrap_err().kind(), "validation");
+    assert!(out.is_empty());
+    // What cannot be written is the caller's error, as it was given.
+    struct Full;
+    impl std::io::Write for Full {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("the disk is full"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    assert_eq!(plain.write_arrow(&Query::default(), &mut Full).unwrap_err().kind(), "io");
+}
+
+const PLAIN_LENGTH: usize = 48272;
+const PLAIN_STREAM: u64 = 14272958028118921548;
+const NESTED_LENGTH: usize = 32464;
+const NESTED_STREAM: u64 = 15566277309303752090;
+
 #[test]
 fn a_masked_column_is_a_column_once_its_lock_is_opened() {
     use jazmin::LockKind::{Both, Online, Password};
