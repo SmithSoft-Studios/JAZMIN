@@ -50,6 +50,14 @@ narrows, and once lookups have read half as many directories as the table has pa
 and kept). One row by its id from 250,000 rows in 1,000 partitions, the file opened each time: 1.8 to 2.4 ms, where
 reading every partition took 8.6 to 8.9 ms.
 
+Opening a table costs in step with its partitions, not with the square of their number: the partitions the
+header, the partition table and the appends name are sorted once to find those named again, a key slot's names
+are sorted to check that none is repeated, and an access key's partitions are found by halving a sorted list.
+With the owner key, opening the table of a file with 10,000 partitions takes 2.4 ms (it took 84 ms), with 1,000
+partitions 0.20 ms (1.07 ms); the file opened and one row read by its id, through Python: 4.6 ms (72 ms) and 0.77
+to 0.80 ms (1.5 ms). With an access key that holds 5,000 of 10,000 partitions, opening the file takes 3.2 ms (45
+ms) and its table 11 ms (112 ms). What still grows with the partitions is in docs/TASKS.md, H-35.
+
 **Masked columns** (spec 7.6.8): a key that was granted a masked column is told it is there, and reads it only
 once its lock is opened. `table.masked()` lists them: the column, its type as text, its column group, its lock,
 the columns that hold what its values show (`shown`) and its values in the rows that are not masked
