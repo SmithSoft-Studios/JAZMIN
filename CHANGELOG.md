@@ -7,12 +7,12 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 539 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 586 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
-  operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (76
+  operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (123
   cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
-  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (225 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
+  expires, read at a given time, an online key with its unlock token, masked columns and their locks, and what does not open such a file) and the first part of `files` (225 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
   sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
   change.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
@@ -30,6 +30,21 @@ its releases are under "Python package" headings.
   cases for both, with the unlock tokens of the JavaScript-written fixtures in `spec/conformance/unlock-tokens.json`; the JavaScript and .NET
   libraries pass them unchanged. Not yet in the core: masked columns. No
   file-format change. Not in a Python release yet.
+- **Rust core and Python package: masked columns are read** (#337; spec 7.6.8). In an access-controlled file a
+  column can be masked: a key that was granted it is told it is there and sees what the owner chose to show, and
+  reads its values only once its lock is opened, with a password, an unlock token, or both. Python:
+  `reader.masked` lists the table's masked columns (`column`, `type`, `group`, `lock`, the `shown` and
+  `unmasked` columns when it has them, and `at`, its place among the columns), `reader.locks` now lists their
+  locks too, and `reader.unlock("scores", password=...)` makes the column one of `reader.columns`, in every
+  reader of the file; rows that were being read keep the columns they started with. In the core:
+  `Table::masked` and `MaskedColumn`; after `Reader::unlock`, a table taken again with `Reader::table` has the
+  column. Until now the core hid a masked column, as a reader from before masks does. New test files
+  `js-masks-access.jzm` and `dotnet-masks-access.jzm`, written by the two libraries with three masked columns,
+  one behind each kind of lock, and 47 conformance cases (operation `masked`), which the JavaScript and .NET
+  libraries pass unchanged. The merged view of the JavaScript and .NET libraries, one column that shows each
+  row's value or what it shows, is not in the core. The spec (7.6.8) now lists `table` among the members of a
+  masked column in a key slot, as its own text and both writers already had it. No file-format change. Not in a
+  Python release yet.
 - **Rust core and Python package: embedded files behind locks are read** (#337; spec 6.8.1). In an
   access-controlled file a stored file can be behind a lock: a key that sees it reads it only once the lock is
   opened, with a password, with an unlock token from the owner's key service, or with both. Python:

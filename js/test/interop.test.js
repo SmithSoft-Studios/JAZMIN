@@ -29,7 +29,8 @@ function optionsFor(file) {
 
 // The shared dataset's files (nested and edit fixtures have tables of their own, checked below).
 const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jzm') && !f.endsWith('-access.jzm') && !f.includes('-nested') && !f.includes('-decimals') && !f.includes('-edit-'));
-const accessFiles = fs.readdirSync(dir).filter((f) => f.endsWith('-access.jzm'));
+// The files with masked columns give other columns to each key: the conformance suite reads them (shared/masks).
+const accessFiles = fs.readdirSync(dir).filter((f) => f.endsWith('-access.jzm') && !f.includes('-masks-'));
 /** Dataset rows a fixture should contain: appended fixtures have rows with id < 10 deleted; regrouped ones are reordered. */
 const liveRows = (file) => {
   if (file.includes('-regrouped')) return regroupedOrder(dataset.rows, (r) => r.country);

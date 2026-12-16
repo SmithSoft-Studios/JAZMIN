@@ -420,6 +420,61 @@ group('shared', 'layouts', 'Access-controlled files in the other layouts: rows r
 const TOKEN = (file) => ({ $ref: `conformance/unlock-tokens.json#/${file}/carol` });
 const mistyped = (token) => token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A');
 
+group('shared', 'masks', 'Masked columns (spec 7.6.8): a key granted one is told it is there, and reads it only once its lock '
+  + '(6.8.1) is opened. "score" is behind a password, "name" behind an unlock token and masked only in the rows with an id '
+  + 'of 100 or more (the others are in "name_unmasked", and "name_shown" has what a masked name shows), "joined" behind '
+  + 'both. Bob was granted two of them, Sally all three, Erin none. The tokens are those of the file the JavaScript '
+  + 'library wrote.', (add) => {
+  const files = both('masks-access');
+  const JS = 'js-masks-access.jzm';
+  const LOCK_TOKEN = (lock) => ({ $ref: `conformance/unlock-tokens.json#/${JS}/lock-${lock}` });
+  const ERIN = { $ref: 'fixtures/keys.json#/erin' };
+  const scores = { lock: 'scores', password: 'see-scores' };
+  const names = { lock: 'names', unlockToken: LOCK_TOKEN('names') };
+  const dates = { lock: 'dates', password: 'see-dates', unlockToken: LOCK_TOKEN('dates') };
+  const some = { op: 'find', filter: { id: { in: [5, 50, 155, 152, 177] } } };
+  // What each key is told, and reads, with every lock closed.
+  for (const [who, key] of [['owner', KEY], ['bob', BOB], ['sally', SALLY], ['erin', ERIN]]) {
+    add(`${who}-masked`, ['7.6.8'], files, { op: 'masked' }, { open: { key } });
+    add(`${who}-locks`, ['7.6.8', '6.8.1'], files, { op: 'locks' }, { open: { key } });
+    add(`${who}-describe`, ['7.6.8'], files, { op: 'describe' }, { open: { key } });
+    add(`${who}-rows`, ['7.6.8'], files, some, { open: { key } });
+  }
+  add('a-masked-column-is-not-a-column-until-unlocked', ['7.6.8'], files, { op: 'find', filter: { score: { gt: 0 } } }, { open: { key: BOB } });
+  add('a-masked-column-cannot-be-selected-until-unlocked', ['7.6.8'], files, { op: 'rows', select: ['id', 'score'], limit: 2 }, { open: { key: BOB } });
+  add('what-a-masked-value-shows-is-a-column', ['7.6.8'], files, ids({ name_shown: { startsWith: 'P' }, id: { lt: 130 } }), { open: { key: BOB } });
+  add('rows-that-are-not-masked', ['7.6.8'], files, ids({ name_unmasked: { contains: 'Smith' } }), { open: { key: BOB } });
+  // A password: the column is among the key's columns, where it was defined.
+  add('password-masked', ['7.6.8'], files, { op: 'masked' }, { open: { key: BOB, unlock: [scores] } });
+  add('password-describe', ['7.6.8'], files, { op: 'describe' }, { open: { key: BOB, unlock: [scores] } });
+  add('password-rows', ['7.6.8'], files, some, { open: { key: BOB, unlock: [scores] } });
+  add('password-filter', ['7.6.8', '9.2'], files, ids({ score: { gt: 80 } }), { open: { key: BOB, unlock: [scores] } });
+  add('password-select', ['7.6.8'], files, { op: 'rows', select: ['score', 'id'], limit: 3 }, { open: { key: BOB, unlock: [scores] } });
+  add('password-count', ['7.6.8'], files, { op: 'count', filter: { score: null } }, { open: { key: SALLY, unlock: [scores] } });
+  add('password-locks', ['7.6.8', '6.8.1'], files, { op: 'locks' }, { open: { key: SALLY, unlock: [scores] } });
+  add('password-twice', ['7.6.8'], files, { op: 'describe' }, { open: { key: BOB, unlock: [scores, scores] } });
+  add('password-wrong', ['7.6.8'], files, { op: 'describe' }, { open: { key: BOB, unlock: [{ lock: 'scores', password: 'see-score' }] } });
+  add('password-missing', ['7.6.8'], files, { op: 'describe' }, { open: { key: BOB, unlock: [{ lock: 'scores' }] } });
+  add('a-lock-the-key-was-not-granted', ['7.6.8'], files, { op: 'describe' }, { open: { key: BOB, unlock: [{ lock: 'dates', password: 'see-dates' }] } });
+  add('a-key-with-no-masked-column-sees-no-lock', ['7.6.8'], files, { op: 'describe' }, { open: { key: ERIN, unlock: [scores] } });
+  add('the-owner-unlocks-nothing', ['7.6.8'], files, { op: 'describe' }, { open: { key: KEY, unlock: [scores] } });
+  add('token-missing', ['7.6.8'], files, { op: 'describe' }, { open: { key: BOB, unlock: [{ lock: 'names', password: 'see-scores' }] } });
+  add('token-that-is-not-one', ['7.6.8'], files, { op: 'describe' }, { open: { key: BOB, unlock: [{ lock: 'names', unlockToken: 'jzf1-AAAA' }] } });
+  // An unlock token, and both: the tokens of the file the JavaScript library wrote.
+  add('token-masked', ['7.6.8'], [JS], { op: 'masked' }, { open: { key: BOB, unlock: [names] } });
+  add('token-describe', ['7.6.8'], [JS], { op: 'describe' }, { open: { key: BOB, unlock: [names] } });
+  add('token-rows', ['7.6.8'], [JS], some, { open: { key: BOB, unlock: [names] } });
+  add('token-filter', ['7.6.8', '9.2'], [JS], ids({ name: { contains: 'Smith' } }), { open: { key: SALLY, unlock: [names] } });
+  add('token-of-another-lock', ['7.6.8'], [JS], { op: 'describe' }, { open: { key: BOB, unlock: [{ lock: 'names', unlockToken: LOCK_TOKEN('dates') }] } });
+  add('token-of-another-file', ['7.6.8'], ['dotnet-masks-access.jzm'], { op: 'describe' }, { open: { key: BOB, unlock: [names] } });
+  add('both', ['7.6.8'], [JS], some, { open: { key: SALLY, unlock: [dates] } });
+  add('both-with-a-wrong-password', ['7.6.8'], [JS], { op: 'describe' }, { open: { key: SALLY, unlock: [{ ...dates, password: 'see-scores' }] } });
+  add('every-lock-opened-masked', ['7.6.8'], [JS], { op: 'masked' }, { open: { key: SALLY, unlock: [dates, scores, names] } });
+  add('every-lock-opened-describe', ['7.6.8'], [JS], { op: 'describe' }, { open: { key: SALLY, unlock: [dates, scores, names] } });
+  add('every-lock-opened-rows', ['7.6.8'], [JS], some, { open: { key: SALLY, unlock: [dates, scores, names] } });
+  add('verify', ['7.6.8', '7.6.5'], files, { op: 'verify' }, { open: { key: KEY } });
+});
+
 group('shared', 'online', 'An online key (spec 7.7): Carol\'s key opens its slot only with the unlock token of that file, which the '
   + 'owner\'s key service gives out. The tokens are in spec/conformance/unlock-tokens.json, for the fixtures the JavaScript '
   + 'library wrote: a file has its own, so each case here reads one file. With its token the key reads every row, without '

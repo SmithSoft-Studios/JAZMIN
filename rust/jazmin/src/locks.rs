@@ -1,5 +1,6 @@
 //! Locked embedded files (spec 6.8.1): a content's key `K` sealed under a lock key `L`, which comes from a
-//! password, from a secret the owner's key service hands out as an unlock token, or from both.
+//! password, from a secret the owner's key service hands out as an unlock token, or from both. Masked columns
+//! (spec 7.6.8) use the same locks: a column group's secret `C(g)` sealed under `L`.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -62,7 +63,7 @@ impl LockKind {
     }
 }
 
-/// A lock of embedded files, as a reader lists it (spec 6.8.1).
+/// A lock of embedded files or of masked columns, as a reader lists it (spec 6.8.1, 7.6.8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockInfo {
     pub id: String,
@@ -74,7 +75,96 @@ pub struct LockInfo {
     pub key_service: Option<String>,
 }
 
-/// A lock as the file directories list it: the keys of its contents, each sealed under the lock key.
+/// A masked column of a table (spec 7.6.8), as [`crate::Table::masked`] lists it: a key that was granted it is
+/// told it is there, and reads it only once its lock is opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaskedColumn {
+    /// The column's name.
+    pub column: String,
+    /// Its type as text (spec 5.1), such as `string` or `list<int>`.
+    pub type_name: String,
+    /// The column group it is kept in.
+    pub group: String,
+    /// The lock that opens it.
+    pub lock: LockInfo,
+    /// The column that holds what its values show, when it has one.
+    pub shown: Option<String>,
+    /// The column that holds its values in the rows that are not masked, when only some rows are.
+    pub unmasked: Option<String>,
+    /// Where the column is, or will be once its lock is opened, among the table's columns.
+    pub at: usize,
+}
+
+/// A masked column group as a key slot or the owner directory lists it (spec 7.6.8).
+#[derive(Debug)]
+pub(crate) struct MaskedGroup {
+    pub lock: String,
+    /// The group's secret `C(g)`, sealed under the lock key. Empty in the owner directory: the owner derives it.
+    pub sealed: Vec<u8>,
+    /// The table's place in the header.
+    pub table: u64,
+    /// The column's position in the file.
+    pub position: u64,
+    pub column: String,
+    pub type_name: String,
+    pub shown: Option<String>,
+    pub unmasked: Option<String>,
+}
+
+/// The masked columns of a key slot (spec 7.6.8): their locks by id, and the groups by name in the slot's order.
+#[derive(Debug, Default)]
+pub(crate) struct Masks {
+    pub locks: BTreeMap<String, Lock>,
+    pub groups: Vec<(String, MaskedGroup)>,
+}
+
+fn lock_of(id: &str, l: &Json, sealed: BTreeMap<u64, Vec<u8>>) -> Option<Lock> {
+    Some(Lock {
+        id: id.to_owned(),
+        kind: LockKind::parse(l.get("kind")?.as_str()?)?,
+        salt: keys::base64(l.get("salt")?.as_str()?)?,
+        iterations: l.get("iterations").and_then(Json::as_count),
+        key_service: key_service_address(l.get("keyService")),
+        sealed,
+    })
+}
+
+/// A member that names a column, when it is there.
+fn column_name(value: Option<&Json>) -> Option<String> {
+    value.and_then(Json::as_str).filter(|name| !name.is_empty()).map(str::to_owned)
+}
+
+/// The `masks` of an opened key slot. A slot with none has no masked columns; a member that is not well formed
+/// is refused.
+pub(crate) fn slot_masks(value: Option<&Json>) -> Result<Masks> {
+    let Some(value) = value else { return Ok(Masks::default()) };
+    let read = || -> Option<Masks> {
+        let mut masks = Masks::default();
+        for (id, l) in value.get("locks")?.as_object()? {
+            masks.locks.insert(id.clone(), lock_of(id, l, BTreeMap::new())?);
+        }
+        for (group, g) in value.get("groups")?.as_object()? {
+            let lock = g.get("lock")?.as_str()?;
+            let c = g.get("column")?;
+            let masked = MaskedGroup {
+                lock: masks.locks.contains_key(lock).then(|| lock.to_owned())?,
+                sealed: keys::base64(g.get("sealed")?.as_str()?)?,
+                table: c.get("table")?.as_count()?,
+                position: c.get("position")?.as_count()?,
+                column: c.get("name")?.as_str()?.to_owned(),
+                type_name: c.get("type")?.as_str()?.to_owned(),
+                shown: column_name(c.get("shown")),
+                unmasked: column_name(c.get("unmasked")),
+            };
+            masks.groups.push((group.clone(), masked));
+        }
+        Some(masks)
+    };
+    read().ok_or_else(|| bad("The key slot's masked columns are malformed"))
+}
+
+/// A lock as the file directories list it: the keys of its contents, each sealed under the lock key. A lock of a
+/// key slot's masked columns has no contents.
 #[derive(Debug)]
 pub(crate) struct Lock {
     pub id: String,
@@ -91,6 +181,13 @@ pub(crate) struct OwnerLock {
     pub kind: LockKind,
     pub key: Secret,
     pub key_service: Option<String>,
+}
+
+/// What a reader uses of the owner directory (spec 7.6.5): the locks, and the masked columns in its order.
+#[derive(Default)]
+pub(crate) struct OwnerDirectory {
+    pub locks: BTreeMap<String, OwnerLock>,
+    pub masks: Vec<(String, MaskedGroup)>,
 }
 
 /// A key service's address (spec 6.8.2), when it is one a reader may use: https, or http on a loopback host,
@@ -125,24 +222,35 @@ pub(crate) fn directory_locks(directory: &Json) -> Option<Vec<Lock>> {
                 sealed.insert(content, key);
             }
         }
-        locks.push(Lock {
-            id: l.get("id")?.as_str()?.to_owned(),
-            kind: LockKind::parse(l.get("kind")?.as_str()?)?,
-            salt: keys::base64(l.get("salt")?.as_str()?)?,
-            iterations: l.get("iterations").and_then(Json::as_count),
-            key_service: key_service_address(l.get("keyService")),
-            sealed,
-        });
+        locks.push(lock_of(l.get("id")?.as_str()?, l, sealed)?);
     }
     Some(locks)
 }
 
-/// The locks of the owner directory (spec 7.6.5), by id: the owner holds every lock's key.
-pub(crate) fn owner_locks(raw: &[u8]) -> Result<BTreeMap<String, OwnerLock>> {
+/// The owner directory (spec 7.6.5): the owner holds every lock's key, and knows every masked column.
+pub(crate) fn owner_directory(raw: &[u8]) -> Result<OwnerDirectory> {
     let directory = std::str::from_utf8(raw)
         .ok()
         .and_then(Json::parse_unique)
         .ok_or_else(|| bad("The owner directory is not valid JSON, or repeats a name in one object"))?;
+    let masks = || -> Option<Vec<(String, MaskedGroup)>> {
+        let mut masks = Vec::new();
+        let Some(list) = directory.get("masks") else { return Some(masks) };
+        for m in list.as_array()? {
+            let masked = MaskedGroup {
+                lock: m.get("lock")?.as_str()?.to_owned(),
+                sealed: Vec::new(),
+                table: m.get("table")?.as_count()?,
+                position: m.get("position")?.as_count()?,
+                column: m.get("column")?.as_str()?.to_owned(),
+                type_name: m.get("type")?.as_str()?.to_owned(),
+                shown: column_name(m.get("shown")),
+                unmasked: column_name(m.get("unmasked")),
+            };
+            masks.push((m.get("group")?.as_str()?.to_owned(), masked));
+        }
+        Some(masks)
+    };
     let read = || -> Option<BTreeMap<String, OwnerLock>> {
         let mut locks = BTreeMap::new();
         let Some(list) = directory.get("locks") else { return Some(locks) };
@@ -162,7 +270,10 @@ pub(crate) fn owner_locks(raw: &[u8]) -> Result<BTreeMap<String, OwnerLock>> {
         }
         Some(locks)
     };
-    read().ok_or_else(|| bad("The owner directory's locks are malformed"))
+    Ok(OwnerDirectory {
+        locks: read().ok_or_else(|| bad("The owner directory's locks are malformed"))?,
+        masks: masks().ok_or_else(|| bad("The owner directory's masked columns are malformed"))?,
+    })
 }
 
 /// The secret `S` of an online lock from its unlock token, `"jzf1-" || base64url(S || SHA-256(S)[0..3])`.
@@ -181,8 +292,10 @@ fn token_secret(text: &str) -> Result<Vec<u8>> {
 
 impl Lock {
     /// The lock key `L` from what the caller gives: the password, the unlock token, or both, as the kind needs.
-    /// It is checked by opening a key the lock seals: a wrong password or token is [`Error::Key`].
-    pub(crate) fn open(&self, password: Option<&str>, unlock_token: Option<&str>) -> Result<Secret> {
+    /// It is checked by opening what the lock seals, a content's key and the secret of each of `masked`, the
+    /// masked column groups of this lock in the key's slot: a wrong password or token is [`Error::Key`]. Gives
+    /// the lock key, and each of those groups with its secret `C(g)`.
+    pub(crate) fn open(&self, password: Option<&str>, unlock_token: Option<&str>, masked: &[(&str, &MaskedGroup)]) -> Result<(Secret, Vec<(String, Secret)>)> {
         let id = &self.id;
         let password = password.filter(|_| self.kind.needs_password());
         let unlock_token = unlock_token.filter(|_| self.kind.needs_token());
@@ -211,18 +324,31 @@ impl Lock {
             (Some(from_password), Some(secret)) => Derivation::new(&[from_password.bytes(), &secret].concat(), &self.salt).key(info.as_bytes()),
             (None, None) => unreachable!("a lock needs a password, a token or both"),
         };
-        let Some((content, _)) = self.sealed.iter().next() else {
+        let content = self.sealed.keys().next();
+        if content.is_none() && masked.is_empty() {
             return Err(bad(format!("Lock '{id}' has no sealed keys")));
-        };
-        if self.content_key(&key, *content).is_none() {
+        }
+        let wrong = || {
             let what = match self.kind {
                 LockKind::Password => "password",
                 LockKind::Online => "unlock token",
                 LockKind::Both => "password or unlock token",
             };
-            return Err(Error::Key(format!("Wrong {what} for lock '{id}'")));
+            Error::Key(format!("Wrong {what} for lock '{id}'"))
+        };
+        if content.is_some_and(|content| self.content_key(&key, *content).is_none()) {
+            return Err(wrong());
         }
-        Ok(key)
+        let mut groups = Vec::with_capacity(masked.len());
+        for (group, masked) in masked {
+            let associated = format!("JAZMIN/1/lock/{id}/column-group/{group}");
+            let secret = crypto::open(&key, &masked.sealed, associated.as_bytes()).ok_or_else(wrong)?;
+            let secret: [u8; KEY_SIZE] = secret
+                .try_into()
+                .map_err(|_| bad(format!("Masked column group '{group}' holds a secret that is not 32 bytes")))?;
+            groups.push(((*group).to_owned(), Secret::new(secret)));
+        }
+        Ok((key, groups))
     }
 
     /// The key `K` of a content of this lock, opened with the lock key: `None` when the lock seals no key for the
@@ -287,6 +413,77 @@ mod tests {
         let other = if token.ends_with('A') { "B" } else { "A" };
         let changed = format!("{}{other}", &token[..token.len() - 1]);
         assert_eq!(message(&changed), "Unlock token checksum mismatch - the token is mistyped or corrupted");
+    }
+
+    #[test]
+    fn masked_columns_of_a_key_slot() {
+        let parse = |text: &str| slot_masks(Some(&Json::parse(text).unwrap()));
+        assert!(slot_masks(None).unwrap().groups.is_empty());
+        let masks = parse(
+            r#"{"locks":{"pay":{"kind":"both","salt":"AAAA","iterations":1000,"keyService":"https://k.example/"},"x":{"kind":"online","salt":""}},
+                "groups":{"mask.b":{"lock":"pay","sealed":"AQID","column":{"table":1,"position":4,"name":"b","type":"decimal","shown":"b_shown","unmasked":"b_unmasked"}},
+                          "mask.a":{"lock":"x","sealed":"","column":{"table":0,"position":2,"name":"a","type":"list<int>","shown":""}}}}"#,
+        )
+        .unwrap();
+        let pay = &masks.locks["pay"];
+        assert_eq!((pay.id.as_str(), pay.kind, pay.iterations), ("pay", LockKind::Both, Some(1000)));
+        assert_eq!((pay.key_service.as_deref(), pay.sealed.len()), (Some("https://k.example/"), 0));
+        // The groups keep the slot's order.
+        let (name, b) = &masks.groups[0];
+        assert_eq!((name.as_str(), b.lock.as_str(), b.sealed.as_slice()), ("mask.b", "pay", &[1u8, 2, 3][..]));
+        assert_eq!((b.table, b.position, b.column.as_str(), b.type_name.as_str()), (1, 4, "b", "decimal"));
+        assert_eq!((b.shown.as_deref(), b.unmasked.as_deref()), (Some("b_shown"), Some("b_unmasked")));
+        let (name, a) = &masks.groups[1];
+        assert_eq!(
+            (name.as_str(), a.type_name.as_str(), a.shown.as_deref(), a.unmasked.as_deref()),
+            ("mask.a", "list<int>", None, None)
+        );
+        let lock = r#""locks":{"p":{"kind":"password","salt":""}}"#;
+        let column = r#""column":{"table":0,"position":1,"name":"a","type":"int"}"#;
+        for malformed in [
+            "null".to_owned(),
+            "{}".to_owned(),
+            format!("{{{lock}}}"),
+            r#"{"locks":{"p":{"kind":"pin","salt":""}},"groups":{}}"#.to_owned(),
+            r#"{"locks":{"p":{"kind":"password"}},"groups":{}}"#.to_owned(),
+            // A group that names a lock the slot does not have, or has no sealed secret, or no column.
+            format!(r#"{{{lock},"groups":{{"g":{{"lock":"q","sealed":"",{column}}}}}}}"#),
+            format!(r#"{{{lock},"groups":{{"g":{{"lock":"p",{column}}}}}}}"#),
+            format!(r#"{{{lock},"groups":{{"g":{{"lock":"p","sealed":""}}}}}}"#),
+            format!(r#"{{{lock},"groups":{{"g":{{"lock":"p","sealed":"","column":{{"table":0,"position":-1,"name":"a","type":"int"}}}}}}}}"#),
+            format!(r#"{{{lock},"groups":{{"g":{{"lock":"p","sealed":"","column":{{"table":0,"position":1,"name":"a"}}}}}}}}"#),
+        ] {
+            let refused = parse(&malformed).unwrap_err();
+            assert_eq!(
+                (refused.kind(), refused.to_string()),
+                ("format", "The key slot's masked columns are malformed".to_owned()),
+                "{malformed}"
+            );
+        }
+    }
+
+    #[test]
+    fn masked_columns_of_the_owner_directory() {
+        let key = "A".repeat(43);
+        let locks = format!(r#""locks":[{{"id":"p","kind":"password","salt":"","key":"{key}"}}]"#);
+        let directory = owner_directory(
+            format!(r#"{{{locks},"masks":[{{"group":"mask.a","lock":"p","table":0,"position":3,"column":"a","type":"string","shown":"a_shown","show":{{"last":2}}}}]}}"#).as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(directory.locks["p"].kind, LockKind::Password);
+        let (group, a) = &directory.masks[0];
+        assert_eq!((group.as_str(), a.lock.as_str(), a.position, a.column.as_str()), ("mask.a", "p", 3, "a"));
+        assert_eq!((a.shown.as_deref(), a.unmasked.as_deref(), a.sealed.len()), (Some("a_shown"), None, 0));
+        // A directory with no masked columns, as every file before them has.
+        assert!(owner_directory(format!("{{{locks}}}").as_bytes()).unwrap().masks.is_empty());
+        assert!(owner_directory(b"{}").unwrap().locks.is_empty());
+        for malformed in [
+            r#"{"masks":{}}"#,
+            r#"{"masks":[{"group":"g","lock":"p","table":0,"position":3,"type":"string"}]}"#,
+        ] {
+            let refused = owner_directory(malformed.as_bytes()).err().unwrap();
+            assert_eq!(refused.to_string(), "The owner directory's masked columns are malformed", "{malformed}");
+        }
     }
 
     #[test]

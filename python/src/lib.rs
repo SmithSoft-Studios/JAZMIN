@@ -333,7 +333,9 @@ fn column_dict<'py>(py: Python<'py>, column: &Column) -> PyResult<Bound<'py, PyD
 #[pyclass(module = "jazmin")]
 struct Rows {
     shared: Shared,
-    table: String,
+    /// The table as it was when the rows were asked for: the cursor is its own. A masked column unlocked since
+    /// is a column of the tables taken after, not of these rows.
+    table: Arc<Table>,
     cursor: Cursor,
     columns: Vec<Column>,
     names: Vec<Py<PyString>>,
@@ -349,7 +351,7 @@ impl Rows {
         let columns = cursor.columns().to_vec();
         Ok(Rows {
             shared: reader.shared.clone(),
-            table: reader.table.clone(),
+            table,
             names: columns.iter().map(|c| PyString::intern(py, &c.name).unbind()).collect(),
             columns,
             cursor,
@@ -360,8 +362,9 @@ impl Rows {
 
     /// The next chunk's rows, read while other Python threads run. `false` after the last.
     fn read(&mut self, py: Python<'_>) -> PyResult<bool> {
-        let table = self.shared.file()?.table(&self.table)?;
-        let cursor = &mut self.cursor;
+        // A closed file gives no more rows.
+        let _open = self.shared.file()?;
+        let (table, cursor) = (&self.table, &mut self.cursor);
         match py.detach(|| table.next_rows(cursor)).map_err(raise)? {
             Some(rows) => {
                 self.ready = rows.into_iter();
@@ -398,6 +401,16 @@ impl Rows {
             }
         }
     }
+}
+
+/// A lock as `Reader.locks` gives it.
+fn lock_dict<'py>(py: Python<'py>, lock: &core::LockInfo) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("id", &lock.id)?;
+    out.set_item("kind", lock.kind.name())?;
+    out.set_item("unlocked", lock.unlocked)?;
+    out.set_item("key_service", &lock.key_service)?;
+    Ok(out)
 }
 
 /// One table of an open file.
@@ -663,34 +676,55 @@ impl Reader {
             .collect()
     }
 
-    /// The locks of the embedded files this key sees, in the order of their ids: a list of dicts with `id`,
-    /// `kind` (`"password"`, `"online"` or `"both"`), `unlocked` (always `True` with the owner key) and
-    /// `key_service`: for a lock that needs an unlock token, the address a viewer gets it from, or `None`.
+    /// The locks this key sees, in the order of their ids: those of the embedded files it sees and of the
+    /// masked columns it was granted. A list of dicts with `id`, `kind` (`"password"`, `"online"` or `"both"`),
+    /// `unlocked` (always `True` with the owner key) and `key_service`: for a lock that needs an unlock token,
+    /// the address a viewer gets it from, or `None`.
     #[getter]
     fn locks<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
         let file = self.shared.file()?;
         let locks = py.detach(|| file.reader.locks()).map_err(raise)?;
-        locks
+        locks.iter().map(|l| lock_dict(py, l)).collect()
+    }
+
+    /// This table's masked columns that the key was granted, in the order of the table's columns: a list of
+    /// dicts with `column`, `type`, `group` (the column group it is kept in), `lock` (a dict as in `locks`),
+    /// `shown` (the column with what its values show, or `None`), `unmasked` (the column with its values in the
+    /// rows that are not masked, or `None`) and `at` (its place among `columns`, now or once unlocked). A masked
+    /// column is not in `columns`, and rows do not have it, until `unlock` opens its lock.
+    #[getter]
+    fn masked<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let (_file, table) = self.open_table()?;
+        let masked = py.detach(|| table.masked()).map_err(raise)?;
+        masked
             .iter()
-            .map(|l| {
+            .map(|m| {
                 let out = PyDict::new(py);
-                out.set_item("id", &l.id)?;
-                out.set_item("kind", l.kind.name())?;
-                out.set_item("unlocked", l.unlocked)?;
-                out.set_item("key_service", &l.key_service)?;
+                out.set_item("column", &m.column)?;
+                out.set_item("type", &m.type_name)?;
+                out.set_item("group", &m.group)?;
+                out.set_item("lock", lock_dict(py, &m.lock)?)?;
+                out.set_item("shown", &m.shown)?;
+                out.set_item("unmasked", &m.unmasked)?;
+                out.set_item("at", m.at)?;
                 Ok(out)
             })
             .collect()
     }
 
-    /// Opens a lock of the embedded files for as long as the file is open: with `password` for a password
-    /// lock, `unlock_token` (`jzf1-...`, from the file owner's key service) for an online one, and both for a
-    /// lock of both kinds. A lock this key does not see, or that is given less than it needs, raises
+    /// Opens a lock for as long as the file is open: with `password` for a password lock, `unlock_token`
+    /// (`jzf1-...`, from the file owner's key service) for an online one, and both for a lock of both kinds.
+    /// The embedded files behind it can then be read, and its masked columns are columns of their tables, in
+    /// every reader of this file. A lock this key does not see, or that is given less than it needs, raises
     /// `JazminValidationError`; a wrong password or token raises `JazminKeyError`.
     #[pyo3(signature = (lock, *, password=None, unlock_token=None))]
     fn unlock(&self, py: Python<'_>, lock: &str, password: Option<&str>, unlock_token: Option<&str>) -> PyResult<()> {
         let file = self.shared.file()?;
-        py.detach(|| file.reader.unlock(lock, password, unlock_token)).map_err(raise)
+        py.detach(|| file.reader.unlock(lock, password, unlock_token)).map_err(raise)?;
+        // A table is taken again when it is next asked for: a masked column that was unlocked is now one of its
+        // columns. Rows that are being read keep the columns they started with.
+        file.tables.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        Ok(())
     }
 
     /// A whole embedded file as bytes, checked against its SHA-256. A path this key does not see raises

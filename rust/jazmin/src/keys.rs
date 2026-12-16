@@ -3,6 +3,8 @@
 //!
 //! A change to this file needs a second reviewer, as `crypto.rs` does (docs/CONTRIBUTING.md).
 
+use std::sync::{PoisonError, RwLock};
+
 use crate::crypto::{self, Derivation, Secret, KEY_SIZE};
 use crate::error::{Error, Result};
 
@@ -160,6 +162,9 @@ pub(crate) struct AccessKeys {
     columns: Vec<(String, Secret)>,
     /// An access key's file groups (ids as text), each with its secret `F(id)` (spec 6.8).
     files: Vec<(String, Secret)>,
+    /// The column groups of masked columns whose locks were opened since the file was (spec 7.6.8), each with
+    /// its secret.
+    unmasked: RwLock<Vec<(String, Secret)>>,
 }
 
 impl AccessKeys {
@@ -178,7 +183,23 @@ impl AccessKeys {
             partitions,
             columns,
             files,
+            unmasked: RwLock::new(Vec::new()),
         }
+    }
+
+    /// Adds the column groups of masked columns whose lock was opened: the key reads them from now on.
+    pub(crate) fn unmask(&self, groups: Vec<(String, Secret)>) {
+        self.unmasked.write().unwrap_or_else(PoisonError::into_inner).extend(groups);
+    }
+
+    /// The secret of a column group the key holds: from its slot, or of a masked column whose lock was opened.
+    fn held_group(&self, name: &str) -> Option<Secret> {
+        let copy = |secret: &Secret| Secret::new(secret.bytes().try_into().expect("a secret is 32 bytes"));
+        if let Some((_, secret)) = self.columns.iter().find(|(known, _)| known == name) {
+            return Some(copy(secret));
+        }
+        let unmasked = self.unmasked.read().unwrap_or_else(PoisonError::into_inner);
+        unmasked.iter().find(|(known, _)| known == name).map(|(_, secret)| copy(secret))
     }
 
     /// Whether the key opens this file group's directory (its id as text).
@@ -207,7 +228,7 @@ impl AccessKeys {
 
     /// Whether the key opens this column group.
     pub(crate) fn has_group(&self, name: &str) -> bool {
-        self.is_owner() || self.columns.iter().any(|(known, _)| known == name)
+        self.is_owner() || self.held_group(name).is_some()
     }
 
     fn derived(&self, info: String) -> Option<Secret> {
@@ -233,9 +254,7 @@ impl AccessKeys {
         if let Some(secret) = self.derived(format!("JAZMIN/1/column-group/{name}")) {
             return Ok(secret);
         }
-        let held = self.columns.iter().find(|(known, _)| known == name);
-        held.map(|(_, secret)| Secret::new(secret.bytes().try_into().expect("a secret is 32 bytes")))
-            .ok_or_else(|| AccessKeys::not_granted("column group", name))
+        self.held_group(name).ok_or_else(|| AccessKeys::not_granted("column group", name))
     }
 
     fn section_key(&self, scope: Scope, id: &str) -> Result<Secret> {

@@ -13,6 +13,11 @@
     "lock-board": "jzf1-P7308-6HS3hM9wA--m2XwWXicCcuJ37c-_fuGKfiAVigm0gG",
     "lock-payroll": "jzf1-zDugBB404JmwdonV80OjJja7jiAhttlC7auRpuM8SEQFFxxY"
   },
+  "js-masks-access.jzm": {
+    "carol": "jzu1-ruEKufT32AD8GpcAIZECPPyl4zqxBjhMbJd5M0Z4AYiEch6N",
+    "lock-dates": "jzf1-xoWwLvWwrF_BeAUfLsqFwlWA4EyWn-jhiiJK4mBx2R-PLZyX",
+    "lock-names": "jzf1-cuk9Q3W3f6GlO67NnjH1-CYjfRNNuRHqx83p51uZ3aliClr5"
+  },
   "js-regrouped-access.jzm": {
     "carol": "jzu1-68SzOnBjIGfGTwZSmHUt9gnBthimwqgYq5Uxx0_BYgZtbNrY"
   },

@@ -6046,8 +6046,8 @@ with jazmin.open("shared.jzm", key=access_key_text) as reader:   # "jza1-..."
 The file's signature is checked before anything is read, and that it was signed by the owner of the key: a file
 that someone else wrote or changed does not open. A filter on a column the key cannot see is an unknown column
 (`JazminValidationError`), and `reader.get(n)` of another key's row is a `JazminKeyError`. `reader.verify()` is for
-the owner key. A key that has expired raises `JazminAccessExpiredError`. A masked column (section 15.7) is not
-shown.
+the owner key. A key that has expired raises `JazminAccessExpiredError`. A masked column (section 15.7) is
+read once its lock is opened: see "Masked columns" in 27.5.
 
 An online key (one that needs an unlock token from the owner's key service, section 18) raises
 `JazminUnlockRequiredError` when it is given alone. From the release after 0.2.0 it opens the file with its token
@@ -6226,7 +6226,7 @@ A list's items are named `item`, or what the list's `$xmlItem` says. A name that
 `<field name="first name">`. A value with a character XML 1.0 cannot hold (a control character other than tab
 and line breaks) is a `JazminValidationError`: nothing is changed silently.
 
-**Files behind locks.** In a shared file the owner can put embedded files behind a lock (section 19.6): a key that
+**Files behind locks** (section 19.6; from the release after 0.2.0). In a shared file the owner can put embedded files behind a lock: a key that
 sees such a file reads it only once the lock is opened, with a password, with an unlock token from the owner's
 key service, or with both.
 
@@ -6244,6 +6244,26 @@ A lock stays open while the file is open. Reading a file whose lock is closed ra
 wrong password or token raises `JazminKeyError`; a lock the key does not see raises `JazminValidationError`. The
 owner key opens every lock. For an online lock, `key_service` is the address the owner chose for getting its
 token: this package does not contact it.
+
+**Masked columns** (section 15.7; from the release after 0.2.0). The owner can mask a column: a key that was granted it sees that it is there,
+and what the owner chose to show of each value (`••••4821`), and reads the values only once the column's lock
+is opened. The locks are the same as for files.
+
+```python
+with jazmin.open("clients.jzm", key=access_key) as reader:
+    reader.masked       # [{'column': 'account', 'type': 'string', 'group': 'mask.account', 'shown': 'account_shown',
+                        #   'unmasked': None, 'at': 3, 'lock': {'id': 'accounts', 'kind': 'password', 'unlocked': False, ...}}]
+    [c["name"] for c in reader.columns]                    # no 'account' yet; 'account_shown' is an ordinary column
+    reader.unlock("accounts", password="the password")
+    [c["name"] for c in reader.columns]                    # 'account' is the fourth column ('at': 3)
+    reader.find({"account": {"startsWith": "62"}})         # and is filtered and read as any column
+```
+
+`shown` names the column with what a masked value shows. When the owner masked only some rows, `unmasked` names
+the column with the values of the other rows, and the masked column is null there. These two are ordinary
+columns, read with or without the lock. This package gives the three columns as they are stored; it does not
+merge them into one, as the viewer does. Rows that were being read when a lock was opened keep the columns they
+started with. A key that was not granted a masked column sees nothing of it.
 
 ### 27.6 Errors
 

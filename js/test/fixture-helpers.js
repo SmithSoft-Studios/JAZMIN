@@ -231,6 +231,29 @@ export const FIXTURE_LOCKS = {
 export const LOCKS_PACKAGE = { entry: 'index.html', title: 'Interop locks', keyService: 'https://keys.example/jazmin' };
 
 /**
+ * *-masks-access.jzm (spec 7.6.8): the dataset with three masked columns, each behind a lock of another kind. `score`
+ * shows nothing; `name` is masked only in the rows with an id of 100 or more and shows its first and last characters;
+ * `joined` shows nothing. Bob is granted two of them, Sally all three, Carol and Erin none. Mirrored in the .NET
+ * InteropTests.
+ */
+export const MASK_LOCKS = {
+  scores: { password: 'see-scores', iterations: 1000 },
+  names: { online: true },
+  dates: { password: 'see-dates', online: true, iterations: 1000 },
+};
+
+export function maskFixtureColumns(columns) {
+  const masks = { score: { lock: 'scores', show: 'none' }, name: { lock: 'names', show: { first: 1, last: 2 }, rows: { id: { gte: 100 } } }, joined: { lock: 'dates' } };
+  return columns.map((c) => (masks[c.name] ? { ...c, mask: masks[c.name] } : c));
+}
+
+export function masksAccessFixture(keys) {
+  const access = accessFixture(keys);
+  access.grants[0] = { ...access.grants[0], columns: ['*', 'mask.score', 'mask.name'] };
+  return access;
+}
+
+/**
  * *-shapes-access.jzm: the tables fixture with the saved shapes of spec/fixtures/saved-shapes.json; Sally's key also sees
  * the named file group 'finance', whose shape uses balance.
  */

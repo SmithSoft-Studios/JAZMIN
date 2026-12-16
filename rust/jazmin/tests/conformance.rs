@@ -356,6 +356,19 @@ fn comparable_json(text: &str) -> String {
     out
 }
 
+/// A lock as the suite writes it.
+fn lock_json(l: &jazmin::LockInfo) -> Json {
+    let mut members = vec![
+        ("id".to_owned(), text(&l.id)),
+        ("kind".into(), text(l.kind.name())),
+        ("unlocked".into(), Json::Bool(l.unlocked)),
+    ];
+    if let Some(service) = &l.key_service {
+        members.push(("keyService".into(), text(service)));
+    }
+    Json::Object(members)
+}
+
 fn result(name: &str, value: Json) -> Json {
     Json::Object(vec![(name.into(), value)])
 }
@@ -445,19 +458,25 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
             };
             result("files", Json::Array(reader.files()?.iter().map(file).collect()))
         }
-        "locks" => {
-            let lock = |l: &jazmin::LockInfo| {
+        "locks" => result("locks", Json::Array(reader.locks()?.iter().map(lock_json).collect())),
+        "masked" => {
+            let masked = |m: &jazmin::MaskedColumn| {
                 let mut members = vec![
-                    ("id".to_owned(), text(&l.id)),
-                    ("kind".into(), text(l.kind.name())),
-                    ("unlocked".into(), Json::Bool(l.unlocked)),
+                    ("column".to_owned(), text(&m.column)),
+                    ("type".into(), text(&m.type_name)),
+                    ("group".into(), text(&m.group)),
+                    ("lock".into(), lock_json(&m.lock)),
                 ];
-                if let Some(service) = &l.key_service {
-                    members.push(("keyService".into(), text(service)));
+                if let Some(shown) = &m.shown {
+                    members.push(("shown".into(), text(shown)));
                 }
+                if let Some(unmasked) = &m.unmasked {
+                    members.push(("unmasked".into(), text(unmasked)));
+                }
+                members.push(("at".into(), Json::Number(m.at.to_string())));
                 Json::Object(members)
             };
-            result("locks", Json::Array(reader.locks()?.iter().map(lock).collect()))
+            result("masked", Json::Array(table.masked()?.iter().map(masked).collect()))
         }
         "shapes" => {
             let shape = |s: &jazmin::SavedShape| {

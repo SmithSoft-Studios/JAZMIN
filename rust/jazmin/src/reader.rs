@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::access::{self, AccessState, LastSeen};
@@ -19,7 +20,7 @@ use crate::filter::{bound, Bounds, Filter, Key, Narrow};
 use crate::index::{decode_postings, intersect, search_trigrams, SortedIndex};
 use crate::json::Json;
 use crate::keys::{self, AccessKeys, FileKeys, Group, Keys, Scope};
-use crate::locks::{self, LockInfo, OwnerLock};
+use crate::locks::{self, LockInfo, MaskedColumn, MaskedGroup, Masks, OwnerDirectory};
 use crate::section::{decode_section, payload_length, Seal, ENVELOPE_SIZE};
 use crate::shape::ShapeOptions;
 use crate::source::{FileSource, Source};
@@ -85,12 +86,15 @@ struct Inner {
     metadata: Json,
     /// The embedded files the key sees, once they were asked for.
     files: OnceLock<FileIndex>,
-    /// The saved shapes the key can use, once they were asked for.
-    shapes: OnceLock<Vec<SavedShape>>,
-    /// The owner directory's locks, once they were asked for: empty unless the key is the owner's.
-    owner_locks: OnceLock<BTreeMap<String, OwnerLock>>,
+    /// The saved shapes the key can use, once they were asked for. Opening a lock of masked columns changes the
+    /// columns the key sees, and so the shapes it can use: there is a list for each count of such locks opened.
+    shapes: Vec<OnceLock<Vec<SavedShape>>>,
+    /// The owner directory's locks and masked columns, once they were asked for: none unless the key is the owner's.
+    owner: OnceLock<OwnerDirectory>,
     /// The keys of the locks that `unlock` has opened, by lock id (spec 6.8.1). They last while the file is open.
     unlocked: Mutex<BTreeMap<String, crypto::Secret>>,
+    /// How many of them opened a masked column (spec 7.6.8).
+    unmasked: AtomicUsize,
 }
 
 /// An open access-controlled file: who signed it, and where its key slots and signature are.
@@ -98,6 +102,9 @@ struct Shared {
     owner_public: [u8; crypto::PUBLIC_KEY_SIZE],
     key_slots: SectionRef,
     signature: SectionRef,
+    /// The masked columns the key was granted, with their locks (spec 7.6.8). The owner key has none: it reads
+    /// every column.
+    masks: Masks,
 }
 
 /// The payload of a section that must be stored as it is: the key-slot list, a key-slot page, the signature
@@ -207,23 +214,32 @@ impl Inner {
         Ok(self.files.get_or_init(|| index))
     }
 
-    /// The locks the owner directory keeps (spec 7.6.5): the owner holds every lock's key. Empty for any other key.
-    fn owner_locks(&self) -> Result<&BTreeMap<String, OwnerLock>> {
-        if let Some(known) = self.owner_locks.get() {
+    /// What the owner directory keeps (spec 7.6.5) of locks and masked columns: the owner holds every lock's key.
+    /// Empty for any other key.
+    fn owner_directory(&self) -> Result<&OwnerDirectory> {
+        if let Some(known) = self.owner.get() {
             return Ok(known);
         }
         let owner = self.access_keys().is_some_and(AccessKeys::is_owner);
         let directory = self.header.access.as_ref().and_then(|access| access.owner_directory).filter(|_| owner);
         let found = match directory {
-            Some(r) => locks::owner_locks(&self.section(r, "owner", Scope::Owner)?)?,
-            None => BTreeMap::new(),
+            Some(r) => locks::owner_directory(&self.section(r, "owner", Scope::Owner)?)?,
+            None => OwnerDirectory::default(),
         };
-        Ok(self.owner_locks.get_or_init(|| found))
+        Ok(self.owner.get_or_init(|| found))
+    }
+
+    /// The masked columns the key was granted (spec 7.6.8), each with its group's name.
+    fn masked_groups(&self) -> Result<&[(String, MaskedGroup)]> {
+        if self.access_keys().is_some_and(AccessKeys::is_owner) {
+            return Ok(&self.owner_directory()?.masks);
+        }
+        Ok(self.shared.as_ref().map_or(&[], |shared| &shared.masks.groups))
     }
 
     /// Does `with` with the key of a lock: the owner's, or the one `unlock` found. `None` while the lock is closed.
     fn with_lock_key<T>(&self, id: &str, with: impl FnOnce(&crypto::Secret) -> T) -> Result<Option<T>> {
-        if let Some(lock) = self.owner_locks()?.get(id) {
+        if let Some(lock) = self.owner_directory()?.locks.get(id) {
             return Ok(Some(with(&lock.key)));
         }
         let unlocked = self.unlocked.lock().unwrap_or_else(PoisonError::into_inner);
@@ -430,9 +446,10 @@ impl Reader {
             recovered: false,
             metadata: Json::Object(Vec::new()),
             files: OnceLock::new(),
-            shapes: OnceLock::new(),
-            owner_locks: OnceLock::new(),
+            shapes: vec![OnceLock::new()],
+            owner: OnceLock::new(),
             unlocked: Mutex::new(BTreeMap::new()),
+            unmasked: AtomicUsize::new(0),
         };
         if size < PREAMBLE_SIZE + TRAILER_SIZE {
             return Err(bad("File is too small to be JAZMIN"));
@@ -575,59 +592,87 @@ impl Reader {
         Ok(self.inner.file_index()?.list())
     }
 
-    /// The locks of the embedded files the key sees (spec 6.8.1), in the order of their ids as text: a file
-    /// behind a lock is read only once the lock is opened, with [`Reader::unlock`]. The owner key opens every
-    /// lock, and lists every lock of the file. A file with no locks gives an empty list.
+    /// The locks the key sees (spec 6.8.1, 7.6.8), in the order of their ids as text: those of the embedded
+    /// files it sees, and those of the masked columns it was granted. What is behind a lock is read only once
+    /// the lock is opened, with [`Reader::unlock`]. The owner key opens every lock, and lists every lock of the
+    /// file. A file with no locks gives an empty list.
     pub fn locks(&self) -> Result<Vec<LockInfo>> {
         let inner = &self.inner;
-        let index = inner.file_index()?;
-        let owner = inner.owner_locks()?;
-        // The key service of the locks that name none of their own (spec 6.8.2): the file's.
-        let of_file = match self.package()? {
-            Some(settings) => locks::key_service_address(settings.get("keyService")),
-            None => None,
-        };
-        let mut ids: Vec<&String> = index.locks.keys().chain(owner.keys().filter(|id| !index.locks.contains_key(*id))).collect();
+        let of_masks = inner.shared.as_ref().map(|shared| &shared.masks.locks);
+        let of_files = inner.file_index()?.locks.keys();
+        let mut ids: Vec<&String> = of_files
+            .chain(of_masks.into_iter().flatten().map(|(id, _)| id))
+            .chain(inner.owner_directory()?.locks.keys())
+            .collect();
         ids.sort_by(|a, b| files::text_order(a, b));
+        ids.dedup();
         let mut list = Vec::with_capacity(ids.len());
         for id in ids {
-            let (kind, own_service) = match (index.locks.get(id), owner.get(id)) {
-                (Some(lock), _) => (lock.kind, &lock.key_service),
-                (None, Some(lock)) => (lock.kind, &lock.key_service),
-                (None, None) => continue,
-            };
-            list.push(LockInfo {
-                id: id.clone(),
-                kind,
-                unlocked: inner.with_lock_key(id, |_| ())?.is_some(),
-                key_service: if kind.needs_token() {
-                    own_service.clone().or_else(|| of_file.clone())
-                } else {
-                    None
-                },
-            });
+            list.extend(self.lock_info(id)?);
         }
         Ok(list)
     }
 
-    /// Opens a lock of the embedded files (spec 6.8.1) for as long as the file is open, in every copy of this
-    /// reader: with the password of a password lock, the unlock token (`jzf1-...`, from the file owner's key
-    /// service) of an online one, and both for a lock of both kinds. What the lock does not need is not looked
-    /// at. A lock the key does not see, or that is given less than it needs, is [`Error::Validation`]; a wrong
-    /// password or token is [`Error::Key`]. Opening a lock that is open, as every lock is to the owner key,
-    /// does nothing.
+    /// A lock as the file directories list it, or else as the key's slot does for its masked columns.
+    fn lock(&self, id: &str) -> Result<Option<&locks::Lock>> {
+        let of_masks = || self.inner.shared.as_ref().and_then(|shared| shared.masks.locks.get(id));
+        Ok(self.inner.file_index()?.locks.get(id).or_else(of_masks))
+    }
+
+    /// A lock as a reader lists it; `None` for a lock the key does not see.
+    fn lock_info(&self, id: &str) -> Result<Option<LockInfo>> {
+        let (kind, own_service) = match (self.lock(id)?, self.inner.owner_directory()?.locks.get(id)) {
+            (Some(lock), _) => (lock.kind, &lock.key_service),
+            (None, Some(lock)) => (lock.kind, &lock.key_service),
+            (None, None) => return Ok(None),
+        };
+        // The key service of a lock that names none of its own (spec 6.8.2): the file's.
+        let key_service = match own_service {
+            _ if !kind.needs_token() => None,
+            Some(own) => Some(own.clone()),
+            None => self.package()?.and_then(|settings| locks::key_service_address(settings.get("keyService"))),
+        };
+        Ok(Some(LockInfo {
+            id: id.to_owned(),
+            kind,
+            unlocked: self.inner.with_lock_key(id, |_| ())?.is_some(),
+            key_service,
+        }))
+    }
+
+    /// Opens a lock (spec 6.8.1) for as long as the file is open, in every copy of this reader: with the
+    /// password of a password lock, the unlock token (`jzf1-...`, from the file owner's key service) of an
+    /// online one, and both for a lock of both kinds. What the lock does not need is not looked at. A lock the
+    /// key does not see, or that is given less than it needs, is [`Error::Validation`]; a wrong password or
+    /// token is [`Error::Key`]. Opening a lock that is open does nothing.
+    ///
+    /// A lock of masked columns (spec 7.6.8) adds them to the columns the key reads: take the table again with
+    /// [`Reader::table`] to read them. A [`Table`] taken before keeps the columns it had.
     pub fn unlock(&self, id: &str, password: Option<&str>, unlock_token: Option<&str>) -> Result<()> {
         let inner = &self.inner;
-        let lock = inner.file_index()?.locks.get(id);
-        let lock = lock.ok_or_else(|| Error::Validation(format!("No lock '{id}' is visible with this key")))?;
+        let lock = self
+            .lock(id)?
+            .ok_or_else(|| Error::Validation(format!("No lock '{id}' is visible with this key")))?;
         if password.is_none() && lock.kind.needs_password() || unlock_token.is_none() && lock.kind.needs_token() {
             return Err(Error::Validation(format!("Lock '{id}' needs {}", lock.kind.needs())));
         }
         if inner.with_lock_key(id, |_| ())?.is_some() {
             return Ok(());
         }
-        let key = lock.open(password, unlock_token)?;
-        inner.unlocked.lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned(), key);
+        let groups = inner.shared.as_ref().map_or(&[][..], |shared| &shared.masks.groups);
+        let masked: Vec<(&str, &MaskedGroup)> = groups.iter().filter(|(_, g)| g.lock == id).map(|(group, g)| (group.as_str(), g)).collect();
+        let (key, groups) = lock.open(password, unlock_token, &masked)?;
+        // One at a time: a lock that another copy of the reader opened meanwhile is not opened twice.
+        let mut unlocked = inner.unlocked.lock().unwrap_or_else(PoisonError::into_inner);
+        if unlocked.contains_key(id) {
+            return Ok(());
+        }
+        unlocked.insert(id.to_owned(), key);
+        if let (false, Some(keys)) = (groups.is_empty(), inner.access_keys()) {
+            // The groups first, then the count: a list of shapes made for the new count has the new columns.
+            keys.unmask(groups);
+            inner.unmasked.fetch_add(1, Ordering::Release);
+        }
         Ok(())
     }
 
@@ -635,7 +680,9 @@ impl Reader {
     /// gives an empty list. With an access key: the shapes of the file groups the key sees, less any that uses a
     /// column, in any table it reads, that the key cannot see (checked as spec 10.4 checks a shape).
     pub fn shapes(&self) -> Result<&[SavedShape]> {
-        if let Some(shapes) = self.inner.shapes.get() {
+        let opened = self.inner.unmasked.load(Ordering::Acquire);
+        let list = &self.inner.shapes[opened.min(self.inner.shapes.len() - 1)];
+        if let Some(shapes) = list.get() {
             return Ok(shapes);
         }
         let saved = &self.inner.file_index()?.shapes;
@@ -648,7 +695,7 @@ impl Reader {
             }
             shapes = crate::shape::usable(saved.values(), &tables);
         }
-        Ok(self.inner.shapes.get_or_init(|| shapes))
+        Ok(list.get_or_init(|| shapes))
     }
 
     /// Runs a saved export shape by name (spec 6.8, 10.4) and gives its JSON. The shape reads the table it was saved
@@ -1140,10 +1187,13 @@ fn open_shared(inner: &mut Inner, preamble: &[u8], trailer: &Trailer, options: &
         }),
     )?;
     inner.keys = Some(keys);
+    // Each lock of masked columns that is opened changes the columns the key sees: a list of shapes for each.
+    inner.shapes = (0..=bundle.masks.locks.len()).map(|_| OnceLock::new()).collect();
     inner.shared = Some(Shared {
         owner_public,
         key_slots: trailer.key_slots,
         signature: trailer.signature,
+        masks: bundle.masks,
     });
     let expires = bundle.expires.map(|expires| (expires, LastSeen::new(key.secret(), &inner.file_id, &id)));
     Ok((header, expires))
@@ -1874,6 +1924,38 @@ impl Table {
     /// The table's columns, in order.
     pub fn columns(&self) -> &[Column] {
         &self.columns
+    }
+
+    /// The table's masked columns that the key was granted (spec 7.6.8), in the order of the table's columns. A
+    /// masked column is not among [`Table::columns`], and rows do not have it, until its lock is opened with
+    /// [`Reader::unlock`] and the table is taken again. `shown` names the column that holds what its values
+    /// show, and `unmasked` the column that holds its values in the rows that are not masked: both are ordinary
+    /// columns. The owner key reads every column, and lists every masked column of the table. A table with none
+    /// gives an empty list.
+    pub fn masked(&self) -> Result<Vec<MaskedColumn>> {
+        let reader = Reader {
+            inner: Arc::clone(&self.inner),
+        };
+        let mut here: Vec<&(String, MaskedGroup)> = self.inner.masked_groups()?.iter().filter(|(_, g)| g.table == self.index as u64).collect();
+        here.sort_by_key(|(_, g)| g.position);
+        let mut list = Vec::with_capacity(here.len());
+        for (group, g) in here {
+            let lock = reader
+                .lock_info(&g.lock)?
+                .ok_or_else(|| bad(format!("Masked column '{}' names lock '{}', which the file does not have", g.column, g.lock)))?;
+            // Its place among the columns this table gives: the columns before it that the key reads.
+            let before = usize::try_from(g.position).unwrap_or(usize::MAX).min(self.group_of.len());
+            list.push(MaskedColumn {
+                column: g.column.clone(),
+                type_name: g.type_name.clone(),
+                group: group.clone(),
+                lock,
+                shown: g.shown.clone(),
+                unmasked: g.unmasked.clone(),
+                at: self.group_of[..before].iter().filter(|group| group.is_some()).count(),
+            });
+        }
+        Ok(list)
     }
 
     /// The table's indexes (spec 8), each once.

@@ -1570,8 +1570,8 @@ token, or both: the locks of 6.8.1.
 - **In a key slot** that grants it, the group is not in `columns`. The access
   bundle's member `masks` holds `{ "locks": { "<lock id>": { "kind",
   "salt", "iterations", "keyService" } }, "groups": { "<group>": { "lock":
-  "<lock id>", "sealed": "<base64>", "column": { "position", "name",
-  "type", "shown", "unmasked" } } } }`: the lock as in 6.8.1 (without
+  "<lock id>", "sealed": "<base64>", "column": { "table", "position",
+  "name", "type", "shown", "unmasked" } } } }`: the lock as in 6.8.1 (without
   `keys`), the group secret `C(g)` sealed under the lock key `L` (`nonce (12)
   || AES-256-GCM(C(g)) || tag (16)`, additional data `"JAZMIN/1/lock/" ||
   lock id || "/column-group/" || g`), and the column: its table (the table's
