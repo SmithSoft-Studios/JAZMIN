@@ -1179,6 +1179,10 @@ public class InteropTests
     [Fact]
     public void ReadsNestedColumnsWrittenByJavaScript() => AssertNested(File.ReadAllBytes(Path.Combine(Dir, "js-nested.jzm")));
 
+    /// <summary>Written by the Rust core (rust/jazmin, tests/writer.rs) from the rows of js-nested.jzm.</summary>
+    [Fact]
+    public void ReadsNestedColumnsWrittenByTheRustCore() => AssertNested(File.ReadAllBytes(Path.Combine(Dir, "rust-nested.jzm")));
+
     [Fact]
     public void WritesNestedColumnsForJavaScript()
     {

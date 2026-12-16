@@ -7,7 +7,7 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 698 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 699 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (151
@@ -61,6 +61,21 @@ its releases are under "Python package" headings.
   ms from dicts (four runs 671 to 693 ms) and 611 to 650 ms from tuples, 14.5 to 14.8 MB; making the rows alone,
   199 to 204 ms and 11.4 to 11.5 MB. Not written yet: keys and passwords, lists and objects, indexes, rows
   straight from pandas or Arrow. Not in a Python release yet. No file-format change, no new dependency.
+- **Rust core: lists and objects are written** (#337; spec 5.4). A column of a `Writer` may be a list (with its
+  item) or an object (with its fields), to 64 levels below the column; their values are `Value::List` and
+  `Value::Object`. Each part is kept in a stream of its own, encoded as a column of its type is, and the
+  statistics of each part (the leaves of spec 6.4) are written, so the JavaScript and .NET readers pass over
+  chunks for a filter on a field inside. The file lists the reader feature `nested-columns`. A value that is not
+  as its column says is refused whole and names where (`Column 'head.tags[]': the value is not a string`).
+  `spec/fixtures/rust-nested.jzm` holds the rows of `nested.json` written by the core: the JavaScript and .NET
+  tests read it, and the conformance suite reads it in every library (one more case, 699; 15 cases now read
+  it among their files, the ten nested filters among them). The example of spec 5.4 is written byte for byte.
+  200,000 rows of an id and a list of up to three objects, five runs: 246 to 252 ms and 5.8 to 6.1 MB of
+  memory, the file 1.73 MB; the JavaScript writer, the same rows, one thread: 401 to 440 ms, 138 to 157 MB,
+  1.77 MB; the JavaScript library reads the same 200,000 rows from both and passes over the same chunks for a
+  filter on a field. Writing scalar columns takes what it did (282 to 298 ms; 286 to 292 ms before). The
+  message for a wrong value now says `an int`, not `a int`. The Python package does not write lists and objects
+  yet (`JazminUnsupportedError`, as before). No file-format change, no new dependency.
 - **Rust core: a file is written** (#337, the first part of writing). `Writer` takes rows and writes a file with no
   key, of one table whose columns are scalars (bool, int, float, decimal, string, datetime, binary, json), a chunk
   in memory at a time, with each chunk's statistics so that readers skip the chunks a filter rules out. Each

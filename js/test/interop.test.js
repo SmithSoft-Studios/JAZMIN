@@ -334,7 +334,8 @@ for (const writer of ['js', 'dotnet']) {
 
 // Nested columns (spec 5.4): files written by either library from spec/fixtures/nested.json read back as its rows.
 const nested = JSON.parse(fs.readFileSync(path.join(dir, 'nested.json'), 'utf8'));
-for (const writer of ['js', 'dotnet']) {
+// rust-nested.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) from the rows of js-nested.jzm.
+for (const writer of ['js', 'dotnet', 'rust']) {
   test(`interop: ${writer}-nested.jzm reads back as nested.json`, (t) => {
     const full = path.join(dir, `${writer}-nested.jzm`);
     if (!fs.existsSync(full)) return t.skip(`run the ${writer === 'js' ? 'fixture script' : '.NET tests'} to generate ${writer}-nested.jzm`);

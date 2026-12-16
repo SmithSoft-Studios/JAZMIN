@@ -1081,7 +1081,7 @@ fn column_of(given: &Bound<'_, PyAny>) -> PyResult<Column> {
             "attributes" => {
                 column.attributes = Some(json_of(&value, 0).map_err(|why| invalid(format!("A column's attributes: {why}")))?);
             }
-            // A list's item and an object's fields: the core says that it does not write these yet.
+            // A list's item and an object's fields: this package does not write these yet (refused below).
             "item" | "fields" => {}
             other => {
                 return Err(invalid(format!(
@@ -1095,6 +1095,13 @@ fn column_of(given: &Bound<'_, PyAny>) -> PyResult<Column> {
     }
     if !typed {
         return Err(invalid(format!("Column '{}' needs a type", column.name)));
+    }
+    // The core writes lists and objects; this package does not hand it their values yet.
+    if matches!(column.column_type, Type::List | Type::Object) {
+        return Err(JazminUnsupportedError::new_err(format!(
+            "Column '{}': this version writes no list or object columns",
+            column.name
+        )));
     }
     Ok(column)
 }
