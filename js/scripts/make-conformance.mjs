@@ -833,19 +833,121 @@ group('files', 'shape-xml', 'Export shapes run to XML (spec 10.3, 10.4): the sam
   add('no-saved-shape-of-that-name', ['6.8'], SAVED, xml('Nothing'), key);
 });
 
+// ---- level: signed (publisher signatures, spec 6.9) ----
+
+// The vectors of spec/fixtures/publisher, and what a reader must conclude from each: expected.json, which was written
+// with the vectors by a verifier of its own (dotnet/scripts/publisher-verify.cs). A case's result must be that one.
+const PUBLISHER = 'fixtures/publisher';
+const vectors = read('publisher/expected.json');
+const SECRET = (name) => ({ $ref: `${PUBLISHER}/expected.json#/secrets/${name}` });
+const atTime = (text) => new Date(text).toISOString(); // the suite writes a time with its milliseconds
+const online = vectors.statusAnswers[0]; // an answer of the status service about signed-plain.jzm, for a nonce of its own
+/** What the reader of expected.json holds: its root, its time and its revocation list. Members given replace them. */
+const verifyPublisher = (held = {}) => {
+  const action = {
+    op: 'verify-publisher', roots: vectors.trustedRoots.map((root) => `${PUBLISHER}/${root}`), arc: vectors.oids.arc, at: atTime(vectors.verifyAt),
+    revocationList: `${PUBLISHER}/${vectors.revocationList}`, ...held,
+  };
+  return Object.fromEntries(Object.entries(action).filter(([, value]) => value !== undefined));
+};
+const signedFile = (name) => [`publisher/${name}.jzm`];
+/** A vector's result in expected.json, in the suite's form: with no key that reads an encrypted file, without its facts. */
+function vectorResult(file, withKey) {
+  const { result } = vectors.fixtures.find((f) => f.file === file);
+  const out = { ...result };
+  if (out.factsNeedKey && !withKey) out.facts = null;
+  for (const name of ['signedAt', 'timestamp']) if (out[name]) out[name] = atTime(out[name]);
+  if (out.statusAnswer?.from) out.statusAnswer = { ...out.statusAnswer, from: atTime(out.statusAnswer.from) };
+  return out;
+}
+
+group('signed', 'vectors', 'Every publisher signature vector (spec/fixtures/publisher, spec 6.9.8), verified as its expected.json says: '
+  + 'trusting the test root alone, at the time given, holding the revocation list. First with no key, then with each key or '
+  + 'password of the file, which reads the facts of an encrypted file and changes nothing else.', (add) => {
+  for (const fixture of vectors.fixtures) {
+    const name = fixture.file.replace(/\.jzm$/, '');
+    const sections = ['6.9.8', ...(fixture.result.status === 'none' || fixture.result.reason === 'coverage' || fixture.result.reason === 'block' ? ['6.9.1'] : [])];
+    add(name, sections, [`publisher/${fixture.file}`], verifyPublisher(), { vector: vectorResult(fixture.file, false) });
+    for (const [kind, secret] of Object.entries(fixture.keys)) {
+      assert.equal(secret, vectors.secrets[kind], `${fixture.file}: ${kind}`);
+      const open = kind === 'password' ? { password: SECRET(kind) } : { key: SECRET(kind) };
+      const label = { password: 'password', key: 'key', ownerKey: 'owner-key', accessKey: 'access-key' }[kind];
+      add(`${name}-with-its-${label}`, [...sections, '6.9.3'], [`publisher/${fixture.file}`], verifyPublisher(), { open, vector: vectorResult(fixture.file, true) });
+    }
+  }
+});
+
+group('signed', 'keys', 'A key or a password only reads the facts (spec 6.9.3, 6.9.8 step 6). One that does not open the file leaves the '
+  + 'facts unread and is no error: the result is as with no key. Only a key that is not a key at all is an error (key).', (add) => {
+  const withKey = (id, file, open) => add(id, ['6.9.3', '6.9.8'], signedFile(file), verifyPublisher(), { open });
+  withKey('a-key-for-a-file-that-is-not-encrypted', 'signed-plain', { key: SECRET('key') });
+  withKey('a-password-for-a-file-that-is-not-encrypted', 'signed-plain', { password: SECRET('password') });
+  withKey('a-wrong-password', 'signed-password', { password: 'not the password' });
+  withKey('a-key-for-a-file-with-a-password', 'signed-password', { key: SECRET('key') });
+  withKey('another-key', 'signed-cosigned', { key: SECRET('ownerKey') });
+  withKey('a-password-for-a-file-with-a-key', 'signed-cosigned', { password: SECRET('password') });
+  withKey('an-access-key-for-a-file-with-a-key', 'signed-cosigned', { key: SECRET('accessKey') });
+  withKey('a-key-the-shared-file-has-no-slot-for', 'signed-shared', { key: SECRET('key') });
+  withKey('an-access-key-of-another-file', 'signed-shared', { key: ACCESS_KEY });
+  withKey('a-password-for-a-shared-file', 'signed-shared', { password: SECRET('password') });
+  withKey('a-mistyped-key', 'signed-cosigned', { key: 'jzk1-mistyped' });
+});
+
+group('signed', 'status', 'What a reader holds about revocation and status (spec 6.9.5): a revocation list, an online status answer for '
+  + 'its own nonce, or neither. A statement that does not verify, that is about another file, that answers another nonce or that is '
+  + 'another kind of statement is not used, as if it were not held. checkedAt is the time of the newest statement used.', (add) => {
+  const status = (id, file, held) => add(id, ['6.9.5', '6.9.8'], signedFile(file), verifyPublisher(held));
+  const answer = { file: `${PUBLISHER}/${online.file}`, nonce: online.nonce };
+  const list = `${PUBLISHER}/${vectors.revocationList}`;
+  const stored = (name) => `${PUBLISHER}/status/${name}.status.jws`;
+  assert.equal(online.for, 'signed-plain.jzm');
+  status('an-online-answer', 'signed-plain', { statusAnswer: answer });
+  status('an-online-answer-and-no-list', 'signed-plain', { statusAnswer: answer, revocationList: undefined });
+  status('an-online-answer-for-another-nonce', 'signed-plain', { statusAnswer: { ...answer, nonce: 'AAAAAAAAAAAAAAAAAAAAAA' } });
+  status('an-online-answer-about-another-file', 'signed-paper', { statusAnswer: answer });
+  status('the-stored-status-given-as-an-online-answer', 'signed-plain', { statusAnswer: { ...answer, file: stored('signed-plain') } });
+  status('another-files-stored-status-given-as-an-online-answer', 'signed-plain', { statusAnswer: { ...answer, file: stored('withdrawn') } });
+  status('a-revocation-list-given-as-an-online-answer', 'signed-plain', { statusAnswer: { ...answer, file: list } });
+  status('a-confirmation-receipt-given-as-an-online-answer', 'signed-plain', { statusAnswer: { ...answer, file: `${PUBLISHER}/status/signed-plain.confirmation.jws` } });
+  status('a-status-answer-given-as-the-revocation-list', 'signed-plain', { revocationList: answer.file });
+  status('no-list', 'signed-plain', { revocationList: undefined });
+  status('no-list-and-a-certificate-the-list-revokes', 'revoked', { revocationList: undefined });
+  status('no-list-and-a-certificate-revoked-later', 'revoked-before', { revocationList: undefined });
+  status('no-list-and-a-co-signer', 'signed-cosigned', { revocationList: undefined });
+  status('no-list-and-a-withdrawn-document', 'withdrawn', { revocationList: undefined });
+  status('no-list-and-a-superseded-document', 'superseded', { revocationList: undefined });
+});
+
+group('signed', 'roots', 'The roots a reader trusts decide between certified and signed (spec 6.9.4, 6.9.8). A file is given a result '
+  + 'with roots that are not those of expected.json: none, another root, both. What is checked before the chain (the block, the '
+  + 'digest, the algorithms) gives the same result whatever is trusted; a signed result shows no name, code or facts, with a key too.', (add) => {
+  const roots = (id, file, list, extra = {}) => add(id, ['6.9.4', '6.9.8'], signedFile(file), verifyPublisher({ roots: list.map((root) => `${PUBLISHER}/pki/${root}.der`), ...extra.held }), extra.open ? { open: extra.open } : {});
+  for (const file of ['signed-plain', 'signed-cosigned', 'cross-certified', 'withdrawn', 'revoked', 'timestamp-outside']) roots(`no-roots-${file}`, file, []);
+  roots('no-roots-and-the-files-key', 'signed-cosigned', [], { open: { key: SECRET('key') } });
+  for (const file of ['stripped-algorithm', 'changed-byte', 'changed-gap', 'invalid-block-crc', 'unsigned', 'changed-trailing-byte']) roots(`no-roots-${file}`, file, []);
+  roots('another-root', 'signed-plain', ['untrusted-root']);
+  roots('both-roots', 'signed-plain', ['test-root', 'untrusted-root']);
+  roots('both-roots-the-other-first', 'signed-plain', ['untrusted-root', 'test-root']);
+  roots('an-issuing-certificate-is-not-a-root', 'signed-plain', ['test-issuing']);
+  roots('a-self-signed-publisher-certificate-is-not-a-root', 'self-signed', ['self-signed-sable-line-logistics']);
+  roots('identifiers-under-another-arc', 'signed-plain', ['test-root'], { held: { arc: '2.999.2' } });
+});
+
 // ---- write the files ----
 
 const sets = new Map(); // name -> rows written under spec/conformance/rows
 const files = new Map(); // path under spec/conformance -> text
 
 for (const g of groups) {
-  const cases = g.cases.map(({ id, spec, files: fixtures, table, open, rows: set, ids: expectIds, damaged, omit = [], do: action }) => {
+  const cases = g.cases.map(({ id, spec, files: fixtures, table, open, rows: set, ids: expectIds, damaged, vector, omit = [], do: action }) => {
     const results = fixtures.map((file) => run({ file, table, open, do: action }));
     for (const result of results) for (const member of omit) delete result.describe[member];
     for (let i = 1; i < results.length; i++) assert.deepEqual(results[i], results[0], `${id}: ${fixtures[i]} and ${fixtures[0]} differ`);
     // A damaged file whose damage this read does not meet: reading it is allowed, and so is refusing it.
     const expect = damaged && !results[0].error ? { errorIfAny: 'format' } : results[0];
     if (damaged) assert.ok(!results[0].error || results[0].error === 'format', `${id}: ${results[0].error}`);
+    // A publisher signature vector: the answer its expected.json gives, member for member.
+    if (vector) for (const [name, value] of Object.entries(vector)) assert.deepEqual(expect.publisher?.[name], value, `${id}: ${name} is not what expected.json says`);
     if (expectIds) assert.deepEqual(expect.rows.map((r) => Number(r.id)), expectIds, `${id}: not the ids the fixture lists`);
     if (set) {
       assert.ok(expect.rows, `${id}: ${JSON.stringify(expect)}`);

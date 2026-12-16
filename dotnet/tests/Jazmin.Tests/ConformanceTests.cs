@@ -124,6 +124,7 @@ public sealed class ConformanceTests
     {
         try
         {
+            if ((string)testCase["do"]!["op"]! == "verify-publisher") return Publisher(testCase, file);
             using var reader = JazminReader.Open(Path.Combine(Spec, "fixtures", file), OpenOptions(testCase["open"]));
             // Locks of stored files (spec 6.8.1) are opened once the file is, in the order given.
             foreach (var unlock in testCase["open"]?["unlock"]?.AsArray() ?? [])
@@ -136,6 +137,52 @@ public sealed class ConformanceTests
         {
             return new JsonObject { ["error"] = ErrorKind(error) };
         }
+    }
+
+    /// <summary>
+    /// <c>verify-publisher</c> (README, "Publisher signatures"): the file is not opened as a reader. The case gives all
+    /// that a reader holds: the roots it trusts, the arc of the certifier's identifiers, the time, a revocation list, an
+    /// online status answer, and in <c>open</c> the file's key or password, which only reads the facts.
+    /// </summary>
+    private static JsonObject Publisher(JsonObject testCase, string file)
+    {
+        var action = testCase["do"]!.AsObject();
+        static string Text(JsonNode path) => File.ReadAllText(Path.Combine(Spec, (string)path!)).Trim();
+        var options = new JazminPublisherOptions();
+        if (Resolve(testCase["open"]?["key"]) is { } key)
+        {
+            var text = (string)key!;
+            if (text.StartsWith("jza1-", StringComparison.Ordinal)) options.AccessKey = JazminAccessKey.Parse(text);
+            else options.Key = JazminKey.Parse(text);
+        }
+        if (Resolve(testCase["open"]?["password"]) is { } password) options.Password = (string)password!;
+        if (action["revocationList"] is { } list) options.RevocationList = Text(list);
+        if (action["statusAnswer"] is { } answer) options.StatusAnswer = new JazminStatusAnswer(Text(answer["file"]!), (string)answer["nonce"]!);
+        var trust = new JazminPublisherTrust(
+            action["roots"]!.AsArray().Select(root => File.ReadAllBytes(Path.Combine(Spec, (string)root!))).ToList(),
+            (string)action["arc"]!,
+            DateTimeOffset.Parse((string)action["at"]!, CultureInfo.InvariantCulture));
+        var r = JazminFile.VerifyPublisher(Path.Combine(Spec, "fixtures", file), options, trust);
+
+        static string? Time(DateTimeOffset? t) => t?.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+        var result = new JsonObject
+        {
+            ["status"] = r.Status == JazminPublisherStatus.NotVerified ? "not-verified" : r.Status.ToString().ToLowerInvariant(),
+            ["reason"] = r.Reason,
+            ["name"] = r.Name, ["organization"] = r.Organization, ["registration"] = r.Registration, ["country"] = r.Country,
+            ["domain"] = r.Domain, ["kind"] = r.Kind, ["code"] = r.Code, ["documentKind"] = r.DocumentKind, ["credential"] = r.Credential,
+            ["signedAt"] = Time(r.SignedAt), ["timestamp"] = Time(r.Timestamp),
+            ["cosigners"] = new JsonArray(r.Cosigners.Select(c => (JsonNode?)new JsonObject
+            {
+                ["name"] = c.Name, ["organization"] = c.Organization, ["registration"] = c.Registration, ["country"] = c.Country,
+                ["domain"] = c.Domain, ["kind"] = c.Kind,
+            }).ToArray()),
+            ["facts"] = r.Facts is null ? null : new JsonObject(r.Facts.Select(f => KeyValuePair.Create(f.Key, (JsonNode?)f.Value))),
+            ["factsNeedKey"] = r.FactsNeedKey,
+            ["statusAnswer"] = r.StatusAnswer is null ? null : new JsonObject { ["status"] = r.StatusAnswer.Status, ["from"] = Time(r.StatusAnswer.From) },
+            ["checkedAt"] = Time(r.CheckedAt),
+        };
+        return new JsonObject { ["publisher"] = result };
     }
 
     /// <summary>The kind of a library error, as cases name it (the most specific class first).</summary>
