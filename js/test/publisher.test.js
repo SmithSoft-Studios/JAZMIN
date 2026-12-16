@@ -121,7 +121,32 @@ test('statement times are UTC strings ending in Z', () => {
     const answer = statement({ digest: fixture.fileDigest, certificate: expected.statusAnswers[0].certificate, code: fixture.result.code, status: 'valid', time, nonce });
     const result = verify('signed-plain.jzm', { statusAnswer: { answer, nonce } });
     assert.equal(result.status, 'certified', time);
-    assert.equal(result.checkedAt >= '2026-10-17T11:59:00Z', used, time); // else only the older statements
+    assert.equal(new Date(result.checkedAt) >= new Date('2026-10-17T11:59:00Z'), used, time); // else only the older statements (as instants: text with and without milliseconds does not sort)
+  }
+});
+
+test('the times of a result keep their milliseconds; a whole second is written without them', () => {
+  // signed-milliseconds.jzm: signed_at, the timestamp and the time of the stored status answer are not whole seconds.
+  const stored = verifyWith(path.join(dir, 'signed-milliseconds.jzm'), {}, trust);
+  assert.equal(stored.signedAt, '2026-10-13T09:30:00.250Z');
+  assert.equal(stored.timestamp, '2026-10-13T09:30:02.250Z');
+  assert.equal(stored.checkedAt, '2026-10-13T09:30:05.750Z'); // the stored status answer: the only statement held
+  const online = expected.statusAnswers.find((a) => a.for === 'signed-milliseconds.jzm');
+  const text = fs.readFileSync(path.join(dir, online.file), 'utf8').trim();
+  assert.equal(verify(online.for, { statusAnswer: { answer: text, nonce: online.nonce } }).checkedAt, '2026-10-17T11:59:00.250Z');
+  const superseded = verifyWith(path.join(dir, 'superseded-milliseconds.jzm'), {}, trust);
+  assert.deepEqual(superseded.statusAnswer, { status: 'superseded', from: '2026-10-14T00:00:00.500Z' });
+  assert.equal(superseded.checkedAt, '2026-10-14T09:00:00.875Z');
+  // Whole seconds are as they always were: no ".000".
+  const whole = verifyWith(path.join(dir, 'signed-plain.jzm'), {}, trust);
+  assert.deepEqual([whole.signedAt, whole.timestamp, whole.checkedAt], ['2026-10-01T09:00:00Z', '2026-10-01T09:00:02Z', '2026-10-01T09:00:05Z']);
+  // The form: three digits when there are milliseconds, whatever the statement wrote.
+  const fixture = expected.fixtures.find((f) => f.file === 'signed-plain.jzm');
+  const nonce = Buffer.from(Array.from({ length: 16 }, (_, i) => i + 1)).toString('base64url');
+  for (const [time, want] of [['2026-10-17T11:59:00.000Z', '2026-10-17T11:59:00Z'], ['2026-10-17T11:59:00.2Z', '2026-10-17T11:59:00.200Z'],
+    ['2026-10-17T11:59:00.250Z', '2026-10-17T11:59:00.250Z'], ['2026-10-17T11:59:00.007Z', '2026-10-17T11:59:00.007Z']]) {
+    const answer = statement({ digest: fixture.fileDigest, certificate: expected.statusAnswers[0].certificate, code: fixture.result.code, status: 'valid', time, nonce });
+    assert.equal(verify('signed-plain.jzm', { statusAnswer: { answer, nonce } }).checkedAt, want, time);
   }
 });
 

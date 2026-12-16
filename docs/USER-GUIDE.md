@@ -5855,6 +5855,11 @@ changed-byte.jzm: Not valid: it was changed after it was signed
 counts. A certificate that has expired since still verifies documents signed while it was valid. `checkedAt` says how
 fresh the revocation check is.
 
+In JavaScript these times, and `statusAnswer.from`, are text (RFC 3339, UTC): `2026-10-01T09:00:02Z` for a whole
+second, and with three more digits when the time has milliseconds (`2026-10-13T09:30:02.250Z`). Compare them as
+instants (`new Date(result.timestamp)`), not as text: text with and without milliseconds does not sort by time. In
+.NET they are `DateTimeOffset` values.
+
 ### 26.3 Showing a result
 
 - Show it in your application's own interface, never inside the document: a document's page could draw a fake badge.

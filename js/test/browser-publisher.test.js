@@ -68,6 +68,23 @@ test('an online status answer counts for its own nonce only', async () => {
   assert.deepEqual(await verify(file(answer.for), { statusAnswer: { answer: text, nonce: 'AAAAAAAAAAAAAAAAAAAAAA' } }), await verify(file(answer.for)));
 });
 
+test('the times of a result keep their milliseconds; a whole second is written without them', async () => {
+  // signed-milliseconds.jzm: signed_at, the timestamp and the time of the stored status answer are not whole seconds.
+  const stored = await verify(file('signed-milliseconds.jzm'), { revocationList: undefined });
+  assert.equal(stored.signedAt, '2026-10-13T09:30:00.250Z');
+  assert.equal(stored.timestamp, '2026-10-13T09:30:02.250Z');
+  assert.equal(stored.checkedAt, '2026-10-13T09:30:05.750Z'); // the stored status answer: the only statement held
+  const online = expected.statusAnswers.find((a) => a.for === 'signed-milliseconds.jzm');
+  const text = fs.readFileSync(path.join(dir, online.file), 'utf8').trim();
+  assert.equal((await verify(file(online.for), { statusAnswer: { answer: text, nonce: online.nonce } })).checkedAt, '2026-10-17T11:59:00.250Z');
+  const superseded = await verify(file('superseded-milliseconds.jzm'), { revocationList: undefined });
+  assert.deepEqual(superseded.statusAnswer, { status: 'superseded', from: '2026-10-14T00:00:00.500Z' });
+  assert.equal(superseded.checkedAt, '2026-10-14T09:00:00.875Z');
+  // Whole seconds are as they always were: no ".000".
+  const whole = await verify(file('signed-plain.jzm'), { revocationList: undefined });
+  assert.deepEqual([whole.signedAt, whole.timestamp, whole.checkedAt], ['2026-10-01T09:00:00Z', '2026-10-01T09:00:02Z', '2026-10-01T09:00:05Z']);
+});
+
 test('the released script trusts no test root: a certified file shows as signed, with nothing from its certificate', async () => {
   const result = await released(file('signed-plain.jzm'), { revocationList });
   assert.equal(result.status, 'signed');

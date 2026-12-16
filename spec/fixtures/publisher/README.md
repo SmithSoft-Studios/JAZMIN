@@ -12,6 +12,7 @@ conclude from each (`expected.json`).
 ```
 dotnet run -c Release dotnet/scripts/publisher-vectors.cs              # writes this folder; keeps pki/ when it exists
 dotnet run -c Release dotnet/scripts/publisher-vectors.cs -- --new-pki # also makes the certificates again
+dotnet run -c Release dotnet/scripts/publisher-vectors.cs -- --add     # writes only the signed files that aren't there yet
 dotnet run -c Release dotnet/scripts/publisher-verify.cs               # verifies every file and compares with expected.json
 ```
 
@@ -19,6 +20,12 @@ Keys come from fixed seeds (`d = (OS2IP(HKDF-SHA256(seed, info = "test-key/<name
 the same on every run; certificates are kept unless `--new-pki` is given. ECDSA signatures, and the file ids, salts and
 nonces the library writes, are random, so the `.jzm`, `.jws`, log and QR files change on every run. Their expected
 results don't (`fileDigest` in `expected.json` changes with them).
+
+To add a vector, put it at the end of the generator's list and run it with `--add`: no file that exists is written
+again. The log grows: its entries stay and the new ones follow them, under a new checkpoint (`log/checkpoint.txt`,
+`log/leaves.json`); a receipt already in a file keeps the checkpoint it was given, of the smaller tree, which still
+verifies. `expected.json` gets the new files' entries and the log's new size. `signed-milliseconds.jzm` and
+`superseded-milliseconds.jzm` were added this way.
 
 `publisher-verify.cs` shares no code with the generator and reads certificates with its own strict DER parser, as 6.9.4
 requires. It also opens every file with this repository's library (release 1.7.1, which knows nothing of 6.9): the
@@ -40,6 +47,8 @@ library (1.7.1) gives the same result.
 | `expired-certificate.jzm` | certified | Signed in 2025 with a certificate that has since expired |
 | `revoked-before.jzm` | certified | Signed before the date the revocation list revokes its certificate from |
 | `superseded.jzm`, `withdrawn.jzm` | superseded, withdrawn | The status stored in the block says so |
+| `signed-milliseconds.jzm` | certified | Times that are not whole seconds: `signed_at` (`09:30:00.250`), the timestamp (`09:30:02.250`) and the time of the stored status (`09:30:05.750`). `status/signed-milliseconds.online.jws` is an online answer about it, timed `2026-10-17T11:59:00.250Z` |
+| `superseded-milliseconds.jzm` | superseded | As above, and the stored status says superseded from `2026-10-14T00:00:00.500Z` (its time: `09:00:00.875`) |
 | `timestamp-outside.jzm` | invalid (`timestamp`) | Timestamped after its certificate expired: the timestamp isn't inside the chain's validity |
 | `revoked.jzm` | invalid (`revoked`) | Its stored status says valid; the more recent revocation list revokes it from before the timestamp |
 | `stripped-algorithm.jzm` | invalid (`algorithms`) | `algorithms` is ES256, ML-DSA-65; the ML-DSA-65 signature was removed |
@@ -75,10 +84,11 @@ status 579, the timestamp 506, the log receipt 459, the signed document 154, the
   `untrusted-*` and `self-signed-sable-line-logistics`.
 - `test-keys/`: every private key (PKCS #8 PEM). **Tests only.**
 - `status/`: the status answers stored in the blocks (`*.status.jws`: `x5t#S256` names the status certificate, which
-  the block carries, so there is no `x5c`), an online answer for a nonce of its own, the revocation list and a
-  confirmation receipt.
+  the block carries, so there is no `x5c`), two online answers, each for a nonce of its own (`*.online.jws`), the
+  revocation list and a confirmation receipt.
 - `log/`: the transparency log, whose origin `log.jazmin.example/test` is the log certificate's commonName:
-  `leaves.json` (an entry per signature, oldest first, the stripped co-signature's included), `checkpoint.txt`,
+  `leaves.json` (an entry per signature, oldest first, the stripped co-signature's included), `checkpoint.txt` (the
+  newest checkpoint; the receipts of files written before a vector was added carry an earlier one),
   `test-log.vkey`, and each signature's receipt (`<file>.<role>.proof.txt`, the same text as in the block).
 
 ## Test object identifiers
@@ -104,6 +114,8 @@ read these the same way:
 - A **revocation with a reason name the reader doesn't know** still revokes; a list that doesn't verify, or lacks
   `revoked` or an entry's `from`, isn't used. A certificate listed twice is revoked from the earlier `from`.
 - **Times** in statements are RFC 3339 UTC strings ending in `Z`; `+02:00`, no zone or an empty fraction make the
-  statement unusable.
+  statement unusable. A time may have a fraction of a second, and a result keeps its milliseconds. `expected.json`
+  writes a whole second without a fraction (`2026-10-01T09:00:00Z`) and any other time with three digits
+  (`2026-10-13T09:30:00.250Z`), which is the text the JavaScript library gives.
 - A status answer whose `from` is present but malformed isn't used. Of statements with the same time, the first of the
   stored status, the list and the online answer counts.

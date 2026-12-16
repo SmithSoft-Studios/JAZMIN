@@ -1379,7 +1379,7 @@ export interface PublisherResult extends PublisherIdentity {
   documentKind: string | null;
   /** Which credential signed, as SmithSoft names it. */
   credential: string | null;
-  /** When the signer says it signed (RFC 3339 UTC). */
+  /** When the signer says it signed (RFC 3339 UTC: '2026-10-01T09:00:00Z', or with its milliseconds when it has any, '2026-10-01T09:00:00.250Z'; so with the other times here. Compare as instants, not as text). */
   signedAt: string | null;
   /** When it was signed, as the time-stamp proves (RFC 3339 UTC). */
   timestamp: string | null;
@@ -1388,9 +1388,9 @@ export interface PublisherResult extends PublisherIdentity {
   facts: Record<string, string> | null;
   /** The file is encrypted: the facts need its key or password. */
   factsNeedKey: boolean;
-  /** The status stored in the file at signing, when it verifies. */
+  /** The status stored in the file at signing, when it verifies. `from` is a time as `signedAt` is. */
   statusAnswer: { status: 'valid' | 'revoked' | 'withdrawn' | 'superseded'; from: string | null } | null;
-  /** How fresh the revocation check is: the newest statement used about the publisher's certificate. */
+  /** How fresh the revocation check is: the time of the newest statement used about the publisher's certificate (a time as `signedAt` is). */
   checkedAt: string | null;
 }
 
