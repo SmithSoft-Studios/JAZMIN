@@ -323,11 +323,19 @@ public sealed class JazminShape
             var limit = long.MaxValue;
             if (obj.TryGetPropertyValue("$limit", out var l))
             {
-                if (l is not JsonValue lv || lv.GetValueKind() != JsonValueKind.Number || !lv.TryGetValue<long>(out limit) || limit < 0)
-                    throw Fail(Child(path, "$limit"), "must be a non-negative integer");
+                // A whole number however it is written (5, 5.0, 1e2), as the JavaScript library takes it; one past
+                // what a long holds is no limit at all.
+                if (l is not JsonValue lv || lv.GetValueKind() != JsonValueKind.Number) throw Fail(Child(path, "$limit"), "must be a non-negative integer");
+                if (!lv.TryGetValue<long>(out limit))
+                {
+                    var number = lv.GetValue<double>();
+                    if (!double.IsFinite(number) || number != Math.Floor(number)) throw Fail(Child(path, "$limit"), "must be a non-negative integer");
+                    limit = number >= 9.2233720368547758e18 ? long.MaxValue : (long)number;
+                }
+                if (limit < 0) throw Fail(Child(path, "$limit"), "must be a non-negative integer");
             }
             var xmlItem = "item";
-            if (obj.TryGetPropertyValue("$xmlItem", out var x))
+            if (obj.TryGetPropertyValue("$xmlItem", out var x) && x is not null) // null: as if not given, like $filter
             {
                 if (x is not JsonValue xv || !xv.TryGetValue<string>(out var name) || !XmlName.IsMatch(name)) throw Fail(Child(path, "$xmlItem"), "must be a valid XML element name");
                 xmlItem = name;

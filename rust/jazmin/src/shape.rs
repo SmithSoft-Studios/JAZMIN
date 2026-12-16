@@ -264,170 +264,62 @@ mod tests {
         }
     }
 
-    /// The first mistake of a shape, or "ok". Table `people` (the one the shape reads) and table `countries`.
-    fn result(shape: &str) -> String {
-        let people = [
-            column("id", Type::Int),
-            column("name", Type::String),
-            column("country", Type::String),
-            column("balance", Type::Decimal),
-            column("joined", Type::DateTime),
-            column("photo", Type::Binary),
-            column("tags", Type::List),
-        ];
-        let countries = [column("country", Type::String), column("people", Type::Int)];
-        let columns_of = |name: &str| match name {
-            "people" => Some(&people[..]),
-            "countries" => Some(&countries[..]),
-            _ => None,
-        };
-        match check(&people, &Json::parse(shape).expect("the test's shape is JSON"), &columns_of) {
-            Ok(()) => "ok".to_owned(),
-            Err(Error::Validation(message)) => message,
-            Err(other) => panic!("{other:?}"),
-        }
-    }
-
-    /// Spec 10.4. Every message here is the JavaScript library's for the same shape and columns.
+    /// Spec 10.4, with the vectors every library runs (spec/conformance/shape-check.json): the same shapes are
+    /// accepted, the first mistake of the others is at the same place, and the message is the JavaScript library's.
     #[test]
     fn a_shape_is_checked_before_any_row_is_read() {
-        for shape in [
-            r#"{"$rows":{"id":"id","who":"name","tags":"tags","photo":"photo"},"$limit":5}"#,
-            r#"{"$rows":"id","$limit":0,"$xmlItem":"row","$filter":{"country":"ZA"},"$sort":["-joined","id"]}"#,
-            r#"{"n":{"$count":true},"sum":{"$sum":"balance"},"first":{"$min":"joined"},"last":{"$max":"name"},"lit":3,"t":true,"nothing":null}"#,
-            r#"{"$groupBy":["country","joined"],"$rows":{"country":"country","people":{"$count":true},"who":{"$rows":"name"}}}"#,
-            r#"{"$groupBy":"country","$sort":["country"],"$rows":{"country":"country","n":{"$count":true}}}"#,
-            r#"{"made":{"$meta":"title"},"fixed":{"$value":[1,{"$x":2}]},"first":"name"}"#,
-            r#"{"$rows":{"id":"id","country":{"$from":"countries","$on":{"country":"country"},"$one":{"people":"people","n":{"$count":true}}}}}"#,
-            r#"{"$rows":{"id":"id","same":{"$from":"people","$on":{"country":"country"},"$rows":"name","$limit":2,"$filter":{"id":{"gt":1}}}}}"#,
-            r#"{"all":{"$from":"countries","$on":{"country":"country"},"$groupBy":"country","$rows":{"n":{"$sum":"people"}}}}"#,
-            r#"{"$rows":"id","$filter":null,"$xmlItem":null,"$limit":1e2}"#,
-            r#"{}"#,
-        ] {
-            assert_eq!(result(shape), "ok", "{shape}");
-        }
-        for (shape, mistake) in [
-            (r#"[]"#, "Shape: must be an object"),
-            (r#""id""#, "Shape: must be an object"),
-            (r#"{"a":"nothing"}"#, "Shape at a: unknown or hidden column 'nothing'"),
-            (r#"{"a":["id"]}"#, "Shape at a: arrays are not templates; use { \"$rows\": ... } for a list"),
-            (
-                r#"{"a":{"$count":true,"b":"id"}}"#,
-                "Shape at a: '$' members cannot be mixed with other members ($count, b)",
-            ),
-            (
-                r#"{"a":{"$count":true,"$sum":"id"}}"#,
-                "Shape at a: expected one '$' member, found $count, $sum",
-            ),
-            (r#"{"a":{"$average":"id"}}"#, "Shape at a: unknown operator '$average'"),
-            (r#"{"a":{"$count":1}}"#, "Shape at a: $count takes true"),
-            (r#"{"a":{"$meta":1}}"#, "Shape at a: $meta must name a metadata member"),
-            (r#"{"a":{"$sum":"name"}}"#, "Shape at a.$sum: $sum is not supported on string column 'name'"),
-            (r#"{"a":{"$max":"photo"}}"#, "Shape at a.$max: $max is not supported on binary column 'photo'"),
-            (r#"{"a":{"$min":7}}"#, "Shape at a.$min: $min must name a column"),
-            (
-                r#"{"$rows":{"n":{"$count":true}}}"#,
-                "Shape at shape[].n: aggregates need a set of rows (use $groupBy on the list)",
-            ),
-            (
-                r#"{"$rows":{"n":{"$sum":"id"}}}"#,
-                "Shape at shape[].n: aggregates need a set of rows (use $groupBy on the list)",
-            ),
-            (
-                r#"{"list":{"$rows":{"more":{"$rows":"id"}}}}"#,
-                "Shape at list[].more: a list inside a row list needs $groupBy on the outer list",
-            ),
-            (r#"{"$rows":"id","$top":3}"#, "Shape: unknown list option '$top'"),
-            (r#"{"$rows":"id","$groupBy":[]}"#, "Shape: $groupBy needs at least one column"),
-            (
-                r#"{"$rows":"id","$groupBy":"tags"}"#,
-                "Shape at $groupBy[0]: grouping is not supported on list column 'tags'",
-            ),
-            (r#"{"$rows":"id","$groupBy":null}"#, "Shape at $groupBy[0]: grouping must name a column"),
-            (r#"{"l":{"$rows":"id","$sort":"id"}}"#, "Shape at l.$sort: must be an array of column names"),
-            (
-                r#"{"l":{"$rows":"id","$sort":["id","-photo"]}}"#,
-                "Shape at l.$sort[1]: sorting is not supported on binary column 'photo'",
-            ),
-            (r#"{"l":{"$rows":"id","$sort":[1]}}"#, "Shape at l.$sort[0]: sorting must name a column"),
-            (r#"{"$rows":"id","$limit":-1}"#, "Shape at $limit: must be a non-negative integer"),
-            (r#"{"$rows":"id","$limit":1.5}"#, "Shape at $limit: must be a non-negative integer"),
-            (r#"{"$rows":"id","$limit":"3"}"#, "Shape at $limit: must be a non-negative integer"),
-            (r#"{"$rows":"id","$limit":null}"#, "Shape at $limit: must be a non-negative integer"),
-            (r#"{"$rows":"id","$xmlItem":"1st"}"#, "Shape at $xmlItem: must be a valid XML element name"),
-            (r#"{"$rows":"id","$xmlItem":""}"#, "Shape at $xmlItem: must be a valid XML element name"),
-            (r#"{"$rows":"id","$xmlItem":7}"#, "Shape at $xmlItem: must be a valid XML element name"),
-            (
-                r#"{"a":{"$from":"countries","$on":{"country":"country"}}}"#,
-                "Shape at a: a link needs one of $rows or $one",
-            ),
-            (
-                r#"{"a":{"$from":"countries","$on":{"country":"country"},"$rows":"people","$one":"people"}}"#,
-                "Shape at a: a link needs one of $rows or $one",
-            ),
-            (
-                r#"{"a":{"$from":"countries","$on":{"country":"country"},"$one":"people","$limit":1}}"#,
-                "Shape at a: unknown option '$limit' with $one",
-            ),
-            (
-                r#"{"a":{"$from":"countries","$on":{"country":"country"},"$rows":"people","$top":1}}"#,
-                "Shape at a: unknown option '$top' in a linked list",
-            ),
-            (
-                r#"{"a":{"$from":7,"$on":{"country":"country"},"$one":"people"}}"#,
-                "Shape at a.$from: $from must name a table",
-            ),
-            (
-                r#"{"a":{"$from":"towns","$on":{"country":"country"},"$one":"people"}}"#,
-                "Shape at a.$from: unknown table 'towns'",
-            ),
-            (
-                r#"{"a":{"$from":"countries","$on":{},"$one":"people"}}"#,
-                "Shape at a.$on: $on needs at least one column pair, such as { \"customer_id\": \"id\" }",
-            ),
-            (
-                r#"{"a":{"$from":"countries","$on":["country"],"$one":"people"}}"#,
-                "Shape at a.$on: $on needs at least one column pair, such as { \"customer_id\": \"id\" }",
-            ),
-            (
-                r#"{"a":{"$from":"countries","$one":"people"}}"#,
-                "Shape at a.$on: $on needs at least one column pair, such as { \"customer_id\": \"id\" }",
-            ),
-            (
-                r#"{"a":{"$from":"countries","$on":{"capital":"country"},"$one":"people"}}"#,
-                "Shape at a.$on.capital: unknown or hidden column 'capital' in table 'countries'",
-            ),
-            (
-                r#"{"a":{"$from":"countries","$on":{"country":"town"},"$one":"people"}}"#,
-                "Shape at a.$on.country: unknown or hidden column 'town'",
-            ),
-            (
-                r#"{"a":{"$from":"countries","$on":{"people":"country"},"$one":"people"}}"#,
-                "Shape at a.$on.people: $on links int column 'people' to string column 'country': the types must match",
-            ),
-            (
-                r#"{"a":{"$from":"countries","$on":{"country":"country"},"$one":"name"}}"#,
-                "Shape at a.$one: unknown or hidden column 'name' in table 'countries'",
-            ),
-            (
-                r#"{"$from":"countries","$on":{"country":"country"},"$one":"name"}"#,
-                "Shape at shape.$one: unknown or hidden column 'name' in table 'countries'",
-            ),
-            (
-                r#"{"a":{"$from":"countries","$on":{"country":"country"},"$rows":{"n":{"$count":true}}}}"#,
-                "Shape at a[].n: aggregates need a set of rows (use $groupBy on the list)",
-            ),
-            (
-                r#"{"a":{"$from":"countries","$on":{"country":"country"},"$one":"people","$filter":{"name":"x"}}}"#,
-                "",
-            ),
-            (r#"{"$rows":"id","$filter":{"nothing":1}}"#, ""),
-        ] {
-            let found = result(shape);
-            if mistake.is_empty() {
-                assert!(found.starts_with("Shape at ") && found.contains("$filter: "), "{shape}: {found}");
-            } else {
-                assert_eq!(found, mistake, "{shape}");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/conformance/shape-check.json");
+        let vectors = Json::parse(&std::fs::read_to_string(path).expect("the vectors are in the repository")).expect("the vectors are JSON");
+        let text = |value: &Json, name: &str| value.get(name).and_then(Json::as_str).map(str::to_owned);
+        let types = [
+            Type::Bool,
+            Type::Int,
+            Type::Float,
+            Type::Decimal,
+            Type::String,
+            Type::DateTime,
+            Type::Binary,
+            Type::Json,
+            Type::List,
+            Type::Object,
+        ];
+        let tables: Vec<(String, Vec<Column>)> = vectors
+            .get("tables")
+            .and_then(Json::as_object)
+            .expect("tables")
+            .iter()
+            .map(|(table, columns)| {
+                let columns = columns.as_array().expect("columns").iter().map(|c| {
+                    let name = text(c, "type").expect("a type");
+                    column(
+                        &text(c, "name").expect("a name"),
+                        *types.iter().find(|t| t.name() == name).expect("a known type"),
+                    )
+                });
+                (table.clone(), columns.collect())
+            })
+            .collect();
+        let columns_of = |name: &str| tables.iter().find(|(table, _)| table == name).map(|(_, columns)| columns.as_slice());
+        let reads = columns_of(&text(&vectors, "reads").expect("reads")).expect("the table the shapes read");
+        let shapes = vectors.get("shapes").and_then(Json::as_array).expect("shapes");
+        assert!(shapes.len() >= 72, "the vectors were read");
+        for entry in shapes {
+            let shape = text(entry, "shape").expect("a shape");
+            let found = match check(reads, &Json::parse(&shape).expect("the shape is JSON"), &columns_of) {
+                Ok(()) => None,
+                Err(Error::Validation(message)) => Some(message),
+                Err(other) => panic!("{shape}: {other:?}"),
+            };
+            if entry.get("ok").is_some() {
+                assert_eq!(found, None, "{shape}");
+                continue;
+            }
+            let found = found.unwrap_or_else(|| panic!("{shape}: accepted"));
+            let at = text(entry, "at").expect("a place");
+            let start = if at.is_empty() { "Shape: ".to_owned() } else { format!("Shape at {at}: ") };
+            assert!(found.starts_with(&start), "{shape}: {found}");
+            if let Some(message) = text(entry, "message") {
+                assert_eq!(found, message, "{shape}");
             }
         }
     }

@@ -2148,7 +2148,12 @@ table's rows.
   group's first values), nulls first (5.3); items that compare equal keep
   their order. Without `$sort`, the order above is kept.
 - `$limit`: a non-negative integer, at most that many items, after sorting.
+  It is a JSON number whose value is a whole number, however it is written
+  (`5`, `5.0` and `0.5e1` are the same limit); a limit larger than a reader
+  can count is no limit. No other value is a limit, `null` included.
 - `$xmlItem`: the XML name of each item (default `item`).
+
+`$filter` or `$xmlItem` given as `null` is as if it were not given.
 
 **Links.** In a file of several tables (6.2), `$from` names a table whose
 rows the node takes, and `$on` pairs that table's columns with the columns
@@ -2592,6 +2597,11 @@ indexes, embedded files) written by both reference implementations.
 - **Since format 1.0, a clarification (6.8), found the same way:** a saved
   shape that reads or links to a table the file does not have is not
   listed. No change to files or to the reference libraries.
+- **Since format 1.0, clarifications (10.4), found by giving every
+  implementation the same shapes to check:** a `$limit` is a whole number
+  however it is written, and `$filter` or `$xmlItem` given as `null` is as
+  if not given. One library refused `5.0`, `1e2` and a null `$xmlItem` that
+  the other accepted. No file changes.
 - **Since format 1.0, a clarification (6.8), found the same way:** package
   settings that are valid JSON and not an object are damage, as settings
   that are not JSON are. The reference libraries differed: JavaScript gave

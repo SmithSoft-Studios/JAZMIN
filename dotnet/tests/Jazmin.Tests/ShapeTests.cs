@@ -81,6 +81,24 @@ public class ShapeTests
         Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(JazminShape.Parse(Statement).ToJson(reader, indented: true))));
     }
 
+    /// <summary>What the shared vectors (ShapeCheckTests) showed .NET refused and the JavaScript library took.</summary>
+    [Fact]
+    public void ALimitWrittenAnyWayAndANullItemName_RunAsThePlainFormsDo()
+    {
+        using var reader = Reader();
+        string Json(string options) => JazminShape.Parse($$"""{ "$rows": "client", "$sort": ["client"]{{options}} }""").ToJson(reader);
+        var two = Json(""", "$limit": 2""");
+        Assert.Equal(2, JsonNode.Parse(two)!.AsArray().Count);
+        Assert.Equal(two, Json(""", "$limit": 2.0"""));
+        Assert.Equal(two, Json(""", "$limit": 0.2e1"""));
+        Assert.Equal(Json(""), Json(""", "$limit": 1e30"""));
+        Assert.Equal("[]", Json(""", "$limit": 0.0"""));
+        string Xml(string options) => JazminShape.Parse($$"""{ "$rows": "client", "$limit": 1{{options}} }""").ToXml(reader);
+        Assert.Equal(Xml(""), Xml(""", "$xmlItem": null"""));
+        foreach (var bad in new[] { "1.5", "-1", "-1e30", "\"2\"", "null", "true" })
+            Assert.Contains("Shape at $limit: must be a non-negative integer", Assert.Throws<JazminValidationException>(() => Json($", \"$limit\": {bad}")).Message);
+    }
+
     [Fact]
     public void Xml_UsesElementsAndItemNames_AndOmitsNulls()
     {
