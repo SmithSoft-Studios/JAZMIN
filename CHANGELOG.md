@@ -61,6 +61,17 @@ its releases are under "Python package" headings.
   ms from dicts (four runs 671 to 693 ms) and 611 to 650 ms from tuples, 14.5 to 14.8 MB; making the rows alone,
   199 to 204 ms and 11.4 to 11.5 MB. Not written yet: keys and passwords, lists and objects, indexes, rows
   straight from pandas or Arrow. Not in a Python release yet. No file-format change, no new dependency.
+- **Python package: lists and objects are written** (#337; spec 5.4). A column given to `jazmin.Writer` or
+  `jazmin.write` may be of type `list` (with its `item`, whose name may be left out) or `object` (with its
+  `fields`), as `reader.columns` gives them, so a table with such columns that was read can be written again. A
+  list's value is a list or a tuple; an object's is a dict by its fields' names (a field left out is null, a name
+  it has not is refused). A value that does not fit names where (`Column 'head.at.codes[]' is int: a value of
+  type str cannot be written to it`), and its row is not written. Before, such a column was
+  `JazminUnsupportedError`. 200,000 rows of an id and a list of up to three dicts, five runs: 480 to 502 ms and
+  14.2 to 14.5 MB, of which making the rows is 135 to 141 ms; the file holds the same rows as the core's from
+  Rust (1.73 MB; the JavaScript library read both, 0 rows differ). The same rows in a `json` column: 584 to
+  605 ms, 2.16 MB. Rows of scalar columns take what they did (tuples 607 to 631 ms, dicts 672 to 703 ms; 611 to
+  650 and 671 to 693 ms when the writer was added). Not in a Python release yet. No file-format change.
 - **Rust core: lists and objects are written** (#337; spec 5.4). A column of a `Writer` may be a list (with its
   item) or an object (with its fields), to 64 levels below the column; their values are `Value::List` and
   `Value::Object`. Each part is kept in a stream of its own, encoded as a column of its type is, and the

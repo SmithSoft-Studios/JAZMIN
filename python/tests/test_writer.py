@@ -237,8 +237,6 @@ class Columns(Folder):
         refused(jazmin.JazminValidationError, "'nulable'", [{"name": "a", "type": "int", "nulable": False}])
         refused(jazmin.JazminValidationError, "name", [{"type": "int"}])
         refused(jazmin.JazminValidationError, "type", [{"name": "a"}])
-        refused(jazmin.JazminUnsupportedError, "list", [{"name": "tags", "type": "list", "item": {"name": "item", "type": "string"}}])
-        refused(jazmin.JazminUnsupportedError, "object", [{"name": "o", "type": "object", "fields": [{"name": "a", "type": "int"}]}])
         refused(TypeError, "dict", ["id"])
         refused(TypeError, "nullable", [{"name": "a", "type": "int", "nullable": "no"}])
         refused(jazmin.JazminValidationError, "attributes", [{"name": "a", "type": "int", "attributes": [1]}])
@@ -318,6 +316,138 @@ class Ending(Folder):
             self.assertIn("written.jzm", repr(writer))
         with self.assertRaises(TypeError):
             jazmin.Writer(b"bytes", COLUMNS)
+
+
+NESTED = FIXTURES / "js-nested.jzm"
+NESTED_COLUMNS = [
+    {"name": "id", "type": "int", "nullable": False},
+    {"name": "tags", "type": "list", "item": {"name": "item", "type": "string", "nullable": False}},
+    {"name": "grid", "type": "list", "item": {"type": "list", "item": {"type": "float"}}},
+    {
+        "name": "head",
+        "type": "object",
+        "fields": [
+            {"name": "name", "type": "string", "nullable": False},
+            {"name": "pay", "type": "decimal"},
+            {"name": "since", "type": "datetime"},
+            {"name": "raw", "type": "binary"},
+            {"name": "more", "type": "json"},
+            {
+                "name": "at",
+                "type": "object",
+                "fields": [{"name": "city", "type": "string"}, {"name": "codes", "type": "list", "item": {"type": "int"}}],
+            },
+        ],
+    },
+]
+
+
+def nested_row(i):
+    head = None
+    if i % 11:
+        head = {
+            "name": f"Person {i} Zoë 👋",
+            "pay": None if i % 5 == 0 else Decimal(f"{i * 3}.{i % 100:02d}"),
+            "since": None if i % 4 == 0 else datetime(2015, 1, 1, tzinfo=UTC) + timedelta(days=i),
+            "raw": None if i % 9 == 0 else bytes([i % 256]) * (i % 4),
+            "more": None if i % 8 == 0 else {"n": i, "l": [1, None]},
+            "at": None if i % 3 == 0 else {"city": ["Durban", "Paarl", None][i % 3], "codes": None if i % 10 == 1 else [None if k == 1 else k - 2 for k in range(i % 4)]},
+        }
+    grid = None if i % 7 == 0 else [None if (i + r) % 4 == 0 else [None if c == 2 else c / 4 for c in range(r + 1)] for r in range(i % 3)]
+    return {"id": i, "tags": None if i % 13 == 0 else [f"t{k}" for k in range(i % 5)], "grid": grid, "head": head}
+
+
+class Nested(Folder):
+    def test_lists_and_objects_come_back_as_they_were_written(self):
+        rows = [nested_row(i) for i in range(200)]
+        self.assertEqual(jazmin.write(self.path, NESTED_COLUMNS, rows, chunk_rows=32), 200)
+        self.assertEqual(self.read(), rows)
+        with jazmin.open(self.path) as reader:
+            # An item with no name is called "item"; what is left out of a column is as the reader gives it.
+            self.assertEqual(reader.columns[1], {"name": "tags", "type": "list", "nullable": True, "item": {"name": "item", "type": "string", "nullable": False}})
+            self.assertEqual(reader.columns[2]["item"]["item"], {"name": "item", "type": "float", "nullable": True})
+            self.assertEqual([f["name"] for f in reader.columns[3]["fields"]], ["name", "pay", "since", "raw", "more", "at"])
+            self.assertEqual(reader.count({"id": {"gte": 190}}), 10)
+
+    def test_a_list_may_be_a_tuple_and_a_field_left_out_is_null(self):
+        with jazmin.Writer(self.path, NESTED_COLUMNS) as writer:
+            writer.write_row({"id": 1, "tags": ("a", "b"), "grid": ((1.0, 2), [], None), "head": {"name": "Ann"}})
+            writer.write_row((2, [], None, {"name": "Bob", "at": {"codes": (1, None)}}))
+        empty = {"pay": None, "since": None, "raw": None, "more": None, "at": None}
+        self.assertEqual(
+            self.read(),
+            [
+                {"id": 1, "tags": ["a", "b"], "grid": [[1.0, 2.0], [], None], "head": {"name": "Ann", **empty}},
+                {"id": 2, "tags": [], "grid": None, "head": {"name": "Bob", **empty, "at": {"city": None, "codes": [1, None]}}},
+            ],
+        )
+
+    def test_a_nested_file_read_and_written_again_is_the_same_table(self):
+        with jazmin.open(NESTED) as source:
+            columns, rows = source.columns, list(source)
+        self.assertEqual(jazmin.write(self.path, columns, rows, chunk_rows=16), len(rows))
+        import json
+
+        filters = json.loads((FIXTURES / "nested-filters.json").read_text(encoding="utf-8"))
+        with jazmin.open(self.path) as copy:
+            self.assertEqual(copy.columns, columns)
+            self.assertEqual(list(copy), rows)
+            self.assertEqual(copy.verify()["checked_by"], "checksum")
+            for item in filters:
+                self.assertEqual([r["id"] for r in copy.find(item["filter"])], item["ids"], item["filter"])
+
+    def test_a_value_that_is_not_as_its_column_says_names_where(self):
+        good = {"id": 1, "tags": ["a"], "grid": [[1.5]], "head": {"name": "Ann", "at": {"city": "Paarl", "codes": [1]}}}
+        with jazmin.Writer(self.path, NESTED_COLUMNS) as writer:
+
+            def refused(error, message, **changed):
+                with self.assertRaisesRegex(error, message):
+                    writer.write_row({**good, **changed})
+
+            refused(jazmin.JazminValidationError, r"Column 'tags' is list: a value of type str", tags="a")
+            refused(jazmin.JazminValidationError, r"Column 'tags' is list: a value of type dict", tags={"a": 1})
+            refused(jazmin.JazminValidationError, r"Column 'tags\[\]' is string: a value of type int", tags=["a", 1])
+            refused(jazmin.JazminValidationError, r"Column 'tags\[\]': null", tags=["a", None])
+            refused(jazmin.JazminValidationError, r"Column 'grid\[\]\[\]' is float: a value of type str", grid=[[1.0], [2.0, "x"]])
+            refused(jazmin.JazminValidationError, r"Column 'grid\[\]\[\]' is float: a value of type bool", grid=[[True]])
+            refused(jazmin.JazminValidationError, r"Column 'head' is object: a value of type list", head=["Ann"])
+            refused(jazmin.JazminValidationError, r"Column 'head' has no field 'nmae'", head={"name": "Ann", "nmae": "x"})
+            refused(jazmin.JazminValidationError, r"Column 'head' has no field 1", head={"name": "Ann", 1: "x"})
+            refused(jazmin.JazminValidationError, r"Column 'head.name': null", head={"pay": 1})
+            refused(jazmin.JazminValidationError, r"Column 'head.since': a datetime must have a time zone", head={"name": "Ann", "since": datetime(2015, 1, 1)})
+            refused(jazmin.JazminValidationError, r"Column 'head.pay'.*not a decimal", head={"name": "Ann", "pay": "1e5"})
+            refused(jazmin.JazminValidationError, r"Column 'head.more': .*set", head={"name": "Ann", "more": {1, 2}})
+            refused(jazmin.JazminValidationError, r"Column 'head.at.codes\[\]' is int: a value of type str", head={"name": "Ann", "at": {"codes": [1, "2"]}})
+            refused(jazmin.JazminValidationError, r"Column 'head.at.codes\[\]': .*64 bits", head={"name": "Ann", "at": {"codes": [2**70]}})
+            # A row that was refused is not in the file, nor is any part of it.
+            self.assertEqual(writer.row_count, 0)
+            writer.write_row(good)
+        self.assertEqual([r["id"] for r in self.read()], [1])
+
+    def test_columns_of_lists_and_objects_that_are_not_whole_are_refused(self):
+        def refused(error, message, column):
+            with self.assertRaisesRegex(error, message):
+                jazmin.Writer(self.path, [column])
+            self.assertFalse(self.path.exists())
+
+        item = {"type": "int"}
+        refused(jazmin.JazminValidationError, "Column 'a': a list needs its item", {"name": "a", "type": "list"})
+        refused(jazmin.JazminValidationError, "Column 'a': an object needs at least one field", {"name": "a", "type": "object"})
+        refused(jazmin.JazminValidationError, "Column 'a': an object needs at least one field", {"name": "a", "type": "object", "fields": []})
+        refused(jazmin.JazminValidationError, "only a list has an item", {"name": "a", "type": "int", "item": item})
+        refused(jazmin.JazminValidationError, "only an object has fields", {"name": "a", "type": "string", "fields": [{"name": "x", "type": "int"}]})
+        refused(jazmin.JazminValidationError, "'a.x'", {"name": "a", "type": "object", "fields": [{"name": "x", "type": "int"}, {"name": "x", "type": "int"}]})
+        refused(jazmin.JazminValidationError, "name", {"name": "a", "type": "object", "fields": [{"type": "int"}]})
+        refused(jazmin.JazminValidationError, "'integer'", {"name": "a", "type": "list", "item": {"type": "integer"}})
+        refused(jazmin.JazminValidationError, "'a\\[\\].x': a list needs its item", {"name": "a", "type": "list", "item": {"type": "object", "fields": [{"name": "x", "type": "list"}]}})
+        refused(TypeError, "item", {"name": "a", "type": "list", "item": "int"})
+        refused(TypeError, "fields", {"name": "a", "type": "object", "fields": {"name": "x", "type": "int"}})
+        refused(TypeError, "dict", {"name": "a", "type": "object", "fields": ["x"]})
+        deep = item
+        for _ in range(64):
+            deep = {"type": "list", "item": deep}
+        jazmin.Writer(self.path, [{"name": "a", **deep}]).abort()
+        refused(jazmin.JazminValidationError, "64 levels", {"name": "a", "type": "list", "item": deep})
 
 
 if __name__ == "__main__":

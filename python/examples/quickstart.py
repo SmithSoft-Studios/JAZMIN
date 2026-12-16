@@ -150,10 +150,13 @@ with tempfile.TemporaryDirectory() as folder:
         {"name": "name", "type": "string"},
         {"name": "paid", "type": "decimal", "description": "What was paid"},
         {"name": "at", "type": "datetime"},
+        # A list of objects: stored by field, so a filter on a field inside passes over chunks.
+        {"name": "lines", "type": "list", "item": {"type": "object", "fields": [{"name": "what", "type": "string"}, {"name": "qty", "type": "int"}]}},
     ]
     with jazmin.Writer(Path(folder) / "payments.jzm", columns, metadata={"title": "Payments"}) as writer:
-        writer.write_row({"id": 1, "name": "Thandi", "paid": Decimal("120.50"), "at": datetime(2026, 1, 5, 9, 30, tzinfo=timezone.utc)})
-        writer.write_row((2, None, Decimal("80.00"), None))
+        writer.write_row({"id": 1, "name": "Thandi", "paid": Decimal("120.50"), "at": datetime(2026, 1, 5, 9, 30, tzinfo=timezone.utc),
+                          "lines": [{"what": "paper", "qty": 2}, {"what": "ink"}]})
+        writer.write_row((2, None, Decimal("80.00"), None, []))
         try:
             writer.write_row({"id": "three"})
         except jazmin.JazminValidationError as error:
@@ -161,6 +164,7 @@ with tempfile.TemporaryDirectory() as folder:
         print("   rows written:", writer.row_count)
     with jazmin.open(Path(folder) / "payments.jzm") as reader:
         print("   read back:", list(reader), reader.metadata, reader.verify()["checked_by"])
+        print("   paid for ink:", [row["id"] for row in reader.find({"lines": {"any": {"what": "ink"}}})])
     with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
         copied = jazmin.write(Path(folder) / "copy.jzm", reader.columns, reader, metadata=reader.metadata)
     with jazmin.open(Path(folder) / "copy.jzm") as copy:
