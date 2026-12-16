@@ -1,6 +1,6 @@
 # jazmin (Python)
 
-A reader for [JAZMIN](https://jazmin.smithsoft.co.za/) files: a compact, indexed, optionally encrypted file format
+A reader, and the start of a writer, for [JAZMIN](https://jazmin.smithsoft.co.za/) files: a compact, indexed, optionally encrypted file format
 for tables of data.
 
 ```python
@@ -12,8 +12,12 @@ with jazmin.open("customers.jzm") as reader:
 ```
 
 **It reads.** It opens files with no key, files encrypted with a key or a password, and (since version 0.2.0) files
-shared with access keys and embedded files. It does not write files yet. A filter reads only the parts of the table that the
+shared with access keys and embedded files. A filter reads only the parts of the table that the
 file's statistics and indexes say may hold its rows.
+
+**It writes plain files** (not in a release yet): a file with no key, of one table of scalar columns, from rows that
+are dicts or tuples ([Writing](#writing)). Keys and passwords, lists and objects, and indexes are not written yet:
+use the JavaScript or .NET library for those.
 
 ## Install
 
@@ -139,6 +143,58 @@ Python: `{"country": "ZA"}`, `{"score": {"gte": 50, "lt": 90}}`, `{"name": {"ico
 
 **One limit:** the format holds dates further from today than Python's `datetime` does (years 1 to 9999). Reading
 such a value raises `OverflowError`, which names the column and the value.
+
+### Writing
+
+Not in a release yet (after 0.2.0).
+
+```python
+import jazmin
+from datetime import datetime, timezone
+from decimal import Decimal
+
+columns = [
+    {"name": "id", "type": "int", "nullable": False},
+    {"name": "name", "type": "string"},
+    {"name": "paid", "type": "decimal", "description": "What was paid"},
+    {"name": "at", "type": "datetime"},
+]
+
+with jazmin.Writer("payments.jzm", columns, metadata={"title": "Payments"}) as writer:
+    writer.write_row({"id": 1, "name": "Thandi", "paid": Decimal("120.50"), "at": datetime.now(timezone.utc)})
+    writer.write_row((2, None, Decimal("80.00"), None))      # or values in the order of the columns
+    writer.write_rows(rows_from_somewhere())                 # any iterable, read a row at a time
+
+jazmin.write("copy.jzm", columns, rows)                      # the same in one call: gives the number of rows
+```
+
+- **A column** is a dict, as `reader.columns` gives it, so a table that was read can be written again:
+  `jazmin.write("copy.jzm", reader.columns, reader, metadata=reader.metadata)`. Its `type` is `bool`, `int`,
+  `float`, `decimal`, `string`, `datetime`, `binary` or `json`; `nullable` is `True` when left out.
+- **A row** is a dict by the columns' names, or a list or tuple in their order. A name left out of a dict is null; a
+  name the table has not is refused.
+- **A value** must be of its column's Python type, the same types that reading gives (see [Types](#types)):
+  nothing is converted that could lose something. An `int` is also taken in a `float` or a `decimal` column, and
+  text of digits in a `decimal` column; a `bool` is not a number; a `float` is not a decimal. A `datetime` must have
+  a time zone, and is kept to the millisecond (what is less is cut off). A `json` value is what `json.dumps`
+  takes. A row that is refused (`JazminValidationError`, which names the column) is not written, and the writer
+  goes on.
+- **In a `with` block** the file is finished when the block ends, and removed if the block fails. Without one, call
+  `finish()`: a file that was not finished is not a JAZMIN file. `abort()` gives the file up and removes it.
+  `jazmin.write` leaves no file when a row is refused or the rows fail.
+- **Memory:** rows are held until a chunk is full (`chunk_rows`, 4,096, or about `chunk_bytes`, 1 MB), so one
+  chunk is in memory however many rows are written.
+- **Options:** `codec="none"` writes without compression; `level` is 0 (fastest) to 10 (smallest), 6 when not given.
+- **Not yet:** keys and passwords, access-controlled files, lists and objects (`JazminUnsupportedError`), indexes,
+  a sort order, several tables, embedded files, appends; rows straight from a pandas DataFrame or an Arrow table
+  (numpy values are not Python values, and are refused). A writer is for one thread at a time.
+
+Measured (in Docker on one machine, five runs, a new process each): 200,000 rows of 9 columns, one of each scalar
+type and a json column, written from a generator of dicts in 671 to 1,135 ms (four of the five runs 671 to 693
+ms) and from tuples in 611 to 650 ms, with 14.5 to 14.8 MB of memory; making the same rows and throwing them away
+took 199 to 204 ms and 11.4 to 11.5 MB. The file is the one the core writes from Rust (2.82 MB). By type,
+200,000 values of one column, rows made beforehand: int 13 to 56 ms, bool 11 to 14, binary 14 to 18, float 24 to
+34, string 40 to 44, datetime 49 to 55, decimal 68 to 77, json 111 to 118.
 
 ### Errors
 

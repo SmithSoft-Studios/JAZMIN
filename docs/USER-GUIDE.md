@@ -5984,7 +5984,8 @@ Up to 1.8.0, a file without a publisher signature showed no bar at all.
 ## 27. Python guide (reading)
 
 The Python package reads JAZMIN files: every row, the rows a filter selects, a count, one row by its number, and a
-whole-file check. **It does not write files yet:** write them with the JavaScript or .NET library. Since version 0.2.0
+whole-file check. **It writes plain files only** (section 27.7, not in a release yet): for keys, passwords, shared
+files, lists and objects, and indexes, write with the JavaScript or .NET library. Since version 0.2.0
 it reads files shared with access keys (section 15), which 0.1.0 refuses with `JazminUnsupportedError`, and lists
 and reads embedded files (section 19); both are below. It has no calls yet
 for locked files (section 19.6), package settings and export shapes, or publisher signatures (section 26).
@@ -6312,9 +6313,52 @@ started with. A key that was not granted a masked column sees nothing of it.
 
 The `Jazmin...Error` classes are all `jazmin.JazminError`. A key or a password is never part of a message.
 
-### 27.7 Good to know
+### 27.7 Writing a file
 
-- **Threads:** one reader can be used from several threads; reading does not hold Python's lock.
+Not in a release yet (after 0.2.0). The package writes a file with no key, of one table whose columns are scalars.
+
+```python
+import jazmin
+from datetime import datetime, timezone
+from decimal import Decimal
+
+columns = [
+    {"name": "id", "type": "int", "nullable": False},
+    {"name": "name", "type": "string"},
+    {"name": "paid", "type": "decimal", "description": "What was paid"},
+    {"name": "at", "type": "datetime"},
+]
+
+with jazmin.Writer("payments.jzm", columns, metadata={"title": "Payments"}) as writer:
+    writer.write_row({"id": 1, "name": "Thandi", "paid": Decimal("120.50"), "at": datetime.now(timezone.utc)})
+    writer.write_row((2, None, Decimal("80.00"), None))      # or values in the order of the columns
+    writer.write_rows(rows_from_somewhere())                 # any iterable, read a row at a time
+
+jazmin.write("copy.jzm", columns, rows)                      # the same in one call: gives the number of rows
+```
+
+- A column is a dict, as `reader.columns` gives it: `name`, `type` (`bool`, `int`, `float`, `decimal`, `string`,
+  `datetime`, `binary` or `json`), and when wanted `nullable` (`True` when left out), `description` and
+  `attributes`. So a table that was read can be written again:
+  `jazmin.write("copy.jzm", reader.columns, reader, metadata=reader.metadata)`.
+- A row is a dict by the columns' names (a name left out is null; a name the table has not is refused), or a list
+  or tuple of values in the order of the columns.
+- A value must be of its column's Python type, the types of section 27.4. An `int` is also taken in a `float` or
+  a `decimal` column, and text of digits in a `decimal` column; a `bool` is not a number and a `float` is not a
+  decimal. A `datetime` must have a time zone and is kept to the millisecond. A `json` value is what `json.dumps`
+  takes. A row that is refused (`JazminValidationError`, naming the column) is not written, and the writer goes on.
+- In a `with` block the file is finished when the block ends, and removed if the block fails. Without one, call
+  `finish()`: a file that was not finished is not a JAZMIN file. `abort()` removes it. `jazmin.write` leaves no
+  file when a row is refused or the rows fail.
+- One chunk of rows is in memory (`chunk_rows`, 4,096, or about `chunk_bytes`, 1 MB), however many are written.
+  `codec="none"` writes without compression; `level` is 0 (fastest) to 10 (smallest).
+- Not yet: keys and passwords, access-controlled files, lists and objects, indexes, a sort order, several tables,
+  embedded files, appends, and rows straight from pandas or Arrow.
+
+### 27.8 Good to know
+
+- **Threads:** one reader can be used from several threads; reading does not hold Python's lock. A writer is for
+  one thread at a time.
 - **Versions:** the Python package has its own version numbers (0.1.0 is the first), separate from the JavaScript
   and .NET libraries'. All of them read file format 1.0.
 - **Measured speed and memory** are in [python/README.md](../python/README.md), with how they were measured.

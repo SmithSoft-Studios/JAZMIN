@@ -6,7 +6,9 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
+use std::io::BufWriter;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use pyo3::exceptions::{PyImportError, PyOverflowError, PyTypeError, PyValueError};
@@ -14,7 +16,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
 use ::jazmin as core;
-use core::{AccessState, Column, Cursor, Json, OpenOptions, Query, ShapeOptions, Table, Type, Value};
+use core::{AccessState, Codec, Column, Cursor, Json, OpenOptions, Query, ShapeOptions, Table, Type, Value, WriteOptions};
 
 pyo3::create_exception!(
     jazmin,
@@ -967,6 +969,505 @@ fn open(
     })
 }
 
+/// How deep a `json` value may be nested to be written.
+const MAX_JSON_DEPTH: usize = 100;
+
+/// A Python value as JSON, for a `json` column, a column's attributes or a file's metadata: what `json.dumps` takes
+/// (None, bool, int, float, str, list, tuple, and dict with text for names), and no number that JSON has not.
+fn json_of(value: &Bound<'_, PyAny>, depth: usize) -> Result<Json, String> {
+    let failed = |error: PyErr| error.to_string();
+    if depth > MAX_JSON_DEPTH {
+        return Err(format!("the value is nested too deep (more than {MAX_JSON_DEPTH} levels)"));
+    }
+    if value.is_none() {
+        return Ok(Json::Null);
+    }
+    if let Ok(b) = value.cast::<PyBool>() {
+        return Ok(Json::Bool(b.is_true()));
+    }
+    if value.is_instance_of::<PyInt>() {
+        return Ok(Json::Number(value.str().map_err(failed)?.to_string()));
+    }
+    if let Ok(f) = value.cast::<PyFloat>() {
+        let f = f.value();
+        return if f.is_finite() {
+            Ok(Json::Number(format!("{f:?}")))
+        } else {
+            Err("JSON has no NaN and no infinity".into())
+        };
+    }
+    if let Ok(text) = value.cast::<PyString>() {
+        return Ok(Json::String(text.to_cow().map_err(failed)?.into_owned()));
+    }
+    if let Ok(members) = value.cast::<PyDict>() {
+        let mut out = Vec::with_capacity(members.len());
+        for (name, member) in members.iter() {
+            let name = name.cast::<PyString>().map_err(|_| "the names in a JSON object must be text".to_string())?;
+            out.push((name.to_cow().map_err(failed)?.into_owned(), json_of(&member, depth + 1)?));
+        }
+        return Ok(Json::Object(out));
+    }
+    if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
+        let mut out = Vec::new();
+        for item in value.try_iter().map_err(failed)? {
+            out.push(json_of(&item.map_err(failed)?, depth + 1)?);
+        }
+        return Ok(Json::Array(out));
+    }
+    let name = value.get_type().name().map_err(failed)?;
+    Err(format!("a value of type {name} is not JSON"))
+}
+
+/// A column to write, from a dict as `Reader.columns` gives one: `name`, `type`, and when wanted `nullable` (True
+/// when left out), `description` and `attributes`. A name the library does not know is refused, not passed over:
+/// it is most often a mistyped one.
+fn column_of(given: &Bound<'_, PyAny>) -> PyResult<Column> {
+    let given = given
+        .cast::<PyDict>()
+        .map_err(|_| PyTypeError::new_err("A column is a dict, for example {'name': 'id', 'type': 'int', 'nullable': False}"))?;
+    let mut column = Column {
+        name: String::new(),
+        column_type: Type::Int,
+        nullable: true,
+        description: None,
+        attributes: None,
+        item: None,
+        fields: Vec::new(),
+    };
+    let (mut named, mut typed) = (false, false);
+    for (member, value) in given.iter() {
+        let member = member.cast::<PyString>().map_err(|_| invalid("The names in a column's dict must be text"))?;
+        let member = member.to_cow()?;
+        let text = |what: &str| {
+            value
+                .extract::<String>()
+                .map_err(|_| PyTypeError::new_err(format!("A column's {what} is text")))
+        };
+        match &*member {
+            "name" => {
+                column.name = text("name")?;
+                named = true;
+            }
+            "type" => {
+                let name = text("type")?;
+                let types = [
+                    Type::Bool,
+                    Type::Int,
+                    Type::Float,
+                    Type::Decimal,
+                    Type::String,
+                    Type::DateTime,
+                    Type::Binary,
+                    Type::Json,
+                    Type::List,
+                    Type::Object,
+                ];
+                column.column_type = types.into_iter().find(|known| known.name() == name).ok_or_else(|| {
+                    invalid(format!(
+                        "'{name}' is not a column type: bool, int, float, decimal, string, datetime, binary or json"
+                    ))
+                })?;
+                typed = true;
+            }
+            "nullable" => {
+                column.nullable = value
+                    .cast::<PyBool>()
+                    .map_err(|_| PyTypeError::new_err("A column's nullable is True or False"))?
+                    .is_true();
+            }
+            "description" if value.is_none() => {}
+            "description" => column.description = Some(text("description")?),
+            "attributes" if value.is_none() => {}
+            "attributes" => {
+                column.attributes = Some(json_of(&value, 0).map_err(|why| invalid(format!("A column's attributes: {why}")))?);
+            }
+            // A list's item and an object's fields: the core says that it does not write these yet.
+            "item" | "fields" => {}
+            other => {
+                return Err(invalid(format!(
+                    "'{other}' is not part of a column: name, type, nullable, description, attributes"
+                )))
+            }
+        }
+    }
+    if !named {
+        return Err(invalid("A column needs a name"));
+    }
+    if !typed {
+        return Err(invalid(format!("Column '{}' needs a type", column.name)));
+    }
+    Ok(column)
+}
+
+/// A file being written, or what became of it.
+enum Writing {
+    Open(Box<core::Writer<BufWriter<std::fs::File>>>),
+    Finished,
+    Aborted,
+}
+
+/// Writes a file of one table, a row at a time.
+///
+/// `file` is the path of the file to make (one that is there is replaced). `columns` is a list of dicts, as
+/// `Reader.columns` gives them: `name`, `type` (bool, int, float, decimal, string, datetime, binary or json), and
+/// when wanted `nullable` (True when left out), `description` and `attributes`. `metadata` is a dict kept in the
+/// file. Rows are held until a chunk is full (`chunk_rows`, or about `chunk_bytes`), so a file of any size is
+/// written with one chunk in memory. `codec` is "deflate" or "none"; `level` is 0 (fastest) to 10 (smallest).
+///
+/// Use it in a `with` block: the file is finished when the block ends, and removed if the block fails. Without
+/// one, call `finish()`: a file that was not finished is not a JAZMIN file.
+///
+/// This version writes files with no key, whose columns are scalars.
+#[pyclass(module = "jazmin")]
+struct Writer {
+    state: Mutex<Writing>,
+    path: PathBuf,
+    columns: Vec<Column>,
+    /// The columns' names as Python text, to look up in a row that is a dict.
+    names: Vec<Py<PyString>>,
+    rows: AtomicU64,
+    decimal: Py<PyAny>,
+    datetime: Py<PyAny>,
+    epoch: Py<PyAny>,
+}
+
+impl Writer {
+    /// A Python value as the value of a column: only the Python type of that column's type, and for some a
+    /// second that loses nothing (an `int` in a float or a decimal column, text of digits in a decimal column).
+    fn value(&self, py: Python<'_>, column: &Column, value: &Bound<'_, PyAny>) -> PyResult<Value> {
+        if value.is_none() {
+            return Ok(Value::Null);
+        }
+        let unfit = || -> PyErr {
+            let given = value.get_type().name().map(|name| name.to_string()).unwrap_or_default();
+            invalid(format!(
+                "Column '{}' is {}: a value of type {given} cannot be written to it",
+                column.name,
+                column.column_type.name()
+            ))
+        };
+        let is_bool = value.is_instance_of::<PyBool>();
+        Ok(match column.column_type {
+            Type::Bool => Value::Bool(value.cast::<PyBool>().map_err(|_| unfit())?.is_true()),
+            Type::Int if !is_bool && value.is_instance_of::<PyInt>() => Value::Int(
+                value
+                    .extract::<i64>()
+                    .map_err(|_| invalid(format!("Column '{}': {value} does not fit in 64 bits", column.name)))?,
+            ),
+            Type::Float if !is_bool => match value.cast::<PyFloat>() {
+                Ok(f) => Value::Float(f.value()),
+                Err(_) if value.is_instance_of::<PyInt>() => Value::Float(
+                    value
+                        .extract::<f64>()
+                        .map_err(|_| invalid(format!("Column '{}': {value} is too large for a float", column.name)))?,
+                ),
+                Err(_) => return Err(unfit()),
+            },
+            Type::Decimal if !is_bool => {
+                if let Ok(text) = value.cast::<PyString>() {
+                    Value::Decimal(text.to_cow()?.into_owned())
+                } else if value.is_instance_of::<PyInt>() {
+                    Value::Decimal(value.str()?.to_string())
+                } else if value.is_instance(self.decimal.bind(py))? {
+                    // Its digits with no exponent: as str() gives them, which is quicker, unless that has one. What is
+                    // not a number (NaN, Infinity) is refused by the core.
+                    let text = value.str()?;
+                    let text = text.to_cow()?;
+                    if text.contains(['E', 'e']) {
+                        Value::Decimal(value.call_method1("__format__", ("f",))?.extract()?)
+                    } else {
+                        Value::Decimal(text.into_owned())
+                    }
+                } else {
+                    return Err(unfit());
+                }
+            }
+            Type::String => Value::String(value.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned()),
+            Type::DateTime => {
+                if !value.is_instance(self.datetime.bind(py))? {
+                    return Err(unfit());
+                }
+                if value.call_method0("utcoffset")?.is_none() {
+                    return Err(invalid(format!(
+                        "Column '{}': a datetime must have a time zone (for example tzinfo=timezone.utc)",
+                        column.name
+                    )));
+                }
+                // Whole numbers only: the milliseconds since 1970, and what is less than one is cut off.
+                let since = value.sub(self.epoch.bind(py))?;
+                let part = |name: &str| since.getattr(name)?.extract::<i64>();
+                Value::DateTime(part("days")? * 86_400_000 + part("seconds")? * 1000 + part("microseconds")? / 1000)
+            }
+            Type::Binary => {
+                if let Ok(bytes) = value.cast::<PyBytes>() {
+                    Value::Binary(bytes.as_bytes().to_vec())
+                } else if let Ok(bytes) = value.cast::<PyByteArray>() {
+                    Value::Binary(bytes.to_vec())
+                } else {
+                    return Err(unfit());
+                }
+            }
+            Type::Json => Value::Json(json_of(value, 0).map_err(|why| invalid(format!("Column '{}': {why}", column.name)))?),
+            _ => return Err(unfit()),
+        })
+    }
+
+    /// A row from Python: a dict by the columns' names (a name left out is null, a name the table has not is
+    /// refused), or a list or tuple of values in the order of the columns.
+    fn row(&self, py: Python<'_>, row: &Bound<'_, PyAny>) -> PyResult<Vec<Value>> {
+        let mut values = Vec::with_capacity(self.columns.len());
+        if let Ok(by_name) = row.cast::<PyDict>() {
+            let mut found = 0;
+            for (column, name) in self.columns.iter().zip(&self.names) {
+                match by_name.get_item(name.bind(py))? {
+                    Some(value) => {
+                        found += 1;
+                        values.push(self.value(py, column, &value)?);
+                    }
+                    None => values.push(Value::Null),
+                }
+            }
+            if found != by_name.len() {
+                for name in by_name.keys() {
+                    let known = match name.cast::<PyString>() {
+                        Ok(name) => self.columns.iter().any(|column| *column.name == *name.to_cow().unwrap_or_default()),
+                        Err(_) => false,
+                    };
+                    if !known {
+                        return Err(invalid(format!("The table has no column {}", name.repr()?)));
+                    }
+                }
+            }
+        } else if row.is_instance_of::<PyList>() || row.is_instance_of::<PyTuple>() {
+            let given = row.len()?;
+            if given != self.columns.len() {
+                return Err(invalid(format!("A row has {given} values and the table {} columns", self.columns.len())));
+            }
+            for (column, value) in self.columns.iter().zip(row.try_iter()?) {
+                values.push(self.value(py, column, &value?)?);
+            }
+        } else {
+            return Err(PyTypeError::new_err(
+                "A row is a dict by the columns' names, or a list or tuple of values in the order of the columns",
+            ));
+        }
+        Ok(values)
+    }
+
+    fn write(&self, py: Python<'_>, row: &Bound<'_, PyAny>) -> PyResult<()> {
+        let values = self.row(py, row)?;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let Writing::Open(writer) = &mut *state else {
+            return Err(PyValueError::new_err("The writer is closed"));
+        };
+        writer.write_row(values).map_err(raise)?;
+        self.rows.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn open(&self) -> PyResult<()> {
+        match &*self.state.lock().unwrap_or_else(PoisonError::into_inner) {
+            Writing::Open(_) => Ok(()),
+            _ => Err(PyValueError::new_err("The writer is closed")),
+        }
+    }
+}
+
+#[pymethods]
+impl Writer {
+    #[new]
+    #[pyo3(signature = (file, columns, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        file: &Bound<'_, PyAny>,
+        columns: &Bound<'_, PyAny>,
+        metadata: Option<&Bound<'_, PyAny>>,
+        chunk_rows: usize,
+        chunk_bytes: usize,
+        codec: &str,
+        level: u8,
+    ) -> PyResult<Writer> {
+        let unfit = || PyTypeError::new_err("A writer takes the path of the file to make (str or os.PathLike)");
+        if file.is_instance_of::<PyBytes>() || file.is_instance_of::<PyByteArray>() {
+            return Err(unfit());
+        }
+        let path: PathBuf = file.extract().map_err(|_| unfit())?;
+        let columns = columns.try_iter()?.map(|column| column_of(&column?)).collect::<PyResult<Vec<Column>>>()?;
+        let options = WriteOptions {
+            chunk_rows,
+            chunk_bytes,
+            codec: match codec {
+                "deflate" => Codec::Deflate,
+                "none" => Codec::None,
+                other => return Err(invalid(format!("'{other}' is not a codec this version writes: deflate or none"))),
+            },
+            level,
+            metadata: match metadata {
+                Some(metadata) if !metadata.is_none() => Some(json_of(metadata, 0).map_err(|why| invalid(format!("The metadata: {why}")))?),
+                _ => None,
+            },
+            created: None,
+        };
+        if chunk_rows == 0 {
+            return Err(invalid("chunk_rows is at least 1"));
+        }
+        if level > 10 {
+            return Err(invalid("level is 0 (fastest) to 10 (smallest)"));
+        }
+        // What the core refuses, it refuses before a file is made: nothing is written to check it.
+        core::Writer::new(std::io::sink(), columns.clone(), &options).map_err(raise)?;
+        let out = BufWriter::new(std::fs::File::create(&path)?);
+        let writer = match core::Writer::new(out, columns.clone(), &options) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let _ = std::fs::remove_file(&path);
+                return Err(raise(error));
+            }
+        };
+        let datetime = py.import("datetime")?;
+        let utc = datetime.getattr("timezone")?.getattr("utc")?;
+        Ok(Writer {
+            state: Mutex::new(Writing::Open(Box::new(writer))),
+            path,
+            names: columns.iter().map(|column| PyString::new(py, &column.name).unbind()).collect(),
+            columns,
+            rows: AtomicU64::new(0),
+            decimal: py.import("decimal")?.getattr("Decimal")?.unbind(),
+            epoch: datetime.getattr("datetime")?.call1((1970, 1, 1, 0, 0, 0, 0, utc))?.unbind(),
+            datetime: datetime.getattr("datetime")?.unbind(),
+        })
+    }
+
+    /// The table's columns in order, each a dict as `Reader.columns` gives it.
+    #[getter]
+    fn columns<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let out = PyList::empty(py);
+        for column in &self.columns {
+            out.append(column_dict(py, column)?)?;
+        }
+        Ok(out)
+    }
+
+    /// How many rows have been written.
+    #[getter]
+    fn row_count(&self) -> u64 {
+        self.rows.load(Ordering::Relaxed)
+    }
+
+    /// Whether the file was finished, or given up.
+    #[getter]
+    fn closed(&self) -> bool {
+        self.open().is_err()
+    }
+
+    /// Writes one row: a dict by the columns' names (a name left out is null), or a list or tuple of values in the
+    /// order of the columns. A value must be of its column's Python type; a row that is refused is not written, and
+    /// the writer can go on.
+    fn write_row(&self, py: Python<'_>, row: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.write(py, row)
+    }
+
+    /// Writes every row of an iterable, and gives their number. It is read a row at a time, so it may be a
+    /// generator over more rows than fit in memory.
+    fn write_rows(&self, py: Python<'_>, rows: &Bound<'_, PyAny>) -> PyResult<u64> {
+        self.open()?;
+        let mut written = 0;
+        for row in rows.try_iter()? {
+            self.write(py, &row?)?;
+            written += 1;
+        }
+        Ok(written)
+    }
+
+    /// Finishes the file: what is left of the rows, then the lists that make it a JAZMIN file. Nothing more can
+    /// be written. Called again, it does nothing.
+    fn finish(&self, py: Python<'_>) -> PyResult<()> {
+        let writer = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            match std::mem::replace(&mut *state, Writing::Finished) {
+                Writing::Open(writer) => writer,
+                Writing::Finished => return Ok(()),
+                Writing::Aborted => {
+                    *state = Writing::Aborted;
+                    return Err(PyValueError::new_err("The writer is closed: the file was given up"));
+                }
+            }
+        };
+        // Other Python threads run while the last chunk is compressed and the file is written out.
+        let finished = py.detach(|| {
+            writer
+                .finish()
+                .and_then(|out| out.into_inner().map(drop).map_err(|error| core::Error::Io(error.into_error())))
+        });
+        if let Err(error) = finished {
+            *self.state.lock().unwrap_or_else(PoisonError::into_inner) = Writing::Aborted;
+            let _ = std::fs::remove_file(&self.path);
+            return Err(raise(error));
+        }
+        Ok(())
+    }
+
+    /// Gives the file up: it is closed and removed. A file that was finished stays. Called again, it does nothing.
+    fn abort(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(*state, Writing::Open(_)) {
+            *state = Writing::Aborted; // closes the file
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// The end of a `with` block: the file is finished, or given up when the block failed.
+    #[pyo3(signature = (error_type, _error, _traceback))]
+    fn __exit__(&self, py: Python<'_>, error_type: &Bound<'_, PyAny>, _error: &Bound<'_, PyAny>, _traceback: &Bound<'_, PyAny>) -> PyResult<bool> {
+        if error_type.is_none() {
+            if self.open().is_ok() {
+                self.finish(py)?;
+            }
+        } else {
+            self.abort();
+        }
+        Ok(false)
+    }
+
+    fn __repr__(&self) -> String {
+        let state = match &*self.state.lock().unwrap_or_else(PoisonError::into_inner) {
+            Writing::Open(_) => "",
+            Writing::Finished => ", finished",
+            Writing::Aborted => ", given up",
+        };
+        format!("<jazmin.Writer {:?}, {} rows{state}>", self.path, self.row_count())
+    }
+}
+
+/// Writes a file of one table from an iterable of rows, and gives their number. The arguments are those of
+/// `Writer`. If a row is refused, or the iterable fails, no file is left.
+#[pyfunction]
+#[pyo3(signature = (file, columns, rows, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6))]
+#[allow(clippy::too_many_arguments)]
+fn write(
+    py: Python<'_>,
+    file: &Bound<'_, PyAny>,
+    columns: &Bound<'_, PyAny>,
+    rows: &Bound<'_, PyAny>,
+    metadata: Option<&Bound<'_, PyAny>>,
+    chunk_rows: usize,
+    chunk_bytes: usize,
+    codec: &str,
+    level: u8,
+) -> PyResult<u64> {
+    let writer = Writer::new(py, file, columns, metadata, chunk_rows, chunk_bytes, codec, level)?;
+    let written = writer.write_rows(py, rows).and_then(|written| writer.finish(py).map(|_| written));
+    if written.is_err() {
+        writer.abort();
+    }
+    written
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
@@ -981,6 +1482,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("JazminFileLockedError", py.get_type::<JazminFileLockedError>())?;
     m.add_class::<Reader>()?;
     m.add_class::<Rows>()?;
+    m.add_class::<Writer>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
+    m.add_function(wrap_pyfunction!(write, m)?)?;
     Ok(())
 }

@@ -140,3 +140,28 @@ with jazmin.open(FIXTURES / "js-masks-access.jzm", key=SECRETS["bob"]) as reader
     reader.unlock("scores", password="see-scores")
     print("   columns after unlock:", [c["name"] for c in reader.columns])
     print("   score of row 155:", next(reader.find({"id": 155}))["score"])
+
+print("16. Write a file: rows as dicts or tuples, read back; a table that was read, written again")
+import tempfile
+
+with tempfile.TemporaryDirectory() as folder:
+    columns = [
+        {"name": "id", "type": "int", "nullable": False},
+        {"name": "name", "type": "string"},
+        {"name": "paid", "type": "decimal", "description": "What was paid"},
+        {"name": "at", "type": "datetime"},
+    ]
+    with jazmin.Writer(Path(folder) / "payments.jzm", columns, metadata={"title": "Payments"}) as writer:
+        writer.write_row({"id": 1, "name": "Thandi", "paid": Decimal("120.50"), "at": datetime(2026, 1, 5, 9, 30, tzinfo=timezone.utc)})
+        writer.write_row((2, None, Decimal("80.00"), None))
+        try:
+            writer.write_row({"id": "three"})
+        except jazmin.JazminValidationError as error:
+            print("   refused:", error)
+        print("   rows written:", writer.row_count)
+    with jazmin.open(Path(folder) / "payments.jzm") as reader:
+        print("   read back:", list(reader), reader.metadata, reader.verify()["checked_by"])
+    with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
+        copied = jazmin.write(Path(folder) / "copy.jzm", reader.columns, reader, metadata=reader.metadata)
+    with jazmin.open(Path(folder) / "copy.jzm") as copy:
+        print("   copied", copied, "rows; ZA with a score over 40:", copy.count({"country": "ZA", "score": {"gt": 40}}))
