@@ -2094,17 +2094,18 @@ impl Table {
     /// nested JSON, with lists, groups, sorts, limits and totals. The shape is checked before any row is read: a
     /// mistake is [`Error::Validation`] and names its place. A list without `$groupBy` or `$sort` is written as its
     /// rows are read; a sorted list holds its rows, and a grouped list its groups (and their rows, when the groups
-    /// have lists of their own). Links to other tables (`$from`) are [`Error::Unsupported`] for now.
+    /// have lists of their own). A link to another table of the file (`$from`) reads that table once, with the
+    /// same key, before the first row is written.
     pub fn write_shape_json(&self, shape: &Json, options: &ShapeOptions, out: &mut dyn std::io::Write) -> Result<()> {
-        // The columns the key sees of every table, for the check of a link.
-        let mut tables: Vec<(String, Vec<Column>)> = Vec::new();
+        // Every table of the file, opened with the same key, for a shape with links: the key's partitions and
+        // column groups apply to the linked rows too.
+        let mut tables: Vec<(String, Table)> = Vec::new();
         if crate::shape::has_link(shape) {
             for (index, table) in self.inner.header.tables.iter().enumerate() {
-                tables.push((table.name.clone(), Table::open(Arc::clone(&self.inner), index)?.columns));
+                tables.push((table.name.clone(), Table::open(Arc::clone(&self.inner), index)?));
             }
         }
-        let columns_of = |name: &str| tables.iter().find(|(table, _)| table == name).map(|(_, columns)| columns.as_slice());
-        crate::shape::write_json(self, &self.columns, &self.inner.metadata, shape, options, &columns_of, out)
+        crate::shape::write_json(self, &self.columns, &self.inner.metadata, shape, options, &tables, out)
     }
 
     /// The JSON an export shape gives for this table, as text: see [`Table::write_shape_json`].

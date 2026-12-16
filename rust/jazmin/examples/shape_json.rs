@@ -10,7 +10,8 @@
 //! The second argument is the shape as JSON, or the name of a shape saved in the file. A third argument is a filter
 //! (spec 9) that narrows the rows the shape is given. A file's key or password is taken from the environment
 //! (`JAZMIN_KEY`, `JAZMIN_PASSWORD`), so that it is not left in the shell's history. `JAZMIN_PRETTY=1` indents the
-//! output.
+//! output. `JAZMIN_TABLE` names the table a shape reads, in a file of several: the first one without it. A shape
+//! can link to the file's other tables (`$from`).
 //!
 //! Prints, to standard error, the bytes written, the time taken and, on Linux, the most memory the process held.
 
@@ -60,8 +61,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         bytes: 0,
     };
     match Json::parse(&shape) {
-        // The shape itself: it reads the file's first table, and is written as its rows are read.
-        Some(shape) => reader.table(None)?.write_shape_json(&shape, &shape_options, &mut out)?,
+        // The shape itself: it reads the table named, or the file's first, and is written as its rows are read.
+        Some(shape) => reader
+            .table(std::env::var("JAZMIN_TABLE").ok().as_deref())?
+            .write_shape_json(&shape, &shape_options, &mut out)?,
         // Not JSON: the name of a saved shape, which reads the table it was saved for.
         None => out.write_all(reader.saved_shape_json(&shape, &shape_options)?.as_bytes())?,
     }

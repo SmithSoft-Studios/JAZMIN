@@ -1,10 +1,12 @@
 //! Export shapes (spec 10.4): a template that turns a table's rows into nested JSON. A shape is checked against
 //! the columns a key sees before any row is read, and then run. A reader also uses the check to list the saved
-//! shapes its key can use (spec 6.8). Links to other tables (`$from`) are checked, and not run yet.
+//! shapes its key can use (spec 6.8). A link to another table (`$from`) reads that table once, with the same key.
 
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io::Write;
+use std::rc::Rc;
 
 use crate::decimal;
 use crate::error::{Error, Result};
@@ -79,11 +81,26 @@ enum Node {
     Column(usize),
     Literal(Json),
     Meta(String),
-    Object(Vec<(String, Node)>),
+    /// The members in the shape's order, each with its name as JSON text: it is written for every row.
+    Object(Vec<(Rc<str>, Node)>),
     Aggregate(Op, Option<usize>),
     List(Box<List>),
-    /// A link to another table, with its place in the shape: checked, not run yet.
-    Link(String),
+    Link(Box<Link>),
+}
+
+/// A link to another table: `{ "$from": table, "$on": { theirs: ours }, "$rows" or "$one": item, ... }`.
+struct Link {
+    /// The link's number in the shape: where a run keeps the linked table's rows.
+    id: usize,
+    table: String,
+    /// The pairs of `$on`: a column of the linked table, and the column of the row or set the link is written for.
+    on: Vec<(usize, usize)>,
+    /// `$filter`, as written: it narrows the linked rows as they are read.
+    filter: Option<Json>,
+    /// `$one`: the linked rows are one set, and the node is null when there are none.
+    one: bool,
+    /// The item and, with `$rows`, the list's options. Its columns are the linked table's.
+    list: List,
 }
 
 /// A table's columns: the table the shape reads, or one a link names. Names inside a link are the linked table's.
@@ -95,6 +112,8 @@ struct Scope<'a> {
 /// The check of one shape. `columns_of` gives the columns the key sees of a table, or `None` for no such table.
 struct Check<'a> {
     columns_of: &'a dyn Fn(&str) -> Option<&'a [Column]>,
+    /// How many links were found so far.
+    links: Cell<usize>,
 }
 
 /// Checks a shape against the columns a key sees, as spec 10.4 says: the first mistake is an
@@ -107,7 +126,11 @@ fn compile<'a>(columns: &'a [Column], shape: &Json, columns_of: &'a dyn Fn(&str)
     if shape.as_object().is_none() {
         return Err(fail("", "must be an object"));
     }
-    Check { columns_of }.node(&Scope { table: None, columns }, shape, "", false)
+    let check = Check {
+        columns_of,
+        links: Cell::new(0),
+    };
+    check.node(&Scope { table: None, columns }, shape, "", false)
 }
 
 /// The saved shapes a key can use (spec 6.8), in the order of their names as text: those that fit the columns the
@@ -228,26 +251,50 @@ impl Check<'_> {
         let linked = Scope { table: Some(table), columns };
         let pairs = value.get("$on").and_then(Json::as_object).filter(|pairs| !pairs.is_empty());
         let pairs = pairs.ok_or_else(|| fail(&child(path, "$on"), "$on needs at least one column pair, such as { \"customer_id\": \"id\" }"))?;
+        let mut on = Vec::with_capacity(pairs.len());
         for (theirs, ours) in pairs {
             let place = child(path, &format!("$on.{theirs}"));
-            let (_, a) = self.column(&linked, &Json::String(theirs.clone()), &place, Some(ordered), "a link")?;
-            let (_, b) = self.column(scope, ours, &place, Some(ordered), "a link")?;
+            let (their_position, a) = self.column(&linked, &Json::String(theirs.clone()), &place, Some(ordered), "a link")?;
+            let (our_position, b) = self.column(scope, ours, &place, Some(ordered), "a link")?;
+            on.push((their_position, our_position));
             if a != b {
                 let ours = ours.as_str().unwrap_or_default();
                 let message = format!("$on links {} column '{theirs}' to {} column '{ours}': the types must match", a.name(), b.name());
                 return Err(fail(&place, message));
             }
         }
-        self.filter(&linked, value.get("$filter"), &child(path, "$filter"))?;
-        match (one, rows) {
-            (Some(one), _) => self.node(&linked, one, &child(if path.is_empty() { "shape" } else { path }, "$one"), false)?,
+        let filter = self.filter(&linked, value.get("$filter"), &child(path, "$filter"))?.map(|(written, _)| written);
+        let list = match (one, rows) {
+            (Some(one), _) => List {
+                filter: None,
+                group_by: None,
+                sort: Vec::new(),
+                limit: None,
+                item: self.node(&linked, one, &child(if path.is_empty() { "shape" } else { path }, "$one"), false)?,
+            },
             (None, Some(rows)) => {
-                let (group_by, _, _) = self.list_options(&linked, value, path)?;
-                self.node(&linked, rows, &items(path), group_by.is_none())?
+                let (group_by, sort, limit) = self.list_options(&linked, value, path)?;
+                let item = self.node(&linked, rows, &items(path), group_by.is_none())?;
+                List {
+                    filter: None,
+                    group_by,
+                    sort,
+                    limit,
+                    item,
+                }
             }
             (None, None) => unreachable!("a link has one of $rows and $one"),
         };
-        Ok(Node::Link(if path.is_empty() { "shape".to_owned() } else { path.to_owned() }))
+        let id = self.links.get();
+        self.links.set(id + 1);
+        Ok(Node::Link(Box::new(Link {
+            id,
+            table: table.to_owned(),
+            on,
+            filter,
+            one: one.is_some(),
+            list,
+        })))
     }
 
     /// One node of the template. `in_row`: it is evaluated for one row, not for a set of rows.
@@ -262,7 +309,9 @@ impl Check<'_> {
         if special == 0 {
             let mut compiled = Vec::with_capacity(members.len());
             for (name, member) in members {
-                compiled.push((name.clone(), self.node(scope, member, &child(path, name), in_row)?));
+                let mut quoted = String::new();
+                json_string(&mut quoted, name);
+                compiled.push((Rc::from(quoted), self.node(scope, member, &child(path, name), in_row)?));
             }
             return Ok(Node::Object(compiled));
         }
@@ -621,7 +670,8 @@ struct Sink<'w> {
     pretty: bool,
     /// For each open array or object: whether anything was written in it.
     open: Vec<bool>,
-    name: Option<String>,
+    /// The name of the member that comes next, as JSON text.
+    name: Option<Rc<str>>,
     failed: Option<std::io::Error>,
 }
 
@@ -641,7 +691,7 @@ impl Sink<'_> {
             }
         }
         if let Some(name) = self.name.take() {
-            json_string(&mut self.buffer, &name);
+            self.buffer.push_str(&name);
             self.buffer.push_str(if self.pretty { ": " } else { ":" });
         }
     }
@@ -756,7 +806,9 @@ fn set_needs(node: &Node, columns: &mut Vec<usize>, aggregates: &mut Vec<(Op, Op
         Node::Column(position) => columns.push(*position),
         Node::Aggregate(op, column) => aggregates.push((*op, *column)),
         Node::Object(members) => members.iter().for_each(|(_, member)| set_needs(member, columns, aggregates)),
-        Node::Literal(_) | Node::Meta(_) | Node::List(_) | Node::Link(_) => {}
+        // A link in a set is made on the set's first values.
+        Node::Link(link) => columns.extend(link.on.iter().map(|(_, ours)| *ours)),
+        Node::Literal(_) | Node::Meta(_) | Node::List(_) => {}
     }
 }
 
@@ -773,18 +825,32 @@ fn deep_columns(node: &Node, columns: &mut Vec<usize>) {
             }
             deep_columns(&list.item, columns);
         }
-        Node::Aggregate(_, None) | Node::Literal(_) | Node::Meta(_) | Node::Link(_) => {}
+        // The columns inside a link are the linked table's: only the ones it is linked on are of these rows.
+        Node::Link(link) => columns.extend(link.on.iter().map(|(_, ours)| *ours)),
+        Node::Aggregate(_, None) | Node::Literal(_) | Node::Meta(_) => {}
     }
 }
 
-/// The first link in a template, if it has one: links are not run yet.
-fn first_link(node: &Node) -> Option<&str> {
-    match node {
-        Node::Link(path) => Some(path),
-        Node::Object(members) => members.iter().find_map(|(_, member)| first_link(member)),
-        Node::List(list) => first_link(&list.item),
-        _ => None,
-    }
+/// What a shape's link keeps of its table, by the values the rows are linked on: the table is read once, whatever
+/// the number of rows that link to it.
+struct Linked {
+    layout: Layout,
+    /// A `$one` without lists: each key keeps its first row and its totals, and no other row.
+    summed: bool,
+    /// For each key, the rows a list can still write (all of them, unless the list has a limit and no groups), or
+    /// the first row and the totals.
+    keys: HashMap<Vec<KeyPart>, Group>,
+}
+
+/// The key a row links by: the values of the paired columns, or `None` when one is null or a float that is not a
+/// number, which link no row (spec 10.4). Values are equal as in filters: decimals by value.
+fn link_key<'r>(values: impl Iterator<Item = &'r Value>) -> Option<Vec<KeyPart>> {
+    values
+        .map(|value| match KeyPart::of(value) {
+            KeyPart::Null | KeyPart::NotANumber => None,
+            part => Some(part),
+        })
+        .collect()
 }
 
 fn both(a: Option<&Json>, b: Option<&Json>) -> Option<Json> {
@@ -804,6 +870,10 @@ struct Run<'a> {
     table: &'a Table,
     columns: &'a [Column],
     metadata: &'a Json,
+    /// The file's tables by name, when the shape has links.
+    tables: &'a [(String, Table)],
+    /// The rows of each link's table, by the link's number: read before the first row is written.
+    links: &'a RefCell<HashMap<usize, Rc<Linked>>>,
 }
 
 impl Run<'_> {
@@ -846,6 +916,125 @@ impl Run<'_> {
         }
     }
 
+    /// The same run, reading a link's table: inside a link, columns are the linked table's.
+    fn of_link(&self, link: &Link) -> Result<Run<'_>> {
+        let found = self.tables.iter().find(|(name, _)| *name == link.table);
+        let (_, table) = found.ok_or_else(|| Error::Validation(format!("Shape: unknown table '{}'", link.table)))?;
+        Ok(Run {
+            table,
+            columns: table.columns(),
+            metadata: self.metadata,
+            tables: self.tables,
+            links: self.links,
+        })
+    }
+
+    /// Reads the table of every link in a template, and of the links inside them, once each: the columns the link
+    /// uses, of the rows its filter selects, kept by the values they are linked on.
+    fn read_links(&self, node: &Node) -> Result<()> {
+        match node {
+            Node::Object(members) => members.iter().try_for_each(|(_, member)| self.read_links(member)),
+            Node::List(list) => self.read_links(&list.item),
+            Node::Link(link) => {
+                let linked = self.of_link(link)?;
+                let list = &link.list;
+                let summed = link.one && !has_list(&list.item);
+                let mut columns: Vec<usize> = link.on.iter().map(|(theirs, _)| *theirs).collect();
+                let mut wanted = Vec::new();
+                if summed {
+                    set_needs(&list.item, &mut columns, &mut wanted);
+                    columns.extend(wanted.iter().filter_map(|(_, column)| *column));
+                } else {
+                    columns.extend(list.group_by.iter().flatten());
+                    columns.extend(list.sort.iter().map(|(position, _)| *position));
+                    deep_columns(&list.item, &mut columns);
+                }
+                let layout = linked.layout(columns);
+                let types: Vec<Option<Type>> = wanted.iter().map(|(_, column)| column.map(|p| linked.columns[p].column_type)).collect();
+                // The rows of a key that its list can still write: with a limit and no groups, the first ones.
+                let keep = match (&list.group_by, list.limit) {
+                    (None, Some(limit)) if !link.one => at_most(Some(limit)),
+                    _ => usize::MAX,
+                };
+                let mut keys: HashMap<Vec<KeyPart>, Group> = HashMap::new();
+                linked.scan(&Set::Table(link.filter.clone()), None, &layout, None, |values| {
+                    let row = Row {
+                        layout: &layout,
+                        values: &values,
+                    };
+                    let Some(key) = link_key(link.on.iter().map(|(theirs, _)| row.get(*theirs))) else {
+                        return;
+                    };
+                    let group = keys.entry(key).or_insert_with(|| Group {
+                        first: Vec::new(),
+                        aggregates: wanted
+                            .iter()
+                            .zip(&types)
+                            .map(|((op, _), column_type)| Aggregate::new(*op, *column_type))
+                            .collect(),
+                        rows: Vec::new(),
+                    });
+                    if summed {
+                        for (aggregate, (_, column)) in group.aggregates.iter_mut().zip(&wanted) {
+                            aggregate.add(column.map_or(&NULL, |position| row.get(position)));
+                        }
+                        if group.first.is_empty() {
+                            group.first = values;
+                        }
+                    } else if list.sort.is_empty() {
+                        if group.rows.len() < keep {
+                            group.rows.push(values);
+                        }
+                    } else if keep == usize::MAX {
+                        group.rows.push(values);
+                    } else {
+                        // Sorted, with a limit: the key's rows are kept in the list's order, and no more of them
+                        // than the limit. A row goes after the rows it is equal to, which were read before it, so
+                        // the ones kept are the ones a sort of every row would put first.
+                        let after = group
+                            .rows
+                            .partition_point(|held| sort_order(&list.sort, &Row { layout: &layout, values: held }, &row) != Ordering::Greater);
+                        if after < keep {
+                            group.rows.truncate(keep - 1);
+                            group.rows.insert(after, values);
+                        }
+                    }
+                })?;
+                self.links.borrow_mut().insert(link.id, Rc::new(Linked { layout, summed, keys }));
+                linked.read_links(&list.item)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// A link, written for a row or for a set's first row: the list of the rows linked to it, or (`$one`) its
+    /// template in the set of those rows, null when there are none.
+    fn link(&self, sink: &mut Sink<'_>, link: &Link, row: Option<&Row<'_>>) -> Result<()> {
+        let Some(linked) = self.links.borrow().get(&link.id).cloned() else {
+            return Err(Error::Validation(format!("Shape: the table '{}' of a link was not read", link.table)));
+        };
+        let key = row.and_then(|row| link_key(link.on.iter().map(|(_, ours)| row.get(*ours))));
+        let group = key.and_then(|key| linked.keys.get(&key));
+        let rows: &[Vec<Value>] = group.map_or(&[], |group| group.rows.as_slice());
+        let of_link = self.of_link(link)?;
+        let set = Set::Held(&linked.layout, rows);
+        match group {
+            _ if !link.one => of_link.list(sink, &link.list, &set),
+            Some(group) if linked.summed => {
+                let first = Row {
+                    layout: &linked.layout,
+                    values: &group.first,
+                };
+                of_link.set_item(sink, &link.list.item, Some(&first), &mut group.aggregates.iter(), &set)
+            }
+            Some(_) => of_link.set(sink, &link.list.item, &set),
+            None => {
+                sink.value().push_str("null");
+                Ok(())
+            }
+        }
+    }
+
     /// A literal or a metadata member; anything else here is null.
     fn constant(&self, sink: &mut Sink<'_>, node: &Node) {
         match node {
@@ -859,19 +1048,21 @@ impl Run<'_> {
     }
 
     /// A template evaluated for one row: an item of a list without groups.
-    fn row_item(&self, sink: &mut Sink<'_>, node: &Node, row: &Row<'_>) {
+    fn row_item(&self, sink: &mut Sink<'_>, node: &Node, row: &Row<'_>) -> Result<()> {
         match node {
             Node::Column(position) => value_json(sink.value(), &self.columns[*position], row.get(*position)),
             Node::Object(members) => {
                 sink.start('{');
                 for (name, member) in members {
                     sink.name = Some(name.clone());
-                    self.row_item(sink, member, row);
+                    self.row_item(sink, member, row)?;
                 }
                 sink.end('}');
             }
+            Node::Link(link) => self.link(sink, link, Some(row))?,
             other => self.constant(sink, other),
         }
+        Ok(())
     }
 
     /// A template evaluated in a set of rows, given the set's first row and its aggregates, in the order
@@ -905,6 +1096,7 @@ impl Run<'_> {
                 sink.end('}');
             }
             Node::List(list) => self.list(sink, list, set)?,
+            Node::Link(link) => self.link(sink, link, first)?,
             other => self.constant(sink, other),
         }
         Ok(())
@@ -958,22 +1150,33 @@ impl Run<'_> {
         let mut columns: Vec<usize> = list.sort.iter().map(|(position, _)| *position).collect();
         set_needs(&list.item, &mut columns, &mut Vec::new());
         let layout = self.layout(columns);
+        if let (Set::Held(of_rows, held), None, true) = (set, &list.filter, list.sort.is_empty()) {
+            // Rows held in memory, in their order: written from where they are.
+            for values in held.iter().take(at_most(list.limit)) {
+                self.row_item(sink, &list.item, &Row { layout: of_rows, values })?;
+            }
+            return Ok(());
+        }
         if list.sort.is_empty() {
             // In file order: each row is written as it is read, and none is kept.
-            return self.scan(set, list.filter.as_ref(), &layout, list.limit, |values| {
+            let mut failed = None;
+            self.scan(set, list.filter.as_ref(), &layout, list.limit, |values| {
                 let row = Row {
                     layout: &layout,
                     values: &values,
                 };
-                self.row_item(sink, &list.item, &row);
-            });
+                if failed.is_none() {
+                    failed = self.row_item(sink, &list.item, &row).err();
+                }
+            })?;
+            return failed.map_or(Ok(()), Err);
         }
         // Sorted: with a limit, only the rows that can still be among the first ones are kept.
         let mut first = First::new(&list.sort, &layout, at_most(list.limit), FIRST_ROWS_HELD);
         self.scan(set, list.filter.as_ref(), &layout, None, |values| first.add(values))?;
         let rows = first.rows();
         for values in &rows {
-            self.row_item(sink, &list.item, &Row { layout: &layout, values });
+            self.row_item(sink, &list.item, &Row { layout: &layout, values })?;
         }
         Ok(())
     }
@@ -1049,22 +1252,18 @@ impl Run<'_> {
 }
 
 /// Runs a shape on a table and writes its JSON (spec 10.4). `columns` are the columns the key sees of the table,
-/// and `columns_of` those of another table, for links.
-pub(crate) fn write_json<'a>(
+/// and `tables` the file's tables by name, opened with the same key, for links (empty for a shape without one).
+pub(crate) fn write_json(
     table: &Table,
-    columns: &'a [Column],
+    columns: &[Column],
     metadata: &Json,
     shape: &Json,
     options: &ShapeOptions,
-    columns_of: &'a dyn Fn(&str) -> Option<&'a [Column]>,
+    tables: &[(String, Table)],
     out: &mut dyn Write,
 ) -> Result<()> {
-    let node = compile(columns, shape, columns_of)?;
-    if let Some(path) = first_link(&node) {
-        return Err(Error::Unsupported(format!(
-            "Shape at {path}: links to other tables ($from) are not run by this library yet"
-        )));
-    }
+    let columns_of = |name: &str| tables.iter().find(|(table, _)| table == name).map(|(_, table)| table.columns());
+    let node = compile(columns, shape, &columns_of)?;
     // The export's filter is checked before any row is read, as the shape is.
     if let Some(filter) = &options.filter {
         Filter::compile(filter, columns)?;
@@ -1077,7 +1276,15 @@ pub(crate) fn write_json<'a>(
         name: None,
         failed: None,
     };
-    let run = Run { table, columns, metadata };
+    let links = RefCell::new(HashMap::new());
+    let run = Run {
+        table,
+        columns,
+        metadata,
+        tables,
+        links: &links,
+    };
+    run.read_links(&node)?;
     run.set(&mut sink, &node, &Set::Table(options.filter.clone()))?;
     if options.pretty {
         sink.buffer.push('\n');

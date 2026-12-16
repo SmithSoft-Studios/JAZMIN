@@ -6191,8 +6191,28 @@ with jazmin.open("clients.jzm", key=key_text) as reader:
 The text is the same as the JavaScript library writes for the shape. A mistake in the shape is a
 `JazminValidationError` that names its place (`Shape at people[].town: unknown or hidden column 'town'`), before
 any row is read. A saved shape reads the table it was saved for; a shape given as a dict reads the reader's table
-(`reader.table("fees").to_json(...)` for another). Not yet in Python: links to other tables (`$from`), which are
-a `JazminUnsupportedError`, and XML output.
+(`reader.table("fees").to_json(...)` for another).
+
+A shape can link to the file's other tables (`$from` with `$on`, section 21.6): the linked table is read once,
+with the same key, so an access key links only the rows and columns it was granted.
+
+```python
+with jazmin.open("statements.jzm", key=key_text) as reader:
+    clients = {
+        "$rows": {
+            "name": "name",
+            "last": {"$from": "transactions", "$on": {"client_id": "id"},      # their column: our column
+                     "$rows": {"date": "date", "amount": "amount"}, "$sort": ["-date"], "$limit": 3},
+            "totals": {"$from": "transactions", "$on": {"client_id": "id"},
+                       "$one": {"count": {"$count": True}, "sum": {"$sum": "amount"}}},
+        }
+    }
+    text = reader.to_json(clients)
+```
+
+A link keeps in memory what it can still write: the totals of each client for `$one`, three rows of each for the
+list above. A linked list without a limit keeps every linked row of the columns it uses. Not yet in Python: XML
+output.
 
 ### 27.6 Errors
 

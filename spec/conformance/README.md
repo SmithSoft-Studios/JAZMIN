@@ -31,7 +31,7 @@ An implementation claims levels. It passes a level when it passes every case in 
 | `query` | Filters: every operator, counts, paging, filters on lists and objects, filters a reader must refuse | 8, 9 |
 | `encrypted` | Files with a key or a password; what does not open them | 7.1-7.5 |
 | `shared` | Access-controlled files: the owner key, and access keys that see some partitions and column groups; a key that expires, read at a given time; an online key with its unlock token; what does not open them. **First part:** masked columns and submission keys are to come | 7.6, 7.7 |
-| `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. The package settings, what viewers may do with a file, the saved export shapes a key can use, and an export shape run to JSON. **First part:** links in a shape, XML output and locked files are to come | 6.8, 10.1, 10.4 |
+| `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. The package settings, what viewers may do with a file, the saved export shapes a key can use, and an export shape run to JSON, with its links to other tables. **First part:** XML output and locked files are to come | 6.8, 10.1, 10.4 |
 
 Levels to come, in the same form: `signed` (publisher signatures, spec 6.9) and the writing levels.
 

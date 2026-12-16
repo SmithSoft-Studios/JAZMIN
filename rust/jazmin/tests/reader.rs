@@ -1245,28 +1245,70 @@ fn a_shape_is_written_to_a_writer() {
     assert!(matches!(table.write_shape_json(&shape, &ShapeOptions::default(), &mut Refuses), Err(Error::Io(error)) if error.to_string() == "no room"));
 }
 
-/// Links to other tables are checked as every shape is, and not run yet: the caller is told so, and nothing is read.
+/// Spec 10.4, "Links": a link reads another table of the file with the same key. The text is the JavaScript
+/// library's for the same shapes and file.
 #[test]
-fn a_shape_with_a_link_is_checked_and_not_run_yet() {
+fn a_shape_links_to_another_table() {
     let reader = Reader::open_path_with(fixture("js-shapes-key.jzm"), &OpenOptions::key(test_secret("key"))).unwrap();
-    let table = reader.table(None).unwrap();
-    let run = |shape: &str| table.shape_json(&Json::parse(shape).unwrap(), &ShapeOptions::default());
-    let link = r#"{"$rows":{"id":"id","country":{"$from":"countries","$on":{"country":"country"},"$one":{"people":"people"}}}}"#;
-    assert!(matches!(run(link), Err(Error::Unsupported(message)) if message.contains("Shape at shape[].country") && message.contains("not run")));
-    assert!(
-        matches!(run(r#"{"$from":"countries","$on":{"country":"country"},"$rows":"people"}"#), Err(Error::Unsupported(message)) if message.contains("Shape at shape:"))
+    let people = reader.table(None).unwrap();
+    let countries = reader.table(Some("countries")).unwrap();
+    let run = |table: &jazmin::Table, shape: &str| table.shape_json(&Json::parse(shape).unwrap(), &ShapeOptions::default());
+    // One linked row for each row; a null links nothing.
+    let one = r#"{"$rows":{"id":"id","country":{"$from":"countries","$on":{"country":"country"},"$one":{"people":"people"}}},"$limit":3}"#;
+    assert_eq!(
+        run(&people, one).unwrap(),
+        r#"[{"id":0,"country":null},{"id":1,"country":{"people":100}},{"id":2,"country":{"people":100}}]"#
     );
-    // A mistake in the link comes first, as in every library.
+    // The linked rows as a list, with the list's own sort and limit, and as one set with its totals.
+    let many = r#"{"$rows":{"country":"country","last":{"$from":"people","$on":{"country":"country"},"$rows":"id","$sort":["-id"],"$limit":2},"all":{"$from":"people","$on":{"country":"country"},"$one":{"$count":true}}},"$limit":2}"#;
+    let expected = r#"[{"country":"BW","last":[497,492],"all":100},{"country":"Côte d’Ivoire","last":[9007199254740993,494],"all":100}]"#;
+    assert_eq!(run(&countries, many).unwrap(), expected);
+    // At the top of a shape the link is made on the first row of the set: here that row has no country.
+    let top = r#"{"$from":"countries","$on":{"country":"country"},"$rows":"people"}"#;
+    assert_eq!(run(&people, top).unwrap(), "[]");
+    let filtered = ShapeOptions {
+        filter: Json::parse(r#"{"country":"ZA"}"#),
+        ..ShapeOptions::default()
+    };
+    assert_eq!(people.shape_json(&Json::parse(top).unwrap(), &filtered).unwrap(), "[80]");
+    // A mistake in a link is found before any row is read, as in every library.
     let mistake = r#"{"$rows":{"c":{"$from":"towns","$on":{"country":"country"},"$one":"people"}}}"#;
-    assert!(matches!(run(mistake), Err(Error::Validation(message)) if message == "Shape at shape[].c.$from: unknown table 'towns'"));
-    assert!(matches!(
-        reader.saved_shape_json("People with country", &ShapeOptions::default()),
-        Err(Error::Unsupported(_))
-    ));
-    // Saved shapes without links run by name, each on the table it was saved for.
+    assert!(matches!(run(&people, mistake), Err(Error::Validation(message)) if message == "Shape at shape[].c.$from: unknown table 'towns'"));
+    // Saved shapes run by name, each on the table it was saved for; one of them has a link.
+    let saved = reader.saved_shape_json("People with country", &ShapeOptions::default()).unwrap();
+    assert_eq!(
+        saved,
+        r#"[{"id":0,"country":null},{"id":1,"country":{"people":100}},{"id":2,"country":{"people":100}},{"id":3,"country":{"people":100}}]"#
+    );
     let saved = reader.saved_shape_json("Countries", &ShapeOptions::default()).unwrap();
     assert!(saved.starts_with(r#"[{"code":"BW","people":100},"#), "{saved}");
     assert!(
         matches!(reader.saved_shape_json("Nothing", &ShapeOptions::default()), Err(Error::Validation(message)) if message == "No saved shape 'Nothing' is visible with this key")
+    );
+}
+
+/// The linked table is read with the same key: an access key links only the rows it was granted.
+#[test]
+fn a_link_reads_what_the_key_sees() {
+    let open = |who: &str| {
+        let options = OpenOptions {
+            access_state: AccessState::Off,
+            ..OpenOptions::key(test_secret(who))
+        };
+        Reader::open_path_with(fixture("js-shapes-access.jzm"), &options).unwrap()
+    };
+    let shape =
+        Json::parse(r#"{"$rows":{"country":"country","said":"people","seen":{"$from":"people","$on":{"country":"country"},"$one":{"$count":true}}}}"#).unwrap();
+    let options = ShapeOptions::default();
+    let owner = open("key").table(Some("countries")).unwrap().shape_json(&shape, &options).unwrap();
+    assert!(owner.starts_with(r#"[{"country":"BW","said":100,"seen":100},"#), "{owner}");
+    let bob = open("bob").table(Some("countries")).unwrap().shape_json(&shape, &options).unwrap();
+    assert_eq!(bob, r#"[{"country":"ZA","said":80,"seen":80}]"#);
+    // Bob does not see the balance column, in a linked table as in his own.
+    let hidden = Json::parse(r#"{"$rows":{"total":{"$from":"people","$on":{"country":"country"},"$one":{"$sum":"balance"}}}}"#).unwrap();
+    let refused = open("bob").table(Some("countries")).unwrap().shape_json(&hidden, &options);
+    assert!(
+        matches!(refused, Err(Error::Validation(message)) if message == "Shape at shape[].total.$one.$sum: unknown or hidden column 'balance' in table 'people'"),
+        "bob"
     );
 }
