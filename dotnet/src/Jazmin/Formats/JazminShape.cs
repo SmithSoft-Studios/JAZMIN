@@ -576,15 +576,52 @@ public sealed class JazminShape
         }
     }
 
-    private static string KeyOf(IEnumerable<object?> values) => string.Join('\u0001', values.Select(v => v switch
+    private static string KeyOf(IEnumerable<(JazminType Type, object? Value)> values) => string.Join('\u0001', values.Select(x => x.Value switch
     {
         null => "\u0000",
+        string s when x.Type == JazminType.Decimal => "decimal:" + DecimalValue(s),
         DateTime d => "d" + d.Ticks.ToString(CultureInfo.InvariantCulture),
         double d => "number:" + (d == 0 ? "0" : d.ToString("R", CultureInfo.InvariantCulture)),
         long l => "number:" + l.ToString(CultureInfo.InvariantCulture),
         bool b => b ? "boolean:true" : "boolean:false",
-        _ => "string:" + v,
+        var v => "string:" + v,
     }));
+
+    /// <summary>
+    /// A decimal's value as text, the same for 1, 1.0 and 1.00 (spec 10.4: key parts are equal as in filters): its
+    /// canonical text without the zeros at its end. Text as a file gives it, with no such zeros, is returned as it is:
+    /// no new string, and no big number, for each row.
+    /// </summary>
+    private static string DecimalValue(string text)
+    {
+        if (!IsCanonicalDecimal(text)) text = Format.Decimals.Canonical(text, "decimal");
+        if (!text.Contains('.')) return text;
+        var end = text.Length;
+        while (text[end - 1] == '0') end--;
+        if (text[end - 1] == '.') end--;
+        return end == text.Length ? text : text[..end];
+    }
+
+    /// <summary>Whether decimal text is in the form a file gives: no leading zeros, digits on both sides of a point, no sign on zero.</summary>
+    private static bool IsCanonicalDecimal(string text)
+    {
+        var start = text.Length > 0 && text[0] == '-' ? 1 : 0;
+        if (text.Length == start || (text[start] == '0' && text.Length > start + 1 && text[start + 1] != '.')) return false;
+        var point = -1;
+        var zero = true;
+        for (var i = start; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == '.')
+            {
+                if (point >= 0 || i == start || i == text.Length - 1) return false;
+                point = i;
+            }
+            else if (c is < '0' or > '9') return false;
+            else if (c != '0') zero = false;
+        }
+        return start == 0 || !zero;
+    }
 
     private static JazminFilter? And(JazminFilter? a, JazminFilter? b) => a is null ? b : b is null ? a : JazminFilter.And(a, b);
 
@@ -1190,18 +1227,19 @@ public sealed class JazminShape
         /// </summary>
         private static object KeyOfRow(ListNode list, IReadOnlyDictionary<string, object?> row)
         {
-            if (list.GroupBy!.Length == 1) return KeyValue(row.TryGetValue(list.GroupBy[0].Name, out var v) ? v : null);
-            return KeyOf(list.GroupBy.Select(c => row.TryGetValue(c.Name, out var x) ? x : null));
+            if (list.GroupBy!.Length == 1) return KeyValue(list.GroupBy[0].Type, row.TryGetValue(list.GroupBy[0].Name, out var v) ? v : null);
+            return KeyOf(list.GroupBy.Select(c => (c.Type, row.TryGetValue(c.Name, out var x) ? x : null)));
         }
 
         private static readonly object NullKey = new();
         private static readonly object ZeroKey = 0.0;
         private static readonly object NaNKey = double.NaN;
 
-        /// <summary>As KeyOf for one value: null alone, -0 with 0, every NaN together; others by their own equality.</summary>
-        private static object KeyValue(object? v) => v switch
+        /// <summary>As KeyOf for one value: null alone, -0 with 0, every NaN together, a decimal by its value; others by their own equality.</summary>
+        private static object KeyValue(JazminType type, object? v) => v switch
         {
             null => NullKey,
+            string s when type == JazminType.Decimal => DecimalValue(s),
             double d when d == 0 => ZeroKey,
             double d when double.IsNaN(d) => NaNKey,
             _ => v,
