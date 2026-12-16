@@ -313,6 +313,23 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
             };
             result("files", Json::Array(reader.files()?.iter().map(file).collect()))
         }
+        "shapes" => {
+            let shape = |s: &jazmin::SavedShape| {
+                let mut members = vec![("name".to_owned(), text(&s.name))];
+                if let Some(description) = &s.description {
+                    members.push(("description".into(), text(description)));
+                }
+                if s.default {
+                    members.push(("default".into(), Json::Bool(true)));
+                }
+                if let Some(table) = &s.table {
+                    members.push(("table".into(), text(table)));
+                }
+                members.push(("shape".into(), s.shape.clone()));
+                Json::Object(members)
+            };
+            result("shapes", Json::Array(reader.shapes()?.iter().map(shape).collect()))
+        }
         "package" => result("package", reader.package()?.unwrap_or(Json::Null)),
         "actions" => {
             let path = action.get("path").and_then(Json::as_str).expect("actions has a path");

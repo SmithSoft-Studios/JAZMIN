@@ -7,12 +7,12 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 364 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 373 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (76
   cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
-  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (64 cases: the package settings, what viewers may do with a file, the embedded files a key
+  expires, read at a given time, an online key with its unlock token, and what does not open such a file) and the first part of `files` (73 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, the embedded files a key
   sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
   change.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
@@ -30,6 +30,15 @@ its releases are under "Python package" headings.
   cases for both, with the unlock tokens of the JavaScript-written fixtures in `spec/conformance/unlock-tokens.json`; the JavaScript and .NET
   libraries pass them unchanged. Not yet in the core: masked columns. No
   file-format change. Not in a Python release yet.
+- **Rust core and Python package: the saved export shapes a key can use are listed** (#337; spec 6.8, 10.4).
+  `reader.shapes` in Python (`Reader::shapes()` in the core) gives a file's saved shapes in the order of their
+  names: each `name`, `description`, `default`, `table` and `shape`. With an access key: the shapes of the file
+  groups the key sees, less any that uses a column, in any table it reads or links to, that the key cannot see.
+  For that the core checks a shape as spec 10.4 says (every mistake the JavaScript library reports, with the same
+  message). Entries that are not well formed are ignored. Running a shape is not in the core yet. The core now
+  lists embedded files and shapes in the order every library gives (by UTF-16 code unit; it differed for a few
+  rare characters). The conformance suite gains 9 cases (operation `shapes`), which the JavaScript and .NET
+  libraries pass unchanged. No file-format change. Not in a Python release yet.
 - **Rust core and Python package: package settings, and what viewers may do with a file** (#337; spec 6.8).
   `reader.package` in Python (`Reader::package()` in the core) gives a file's package settings as the file holds
   them, or `None`; every key reads them. Each entry of `reader.files` has `actions`: what viewers may do with the
@@ -48,6 +57,9 @@ its releases are under "Python package" headings.
   `access_state=` in Python choose another folder, or keep none. **Changed behaviour:** opening a file with a key
   that expires now writes one small file in that folder, and fails if it cannot be written. No file-format change;
   the JavaScript and .NET libraries are unchanged. Not in a Python release yet.
+- **Spec: a clarification for saved export shapes** (6.8): a shape whose `table` the file does not have, or that
+  links to a table it does not have, is not listed, as a shape that uses a column the key cannot see. It is what
+  the JavaScript and .NET libraries do. No file or library changes.
 - **Spec: package settings that are not a JSON object are damage** (6.8), found by writing the Rust reader from the
   document. The spec said the settings are "a JSON object as text" but not what a reader does with other valid
   JSON (an array, a number, `null`). Now: asking for the settings is a format error and the whole-file check

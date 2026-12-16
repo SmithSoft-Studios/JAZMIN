@@ -157,6 +157,20 @@ def perform(case, file):
             return {}
         if op == "files":
             return {"files": [{name: f[name] for name in ("path", "type", "size", "sha256")} for f in reader.files]}
+        if op == "shapes":
+            # The suite leaves out what a shape does not give; this package gives None and False.
+            return {
+                "shapes": [
+                    {
+                        "name": s["name"],
+                        **({"description": s["description"]} if s["description"] is not None else {}),
+                        **({"default": True} if s["default"] else {}),
+                        **({"table": s["table"]} if s["table"] is not None else {}),
+                        "shape": s["shape"],
+                    }
+                    for s in reader.shapes
+                ]
+            }
         if op == "package":
             return {"package": reader.package}
         if op == "actions":

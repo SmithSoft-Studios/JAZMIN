@@ -821,7 +821,8 @@ contents.
   that the key can't see: they refuse the write or the grant. Readers
   SHOULD list only the shapes that use columns their key can see (checked
   as 10.4 checks a shape), and MUST ignore entries that are not
-  well-formed.
+  well-formed. A shape whose `table` the file does not have, or that links
+  to a table the file does not have, is not listed either.
 
 #### 6.8.1. Locked Files
 
@@ -2588,6 +2589,9 @@ indexes, embedded files) written by both reference implementations.
   what a reader does with an unlock token that is not one, that is another
   file's, or that comes with a key that needs none. No change to files or to
   the reference libraries.
+- **Since format 1.0, a clarification (6.8), found the same way:** a saved
+  shape that reads or links to a table the file does not have is not
+  listed. No change to files or to the reference libraries.
 - **Since format 1.0, a clarification (6.8), found the same way:** package
   settings that are valid JSON and not an object are damage, as settings
   that are not JSON are. The reference libraries differed: JavaScript gave

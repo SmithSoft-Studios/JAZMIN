@@ -25,6 +25,63 @@ pub struct EmbeddedFile {
     pub actions: Json,
 }
 
+/// A saved export shape (spec 6.8): a named shape that a file keeps, for viewers and tools to offer by name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedShape {
+    /// Its name: unique in the file.
+    pub name: String,
+    pub description: Option<String>,
+    /// Whether it is the one to offer first.
+    pub default: bool,
+    /// The table the shape reads. `None`: the file's first table.
+    pub table: Option<String>,
+    /// The export shape (spec 10.4), a JSON object.
+    pub shape: Json,
+}
+
+/// The order of names as text that every JAZMIN library gives: by UTF-16 code unit. It differs from the order
+/// of the UTF-8 bytes only where a character outside the Basic Multilingual Plane meets one from U+E000 on.
+pub(crate) fn text_order(a: &str, b: &str) -> std::cmp::Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}
+
+/// A directory's saved shapes: its well-formed entries. A reader ignores the others (spec 6.8).
+fn directory_shapes(directory: &Json) -> Vec<SavedShape> {
+    let Some(entries) = directory.get("shapes").and_then(Json::as_array) else {
+        return Vec::new();
+    };
+    let mut shapes = Vec::new();
+    for entry in entries {
+        let text_or_absent = |name: &str| entry.get(name).is_none_or(|value| value.as_str().is_some());
+        let (Some(name), Some(shape)) = (entry.get("name").and_then(Json::as_str), entry.get("shape")) else {
+            continue;
+        };
+        let groups = entry.get("groups");
+        let well_formed = entry.as_object().is_some()
+            && !name.is_empty()
+            && shape.as_object().is_some()
+            && text_or_absent("description")
+            && text_or_absent("table")
+            && entry.get("default").is_none_or(|value| value.as_bool().is_some())
+            && groups.is_none_or(|g| g.as_array().is_some_and(|g| g.iter().all(|name| name.as_str().is_some())));
+        if !well_formed {
+            continue;
+        }
+        shapes.push(SavedShape {
+            name: name.to_owned(),
+            description: entry
+                .get("description")
+                .and_then(Json::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned),
+            default: entry.get("default").and_then(Json::as_bool).unwrap_or(false),
+            table: entry.get("table").and_then(Json::as_str).map(str::to_owned),
+            shape: shape.clone(),
+        });
+    }
+    shapes
+}
+
 /// The actions that are `true` or `false`, in the order a reader gives them; `pdf` follows.
 const FLAGS: [&str; 5] = ["open", "save", "print", "image", "list"];
 const PDF_FORMATS: [&str; 11] = ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "Letter", "Legal", "Tabloid", "Ledger"];
@@ -123,6 +180,7 @@ pub(crate) struct Entry {
 pub(crate) struct Directory {
     pub files: Vec<(String, Entry)>,
     pub contents: Vec<Content>,
+    pub shapes: Vec<SavedShape>,
 }
 
 /// Reads and checks a file directory, a JSON section.
@@ -209,7 +267,8 @@ pub(crate) fn decode_directory(raw: &[u8]) -> Result<Directory> {
             }
         }
     }
-    Ok(Directory { files, contents })
+    let shapes = directory_shapes(&directory);
+    Ok(Directory { files, contents, shapes })
 }
 
 /// The embedded files of an open file that its key sees: the directories the key opens, joined (spec 6.8).
@@ -219,12 +278,17 @@ pub(crate) struct FileIndex {
     pub entries: BTreeMap<String, Entry>,
     /// By content id.
     pub contents: BTreeMap<u64, Content>,
+    /// The saved shapes of the directories the key opens, by name. A shape that several list is the same in each.
+    pub shapes: BTreeMap<String, SavedShape>,
 }
 
 impl FileIndex {
     pub(crate) fn add(&mut self, directory: Directory) {
         for content in directory.contents {
             self.contents.insert(content.id, content);
+        }
+        for shape in directory.shapes {
+            self.shapes.entry(shape.name.clone()).or_insert(shape);
         }
         for (path, entry) in directory.files {
             match self.entries.entry(path) {
@@ -259,7 +323,9 @@ impl FileIndex {
                 actions: Json::Object(entry.actions.clone()),
             }
         };
-        self.entries.iter().map(file).collect()
+        let mut files: Vec<EmbeddedFile> = self.entries.iter().map(file).collect();
+        files.sort_by(|a, b| text_order(&a.path, &b.path));
+        files
     }
 }
 
@@ -386,6 +452,47 @@ mod tests {
         // A third group that says nothing of the file's actions allows everything.
         index.add(directory("{}"));
         assert_eq!(index.list()[0].actions, Json::Object(Vec::new()));
+    }
+
+    /// Spec 6.8: a reader takes a directory's well-formed shapes and ignores the others.
+    #[test]
+    fn saved_shapes_that_are_not_well_formed_are_ignored() {
+        let directory = |shapes: &str| {
+            let text = format!(r#"{{"files":[],"contents":[],"shapes":{shapes}}}"#);
+            decode_directory(text.as_bytes()).unwrap().shapes
+        };
+        let read = directory(
+            r#"[
+            {"name":"A","shape":{"$rows":"id"},"description":"","default":false,"groups":["*"]},
+            {"name":"B","shape":{},"description":"About B","default":true,"table":"second","more":1},
+            {"name":"","shape":{}}, {"name":7,"shape":{}}, {"shape":{}}, {"name":"no shape"},
+            {"name":"C","shape":[]}, {"name":"D","shape":"id"}, {"name":"E","shape":{},"description":7},
+            {"name":"F","shape":{},"default":"yes"}, {"name":"G","shape":{},"table":7},
+            {"name":"H","shape":{},"groups":"*"}, {"name":"I","shape":{},"groups":[7]},
+            7, null, "J", ["K"]
+        ]"#,
+        );
+        assert_eq!(read.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+        assert_eq!((read[0].description.as_deref(), read[0].default, read[0].table.as_deref()), (None, false, None));
+        assert_eq!(
+            (read[1].description.as_deref(), read[1].default, read[1].table.as_deref()),
+            (Some("About B"), true, Some("second"))
+        );
+        assert_eq!(read[0].shape, Json::parse(r#"{"$rows":"id"}"#).unwrap());
+        for nothing in ["null", "{}", r#""shapes""#, "7"] {
+            assert!(directory(nothing).is_empty(), "{nothing}");
+        }
+        assert!(decode_directory(br#"{"files":[],"contents":[]}"#).unwrap().shapes.is_empty());
+    }
+
+    /// Names as text are in the order of their UTF-16 code units, as the JavaScript and .NET libraries give them.
+    #[test]
+    fn names_are_ordered_as_every_library_orders_them() {
+        let mut names = ["b", "\u{1F600}", "a", "\u{FF5E}", "B", "é"];
+        names.sort_by(|a, b| text_order(a, b));
+        assert_eq!(names, ["B", "a", "b", "é", "\u{1F600}", "\u{FF5E}"]);
+        // The UTF-8 bytes order the last two the other way round.
+        assert!("\u{1F600}" > "\u{FF5E}");
     }
 
     #[test]

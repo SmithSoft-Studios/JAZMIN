@@ -31,7 +31,7 @@ An implementation claims levels. It passes a level when it passes every case in 
 | `query` | Filters: every operator, counts, paging, filters on lists and objects, filters a reader must refuse | 8, 9 |
 | `encrypted` | Files with a key or a password; what does not open them | 7.1-7.5 |
 | `shared` | Access-controlled files: the owner key, and access keys that see some partitions and column groups; a key that expires, read at a given time; an online key with its unlock token; what does not open them. **First part:** masked columns and submission keys are to come | 7.6, 7.7 |
-| `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. The package settings, and what viewers may do with a file. **First part:** export shapes and locked files are to come | 6.8 |
+| `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. The package settings, what viewers may do with a file, and the saved export shapes a key can use. **First part:** running a shape and locked files are to come | 6.8 |
 
 Levels to come, in the same form: `signed` (publisher signatures, spec 6.9) and the writing levels.
 
@@ -89,9 +89,14 @@ file, and the `dotnet-*.jzm` fixtures are written again by the .NET tests on eve
 | `read-all` | | `{}`: every table was described and read to its last row, and the whole file was checked |
 | `files` | | `files`: the embedded files the key sees (spec 6.8), sorted by `path` as text: each `path`, `type` (its media type), `size` in bytes and `sha256` (lower-case hex) |
 | `read-file` | `path` | `file`: the `size` and `sha256` of the bytes that were read. Work both out from the bytes: do not copy them from the list |
+| `shapes` | | `shapes`: the saved export shapes the key can use (spec 6.8), in the order of their names as text: each `name`, `shape`, and `description`, `default` (only when `true`) and `table` when the file gives them. The file groups a shape is for are not part of the result |
 | `package` | | `package`: the file's package settings (spec 6.8) as the file holds them, a JSON object, or `null` for a file with none. Settings stored as `editByKey` (spec 7.9.1) are given as `edit` |
 | `actions` | `path` | `actions`: what viewers may do with that embedded file, as a reader takes it: of `open`, `save`, `print`, `image`, `list` and `pdf`, the ones the file gives with a value of the right type. `{}` when it gives none: everything is allowed. A path the key does not see is `validation` |
 | `read-file-range` | `path`, `start`, `end` (left out: the end of the file) | `bytes`: bytes `start` up to, not including, `end`, as base64. An `end` past the end of the file means the end of the file; a `start` past it is a `validation` error |
+
+**Names as text are in the order of their UTF-16 code units** (the paths of `files`, the names of `shapes`): the
+order JavaScript's and .NET's plain string comparison gives. It differs from the order of the UTF-8 bytes only where
+a character outside the Basic Multilingual Plane meets one from U+E000 on.
 
 - **`select`** names the columns to return. A row then has those columns only.
 - **`offset`** and **`limit`** count the rows that match, after deleted rows are left out.

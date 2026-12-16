@@ -6147,6 +6147,21 @@ with jazmin.open("report.jzm", key=key_text) as reader:
 An action that is not in the dict is allowed. Actions steer viewers; they do not stop the library:
 `read_file` reads any file the key sees.
 
+**Saved shapes** (section 21.7; from the release after 0.2.0). `reader.shapes` lists the export shapes saved in
+the file that this key can use, in the order of their names:
+
+```python
+with jazmin.open("clients.jzm", key=key_text) as reader:
+    for s in reader.shapes:
+        s["name"], s["description"]    # 'People by country', 'How many people live in each country' (or None)
+        s["default"]                   # True for the one to offer first
+        s["table"]                     # the table it reads; None is the file's first table
+        s["shape"]                     # the export shape, a dict
+```
+
+With an access key, a shape that uses a column the key cannot see is left out. Python lists shapes; it does not
+run them yet.
+
 ### 27.6 Errors
 
 | Exception | When |

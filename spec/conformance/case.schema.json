@@ -42,7 +42,7 @@
           "required": ["op"],
           "additionalProperties": false,
           "properties": {
-            "op": { "enum": ["open", "describe", "rows", "find", "count", "get", "verify", "read-all", "files", "read-file", "read-file-range", "package", "actions"] },
+            "op": { "enum": ["open", "describe", "rows", "find", "count", "get", "verify", "read-all", "files", "read-file", "read-file-range", "package", "actions", "shapes"] },
             "filter": { "type": "object" },
             "select": { "type": "array", "items": { "type": "string" } },
             "offset": { "type": "integer", "minimum": 0 },
@@ -83,6 +83,7 @@
             "bytes": { "type": "string" },
             "package": { "type": ["object", "null"] },
             "actions": { "type": "object" },
+            "shapes": { "type": "array" },
             "describe": { "$ref": "#/$defs/description" },
             "verify": {
               "type": "object",

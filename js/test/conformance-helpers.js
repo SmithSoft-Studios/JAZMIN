@@ -118,6 +118,12 @@ function perform(reader, action) {
       const files = reader.files.map((f) => ({ path: f.path, type: f.type, size: f.size, sha256: f.sha256 }));
       return { files: files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) };
     }
+    case 'shapes': {
+      // The groups a shape is for are the owner's to read, and are not part of this level.
+      return { shapes: reader.shapes.map(({ name, description, default: first, table, shape }) => ({
+        name, ...(description === undefined ? {} : { description }), ...(first ? { default: true } : {}), ...(table === undefined ? {} : { table }), shape,
+      })) };
+    }
     case 'package': return { package: reader.package ?? null };
     case 'actions': {
       const file = reader.files.find((f) => f.path === action.path);

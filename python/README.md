@@ -77,6 +77,7 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
     reader.read_file("docs/terms.pdf")              # one of them, as bytes (since 0.2.0)
     reader.read_file_range("video.mp4", 0, 65536)   # a part of one: only that part is read
     reader.package                                  # the package settings, a dict, or None (after 0.2.0)
+    reader.shapes                                   # the saved export shapes this key can use (after 0.2.0)
 
     frame = reader.to_pandas({"country": "ZA"})     # needs pandas: pip install jazmin[pandas]
     lists = reader.to_columns(select=["id", "score"])   # {'id': [...], 'score': [...]}, no pandas needed
