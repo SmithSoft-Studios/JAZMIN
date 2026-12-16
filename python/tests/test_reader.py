@@ -328,6 +328,83 @@ class Opening(unittest.TestCase):
         with jazmin.open(FIXTURES / "js-shapes-key.jzm", key=SECRETS["key"]) as reader:
             self.assertIn("<people>100</people>", reader.to_xml("People with country", root="people"))
 
+    def test_rows_as_an_arrow_stream(self):
+        # The stream needs no other package: any Arrow library reads it.
+        end = b"\xff\xff\xff\xff\x00\x00\x00\x00"
+        with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
+            stream = reader.to_arrow_ipc()
+            self.assertIsInstance(stream, bytes)
+            self.assertEqual((stream[:4], stream[-8:], len(stream) % 8), (b"\xff" * 4, end, 0))
+            few = reader.to_arrow_ipc({"country": "ZA"}, select=["score", "id"], limit=7)
+            none = reader.to_arrow_ipc({"id": -1})
+            self.assertTrue(len(few) < len(stream) // 10 and len(none) < 1500)
+            self.assertTrue(none.endswith(end))
+            with self.assertRaises(jazmin.JazminValidationError):
+                reader.to_arrow_ipc(select=["nobody"])
+            with self.assertRaises(TypeError):
+                reader.to_arrow_ipc("country")
+
+    def test_rows_as_a_pyarrow_table(self):
+        try:
+            import pyarrow
+        except ImportError:
+            # Without pyarrow the package still works, and says what to install.
+            with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
+                with self.assertRaisesRegex(ImportError, r"pip install jazmin\[arrow\]"):
+                    reader.to_arrow()
+            self.skipTest("pyarrow is not installed")
+
+        def plain(value):
+            if isinstance(value, Decimal):
+                return str(value)
+            if isinstance(value, list):
+                return [plain(v) for v in value]
+            if isinstance(value, dict):
+                return {name: plain(v) for name, v in value.items()}
+            return value
+
+        def as_rows_give(value, column):
+            # What Arrow holds as text, the rows give as values: JSON, wherever it is.
+            if value is None:
+                return None
+            if column["type"] == "json":
+                return json.loads(value)
+            if column["type"] == "list":
+                return [as_rows_give(v, column["item"]) for v in value]
+            if column["type"] == "object":
+                return {f["name"]: as_rows_give(value[f["name"]], f) for f in column["fields"]}
+            return value
+
+        for name in ("js-plain.jzm", "dotnet-plain.jzm", "js-nested.jzm", "dotnet-nested.jzm", "js-decimals.jzm"):
+            with jazmin.open(FIXTURES / name) as reader:
+                table = reader.to_arrow()
+                table.validate(full=True)
+                rows = list(reader.rows())
+                self.assertEqual((table.num_rows, table.column_names), (len(rows), [c["name"] for c in reader.columns]), name)
+                for column in reader.columns:
+                    got = [as_rows_give(v, column) for v in table.column(column["name"]).to_pylist()]
+                    self.assertEqual(got, [plain(row[column["name"]]) for row in rows], f"{name} {column['name']}")
+        with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
+            table = reader.to_arrow()
+            types = {field.name: str(field.type) for field in table.schema}
+            self.assertEqual((types["id"], types["score"], types["active"], types["blob"]), ("int64", "double", "bool", "binary"))
+            self.assertEqual((types["name"], types["balance"], types["joined"]), ("string", "string", "timestamp[ms, tz=UTC]"))
+            self.assertFalse(table.schema.field("id").nullable)
+            self.assertTrue(table.schema.field("name").nullable)
+            # A decimal is its text, and says so; a JSON value is its text.
+            self.assertEqual(table.schema.field("balance").metadata, {b"jazmin:type": b"decimal"})
+            self.assertEqual(table.column("balance")[5].as_py(), "5.05")
+            self.assertEqual(json.loads(table.column("extra")[50].as_py()), {"i": 50, "tags": ["x", True]})
+            few = reader.to_arrow({"country": "ZA"}, select=["score", "id"], limit=7, reverse=True)
+            self.assertEqual(few.column_names, ["score", "id"])
+            self.assertEqual(few.column("id").to_pylist(), [r["id"] for r in reader.find({"country": "ZA"}, limit=7, reverse=True)])
+            none = reader.to_arrow({"id": -1})
+            self.assertEqual((none.num_rows, none.column_names), (0, table.column_names))
+        with jazmin.open(FIXTURES / "js-nested.jzm") as reader:
+            types = {field.name: str(field.type) for field in reader.to_arrow().schema}
+            self.assertEqual(types["head"], "struct<city: string, at: struct<lat: double, lng: double>>")
+            self.assertEqual(types["grid"], "list<item: list<item: int64>>")
+
     def test_a_masked_column_is_a_column_once_its_lock_is_opened(self):
         # Spec 7.6.8: a key granted a masked column is told it is there, and reads it once its lock is opened.
         tokens = json.loads((FIXTURES.parent / "conformance" / "unlock-tokens.json").read_text(encoding="utf-8"))["js-masks-access.jzm"]

@@ -26,6 +26,7 @@
 #![forbid(unsafe_code)]
 
 mod access;
+mod arrow;
 mod bytes;
 mod catalog;
 mod columnar;

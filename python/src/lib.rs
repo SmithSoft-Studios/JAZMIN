@@ -787,6 +787,46 @@ impl Reader {
         Ok(out)
     }
 
+    /// The rows of a query as an Arrow IPC stream, in `bytes`: the schema, then a record batch for each chunk of
+    /// the table that has rows to give. Any Arrow library reads it, and no Python value is made for a cell.
+    /// `int` is int64, `float` double, `datetime` a timestamp in milliseconds (UTC), `list` a list and `object`
+    /// a struct; a `decimal` is its text (`"12.50"`) and a `json` value its JSON text. Needs no other package.
+    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false))]
+    fn to_arrow_ipc<'py>(
+        &self,
+        py: Python<'py>,
+        filter: Option<&Bound<'py, PyAny>>,
+        select: Option<Vec<String>>,
+        offset: u64,
+        limit: Option<u64>,
+        reverse: bool,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let (_file, table) = self.open_table()?;
+        let query = query(filter, select, offset, limit, reverse)?;
+        let stream = py.detach(|| table.arrow(&query)).map_err(raise)?;
+        Ok(PyBytes::new(py, &stream))
+    }
+
+    /// The rows of a query as a pyarrow `Table`. Needs pyarrow: `pip install jazmin[arrow]`.
+    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false))]
+    fn to_arrow<'py>(
+        &self,
+        py: Python<'py>,
+        filter: Option<&Bound<'py, PyAny>>,
+        select: Option<Vec<String>>,
+        offset: u64,
+        limit: Option<u64>,
+        reverse: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let pyarrow = py
+            .import("pyarrow")
+            .map_err(|_| PyImportError::new_err("to_arrow needs pyarrow, which is not installed: pip install jazmin[arrow]"))?;
+        let stream = self.to_arrow_ipc(py, filter, select, offset, limit, reverse)?;
+        // The table's columns are the bytes of the stream themselves: nothing is copied.
+        let reader = pyarrow.getattr("ipc")?.call_method1("open_stream", (stream,))?;
+        reader.call_method0("read_all")
+    }
+
     /// The rows of a query as a pandas `DataFrame`. Needs pandas: `pip install jazmin[pandas]`.
     #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false))]
     fn to_pandas<'py>(

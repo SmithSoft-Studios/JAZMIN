@@ -20,6 +20,7 @@ file's statistics and indexes say may hold its rows.
 ```bash
 pip install jazmin
 pip install jazmin[pandas]    # with pandas, for to_pandas()
+pip install jazmin[arrow]     # with pyarrow, for to_arrow() (after 0.2.0)
 ```
 
 (Version 0.0.0 on PyPI was an empty placeholder that held the name.)
@@ -91,6 +92,8 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
 
     frame = reader.to_pandas({"country": "ZA"})     # needs pandas: pip install jazmin[pandas]
     lists = reader.to_columns(select=["id", "score"])   # {'id': [...], 'score': [...]}, no pandas needed
+    table = reader.to_arrow({"country": "ZA"})      # a pyarrow Table: pip install jazmin[arrow] (after 0.2.0)
+    stream = reader.to_arrow_ipc()                  # the same as an Arrow IPC stream, in bytes: no other package
 
 # A file with a key ("jzk1-...") or a password.
 reader = jazmin.open("secret.jzm", key=key_text)
@@ -185,6 +188,16 @@ machine (Linux x86-64, Python 3.13); the peak is the process's own. Five runs ea
 | `to_columns()`: all 1,800,000 values kept | 385 to 403 ms | 187 to 188 MB |
 | `to_pandas()` (pandas alone holds 67 MB) | 800 to 842 ms | 266 to 268 MB |
 
+As Arrow (after 0.2.0), measured the same way on the same file, with Python 3.13, pyarrow 26.0.1 and pandas 3.1.2
+installed together (pandas then uses pyarrow, and holds 100 MB alone; pyarrow alone holds 52 MB):
+
+| What | Time | Peak memory |
+|---|---|---|
+| `to_arrow_ipc()`: the stream, 22,215,848 bytes | 160 to 166 ms | 58 MB |
+| `to_arrow()`: a pyarrow `Table` | 248 to 276 ms | 101 to 102 MB |
+| `to_arrow().to_pandas()` | 455 to 484 ms | 194 to 201 MB |
+| `to_pandas()`, here | 836 to 893 ms | 322 to 324 MB |
+
 For comparison, the same file and machine: the Rust core alone reads every row in 104 ms (6.6 to 6.8 MB), the .NET
 library in 87 to 92 ms (85 to 93 MB), the JavaScript library in 169 to 177 ms (149 to 151 MB). So Python pays about
 150 ms to make 1,800,000 Python values and 200,000 dicts, and keeps the core's low memory when rows are not kept.
@@ -193,15 +206,19 @@ Where the time goes, by column type (200,000 values each, with the dict and the 
 `bool`, `float`, `int`, `binary`, `string` 22 to 34 ms each; `decimal` 50 to 54 ms; `datetime` 56 to 59 ms; `json` 73
 to 77 ms.
 
-Known and not done yet: `to_pandas` builds Python values first and lets pandas convert them, which is about half its
-time; columns given straight to Arrow or NumPy would avoid a Python value for each cell. Indexes and chunk statistics are used: 100 rows of one chunk of this file, by a range of `id`, take 13 to 24
+`to_pandas` builds Python values first and lets pandas convert them, which is about half its time; `to_arrow` makes
+no Python value for a cell. Known and not done yet: the stream is held twice for a moment (once by the core, once as
+`bytes`), about 22 MB of the 101 here, and the core fills Arrow's columns from rows of values, not straight from the
+file's own columns. Indexes and chunk statistics are used: 100 rows of one chunk of this file, by a range of `id`, take 13 to 24
 ms with the import, where reading every chunk took 37 to 42 ms.
 
 To repeat: `python bench/read_all.py big.jzm` (see the top of that file).
 
 ## Dependencies
 
-At run time: none in Python. pandas is optional (`pip install jazmin[pandas]`), and is imported only by `to_pandas`.
+At run time: none in Python. pandas is optional (`pip install jazmin[pandas]`), and is imported only by `to_pandas`;
+pyarrow is optional (`pip install jazmin[arrow]`), and is imported only by `to_arrow`. The Arrow stream is written by
+the core itself.
 
 Built into the module, with versions fixed by `Cargo.lock`, and checked against the RustSec advisory database in CI:
 

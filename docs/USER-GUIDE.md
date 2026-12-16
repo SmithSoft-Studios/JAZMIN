@@ -5992,6 +5992,7 @@ A runnable tour of the same calls is [python/examples/quickstart.py](../python/e
 ```bash
 pip install jazmin            # Python 3.9 or later
 pip install jazmin[pandas]    # with pandas, for to_pandas()
+pip install jazmin[arrow]     # with pyarrow, for to_arrow() (from the release after 0.2.0)
 ```
 
 There is a ready-built wheel for Linux (x86-64 and arm64; glibc 2.28 or later, or musl as on Alpine), Windows
@@ -6117,6 +6118,30 @@ lists = reader.to_columns(select=["id", "score"])    # {'id': [...], 'score': [.
 
 Both take the same filter, `select`, `offset`, `limit` and `reverse` as `find`. They hold every selected value in
 memory at once; for a file larger than memory, loop over `find` or `rows`.
+
+**Arrow** (from the release after 0.2.0). For a large table, Arrow is about three times as fast as `to_pandas` and
+takes about a third of the memory, because no Python value is made for a cell:
+
+```python
+table = reader.to_arrow({"country": "ZA"}, select=["id", "score"])   # a pyarrow Table; needs pyarrow
+frame = table.to_pandas()                                            # and from there a DataFrame
+
+stream = reader.to_arrow_ipc()               # the same as an Arrow IPC stream, in bytes: no other package needed
+polars.read_ipc_stream(stream)               # for polars, DuckDB, Arrow in another language, or a file
+```
+
+| JAZMIN | Arrow |
+|---|---|
+| `bool`, `int`, `float` | `bool`, `int64`, `double` |
+| `string`, `binary` | `string`, `binary` |
+| `datetime` | `timestamp[ms, tz=UTC]` |
+| `decimal` | `string`: the text, such as `12.50`. The field has the metadata `jazmin:type` = `decimal` |
+| `json` | `string`: the JSON text, as the extension type `arrow.json` |
+| `list`, `object` | `list` of the item type; `struct` of the fields |
+
+A decimal is text because each JAZMIN value has its own number of digits after the point, and an Arrow decimal
+column has one for all its values. To calculate with one, cast it: `pyarrow.compute.cast(table["balance"],
+pyarrow.decimal128(18, 2))`, after `import pyarrow.compute`. Like `to_pandas`, these hold the whole result in memory.
 
 **Embedded files** (section 19; since version 0.2.0):
 
