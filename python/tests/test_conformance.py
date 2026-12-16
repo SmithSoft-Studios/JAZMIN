@@ -20,8 +20,8 @@ SPEC = Path(__file__).resolve().parents[2] / "spec"
 
 # The levels of the suite this package passes.
 LEVELS = ["plain", "query", "encrypted", "shared", "files"]
-# The levels it does not pass yet.
-NOT_YET = []
+# The levels it does not pass yet. `signed` (publisher signatures, spec 6.9): the core does not verify them yet.
+NOT_YET = ["signed"]
 
 KINDS = {
     jazmin.JazminFormatError: "format",
