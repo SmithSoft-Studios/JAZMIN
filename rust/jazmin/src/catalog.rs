@@ -315,6 +315,49 @@ pub(crate) fn decode_owner_catalog(buf: &[u8]) -> Result<Vec<OwnerTable>> {
     Ok(tables)
 }
 
+/// A table's chunk map (spec 7.6.5): for each chunk, by ordinal, its rows and its partition. Only the owner reads
+/// it. It says where to look, and no more: what is read after it is checked against it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ChunkMap {
+    pub row_counts: Vec<u64>,
+    /// Partition ids, each once.
+    pub partitions: Vec<Vec<u8>>,
+    /// For each chunk, its partition's place in `partitions`.
+    pub partition_of: Vec<u64>,
+}
+
+/// A `ChunkMap` section.
+pub(crate) fn decode_chunk_map(buf: &[u8]) -> Result<ChunkMap> {
+    let mut map = ChunkMap::default();
+    read_message(buf, |f, v| {
+        match f {
+            1 => v.packed(&mut map.row_counts)?,
+            2 => map.partitions.push(v.bytes()?.to_vec()),
+            3 => v.packed(&mut map.partition_of)?,
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok(map)
+}
+
+impl ChunkMap {
+    /// This map with the chunks appended since the full write after it: the two sections of a table as one map,
+    /// with one list of partitions. `None` when the appended chunks name a partition their section does not list.
+    pub(crate) fn join(mut self, appended: &ChunkMap) -> Option<ChunkMap> {
+        for p in &appended.partition_of {
+            let id = appended.partitions.get(usize::try_from(*p).ok()?)?;
+            let at = self.partitions.iter().position(|known| known == id).unwrap_or_else(|| {
+                self.partitions.push(id.clone());
+                self.partitions.len() - 1
+            });
+            self.partition_of.push(at as u64);
+        }
+        self.row_counts.extend_from_slice(&appended.row_counts);
+        Some(self)
+    }
+}
+
 /// A `ColumnDefinitions` section: the columns of a restricted column group (spec 7.6.5).
 pub(crate) fn decode_column_definitions(buf: &[u8]) -> Result<Vec<ColumnDef>> {
     let mut columns = Vec::new();
