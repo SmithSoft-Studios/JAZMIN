@@ -32,8 +32,9 @@ An implementation claims levels. It passes a level when it passes every case in 
 | `encrypted` | Files with a key or a password; what does not open them | 7.1-7.5 |
 | `shared` | Access-controlled files: the owner key, and access keys that see some partitions and column groups; a key that expires, read at a given time; an online key with its unlock token; what does not open them. **First part:** masked columns, read once their locks are opened. Submission keys are to come | 7.6, 7.6.8, 7.7 |
 | `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. The package settings, what viewers may do with a file, the saved export shapes a key can use, and an export shape run to JSON and to XML, with its links to other tables. Files behind locks: opened by a password, by an unlock token, by both, and by the owner key | 6.8, 6.8.1, 10.1, 10.3, 10.4 |
+| `signed` | Publisher signatures: what a reader concludes about each file of `fixtures/publisher`, as its `expected.json` says, with no key and with each of the file's keys; keys that do not read the facts; a revocation list, an online status answer, or neither; other roots than the test root, and none | 6.9 |
 
-Levels to come, in the same form: `signed` (publisher signatures, spec 6.9) and the writing levels.
+Levels to come, in the same form: the writing levels.
 
 ## A case file
 
@@ -60,7 +61,7 @@ Levels to come, in the same form: `signed` (publisher signatures, spec 6.9) and 
 | `spec` | The sections of the specification the case proves |
 | `files` | Files under `spec/fixtures`. The case is run once for each, and **each must give the same result** |
 | `table` | The table to use, by name, in a file with several. Left out: the first table |
-| `open` | How to open the file: `key` (a master key `jzk1-...` or an access key `jza1-...`) or `password`. Left out: no key. With an online access key, `unlockToken` (`jzu1-...`, spec 7.7). `now`: the time the reader takes as the current time (below) |
+| `open` | How to open the file (for `verify-publisher`: what reads the facts, below): `key` (a master key `jzk1-...` or an access key `jza1-...`) or `password`. Left out: no key. With an online access key, `unlockToken` (`jzu1-...`, spec 7.7). `now`: the time the reader takes as the current time (below) |
 | `do` | What to do: one operation (below) |
 | `expect` | The result (below) |
 
@@ -111,6 +112,7 @@ filter's. The messages of the libraries here have the form `Shape at <place>: <m
 | `package` | | `package`: the file's package settings (spec 6.8) as the file holds them, a JSON object, or `null` for a file with none. Settings stored as `editByKey` (spec 7.9.1) are given as `edit` |
 | `actions` | `path` | `actions`: what viewers may do with that embedded file, as a reader takes it: of `open`, `save`, `print`, `image`, `list` and `pdf`, the ones the file gives with a value of the right type. `{}` when it gives none: everything is allowed. A path the key does not see is `validation` |
 | `read-file-range` | `path`, `start`, `end` (left out: the end of the file) | `bytes`: bytes `start` up to, not including, `end`, as base64. An `end` past the end of the file means the end of the file; a `start` past it is a `validation` error |
+| `verify-publisher` | `roots`, `arc`, `at`, and when the reader holds them `revocationList` and `statusAnswer` (below) | `publisher`: what the reader concludes about the file's publisher signature (spec 6.9.8, below) |
 
 **The text of a shape.** The `json` of a `shape` case is the text the implementation wrote, with two things done to
 it so that implementations that write the same JSON values compare equal: whitespace between tokens is taken out
@@ -146,6 +148,47 @@ a character outside the Basic Multilingual Plane meets one from U+E000 on.
 - **A row number** (`get`) counts every row ever written, deleted ones included. Asking for a deleted row, or a
   number past the end, is a `validation` error.
 
+### Publisher signatures (`verify-publisher`)
+
+The file is not opened as a reader opens it: its publisher signature is verified as spec 6.9.8 says, and a file that
+is not a valid file has a result too (`not-verified`), not an error. A case gives everything the reader holds, so
+that nothing is built into a runner. Each path is a file under `spec/`, as in a `$ref`.
+
+| Member of `do` | Meaning |
+|---|---|
+| `roots` | The root certificates the reader trusts (spec 6.9.4), DER files. `[]`: it trusts none. Readers have their roots built in, so an implementation needs a way, for its tests only, to be given these |
+| `arc` | The arc of the certifier's object identifiers (spec 6.9.4): `2.999.1` for the test certificates, whose identifiers are `.1` to `.6` under it |
+| `at` | The time of reading, `YYYY-MM-DDTHH:MM:SS.mmmZ`. Every case has the time `fixtures/publisher/expected.json` gives (`verifyAt`) |
+| `revocationList` | A revocation list the reader holds (spec 6.9.5): a file with a compact JWS. Left out: it holds none |
+| `statusAnswer` | An online status answer the reader asked for: `file` (a compact JWS) and `nonce`, the nonce it asked with. Left out: it asked for none |
+
+White space around the text of a JWS file is not part of it. The case's `open` gives the `key` (a master key, an
+owner key or an access key) or the `password` the reader has for the file. It is used for one thing, reading the
+facts of an encrypted file (spec 6.9.3): a key or a password that does not open the file leaves the facts unread and
+is not an error. Text that is not a key at all (a mistyped one) is a `key` error.
+
+`publisher` always has every member below; one with nothing to show is `null` (`cosigners`: `[]`).
+
+| Member | Meaning |
+|---|---|
+| `status` | `certified`, `signed`, `changed`, `withdrawn`, `superseded`, `invalid`, `none` (no publisher signature) or `not-verified` (not a valid file) |
+| `reason` | For `changed`: `digest` or `coverage`. For `invalid`: `block`, `algorithms`, `signature`, `chain`, `timestamp`, `log`, `revoked` or `facts`. For `not-verified`: `not-a-valid-file`. Else `null` |
+| `name`, `organization`, `registration`, `country`, `domain`, `kind` | The publisher, from its certificate (spec 6.9.4): commonName, organizationName, organizationIdentifier, countryName, the first dNSName, and `company` or `individual` |
+| `code`, `documentKind`, `credential`, `signedAt` | From the signed document (spec 6.9.3, 6.9.6): its code, its kind, the credential that signed, and the time the signer claims |
+| `timestamp` | The time the publisher signature's timestamp proves (spec 6.9.5) |
+| `cosigners` | Each co-signer, in the block's order, with the six members of the publisher's identity |
+| `facts` | The signed facts, an object of text values; `null` when the file has none, or is encrypted and nothing given reads it |
+| `factsNeedKey` | The file is encrypted, so its facts need its key or password |
+| `statusAnswer` | The status stored in the block, when it verifies: `status` (`valid`, `revoked`, `withdrawn` or `superseded`) and `from` |
+| `checkedAt` | How fresh the revocation check is: the time of the newest statement used about the publisher's certificate (the stored status, the list, the online answer) |
+
+Times are `YYYY-MM-DDTHH:MM:SS.mmmZ`, as a `datetime` is. Only `certified`, `withdrawn` and `superseded` show
+anything: with every other status, each member but `status` and `reason` is `null`, `[]` or `false` (spec
+6.9.8: a reader must not show a name, a code or facts from a signature it does not trust).
+
+The results of `cases/signed/vectors.json` are those of `fixtures/publisher/expected.json`, which was written with
+the files by a verifier of its own: `make-conformance.mjs` fails if a result is not what that file says.
+
 ### What `describe` gives
 
 | Member | Meaning |
@@ -172,7 +215,7 @@ Exactly one of these is in `expect`:
 
 | `expect` | The case passes when |
 |---|---|
-| a result (`rows`, `row`, `count`, `describe`, `verify`, `files`, `file`, `bytes`, or `{}`) | The operation gives exactly this |
+| a result (`rows`, `row`, `count`, `describe`, `verify`, `files`, `file`, `bytes`, `publisher` and the others above, or `{}`) | The operation gives exactly this |
 | `{ "error": "<kind>" }` | Opening the file or the operation is refused with an error of this kind |
 | `{ "errorIfAny": "<kind>" }` | The operation ends without an error, **or** is refused with an error of this kind. Any other error, a hang or a crash fails the case. Used for damaged files that a reader may or may not notice (below) |
 

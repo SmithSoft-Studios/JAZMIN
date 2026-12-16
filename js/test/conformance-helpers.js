@@ -8,6 +8,7 @@ import {
   JazminAccessExpiredError, JazminAccessKey, JazminError, JazminFileLockedError, JazminFormatError, JazminKey, JazminKeyError,
   JazminSubmissionRejectedError, JazminUnlockRequiredError, JazminValidationError, open, toJSON, toXML,
 } from '../src/index.js';
+import { verifyPublisher } from '../src/publisher.js'; // the one that takes the roots to trust: the public one has them built in
 
 export const SPEC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../spec');
 export const SUITE = path.join(SPEC, 'conformance');
@@ -199,10 +200,35 @@ function perform(reader, action) {
   }
 }
 
+/**
+ * `verify-publisher` (README, "Publisher signatures"): the file is not opened as a reader. The case gives all that a
+ * reader holds: the roots it trusts, the arc of the certifier's identifiers, the time, a revocation list, an online
+ * status answer, and in `open` the file's key or password, which only reads the facts.
+ */
+function publisher(testCase) {
+  const { roots, arc, at, revocationList, statusAnswer } = testCase.do;
+  const text = (file) => fs.readFileSync(path.join(SPEC, file), 'utf8').trim();
+  const options = {};
+  if (testCase.open?.key !== undefined) options.key = resolve(testCase.open.key);
+  if (testCase.open?.password !== undefined) options.password = resolve(testCase.open.password);
+  if (revocationList !== undefined) options.revocationList = text(revocationList);
+  if (statusAnswer !== undefined) options.statusAnswer = { answer: text(statusAnswer.file), nonce: statusAnswer.nonce };
+  const trust = { roots: roots.map((file) => fs.readFileSync(path.join(SPEC, file))), arc, at: new Date(at) };
+  const r = verifyPublisher(path.join(FIXTURES, testCase.file), options, trust);
+  const time = (value) => (value === null ? null : new Date(value).toISOString()); // the library gives times as text
+  const who = ({ name, organization, registration, country, domain, kind }) => ({ name, organization, registration, country, domain, kind });
+  return { publisher: {
+    status: r.status, reason: r.reason, ...who(r), code: r.code, documentKind: r.documentKind, credential: r.credential,
+    signedAt: time(r.signedAt), timestamp: time(r.timestamp), cosigners: r.cosigners.map(who), facts: r.facts, factsNeedKey: r.factsNeedKey,
+    statusAnswer: r.statusAnswer && { status: r.statusAnswer.status, from: time(r.statusAnswer.from) }, checkedAt: time(r.checkedAt),
+  } };
+}
+
 /** What this library gives for a case: its result in the form of `expect`, or `{ error: kind }`. */
 export function run(testCase) {
   let reader;
   try {
+    if (testCase.do.op === 'verify-publisher') return publisher(testCase);
     reader = open(path.join(FIXTURES, testCase.file), openOptions(testCase.open));
     // Locks of stored files (spec 6.8.1) are opened once the file is, in the order given.
     for (const { lock, password, unlockToken } of testCase.open?.unlock ?? []) {

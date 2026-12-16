@@ -7,7 +7,7 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 588 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 666 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (125
@@ -15,6 +15,14 @@ its releases are under "Python package" headings.
   expires, read at a given time, an online key with its unlock token, masked columns and their locks, and what does not open such a file) and the first part of `files` (225 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
   sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
   change.
+- **The conformance suite's level `signed`: publisher signatures** (#337; spec 6.9). 78 cases with a new operation,
+  `verify-publisher`, which gives a reader everything it holds (the roots it trusts, the time, a revocation list, an
+  online status answer, the file's key or password) and expects what it must conclude: the status and its reason, the
+  publisher, the document's code, the times, the co-signers, the facts. Every file of `spec/fixtures/publisher` gives
+  the answer of its `expected.json`, with no key and with each of its keys (33 cases); 11 cases give keys that do not
+  read the facts, 15 a revocation list, an online status answer or neither, and 19 other roots than the test root, or
+  none. The JavaScript and .NET libraries pass all 78 and agree on each; the Rust core and the Python package do not
+  verify publisher signatures yet and do not claim the level. No library or file-format change.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
   format, which the Python package and later languages will be built on. It reads
   files with no key and files encrypted with a key or a password, and passes the conformance suite's levels `plain`
