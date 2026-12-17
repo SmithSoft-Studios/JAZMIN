@@ -50,7 +50,6 @@ pub(crate) fn base64(text: &str) -> Option<Vec<u8>> {
     (held == 0).then_some(out)
 }
 
-/// A master key from its text, `jzk1-...`: the checksum is checked before anything is tried with the key.
 /// Bytes as base64 in the URL alphabet, with no `=` at the end.
 pub(crate) fn base64_text(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -126,6 +125,7 @@ pub(crate) fn owner_fingerprint(owner: &Secret) -> Result<[u8; FINGERPRINT_SIZE]
     Ok(fingerprint)
 }
 
+/// A master key from its text, `jzk1-...`: the checksum is checked before anything is tried with the key.
 pub(crate) fn parse_key(text: &str) -> Result<Secret> {
     if text.starts_with(ACCESS_PREFIX) {
         return Err(key_error("This file is not access-controlled - use its master key"));
