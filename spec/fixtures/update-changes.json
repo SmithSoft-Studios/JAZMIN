@@ -1,0 +1,34 @@
+{
+  "description": "The update that makes rust-update-tables.jzm from js-tables.jzm (spec 11.1). Values are canonical, as in dataset.json; filters are spec 9 filters. The JavaScript tests make the same update and compare the two files.",
+  "source": "js-tables.jzm",
+  "metadata": { "version": 2, "updated": "by the update fixture" },
+  "tables": {
+    "people": {
+      "delete": { "country": "NA" },
+      "set": { "active": false, "score": 1.5 },
+      "where": { "id": { "lt": 10 } },
+      "keyColumns": ["id"],
+      "upsert": [
+        { "id": "20", "name": "Person 20 First", "country": "ZA", "score": 2.5, "balance": "20.00", "joined": "2020-02-02T00:00:00.000Z", "active": true, "blob": null, "extra": { "upserted": 1 } },
+        { "id": "21", "name": "Person 21 Upserted", "country": "BW", "score": -0.5, "balance": "-21.10", "joined": null, "active": null, "blob": null, "extra": null },
+        { "id": "20", "name": "Person 20 Last", "country": "ZW", "score": 3.5, "balance": "20.50", "joined": "2021-03-03T03:03:03.003Z", "active": false, "blob": null, "extra": [1, "two", null] },
+        { "id": "1", "name": "Person 1 Kept", "country": "NA", "score": 0, "balance": "1.00", "joined": null, "active": true, "blob": null, "extra": null },
+        { "id": "9001", "name": "Person 9001 New", "country": "ZA", "score": null, "balance": null, "joined": null, "active": null, "blob": null, "extra": null }
+      ],
+      "insert": [
+        { "id": "9000", "name": "Person 9000 Inserted", "country": "Côte d’Ivoire", "score": 9, "balance": "9000.00", "joined": "2026-12-17T00:00:00.000Z", "active": true, "blob": null, "extra": { "inserted": true } }
+      ]
+    },
+    "countries": {
+      "insert": [
+        { "country": "AA", "people": "0", "firstId": null },
+        { "country": "NA", "people": "1", "firstId": "9000" },
+        { "country": "ZZ", "people": "2", "firstId": null }
+      ],
+      "keyColumns": ["country"],
+      "upsert": [{ "country": "BW", "people": "999", "firstId": "1" }],
+      "set": { "country": "AB" },
+      "where": { "country": "ZA" }
+    }
+  }
+}

@@ -7,8 +7,8 @@ for tables of data. This crate is the shared core for the languages that come af
 **Version 0.1 reads files with no key, files encrypted with a key or a password, and files shared with access
 keys.** It writes files with no key, files encrypted with a key or a password, and files shared with access
 keys, keys that expire and online keys among them: one table or several, lists and objects, indexes and a sort
-order, embedded files with their locks, masked columns and saved export shapes ([Writing](#writing)); appends
-and changes are not written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
+order, embedded files with their locks, masked columns and saved export shapes ([Writing](#writing)). It updates
+files that are not shared ([Updating](#updating)); appends and change files are not written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
 placeholder that holds the name.
 
 ## What it passes
@@ -518,7 +518,7 @@ let options = WriteOptions {
   may have shapes and no stored files.
 - In a file shared with access keys each key lists the shapes of the file groups it sees (see above).
 
-Not yet: text orders that ignore case or read numbers (`sort`), links between tables, appends and changes.
+Not yet: text orders that ignore case or read numbers (`sort`), links between tables, appends and change files.
 The JavaScript and .NET libraries read what it writes, and use its indexes: `spec/fixtures/rust-plain.jzm` (with the
 indexes of `js-plain.jzm`), `rust-tables.jzm` (two tables), `rust-nested.jzm` (lists and objects), `rust-key.jzm`
 and `rust-password.jzm` (the test key and test password of `keys.json`), `rust-access.jzm` (shared with the
@@ -558,6 +558,52 @@ the statistics of each chunk, as in any file; and a name and an id for each part
 finished the key slots are made in memory before the first is written, each with a secret of 32 bytes for
 every partition its key was granted, so a file of many keys with many partitions needs the most memory at its
 end (TASKS H-46).
+
+## Updating
+
+`jazmin::update` changes the rows and metadata of a file and writes it again in its place (spec 11.1), as the
+JavaScript library's `update` does:
+
+```rust
+use jazmin::{update, Json, TableChanges, Update, Value};
+
+let changes = TableChanges {
+    delete: Json::parse(r#"{"country": "NA"}"#),
+    set: vec![("active".into(), Value::Bool(false))],
+    set_where: Json::parse(r#"{"id": {"lt": 10}}"#),
+    upsert: vec![row_for_id_20],
+    key_columns: vec!["id".into()],
+    insert: vec![a_new_row],
+};
+let done = update("people.jzm", &Update { tables: vec![("people".into(), changes)], ..Update::default() })?;
+// [("people", Updated { row_count, inserted, updated, deleted })]
+```
+
+- For each table: rows inserted after the others; rows upserted by key columns (an upserted row takes the place
+  of the first row with its key, later rows with that key go, and a key not in the table is inserted); rows a
+  filter matches deleted; and columns set in the rows another filter matches. Keys compare as filters do: -0 is
+  0, decimals by value. A table named nowhere is copied as it is. `metadata` is merged into the file's.
+- In a sorted table, the rows given are merged in at their place in the order, after the rows equal to them, and
+  so are rows whose sort columns `set` changes (at most 25,000 of them).
+- Indexes, the sort order, column descriptions and the metadata carry over. A file with a key or a password is
+  opened with it and written again with it; a password keeps the file's rounds.
+- The new version is written beside the file, flushed to disk, and only then takes its place; on Windows a file
+  another program holds open is moved aside first. If anything fails, the file is as it was and nothing is left
+  beside it.
+
+Refused, and the file left as it was: files shared with access keys, files with stored files, document settings
+or saved shapes, tables with a text order that ignores case or reads numbers, and files with a writer feature
+the core does not keep (spec 12). Tables, indexes and the sort order are not changed yet (TASKS H-48).
+`spec/fixtures/rust-update-tables.jzm` is `js-tables.jzm` updated with the changes of
+`spec/fixtures/update-changes.json` (`JAZMIN_WRITE_FIXTURES=1 cargo test --test update`); the JavaScript tests
+make the same update of their own copy and compare the two, table by table.
+
+`cargo run --release --example update_rows -- people.jzm` updates a file `write_rows` wrote: the rows of NA
+deleted, a column set in 20,000 rows, 1,000 rows upserted and 1,000 inserted. On 200,000 rows, in Docker on one
+machine, five runs: 390 to 604 ms (the machine was busy; the runs vary), with 12.5 to 13.0 MB of memory. The
+JavaScript library, the same update of the same file: 1.3 to 1.9 s, 188 to 190 MB. The changes cost little: the
+same file rewritten with no changes took 420 to 476 ms in the same runs. The time is reading every row, writing it
+again and flushing the file; chunks no change touches are decoded and encoded again (TASKS H-48).
 
 ## Arrow
 

@@ -74,6 +74,8 @@ struct Inner {
     size: u64,
     flags: u16,
     file_id: [u8; 16],
+    /// The PBKDF2 rounds of a file encrypted with a password; 0 for any other file.
+    kdf_iterations: u32,
     /// The keys of the file's sections; `None` for a file with no key.
     keys: Option<Keys>,
     /// What an access-controlled file was opened with (spec 7.6); `None` for any other file.
@@ -437,6 +439,7 @@ impl Reader {
             source: Box::new(source),
             size,
             flags: 0,
+            kdf_iterations: 0,
             file_id: [0; 16],
             keys: None,
             shared: None,
@@ -501,6 +504,7 @@ impl Reader {
                             KDF_ITERATIONS.end()
                         ))
                     })?;
+                    inner.kdf_iterations = iterations.get();
                     crypto::password_key(password, &preamble[24..56], iterations)
                 }
                 (None, None) => return Err(Error::Key("This file is encrypted - supply a key or password".into())),
@@ -584,6 +588,16 @@ impl Reader {
     /// Whether the file needs a key or a password. Always `false`: this version opens no such file.
     pub fn is_encrypted(&self) -> bool {
         self.inner.flags & FLAG_ENCRYPTED != 0
+    }
+
+    /// The PBKDF2 rounds of a file encrypted with a password (spec 7.2); `None` for any other file.
+    pub(crate) fn password_iterations(&self) -> Option<u32> {
+        (self.inner.kdf_iterations > 0).then_some(self.inner.kdf_iterations)
+    }
+
+    /// The file is shared with access keys (spec 7.6).
+    pub(crate) fn is_shared(&self) -> bool {
+        self.inner.shared.is_some()
     }
 
     /// The embedded files the key sees (spec 6.8), in the order of their paths as text. A file with none gives an
@@ -2202,6 +2216,11 @@ impl Table {
             });
         }
         Ok(list)
+    }
+
+    /// The table declares other text orders (spec 6.7), which the core does not write.
+    pub(crate) fn has_text_order(&self) -> bool {
+        self.def().text_order
     }
 
     /// The table's indexes (spec 8), each once.
