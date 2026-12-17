@@ -375,7 +375,7 @@ in a file with no key, with a key or with a password.
 use jazmin::{Package, StoreFile};
 
 let options = WriteOptions {
-    package: Some(Package { entry: Some("index.html".into()), title: Some("Report".into()) }),
+    package: Some(Package { entry: Some("index.html".into()), title: Some("Report".into()), ..Package::default() }),
     ..WriteOptions::default()
 };
 let mut writer = Writer::new(file, columns, &options)?;

@@ -71,6 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             package: Some(Package {
                 entry: Some("index.html".into()),
                 title: Some("People".into()),
+                ..Package::default()
             }),
             ..WriteOptions::default()
         },

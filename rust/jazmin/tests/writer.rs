@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use jazmin::{
-    Access, AccessState, CheckedBy, Codec, Column, ColumnGroup, Error, Grant, Granted, Index, Json, OpenOptions, Package, Query, Reader, StoreFile, Type,
-    Value, WriteOptions, WriteTable, Writer,
+    Access, AccessState, CheckedBy, Codec, Column, ColumnGroup, Error, Grant, Granted, Index, Json, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings,
+    Query, Reader, StoreFile, Type, Value, WriteOptions, WriteTable, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -3022,6 +3022,7 @@ fn file_with_files(options: &WriteOptions) -> (Vec<u8>, Vec<Expected>) {
         package: Some(Package {
             entry: Some("index.html".into()),
             title: Some("A \"document\"".into()),
+            ..Package::default()
         }),
         ..options.clone()
     };
@@ -3147,8 +3148,8 @@ fn a_file_with_no_embedded_files_says_nothing_of_them() {
     // Package settings alone make a file with settings and no files; an entry needs its file.
     let titled = WriteOptions {
         package: Some(Package {
-            entry: None,
             title: Some("Only a title".into()),
+            ..Package::default()
         }),
         ..WriteOptions::default()
     };
@@ -3335,7 +3336,7 @@ fn a_file_that_cannot_be_stored_is_refused() {
     let options = WriteOptions {
         package: Some(Package {
             entry: Some("index.html".into()),
-            title: None,
+            ..Package::default()
         }),
         ..WriteOptions::default()
     };
@@ -3380,6 +3381,7 @@ fn the_fixture_with_embedded_files_that_the_other_libraries_read() {
             package: Some(Package {
                 entry: Some("index.html".into()),
                 title: Some("Interop".into()),
+                ..Package::default()
             }),
             ..WriteOptions::default()
         };
@@ -3413,5 +3415,379 @@ fn the_fixture_with_embedded_files_that_the_other_libraries_read() {
     assert_eq!(reader.metadata(), other.metadata());
     assert_eq!(all_rows(&reader), rows);
     assert_eq!(reader.table(None).unwrap().indexes(), table.indexes());
+    assert_eq!(reader.verify().unwrap().unused_bytes, 0);
+}
+
+/// A document with every setting this version writes (spec 6.8).
+fn document() -> Package {
+    let page = |path: &str, title: &str| Page {
+        path: path.into(),
+        title: title.into(),
+        ..Page::default()
+    };
+    Package {
+        title: Some("Report".into()),
+        allowed_origins: vec!["https://api.example.com".into(), "https://cdn.example.com:8443".into()],
+        allow_wasm: Some(true),
+        pdf: Some(PdfSettings {
+            format: Some("Letter".into()),
+            landscape: Some(true),
+            margin: Some(PdfMargin {
+                top: Some("12mm".into()),
+                left: Some("0".into()),
+                ..PdfMargin::default()
+            }),
+            scale: Some(0.9),
+            print_background: Some(false),
+            prefer_css_page_size: Some(true),
+        }),
+        online: Some(Online::Optional),
+        pages: vec![
+            page("index.html", "Summary"),
+            Page {
+                online: Some(Online::Required),
+                table: Some("people".into()),
+                pdf: Some(PdfSettings {
+                    format: Some("A5".into()),
+                    scale: Some(2.0),
+                    ..PdfSettings::default()
+                }),
+                actions: vec![("print".into(), false), ("image".into(), true)],
+                ..page("pages/people.html", "People")
+            },
+        ],
+        files: vec!["lib/".into(), "style.css".into()],
+        ..Package::default()
+    }
+}
+
+/// A file of two tables with the files `document` names, and what `change` makes of its settings.
+fn document_file(change: impl FnOnce(&mut Package)) -> jazmin::Result<Vec<u8>> {
+    let mut package = document();
+    change(&mut package);
+    let options = WriteOptions {
+        package: Some(package),
+        ..WriteOptions::default()
+    };
+    let table = |name: &str| WriteTable {
+        name: name.into(),
+        columns: vec![column("id", Type::Int, false)],
+        ..WriteTable::default()
+    };
+    let mut out = Vec::new();
+    let mut writer = Writer::with_tables(&mut out, vec![table("people"), table("countries")], &options)?;
+    for path in ["index.html", "pages/people.html", "lib/app.js", "style.css", "data.csv"] {
+        writer.add_file(&stored(path), path.as_bytes())?;
+    }
+    writer.write_row(vec![Value::Int(1)])?;
+    writer.finish()?;
+    Ok(out)
+}
+
+#[test]
+fn the_settings_of_a_document_are_read_back() {
+    let reader = Reader::open(document_file(|_| {}).unwrap()).unwrap();
+    let expected = r#"{"entry":"index.html","title":"Report",
+        "allowedOrigins":["https://api.example.com","https://cdn.example.com:8443"],"allowWasm":true,
+        "pdf":{"format":"Letter","landscape":true,"margin":{"top":"12mm","left":"0"},"scale":0.9,
+               "printBackground":false,"preferCSSPageSize":true},
+        "online":"optional",
+        "pages":[{"path":"index.html","title":"Summary"},
+                 {"path":"pages/people.html","title":"People","online":"required","table":"people",
+                  "pdf":{"format":"A5","scale":2},"actions":{"print":false,"image":true}}],
+        "files":["lib/","style.css"]}"#;
+    assert_eq!(reader.package().unwrap(), Some(Json::parse(expected).unwrap()));
+    assert_eq!(reader.verify().unwrap().unused_bytes, 0);
+
+    // With pages the first is the entry when none is given; one that is given is one of the pages.
+    let entry = |bytes: Vec<u8>| Reader::open(bytes).unwrap().package().unwrap().unwrap().get("entry").cloned();
+    let second = document_file(|package| package.entry = Some("pages/people.html".into())).unwrap();
+    assert_eq!(entry(second), Some(Json::String("pages/people.html".into())));
+    // What is not given is not written; settings with nothing in them are an empty object.
+    let bare = document_file(|package| *package = Package::default()).unwrap();
+    assert_eq!(Reader::open(bare).unwrap().package().unwrap(), Some(Json::parse("{}").unwrap()));
+    let wasm = document_file(|package| {
+        *package = Package {
+            allow_wasm: Some(false),
+            pdf: Some(PdfSettings::default()),
+            ..Package::default()
+        }
+    });
+    assert_eq!(
+        Reader::open(wasm.unwrap()).unwrap().package().unwrap(),
+        Json::parse(r#"{"allowWasm":false,"pdf":{}}"#)
+    );
+}
+
+#[test]
+fn page_settings_for_the_pdfs_of_a_file_are_its_pdf_action() {
+    let mut out = Vec::new();
+    let mut writer = Writer::new(&mut out, vec![column("id", Type::Int, false)], &WriteOptions::default()).unwrap();
+    let page = StoreFile {
+        actions: vec![("print".into(), false)],
+        pdf: Some(PdfSettings {
+            format: Some("A5".into()),
+            margin: Some(PdfMargin {
+                top: Some("12mm".into()),
+                bottom: Some("0.5in".into()),
+                ..PdfMargin::default()
+            }),
+            ..PdfSettings::default()
+        }),
+        ..stored("index.html")
+    };
+    writer.add_file(&page, b"<h1>Page</h1>").unwrap();
+    // The action is `pdf`: it is given as allowed or not, or as page settings, not both.
+    let both = StoreFile {
+        actions: vec![("pdf".into(), true)],
+        ..page.clone()
+    };
+    let error = error_of(
+        writer.add_file(
+            &StoreFile {
+                path: "two.html".into(),
+                ..both
+            },
+            b"",
+        ),
+        "pdf twice",
+    );
+    assert!(
+        matches!(&error, Error::Validation(message) if message.contains("two.html") && message.contains("pdf")),
+        "{error:?}"
+    );
+    let bad = StoreFile {
+        pdf: Some(PdfSettings {
+            format: Some("A7".into()),
+            ..PdfSettings::default()
+        }),
+        ..stored("three.html")
+    };
+    let error = error_of(writer.add_file(&bad, b""), "a format that is not known");
+    assert!(
+        matches!(&error, Error::Validation(message) if message.contains("three.html") && message.contains("A7")),
+        "{error:?}"
+    );
+    writer.finish().unwrap();
+    let reader = Reader::open(out).unwrap();
+    let files = reader.files().unwrap();
+    assert_eq!(files.len(), 1);
+    let expected = r#"{"print":false,"pdf":{"format":"A5","margin":{"top":"12mm","bottom":"0.5in"}}}"#;
+    assert_eq!(files[0].actions, Json::parse(expected).unwrap());
+}
+
+#[test]
+fn settings_of_a_document_that_cannot_be_are_refused() {
+    type Change = fn(&mut Package);
+    let cases: Vec<(&str, Change, &str)> = vec![
+        (
+            "an origin with a path",
+            |p| p.allowed_origins = vec!["https://api.example.com/".into()],
+            "must be an https origin",
+        ),
+        (
+            "an origin that is not https",
+            |p| p.allowed_origins = vec!["http://api.example.com".into()],
+            "must be an https origin",
+        ),
+        (
+            "an origin in capitals",
+            |p| p.allowed_origins = vec!["https://API.example.com".into()],
+            "must be an https origin",
+        ),
+        (
+            "an origin with the port it has anyway",
+            |p| p.allowed_origins = vec!["https://api.example.com:443".into()],
+            "must be an https origin",
+        ),
+        (
+            "an origin with a user",
+            |p| p.allowed_origins = vec!["https://me@example.com".into()],
+            "must be an https origin",
+        ),
+        (
+            "an origin that is no address",
+            |p| p.allowed_origins = vec!["*".into()],
+            "must be an https origin",
+        ),
+        ("online with no origin", |p| p.allowed_origins.clear(), "online needs allowedOrigins"),
+        (
+            "a page that needs the network, with no origin",
+            |p| (p.allowed_origins.clear(), p.online = None).1,
+            "pages[1].online needs allowedOrigins",
+        ),
+        (
+            "a format that is not known",
+            |p| p.pdf.as_mut().unwrap().format = Some("B5".into()),
+            "package.pdf.format: 'B5'",
+        ),
+        ("a scale too small", |p| p.pdf.as_mut().unwrap().scale = Some(0.09), "package.pdf.scale"),
+        ("a scale too large", |p| p.pdf.as_mut().unwrap().scale = Some(2.01), "package.pdf.scale"),
+        (
+            "a scale that is no number",
+            |p| p.pdf.as_mut().unwrap().scale = Some(f64::NAN),
+            "package.pdf.scale",
+        ),
+        (
+            "a margin with no unit",
+            |p| p.pdf.as_mut().unwrap().margin.as_mut().unwrap().top = Some("12".into()),
+            "package.pdf.margin.top: '12'",
+        ),
+        (
+            "a margin in a unit that is not known",
+            |p| p.pdf.as_mut().unwrap().margin.as_mut().unwrap().left = Some("1em".into()),
+            "package.pdf.margin.left: '1em'",
+        ),
+        (
+            "a margin below nothing",
+            |p| p.pdf.as_mut().unwrap().margin.as_mut().unwrap().left = Some("-1mm".into()),
+            "package.pdf.margin.left",
+        ),
+        (
+            "a page that is not stored",
+            |p| p.pages[1].path = "nothing.html".into(),
+            "package.pages[1].path 'nothing.html' is not one of the stored files",
+        ),
+        ("a page with no path", |p| p.pages[0].path.clear(), "package.pages[0].path is required"),
+        ("a page with no title", |p| p.pages[1].title.clear(), "package.pages[1].title is required"),
+        (
+            "a page twice",
+            |p| p.pages[1].path = "index.html".into(),
+            "package.pages: 'index.html' is listed twice",
+        ),
+        (
+            "an entry that is not a page",
+            |p| p.entry = Some("data.csv".into()),
+            "package.entry 'data.csv' is not one of package.pages",
+        ),
+        (
+            "an entry that is not stored",
+            |p| p.entry = Some("nothing.html".into()),
+            "package.entry 'nothing.html' is not one of package.pages",
+        ),
+        (
+            "a page of a table that is not there",
+            |p| p.pages[1].table = Some("cities".into()),
+            "package.pages[1].table 'cities' is not a table of the file",
+        ),
+        (
+            "a page of a table with no name",
+            |p| p.pages[1].table = Some(String::new()),
+            "package.pages[1].table must be a table name",
+        ),
+        (
+            "a page's format",
+            |p| p.pages[1].pdf.as_mut().unwrap().format = Some("a4".into()),
+            "package.pages[1].pdf.format: 'a4'",
+        ),
+        (
+            "a page's action that is not known",
+            |p| p.pages[1].actions.push(("save".into(), false)),
+            "package.pages[1].actions: unknown action 'save'",
+        ),
+        (
+            "a page's action twice",
+            |p| p.pages[1].actions.push(("print".into(), true)),
+            "package.pages[1].actions: 'print' is there twice",
+        ),
+        (
+            "an own file that is not stored",
+            |p| p.files.push("nothing.js".into()),
+            "package.files: 'nothing.js' is not one of the stored files",
+        ),
+        (
+            "an own folder with nothing in it",
+            |p| p.files.push("lib".into()),
+            "package.files: 'lib' is not one of the stored files",
+        ),
+        (
+            "an own folder that is not there",
+            |p| p.files.push("img/".into()),
+            "package.files: no stored file is in the folder 'img/'",
+        ),
+        (
+            "an own file twice",
+            |p| p.files.push("style.css".into()),
+            "package.files: 'style.css' is listed twice",
+        ),
+        ("an own file with no name", |p| p.files.push(String::new()), "package.files"),
+    ];
+    for (what, change, says) in cases {
+        let error = error_of(document_file(change), what);
+        assert!(matches!(&error, Error::Validation(message) if message.contains(says)), "{what}: {error:?}");
+    }
+    // What does not need the stored files is refused before anything is written.
+    let options = WriteOptions {
+        package: Some(Package {
+            allowed_origins: vec!["ftp://example.com".into()],
+            ..Package::default()
+        }),
+        ..WriteOptions::default()
+    };
+    let refused = Writer::new(Vec::new(), vec![column("id", Type::Int, false)], &options);
+    assert!(matches!(refused, Err(Error::Validation(_))));
+}
+
+/// `rust-document-key.jzm`: the files, their actions and the settings of `js-document-key.jzm` (DOCUMENT_FILES and
+/// DOCUMENT_PACKAGE in js/test/fixture-helpers.js), which the JavaScript and .NET tests read.
+#[test]
+fn the_fixture_of_a_document_that_the_other_libraries_read() {
+    let other = opened(&std::fs::read(fixture("js-document-key.jzm")).unwrap(), OpenOptions::key(test_secret("key"))).unwrap();
+    let table = other.table(None).unwrap();
+    let rows = table.rows(&Query::default()).unwrap().rows;
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        let options = WriteOptions {
+            chunk_rows: 64,
+            metadata: Some(other.metadata().clone()),
+            indexes: table.indexes(),
+            key: Some(test_secret("key")),
+            package: Some(Package {
+                entry: Some("index.html".into()),
+                title: Some("Document".into()),
+                pdf: Some(PdfSettings {
+                    format: Some("Letter".into()),
+                    landscape: Some(true),
+                    scale: Some(0.9),
+                    ..PdfSettings::default()
+                }),
+                ..Package::default()
+            }),
+            ..WriteOptions::default()
+        };
+        let mut out = Vec::new();
+        let mut writer = Writer::new(&mut out, table.columns().to_vec(), &options).unwrap();
+        let page = StoreFile {
+            actions: vec![("print".into(), false)],
+            pdf: Some(PdfSettings {
+                format: Some("A5".into()),
+                margin: Some(PdfMargin {
+                    top: Some("12mm".into()),
+                    ..PdfMargin::default()
+                }),
+                ..PdfSettings::default()
+            }),
+            ..stored("index.html")
+        };
+        writer.add_file(&page, b"<h1>JAZMIN interop document</h1>").unwrap();
+        let data = StoreFile {
+            actions: vec![("open".into(), false), ("save".into(), false)],
+            ..stored("data.csv")
+        };
+        writer.add_file(&data, b"a,b\n1,2\n").unwrap();
+        writer.add_file(&stored("logo.svg"), b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+        for row in &rows {
+            writer.write_row(row.clone()).unwrap();
+        }
+        writer.finish().unwrap();
+        std::fs::write(fixture("rust-document-key.jzm"), out).unwrap();
+    }
+    let reader = opened(&std::fs::read(fixture("rust-document-key.jzm")).unwrap(), OpenOptions::key(test_secret("key"))).unwrap();
+    assert_eq!(reader.files().unwrap(), other.files().unwrap());
+    assert_eq!(reader.files().unwrap().len(), 3);
+    for file in reader.files().unwrap() {
+        assert_eq!(reader.read_file(&file.path).unwrap(), other.read_file(&file.path).unwrap(), "{}", file.path);
+    }
+    assert_eq!(reader.package().unwrap(), other.package().unwrap());
+    assert_eq!(all_rows(&reader), rows);
     assert_eq!(reader.verify().unwrap().unused_bytes, 0);
 }

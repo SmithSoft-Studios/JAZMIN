@@ -169,7 +169,7 @@ test('interop: rust-files-key.jzm, written by the Rust core, has the files and s
 });
 
 // A document (format 1.4): what viewers may do with its files, and its page settings, from either writer.
-for (const writer of ['js', 'dotnet']) {
+for (const writer of ['js', 'dotnet', 'rust']) {
   test(`interop: ${writer}-document-key.jzm has its files' actions and its page settings`, (t) => {
     const full = path.join(dir, `${writer}-document-key.jzm`);
     if (!fs.existsSync(full)) return t.skip(`run the ${writer === 'js' ? 'fixture script' : '.NET tests'} to generate it`);

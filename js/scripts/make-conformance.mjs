@@ -691,7 +691,8 @@ group('files', 'settings', 'What a file says to viewers (spec 6.8): its package 
   + 'with any key, and what viewers may do with each embedded file (its actions). A reader gives the actions it knows, of '
   + 'the right types; an action left out is allowed. Neither stops a key from reading a file it sees.', (add) => {
   const open = { key: KEY };
-  const DOCUMENT = both('document-key');
+  // rust-document-key.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) with the same files and settings.
+  const DOCUMENT = [...both('document-key'), 'rust-document-key.jzm'];
   add('package-of-a-document', ['6.8'], DOCUMENT, { op: 'package' }, { open });
   add('package-with-edit-settings', ['6.8', '7.9'], both('edit-key'), { op: 'package' }, { open });
   add('package-of-a-file-with-files', ['6.8'], KEY_FILES, { op: 'package' }, { open });

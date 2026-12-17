@@ -117,6 +117,58 @@ pub struct StoreFile {
     /// What viewers may do with the file: `open`, `save`, `print`, `pdf`, `image` and `list`, each allowed or not.
     /// One that is not named is allowed. These steer viewers: whoever opens the file can read what it stores.
     pub actions: Vec<(String, bool)>,
+    /// The page settings for PDFs made of this file. They are stored as its `pdf` action, which is then allowed:
+    /// `actions` must not name `pdf` as well.
+    pub pdf: Option<PdfSettings>,
+}
+
+/// Whether a document, or one of its pages, needs the network (spec 6.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Online {
+    /// It cannot be shown without the network.
+    Required,
+    /// It uses the network when there is one.
+    Optional,
+}
+
+/// The margins of a PDF's pages, each a length: `0`, or a number with `px`, `in`, `cm` or `mm`, such as `12mm`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PdfMargin {
+    pub top: Option<String>,
+    pub right: Option<String>,
+    pub bottom: Option<String>,
+    pub left: Option<String>,
+}
+
+/// Page settings for the PDFs a viewer makes (spec 6.8). What is `None` is left to the viewer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PdfSettings {
+    /// The paper: `A0` to `A6`, `Letter`, `Legal`, `Tabloid` or `Ledger`.
+    pub format: Option<String>,
+    pub landscape: Option<bool>,
+    pub margin: Option<PdfMargin>,
+    /// From 0.1 to 2.
+    pub scale: Option<f64>,
+    pub print_background: Option<bool>,
+    /// The page size of the document's own CSS comes before `format`.
+    pub prefer_css_page_size: Option<bool>,
+}
+
+/// One of a document's pages, which viewers show as tabs (spec 6.8).
+#[derive(Clone, Debug, Default)]
+pub struct Page {
+    /// The stored file that is the page.
+    pub path: String,
+    /// The text of its tab. It must not be empty.
+    pub title: String,
+    /// Whether the page needs the network: only in a document with `allowed_origins`.
+    pub online: Option<Online>,
+    /// The table the page is about: one of the file's tables.
+    pub table: Option<String>,
+    /// Page settings for PDFs of this page, in place of the document's.
+    pub pdf: Option<PdfSettings>,
+    /// What viewers may do with the page: `print`, `pdf` and `image`, each allowed or not.
+    pub actions: Vec<(String, bool)>,
 }
 
 /// The settings of the document that a file's embedded files make (spec 6.8), which viewers read.
@@ -126,6 +178,254 @@ pub struct Package {
     pub entry: Option<String>,
     /// The document's title.
     pub title: Option<String>,
+    /// The origins the document may load from and send to, each as `https://host` or `https://host:port`: a host
+    /// name in lower case or an IPv4 address, with nothing after it. Empty: the document reaches nothing outside
+    /// the file.
+    pub allowed_origins: Vec<String>,
+    /// Whether the document may run WebAssembly.
+    pub allow_wasm: Option<bool>,
+    /// Page settings for the PDFs viewers make of the document.
+    pub pdf: Option<PdfSettings>,
+    /// Whether the document needs the network: only with `allowed_origins`.
+    pub online: Option<Online>,
+    /// The document's pages, in the order of their tabs. With pages, `entry` is one of them: the first when it
+    /// is not given.
+    pub pages: Vec<Page>,
+    /// The document's own files, which viewers keep out of their lists of files: stored paths, and folders as a
+    /// path that ends in `/`.
+    pub files: Vec<String>,
+}
+
+const PDF_FORMATS: [&str; 11] = ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "Letter", "Legal", "Tabloid", "Ledger"];
+
+/// A length of CSS that page settings take: `0`, or digits, with a fraction when wanted, and `px`, `in`, `cm` or `mm`.
+fn css_length(text: &str) -> bool {
+    if text == "0" {
+        return true;
+    }
+    let Some(number) = ["px", "in", "cm", "mm"].iter().find_map(|unit| text.strip_suffix(unit)) else {
+        return false;
+    };
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    match number.split_once('.') {
+        Some((whole, fraction)) => digits(whole) && digits(fraction),
+        None => digits(number),
+    }
+}
+
+/// Whether `text` is an https origin in the one form it is written in: `https://`, a host, and a port when it is
+/// not 443. The host is a name of labels of `a-z`, `0-9` and `-` with dots between them, or an IPv4 address as
+/// four numbers. This is narrower than what a browser takes as an origin (no IPv6 address, no name that ends in a
+/// dot, no `_`): what passes here is an origin for the other libraries too.
+fn https_origin(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("https://") else { return false };
+    let (host, port) = match rest.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (rest, None),
+    };
+    if let Some(port) = port {
+        let plain = !port.is_empty() && port.len() <= 5 && !port.starts_with('0') && port.bytes().all(|b| b.is_ascii_digit());
+        if !plain || port == "443" || port.parse::<u32>().map_or(true, |port| port > 65535) {
+            return false;
+        }
+    }
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let label = |label: &&str| !label.is_empty() && label.len() <= 63 && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !labels.iter().all(label) {
+        return false;
+    }
+    // A host whose last label is a number is an IPv4 address, which has one form: four numbers of 0 to 255.
+    let last = labels[labels.len() - 1];
+    let hex = last.strip_prefix("0x").is_some_and(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()));
+    if last.bytes().all(|b| b.is_ascii_digit()) || hex {
+        let part = |part: &&str| part.len() <= 3 && (*part == "0" || !part.starts_with('0')) && part.parse::<u8>().is_ok();
+        return labels.len() == 4 && labels.iter().all(part);
+    }
+    true
+}
+
+fn text_json(text: &str) -> Json {
+    Json::String(text.to_owned())
+}
+
+/// Page settings as they are stored, checked. `place` names them in an error.
+fn pdf_json(pdf: &PdfSettings, place: &str) -> Result<Json> {
+    let mut out = Vec::new();
+    if let Some(format) = &pdf.format {
+        if !PDF_FORMATS.contains(&format.as_str()) {
+            return Err(invalid(format!("{place}.format: '{format}' is not one of {}", PDF_FORMATS.join(", "))));
+        }
+        out.push(("format".to_owned(), text_json(format)));
+    }
+    if let Some(landscape) = pdf.landscape {
+        out.push(("landscape".to_owned(), Json::Bool(landscape)));
+    }
+    if let Some(margin) = &pdf.margin {
+        let mut sides = Vec::new();
+        for (side, length) in [
+            ("top", &margin.top),
+            ("right", &margin.right),
+            ("bottom", &margin.bottom),
+            ("left", &margin.left),
+        ] {
+            let Some(length) = length else { continue };
+            if !css_length(length) {
+                return Err(invalid(format!(
+                    "{place}.margin.{side}: '{length}' must be a length such as 12mm, 1cm, 0.5in or 20px"
+                )));
+            }
+            sides.push((side.to_owned(), text_json(length)));
+        }
+        out.push(("margin".to_owned(), Json::Object(sides)));
+    }
+    if let Some(scale) = pdf.scale {
+        if !(0.1..=2.0).contains(&scale) {
+            return Err(invalid(format!("{place}.scale must be a number from 0.1 to 2")));
+        }
+        out.push(("scale".to_owned(), Json::Number(scale.to_string())));
+    }
+    if let Some(background) = pdf.print_background {
+        out.push(("printBackground".to_owned(), Json::Bool(background)));
+    }
+    if let Some(prefer) = pdf.prefer_css_page_size {
+        out.push(("preferCSSPageSize".to_owned(), Json::Bool(prefer)));
+    }
+    Ok(Json::Object(out))
+}
+
+fn online_json(online: Online) -> Json {
+    text_json(match online {
+        Online::Required => "required",
+        Online::Optional => "optional",
+    })
+}
+
+/// The settings of a document as they are stored (spec 6.8), checked. `stored` is the paths of the stored files,
+/// and `tables` the names of the file's tables: with `None`, before any file is stored, what needs them is not
+/// checked yet.
+fn package_json(package: &Package, stored: Option<&[&str]>, tables: &[&str]) -> Result<Json> {
+    let is_stored = |path: &str| stored.is_none_or(|paths| paths.contains(&path));
+    let mut out = Vec::new();
+    if let Some(entry) = &package.entry {
+        if !is_stored(entry) {
+            return Err(invalid(format!("package.entry '{entry}' is not one of the stored files")));
+        }
+    }
+    for origin in &package.allowed_origins {
+        if !https_origin(origin) {
+            return Err(invalid(format!(
+                "package.allowedOrigins: '{origin}' must be an https origin such as https://api.example.com"
+            )));
+        }
+    }
+    let origins = !package.allowed_origins.is_empty();
+    if package.online.is_some() && !origins {
+        return Err(invalid("package.online needs allowedOrigins: the https origins the document loads from"));
+    }
+    let mut pages = Vec::new();
+    for (n, page) in package.pages.iter().enumerate() {
+        let place = format!("package.pages[{n}]");
+        if page.path.is_empty() {
+            return Err(invalid(format!("{place}.path is required")));
+        }
+        if !is_stored(&page.path) {
+            return Err(invalid(format!("{place}.path '{}' is not one of the stored files", page.path)));
+        }
+        if package.pages[..n].iter().any(|other| other.path == page.path) {
+            return Err(invalid(format!("package.pages: '{}' is listed twice", page.path)));
+        }
+        if page.title.is_empty() {
+            return Err(invalid(format!("{place}.title is required")));
+        }
+        let mut members = vec![("path".to_owned(), text_json(&page.path)), ("title".to_owned(), text_json(&page.title))];
+        if let Some(online) = page.online {
+            if !origins {
+                return Err(invalid(format!("{place}.online needs allowedOrigins")));
+            }
+            members.push(("online".to_owned(), online_json(online)));
+        }
+        if let Some(table) = &page.table {
+            if table.is_empty() {
+                return Err(invalid(format!("{place}.table must be a table name")));
+            }
+            if !tables.contains(&table.as_str()) {
+                return Err(invalid(format!("{place}.table '{table}' is not a table of the file")));
+            }
+            members.push(("table".to_owned(), text_json(table)));
+        }
+        if let Some(pdf) = &page.pdf {
+            members.push(("pdf".to_owned(), pdf_json(pdf, &format!("{place}.pdf"))?));
+        }
+        if !page.actions.is_empty() {
+            let mut actions = Vec::new();
+            for (name, allowed) in &page.actions {
+                if !["print", "pdf", "image"].contains(&name.as_str()) {
+                    return Err(invalid(format!("{place}.actions: unknown action '{name}' (print, pdf, image)")));
+                }
+                if actions.iter().any(|(other, _)| other == name) {
+                    return Err(invalid(format!("{place}.actions: '{name}' is there twice")));
+                }
+                actions.push((name.clone(), Json::Bool(*allowed)));
+            }
+            members.push(("actions".to_owned(), Json::Object(actions)));
+        }
+        pages.push(Json::Object(members));
+    }
+    // With pages the entry is one of them: the first when none is given.
+    let entry = match (&package.entry, package.pages.first()) {
+        (Some(entry), Some(_)) if !package.pages.iter().any(|page| page.path == *entry) => {
+            return Err(invalid(format!("package.entry '{entry}' is not one of package.pages")));
+        }
+        (Some(entry), _) => Some(entry),
+        (None, first) => first.map(|page| &page.path),
+    };
+    if let Some(entry) = entry {
+        out.push(("entry".to_owned(), text_json(entry)));
+    }
+    if let Some(title) = &package.title {
+        out.push(("title".to_owned(), text_json(title)));
+    }
+    if origins {
+        out.push((
+            "allowedOrigins".to_owned(),
+            Json::Array(package.allowed_origins.iter().map(|origin| text_json(origin)).collect()),
+        ));
+    }
+    if let Some(wasm) = package.allow_wasm {
+        out.push(("allowWasm".to_owned(), Json::Bool(wasm)));
+    }
+    if let Some(pdf) = &package.pdf {
+        out.push(("pdf".to_owned(), pdf_json(pdf, "package.pdf")?));
+    }
+    if let Some(online) = package.online {
+        out.push(("online".to_owned(), online_json(online)));
+    }
+    if !pages.is_empty() {
+        out.push(("pages".to_owned(), Json::Array(pages)));
+    }
+    for (n, own) in package.files.iter().enumerate() {
+        if own.is_empty() {
+            return Err(invalid("package.files must be stored paths or folders (ending in /)"));
+        }
+        if package.files[..n].contains(own) {
+            return Err(invalid(format!("package.files: '{own}' is listed twice")));
+        }
+        let Some(paths) = stored else { continue };
+        if own.ends_with('/') {
+            if !paths.iter().any(|path| path.starts_with(own.as_str())) {
+                return Err(invalid(format!("package.files: no stored file is in the folder '{own}'")));
+            }
+        } else if !paths.contains(&own.as_str()) {
+            return Err(invalid(format!("package.files: '{own}' is not one of the stored files")));
+        }
+    }
+    if !package.files.is_empty() {
+        out.push(("files".to_owned(), Json::Array(package.files.iter().map(|own| text_json(own)).collect())));
+    }
+    Ok(Json::Object(out))
 }
 
 /// The media type of a path, from its extension (as the other libraries name them).
@@ -175,7 +475,8 @@ struct FileEntry {
     path: String,
     media_type: String,
     groups: Vec<String>,
-    actions: Vec<(String, bool)>,
+    /// As they are stored: each `true` or `false`, and `pdf` may be page settings.
+    actions: Vec<(String, Json)>,
     content: u64,
 }
 
@@ -238,11 +539,20 @@ fn file_entry(file: &StoreFile) -> Result<FileEntry> {
             return Err(invalid(format!("File '{path}': actions: '{name}' is there twice")));
         }
     }
+    let mut actions: Vec<(String, Json)> = file.actions.iter().map(|(name, allowed)| (name.clone(), Json::Bool(*allowed))).collect();
+    if let Some(pdf) = &file.pdf {
+        if actions.iter().any(|(name, _)| name == "pdf") {
+            return Err(invalid(format!(
+                "File '{path}': actions: pdf is given as allowed or not, or as page settings (pdf), not both"
+            )));
+        }
+        actions.push(("pdf".to_owned(), pdf_json(pdf, &format!("File '{path}': actions.pdf"))?));
+    }
     Ok(FileEntry {
         path: path.clone(),
         media_type,
         groups,
-        actions: file.actions.clone(),
+        actions,
         content: 0,
     })
 }
@@ -1553,6 +1863,11 @@ impl<W: Write> Writer<W> {
         if options.access.is_some() && options.package.is_some() {
             return Err(invalid("Embedded files in a file shared with access keys are not written yet: give no package"));
         }
+        // What of the settings needs no stored file is checked now, before anything is written.
+        if let Some(package) = &options.package {
+            let names: Vec<&str> = tables.iter().map(|table| table.name.as_str()).collect();
+            package_json(package, None, &names)?;
+        }
         let shared = match &options.access {
             None => None,
             Some(access) => {
@@ -1896,18 +2211,9 @@ impl<W: Write> Writer<W> {
         }
         let mut settings = String::new();
         if let Some(package) = &package {
-            if let Some(entry) = &package.entry {
-                if !self.stored.entries.iter().any(|file| file.path == *entry) {
-                    return Err(invalid(format!("package.entry '{entry}' is not one of the stored files")));
-                }
-                settings.push_str("\"entry\":");
-                crate::export::json_string(&mut settings, entry);
-            }
-            if let Some(title) = &package.title {
-                settings.push_str(if settings.is_empty() { "\"title\":" } else { ",\"title\":" });
-                crate::export::json_string(&mut settings, title);
-            }
-            settings = format!("{{{settings}}}");
+            let paths: Vec<&str> = self.stored.entries.iter().map(|file| file.path.as_str()).collect();
+            let tables: Vec<&str> = self.tables.iter().map(|table| table.name.as_str()).collect();
+            crate::export::json_text(&mut settings, &package_json(package, Some(&paths), &tables)?);
         }
         let mut directory = String::from("{\"files\":[");
         for (n, file) in self.stored.entries.iter().enumerate() {
@@ -1926,7 +2232,8 @@ impl<W: Write> Writer<W> {
                 for (n, (name, allowed)) in file.actions.iter().enumerate() {
                     directory.push_str(if n > 0 { "," } else { "" });
                     crate::export::json_string(&mut directory, name);
-                    directory.push_str(if *allowed { ":true" } else { ":false" });
+                    directory.push(':');
+                    crate::export::json_text(&mut directory, allowed);
                 }
                 directory.push('}');
             }
@@ -2599,6 +2906,89 @@ mod tests {
     /// What a writer keeps of the files it stores (spec 6.8): each content once, with a random key of its own in a
     /// file with a key, and none in a file without; the next content id; a file's type and groups in their
     /// standard form.
+    #[test]
+    fn an_origin_is_https_and_in_its_one_form() {
+        for origin in [
+            "https://api.example.com",
+            "https://example.com:8443",
+            "https://a-b.example.co.za",
+            "https://localhost",
+            "https://xn--caf-dma.example",
+            "https://1.2.3.4",
+            "https://1.2.3.4:1",
+            "https://example.com:65535",
+            "https://255.255.255.255",
+            "https://3com.example",
+        ] {
+            assert!(https_origin(origin), "{origin}");
+        }
+        for origin in [
+            "",
+            "https://",
+            "http://example.com",
+            "HTTPS://example.com",
+            "https:example.com",
+            "https://example.com/",
+            "https://example.com/a",
+            "https://example.com?a",
+            "https://example.com#a",
+            "https://Example.com",
+            "https://example.com:443",
+            "https://example.com:",
+            "https://example.com:0080",
+            "https://example.com:65536",
+            "https://example.com:99999999999",
+            "https://example.com:8443:1",
+            "https://example.com:80a",
+            "https://me@example.com",
+            "https://me:word@example.com",
+            "https://example..com",
+            "https://.example.com",
+            "https://example.com.",
+            "https://exa mple.com",
+            "https://exa_mple.com",
+            "https://caf\u{e9}.example",
+            "https://[::1]",
+            "https://1.2.3",
+            "https://1.2.3.256",
+            "https://1.2.3.04",
+            "https://1.2.3.4.5",
+            "https://example.0x10",
+            "https://example.123",
+            "https://*.example.com",
+            " https://example.com",
+            "https://example.com ",
+        ] {
+            assert!(!https_origin(origin), "{origin}");
+        }
+        let long = format!("https://{}.example", "a".repeat(64));
+        assert!(!https_origin(&long));
+        assert!(https_origin(&format!("https://{}.example", "a".repeat(63))));
+        for (length, fits) in [
+            ("0", true),
+            ("12mm", true),
+            ("1cm", true),
+            ("0.5in", true),
+            ("20px", true),
+            ("0mm", true),
+            ("12", false),
+            ("", false),
+            ("mm", false),
+            (".5in", false),
+            ("5.in", false),
+            ("1.2.3mm", false),
+            ("-1mm", false),
+            ("+1mm", false),
+            ("1em", false),
+            ("1 mm", false),
+            ("12MM", false),
+            ("1e2mm", false),
+            ("00", false),
+        ] {
+            assert_eq!(css_length(length), fits, "{length}");
+        }
+    }
+
     #[test]
     fn what_is_kept_of_stored_files() {
         let columns = vec![Column {
