@@ -259,8 +259,10 @@ public class InteropTests
         Assert.Throws<JazminFileLockedException>(() => bob.ReadFile("board/minutes.txt"));
     }
 
-    [Fact]
-    public void ReadsLockedFilesWrittenByJavaScript() => AssertLocks(Path.Combine(Dir, "js-locks-access.jzm"));
+    [Theory]
+    [InlineData("js-locks-access.jzm")]
+    [InlineData("rust-locks-access.jzm")] // written by the Rust core (rust/jazmin, tests/writer.rs)
+    public void ReadsLockedFilesWrittenByJavaScript(string file) => AssertLocks(Path.Combine(Dir, file));
 
     [Fact]
     public void WritesLockedFilesForJavaScript()

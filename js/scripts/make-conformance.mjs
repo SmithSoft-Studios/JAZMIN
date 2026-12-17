@@ -632,9 +632,12 @@ group('files', 'shared', 'Embedded files in an access-controlled file (spec 6.8,
 group('files', 'locks', 'Stored files behind locks (spec 6.8.1) in an access-controlled file: a lock opened by a password '
   + '("contracts", which covers two files), by an unlock token from a key service ("payroll", a file of three blocks) and by '
   + 'both ("board"). A key lists the locks of the files it sees and reads a locked file only once its lock is opened; the '
-  + 'owner key opens every lock. The tokens are those of the file the JavaScript library wrote.', (add) => {
-  const files = both('locks-access');
+  + 'owner key opens every lock. The tokens are those of the file the JavaScript library wrote, which the Rust core\'s file '
+  + 'was written with too.', (add) => {
+  // rust-locks-access.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) with the same files, locks and tokens.
+  const files = [...both('locks-access'), 'rust-locks-access.jzm'];
   const JS = 'js-locks-access.jzm';
+  const SAME_TOKENS = [JS, 'rust-locks-access.jzm'];
   const LOCK_TOKEN = (lock) => ({ $ref: `conformance/unlock-tokens.json#/${JS}/lock-${lock}` });
   const contracts = { lock: 'contracts', password: 'open-contracts' };
   const payroll = { lock: 'payroll', unlockToken: LOCK_TOKEN('payroll') };
@@ -674,14 +677,14 @@ group('files', 'locks', 'Stored files behind locks (spec 6.8.1) in an access-con
   add('token-that-is-not-one', ['6.8.1'], files, read('pay/slips.bin'), { open: { key: SALLY, unlock: [{ lock: 'payroll', unlockToken: 'jzf1-AAAA' }] } });
   add('token-of-an-online-key', ['6.8.1', '7.7'], files, read('pay/slips.bin'), { open: { key: SALLY, unlock: [{ lock: 'payroll', unlockToken: TOKEN('js-files-access.jzm') }] } });
   // An unlock token, and both: the tokens of the file the JavaScript library wrote.
-  add('token', ['6.8.1'], [JS], read('pay/slips.bin'), { open: { key: SALLY, unlock: [payroll] } });
-  add('token-part', ['6.8.1'], [JS], { op: 'read-file-range', path: 'pay/slips.bin', start: 2 * BLOCK - 3, end: 2 * BLOCK + 5 }, { open: { key: SALLY, unlock: [payroll] } });
-  add('token-of-another-lock', ['6.8.1'], [JS], read('pay/slips.bin'), { open: { key: SALLY, unlock: [{ lock: 'payroll', unlockToken: LOCK_TOKEN('board') }] } });
+  add('token', ['6.8.1'], SAME_TOKENS, read('pay/slips.bin'), { open: { key: SALLY, unlock: [payroll] } });
+  add('token-part', ['6.8.1'], SAME_TOKENS, { op: 'read-file-range', path: 'pay/slips.bin', start: 2 * BLOCK - 3, end: 2 * BLOCK + 5 }, { open: { key: SALLY, unlock: [payroll] } });
+  add('token-of-another-lock', ['6.8.1'], SAME_TOKENS, read('pay/slips.bin'), { open: { key: SALLY, unlock: [{ lock: 'payroll', unlockToken: LOCK_TOKEN('board') }] } });
   add('token-of-another-file', ['6.8.1'], ['dotnet-locks-access.jzm'], read('pay/slips.bin'), { open: { key: SALLY, unlock: [payroll] } });
-  add('both', ['6.8.1'], [JS], read('board/minutes.txt'), { open: { key: ACCESS_KEY, unlock: [board] } });
-  add('both-with-a-wrong-password', ['6.8.1'], [JS], read('board/minutes.txt'), { open: { key: ACCESS_KEY, unlock: [{ ...board, password: 'open-contracts' }] } });
-  add('both-with-the-token-of-another-lock', ['6.8.1'], [JS], read('board/minutes.txt'), { open: { key: ACCESS_KEY, unlock: [{ ...board, unlockToken: LOCK_TOKEN('payroll') }] } });
-  add('every-lock-opened', ['6.8.1'], [JS], { op: 'locks' }, { open: { key: SALLY, unlock: [contracts, payroll, board] } });
+  add('both', ['6.8.1'], SAME_TOKENS, read('board/minutes.txt'), { open: { key: ACCESS_KEY, unlock: [board] } });
+  add('both-with-a-wrong-password', ['6.8.1'], SAME_TOKENS, read('board/minutes.txt'), { open: { key: ACCESS_KEY, unlock: [{ ...board, password: 'open-contracts' }] } });
+  add('both-with-the-token-of-another-lock', ['6.8.1'], SAME_TOKENS, read('board/minutes.txt'), { open: { key: ACCESS_KEY, unlock: [{ ...board, unlockToken: LOCK_TOKEN('payroll') }] } });
+  add('every-lock-opened', ['6.8.1'], SAME_TOKENS, { op: 'locks' }, { open: { key: SALLY, unlock: [contracts, payroll, board] } });
   // The rest of the file is read as ever, locks opened or not.
   add('rows-are-not-locked', ['6.8.1', '7.6.6'], files, { op: 'count' }, { open: { key: ACCESS_KEY } });
   add('describe', ['6.8.1', '12'], files, { op: 'describe' }, { open: { key: KEY } });
