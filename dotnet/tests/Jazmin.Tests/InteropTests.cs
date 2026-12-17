@@ -752,6 +752,8 @@ public class InteropTests
     {
         var owner = JazminKey.Parse((string)Keys["key"]!);
         var carol = JazminAccessKey.Parse((string)Keys["carol"]!);
+        // The Rust core's file has the grants of Bob and Sally only: it writes none that expires or is online.
+        var rust = file.StartsWith("rust-");
         var views = file.Contains("-many-partitions")
             ? new (JazminReadOptions Options, Func<JsonObject, bool> Visible, string[] Hidden)[]
             {
@@ -764,10 +766,11 @@ public class InteropTests
                 (new() { Key = owner }, _ => true, []),
                 (new() { AccessKey = JazminAccessKey.Parse((string)Keys["bob"]!) }, r => (string?)r["country"] == "ZA", ["balance", "blob"]),
                 (new() { AccessKey = JazminAccessKey.Parse((string)Keys["sally"]!) }, r => (string?)r["country"] is "BW" or "NA", []),
-                (new() { AccessKey = carol, UnlockToken = JazminFile.IssueUnlockToken(Path.Combine(dir ?? Dir, file), owner, carol.Id), CheckClockRollback = false },
+                (new() { AccessKey = carol, UnlockToken = rust ? null : JazminFile.IssueUnlockToken(Path.Combine(dir ?? Dir, file), owner, carol.Id), CheckClockRollback = false },
                     _ => true, ["balance", "blob"]),
                 (new() { AccessKey = JazminAccessKey.Parse((string)Keys["erin"]!), CheckClockRollback = false }, _ => true, ["balance", "blob"]),
             };
+        if (rust) views = views[..3];
         foreach (var (options, visible, hidden) in views)
         {
             using var reader = JazminReader.Open(Path.Combine(dir ?? Dir, file), options);
@@ -1084,6 +1087,31 @@ public class InteropTests
         Assert.Throws<JazminKeyException>(() => JazminReader.Open(bytes));
         Assert.Throws<JazminKeyException>(() => JazminReader.Open(bytes, new JazminReadOptions { Key = JazminKey.Generate() }));
         Assert.Throws<JazminKeyException>(() => JazminReader.Open(bytes, new JazminReadOptions { Password = (string)Keys["password"]! + "!" }));
+    }
+
+    /// <summary>Written by the Rust core, shared with the access keys of Bob and Sally of keys.json: the owner's
+    /// signature holds, the owner reads through the indexes, each key sees its grant, and nothing else opens it.</summary>
+    [Fact]
+    public void ReadsTheFileTheRustCoreShared()
+    {
+        const string file = "rust-access.jzm";
+        AssertAccessViews(file);
+        var bytes = File.ReadAllBytes(Path.Combine(Dir, file));
+        var owner = JazminKey.Parse((string)Keys["key"]!);
+        using (var reader = JazminReader.Open(bytes, new JazminReadOptions { Key = owner }))
+        {
+            var verified = reader.Verify();
+            Assert.Equal("signature", verified.CheckedBy);
+            Assert.Equal(0, verified.UnusedBytes);
+            Assert.Equal("index", reader.Explain(JazminFilter.Eq("id", 250)).Strategy);
+            Assert.Equal(1, reader.Count(JazminFilter.Eq("id", 250)));
+            Assert.Equal(["Bob", "Sally"], reader.Access!.Grants!.Select(g => g.Label));
+        }
+        Assert.Throws<JazminKeyException>(() => JazminReader.Open(bytes));
+        Assert.Throws<JazminKeyException>(() => JazminReader.Open(bytes, new JazminReadOptions { Key = JazminKey.Generate() }));
+        Assert.Throws<JazminKeyException>(() => JazminReader.Open(bytes, new JazminReadOptions { Password = (string)Keys["password"]! }));
+        foreach (var name in new[] { "carol", "erin" })
+            Assert.Throws<JazminKeyException>(() => JazminReader.Open(bytes, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys[name]!) }));
     }
 
     /// <summary>The indexes the Rust core wrote are used, and give the rows the JavaScript writer's file gives.</summary>

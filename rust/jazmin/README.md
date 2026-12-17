@@ -5,9 +5,9 @@ for tables of data. This crate is the shared core for the languages that come af
 [docs/design/more-languages.md](../../docs/design/more-languages.md)).
 
 **Version 0.1 reads files with no key, files encrypted with a key or a password, and files shared with access
-keys.** It writes files with no key and files encrypted with a key or a password: one table or several, lists and
-objects, indexes and a sort order ([Writing](#writing)); files shared with access keys, embedded files, appends
-and changes are not written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
+keys.** It writes files with no key, files encrypted with a key or a password, and files shared with access
+keys: one table or several, lists and objects, indexes and a sort order ([Writing](#writing)); keys that expire,
+online keys, masked columns, embedded files, appends and changes are not written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
 placeholder that holds the name.
 
 ## What it passes
@@ -282,11 +282,67 @@ runs them again). A key and a password together, an empty password, and a key wh
 checksum shows it) are refused before anything is written. A key that is lost cannot be made again, and the file
 with it is lost; a password is as strong as it is hard to guess.
 
-Not yet: text orders that ignore case or read numbers (`sort`), links between tables, access-controlled
-files, embedded files, appends and changes.
+A file is shared with access keys (spec 7.6): its owner reads all of it, and each access key the rows and the
+columns it was granted, and nothing else.
+
+```rust
+use jazmin::{Access, ColumnGroup, Grant, Granted};
+
+let owner = jazmin::generate_key()?;                    // "jzk1-...": the owner key
+let bob = jazmin::generate_access_key(&owner)?;         // "jza1-...": a key to hand to one reader
+let options = WriteOptions {
+    key: Some(owner.clone()),
+    access: Some(Access {
+        partition_by: Some("country".into()),           // a row belongs to the partition its country names
+        column_groups: vec![ColumnGroup { name: "pii".into(), columns: vec!["balance".into()] }],
+        grants: vec![Grant {
+            key: bob.clone(),
+            rows: Granted::Named(vec!["ZA".into()]),    // or Granted::All
+            columns: Granted::Named(vec!["*".into()]),  // the columns in no named group; not "pii"
+            label: Some("Bob".into()),
+        }],
+    }),
+    ..WriteOptions::default()
+};
+let mut writer = Writer::new(file, columns, &options)?;
+```
+
+A row belongs to the partition named by its value in the `partition_by` column (a string or an int column; a
+null is the partition with the empty name), and a table with no such column is one partition, `*`. A chunk holds
+rows of one partition, so **give the rows partition by partition**: each time the partition changes the writer
+ends the chunk, and rows that come mixed make a chunk for every few rows. Columns in no named group are the
+default group `*`. A grant names partitions and column groups, or takes all of either; a partition that is named
+and has no rows in the file gives nothing. With `Writer::with_tables` each `WriteTable` has its own
+`partition_by` and `column_groups`, and the names are the file's: a grant of `ZA` is of `ZA` in every table.
+
+What such a file holds (spec 7.6.3 to 7.6.5): two random secrets of its own, from which the key of every
+partition and of every column group is derived; each chunk in a part for each column group, encrypted with a
+key made from its partition's and its group's; a key slot for the owner and one for each grant, sealed with
+that key, holding only the secrets that key was granted; the SHA-256 of every section beside whatever names
+it; and the owner's signature (ECDSA P-256) over the key slots and the header, so that a reader refuses a file
+that someone else wrote or changed. The names and types of the columns of a restricted group are in a section
+only that group's key opens. The indexes are the owner's alone. Every file has new secrets, a new salt and a
+new id: two files of one owner share no key, and the same partition has another id in each.
+
+Refused before anything is written (`Error::Validation`, or `Error::Key` for a key whose text is mistyped): no
+owner key, a password, or an access key as the owner key; a partition column that is not there, is not a
+string or an int, or is in a named group; a column of the sort order in a named group; a group with a name that
+is not 1 to 64 of `A-Z a-z 0-9 _ . -`, with no column, with a column that is not there or is in another group;
+a grant with a key that is not an access key, that another owner key issued, that is there twice, or of a
+column group no table has. The owner key and the access keys are not shown when the options are printed. The
+owner key cannot be made again from the file: without it the file cannot be read whole or written again, and
+whoever holds an access key keeps what it was granted in this file for good.
+
+Not written yet (TASKS H-46): keys that expire and online keys (spec 7.7), masked columns (7.6.8), what a key
+may change and send back (7.8, 7.9), embedded files and their locks, appends, and the owner's chunk map (7.6.5:
+without it the owner's lookups read every partition's chunk directory, as with any file that has none).
+
+Not yet: text orders that ignore case or read numbers (`sort`), links between tables, embedded files, appends
+and changes.
 The JavaScript and .NET libraries read what it writes, and use its indexes: `spec/fixtures/rust-plain.jzm` (with the
-indexes of `js-plain.jzm`), `rust-tables.jzm` (two tables), `rust-nested.jzm` (lists and objects), and `rust-key.jzm`
-and `rust-password.jzm` (the test key and test password of `keys.json`) are written by this
+indexes of `js-plain.jzm`), `rust-tables.jzm` (two tables), `rust-nested.jzm` (lists and objects), `rust-key.jzm`
+and `rust-password.jzm` (the test key and test password of `keys.json`), and `rust-access.jzm` (shared with the
+test access keys of Bob and Sally) are written by this
 crate's tests (`JAZMIN_WRITE_FIXTURES=1 cargo test --test writer`) and read by theirs, and by the conformance
 suite in all four.
 
@@ -303,6 +359,18 @@ name, and the sort order. The same 200,000 rows, five runs: 600 to 611 ms and 34
 the JavaScript writer with the same indexes, one thread: 751 to 786 ms, 255 to 257 MB, 5.43 MB. One million rows,
 one run: 3.1 s and 148 MB (1.4 s and 6.3 MB without indexes). Fifteen filters gave the same rows from both files
 in the JavaScript library, which used the indexes of both alike.
+
+With `shared` after the number of rows, and the owner key in `JAZMIN_KEY`, the example writes the rows country
+by country as six partitions, with `balance` and `blob` in a column group of their own, for two access keys it
+makes. The same 200,000 rows, five runs: 265 to 273 ms and 6.9 to 7.2 MB, a file of 2.74 MB; in the
+same runs, with a key and no sharing 282 to 299 ms and 6.0 to 6.5 MB, and with no key 280 to 309 ms and
+6.1 to 6.6 MB (their rows are not in the order of the countries, and their files are 2.82 MB). One million rows,
+one run: 1.35 s and 7.4 MB, a file of 13.7 MB (1.45 s and 6.3 MB with no key). The JavaScript writer, the same shared file, one thread: 427 to 462 ms, 155 to 157 MB, a file of 3.01 MB.
+What grows while a shared file is written: for each chunk and column group, where its part is and its SHA-256;
+the statistics of each chunk, as in any file; and a name and an id for each partition. When the file is
+finished the key slots are made in memory before the first is written, each with a secret of 32 bytes for
+every partition its key was granted, so a file of many keys with many partitions needs the most memory at its
+end (TASKS H-46).
 
 ## Arrow
 
@@ -358,7 +426,7 @@ are about 45 ms; with the five indexes 592 to 613 ms and 34.8 to 35.2 MB with no
 
 ## Keys and passwords
 
-- **No cryptography of our own.** AES-256-GCM, HKDF-SHA256, PBKDF2-HMAC-SHA256 and SHA-256 come from
+- **No cryptography of our own.** AES-256-GCM, HKDF-SHA256, HMAC-SHA256, PBKDF2-HMAC-SHA256, SHA-256 and ECDSA P-256 come from
   [aws-lc-rs](https://github.com/aws/aws-lc-rs) (why: [docs/design/core-cryptography.md](../../docs/design/core-cryptography.md)).
   One module, `src/crypto.rs`, is the only code that names it.
 - **A key's text is checked before it is used** (its checksum, spec 7.2), and a file with no key is refused when a
@@ -370,6 +438,12 @@ are about 45 ms; with the five indexes 592 to 613 ms and 34.8 to 35.2 MB with no
 - **Secrets are not printed:** `OpenOptions`, `WriteOptions` and the key types say only whether a secret is set.
 - **Writing:** a nonce is 12 new random bytes for each section, from the library's generator, and a section's key
   seals that one section; the file's id, salt and keyring secrets are new for each file (spec 7.5).
+- **Writing a shared file:** its two secrets, its salt and its id are new random bytes for each file, and every
+  other key is derived from them by HKDF (spec 7.6.3), so no key of one file is a key of another. A key slot is
+  sealed once, under a key made from its holder's key and the file's salt, and holds only what that key was
+  granted. The file is signed by the library, ECDSA P-256 with SHA-256, with the signing key that is derived
+  from the owner key as the specification says; the signature covers the file's id, the key slots and the
+  header, and through the digests they hold, every section.
 - Keep a key out of command lines and source files. The example program takes it from the environment.
 
 ## Untrusted files

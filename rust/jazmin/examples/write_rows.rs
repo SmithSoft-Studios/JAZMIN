@@ -15,16 +15,24 @@
 //! JAZMIN_KEY=jzk1-... cargo run --release --example write_rows -- people.jzm 200000
 //! ```
 //!
+//! With `shared` the file is shared with access keys (it needs `JAZMIN_KEY`, the owner key): its rows come country
+//! by country, each country a partition, `balance` and `blob` are a column group of their own, and two access keys
+//! are made here: one for the rows of ZA without that group, one for every row and column.
+//!
+//! ```text
+//! JAZMIN_KEY=jzk1-... cargo run --release --example write_rows -- people.jzm 200000 shared
+//! ```
+//!
 //! Prints the rows written, the file's size, the time taken and, on Linux, the most memory the process held.
 
 use std::fs::File;
 use std::io::BufWriter;
 use std::time::Instant;
 
-use jazmin::{Column, Index, Json, OpenOptions, Reader, Type, Value, WriteOptions, Writer};
+use jazmin::{Access, Column, ColumnGroup, Grant, Granted, Index, Json, OpenOptions, Reader, Type, Value, WriteOptions, Writer};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let path = std::env::args().nth(1).ok_or("usage: write_rows <file.jzm> [rows] [indexed]")?;
+    let path = std::env::args().nth(1).ok_or("usage: write_rows <file.jzm> [rows] [indexed|shared]")?;
     let rows: i64 = std::env::args().nth(2).map_or(Ok(1000), |text| text.parse())?;
     let index = |column: &str, kind: &str| Index {
         column: column.into(),
@@ -42,16 +50,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             sorted_by: vec!["id".into()],
             ..WriteOptions::default()
         },
-        Some(other) => return Err(format!("'{other}' is not known: indexed").into()),
-        None => WriteOptions::default(),
+        Some("shared") | None => WriteOptions::default(),
+        Some(other) => return Err(format!("'{other}' is not known: indexed or shared").into()),
     };
+    let shared = std::env::args().nth(3).as_deref() == Some("shared");
     // A key or a password from the environment: the file is encrypted with it, and read back with it.
     let secret = |name: &str| std::env::var(name).ok().filter(|text| !text.is_empty());
-    let options = WriteOptions {
+    let mut options = WriteOptions {
         key: secret("JAZMIN_KEY"),
         password: secret("JAZMIN_PASSWORD"),
         ..options
     };
+    // Shared with two access keys, made here for the owner key: what each may read is sealed for it in the file.
+    let mut access_keys = Vec::new();
+    if shared {
+        let owner = options.key.as_deref().ok_or("shared: give the owner key in JAZMIN_KEY")?;
+        access_keys = vec![jazmin::generate_access_key(owner)?, jazmin::generate_access_key(owner)?];
+        options.access = Some(Access {
+            partition_by: Some("country".into()),
+            column_groups: vec![ColumnGroup {
+                name: "pii".into(),
+                columns: vec!["balance".into(), "blob".into()],
+            }],
+            grants: vec![
+                Grant {
+                    key: access_keys[0].clone(),
+                    rows: Granted::Named(vec!["ZA".into()]),
+                    columns: Granted::Named(vec!["*".into()]),
+                    label: Some("ZA, without pii".into()),
+                },
+                Grant {
+                    key: access_keys[1].clone(),
+                    rows: Granted::All,
+                    columns: Granted::All,
+                    label: None,
+                },
+            ],
+        });
+    }
     let open = OpenOptions {
         key: options.key.clone(),
         password: options.password.clone(),
@@ -87,7 +123,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         writer.write_row(vec![
             Value::Int(i),
             text((i % 97 != 0).then(|| format!("Person {i} {}", surnames[i as usize % 5]))),
-            text(countries.get(i as usize % 6).map(|country| country.to_string())),
+            // A chunk holds rows of one partition: the rows of a shared file come country by country.
+            text(
+                countries
+                    .get(if shared { (i * 6 / rows) as usize } else { i as usize % 6 })
+                    .map(|country| country.to_string()),
+            ),
             Value::Float((i % 4001) as f64 / 8.0 - 250.0),
             Value::Decimal(format!("{i}.{:02}", i % 100)),
             Value::DateTime(1_420_070_400_000 + i * 3_600_000),
@@ -118,6 +159,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             table.indexes().len(),
             started.elapsed().as_micros()
         );
+    }
+    for key in &access_keys {
+        let reader = Reader::open_path_with(&path, &OpenOptions::key(key.clone()))?;
+        let table = reader.table(None)?;
+        println!("an access key reads {} rows of {} columns", table.count(None)?, table.columns().len());
     }
     Ok(())
 }

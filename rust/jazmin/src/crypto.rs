@@ -165,12 +165,28 @@ fn p256_public(private: &Secret) -> Option<[u8; PUBLIC_KEY_SIZE]> {
 /// The public key an owner key signs its files with (spec 7.6.1): the private key is derived from the owner key with
 /// HKDF-SHA256 (no salt, 48 bytes), so the owner needs no second key. `None` only if the library refuses the key.
 pub(crate) fn owner_public_key(owner: &Secret) -> Option<[u8; PUBLIC_KEY_SIZE]> {
+    p256_public(&owner_private_key(owner))
+}
+
+/// The private key an owner key signs its files with (spec 7.6.1).
+fn owner_private_key(owner: &Secret) -> Secret {
     let mut okm = [0u8; 48];
     Derivation::new(owner.bytes(), &[]).fill(b"JAZMIN/1/owner-signing", &mut okm);
     let private = p256_scalar(&okm);
     okm.fill(0);
     std::hint::black_box(&okm);
-    p256_public(&private)
+    private
+}
+
+/// Signs `message` as the owner of a file does (spec 7.6.4): ECDSA P-256 / SHA-256 by the library, under the
+/// private key of [`owner_public_key`]. Gives that public key (65 bytes) and the signature (64 bytes, r || s), what
+/// [`signed_by`] takes. `None` only if the library refuses the key or cannot sign.
+pub(crate) fn owner_sign(owner: &Secret, message: &[u8]) -> Option<([u8; PUBLIC_KEY_SIZE], [u8; SIGNATURE_SIZE])> {
+    let private = owner_private_key(owner);
+    let public = p256_public(&private)?;
+    let pair = signature::EcdsaKeyPair::from_private_key_and_public_key(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, private.bytes(), &public).ok()?;
+    let signed = pair.sign(&aws_lc_rs::rand::SystemRandom::new(), message).ok()?;
+    Some((public, signed.as_ref().try_into().ok()?))
 }
 
 /// Whether `signed` (64 bytes, r || s) is the ECDSA P-256 / SHA-256 signature of `message` by `public` (65 bytes).
@@ -405,6 +421,30 @@ mod tests {
         off[64] ^= 1;
         assert!(!signed_by(&off, b"sample", &signed));
         assert!(!signed_by(&[], b"sample", &signed));
+    }
+
+    /// What an owner key signs is accepted under its public key, and under no other key and for no other message.
+    #[test]
+    fn what_an_owner_signs_is_signed_by_its_public_key() {
+        let (owner, other) = (Secret::new([3; KEY_SIZE]), Secret::new([4; KEY_SIZE]));
+        let (public, signed) = owner_sign(&owner, b"JAZMIN/1/signature and the rest").unwrap();
+        assert_eq!(Some(public), owner_public_key(&owner));
+        assert_eq!((public.len(), signed.len(), public[0]), (PUBLIC_KEY_SIZE, SIGNATURE_SIZE, 4));
+        assert!(signed_by(&public, b"JAZMIN/1/signature and the rest", &signed));
+        assert!(!signed_by(&public, b"JAZMIN/1/signature and the rest.", &signed));
+        assert!(!signed_by(&public, b"", &signed));
+        assert!(!signed_by(&owner_public_key(&other).unwrap(), b"JAZMIN/1/signature and the rest", &signed));
+        let mut changed = signed;
+        changed[SIGNATURE_SIZE - 1] ^= 1;
+        assert!(!signed_by(&public, b"JAZMIN/1/signature and the rest", &changed));
+        // Another owner signs with another key; the same owner with the same key each time.
+        let (other_public, other_signed) = owner_sign(&other, b"JAZMIN/1/signature and the rest").unwrap();
+        assert_ne!(other_public, public);
+        assert!(!signed_by(&public, b"JAZMIN/1/signature and the rest", &other_signed));
+        let (again, signed_again) = owner_sign(&owner, b"another message").unwrap();
+        assert_eq!(again, public);
+        assert!(signed_by(&public, b"another message", &signed_again));
+        assert!(!signed_by(&public, b"JAZMIN/1/signature and the rest", &signed_again));
     }
 
     #[test]

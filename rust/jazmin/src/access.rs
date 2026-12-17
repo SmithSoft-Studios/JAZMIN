@@ -1,4 +1,8 @@
-//! Access-controlled files (spec 7.6): the owner's signature, the key slots, and what a key's slot holds.
+//! Access-controlled files (spec 7.6): the owner's signature, the key slots, and what a key's slot holds; read, and
+//! made for a file that is written.
+//!
+//! What makes and seals key slots and signs a file here needs a second reviewer, as `crypto.rs` does
+//! (docs/CONTRIBUTING.md).
 
 use std::path::{Path, PathBuf};
 
@@ -17,6 +21,9 @@ const SLOT_ENTRY_SIZE: usize = SLOT_ID_SIZE + 8;
 const PAGE_ENTRY_SIZE: usize = SLOT_ID_SIZE + 8 + 4 + 32;
 /// The high bit of a slot's length: opening the slot also needs an unlock token (spec 7.7).
 const ONLINE_SLOT: u32 = 0x8000_0000;
+/// About how many raw bytes a key-slot page holds when a file is written (spec 7.6.4): a key holder reads the page
+/// list and one page.
+pub(crate) const KEY_SLOT_PAGE_BYTES: usize = 16 * 1024;
 /// How far the clock may be behind the time the file was written before a key that expires is refused (spec 7.7).
 const CLOCK_TOLERANCE_MS: i64 = 5 * 60 * 1000;
 
@@ -30,13 +37,145 @@ pub(crate) fn slot_id(secret: &Secret) -> [u8; SLOT_ID_SIZE] {
 /// What the owner signs (spec 7.6.4): the file's id, the key-slot list section and the header section, each whole
 /// section by its SHA-256.
 pub(crate) fn signed_message(file_id: &[u8; 16], key_slot_list: &[u8], header: &[u8]) -> Vec<u8> {
-    [
-        &b"JAZMIN/1/signature"[..],
-        file_id,
-        &crypto::sha256(&[key_slot_list]),
-        &crypto::sha256(&[header]),
-    ]
-    .concat()
+    signed_message_of(file_id, &crypto::sha256(&[key_slot_list]), &crypto::sha256(&[header]))
+}
+
+/// [`signed_message`], from the SHA-256 of each of the two sections.
+pub(crate) fn signed_message_of(file_id: &[u8; 16], key_slot_list: &[u8; 32], header: &[u8; 32]) -> Vec<u8> {
+    [&b"JAZMIN/1/signature"[..], file_id, key_slot_list, header].concat()
+}
+
+/// The payload of the signature section (spec 7.6.4): the owner's public key (65 bytes), then the owner's ECDSA
+/// P-256 / SHA-256 signature of `message` (64 bytes, r || s), made by the cryptography library.
+pub(crate) fn signature(owner: &Secret, message: &[u8]) -> Result<Vec<u8>> {
+    let (public, signed) = crypto::owner_sign(owner, message).ok_or_else(|| Error::Key("This owner key cannot sign a file".into()))?;
+    Ok([&public[..], &signed[..]].concat())
+}
+
+/// The submission key of an access key (spec 7.8), which its slot carries: the key of what its holder sends back
+/// to the owner. `HKDF(owner key, no salt, "JAZMIN/1/submission/" || the key's slot id in hexadecimal)`.
+pub(crate) fn submission_key(owner: &Secret, id: &[u8; SLOT_ID_SIZE]) -> Secret {
+    Derivation::new(owner.bytes(), &[]).key(format!("JAZMIN/1/submission/{}", crate::files::hex(id)).as_bytes())
+}
+
+/// A key slot, sealed: the id that finds it, and the bundle only its key opens.
+pub(crate) struct Slot {
+    pub id: [u8; SLOT_ID_SIZE],
+    pub sealed: Vec<u8>,
+}
+
+fn member(out: &mut String, name: &str, secret: &Secret) {
+    crate::export::json_string(out, name);
+    out.push_str(":\"");
+    crate::export::base64(out, secret.bytes());
+    out.push('"');
+}
+
+/// The owner's bundle (spec 7.6.4): `{ "header": H, "owner": O }`, each as base64.
+pub(crate) fn owner_bundle(header: &Secret, owner: &Secret) -> String {
+    let mut out = String::from("{");
+    member(&mut out, "header", header);
+    out.push(',');
+    member(&mut out, "owner", owner);
+    out.push('}');
+    out
+}
+
+/// An access key's bundle (spec 7.6.4): `H`, the secret and the name of each partition it was granted (by id), the
+/// secret of each column group it was granted (by name), and its submission key. Each id and each group once.
+pub(crate) fn access_bundle(header: &Secret, partitions: &[(&str, &str, &Secret)], columns: &[(&str, Secret)], submission: &Secret) -> String {
+    let mut out = String::from("{");
+    member(&mut out, "header", header);
+    out.push_str(",\"partitions\":{");
+    for (n, (id, _, secret)) in partitions.iter().enumerate() {
+        out.push_str(if n > 0 { "," } else { "" });
+        member(&mut out, id, secret);
+    }
+    out.push_str("},\"partitionNames\":{");
+    for (n, (id, name, _)) in partitions.iter().enumerate() {
+        out.push_str(if n > 0 { "," } else { "" });
+        crate::export::json_string(&mut out, id);
+        out.push(':');
+        crate::export::json_string(&mut out, name);
+    }
+    out.push_str("},\"columns\":{");
+    for (n, (name, secret)) in columns.iter().enumerate() {
+        out.push_str(if n > 0 { "," } else { "" });
+        member(&mut out, name, secret);
+    }
+    out.push_str("},");
+    member(&mut out, "submission", submission);
+    out.push('}');
+    out
+}
+
+/// Seals a bundle for the holder of `secret`, an owner key or an access key's secret (spec 7.6.4): AES-256-GCM
+/// under `HKDF(secret, salt, "JAZMIN/1/slot")`, with the file's id and the slot's id as associated data. The salt
+/// is new for each file, so the key seals this one slot. What [`unseal`] opens. The bundle's text is cleared.
+pub(crate) fn seal_slot(secret: &Secret, salt: &[u8; 32], file_id: &[u8; 16], bundle: String) -> Result<Slot> {
+    let id = slot_id(secret);
+    let key = Derivation::new(secret.bytes(), salt).key(b"JAZMIN/1/slot");
+    let associated = [&file_id[..], &id[..]].concat();
+    let mut plain = bundle.into_bytes();
+    let sealed = crypto::seal(&key, &plain, &associated);
+    plain.fill(0);
+    std::hint::black_box(&plain);
+    let sealed = sealed?;
+    if sealed.len() >= ONLINE_SLOT as usize {
+        return Err(Error::Validation("A key was granted more partitions than its key slot can hold".into()));
+    }
+    Ok(Slot { id, sealed })
+}
+
+/// The slots in key-slot pages of about `page_bytes` raw bytes (spec 7.6.4): sorted by slot id and split into
+/// consecutive pages, each given with its first slot id. A page is its slot count, a table of each slot's id and
+/// where its sealed bundle is (from the first bundle) and how long, then the bundles. A page holds a slot at least.
+pub(crate) fn paged_slots(mut slots: Vec<Slot>, page_bytes: usize) -> Result<Vec<([u8; SLOT_ID_SIZE], Vec<u8>)>> {
+    slots.sort_by_key(|slot| slot.id);
+    if slots.windows(2).any(|pair| pair[0].id == pair[1].id) {
+        return Err(Error::Validation("Two keys share a slot id".into()));
+    }
+    let page = |slots: &[Slot]| {
+        let mut raw = (slots.len() as u32).to_le_bytes().to_vec();
+        let mut offset = 0u32;
+        for slot in slots {
+            raw.extend_from_slice(&slot.id);
+            raw.extend_from_slice(&offset.to_le_bytes());
+            raw.extend_from_slice(&(slot.sealed.len() as u32).to_le_bytes());
+            offset += slot.sealed.len() as u32;
+        }
+        for slot in slots {
+            raw.extend_from_slice(&slot.sealed);
+        }
+        (slots[0].id, raw)
+    };
+    let mut pages = Vec::new();
+    let (mut first, mut size) = (0, 4);
+    for (n, slot) in slots.iter().enumerate() {
+        let bytes = SLOT_ENTRY_SIZE + slot.sealed.len();
+        if n > first && size + bytes > page_bytes {
+            pages.push(page(&slots[first..n]));
+            (first, size) = (n, 4);
+        }
+        size += bytes;
+    }
+    if first < slots.len() {
+        pages.push(page(&slots[first..]));
+    }
+    Ok(pages)
+}
+
+/// The key-slot list (spec 7.6.4), which the owner signs: the page count, then for each page its first slot id,
+/// where its section is and how long, and the SHA-256 of that section. In the order of the pages.
+pub(crate) fn key_slot_list(pages: &[([u8; SLOT_ID_SIZE], SectionRef)]) -> Vec<u8> {
+    let mut raw = (pages.len() as u32).to_le_bytes().to_vec();
+    for (first, page) in pages {
+        raw.extend_from_slice(first);
+        raw.extend_from_slice(&page.offset.to_le_bytes());
+        raw.extend_from_slice(&page.length.to_le_bytes());
+        raw.extend_from_slice(&page.digest.unwrap_or([0; 32]));
+    }
+    raw
 }
 
 /// Checks that the file was signed by the owner who issued `key`, and that the signature is right (spec 7.6.6,
@@ -379,6 +518,175 @@ mod tests {
         assert_eq!(last_seen.read(&record.replace(",", ", ")), Some(1_700_000_000_000));
         assert_eq!(last_seen.read(&record.replace("1700000000000", "1700000000001")), None);
         assert_eq!(last_seen.read(&record.replace("4b48", "4B48")), None);
+    }
+
+    /// The test vector of spec 7.8.
+    #[test]
+    fn the_submission_key_is_the_one_in_the_spec() {
+        let owner: [u8; 32] = std::array::from_fn(|i| i as u8);
+        let key = submission_key(&Secret::new(owner), &[0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(
+            crate::files::hex(key.bytes()),
+            "457ac056dd344efb467cdc8a574b1469c328daafd2f09fe14782cd2818ecf29e"
+        );
+        assert_ne!(submission_key(&Secret::new(owner), &[0, 1, 2, 3, 4, 5, 6, 8]).bytes(), key.bytes());
+    }
+
+    fn secret(n: u32) -> Secret {
+        let mut bytes = [0u8; KEY_SIZE];
+        bytes[..4].copy_from_slice(&n.to_le_bytes());
+        bytes[31] = 0x5a;
+        Secret::new(bytes)
+    }
+
+    /// Key slots as they are written (spec 7.6.4), read as a reader reads them: each key finds its page in the
+    /// list and its slot in the page, and opens it; no key opens another's, and none opens its own in another file.
+    #[test]
+    fn each_key_opens_the_slot_that_was_sealed_for_it() {
+        let (salt, file_id) = ([9u8; 32], [3u8; 16]);
+        let (h, o) = (secret(1_000_000), secret(2_000_000));
+        for (count, page_bytes) in [
+            (1usize, KEY_SLOT_PAGE_BYTES),
+            (2, 300),
+            (40, 300),
+            (40, 1000),
+            (500, KEY_SLOT_PAGE_BYTES),
+            (3, 1),
+        ] {
+            let mut slots = vec![seal_slot(&secret(0), &salt, &file_id, owner_bundle(&h, &o)).unwrap()];
+            for n in 1..count as u32 {
+                // Key `n` is given `n % 4` partitions and one or two column groups.
+                let ids: Vec<String> = (0..n % 4).map(|p| format!("id{p}-of-{n}")).collect();
+                let names: Vec<String> = (0..n % 4).map(|p| format!("name \"{p}\"\n")).collect();
+                let secrets: Vec<Secret> = (0..n % 4).map(|p| secret(n * 10 + p)).collect();
+                let partitions: Vec<(&str, &str, &Secret)> = (0..(n % 4) as usize).map(|p| (ids[p].as_str(), names[p].as_str(), &secrets[p])).collect();
+                let mut columns = vec![("*", secret(n * 10 + 7))];
+                if n % 2 == 0 {
+                    columns.push(("pii", secret(n * 10 + 8)));
+                }
+                let bundle = access_bundle(&h, &partitions, &columns, &secret(n * 10 + 9));
+                assert!(Json::parse_unique(&bundle).is_some(), "{bundle}");
+                slots.push(seal_slot(&secret(n), &salt, &file_id, bundle).unwrap());
+            }
+            assert_eq!(slots[0].id, slot_id(&secret(0)));
+            let pages = paged_slots(slots, page_bytes).unwrap();
+            // Pages in the order of their first ids; none longer than asked, unless it holds one slot.
+            assert!(pages.windows(2).all(|pair| pair[0].0 < pair[1].0));
+            let mut held = 0;
+            for (first, raw) in &pages {
+                let slots = u32_at(raw, 0) as usize;
+                assert!(
+                    slots >= 1 && (raw.len() <= page_bytes || slots == 1),
+                    "{count} {page_bytes}: {} bytes",
+                    raw.len()
+                );
+                assert_eq!(raw[4..12], first[..]);
+                let ids: Vec<&[u8]> = (0..slots).map(|n| &raw[4 + n * SLOT_ENTRY_SIZE..12 + n * SLOT_ENTRY_SIZE]).collect();
+                assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+                held += slots;
+            }
+            assert_eq!(held, count);
+            assert_eq!(
+                pages.len() > 1,
+                count > 1 && (page_bytes < KEY_SLOT_PAGE_BYTES || count == 500),
+                "{count} {page_bytes}"
+            );
+            let refs: Vec<([u8; 8], SectionRef)> = pages
+                .iter()
+                .enumerate()
+                .map(|(n, (first, raw))| {
+                    let digest = Some(crypto::sha256(&[raw]));
+                    let page = SectionRef {
+                        offset: 100 * n as u64,
+                        length: raw.len() as u32,
+                        digest,
+                    };
+                    (*first, page)
+                })
+                .collect();
+            let list = key_slot_list(&refs);
+            assert_eq!(key_slot_pages(&list).unwrap(), refs.iter().map(|(_, page)| *page).collect::<Vec<_>>());
+            for n in 0..count as u32 {
+                let key = secret(n);
+                let id = slot_id(&key);
+                let (at, page) = key_slot_page(&list, &id).unwrap().unwrap();
+                assert_eq!(page, refs[at].1);
+                let (sealed, online) = key_slot(&pages[at].1, &id).unwrap().unwrap();
+                assert!(!online);
+                let bundle = unseal(sealed, &key, None, &salt, &file_id, &id).unwrap();
+                assert_eq!(bundle.header.bytes(), h.bytes());
+                assert!(bundle.files.is_empty() && bundle.expires.is_none());
+                if n == 0 {
+                    assert_eq!(bundle.owner.unwrap().bytes(), o.bytes());
+                    assert!(bundle.partitions.is_empty() && bundle.columns.is_empty());
+                } else {
+                    assert!(bundle.owner.is_none());
+                    let partitions: Vec<(String, Vec<u8>)> = bundle.partitions.iter().map(|(id, secret)| (id.clone(), secret.bytes().to_vec())).collect();
+                    let expected: Vec<(String, Vec<u8>)> = (0..n % 4).map(|p| (format!("id{p}-of-{n}"), secret(n * 10 + p).bytes().to_vec())).collect();
+                    assert_eq!(partitions, expected);
+                    assert_eq!(bundle.columns.len(), if n % 2 == 0 { 2 } else { 1 });
+                    assert_eq!(bundle.columns[0].1.bytes(), secret(n * 10 + 7).bytes());
+                }
+                // Not with another key, another file's id or salt, or as another slot.
+                let other = secret(n + 1);
+                assert!(matches!(unseal(sealed, &other, None, &salt, &file_id, &id), Err(Error::Key(_))));
+                assert!(matches!(unseal(sealed, &key, None, &salt, &[4; 16], &id), Err(Error::Key(_))));
+                assert!(matches!(unseal(sealed, &key, None, &[8; 32], &file_id, &id), Err(Error::Key(_))));
+                assert!(matches!(unseal(sealed, &key, None, &salt, &file_id, &slot_id(&other)), Err(Error::Key(_))));
+            }
+            // A key that was given no slot finds none.
+            let stranger = slot_id(&secret(count as u32 + 5));
+            let found = key_slot_page(&list, &stranger)
+                .unwrap()
+                .and_then(|(at, _)| key_slot(&pages[at].1, &stranger).unwrap());
+            assert!(found.is_none());
+        }
+        // The same key twice is one slot id twice: refused.
+        let twice = (0..2).map(|_| seal_slot(&secret(1), &salt, &file_id, owner_bundle(&h, &o)).unwrap()).collect();
+        assert!(matches!(paged_slots(twice, 300), Err(Error::Validation(_))));
+        assert!(paged_slots(Vec::new(), 300).unwrap().is_empty());
+    }
+
+    /// The owner's signature as it is written, checked as a reader checks it (spec 7.6.6, steps 1 and 2).
+    #[test]
+    fn what_the_owner_signs_is_accepted_for_its_keys_only() {
+        let owner = secret(77);
+        let file_id = [5u8; 16];
+        let message = signed_message_of(&file_id, &[1; 32], &[2; 32]);
+        assert_eq!(message.len(), 18 + 16 + 64);
+        assert_eq!(
+            message,
+            signed_message(&file_id, b"list", b"header")
+                .iter()
+                .copied()
+                .take(34)
+                .chain([1; 32])
+                .chain([2; 32])
+                .collect::<Vec<u8>>()
+        );
+        assert_eq!(signed_message(&file_id, b"list", b"header")[34..66], crypto::sha256(&[b"list"]));
+        assert_eq!(signed_message(&file_id, b"list", b"header")[66..], crypto::sha256(&[b"header"]));
+        let raw = signature(&owner, &message).unwrap();
+        assert_eq!(raw.len(), PUBLIC_KEY_SIZE + SIGNATURE_SIZE);
+        let public = check_signature(&raw, &message, &AnyKey::Master(secret(77))).unwrap();
+        // An access key of this owner carries the fingerprint of that public key.
+        let fingerprint: [u8; 8] = crypto::sha256(&[&public])[..8].try_into().unwrap();
+        assert_eq!(fingerprint, crate::keys::owner_fingerprint(&owner).unwrap());
+        let access = |owner: [u8; 8]| AnyKey::Access { secret: secret(5), owner };
+        assert!(check_signature(&raw, &message, &access(fingerprint)).is_ok());
+        let mut foreign = fingerprint;
+        foreign[7] ^= 1;
+        assert!(matches!(check_signature(&raw, &message, &access(foreign)), Err(Error::Key(_))));
+        assert!(matches!(check_signature(&raw, &message, &AnyKey::Master(secret(78))), Err(Error::Key(_))));
+        // Another file's id, another key-slot list or another header: not what was signed.
+        for other in [
+            signed_message_of(&[6; 16], &[1; 32], &[2; 32]),
+            signed_message_of(&file_id, &[3; 32], &[2; 32]),
+            signed_message_of(&file_id, &[1; 32], &[3; 32]),
+            signed_message_of(&file_id, &[2; 32], &[1; 32]),
+        ] {
+            assert!(matches!(check_signature(&raw, &other, &AnyKey::Master(secret(77))), Err(Error::Format(_))));
+        }
     }
 
     fn list(firsts: &[u8]) -> Vec<u8> {

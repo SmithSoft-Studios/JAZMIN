@@ -44,7 +44,8 @@ function nodeOptions(name, keyName) {
 const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jzm') && !f.includes('brotli'));
 for (const name of files) {
   // A master key is refused for shared files in browsers (see below): those are read with access keys.
-  const keyNames = !name.endsWith('-access.jzm') ? [null] : name.includes('many-partitions') ? ['bob', 'sally'] : ['bob', 'sally', 'carol', 'erin'];
+  // (The Rust core's shared file has the grants of Bob and Sally only.)
+  const keyNames = !name.endsWith('-access.jzm') ? [null] : name.includes('many-partitions') || name.startsWith('rust-') ? ['bob', 'sally'] : ['bob', 'sally', 'carol', 'erin'];
   for (const keyName of keyNames) {
     test(`browser reader: ${name}${keyName ? ` with ${keyName}'s key` : ''} matches the library`, async () => {
       const options = nodeOptions(name, keyName);

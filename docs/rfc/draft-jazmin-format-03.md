@@ -471,7 +471,8 @@ partitions (6.3), its indexes (8) and its deleted rows (11.2).
   object's fields; `required` says whether an item or field may never be
   null. Items and fields have no indexes.
 - **Column groups** list every column exactly once. The default group `*`
-  comes first. Files that are not access-controlled have only `*`, listing
+  comes first; a table whose columns are all in named groups has no group
+  `*`. Files that are not access-controlled have only `*`, listing
   every column. In access-controlled files, restricted groups list only
   their `column_count` and a `definitions` section (7.6.5).
 - Writers MUST reject a null value in a `required` column and values that do
@@ -1453,6 +1454,12 @@ key the slot belongs to:
   base64url), plus `expires` / `online` (7.7), `files` (6.8),
   `submission` (7.8), `masks` (7.6.8) and `edit` (7.9.1). Readers MUST ignore bundle fields
   they don't know.
+
+In a bundle, `b64` is the base64 of RFC 4648 section 4, with its padding
+(a 32-byte secret is 44 characters, the last `=`): writers MUST write it so.
+The partition ids are base64url without padding, as in section ids (4.4). A
+bundle names each partition id and each column group once: a grant that
+names a partition or a group twice gives it once.
 
 A grant of all rows (`rows: "*"`) covers every partition present in that
 version of the file.
@@ -2602,6 +2609,12 @@ indexes, embedded files) written by both reference implementations.
   key error; a whole-file check is the owner's, and refuses reserved bytes
   in the signature section's envelope. No library's behaviour changes, and
   files need no change.
+- **Since format 1.0, clarifications (6.2, 7.6.4), found by writing a third
+  writer from this document:** a table whose columns are all in named
+  column groups has no default group `*`; the secrets of a key slot's bundle
+  are base64 with padding, and a bundle names a partition or a column group
+  once. The writers always wrote it so. No change to files or to the
+  reference libraries.
 - **Since format 1.0, clarifications (7.7), found the same way:** the record
   of a key's last use (its name, the form of its MAC, a record that cannot
   be read, when it is written, where it is kept) with a test vector; and
