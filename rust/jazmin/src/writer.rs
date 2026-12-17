@@ -3052,6 +3052,64 @@ mod tests {
     /// What a writer keeps of the files it stores (spec 6.8): each content once, with a random key of its own in a
     /// file with a key, and none in a file without; the next content id; a file's type and groups in their
     /// standard form.
+    /// Saved shapes as they are stored: in the order of their names by UTF-16 unit, an empty description left
+    /// out, the first table not named, groups once and in order. A reader puts them in order and drops an empty
+    /// description itself, so only this test sees what is stored.
+    #[test]
+    fn saved_shapes_as_they_are_stored() {
+        let table = |name: &str| WriteTable {
+            name: name.into(),
+            columns: vec![Column {
+                name: "id".into(),
+                column_type: Type::Int,
+                nullable: false,
+                description: None,
+                attributes: None,
+                item: None,
+                fields: Vec::new(),
+            }],
+            ..WriteTable::default()
+        };
+        let shape = |name: &str| SaveShape::new(name, Json::parse(r#"{"$rows":"id"}"#).unwrap());
+        let given = [
+            SaveShape {
+                description: Some(String::new()),
+                table: Some("one".into()),
+                groups: vec!["b".into(), "a".into(), "b".into()],
+                ..shape("\u{ff5e}")
+            },
+            SaveShape {
+                description: Some("d".into()),
+                table: Some("two".into()),
+                groups: vec!["x".into(), "*".into()],
+                ..shape("\u{1f600}")
+            },
+            shape("B"),
+            shape("a"),
+        ];
+        let kept = saved_shapes(&given, &[table("one"), table("two")]).unwrap();
+        let stored: Vec<_> = kept
+            .iter()
+            .map(|shape| {
+                (
+                    shape.name.as_str(),
+                    shape.description.as_deref(),
+                    shape.table.as_deref(),
+                    shape.groups.join(","),
+                )
+            })
+            .collect();
+        assert_eq!(
+            stored,
+            [
+                ("B", None, None, "*".to_owned()),
+                ("a", None, None, "*".to_owned()),
+                ("\u{1f600}", Some("d"), Some("two"), "*".to_owned()),
+                ("\u{ff5e}", None, None, "a,b".to_owned()),
+            ]
+        );
+    }
+
     #[test]
     fn an_origin_is_https_and_in_its_one_form() {
         for origin in [

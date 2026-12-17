@@ -38,8 +38,8 @@ use std::io::BufWriter;
 use std::time::Instant;
 
 use jazmin::{
-    Access, AccessState, Column, ColumnGroup, Grant, Granted, Index, Json, OpenOptions, Package, Page, PdfSettings, Reader, StoreFile, Type, Value,
-    WriteOptions, Writer,
+    Access, AccessState, Column, ColumnGroup, Grant, Granted, Index, Json, OpenOptions, Package, Page, PdfSettings, Reader, SaveShape, ShapeOptions, StoreFile,
+    Type, Value, WriteOptions, Writer,
 };
 
 fn now_ms() -> i64 {
@@ -92,6 +92,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(other) => return Err(format!("'{other}' is not known: indexed, shared or files").into()),
     };
     let files = std::env::args().nth(3).as_deref() == Some("files");
+    // A document keeps an export shape by name too (spec 6.8, 10.4), which is run when the file is read back.
+    let options = match files {
+        true => WriteOptions {
+            shapes: vec![SaveShape {
+                description: Some("How many people live in each country".into()),
+                default: true,
+                ..SaveShape::new(
+                    "People by country",
+                    Json::parse(r#"{"$groupBy":"country","$sort":["country"],"$rows":{"country":"country","people":{"$count":true}}}"#).ok_or("the shape")?,
+                )
+            }],
+            ..options
+        },
+        false => options,
+    };
     let shared = std::env::args().nth(3).as_deref() == Some("shared");
     // A key or a password from the environment: the file is encrypted with it, and read back with it.
     let secret = |name: &str| std::env::var(name).ok().filter(|text| !text.is_empty());
@@ -221,6 +236,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("read back: {} rows, checked by {}", table.row_count(), verified.checked_by.name());
     for file in reader.files()? {
         println!("stores {} ({}, {} bytes)", file.path, file.media_type, file.size);
+    }
+    for shape in reader.shapes()? {
+        let text = reader.saved_shape_json(&shape.name, &ShapeOptions::default())?;
+        println!(
+            "keeps the shape '{}', which gives {} bytes of JSON: {}...",
+            shape.name,
+            text.len(),
+            &text[..text.len().min(60)]
+        );
     }
     if let Some(package) = reader.package()? {
         let mut settings = String::new();

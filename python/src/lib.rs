@@ -1839,6 +1839,7 @@ impl Writer {
             },
             created: None,
             package: package.filter(|given| !given.is_none()).map(package_of).transpose()?,
+            shapes: Vec::new(),
             indexes: indexes_of(indexes)?,
             sorted_by: sorted_by_of(sorted_by)?,
             key,

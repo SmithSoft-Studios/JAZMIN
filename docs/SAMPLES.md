@@ -107,7 +107,7 @@ viewer.
 - **Rust (the core, reading):** [`rust/jazmin/examples/read_all.rs`](../rust/jazmin/examples/read_all.rs); an export
   shape run to JSON or XML: [`rust/jazmin/examples/shape_json.rs`](../rust/jazmin/examples/shape_json.rs). Writing a
   file of rows (with `indexed`, indexes and a sort order; with a key or a password in the environment, encrypted;
-  with `shared`, shared with two access keys, one of them an online key that expires; with `files`, a document: a
+  with `shared`, shared with two access keys, one of them an online key that expires; with `files`, a document with a saved export shape: a
   page and an image stored in it, its pages and page settings for its PDFs),
   read back and checked:
   [`rust/jazmin/examples/write_rows.rs`](../rust/jazmin/examples/write_rows.rs).

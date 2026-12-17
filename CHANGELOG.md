@@ -75,6 +75,18 @@ its releases are under "Python package" headings.
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
   is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
   Python release yet. No file-format change.
+- **Rust core: saved export shapes are written** (#337; spec 6.8, 10.4). `WriteOptions.shapes` takes
+  `SaveShape`s: a name, the shape, and when wanted a description, `default`, the table it reads and the file
+  groups that see it. The rules are those of the JavaScript and .NET writers: a name of 1 to 200 characters
+  given once, a description of at most 2000, a table of the file, at most one default for each group, at most
+  1000 shapes; and each shape is checked against the columns of its table and of the tables it links to when
+  the writer is made, so a shape that would not run is refused before anything is written. They are stored in
+  the files' directory in the order of their names. `spec/fixtures/rust-shapes-key.jzm` holds the two tables of
+  `js-tables.jzm` and the five shapes of `saved-shapes.json`: the JavaScript and .NET tests read it, the suite's
+  cases on saved shapes in a file with a key include it in all four implementations (710 cases, as before), and
+  CI writes it again in each run. Measured, 200,000 rows, five runs: 266 to 275 ms and 6.7 to 6.9 MB with
+  no shapes, 270 to 277 ms and 6.5 to 6.9 MB as a document with a saved shape. Not written yet: shapes in a shared file. Not in the Python
+  package yet. No file-format change.
 - **Python package: the settings of a document are written** (#337; spec 6.8). `package` of `Writer` and
   `write` takes `allowedOrigins`, `allowWasm`, `online`, `pdf`, `pages` and `files` besides `entry` and `title`,
   under the names `Reader.package` gives them back with, so what is read from one file can be written to
