@@ -158,6 +158,12 @@ class Writer:
     opens the file only together with the token). With `tables`, each table has its own `partition_by` and `column_groups`. Give the rows a
     partition at a time: each change of partition starts a chunk.
 
+    In a shared file, `locks` are the locks of its stored files and masked columns: dicts with `id`, and
+    `password`, `unlock_token` (`jzf1-...`, from `generate_file_unlock_token`) or both, and when wanted
+    `iterations` and `key_service`. A column's `mask` (a dict with `lock`, and when wanted `show` and `rows`)
+    masks it: a key granted its group `mask.<column>` sees what `show` makes (`"none"`, `{"last": n}`,
+    `{"first": n, "last": n}`, `{"keep_format": True, "last": n}` or `{"column": name}`) until it opens the lock.
+
     Use it in a `with` block: the file is finished when the block ends, and removed if the block fails."""
 
     def __init__(
@@ -179,6 +185,7 @@ class Writer:
         access: Optional[dict[str, Any]] = None,
         package: Optional[dict[str, Any]] = None,
         shapes: Optional[Iterable[dict[str, Any]]] = None,
+        locks: Optional[Iterable[dict[str, Any]]] = None,
     ) -> None: ...
     @property
     def table(self) -> str:
@@ -206,13 +213,15 @@ class Writer:
         type: Optional[str] = None,
         groups: Optional[Iterable[str]] = None,
         actions: Optional[dict[str, Union[bool, dict[str, Any]]]] = None,
+        lock: Optional[str] = None,
     ) -> None:
         """Stores a file in the file being written (an embedded file) under `path`, a relative path with `/`
         between its parts. Its bytes are `content` (text is stored as UTF-8), or those of `file`, the path of a
         file on disk, which is read a block at a time. `type` is its media type (else from the path's extension)
         and `actions` what viewers may do with it, for example `{"save": False}`; its `"pdf"` may be page settings
         for the file's PDFs, such as `{"format": "A4", "landscape": True}`. The same bytes under several
-        paths are stored once. What is refused (JazminValidationError) is not stored. Not in a shared file."""
+        paths are stored once. `lock` is the id of one of the writer's `locks`: a key reads the file once it has
+        opened that lock. What is refused (JazminValidationError) is not stored."""
     def finish(self) -> None:
         """Finishes the file. A file that was not finished is not a JAZMIN file."""
     def abort(self) -> None:
@@ -240,10 +249,11 @@ def write(
     files: Optional[Iterable[dict[str, Any]]] = None,
     package: Optional[dict[str, Any]] = None,
     shapes: Optional[Iterable[dict[str, Any]]] = None,
+    locks: Optional[Iterable[dict[str, Any]]] = None,
 ) -> int:
     """Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`, and
     `files`: the files to store in it, each a dict with its `path`, its `content` or `file`, and when wanted its
-    `type`, `groups` and `actions`, as `Writer.add_file` takes them. `shapes` are export shapes
+    `type`, `groups`, `actions` and `lock`, as `Writer.add_file` takes them. `shapes` are export shapes
     the file keeps by name, each a dict as `Reader.shapes` gives it (`name`, `shape`, and when wanted `description`,
     `default`, `table`, `groups`), checked against the tables before anything is written. With
     `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
@@ -256,6 +266,11 @@ def generate_key() -> str:
 def generate_access_key(owner_key: str) -> str:
     """A new access key of an owner key, as text: `jza1-...`. On its own it opens nothing: a file written with
     that owner key and a grant for it gives it rows and columns."""
+
+def generate_file_unlock_token() -> str:
+    """A new file unlock token, as text: `jzf1-...`. A lock written with it (`"unlock_token"`) is an online lock:
+    whoever is given the token opens it (`reader.unlock(id, unlock_token=...)`). Keep it: a file written again
+    with the same token is opened by the tokens already given out."""
 
 def generate_unlock_token() -> str:
     """A new unlock token, as text: `jzu1-...`. A grant written with it (`"unlock_token"`) is an online grant: its

@@ -75,6 +75,13 @@ its releases are under "Python package" headings.
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
   is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
   Python release yet. No file-format change.
+- **Python package: locks and masked columns** (#337; spec 6.8.1, 7.6.8). In a file shared with access keys,
+  `locks=` of `Writer` and `write` takes the file's locks (each a dict with `id`, `password`, `unlock_token`,
+  `iterations`, `key_service`); `add_file(..., lock=)`, and `lock` in `files=`, put a stored file behind one;
+  `jazmin.generate_file_unlock_token()` makes an online lock's token (`jzf1-...`); `package` takes `keyService`.
+  A column's `"mask"` (`lock`, `show`, `rows`) masks it, as the Rust core does: with `tables`, in each table.
+  Measured, 200,000 rows of 9 columns: no change without masks (472 to 491 ms against 476 to 486 ms before),
+  612 to 625 ms with two masked columns. No file-format change.
 - **Rust core: masked columns** (#337; spec 7.6.8). In a file shared with access keys, a column may be masked
   under a lock: a key granted it is told it is there and reads it once it opens the lock (a password, an
   unlock token, or both). `Access::masks` and `WriteTable::masks` take `Mask`s: the column, its lock, what a

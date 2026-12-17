@@ -17,8 +17,8 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, 
 
 use ::jazmin as core;
 use core::{
-    Access, AccessState, Codec, Column, ColumnGroup, Cursor, Grant, Granted, Index, Json, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query,
-    SaveShape, ShapeOptions, StoreFile, Table, Type, Value, WriteOptions, WriteTable,
+    Access, AccessState, Codec, Column, ColumnGroup, Cursor, FileLock, Grant, Granted, Index, Json, Mask, MaskShow, Online, OpenOptions, Package, Page,
+    PdfMargin, PdfSettings, Query, SaveShape, ShapeOptions, StoreFile, Table, Type, Value, WriteOptions, WriteTable,
 };
 
 pyo3::create_exception!(
@@ -1151,7 +1151,7 @@ fn table_of(given: &Bound<'_, PyAny>) -> PyResult<WriteTable> {
                 table.name = name.to_cow()?.into_owned();
             }
             "columns" => {
-                table.columns = columns_of(&value)?;
+                (table.columns, table.masks) = columns_of(&value)?;
                 columns = true;
             }
             "indexes" => table.indexes = indexes_of(Some(&value))?,
@@ -1341,7 +1341,7 @@ fn online_of(value: &Bound<'_, PyAny>, place: &str) -> PyResult<Online> {
 }
 
 /// The settings of a file that is a document (spec 6.8): a dict as `Reader.package` gives it, with `entry`,
-/// `title`, `allowedOrigins`, `allowWasm`, `online`, `pdf`, `pages` and `files`.
+/// `title`, `allowedOrigins`, `allowWasm`, `online`, `pdf`, `pages`, `files` and `keyService`.
 fn package_of(given: &Bound<'_, PyAny>) -> PyResult<Package> {
     let mut package = Package::default();
     for (name, value) in setting_members(given, "package", "{'entry': 'index.html', 'title': 'Report'}")? {
@@ -1350,6 +1350,7 @@ fn package_of(given: &Bound<'_, PyAny>) -> PyResult<Package> {
             "entry" => package.entry = Some(setting_text(&value, &place)?),
             "title" => package.title = Some(setting_text(&value, &place)?),
             "allowWasm" => package.allow_wasm = Some(setting_bool(&value, &place)?),
+            "keyService" => package.key_service = Some(setting_text(&value, &place)?),
             "online" => package.online = Some(online_of(&value, &place)?),
             "pdf" => package.pdf = Some(pdf_of(&value, &place)?),
             "allowedOrigins" => {
@@ -1387,7 +1388,7 @@ fn package_of(given: &Bound<'_, PyAny>) -> PyResult<Package> {
                 }
             }
             _ => {
-                let known = "entry, title, allowedOrigins, allowWasm, online, pdf, pages, files";
+                let known = "entry, title, allowedOrigins, allowWasm, online, pdf, pages, files, keyService";
                 return Err(invalid(format!("{place} is not written by this version ({known})")));
             }
         }
@@ -1520,13 +1521,179 @@ fn access_of(given: &Bound<'_, PyAny>) -> PyResult<Access> {
     Ok(access)
 }
 
-/// The columns a writer or a table was given: each a dict.
-fn columns_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<Column>> {
+/// The columns a writer or a table was given, each a dict, and the masks of those that have a `mask`.
+fn columns_of(given: &Bound<'_, PyAny>) -> PyResult<(Vec<Column>, Vec<Mask>)> {
     let unfit = || PyTypeError::new_err("A column is a dict, for example {'name': 'id', 'type': 'int', 'nullable': False}");
     if given.is_instance_of::<PyString>() || given.is_instance_of::<PyBytes>() {
         return Err(unfit());
     }
-    given.try_iter().map_err(|_| unfit())?.map(|column| column_of(&column?, false, 0)).collect()
+    let (mut columns, mut masks) = (Vec::new(), Vec::new());
+    for column in given.try_iter().map_err(|_| unfit())? {
+        let column = column?;
+        // A column's mask is not a part of the column: the column is read from a copy without it.
+        match column.cast::<PyDict>().ok().map(|given| given.get_item("mask")).transpose()?.flatten() {
+            Some(mask) => {
+                let rest = column.cast::<PyDict>()?.copy()?;
+                rest.del_item("mask")?;
+                let made = column_of(rest.as_any(), false, 0)?;
+                if !mask.is_none() {
+                    masks.push(mask_of(&made.name, &mask)?);
+                }
+                columns.push(made);
+            }
+            None => columns.push(column_of(&column, false, 0)?),
+        }
+    }
+    Ok((columns, masks))
+}
+
+/// A column's mask (spec 7.6.8): a dict with the `lock` that opens it, and when wanted `show` and `rows`.
+fn mask_of(column: &str, given: &Bound<'_, PyAny>) -> PyResult<Mask> {
+    let place = format!("Column '{column}': mask");
+    let unfit = || PyTypeError::new_err(format!("{place} is a dict, for example {{'lock': 'pay', 'show': {{'last': 4}}}}"));
+    let given = given.cast::<PyDict>().map_err(|_| unfit())?;
+    let mut mask = Mask::new(column, "");
+    let mut locked = false;
+    for (member, value) in given.iter() {
+        let member = member.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+        match member.as_str() {
+            "lock" => {
+                let lock = value
+                    .cast::<PyString>()
+                    .map_err(|_| PyTypeError::new_err(format!("{place}: lock is the id of one of locks")))?;
+                mask.lock = lock.to_cow()?.into_owned();
+                locked = true;
+            }
+            "show" => mask.show = show_of(&value, &place)?,
+            "rows" if value.is_none() => {}
+            "rows" => mask.rows = Some(filter_json(&value, 0)?),
+            other => return Err(invalid(format!("{place}: '{other}' is not known (lock, show, rows)"))),
+        }
+    }
+    if !locked {
+        return Err(invalid(format!("{place} needs the lock that opens it (one of locks)")));
+    }
+    Ok(mask)
+}
+
+/// What a masked value shows: "none", or a dict with `last`; `first` and `last`; `keep_format` and `last`; or
+/// `column`, the column the owner gives the shown values in.
+fn show_of(given: &Bound<'_, PyAny>, place: &str) -> PyResult<MaskShow> {
+    let kinds = "'none', {'last': 4}, {'first': 1, 'last': 2}, {'keep_format': True, 'last': 4} or {'column': 'name'}";
+    if given.is_none() {
+        return Ok(MaskShow::None);
+    }
+    if let Ok(text) = given.cast::<PyString>() {
+        return if text.to_cow()? == "none" {
+            Ok(MaskShow::None)
+        } else {
+            Err(invalid(format!("{place}: show is {kinds}")))
+        };
+    }
+    let given = given.cast::<PyDict>().map_err(|_| PyTypeError::new_err(format!("{place}: show is {kinds}")))?;
+    let count = |value: &Bound<'_, PyAny>, name: &str| -> PyResult<u32> {
+        if !value.is_exact_instance_of::<PyInt>() {
+            return Err(PyTypeError::new_err(format!("{place}: show.{name} is a whole number from 0 to 64")));
+        }
+        // The core refuses more than 64: a number that does not fit (below 0 too) is given as one it refuses.
+        Ok(value.extract::<u32>().unwrap_or(u32::MAX))
+    };
+    let (mut first, mut last, mut keep, mut column) = (None, None, None, None);
+    for (member, value) in given.iter() {
+        let member = member
+            .cast::<PyString>()
+            .map_err(|_| PyTypeError::new_err(format!("{place}: show is {kinds}")))?
+            .to_cow()?
+            .into_owned();
+        match member.as_str() {
+            "first" => first = Some(count(&value, "first")?),
+            "last" => last = Some(count(&value, "last")?),
+            "keep_format" => {
+                let flag = value
+                    .cast::<PyBool>()
+                    .map_err(|_| PyTypeError::new_err(format!("{place}: show.keep_format is True")))?;
+                keep = Some(flag.is_true());
+            }
+            "column" => {
+                let name = value
+                    .cast::<PyString>()
+                    .map_err(|_| PyTypeError::new_err(format!("{place}: show.column is the name of a column")))?;
+                column = Some(name.to_cow()?.into_owned());
+            }
+            other => {
+                return Err(invalid(format!(
+                    "{place}: show option '{other}' is not known (last, first, keep_format, column)"
+                )))
+            }
+        }
+    }
+    match (column, keep, first, last) {
+        (Some(column), None, None, None) => Ok(MaskShow::Column(column)),
+        (Some(_), ..) => Err(invalid(format!(
+            "{place}: show {{'column': name}} names the column the owner gives the shown values in, alone"
+        ))),
+        (None, Some(true), None, last) => Ok(MaskShow::KeepFormat { last: last.unwrap_or(4) }),
+        (None, Some(_), ..) => Err(invalid(format!("{place}: show is {{'keep_format': True, 'last': n}}"))),
+        (None, None, Some(first), last) => Ok(MaskShow::FirstLast {
+            first,
+            last: last.unwrap_or(0),
+        }),
+        (None, None, None, Some(last)) => Ok(MaskShow::Last(last)),
+        (None, None, None, None) => Err(invalid(format!("{place}: show needs last, first, keep_format or column"))),
+    }
+}
+
+/// The locks of stored files and masked columns (spec 6.8.1): each a dict with its `id`, its `password`, its
+/// `unlock_token` or both, and when wanted `iterations` and `key_service`.
+fn locks_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<FileLock>> {
+    let unfit = || PyTypeError::new_err("locks is a list of dicts, for example [{'id': 'contracts', 'password': '...'}]");
+    if given.is_instance_of::<PyString>() || given.is_instance_of::<PyBytes>() || given.is_instance_of::<PyDict>() {
+        return Err(unfit());
+    }
+    let mut locks = Vec::new();
+    for lock in given.try_iter().map_err(|_| unfit())? {
+        let lock = lock?;
+        let lock = lock.cast::<PyDict>().map_err(|_| unfit())?;
+        let mut made = FileLock::new("");
+        let mut named = false;
+        for (member, value) in lock.iter() {
+            let member = member.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+            let text = |what: &str| -> PyResult<String> {
+                let text = value.cast::<PyString>().map_err(|_| PyTypeError::new_err(format!("A lock's {what} is text")))?;
+                Ok(text.to_cow()?.into_owned())
+            };
+            match member.as_str() {
+                "id" => {
+                    made.id = text("id")?;
+                    named = true;
+                }
+                "password" if value.is_none() => {}
+                "password" => made.password = Some(text("password")?),
+                "unlock_token" if value.is_none() => {}
+                "unlock_token" => made.unlock_token = Some(text("unlock_token ('jzf1-...', from jazmin.generate_file_unlock_token())")?),
+                "iterations" if value.is_none() => {}
+                "iterations" => {
+                    if !value.is_exact_instance_of::<PyInt>() {
+                        return Err(PyTypeError::new_err("A lock's iterations are a whole number: 1,000 to 10,000,000"));
+                    }
+                    // What does not fit is refused by the core as out of range.
+                    made.iterations = value.extract::<u32>().unwrap_or(0);
+                }
+                "key_service" if value.is_none() => {}
+                "key_service" => made.key_service = Some(text("key_service (an https address)")?),
+                other => {
+                    return Err(invalid(format!(
+                        "A lock has its id, password, unlock_token, iterations and key_service: '{other}' is not known"
+                    )))
+                }
+            }
+        }
+        if !named {
+            return Err(invalid("A lock needs its id"));
+        }
+        locks.push(made);
+    }
+    Ok(locks)
 }
 
 /// The core's writer of a file of one table with no name, or of the tables that were given.
@@ -1822,7 +1989,7 @@ impl Writer {
 #[pymethods]
 impl Writer {
     #[new]
-    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, package=None, shapes=None))]
+    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, package=None, shapes=None, locks=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1842,6 +2009,7 @@ impl Writer {
         access: Option<&Bound<'_, PyAny>>,
         package: Option<&Bound<'_, PyAny>>,
         shapes: Option<&Bound<'_, PyAny>>,
+        locks: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Writer> {
         let unfit = || PyTypeError::new_err("A writer takes the path of the file to make (str or os.PathLike)");
         if file.is_instance_of::<PyBytes>() || file.is_instance_of::<PyByteArray>() {
@@ -1850,11 +2018,12 @@ impl Writer {
         let path: PathBuf = file.extract().map_err(|_| unfit())?;
         // The columns of one table with no name, or tables, each with its name.
         let (columns, tables) = (columns.filter(|given| !given.is_none()), tables.filter(|given| !given.is_none()));
-        let (named, tables) = match (columns, tables) {
+        let (named, mut tables) = match (columns, tables) {
             (Some(columns), None) => {
+                let (columns, masks) = columns_of(columns)?;
                 let table = WriteTable {
-                    masks: Vec::new(),
-                    columns: columns_of(columns)?,
+                    columns,
+                    masks,
                     ..WriteTable::default()
                 };
                 (false, vec![table])
@@ -1873,7 +2042,7 @@ impl Writer {
             }
             _ => return Err(PyTypeError::new_err("A writer takes the columns of its one table, or tables: one of the two")),
         };
-        let options = WriteOptions {
+        let mut options = WriteOptions {
             chunk_rows,
             chunk_bytes,
             codec: match codec {
@@ -1889,7 +2058,7 @@ impl Writer {
             created: None,
             package: package.filter(|given| !given.is_none()).map(package_of).transpose()?,
             shapes: shapes.filter(|given| !given.is_none()).map(shapes_of).transpose()?.unwrap_or_default(),
-            locks: Vec::new(),
+            locks: locks.filter(|given| !given.is_none()).map(locks_of).transpose()?.unwrap_or_default(),
             indexes: indexes_of(indexes)?,
             sorted_by: sorted_by_of(sorted_by)?,
             key,
@@ -1897,6 +2066,19 @@ impl Writer {
             kdf_iterations,
             access: access.filter(|given| !given.is_none()).map(access_of).transpose()?,
         };
+        // The masks of a file of one table are the access's (a file of tables has them in each table).
+        if !named && !tables[0].masks.is_empty() {
+            let masks = std::mem::take(&mut tables[0].masks);
+            match options.access.as_mut() {
+                Some(access) => access.masks = masks,
+                None => {
+                    return Err(invalid(format!(
+                        "Column '{}': masked columns need an access-controlled file (spec 7.6.8): only its keys can be given a column masked",
+                        masks[0].column
+                    )))
+                }
+            }
+        }
         if chunk_rows == 0 {
             return Err(invalid("chunk_rows is at least 1"));
         }
@@ -1959,9 +2141,11 @@ impl Writer {
     /// its parts. Its bytes are `content` (bytes, a bytearray, or text, stored as UTF-8), or those of `file`, the
     /// path of a file on disk, which is read a block at a time. `type` is its media type (else from the path's
     /// extension), `groups` the file groups that see it, and `actions` what viewers may do with it: a dict such as
-    /// `{"save": False}`. May be called at any time before the file is finished. What is refused is not stored,
-    /// and the writer can go on.
-    #[pyo3(signature = (path, content=None, *, file=None, r#type=None, groups=None, actions=None))]
+    /// `{"save": False}`. `lock` is the id of one of the writer's `locks`, that must be opened before the file is
+    /// read. May be called at any time before the file is finished. What is refused is not stored, and the writer
+    /// can go on.
+    #[pyo3(signature = (path, content=None, *, file=None, r#type=None, groups=None, actions=None, lock=None))]
+    #[allow(clippy::too_many_arguments)]
     fn add_file(
         &self,
         path: &str,
@@ -1970,6 +2154,7 @@ impl Writer {
         r#type: Option<String>,
         groups: Option<&Bound<'_, PyAny>>,
         actions: Option<&Bound<'_, PyAny>>,
+        lock: Option<String>,
     ) -> PyResult<()> {
         let (listed, pdf) = match actions.filter(|given| !given.is_none()) {
             Some(actions) => actions_of(actions)?,
@@ -1984,7 +2169,7 @@ impl Writer {
             },
             actions: listed,
             pdf,
-            lock: None,
+            lock,
         };
         let content = content.filter(|given| !given.is_none());
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2122,7 +2307,7 @@ impl Writer {
 /// `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
 /// row is refused, or the rows fail, no file is left.
 #[pyfunction]
-#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, files=None, package=None, shapes=None))]
+#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, files=None, package=None, shapes=None, locks=None))]
 #[allow(clippy::too_many_arguments)]
 fn write(
     py: Python<'_>,
@@ -2144,6 +2329,7 @@ fn write(
     files: Option<&Bound<'_, PyAny>>,
     package: Option<&Bound<'_, PyAny>>,
     shapes: Option<&Bound<'_, PyAny>>,
+    locks: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<u64> {
     let rows = rows.filter(|rows| !rows.is_none());
     let by_table = match (tables.filter(|tables| !tables.is_none()), rows) {
@@ -2172,6 +2358,7 @@ fn write(
         access,
         package,
         shapes,
+        locks,
     )?;
     let all = || -> PyResult<u64> {
         let mut written = 0;
@@ -2185,6 +2372,7 @@ fn write(
                 let file = file?;
                 let file = file.cast::<PyDict>().map_err(|_| unfit())?;
                 let (mut path, mut content, mut on_disk, mut media_type, mut groups, mut actions) = (None, None, None, None, None, None);
+                let mut lock = None;
                 for (member, value) in file.iter() {
                     let name = member.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
                     match name.as_str() {
@@ -2194,7 +2382,18 @@ fn write(
                         "type" => media_type = Some(value),
                         "groups" => groups = Some(value),
                         "actions" => actions = Some(value),
-                        other => return Err(invalid(format!("files: '{other}' is not known: path, content, file, type, groups, actions"))),
+                        "lock" if value.is_none() => {}
+                        "lock" => {
+                            let id = value
+                                .cast::<PyString>()
+                                .map_err(|_| PyTypeError::new_err("files: lock is the id of one of locks"))?;
+                            lock = Some(id.to_cow()?.into_owned());
+                        }
+                        other => {
+                            return Err(invalid(format!(
+                                "files: '{other}' is not known: path, content, file, type, groups, actions, lock"
+                            )))
+                        }
                     }
                 }
                 let path = path.ok_or_else(|| invalid("files: a file has a path"))?;
@@ -2217,7 +2416,7 @@ fn write(
                     ),
                     None => None,
                 };
-                writer.add_file(&path, content.as_ref(), on_disk, media_type, groups.as_ref(), actions.as_ref())?;
+                writer.add_file(&path, content.as_ref(), on_disk, media_type, groups.as_ref(), actions.as_ref(), lock)?;
             }
         }
         match (by_table, rows) {
@@ -2275,6 +2474,14 @@ fn generate_unlock_token() -> PyResult<String> {
     core::generate_unlock_token().map_err(raise)
 }
 
+/// A new file unlock token, as text: `jzf1-...`. A lock written with it (`"unlock_token"`) is an online lock:
+/// whoever is given the token opens it. Keep it: a file written again with the same token is opened by the tokens
+/// already given out.
+#[pyfunction]
+fn generate_file_unlock_token() -> PyResult<String> {
+    core::generate_file_unlock_token().map_err(raise)
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
@@ -2295,5 +2502,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(generate_key, m)?)?;
     m.add_function(wrap_pyfunction!(generate_access_key, m)?)?;
     m.add_function(wrap_pyfunction!(generate_unlock_token, m)?)?;
+    m.add_function(wrap_pyfunction!(generate_file_unlock_token, m)?)?;
     Ok(())
 }

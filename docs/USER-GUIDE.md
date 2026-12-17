@@ -6389,21 +6389,29 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   have `"expires"` (a datetime with a time zone: the key opens the file until then) and `"unlock_token"`
   (from `jazmin.generate_unlock_token()`: an online grant, whose key opens the file only together with the
   token, section 18). A grant's `"files"` (`"*"` or a list of file groups) gives its key the stored files
-  and saved shapes of those groups, besides the group `"*"` and those named as its partitions. Not yet for
-  shared files: masked columns; write those with the JavaScript or .NET library. Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
+  and saved shapes of those groups, besides the group `"*"` and those named as its partitions. Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
   16.6 MB shared (6 partitions, 2 column groups, 2 access keys), against 597 to 626 ms and 15.4 to 16.0 MB
   with no key and 589 to 618 ms with a key.
+- Locks and masked columns (sections 19.6 and 15): `locks=[{"id": "contracts", "password": "..."}]` gives the
+  file its locks, each with a `password`, an `unlock_token` (from `jazmin.generate_file_unlock_token()`, `jzf1-...`)
+  or both, and when wanted `iterations` and `key_service`; `writer.add_file(..., lock="contracts")` puts a stored
+  file behind one. A column's `"mask": {"lock": "pay", "show": {"last": 4}, "rows": {"grade": {"gte": "M1"}}}`
+  masks it: `show` is `"none"`, `{"last": n}`, `{"first": n, "last": n}`, `{"keep_format": True, "last": n}`
+  or `{"column": name}` (spelled `keepFormat` in JavaScript and `KeepFormat` in .NET), and `rows` a filter of
+  the rows that are masked. Grants name `mask.<column>` to give a key the column, masked; `"columns": "*"`
+  includes it. Only in a file shared with access keys. Measured, 200,000 rows of 9 columns, five runs: 612 to
+  625 ms with two masked columns, against 472 to 491 ms with none.
 - Embedded files (section 19): `writer.add_file("index.html", "<h1>Report</h1>")` stores text (as UTF-8) or
   bytes under a path, and `writer.add_file("video/intro.mp4", file="intro.mp4")` stores a file from disk, read
   a block at a time, at any time before the file is finished. `jazmin.write(..., files=[{"path": "index.html",
   "content": "..."}])` takes them as a list. `type=` gives the media type (else from the path's extension),
   `actions={"save": False}` what viewers may do with the file (its `"pdf"` may be page settings for the file's
   PDFs, such as `{"format": "A4"}`). `package` is the document's settings, under the names `reader.package`
-  gives them back with: `entry`, `title`, `allowedOrigins`, `allowWasm`, `online`, `pdf`, `pages` and `files`,
+  gives them back with: `entry`, `title`, `allowedOrigins`, `allowWasm`, `online`, `pdf`, `pages`, `files` and `keyService`,
   as section 19 describes them, for example `package={"title": "Report", "pages": [{"path": "index.html",
   "title": "Summary"}], "pdf": {"format": "A4", "landscape": True}}`. The same bytes under several paths are
   stored once. In any file, shared ones too, where `groups=` says which keys see a file; not yet
-  what a document may change (`edit`) or locks: write those with the JavaScript or .NET library. Measured, a file of 300 MB
+  what a document may change (`edit`): write that with the JavaScript or .NET library. Measured, a file of 300 MB
   of random bytes, five runs: from disk in 4.7 to 6.1 s with 12.6 to 13.3 MB of memory; from `bytes` in 5.0 to
   6.2 s, with the 300 MB you hold.
 - Saved export shapes (section 21): `jazmin.write(..., shapes=[{"name": "People by country", "shape": {...},
