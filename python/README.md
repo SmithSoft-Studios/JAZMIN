@@ -327,6 +327,23 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   what a document may change, locks, and embedded files in a file shared with access keys, which is refused.
   Measured, a file of 300 MB of random bytes, five runs: from disk in 4.7 to 6.1 s with 12.6 to 13.3 MB of
   memory (with a key 4.5 to 5.8 s and 13.2 to 13.4 MB); from `bytes` in 5.0 to 6.2 s, with the 300 MB you hold.
+- **Saved export shapes** (after 0.2.0): a file may keep export shapes by name, for viewers to offer and for
+  `reader.to_json("name")` and `to_xml` to run.
+
+  ```python
+  by_country = {"$groupBy": "country", "$rows": {"country": "country", "people": {"$count": True}}}
+  jazmin.write("people.jzm", columns, rows, shapes=[
+      {"name": "People by country", "shape": by_country, "description": "How many people live in each country", "default": True},
+  ])
+  with jazmin.open("people.jzm") as reader:
+      print(reader.to_json("People by country"))
+  ```
+
+  A shape is a dict as `Reader.shapes` gives it back: `name` (1 to 200 characters, once in the file) and `shape`,
+  and when wanted `description`, `default` (at most one for each group), `table` (the table it reads: the first
+  when not given) and `groups`. Each is checked against the tables before anything is written: one that would
+  not run is a `JazminValidationError` that names the shape and the mistake. Not yet in a file shared with
+  access keys.
 - **Not yet:** text orders that ignore case or read numbers,
   links between tables, appends; rows straight from a pandas DataFrame or an Arrow table
   (numpy values are not Python values, and are refused). A writer is for one thread at a time.

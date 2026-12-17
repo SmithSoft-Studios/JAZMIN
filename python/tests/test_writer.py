@@ -1319,5 +1319,96 @@ class Documents(Folder):
             self.assertFalse(self.path.exists(), package)
 
 
+class SavedShapes(Folder):
+    """Saved export shapes (spec 6.8): given as `Reader.shapes` gives them back, and run by name."""
+
+    TABLES = [
+        {"name": "people", "columns": [{"name": "id", "type": "int"}, {"name": "country", "type": "string"}]},
+        {"name": "countries", "columns": [{"name": "country", "type": "string"}, {"name": "people", "type": "int"}]},
+    ]
+    ROWS = {"people": [(1, "ZA"), (2, "ZA"), (3, "BW")], "countries": [("ZA", 2), ("BW", 1)]}
+    BY_COUNTRY = {"$groupBy": "country", "$sort": ["country"], "$rows": {"country": "country", "people": {"$count": True}}}
+
+    def written(self, shapes, **given):
+        jazmin.write(self.path, None, self.ROWS, tables=self.TABLES, shapes=shapes, **given)
+        return jazmin.open(self.path, **given)
+
+    def test_shapes_are_read_back_and_run(self):
+        shapes = [
+            {"name": "People by country", "shape": self.BY_COUNTRY, "description": "How many people live in each country", "default": True},
+            {"name": "Countries", "shape": {"$rows": {"code": "country", "people": "people"}}, "table": "countries", "groups": ["finance", "audit"]},
+            {"name": "Ids", "shape": {"$rows": "id", "$limit": 2}, "description": None, "default": False, "table": None, "groups": None},
+        ]
+        expected = [
+            {"name": "Countries", "description": None, "default": False, "table": "countries", "shape": shapes[1]["shape"]},
+            {"name": "Ids", "description": None, "default": False, "table": None, "shape": shapes[2]["shape"]},
+            {"name": "People by country", "description": "How many people live in each country", "default": True, "table": None, "shape": self.BY_COUNTRY},
+        ]
+        for given in [{}, {"key": jazmin.generate_key()}]:
+            with self.written(shapes, **given) as reader:
+                self.assertEqual(reader.shapes, expected)
+                self.assertEqual(json.loads(reader.to_json("People by country")), [{"country": "BW", "people": 1}, {"country": "ZA", "people": 2}])
+                self.assertEqual(json.loads(reader.to_json("Ids")), [1, 2])
+                self.assertEqual(json.loads(reader.to_json("Countries")), [{"code": "ZA", "people": 2}, {"code": "BW", "people": 1}])
+                self.assertEqual(reader.files, [])
+                # What a reader gives can be given to a writer.
+                again = reader.shapes
+            with self.written(tuple(again), **given) as reader:
+                self.assertEqual(reader.shapes, expected)
+        # A writer takes them too; none given, none kept.
+        with jazmin.Writer(self.path, [{"name": "id", "type": "int"}], shapes=[{"name": "Ids", "shape": {"$rows": "id"}}]) as writer:
+            writer.write_row((7,))
+        with jazmin.open(self.path) as reader:
+            self.assertEqual([s["name"] for s in reader.shapes], ["Ids"])
+            self.assertEqual(reader.to_json("Ids"), "[7]")
+        with self.written(None) as reader:
+            self.assertEqual(reader.shapes, [])
+        with self.written([]) as reader:
+            self.assertEqual(reader.shapes, [])
+
+    def test_the_shapes_of_the_fixture_are_written_again(self):
+        key = Shared.KEYS["key"]
+        with jazmin.open(FIXTURES / "js-shapes-key.jzm", key=key) as theirs:
+            tables = [{"name": name, "columns": theirs.table(name).columns} for name in ("people", "countries")]
+            rows = {name: list(theirs.table(name)) for name in ("people", "countries")}
+            jazmin.write(self.path, None, rows, tables=tables, key=key, shapes=theirs.shapes)
+            with jazmin.open(self.path, key=key) as mine:
+                self.assertEqual(mine.shapes, theirs.shapes)
+                self.assertEqual(len(mine.shapes), 5)
+                for shape in mine.shapes:
+                    self.assertEqual(mine.to_json(shape["name"]), theirs.to_json(shape["name"]), shape["name"])
+
+    def test_shapes_that_cannot_be_kept_are_refused(self):
+        rows = {"$rows": "id"}
+        for error, shapes in [
+            (jazmin.JazminValidationError, [{"name": "", "shape": rows}]),
+            (jazmin.JazminValidationError, [{"shape": rows}]),
+            (jazmin.JazminValidationError, [{"name": "a"}]),
+            (jazmin.JazminValidationError, [{"name": "a", "shape": rows}, {"name": "a", "shape": rows}]),
+            (jazmin.JazminValidationError, [{"name": "a", "shape": {"$rows": "salary"}}]),
+            (jazmin.JazminValidationError, [{"name": "a", "shape": rows, "table": "cities"}]),
+            (jazmin.JazminValidationError, [{"name": "a", "shape": rows, "colour": "red"}]),
+            (jazmin.JazminValidationError, [{"name": "a", "shape": rows, "groups": [""]}]),
+            (jazmin.JazminValidationError, [{"name": "a", "shape": rows, "default": True}, {"name": "b", "shape": rows, "default": True}]),
+            (jazmin.JazminValidationError, [{"name": "a", "shape": {"$rows": {1: "id"}}}]),
+            (TypeError, {"name": "a", "shape": rows}),
+            (TypeError, "a"),
+            (TypeError, ["a"]),
+            (TypeError, [{"name": 5, "shape": rows}]),
+            (TypeError, [{"name": "a", "shape": "id"}]),
+            (TypeError, [{"name": "a", "shape": [rows]}]),
+            (TypeError, [{"name": "a", "shape": rows, "description": 5}]),
+            (TypeError, [{"name": "a", "shape": rows, "default": "yes"}]),
+            (TypeError, [{"name": "a", "shape": rows, "table": 5}]),
+            (TypeError, [{"name": "a", "shape": rows, "groups": "finance"}]),
+            (TypeError, [{"name": "a", "shape": rows, "groups": [5]}]),
+        ]:
+            with self.assertRaises(error, msg=shapes):
+                self.written(shapes)
+            self.assertFalse(self.path.exists(), shapes)
+        with self.assertRaises(jazmin.JazminValidationError):
+            self.written([{"name": "a", "shape": rows}], key=Shared.KEYS["key"], access={})
+
+
 if __name__ == "__main__":
     unittest.main()

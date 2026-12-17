@@ -201,12 +201,14 @@ with tempfile.TemporaryDirectory() as folder:
     with jazmin.open(Path(folder) / "shared.jzm", key=sipho, unlock_token=token, access_state=False) as his:
         print("   shared: Sipho's online key, with its token, reads", len(list(his)), "row")
     # A file that stores other files: a page that opens first, and an image that viewers offer no "save" for.
-    with jazmin.Writer(Path(folder) / "report.jzm", columns[:4], package={"title": "Payments", "pages": [{"path": "index.html", "title": "All"}], "pdf": {"format": "A4", "landscape": True}, "files": ["img/"]}) as writer:
+    with jazmin.Writer(Path(folder) / "report.jzm", columns[:4], package={"title": "Payments", "pages": [{"path": "index.html", "title": "All"}], "pdf": {"format": "A4", "landscape": True}, "files": ["img/"]},
+                       shapes=[{"name": "Names", "shape": {"$rows": "name"}, "default": True}]) as writer:
         writer.write_rows(payments)
         writer.add_file("index.html", "<h1>Payments</h1><img src='img/dot.svg'>")
         writer.add_file("img/dot.svg", b"<svg xmlns='http://www.w3.org/2000/svg'><circle r='4'/></svg>", actions={"save": False})
     with jazmin.open(Path(folder) / "report.jzm") as report:
         print("   stored files:", [(f["path"], f["type"], f["size"]) for f in report.files], "opens with", report.package["entry"], "and PDFs on", report.package["pdf"]["format"])
+        print("   saved shape", report.shapes[0]["name"], "gives", report.to_json("Names"))
     # Indexes, and the order the rows come in: a filter then reads only the rows it is after.
     with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
         jazmin.write(Path(folder) / "indexed.jzm", reader.columns, reader, indexes=[("country", "sorted"), ("name", "trigram")], sorted_by=["id"])
