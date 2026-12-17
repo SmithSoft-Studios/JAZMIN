@@ -1176,9 +1176,9 @@ class Files(Folder):
                 with self.assertRaises(error) as raised:
                     jazmin.write(self.path, columns, [], package=package)
                 self.assertIn(message, str(raised.exception))
-        jazmin.write(self.path, columns, [], package={"edit": {"key": ["claim"], "columns": ["note"], "add": True}, "masks": {"note": {"seconds": 0}}})
+        jazmin.write(self.path, columns, [], package={"edit": {"key": ["claim"], "columns": ["note"], "add": True, "delete": False}, "masks": {"note": {"seconds": 0}}})
         with jazmin.open(self.path) as reader:
-            self.assertEqual(reader.package, {"edit": {"key": ["claim"], "columns": ["note"], "add": True}, "masks": {"note": {"seconds": 0}}})
+            self.assertEqual(reader.package, {"edit": {"key": ["claim"], "columns": ["note"], "add": True, "delete": False}, "masks": {"note": {"seconds": 0}}})
 
     def test_what_cannot_be_stored_is_refused(self):
         writer = jazmin.Writer(self.path, self.COLUMNS)

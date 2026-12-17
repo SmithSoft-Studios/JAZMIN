@@ -17,8 +17,8 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, 
 
 use ::jazmin as core;
 use core::{
-    Access, AccessState, Codec, Column, ColumnGroup, Cursor, EditSettings, FileLock, Grant, Granted, Index, Json, Mask, MaskSettings, MaskShow, Online, OpenOptions, Package, Page, Reveal,
-    PdfMargin, PdfSettings, Query, SaveShape, ShapeOptions, StoreFile, Table, Type, Value, WriteOptions, WriteTable,
+    Access, AccessState, Codec, Column, ColumnGroup, Cursor, EditSettings, FileLock, Grant, Granted, Index, Json, Mask, MaskSettings, MaskShow, Online,
+    OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reveal, SaveShape, ShapeOptions, StoreFile, Table, Type, Value, WriteOptions, WriteTable,
 };
 
 pyo3::create_exception!(
