@@ -17,8 +17,7 @@ file's statistics and indexes say may hold its rows.
 
 **It writes** (not in a release yet): a file of one table or several, lists and objects included, from rows that
 are dicts or tuples, with indexes and a sort order when asked, and encrypted with a key or a password when one
-is given ([Writing](#writing)). Files shared with access keys are not written yet: use the JavaScript or .NET
-library for those.
+is given, or shared with access keys that each open some of its rows and columns ([Writing](#writing)).
 
 ## Install
 
@@ -245,7 +244,32 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   the environment or a secrets store, not from a source file or a command line. Measured, 200,000 rows of 9 columns from tuples, five runs: 613 to 640 ms and 15.9 to 16.0 MB with a key,
   against 603 to 645 ms and 15.5 to 15.8 MB with no key; 713 to 736 ms with a password of 600,000 rounds
   (TASKS H-44: the key is made from the password twice).
-- **Not yet:** access-controlled files, text orders that ignore case or read numbers,
+- **Shared with access keys:** with `access` the file's key is its owner key, which reads everything, and each
+  access key reads only the rows and the columns of its grant.
+
+  ```python
+  owner = jazmin.generate_key()                    # the owner's key: it reads all, and only it writes the file
+  thandi = jazmin.generate_access_key(owner)       # "jza1-...": give it to Thandi
+  jazmin.write("pay.jzm", columns, rows, key=owner, access={
+      "partition_by": "branch",                    # rows are divided by this column's value
+      "column_groups": {"pay": ["salary", "bonus"]},   # columns that only some keys read
+      "grants": [{"key": thandi, "rows": ["George"], "columns": ["*"], "label": "Thandi"}],
+  })
+  with jazmin.open("pay.jzm", key=thandi) as reader:   # the rows of George, without salary and bonus
+      ...
+  ```
+
+  `partition_by` names a `string` or `int` column; a partition is named by the value as text. A grant's `rows`
+  is `"*"` (or left out) for every partition, or a list of them; its `columns` is `"*"` (or left out) for every
+  column group, or a list of their names, where `"*"` in the list is the columns in no group. Give the rows a
+  partition at a time: a chunk holds rows of one partition, so each change of partition starts a chunk. With
+  `tables`, each table has its own `partition_by` and `column_groups`, and `access` has the grants. A key of
+  another owner, a column in two groups, a group a grant names that no table has, and `access` with a password
+  or without a key are refused before a file is made. Not yet for shared files: keys that expire, online keys,
+  masked columns, embedded files (TASKS H-46). Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
+  16.6 MB shared (6 partitions, 2 column groups, 2 access keys), against 597 to 626 ms and 15.4 to 16.0 MB
+  with no key and 589 to 618 ms with a key.
+- **Not yet:** text orders that ignore case or read numbers,
   links between tables, embedded files, appends; rows straight from a pandas DataFrame or an Arrow table
   (numpy values are not Python values, and are refused). A writer is for one thread at a time.
 

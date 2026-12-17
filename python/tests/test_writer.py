@@ -665,7 +665,7 @@ class Tables(Folder):
         refused(jazmin.JazminValidationError, "Each table needs a name", tables=[self.A, {**self.B, "name": ""}])
         refused(jazmin.JazminValidationError, "Table 'a' is declared twice", tables=[self.A, self.B, self.A])
         refused(jazmin.JazminValidationError, "Table 'x' needs its columns", tables=[{"name": "x"}])
-        refused(jazmin.JazminValidationError, "A table has its name, columns, indexes and sorted_by: 'colour' is not known", tables=[{**self.A, "colour": "red"}])
+        refused(jazmin.JazminValidationError, "A table has its name, columns, indexes, sorted_by, partition_by and column_groups: 'colour' is not known", tables=[{**self.A, "colour": "red"}])
         refused(jazmin.JazminValidationError, "With tables, give indexes and sorted_by in each table", tables=[self.A], indexes=[("id", "sorted")])
         refused(jazmin.JazminValidationError, "With tables, give indexes and sorted_by in each table", tables=[self.A], sorted_by=["id"])
         refused(jazmin.JazminValidationError, "Table 'b': Column 'word': a sorted index is not supported", tables=[self.A, {"name": "b", "columns": [{"name": "word", "type": "json"}], "indexes": [("word", "sorted")]}])
@@ -808,6 +808,161 @@ class Encrypted(Folder):
             self.assertEqual(list(reader), rows)
         with jazmin.open(FIXTURES / "rust-password.jzm", password=self.KEYS["password"]) as reader:
             self.assertEqual(list(reader), rows)
+
+
+class Shared(Folder):
+    """Files shared with access keys (spec 7.6): the owner key reads everything, and each access key the rows and
+    columns of its grant. The keys are those of spec/fixtures/keys.json: made up, and published on purpose."""
+
+    KEYS = json.loads((FIXTURES / "keys.json").read_text(encoding="utf-8"))
+    JS = FIXTURES / "js-access.jzm"
+
+    def access(self):
+        return {
+            "partition_by": "country",
+            "column_groups": {"pii": ["balance", "blob"]},
+            "grants": [
+                {"key": self.KEYS["bob"], "rows": ["ZA"], "columns": ["*"], "label": "Bob"},
+                {"key": self.KEYS["sally"], "rows": ["BW", "NA"], "columns": "*", "label": "Sally"},
+            ],
+        }
+
+    def seen(self, path, key):
+        with jazmin.open(path, key=key, access_state=False) as reader:
+            if key.startswith("jzk1-"):  # only the owner checks the whole file
+                reader.verify()
+            return reader.columns, list(reader)
+
+    def dataset(self):
+        with jazmin.open(self.JS, key=self.KEYS["key"], access_state=False) as source:
+            return source.columns, list(source), source.metadata
+
+    def test_each_key_reads_what_it_was_granted(self):
+        columns, rows, metadata = self.dataset()
+        written = jazmin.write(self.path, columns, rows, chunk_rows=64, metadata=metadata, key=self.KEYS["key"], access=self.access(), indexes=[("id", "sorted"), ("name", "trigram")])
+        self.assertEqual(written, len(rows))
+        self.assertEqual(self.path.read_bytes()[4], 5, "encrypted and access-controlled")
+        # The owner reads every row and column, and uses the indexes.
+        with jazmin.open(self.path, key=self.KEYS["key"], access_state=False) as owner:
+            self.assertEqual(owner.verify()["checked_by"], "signature")
+            self.assertEqual(owner.columns, columns)
+            self.assertEqual(list(owner), rows)
+            self.assertEqual(owner.metadata, metadata)
+            self.assertEqual(owner.indexes, [{"column": "id", "kind": "sorted"}, {"column": "name", "kind": "trigram"}])
+            self.assertEqual([found["id"] for found in owner.find({"id": 250})], [250])
+        # Each key reads what the same key reads of the file the JavaScript library wrote with these grants.
+        for name, countries, pii in [("bob", {"ZA"}, False), ("sally", {"BW", "NA"}, True)]:
+            got_columns, got_rows = self.seen(self.path, self.KEYS[name])
+            want_columns, want_rows = self.seen(self.JS, self.KEYS[name])
+            self.assertEqual(got_columns, want_columns, name)
+            self.assertEqual(got_rows, want_rows, name)
+            self.assertEqual({found["country"] for found in got_rows}, countries, name)
+            self.assertEqual("balance" in got_rows[0], pii, name)
+            self.assertGreater(len(got_rows), 10)
+        # A key that was granted nothing, another owner's key, a password and no key open nothing.
+        other_owner = jazmin.generate_key()
+        for given in [{"key": self.KEYS["carol"]}, {"key": other_owner}, {"key": jazmin.generate_access_key(other_owner)}, {"password": "x"}, {}]:
+            with self.assertRaises(jazmin.JazminKeyError, msg=list(given)):
+                jazmin.open(self.path, access_state=False, **given)
+
+    def test_a_new_access_key_is_of_its_owner(self):
+        owner = jazmin.generate_key()
+        one, two = jazmin.generate_access_key(owner), jazmin.generate_access_key(owner)
+        self.assertRegex(one, r"^jza1-[A-Za-z0-9_-]{59}$")
+        self.assertNotEqual(one, two)
+        for wrong in [one, "", "secret"]:
+            with self.assertRaises(jazmin.JazminKeyError):
+                jazmin.generate_access_key(wrong)
+        rows = [{"id": i, "team": "red" if i < 30 else "blue", "pay": i * 10} for i in range(60)]
+        columns = [{"name": "id", "type": "int"}, {"name": "team", "type": "string"}, {"name": "pay", "type": "int"}]
+        access = {"partition_by": "team", "column_groups": {"money": ["pay"]}, "grants": [{"key": one, "rows": ["red"], "columns": ["*"]}, {"key": two}]}
+        with jazmin.Writer(self.path, columns, key=owner, access=access) as writer:
+            writer.write_rows(rows)
+        self.assertEqual(self.seen(self.path, owner)[1], rows)
+        self.assertEqual(self.seen(self.path, one)[1], [{"id": r["id"], "team": "red"} for r in rows[:30]])
+        # Rows and columns left out of a grant are all of them.
+        self.assertEqual(self.seen(self.path, two)[1], rows)
+
+    def test_several_tables_and_an_int_partition(self):
+        owner = self.KEYS["key"]
+        tables = [
+            {"name": "people", "columns": [{"name": "id", "type": "int"}, {"name": "branch", "type": "int"}, {"name": "pay", "type": "decimal"}], "partition_by": "branch", "column_groups": {"money": ["pay"]}},
+            {"name": "branches", "columns": [{"name": "branch", "type": "int"}, {"name": "town", "type": "string"}], "partition_by": "branch"},
+        ]
+        people = [{"id": i, "branch": i // 20, "pay": Decimal(f"{i}.50")} for i in range(60)]
+        branches = [{"branch": b, "town": f"town {b}"} for b in range(3)]
+        # A grant's rows may be given as the values of the partition column: 1 is the partition "1".
+        access = {"grants": [{"key": self.KEYS["bob"], "rows": [1], "columns": ["*", "money"]}, {"key": self.KEYS["sally"], "rows": ["0", "2"], "columns": ["*"]}]}
+        jazmin.write(self.path, rows={"people": people, "branches": branches}, tables=tables, key=owner, access=access)
+        with jazmin.open(self.path, key=owner, access_state=False) as reader:
+            reader.verify()
+            self.assertEqual(list(reader), people)
+            self.assertEqual(list(reader.table("branches")), branches)
+        with jazmin.open(self.path, key=self.KEYS["bob"], access_state=False) as bob:
+            self.assertEqual(list(bob), people[20:40])
+            self.assertEqual(list(bob.table("branches")), branches[1:2])
+        with jazmin.open(self.path, key=self.KEYS["sally"], access_state=False) as sally:
+            self.assertEqual(list(sally), [{"id": r["id"], "branch": r["branch"]} for r in people[:20] + people[40:]])
+            self.assertEqual(list(sally.table("branches")), [branches[0], branches[2]])
+
+    def test_access_that_cannot_be_is_refused_before_a_file_is_made(self):
+        owner, bob = self.KEYS["key"], self.KEYS["bob"]
+        columns = [{"name": "id", "type": "int"}, {"name": "team", "type": "string"}, {"name": "pay", "type": "float"}]
+        grant = {"key": bob}
+        for error, access, more in [
+            (jazmin.JazminValidationError, {"partition_by": "nowhere"}, {}),
+            (jazmin.JazminValidationError, {"partition_by": "pay"}, {}),
+            (jazmin.JazminValidationError, {"column_groups": {"*": ["pay"]}}, {}),
+            (jazmin.JazminValidationError, {"column_groups": {"bad name": ["pay"]}}, {}),
+            (jazmin.JazminValidationError, {"column_groups": {"money": []}}, {}),
+            (jazmin.JazminValidationError, {"column_groups": {"money": ["nowhere"]}}, {}),
+            (jazmin.JazminValidationError, {"column_groups": {"a": ["pay"], "b": ["pay"]}}, {}),
+            (jazmin.JazminValidationError, {"partition_by": "team", "column_groups": {"a": ["team"]}}, {}),
+            (jazmin.JazminValidationError, {"column_groups": {"a": ["id"]}}, {"sorted_by": ["id"]}),
+            (jazmin.JazminValidationError, {"grants": [{"key": bob, "columns": ["nowhere"]}]}, {}),
+            (jazmin.JazminValidationError, {"grants": [grant, grant]}, {}),
+            (jazmin.JazminValidationError, {"grants": [{"key": owner}]}, {}),
+            (jazmin.JazminValidationError, {"grants": [{"key": bob, "surprise": 1}]}, {}),
+            (jazmin.JazminValidationError, {"grants": [{"rows": "*"}]}, {}),
+            (jazmin.JazminValidationError, {"surprise": 1}, {}),
+            (jazmin.JazminKeyError, {"grants": [{"key": bob[:-1]}]}, {}),
+            (TypeError, {"grants": "jza1-x"}, {}),
+            (TypeError, {"grants": [bob]}, {}),
+            (TypeError, {"grants": [{"key": bob, "rows": "ZA"}]}, {}),
+            (TypeError, {"grants": [{"key": bob, "columns": 5}]}, {}),
+            (TypeError, {"column_groups": ["pay"]}, {}),
+            (TypeError, {"column_groups": {"money": "pay"}}, {}),
+            (TypeError, {"partition_by": 5}, {}),
+            (TypeError, "country", {}),
+        ]:
+            with self.assertRaises(error, msg=access):
+                jazmin.Writer(self.path, columns, key=owner, access=access, **more)
+            self.assertFalse(self.path.exists(), access)
+        # Access needs the owner key: not a password, and not nothing. A key of another owner cannot grant bob's.
+        for error, given in [
+            (jazmin.JazminValidationError, {"password": "secret", "kdf_iterations": 1000}),
+            (jazmin.JazminValidationError, {}),
+            (jazmin.JazminValidationError, {"key": jazmin.generate_key()}),
+            (jazmin.JazminValidationError, {"key": bob}),
+        ]:
+            with self.assertRaises(error, msg=list(given)):
+                jazmin.Writer(self.path, columns, access={"grants": [grant]}, **given)
+            self.assertFalse(self.path.exists(), list(given))
+        # With tables, how each is divided is said in the table; and without access no table is divided.
+        tables = [{"name": "t", "columns": columns, "partition_by": "team"}]
+        with self.assertRaises(jazmin.JazminValidationError):
+            jazmin.Writer(self.path, tables=tables, key=owner, access={"partition_by": "team"})
+        with self.assertRaises(jazmin.JazminValidationError):
+            jazmin.Writer(self.path, tables=tables, key=owner)
+        with self.assertRaises(jazmin.JazminValidationError):
+            jazmin.Writer(self.path, tables=[{"name": "t", "columns": columns, "column_groups": {"*": ["pay"]}}], key=owner, access={})
+        self.assertFalse(self.path.exists())
+        # Access with nothing in it is a shared file that only the owner opens.
+        jazmin.write(self.path, columns, [{"id": 1, "team": "red", "pay": 1.5}], key=owner, access={})
+        self.assertEqual(self.path.read_bytes()[4], 5)
+        self.assertEqual(self.seen(self.path, owner)[1], [{"id": 1, "team": "red", "pay": 1.5}])
+        with self.assertRaises(jazmin.JazminKeyError):
+            jazmin.open(self.path, key=bob, access_state=False)
 
 
 if __name__ == "__main__":

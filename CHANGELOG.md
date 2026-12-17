@@ -75,6 +75,16 @@ its releases are under "Python package" headings.
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
   is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
   Python release yet. No file-format change.
+- **Python package: files shared with access keys are written** (#337; spec 7.6). `jazmin.Writer` and
+  `jazmin.write` take `access`: a dict with `partition_by`, `column_groups` (lists of column names by group
+  name) and `grants` (each an access key with the partitions and the column groups it reads). The file's `key`
+  is then its owner key, and `jazmin.generate_access_key(owner_key)` makes an access key. With `tables`, each
+  table has its own `partition_by` and `column_groups`. The core does the work; what it refuses is refused
+  before a file is made. Each key reads from a file written this way what it reads from the file the
+  JavaScript library wrote with the same grants. Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
+  16.6 MB shared (6 partitions, 2 column groups, 2 access keys), against 597 to 626 ms and 15.4 to 16.0 MB
+  with no key and 589 to 618 ms with a key. Not yet: keys that expire,
+  online keys, masked columns, embedded files (TASKS H-46). Not in a Python release yet. No file-format change.
 - **Rust core: files shared with access keys are written** (#337; spec 7.6). `WriteOptions` takes `access` with
   the owner key in `key`: the column a table is partitioned by (`partition_by`), named column groups
   (`column_groups`) and grants, each an access key (`jza1-...`) with the partitions and the column groups it may

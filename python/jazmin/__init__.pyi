@@ -147,6 +147,14 @@ class Writer:
     is made into the key in `kdf_iterations` rounds (1,000 to 10,000,000): more rounds make each guess slower, and
     opening the file too. A key that is lost cannot be made again.
 
+    With `access` the file is shared with access keys: `key` is its owner key, which reads everything, and each
+    access key reads the rows and columns of its grant. `access` is a dict with, each when wanted, `partition_by`
+    (the string or int column whose value says which partition a row is in), `column_groups` (a dict of lists of
+    column names by group name) and `grants`: a list of dicts with `key` (`jza1-...`, from `generate_access_key`),
+    `rows` ("*" or a list of partitions), `columns` ("*" or a list of column groups, "*" being the columns in no
+    group) and `label`. With `tables`, each table has its own `partition_by` and `column_groups`. Give the rows a
+    partition at a time: each change of partition starts a chunk.
+
     Use it in a `with` block: the file is finished when the block ends, and removed if the block fails."""
 
     def __init__(
@@ -165,6 +173,7 @@ class Writer:
         key: Optional[str] = None,
         password: Optional[str] = None,
         kdf_iterations: int = 600_000,
+        access: Optional[dict[str, Any]] = None,
     ) -> None: ...
     @property
     def table(self) -> str:
@@ -206,6 +215,7 @@ def write(
     key: Optional[str] = None,
     password: Optional[str] = None,
     kdf_iterations: int = 600_000,
+    access: Optional[dict[str, Any]] = None,
 ) -> int:
     """Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`. With
     `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
@@ -214,6 +224,10 @@ def write(
 def generate_key() -> str:
     """A new key for a file, as text: `jzk1-...`. Whoever has it reads the files written with it: keep it as a
     password is kept, and out of source files and command lines."""
+
+def generate_access_key(owner_key: str) -> str:
+    """A new access key of an owner key, as text: `jza1-...`. On its own it opens nothing: a file written with
+    that owner key and a grant for it gives it rows and columns."""
 
 def open(
     file: Union[str, "os.PathLike[str]", bytes, bytearray],

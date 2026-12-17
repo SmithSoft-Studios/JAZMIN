@@ -5983,8 +5983,8 @@ Up to 1.8.0, a file without a publisher signature showed no bar at all.
 ## 27. Python guide (reading)
 
 The Python package reads JAZMIN files: every row, the rows a filter selects, a count, one row by its number, and a
-whole-file check. **It writes too** (section 27.7, not in a release yet), with a key or a password when one is given: for shared
-files, write with the JavaScript or .NET library. Since version 0.2.0
+whole-file check. **It writes too** (section 27.7, not in a release yet), with a key or a password when one is given, or shared
+with access keys. Since version 0.2.0
 it reads files shared with access keys (section 15), which 0.1.0 refuses with `JazminUnsupportedError`, and lists
 and reads embedded files (section 19); both are below. It has no calls yet
 for locked files (section 19.6), package settings and export shapes, or publisher signatures (section 26).
@@ -6380,7 +6380,17 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   (600,000 when not given; 1,000 to 10,000,000). A key that is lost cannot be made again. Measured, 200,000 rows of 9 columns from tuples, five runs: 613 to 640 ms and 15.9 to 16.0 MB with a key,
   against 603 to 645 ms and 15.5 to 15.8 MB with no key; 713 to 736 ms with a password of 600,000 rounds
   (TASKS H-44: the key is made from the password twice).
-- Not yet: access-controlled files, text orders that ignore case or read numbers
+- Shared with access keys (section 15): `jazmin.write("pay.jzm", columns, rows, key=owner, access={"partition_by":
+  "branch", "column_groups": {"pay": ["salary", "bonus"]}, "grants": [{"key": thandi, "rows": ["George"],
+  "columns": ["*"]}]})`. The file's `key` is then its owner key, which reads everything;
+  `jazmin.generate_access_key(owner)` makes an access key (`jza1-...`), and each grant says which partitions
+  (`rows`) and which column groups (`columns`) its key reads: `"*"`, or left out, is all of them. Give the rows a
+  partition at a time. With `tables`, each table has its own `partition_by` and `column_groups`. Not yet for
+  shared files: keys that expire, online keys, masked columns and embedded files; write those with the
+  JavaScript or .NET library. Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
+  16.6 MB shared (6 partitions, 2 column groups, 2 access keys), against 597 to 626 ms and 15.4 to 16.0 MB
+  with no key and 589 to 618 ms with a key.
+- Not yet: text orders that ignore case or read numbers
   (`nocase`, `natural`), links between tables, embedded files, appends, and rows straight from pandas or Arrow.
 
 ### 27.8 Good to know
