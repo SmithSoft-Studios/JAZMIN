@@ -332,6 +332,36 @@ for (const writer of ['js', 'dotnet']) {
   });
 }
 
+// The Rust core's document (rust/jazmin/tests/writer.rs): the edit settings of js-edit-key.jzm, and mask settings for
+// viewers (spec 7.6.8). This library's change file applies to it.
+test('interop: js-edit-changes.jzm applies to rust-edit-key.jzm', (t) => {
+  const source = path.join(dir, 'rust-edit-key.jzm');
+  if (!fs.existsSync(source)) return t.skip('run the Rust core tests with JAZMIN_WRITE_FIXTURES=1 to generate it');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-edit-'));
+  const copy = path.join(work, 'edit.jzm');
+  fs.copyFileSync(source, copy);
+  try {
+    const before = open(copy, { key: keys.key });
+    assert.deepEqual(before.package, {
+      entry: 'index.html', edit: EDIT_SETTINGS,
+      masks: { note: { reveal: 'column', seconds: 30, whenHidden: true, idleSeconds: 120, export: false } },
+    });
+    before.close();
+    // The change file was made on js-edit-key.jzm: another file id, which is informative (spec 7.9).
+    const result = applyChanges(copy, fs.readFileSync(path.join(dir, 'js-edit-changes.jzm')), { key: keys.key });
+    assert.deepEqual(result, { sender: null, fileChanged: true, updated: 1, added: 1, deleted: 1, conflicts: [], refused: [] });
+    const after = open(copy, { key: keys.key });
+    try {
+      assert.deepEqual([...after.rows()].sort((a, b) => (a.claim < b.claim ? -1 : 1)), EDIT_AFTER);
+      assert.deepEqual(after.package.masks, { note: { reveal: 'column', seconds: 30, whenHidden: true, idleSeconds: 120, export: false } }, 'kept by the change');
+    } finally {
+      after.close();
+    }
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
 // Limits per key (spec 7.9.1, edit-limits/edit-limits.json): each library's file read with each key, and the limited key's change
 // file applied to a copy of it and of the one whose limit was lost.
 const limitsDir = path.join(dir, 'edit-limits');

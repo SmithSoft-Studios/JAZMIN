@@ -489,8 +489,29 @@ writer.add_file_from(&logo, &mut std::fs::File::open("logo.png")?)?;
   when it is not 443 and nothing after it; `online` needs at least one. What does not need the stored files
   is checked by `Writer::new`, the rest (paths that must be stored) by `finish`.
 - `key_service` is the owner's key service for the file's online locks (below).
-- Not yet (TASKS H-47): what a document may change (`edit`) and how masked columns are shown (with masked
-  columns, which are not written either), and a page of a file group's own.
+- `edit` is what the document may change in the rows of one table (spec 7.9), and `masks` how viewers show
+  masked columns' revealed values (spec 7.6.8):
+
+  ```rust
+  use jazmin::{EditSettings, MaskSettings, Package, Reveal};
+
+  let package = Package {
+      edit: Some(EditSettings {
+          key: vec!["claim".into()],                  // string, int, decimal, datetime or bool columns
+          columns: vec!["status".into(), "note".into()],
+          add: Some(true),                            // every column that can't be empty is then set by a change
+          delete: Some(false),
+          ..EditSettings::default()                   // table: the first when not given
+      }),
+      masks: vec![("card".into(), MaskSettings { reveal: Some(Reveal::Value), seconds: Some(30), ..MaskSettings::default() })],
+      ..Package::default()
+  };
+  ```
+
+  They are checked as the JavaScript writer checks them. Change files themselves are not written or applied by
+  the core yet.
+- Not yet (TASKS H-47): change files, limits per key (`editByKey`, spec 7.9.1), and a page of a file group's
+  own.
 
 **Saved export shapes** (spec 6.8, 10.4): a file may keep export shapes by name, for viewers and tools to offer
 and for `Reader::saved_shape_json` and `saved_shape_xml` to run.

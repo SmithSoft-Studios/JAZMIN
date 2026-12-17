@@ -1143,6 +1143,43 @@ class Files(Folder):
                 self.assertEqual(mine.package, theirs.package)
                 self.assertEqual(list(mine), list(theirs))
 
+    def test_a_document_that_changes_its_rows_reads_as_the_others_wrote_it(self):
+        # What it may change (spec 7.9), and how its viewers show the revealed values of masked columns (7.6.8).
+        keys = Shared.KEYS
+        for name in ("js-edit-key.jzm", "rust-edit-key.jzm"):
+            with jazmin.open(FIXTURES / name, key=keys["key"]) as theirs:
+                files = [{"path": f["path"], "content": theirs.read_file(f["path"])} for f in theirs.files]
+                jazmin.write(self.path, theirs.columns, list(theirs), key=keys["key"], files=files, package=theirs.package)
+                with jazmin.open(self.path, key=keys["key"]) as mine:
+                    self.assertEqual(mine.package, theirs.package, name)
+                    self.assertEqual(list(mine), list(theirs), name)
+                    package = mine.package
+        self.assertEqual(package["edit"], {"key": ["claim"], "columns": ["region", "status", "amount", "due", "note"], "add": True, "delete": True})
+        self.assertEqual(package["masks"], {"note": {"reveal": "column", "seconds": 30, "whenHidden": True, "idleSeconds": 120, "export": False}})
+
+    def test_edit_and_mask_settings_that_do_not_fit_are_refused(self):
+        columns = [{"name": "claim", "type": "string", "nullable": False}, {"name": "note", "type": "string"}]
+        V, T = jazmin.JazminValidationError, TypeError
+        for error, package, message in [
+            (V, {"edit": {"key": ["claim"]}}, "package.edit allows nothing"),
+            (V, {"edit": {"key": [], "columns": ["note"]}}, "package.edit.key: give the column"),
+            (V, {"edit": {"key": ["claim"], "columns": ["age"]}}, "package.edit.columns: no column 'age'"),
+            (V, {"edit": {"key": ["claim"], "columns": ["note"], "sort": 1}}, "package.edit: unknown setting 'sort'"),
+            (T, {"edit": {"key": "claim", "columns": ["note"]}}, "package.edit.key is a list"),
+            (T, {"edit": {"key": ["claim"], "add": 1}}, "package.edit.add is True or False"),
+            (V, {"masks": {"note": {"reveal": "never"}}}, "package.masks.note.reveal: 'value' or 'column'"),
+            (V, {"masks": {"note": {"seconds": 86401}}}, "package.masks.note.seconds: a whole number of seconds from 0 to 86400"),
+            (T, {"masks": {"note": {"idleSeconds": True}}}, "package.masks.note.idleSeconds is a whole number"),
+            (V, {"masks": {"note": {"blink": True}}}, "package.masks.note: unknown setting 'blink'"),
+        ]:
+            with self.subTest(package=package):
+                with self.assertRaises(error) as raised:
+                    jazmin.write(self.path, columns, [], package=package)
+                self.assertIn(message, str(raised.exception))
+        jazmin.write(self.path, columns, [], package={"edit": {"key": ["claim"], "columns": ["note"], "add": True}, "masks": {"note": {"seconds": 0}}})
+        with jazmin.open(self.path) as reader:
+            self.assertEqual(reader.package, {"edit": {"key": ["claim"], "columns": ["note"], "add": True}, "masks": {"note": {"seconds": 0}}})
+
     def test_what_cannot_be_stored_is_refused(self):
         writer = jazmin.Writer(self.path, self.COLUMNS)
         writer.add_file("a.txt", b"one")

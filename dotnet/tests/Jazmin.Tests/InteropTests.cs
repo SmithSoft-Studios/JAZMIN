@@ -452,13 +452,13 @@ public class InteropTests
         EditRow("C-9", "B", "new", null, null, "from the document"),
     ];
 
-    private static void AssertChangesApply(string source, string change)
+    private static void AssertChangesApply(string source, string change, bool fileChanged = false)
     {
         var key = JazminKey.Parse((string)Keys["key"]!);
         var copy = Path.Combine(Directory.CreateTempSubdirectory("jazmin-edit-").FullName, "edit.jzm");
         File.Copy(source, copy);
         var result = JazminFile.ApplyChanges(copy, File.ReadAllBytes(change), new JazminApplyChangesOptions { Key = key });
-        Assert.Equal((null, false, 1L, 1L, 1L, 0, 0), (result.Sender, result.FileChanged, result.Updated, result.Added, result.Deleted, result.Conflicts.Count, result.Refused.Count));
+        Assert.Equal((null, fileChanged, 1L, 1L, 1L, 0, 0), (result.Sender, result.FileChanged, result.Updated, result.Added, result.Deleted, result.Conflicts.Count, result.Refused.Count));
         using var after = JazminReader.Open(copy, new JazminReadOptions { Key = key });
         var rows = after.Rows().OrderBy(r => (string)r["claim"]!, StringComparer.Ordinal).ToList();
         Assert.Equal(EditAfter.Length, rows.Count);
@@ -469,6 +469,12 @@ public class InteropTests
 
     [Fact]
     public void AppliesChangeFilesWrittenByJavaScript() => AssertChangesApply(Path.Combine(Dir, "js-edit-key.jzm"), Path.Combine(Dir, "js-edit-changes.jzm"));
+
+    /// <summary>The Rust core's document (rust/jazmin, tests/writer.rs) with the edit settings of js-edit-key.jzm: the
+    /// JavaScript change file applies to it (made for another file, so FileChanged).</summary>
+    [Fact]
+    public void AppliesChangeFilesToTheRustCoresDocument() =>
+        AssertChangesApply(Path.Combine(Dir, "rust-edit-key.jzm"), Path.Combine(Dir, "js-edit-changes.jzm"), fileChanged: true);
 
     [Fact]
     public void WritesChangeFilesForJavaScript()
