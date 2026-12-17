@@ -54,11 +54,11 @@ pub use error::{Error, Result};
 pub use files::{EmbeddedFile, SavedShape};
 pub use json::Json;
 pub use keys::{generate_access_key, generate_key, generate_unlock_token};
-pub use locks::{LockInfo, LockKind, MaskedColumn};
+pub use locks::{generate_file_unlock_token, LockInfo, LockKind, MaskedColumn};
 pub use reader::{CheckedBy, Cursor, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
 pub use shape::ShapeOptions;
 pub use source::{FileSource, Source};
 pub use value::{datetime_text, Column, Type, Value};
 pub use writer::{
-    Access, Codec, ColumnGroup, Grant, Granted, Online, Package, Page, PdfMargin, PdfSettings, SaveShape, StoreFile, WriteOptions, WriteTable, Writer,
+    Access, Codec, ColumnGroup, FileLock, Grant, Granted, Online, Package, Page, PdfMargin, PdfSettings, SaveShape, StoreFile, WriteOptions, WriteTable, Writer,
 };

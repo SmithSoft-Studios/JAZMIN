@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use jazmin::{
-    Access, AccessState, CheckedBy, Codec, Column, ColumnGroup, Error, Grant, Granted, Index, Json, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings,
-    Query, Reader, SaveShape, SavedShape, ShapeOptions, StoreFile, Type, Value, WriteOptions, WriteTable, Writer,
+    Access, AccessState, CheckedBy, Codec, Column, ColumnGroup, Error, FileLock, Grant, Granted, Index, Json, Online, OpenOptions, Package, Page, PdfMargin,
+    PdfSettings, Query, Reader, SaveShape, SavedShape, ShapeOptions, StoreFile, Type, Value, WriteOptions, WriteTable, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -4683,4 +4683,363 @@ fn the_shared_fixture_with_saved_shapes_that_the_other_libraries_read() {
     let owner = opened(&bytes, OpenOptions::key(test_secret("key"))).unwrap();
     let verified = owner.verify().unwrap();
     assert_eq!((verified.checked_by, verified.unused_bytes), (CheckedBy::Signature, 0));
+}
+
+fn lock(id: &str, password: Option<&str>, unlock_token: Option<&str>) -> FileLock {
+    FileLock {
+        password: password.map(str::to_owned),
+        unlock_token: unlock_token.map(str::to_owned),
+        iterations: 1000,
+        ..FileLock::new(id)
+    }
+}
+
+fn locked(path: &str, id: &str, groups: &[&str]) -> StoreFile {
+    StoreFile {
+        lock: Some(id.into()),
+        ..in_groups(path, groups)
+    }
+}
+
+/// Locked stored files in a shared file (spec 6.8.1): a key that sees a locked file lists it with its lock, and
+/// reads it once the lock is opened with its password, its unlock token, or both. The owner key opens every lock.
+#[test]
+fn locked_files_open_with_their_lock_only() {
+    let owner = jazmin::generate_key().unwrap();
+    let holder = jazmin::generate_access_key(&owner).unwrap();
+    let (payroll, board) = (jazmin::generate_file_unlock_token().unwrap(), jazmin::generate_file_unlock_token().unwrap());
+    assert!(payroll.starts_with("jzf1-") && payroll != board);
+    let options = WriteOptions {
+        key: Some(owner.clone()),
+        package: Some(Package {
+            key_service: Some("https://keys.example/jazmin".into()),
+            ..Package::default()
+        }),
+        locks: vec![
+            lock("contracts", Some("open-contracts"), None),
+            FileLock {
+                key_service: Some("https://pay.example/unlock".into()),
+                ..lock("payroll", None, Some(&payroll))
+            },
+            lock("board", Some("board-password"), Some(&board)),
+            // A lock no file uses is kept all the same.
+            lock("spare", Some("spare-password"), None),
+        ],
+        access: Some(Access {
+            partition_by: Some("country".into()),
+            column_groups: Vec::new(),
+            grants: vec![grant(&holder, Granted::All, Granted::All)],
+        }),
+        ..WriteOptions::default()
+    };
+    let columns = vec![column("id", Type::Int, false), column("country", Type::String, false)];
+    let mut out = Vec::new();
+    let mut writer = Writer::new(&mut out, columns, &options).unwrap();
+    let big = pattern();
+    writer.add_file(&stored("index.html"), b"<h1>Locks</h1>").unwrap();
+    writer.add_file(&locked("contracts/za.txt", "contracts", &["ZA"]), b"Contract for ZA").unwrap();
+    writer.add_file(&locked("contracts/terms.txt", "contracts", &[]), b"Terms").unwrap();
+    writer.add_file(&locked("pay/slips.bin", "payroll", &["BW"]), &big).unwrap();
+    writer.add_file(&locked("board/minutes.txt", "board", &[]), b"Minutes").unwrap();
+    // The same bytes with no lock, and under another lock, are other contents: a lock is of a content.
+    writer.add_file(&stored("terms-copy.txt"), b"Terms").unwrap();
+    writer.add_file(&locked("board/terms.txt", "board", &[]), b"Terms").unwrap();
+    for i in 0..10 {
+        writer.write_row(vec![Value::Int(i), text(["ZA", "BW"][(i % 2) as usize])]).unwrap();
+    }
+    writer.finish().unwrap();
+    let bytes = out;
+    let content = |path: &str| -> Vec<u8> {
+        match path {
+            "index.html" => b"<h1>Locks</h1>".to_vec(),
+            "contracts/za.txt" => b"Contract for ZA".to_vec(),
+            "pay/slips.bin" => big.clone(),
+            "board/minutes.txt" => b"Minutes".to_vec(),
+            _ => b"Terms".to_vec(),
+        }
+    };
+    let lock_of = |path: &str| match path {
+        "contracts/za.txt" | "contracts/terms.txt" => Some("contracts"),
+        "pay/slips.bin" => Some("payroll"),
+        "board/minutes.txt" | "board/terms.txt" => Some("board"),
+        _ => None,
+    };
+
+    // The access key lists every file with its lock, reads the files that have none, and no locked one.
+    let reader = opened(&bytes, OpenOptions::key(holder.clone())).unwrap();
+    assert_eq!(reader.writer_features(), ["file-locks"]);
+    let files = reader.files().unwrap();
+    assert_eq!(files.len(), 7);
+    for file in &files {
+        assert_eq!(file.lock.as_deref(), lock_of(&file.path), "{}", file.path);
+        assert_eq!(file.size, content(&file.path).len() as u64, "{}", file.path);
+        match file.lock {
+            None => assert_eq!(reader.read_file(&file.path).unwrap(), content(&file.path)),
+            Some(_) => assert!(matches!(reader.read_file(&file.path), Err(Error::FileLocked(_))), "{}", file.path),
+        }
+    }
+    let listed = |reader: &Reader| -> Vec<(String, &'static str, bool, Option<String>)> {
+        reader
+            .locks()
+            .unwrap()
+            .into_iter()
+            .map(|lock| (lock.id, lock.kind.name(), lock.unlocked, lock.key_service))
+            .collect()
+    };
+    let service = |text: &str| Some(text.to_owned());
+    assert_eq!(
+        listed(&reader),
+        [
+            ("board".to_owned(), "both", false, service("https://keys.example/jazmin")),
+            ("contracts".to_owned(), "password", false, None),
+            ("payroll".to_owned(), "online", false, service("https://pay.example/unlock")),
+        ]
+    );
+    // A wrong password or token opens nothing; what a lock needs is all it takes.
+    assert!(matches!(reader.unlock("contracts", Some("open"), None), Err(Error::Key(_))));
+    assert!(matches!(reader.unlock("payroll", None, Some(&board)), Err(Error::Key(_))));
+    assert!(matches!(reader.unlock("board", Some("board-password"), None), Err(Error::Validation(_))));
+    assert!(matches!(reader.unlock("board", Some("board-passwor"), Some(&board)), Err(Error::Key(_))));
+    assert!(matches!(reader.unlock("spare", Some("spare-password"), None), Err(Error::Validation(_))));
+    reader.unlock("contracts", Some("open-contracts"), None).unwrap();
+    assert_eq!(reader.read_file("contracts/za.txt").unwrap(), b"Contract for ZA");
+    assert_eq!(reader.read_file("contracts/terms.txt").unwrap(), b"Terms");
+    assert!(matches!(reader.read_file("board/terms.txt"), Err(Error::FileLocked(_))));
+    reader.unlock("payroll", None, Some(&payroll)).unwrap();
+    assert_eq!(reader.read_file_range("pay/slips.bin", 262_100, Some(262_200)).unwrap(), big[262_100..262_200]);
+    reader.unlock("board", Some("board-password"), Some(&board)).unwrap();
+    for file in &files {
+        assert_eq!(reader.read_file(&file.path).unwrap(), content(&file.path), "{}", file.path);
+    }
+    assert!(listed(&reader).iter().all(|lock| lock.2));
+
+    // The owner reads every file with no password or token, and lists every lock, the one no file uses too.
+    let reader = opened(&bytes, OpenOptions::key(owner.clone())).unwrap();
+    for file in reader.files().unwrap() {
+        assert_eq!(reader.read_file(&file.path).unwrap(), content(&file.path), "{}", file.path);
+    }
+    let ids: Vec<(String, bool)> = reader.locks().unwrap().into_iter().map(|lock| (lock.id, lock.unlocked)).collect();
+    let open = |id: &str| (id.to_owned(), true);
+    assert_eq!(ids, [open("board"), open("contracts"), open("payroll"), open("spare")]);
+    let verified = reader.verify().unwrap();
+    assert_eq!((verified.checked_by, verified.unused_bytes), (CheckedBy::Signature, 0));
+    // Nothing of a password or of a token is in the file.
+    for clear in ["open-contracts", "board-password", &payroll[5..], &board[5..]] {
+        assert!(!has(&bytes, clear.as_bytes()), "{clear}");
+    }
+    // Two files with the same locks share no salt: each lock key is the file's own.
+    let mut again = Vec::new();
+    let mut writer = Writer::new(
+        &mut again,
+        vec![column("id", Type::Int, false), column("country", Type::String, false)],
+        &options,
+    )
+    .unwrap();
+    writer.add_file(&locked("contracts/terms.txt", "contracts", &[]), b"Terms").unwrap();
+    writer.finish().unwrap();
+    let other = opened(&again, OpenOptions::key(holder.clone())).unwrap();
+    assert!(matches!(other.unlock("contracts", Some("board-password"), None), Err(Error::Key(_))));
+    other.unlock("contracts", Some("open-contracts"), None).unwrap();
+    assert_eq!(other.read_file("contracts/terms.txt").unwrap(), b"Terms");
+    // A file with no locks names no writer feature.
+    let plain = WriteOptions {
+        locks: Vec::new(),
+        package: None,
+        ..options.clone()
+    };
+    let bytes = write(&[column("id", Type::Int, false), column("country", Type::String, false)], &[], &plain);
+    assert!(opened(&bytes, OpenOptions::key(owner)).unwrap().writer_features().is_empty());
+}
+
+/// Locks that cannot be are refused before anything is written, and so is a file that names a lock it was not
+/// given. A file that is not shared takes no locks: its one key would open them all.
+#[test]
+fn locks_that_cannot_be_are_refused() {
+    let owner = jazmin::generate_key().unwrap();
+    let token = jazmin::generate_file_unlock_token().unwrap();
+    let columns = || vec![column("id", Type::Int, false)];
+    let shared = |locks: Vec<FileLock>| WriteOptions {
+        key: Some(owner.clone()),
+        locks,
+        access: Some(Access::default()),
+        ..WriteOptions::default()
+    };
+    let refused = |options: WriteOptions, says: &str| {
+        let mut out = Vec::new();
+        let error = error_of(Writer::new(&mut out, columns(), &options).map(|_| ()), says);
+        assert!(
+            matches!(&error, Error::Validation(why) | Error::Key(why) if why.contains(says)),
+            "{says}: {error}"
+        );
+        assert!(out.is_empty(), "{says}");
+    };
+    let long = "x".repeat(65);
+    for (locks, says) in [
+        (vec![lock("", Some("p"), None)], "A lock id is 1 to 64 characters"),
+        (vec![lock(&long, Some("p"), None)], "A lock id is 1 to 64 characters"),
+        (vec![lock("a", None, None)], "Lock 'a': give a password, an unlock token, or both"),
+        (vec![lock("a", Some(""), None)], "Lock 'a': the password is empty"),
+        (vec![lock("a", Some("p"), None), lock("a", Some("q"), None)], "Lock 'a' is given twice"),
+        (
+            vec![FileLock {
+                iterations: 999,
+                ..lock("a", Some("p"), None)
+            }],
+            "Lock 'a': iterations must be from 1000 to 10000000",
+        ),
+        (
+            vec![FileLock {
+                iterations: 10_000_001,
+                ..lock("a", Some("p"), None)
+            }],
+            "Lock 'a': iterations must be from 1000 to 10000000",
+        ),
+        (vec![lock("a", None, Some("jzu1-AAAA"))], "Lock 'a': A file unlock token starts with 'jzf1-'"),
+        (
+            vec![lock("a", None, Some(&format!("{}A", &token[..token.len() - 1])))],
+            "Lock 'a': Unlock token",
+        ),
+        (
+            vec![FileLock {
+                key_service: Some("https://keys.example/".into()),
+                ..lock("a", Some("p"), None)
+            }],
+            "Lock 'a': keyService is for locks that take an unlock token",
+        ),
+        (
+            vec![FileLock {
+                key_service: Some("http://keys.example/".into()),
+                ..lock("a", None, Some(&token))
+            }],
+            "Lock 'a': keyService must be an https address",
+        ),
+    ] {
+        refused(shared(locks), says);
+    }
+    let not_shared = WriteOptions {
+        key: Some(owner.clone()),
+        locks: vec![lock("a", Some("p"), None)],
+        ..WriteOptions::default()
+    };
+    refused(not_shared, "Locks need a file shared with access keys");
+    let key_service = WriteOptions {
+        package: Some(Package {
+            key_service: Some("https://user@keys.example/".into()),
+            ..Package::default()
+        }),
+        ..shared(Vec::new())
+    };
+    refused(key_service, "package.keyService must be an https address");
+    // A file may name only a lock it was given.
+    let mut writer = Writer::new(Vec::new(), columns(), &shared(vec![lock("a", Some("p"), None)])).unwrap();
+    let error = error_of(writer.add_file(&locked("x.txt", "b", &[]), b"x"), "an unknown lock");
+    assert!(matches!(&error, Error::Validation(why) if why == "File 'x.txt': no lock 'b' (a)"), "{error}");
+    // In a file that is not shared a lock is refused there too.
+    let mut writer = Writer::new(Vec::new(), columns(), &WriteOptions::default()).unwrap();
+    assert!(matches!(writer.add_file(&locked("x.txt", "a", &[]), b"x"), Err(Error::Validation(_))));
+    // The password and the token are not shown when the options are printed.
+    let printed = format!("{:?}", shared(vec![lock("a", Some("secret-password"), Some(&token))]));
+    assert!(!printed.contains("secret-password") && !printed.contains(&token[5..]), "{printed}");
+}
+
+/// `rust-locks-access.jzm` is `js-locks-access.jzm` as this writer writes it: its files and locks, the online ones
+/// with the unlock tokens the suite lists for the JavaScript file, and its settings. Each key lists and opens what
+/// it does in the JavaScript writer's file. Written again with `JAZMIN_WRITE_FIXTURES=1`.
+#[test]
+fn the_fixture_with_locks_that_the_other_libraries_read() {
+    let other = std::fs::read(fixture("js-locks-access.jzm")).unwrap();
+    let tokens = Json::parse(&std::fs::read_to_string(fixture("../conformance/unlock-tokens.json")).unwrap()).unwrap();
+    let token = |file: &str, name: &str| tokens.get(file).and_then(|file| file.get(name)).and_then(Json::as_str).unwrap().to_owned();
+    let (payroll, board) = (token("js-locks-access.jzm", "lock-payroll"), token("js-locks-access.jzm", "lock-board"));
+    let source = opened(&other, OpenOptions::key(test_secret("key"))).unwrap();
+    let table = source.table(None).unwrap();
+    let rows = table.rows(&Query::default()).unwrap().rows;
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        let mut grants = fixture_grants();
+        grants[0].files = Some(named(&["template"]));
+        let options = WriteOptions {
+            chunk_rows: 64,
+            metadata: Some(source.metadata().clone()),
+            indexes: table.indexes(),
+            key: Some(test_secret("key")),
+            package: Some(Package {
+                entry: Some("index.html".into()),
+                title: Some("Interop locks".into()),
+                key_service: Some("https://keys.example/jazmin".into()),
+                ..Package::default()
+            }),
+            // The locks of the JavaScript fixtures (js/test/fixture-helpers.js, FIXTURE_LOCKS).
+            locks: vec![
+                lock("contracts", Some("open-contracts"), None),
+                FileLock {
+                    key_service: Some("https://pay.example/unlock".into()),
+                    ..lock("payroll", None, Some(&payroll))
+                },
+                lock("board", Some("board-password"), Some(&board)),
+            ],
+            access: Some(Access {
+                partition_by: Some("country".into()),
+                column_groups: vec![group("pii", &["balance", "blob"])],
+                grants,
+            }),
+            ..WriteOptions::default()
+        };
+        let mut out = Vec::new();
+        let mut writer = Writer::new(&mut out, table.columns().to_vec(), &options).unwrap();
+        // The files of js/test/fixture-helpers.js, lockFixtureFiles.
+        let slips: Vec<u8> = (0..600_000u32).map(|i| ((i * 17 + 3) & 255) as u8).collect();
+        writer.add_file(&stored("index.html"), b"<h1>JAZMIN locks</h1>").unwrap();
+        writer
+            .add_file(&in_groups("img/logo.svg", &["template"]), b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+            .unwrap();
+        writer.add_file(&locked("contracts/za.txt", "contracts", &["ZA"]), b"Contract for ZA").unwrap();
+        writer
+            .add_file(&locked("contracts/terms.txt", "contracts", &[]), b"Terms for every reader")
+            .unwrap();
+        writer.add_file(&locked("pay/slips.bin", "payroll", &["BW", "NA"]), &slips).unwrap();
+        writer.add_file(&locked("board/minutes.txt", "board", &[]), b"Minutes of the board").unwrap();
+        for row in &rows {
+            writer.write_row(row.clone()).unwrap();
+        }
+        writer.finish().unwrap();
+        std::fs::write(fixture("rust-locks-access.jzm"), out).unwrap();
+    }
+    let bytes = std::fs::read(fixture("rust-locks-access.jzm")).unwrap();
+    let carol = token("js-locks-access.jzm", "carol");
+    let with = |name: &str, token: &str| OpenOptions {
+        unlock_token: (name == "carol").then(|| token.to_owned()),
+        ..OpenOptions::key(test_secret(name))
+    };
+    let mut seen = Vec::new();
+    for name in ["key", "bob", "sally", "carol", "erin"] {
+        let reader = opened(&bytes, with(name, CAROL_TOKEN)).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let expected = opened(&other, with(name, &carol)).unwrap();
+        assert_eq!(reader.files().unwrap(), expected.files().unwrap(), "{name}");
+        assert_eq!(reader.locks().unwrap(), expected.locks().unwrap(), "{name}");
+        assert_eq!(reader.package().unwrap(), expected.package().unwrap(), "{name}");
+        assert_eq!(reader.writer_features(), expected.writer_features(), "{name}");
+        for lock in reader.locks().unwrap().iter().filter(|lock| !lock.unlocked) {
+            let (password, token) = match lock.id.as_str() {
+                "contracts" => (Some("open-contracts"), None),
+                "payroll" => (None, Some(payroll.as_str())),
+                _ => (Some("board-password"), Some(board.as_str())),
+            };
+            reader.unlock(&lock.id, password, token).unwrap();
+            expected.unlock(&lock.id, password, token).unwrap();
+        }
+        for file in reader.files().unwrap() {
+            assert_eq!(
+                reader.read_file(&file.path).unwrap(),
+                expected.read_file(&file.path).unwrap(),
+                "{name} {}",
+                file.path
+            );
+        }
+        seen.push((reader.files().unwrap().len(), reader.locks().unwrap().len()));
+    }
+    assert_eq!(seen, [(6, 3), (5, 2), (4, 3), (5, 3), (5, 3)]);
+    let owner = opened(&bytes, OpenOptions::key(test_secret("key"))).unwrap();
+    let verified = owner.verify().unwrap();
+    assert_eq!((verified.checked_by, verified.unused_bytes), (CheckedBy::Signature, 0));
+    assert_eq!(all_rows(&owner), rows);
 }
