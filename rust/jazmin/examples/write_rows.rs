@@ -33,6 +33,10 @@
 //!
 //! With `shared-files` the shared file stores them, for every key (it needs `JAZMIN_KEY`).
 //!
+//! With `shared-masked` the shared file masks two columns under a password (spec 7.6.8): `name`, showing its first and
+//! last characters, in the rows with an id of 100,000 or more, and `score`, showing nothing. The first key is given
+//! `name`, masked.
+//!
 //! Prints the rows written, the file's size, the time taken and, on Linux, the most memory the process held.
 
 use std::fs::File;
@@ -40,8 +44,8 @@ use std::io::BufWriter;
 use std::time::Instant;
 
 use jazmin::{
-    Access, AccessState, Column, ColumnGroup, Grant, Granted, Index, Json, OpenOptions, Package, Page, PdfSettings, Reader, SaveShape, ShapeOptions, StoreFile,
-    Type, Value, WriteOptions, Writer,
+    Access, AccessState, Column, ColumnGroup, FileLock, Grant, Granted, Index, Json, Mask, MaskShow, OpenOptions, Package, Page, PdfSettings, Reader,
+    SaveShape, ShapeOptions, StoreFile, Type, Value, WriteOptions, Writer,
 };
 
 fn now_ms() -> i64 {
@@ -90,8 +94,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
             ..WriteOptions::default()
         },
-        Some("shared") | None => WriteOptions::default(),
-        Some(other) => return Err(format!("'{other}' is not known: indexed, shared, files or shared-files").into()),
+        Some("shared" | "shared-masked") | None => WriteOptions::default(),
+        Some(other) => return Err(format!("'{other}' is not known: indexed, shared, files, shared-files or shared-masked").into()),
     };
     let files = matches!(std::env::args().nth(3).as_deref(), Some("files" | "shared-files"));
     // A document keeps an export shape by name too (spec 6.8, 10.4), which is run when the file is read back.
@@ -109,7 +113,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         false => options,
     };
-    let shared = matches!(std::env::args().nth(3).as_deref(), Some("shared" | "shared-files"));
+    let shared = matches!(std::env::args().nth(3).as_deref(), Some("shared" | "shared-files" | "shared-masked"));
+    let masked = std::env::args().nth(3).as_deref() == Some("shared-masked");
     // A key or a password from the environment: the file is encrypted with it, and read back with it.
     let secret = |name: &str| std::env::var(name).ok().filter(|text| !text.is_empty());
     let mut options = WriteOptions {
@@ -148,6 +153,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
             ],
         });
+    }
+    if let (true, Some(access)) = (masked, options.access.as_mut()) {
+        options.locks = vec![FileLock {
+            password: Some("a long passphrase for the names".into()),
+            iterations: 1000,
+            ..FileLock::new("people")
+        }];
+        access.masks = vec![
+            Mask {
+                show: MaskShow::FirstLast { first: 1, last: 2 },
+                rows: Json::parse(r#"{"id":{"gte":100000}}"#),
+                ..Mask::new("name", "people")
+            },
+            Mask::new("score", "people"),
+        ];
+        access.grants[0].columns = Granted::Named(vec!["*".into(), "mask.name".into()]);
     }
     let open = OpenOptions {
         key: options.key.clone(),
@@ -237,6 +258,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let table = reader.table(None)?;
     let verified = reader.verify()?;
     println!("read back: {} rows, checked by {}", table.row_count(), verified.checked_by.name());
+    for mask in table.masked()? {
+        println!("masks {} under the lock {}, showing {:?}", mask.column, mask.lock.id, mask.shown);
+    }
     for file in reader.files()? {
         println!("stores {} ({}, {} bytes)", file.path, file.media_type, file.size);
     }

@@ -5215,6 +5215,8 @@ fn masked_columns_are_seen_masked_until_their_lock_opens() {
     let before = bob.table(None).unwrap();
     assert_eq!(column_names(&before), ["id", "country", "card_shown"]);
     assert_eq!(masked_names(&before), [("card".to_owned(), false)]);
+    // Where it was defined: after id, the one column before it that Bob reads.
+    assert_eq!(before.masked().unwrap()[0].at, 1);
     assert_eq!(column_values(&before, "card_shown").unwrap(), shown);
     assert_eq!(column_values(&before, "card").unwrap_err().kind(), "validation");
     assert_eq!(bob.locks().unwrap().into_iter().map(|l| l.id).collect::<Vec<_>>(), ["cards"]);
@@ -5232,6 +5234,7 @@ fn masked_columns_are_seen_masked_until_their_lock_opens() {
     let table = sally.table(None).unwrap();
     assert_eq!(column_names(&table), ["id", "country", "card_shown", "salary_unmasked"]);
     assert_eq!(masked_names(&table), [("card".to_owned(), false), ("salary".to_owned(), false)]);
+    assert_eq!(table.masked().unwrap().iter().map(|m| m.at).collect::<Vec<_>>(), [1, 1]);
     assert_eq!(column_values(&table, "salary_unmasked").unwrap()[1], Value::Float(1000.5));
     let wrong = jazmin::generate_file_unlock_token().unwrap();
     assert_eq!(
@@ -5459,4 +5462,47 @@ fn the_fixture_with_masked_columns_that_the_other_libraries_read() {
         seen.push((reader.table(None).unwrap().masked().unwrap().len(), locks.len()));
     }
     assert_eq!(seen, [(3, 3), (2, 2), (3, 3), (0, 0), (0, 0)]);
+}
+
+/// A masked column whose shown values the owner gives, in a column of the table (\`MaskShow::Column\`): the writer
+/// adds no column and keeps the owner's values, which stay in the owner's group.
+#[test]
+fn a_masked_column_can_show_a_column_the_owner_fills() {
+    let columns = vec![
+        column("id", Type::Int, false),
+        column("card", Type::String, true),
+        column("hint", Type::String, true),
+    ];
+    let options = WriteOptions {
+        key: Some(test_secret("key")),
+        locks: vec![lock("cards", Some("open-cards"), None)],
+        access: Some(Access {
+            masks: vec![Mask {
+                show: MaskShow::Column("hint".into()),
+                ..Mask::new("card", "cards")
+            }],
+            grants: vec![
+                grant(&test_secret("bob"), Granted::All, named(&["*", "mask.card"])),
+                grant(&test_secret("erin"), Granted::All, named(&["*"])),
+            ],
+            ..Access::default()
+        }),
+        ..WriteOptions::default()
+    };
+    let mut out = Vec::new();
+    let mut writer = Writer::new(&mut out, columns, &options).unwrap();
+    assert_eq!(writer.columns().len(), 3);
+    for (i, hint) in ["visa", "amex"].iter().enumerate() {
+        let row = vec![Value::Int(i as i64), Value::String(format!("card {i}")), Value::String((*hint).into())];
+        writer.write_row(row).unwrap();
+    }
+    writer.finish().unwrap();
+    let hints = vec![Value::String("visa".into()), Value::String("amex".into())];
+    for who in ["key", "bob", "erin"] {
+        let reader = opened(&out, OpenOptions::key(test_secret(who))).unwrap();
+        let table = reader.table(None).unwrap();
+        assert_eq!(column_values(&table, "hint").unwrap(), hints, "{who}");
+        let shown: Vec<Option<String>> = table.masked().unwrap().into_iter().map(|m| m.shown).collect();
+        assert_eq!(shown, if who == "erin" { vec![] } else { vec![Some("hint".to_owned())] }, "{who}");
+    }
 }

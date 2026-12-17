@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { JazminAccessKey, JazminKey, JazminKeyError, applyChanges, issueUnlockToken, listFileUnlockTokens, open, toJSON } from '../src/index.js';
+import { JazminAccessKey, JazminKey, JazminKeyError, append, applyChanges, issueUnlockToken, listFileUnlockTokens, open, toJSON } from '../src/index.js';
 import { APPEND_STATE } from '../src/reader.js';
 import {
   ACCESS_VIEWS, COUNTRY_COLUMNS, COUNTRY_VIEWS, DOCUMENT_FILES, DOCUMENT_PACKAGE, EDIT_AFTER, EDIT_SETTINGS, FILES_VIEWS, FIXTURE_EXPIRY, FIXTURE_PACKAGE, PARTITIONS_SPLIT, PARTITION_VIEWS, appendedLive,
@@ -210,6 +210,36 @@ test('interop: rust-masks-access.jzm, written by the Rust core, masks what js-ma
       a.close();
       b.close();
     }
+  }
+});
+
+// The owner directory of the Rust core's file tells a writer that rewrites the key slots which groups are masked (spec
+// 7.6.8: maskedColumns, allColumns): after an append, each key is given the same masked columns as before, still masked.
+test('interop: an append to rust-masks-access.jzm keeps its masked columns for every key', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-rust-masks-'));
+  try {
+    const file = path.join(tmp, 'masks.jzm');
+    fs.copyFileSync(path.join(dir, 'rust-masks-access.jzm'), file);
+    const masked = (name) => {
+      const reader = open(file, { key: keys[name], accessState: false });
+      try {
+        return { masked: reader.masked.map((m) => [m.column, m.lock.id, m.lock.unlocked]), columns: reader.columns.map((c) => c.name) };
+      } finally {
+        reader.close();
+      }
+    };
+    const before = Object.fromEntries(['key', 'bob', 'sally', 'erin'].map((name) => [name, masked(name)]));
+    append(file, { key: keys.key, insert: [{ id: 1000n, name: 'Person 1000 Okafor', country: 'ZA', score: 1.5 }] });
+    for (const name of ['key', 'bob', 'sally', 'erin']) assert.deepEqual(masked(name), before[name], name);
+    const bob = open(file, { key: keys.bob, accessState: false });
+    try {
+      const added = [...bob.rows()].filter((r) => Number(r.id) === 1000);
+      assert.deepEqual(added.map((r) => [r.name_shown, r.name_unmasked]), [['P••••or', null]]);
+    } finally {
+      bob.close();
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
