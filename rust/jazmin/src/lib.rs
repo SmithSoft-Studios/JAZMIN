@@ -53,7 +53,7 @@ mod write_index;
 mod writer;
 
 pub use access::AccessState;
-pub use append::{append, Append, Appended};
+pub use append::{append, Append, Appended, Appending};
 pub use error::{Error, Result};
 pub use files::{EmbeddedFile, SavedShape};
 pub use json::Json;

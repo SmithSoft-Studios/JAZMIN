@@ -74,12 +74,49 @@ pub struct Appended {
 /// features the core does not keep (spec 12), new columns or fields, and stored files added or removed. Such
 /// appends are refused ([`Error::Unsupported`]).
 pub fn append(path: impl AsRef<Path>, append: &Append) -> Result<Appended> {
-    let path = path.as_ref();
-    let _lock = WriterLock::take(path)?;
-    let options = match (&append.key, &append.password) {
+    Appending::open(path, append.key.as_deref(), append.password.as_deref())?.apply(append)
+}
+
+/// An append in two steps: [`Appending::open`] takes the lock and opens the file, so its tables and their columns
+/// are known (a binding turns its own values into rows with them); [`Appending::apply`] appends. The file is opened,
+/// and a password's key derived, once; no other writer changes the file between the two. Dropped without
+/// `apply`, it gives the lock back and changes nothing.
+pub struct Appending {
+    path: PathBuf,
+    reader: Reader,
+    _lock: WriterLock,
+}
+
+impl Appending {
+    /// Takes `<path>.lock` and opens the file with its key or its password. Refuses what the core does not append to
+    /// yet: files shared with access keys, and files with writer features the core does not keep.
+    pub fn open(path: impl AsRef<Path>, key: Option<&str>, password: Option<&str>) -> Result<Appending> {
+        let path = path.as_ref();
+        let lock = WriterLock::take(path)?;
+        let reader = opened(path, key, password)?;
+        Ok(Appending {
+            path: path.to_owned(),
+            reader,
+            _lock: lock,
+        })
+    }
+
+    /// The file being appended to: its tables, columns and metadata. `append.table` names one of its tables.
+    pub fn reader(&self) -> &Reader {
+        &self.reader
+    }
+
+    /// Appends (the key and password of `append` are not used: the file is open), and gives the lock back.
+    pub fn apply(self, append: &Append) -> Result<Appended> {
+        appended(&self.path, &self.reader, append)
+    }
+}
+
+fn opened(path: &Path, key: Option<&str>, password: Option<&str>) -> Result<Reader> {
+    let options = match (key, password) {
         (Some(_), Some(_)) => return Err(Error::Validation("Give the file's key or its password, not both".into())),
-        (Some(key), None) => OpenOptions::key(key.as_str()),
-        (None, Some(password)) => OpenOptions::password(password.as_str()),
+        (Some(key), None) => OpenOptions::key(key),
+        (None, Some(password)) => OpenOptions::password(password),
         (None, None) => OpenOptions::default(),
     };
     let reader = Reader::open_path_with(path, &options)?;
@@ -93,6 +130,10 @@ pub fn append(path: impl AsRef<Path>, append: &Append) -> Result<Appended> {
             "The file has the writer feature '{feature}' (spec 12), which the core does not keep when it appends"
         )));
     }
+    Ok(reader)
+}
+
+fn appended(path: &Path, reader: &Reader, append: &Append) -> Result<Appended> {
     let table = reader.table(append.table.as_deref())?;
     if table.has_text_order() {
         return Err(Error::Unsupported(format!(
