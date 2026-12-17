@@ -752,6 +752,8 @@ public class InteropTests
     {
         var owner = JazminKey.Parse((string)Keys["key"]!);
         var carol = JazminAccessKey.Parse((string)Keys["carol"]!);
+        // The Rust core's file has the grants of Bob and Sally only: it writes none that expires or is online.
+        var rust = file.StartsWith("rust-");
         var views = file.Contains("-many-partitions")
             ? new (JazminReadOptions Options, Func<JsonObject, bool> Visible, string[] Hidden)[]
             {
@@ -764,12 +766,11 @@ public class InteropTests
                 (new() { Key = owner }, _ => true, []),
                 (new() { AccessKey = JazminAccessKey.Parse((string)Keys["bob"]!) }, r => (string?)r["country"] == "ZA", ["balance", "blob"]),
                 (new() { AccessKey = JazminAccessKey.Parse((string)Keys["sally"]!) }, r => (string?)r["country"] is "BW" or "NA", []),
-                (new() { AccessKey = carol, UnlockToken = JazminFile.IssueUnlockToken(Path.Combine(dir ?? Dir, file), owner, carol.Id), CheckClockRollback = false },
+                (new() { AccessKey = carol, UnlockToken = rust ? null : JazminFile.IssueUnlockToken(Path.Combine(dir ?? Dir, file), owner, carol.Id), CheckClockRollback = false },
                     _ => true, ["balance", "blob"]),
                 (new() { AccessKey = JazminAccessKey.Parse((string)Keys["erin"]!), CheckClockRollback = false }, _ => true, ["balance", "blob"]),
             };
-        // The Rust core's file has the grants of Bob and Sally only: it writes none that expires or is online.
-        if (file.StartsWith("rust-")) views = views[..3];
+        if (rust) views = views[..3];
         foreach (var (options, visible, hidden) in views)
         {
             using var reader = JazminReader.Open(Path.Combine(dir ?? Dir, file), options);

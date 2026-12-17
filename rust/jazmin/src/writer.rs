@@ -2210,4 +2210,65 @@ mod tests {
         // A file with no key has none of it.
         assert!(Writer::new(Vec::new(), columns, &WriteOptions::default()).unwrap().sealing.is_none());
     }
+
+    /// Each shared file has its own id, its own salt and its own two secrets (spec 7.6.3), so that no key, no
+    /// partition id and no slot of one file is that of another file of the same owner; and it has no keyring.
+    #[test]
+    fn each_shared_file_has_secrets_of_its_own() {
+        let columns = vec![Column {
+            name: "id".into(),
+            column_type: Type::Int,
+            nullable: false,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        }];
+        let options = WriteOptions {
+            key: Some(keys::generate_key().unwrap()),
+            access: Some(Access::default()),
+            ..WriteOptions::default()
+        };
+        let mut one = Writer::new(Vec::new(), columns.clone(), &options).unwrap();
+        let mut two = Writer::new(Vec::new(), columns, &options).unwrap();
+        assert!(one.sealing.is_none() && two.sealing.is_none());
+        let ids = [
+            one.shared.as_mut().unwrap().partition("ZA").unwrap(),
+            two.shared.as_mut().unwrap().partition("ZA").unwrap(),
+        ];
+        assert_eq!(ids, [0, 0]);
+        let (one, two) = (one.shared.as_ref().unwrap(), two.shared.as_ref().unwrap());
+        let secrets = [
+            one.header.bytes(),
+            one.owner.bytes(),
+            &one.salt[..],
+            two.header.bytes(),
+            two.owner.bytes(),
+            &two.salt[..],
+        ];
+        for (i, a) in secrets.iter().enumerate() {
+            assert_ne!(*a, [0u8; 32]);
+            assert_ne!(*a, one.master.bytes());
+            for b in &secrets[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        assert_ne!(one.file_id, two.file_id);
+        assert_eq!(one.master.bytes(), two.master.bytes());
+        // The owner's keys are those of the file's two secrets.
+        assert_ne!(one.keys.header_key().bytes(), two.keys.header_key().bytes());
+        assert_ne!(one.partitions[0].bytes, two.partitions[0].bytes);
+        assert_eq!(one.partitions[0].id, keys::base64_text(&one.partitions[0].bytes));
+        fn key(shared: &Shared, scope: Scope, id: &str) -> Vec<u8> {
+            shared.keys.section_key(scope, id).unwrap().bytes().to_vec()
+        }
+        fn part(shared: &Shared, group: &str) -> Vec<u8> {
+            key(shared, Scope::Part(&shared.partitions[0].id, group), "0/chunk/0/*")
+        }
+        assert_ne!(part(one, "*"), part(two, "*"));
+        assert_ne!(part(one, "*"), part(one, "pii"));
+        assert_ne!(part(one, "*"), key(one, Scope::Part("other", "*"), "0/chunk/0/*"));
+        assert_ne!(part(one, "*"), key(one, Scope::Directory(&one.partitions[0].id), "0/chunk/0/*"));
+        assert_ne!(key(one, Scope::Owner, "owner"), key(one, Scope::Catalog, "owner"));
+    }
 }
