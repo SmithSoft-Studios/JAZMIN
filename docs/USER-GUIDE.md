@@ -6388,8 +6388,9 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   partition at a time. With `tables`, each table has its own `partition_by` and `column_groups`. A grant may
   have `"expires"` (a datetime with a time zone: the key opens the file until then) and `"unlock_token"`
   (from `jazmin.generate_unlock_token()`: an online grant, whose key opens the file only together with the
-  token, section 18). Not yet for shared files: masked columns and embedded files; write those with the
-  JavaScript or .NET library. Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
+  token, section 18). A grant's `"files"` (`"*"` or a list of file groups) gives its key the stored files
+  and saved shapes of those groups, besides the group `"*"` and those named as its partitions. Not yet for
+  shared files: masked columns; write those with the JavaScript or .NET library. Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
   16.6 MB shared (6 partitions, 2 column groups, 2 access keys), against 597 to 626 ms and 15.4 to 16.0 MB
   with no key and 589 to 618 ms with a key.
 - Embedded files (section 19): `writer.add_file("index.html", "<h1>Report</h1>")` stores text (as UTF-8) or
@@ -6401,14 +6402,15 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   gives them back with: `entry`, `title`, `allowedOrigins`, `allowWasm`, `online`, `pdf`, `pages` and `files`,
   as section 19 describes them, for example `package={"title": "Report", "pages": [{"path": "index.html",
   "title": "Summary"}], "pdf": {"format": "A4", "landscape": True}}`. The same bytes under several paths are
-  stored once. In a file with no key, with a key or with a password; not yet in a shared file, and not yet
+  stored once. In any file, shared ones too, where `groups=` says which keys see a file; not yet
   what a document may change (`edit`) or locks: write those with the JavaScript or .NET library. Measured, a file of 300 MB
   of random bytes, five runs: from disk in 4.7 to 6.1 s with 12.6 to 13.3 MB of memory; from `bytes` in 5.0 to
   6.2 s, with the 300 MB you hold.
 - Saved export shapes (section 21): `jazmin.write(..., shapes=[{"name": "People by country", "shape": {...},
   "default": True}])` keeps shapes in the file by name, each a dict as `reader.shapes` gives it back (`name`,
   `shape`, and when wanted `description`, `default`, `table` and `groups`); `reader.to_json("People by country")`
-  runs one. Each is checked against the tables before anything is written. Not yet in a shared file.
+  runs one. Each is checked against the tables before anything is written; in a shared file, also against
+  every key that sees it, which must see each column it uses.
 - Not yet: text orders that ignore case or read numbers
   (`nocase`, `natural`), links between tables, appends, and rows straight from pandas or Arrow.
 

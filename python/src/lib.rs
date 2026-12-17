@@ -1475,7 +1475,7 @@ fn access_of(given: &Bound<'_, PyAny>) -> PyResult<Access> {
                     let grant = grant.cast::<PyDict>().map_err(|_| a_grant())?;
                     let (mut key, mut label) = (None, None);
                     let (mut expires, mut unlock_token) = (None, None);
-                    let (mut rows, mut columns) = (None, None);
+                    let (mut rows, mut columns, mut files) = (None, None, None);
                     for (member, value) in grant.iter() {
                         let member = member.cast::<PyString>().map_err(|_| a_grant())?.to_cow()?.into_owned();
                         match member.as_str() {
@@ -1488,15 +1488,21 @@ fn access_of(given: &Bound<'_, PyAny>) -> PyResult<Access> {
                             "unlock_token" => unlock_token = Some(value.cast::<PyString>().map_err(|_| a_token())?.to_cow()?.into_owned()),
                             "rows" => rows = Some(value),
                             "columns" => columns = Some(value),
+                            "files" if value.is_none() => {}
+                            "files" if value.is_instance_of::<PyDict>() => {
+                                return Err(PyTypeError::new_err("A grant's files are '*' or a list of file groups: ['template']"))
+                            }
+                            "files" => files = Some(value),
                             other => {
                                 return Err(invalid(format!(
-                                    "A grant has its key, rows, columns, label, expires and unlock_token: '{other}' is not known"
+                                    "A grant has its key, rows, columns, files, label, expires and unlock_token: '{other}' is not known"
                                 )))
                             }
                         }
                     }
                     let rows_unfit = || PyTypeError::new_err("A grant's rows are '*' or a list of partitions: ['ZA', 'NA']");
                     let columns_unfit = || PyTypeError::new_err("A grant's columns are '*' or a list of column groups: ['*', 'pay']");
+                    let files_unfit = || PyTypeError::new_err("A grant's files are '*' or a list of file groups: ['template']");
                     access.grants.push(Grant {
                         key: key.ok_or_else(|| invalid("A grant needs its key: an access key (jza1-...)"))?,
                         rows: granted_of(rows, true, &rows_unfit)?,
@@ -1504,7 +1510,7 @@ fn access_of(given: &Bound<'_, PyAny>) -> PyResult<Access> {
                         label,
                         expires,
                         unlock_token,
-                        files: None,
+                        files: files.map(|files| granted_of(Some(files), false, &files_unfit)).transpose()?,
                     });
                 }
             }
