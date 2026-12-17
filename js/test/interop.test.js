@@ -38,10 +38,8 @@ const liveRows = (file) => {
   return file.includes('-appended') ? dataset.rows.filter(appendedLive) : dataset.rows;
 };
 
-// rust-access.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) with the grants of Bob and Sally only: it
-// writes no grant that expires or that is online.
-const RUST_VIEWS = ACCESS_VIEWS.filter(([keyName]) => ['key', 'bob', 'sally'].includes(keyName));
-const viewsOf = (file) => (file.includes('-many-partitions') ? PARTITION_VIEWS : file.startsWith('rust-') ? RUST_VIEWS : ACCESS_VIEWS);
+// rust-access.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) with the same grants.
+const viewsOf = (file) => (file.includes('-many-partitions') ? PARTITION_VIEWS : ACCESS_VIEWS);
 
 for (const file of accessFiles) {
   for (const [keyName, visible, hidden] of viewsOf(file)) {
@@ -76,13 +74,16 @@ test('interop: rust-access.jzm, which the Rust core shared, is signed by its own
     assert.equal(verified.unusedBytes, 0);
     assert.deepEqual(reader.indexes, ours.indexes);
     // What the owner reads of the file's sharing: the partition column, the column groups and their columns, the
-    // partitions, and the two grants, which are those the JavaScript writer's file has for the same keys.
+    // partitions, and the grants, which are those the JavaScript writer's file has for the same keys: only the
+    // share of Carol's online grant is each file's own.
     const { grants, ...shared } = reader.access;
     const { grants: theirs, ...expected } = ours.access;
     assert.deepEqual(shared, expected);
     assert.deepEqual(shared.groupColumns, { '*': ['id', 'name', 'country', 'score', 'joined', 'active', 'extra'], pii: ['balance', 'blob'] });
-    assert.deepEqual(grants.map((g) => g.label), ['Bob', 'Sally']);
-    assert.deepEqual(grants, theirs.filter((g) => ['Bob', 'Sally'].includes(g.label)));
+    assert.deepEqual(grants.map((g) => g.label), ['Bob', 'Sally', 'Carol', 'Erin']);
+    const withoutShare = (list) => list.map(({ share, ...grant }) => grant);
+    assert.deepEqual(withoutShare(grants), withoutShare(theirs));
+    assert.deepEqual(grants.map((g) => [g.mode, g.expires]), [['offline', undefined], ['offline', undefined], ['online', FIXTURE_EXPIRY], ['offline', FIXTURE_EXPIRY]]);
     for (const filter of [{ id: 250 }, { name: { startsWith: 'Person 4' } }, { country: 'ZA' }, { active: true }]) {
       assert.equal(reader.explain(filter).strategy, 'index', JSON.stringify(filter));
       assert.deepEqual([...reader.rows({ filter })], [...ours.rows({ filter })], JSON.stringify(filter));
@@ -92,7 +93,7 @@ test('interop: rust-access.jzm, which the Rust core shared, is signed by its own
     ours.close();
   }
   // An access key reads the file with no index, and has the key its changes are sent back with (spec 7.8).
-  for (const name of ['bob', 'sally']) {
+  for (const name of ['bob', 'sally', 'erin']) {
     const mine = open(full, { key: keys[name], accessState: false });
     const theirs = open(path.join(dir, 'js-access.jzm'), { key: keys[name], accessState: false });
     try {
@@ -105,9 +106,19 @@ test('interop: rust-access.jzm, which the Rust core shared, is signed by its own
       theirs.close();
     }
   }
-  for (const options of [{}, { password: keys.password }, { key: JazminKey.generate() }, { key: keys.carol }, { key: keys.erin }]) {
+  for (const options of [{}, { password: keys.password }, { key: JazminKey.generate() }]) {
     assert.throws(() => open(full, options), JazminKeyError, JSON.stringify(Object.keys(options)));
   }
+  // Carol's key is an online key: alone it is told to get its token, and the token of another file opens nothing.
+  assert.throws(() => open(full, { key: keys.carol, accessState: false }), { name: 'JazminUnlockRequiredError' });
+  const another = issueUnlockToken(path.join(dir, 'js-access.jzm'), keys.key, JazminAccessKey.parse(keys.carol));
+  assert.throws(() => open(full, { key: keys.carol, unlockToken: another, accessState: false }), JazminKeyError);
+  // Both keys that expire are refused a millisecond after their time.
+  const late = Date.parse(FIXTURE_EXPIRY) + 1;
+  const token = issueUnlockToken(full, keys.key, JazminAccessKey.parse(keys.carol));
+  assert.notEqual(token, another);
+  assert.throws(() => open(full, { key: keys.carol, unlockToken: token, now: late, accessState: false }), { name: 'JazminAccessExpiredError' });
+  assert.throws(() => open(full, { key: keys.erin, now: late, accessState: false }), { name: 'JazminAccessExpiredError' });
 });
 
 // Embedded files (format 1.3): same files, same per-key visibility, from either writer.

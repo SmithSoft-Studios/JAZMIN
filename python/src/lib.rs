@@ -1287,6 +1287,7 @@ fn access_of(given: &Bound<'_, PyAny>) -> PyResult<Access> {
                         rows: granted_of(rows, true, &rows_unfit)?,
                         columns: granted_of(columns, false, &columns_unfit)?,
                         label,
+                        ..Grant::default()
                     });
                 }
             }

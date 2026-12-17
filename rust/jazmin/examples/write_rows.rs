@@ -78,12 +78,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     rows: Granted::Named(vec!["ZA".into()]),
                     columns: Granted::Named(vec!["*".into()]),
                     label: Some("ZA, without pii".into()),
+                    ..Grant::default()
                 },
                 Grant {
                     key: access_keys[1].clone(),
                     rows: Granted::All,
                     columns: Granted::All,
-                    label: None,
+                    ..Grant::default()
                 },
             ],
         });
