@@ -152,7 +152,9 @@ class Writer:
     (the string or int column whose value says which partition a row is in), `column_groups` (a dict of lists of
     column names by group name) and `grants`: a list of dicts with `key` (`jza1-...`, from `generate_access_key`),
     `rows` ("*" or a list of partitions), `columns` ("*" or a list of column groups, "*" being the columns in no
-    group) and `label`. With `tables`, each table has its own `partition_by` and `column_groups`. Give the rows a
+    group), `label`, `expires` (a datetime with a time zone: the key opens the file until then; a grant
+    whose time has passed is left out) and `unlock_token` (`jzu1-...`, from `generate_unlock_token`: the key then
+    opens the file only together with the token). With `tables`, each table has its own `partition_by` and `column_groups`. Give the rows a
     partition at a time: each change of partition starts a chunk.
 
     Use it in a `with` block: the file is finished when the block ends, and removed if the block fails."""
@@ -228,6 +230,11 @@ def generate_key() -> str:
 def generate_access_key(owner_key: str) -> str:
     """A new access key of an owner key, as text: `jza1-...`. On its own it opens nothing: a file written with
     that owner key and a grant for it gives it rows and columns."""
+
+def generate_unlock_token() -> str:
+    """A new unlock token, as text: `jzu1-...`. A grant written with it (`"unlock_token"`) is an online grant: its
+    key opens the file only together with the token (`jazmin.open(..., unlock_token=...)`). Keep it, and give it
+    out to whoever may open the file."""
 
 def open(
     file: Union[str, "os.PathLike[str]", bytes, bytearray],
