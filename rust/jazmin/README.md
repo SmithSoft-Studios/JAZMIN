@@ -395,19 +395,45 @@ writer.add_file_from(&logo, &mut std::fs::File::open("logo.png")?)?;
 - With a key or a password each content is encrypted with a random key of its own, which is in the files'
   directory, itself encrypted; nothing of a stored file or of its path is in the clear.
 - `actions` says what viewers may do with a file (`open`, `save`, `print`, `pdf`, `image`, `list`): they steer
-  viewers, and do not stop whoever opens the file from reading it. `groups` names who may see it (everyone
-  when empty). `Package` gives the page that opens first, which must be a stored file (checked by `finish`),
-  and a title.
-- Not yet (TASKS H-47): the other settings of a document (the origins it may contact, WebAssembly, page
-  settings for PDFs, pages, its own files, what it may change), saved export shapes, locks, and embedded files
-  in a file shared with access keys, which is refused.
+  viewers, and do not stop whoever opens the file from reading it. `pdf` gives page settings for PDFs made of
+  the file (`PdfSettings`: paper, landscape, margins, scale, backgrounds), stored as its `pdf` action.
+  `groups` names who may see it (everyone when empty).
+- **`Package` is the document's settings**, which viewers read:
+
+  ```rust
+  use jazmin::{Online, Package, Page, PdfSettings};
+
+  let package = Package {
+      title: Some("Report".into()),
+      allowed_origins: vec!["https://api.example.com".into()],   // what the document may load from and send to
+      online: Some(Online::Optional),                            // it uses the network when there is one
+      allow_wasm: Some(true),
+      pdf: Some(PdfSettings { format: Some("A4".into()), landscape: Some(true), ..PdfSettings::default() }),
+      pages: vec![                                               // shown as tabs; the first opens first
+          Page { path: "index.html".into(), title: "Summary".into(), ..Page::default() },
+          Page { path: "people.html".into(), title: "People".into(), table: Some("people".into()), ..Page::default() },
+      ],
+      files: vec!["lib/".into(), "style.css".into()],            // the document's own files, kept out of viewers' lists
+      ..Package::default()
+  };
+  ```
+
+  `entry` is the stored file that opens first; with `pages` it is one of them, the first when it is not given.
+  A page has a title, and may have its own `online`, `pdf` and `actions` (`print`, `pdf`, `image`) and name
+  the table it is about. An origin is `https://` and a host in lower case (or an IPv4 address), with a port
+  when it is not 443 and nothing after it; `online` needs at least one. What does not need the stored files
+  is checked by `Writer::new`, the rest (paths that must be stored) by `finish`.
+- Not yet (TASKS H-47): what a document may change (`edit`), its key service and how masked columns are
+  shown (with locks and masked columns, which are not written either), saved export shapes, and embedded
+  files in a file shared with access keys, which is refused.
 
 Not yet: text orders that ignore case or read numbers (`sort`), links between tables, appends and changes.
 The JavaScript and .NET libraries read what it writes, and use its indexes: `spec/fixtures/rust-plain.jzm` (with the
 indexes of `js-plain.jzm`), `rust-tables.jzm` (two tables), `rust-nested.jzm` (lists and objects), `rust-key.jzm`
 and `rust-password.jzm` (the test key and test password of `keys.json`), `rust-access.jzm` (shared with the
-four test access keys: Carol's an online key that expires, Erin's one that expires) and `rust-files-key.jzm`
-(the embedded files and settings of `js-files-key.jzm`) are written by this
+four test access keys: Carol's an online key that expires, Erin's one that expires), `rust-files-key.jzm`
+(the embedded files and settings of `js-files-key.jzm`) and `rust-document-key.jzm` (the files, their actions
+and the page settings of `js-document-key.jzm`) are written by this
 crate's tests (`JAZMIN_WRITE_FIXTURES=1 cargo test --test writer`) and read by theirs, and by the conformance
 suite in all four.
 

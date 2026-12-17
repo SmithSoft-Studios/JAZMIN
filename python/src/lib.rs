@@ -1806,6 +1806,7 @@ impl Writer {
                 Some(actions) => actions_of(actions)?,
                 None => Vec::new(),
             },
+            pdf: None,
         };
         let content = content.filter(|given| !given.is_none());
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
