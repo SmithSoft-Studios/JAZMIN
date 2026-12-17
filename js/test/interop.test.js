@@ -6,11 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { JazminAccessKey, JazminKey, JazminKeyError, append, applyChanges, issueUnlockToken, listFileUnlockTokens, open, toJSON } from '../src/index.js';
+import { JazminAccessKey, JazminKey, JazminKeyError, append, applyChanges, issueUnlockToken, listFileUnlockTokens, open, toJSON, update } from '../src/index.js';
 import { APPEND_STATE } from '../src/reader.js';
 import {
   ACCESS_VIEWS, COUNTRY_COLUMNS, COUNTRY_VIEWS, DOCUMENT_FILES, DOCUMENT_PACKAGE, EDIT_AFTER, EDIT_SETTINGS, FILES_VIEWS, FIXTURE_EXPIRY, FIXTURE_PACKAGE, PARTITIONS_SPLIT, PARTITION_VIEWS, appendedLive,
-  DECIMAL_COLUMNS, DECIMAL_GROUPS, NESTED_COLUMNS, NESTED_GROWN_SPLIT, countryRows, fixtureFiles, nestedRowBefore, regroupedOrder, toCanonical,
+  DECIMAL_COLUMNS, DECIMAL_GROUPS, NESTED_COLUMNS, NESTED_GROWN_SPLIT, countryRows, fixtureFiles, fromCanonical, nestedRowBefore, regroupedOrder, toCanonical,
 } from './fixture-helpers.js';
 
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../spec/fixtures');
@@ -28,7 +28,7 @@ function optionsFor(file) {
 }
 
 // The shared dataset's files (nested and edit fixtures have tables of their own, checked below).
-const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jzm') && !f.endsWith('-access.jzm') && !f.includes('-nested') && !f.includes('-decimals') && !f.includes('-edit-'));
+const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jzm') && !f.endsWith('-access.jzm') && !f.includes('-nested') && !f.includes('-decimals') && !f.includes('-edit-') && !f.includes('-update-'));
 // The files with masked columns give other columns to each key: the conformance suite reads them (shared/masks).
 const accessFiles = fs.readdirSync(dir).filter((f) => f.endsWith('-access.jzm') && !f.includes('-masks-'));
 /** Dataset rows a fixture should contain: appended fixtures have rows with id < 10 deleted; regrouped ones are reordered. */
@@ -478,6 +478,60 @@ for (const writer of ['js', 'dotnet', 'rust']) {
     }
   }
 }
+
+// rust-update-tables.jzm is js-tables.jzm updated by the Rust core with update-changes.json (rust/jazmin/tests/update.rs,
+// spec 11.1): this library makes the same update of its own copy, and the two files hold the same tables.
+test('interop: rust-update-tables.jzm is the update this library makes of js-tables.jzm', (t) => {
+  const made = path.join(dir, 'rust-update-tables.jzm');
+  if (!fs.existsSync(made)) return t.skip('run the Rust core tests with JAZMIN_WRITE_FIXTURES=1 to generate rust-update-tables.jzm');
+  const given = JSON.parse(fs.readFileSync(path.join(dir, 'update-changes.json'), 'utf8'));
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-update-'));
+  const copy = path.join(work, 'tables.jzm');
+  fs.copyFileSync(path.join(dir, given.source), copy);
+  const tablesOf = (file) => {
+    const first = open(file);
+    try {
+      return first.tables.map((name) => {
+        const table = first.openTable(name);
+        try {
+          return { name, columns: table.columns, sortedBy: table.sortedBy, rows: [...table.rows()].map((r) => toCanonical(table.columns, r)) };
+        } finally {
+          table.close();
+        }
+      });
+    } finally {
+      first.close();
+    }
+  };
+  try {
+    const columnsOf = Object.fromEntries(tablesOf(copy).map((table) => [table.name, table.columns]));
+    const tables = {};
+    for (const [name, c] of Object.entries(given.tables)) {
+      const columns = columnsOf[name];
+      const rows = (list) => (list ?? []).map((r) => fromCanonical(columns, r));
+      tables[name] = {
+        insert: rows(c.insert), upsert: rows(c.upsert), keyColumns: c.keyColumns, delete: c.delete,
+        ...(c.set ? { set: fromCanonical(columns.filter((column) => column.name in c.set), c.set), where: c.where } : {}),
+      };
+    }
+    const done = update(copy, { metadata: given.metadata, tables });
+    assert.deepEqual(done.tables, {
+      people: { rowCount: 404, inserted: 2, updated: 11, deleted: 98 },
+      countries: { rowCount: 8, inserted: 3, updated: 2, deleted: 0 },
+    });
+    assert.deepEqual(tablesOf(made), tablesOf(copy));
+    const [ours, theirs] = [open(copy), open(made)];
+    try {
+      assert.deepEqual(theirs.metadata, ours.metadata);
+      assert.deepEqual(theirs.writerFeatures, ours.writerFeatures);
+    } finally {
+      ours.close();
+      theirs.close();
+    }
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
 
 for (const writer of ['js', 'dotnet']) {
   test(`fixtures written by ${writer} are present`, (t) => {

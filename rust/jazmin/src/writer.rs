@@ -2009,7 +2009,7 @@ fn leaf_paths(column: &Column, path: &mut Vec<u64>, into: &mut Vec<Vec<u64>>) {
 
 /// Whether a value may be written in a column: an error that names the column otherwise, and the item or field
 /// inside it (`staff[].name`).
-fn check(column: &Column, value: &Value) -> Result<()> {
+pub(crate) fn check(column: &Column, value: &Value) -> Result<()> {
     check_part(column, value).map_err(|(mut path, what)| {
         path.reverse();
         invalid(format!("Column '{}{}': {what}", column.name, path.concat()))

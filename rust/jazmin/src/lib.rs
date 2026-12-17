@@ -46,6 +46,7 @@ mod reader;
 mod section;
 mod shape;
 mod source;
+mod update;
 mod value;
 mod write_index;
 mod writer;
@@ -60,6 +61,7 @@ pub use masks::{Mask, MaskShow};
 pub use reader::{CheckedBy, Cursor, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
 pub use shape::ShapeOptions;
 pub use source::{FileSource, Source};
+pub use update::{update, TableChanges, Update, Updated};
 pub use value::{datetime_text, Column, Type, Value};
 pub use writer::{
     Access, Codec, ColumnGroup, FileLock, Grant, Granted, Online, Package, Page, PdfMargin, PdfSettings, SaveShape, StoreFile, WriteOptions, WriteTable, Writer,

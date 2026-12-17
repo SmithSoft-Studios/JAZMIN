@@ -460,7 +460,7 @@ fn sort_order(sort: &[(usize, bool)], a: &Row<'_>, b: &Row<'_>) -> Ordering {
 /// One part of a group's key. Values are equal as in filters: decimals by value, −0 as 0. Null is a key of its
 /// own, and so is a float that is not a number.
 #[derive(Debug, PartialEq, Eq, Hash)]
-enum KeyPart {
+pub(crate) enum KeyPart {
     Null,
     Bool(bool),
     Int(i64),
@@ -471,7 +471,7 @@ enum KeyPart {
 }
 
 impl KeyPart {
-    fn of(value: &Value) -> KeyPart {
+    pub(crate) fn of(value: &Value) -> KeyPart {
         match value {
             Value::Bool(b) => KeyPart::Bool(*b),
             Value::Int(n) | Value::DateTime(n) => KeyPart::Int(*n),

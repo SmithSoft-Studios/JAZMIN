@@ -195,6 +195,8 @@ pub(crate) struct TableDef {
     pub partition_table: Option<SectionRef>,
     pub indexes: Vec<IndexRef>,
     pub deletes: Option<SectionRef>,
+    /// The table declares other text orders (`sort`, spec 6.7), which a rewrite must keep.
+    pub text_order: bool,
 }
 
 fn read_table(buf: &[u8]) -> Result<TableDef> {
@@ -231,6 +233,7 @@ fn read_table(buf: &[u8]) -> Result<TableDef> {
             13 => {
                 // sort: the order with other text comparisons (spec 6.7). Its shape is checked; reading rows in file
                 // order does not use it.
+                t.text_order = true;
                 read_message(v.bytes()?, |kf, kv| {
                     match kf {
                         1 => {

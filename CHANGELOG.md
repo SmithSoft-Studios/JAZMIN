@@ -7,6 +7,19 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Rust core: updates** (#337; spec 11.1). `jazmin::update(path, &Update)` changes a file's rows and metadata and
+  writes it again in its place: for each table, rows inserted, upserted by key columns (an upserted row takes the
+  place of the row with its key; later rows with that key go), deleted by a filter, and columns set in the rows a
+  filter matches. In a sorted table, rows given and rows whose sort columns change are merged in at their place.
+  Indexes, the sort order, column descriptions and metadata carry over; a file with a key or a password is
+  written again with it (a password with the file's rounds). The new version is written beside the file and takes
+  its place only when complete: if anything fails, the file is as it was. Gives each table's rows afterwards and
+  the rows inserted, updated and deleted, as the JavaScript library counts them. New fixture
+  `rust-update-tables.jzm`: `js-tables.jzm` with the changes of `spec/fixtures/update-changes.json`, which the
+  JavaScript tests make themselves and compare, table by table. Not yet (refused, not rewritten without them):
+  files shared with access keys, files with stored files, document settings or saved shapes, tables with other text
+  orders, changes to tables, indexes or the sort order, and moving more than 25,000 rows whose sort columns change
+  (TASKS H-48). No file-format change.
 - **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 712 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
