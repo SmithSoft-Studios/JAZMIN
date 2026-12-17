@@ -82,6 +82,9 @@ pub struct WriteOptions {
     pub created: Option<i64>,
     /// The settings of the document the file's embedded files make (spec 6.8). `None`: none.
     pub package: Option<Package>,
+    /// Export shapes the file keeps by name (spec 6.8), for viewers and tools to offer. Each is checked against
+    /// the tables when the writer is made.
+    pub shapes: Vec<SaveShape>,
     /// The key the file is encrypted with (spec 7), as text: `jzk1-...`, from [`generate_key`](crate::generate_key)
     /// or the other libraries. Whoever has it reads the file; without it nothing of the file is read.
     pub key: Option<String>,
@@ -120,6 +123,112 @@ pub struct StoreFile {
     /// The page settings for PDFs made of this file. They are stored as its `pdf` action, which is then allowed:
     /// `actions` must not name `pdf` as well.
     pub pdf: Option<PdfSettings>,
+}
+
+/// An export shape for a file to keep by name (spec 6.8, 10.4), for [`WriteOptions::shapes`].
+#[derive(Clone, Debug)]
+pub struct SaveShape {
+    /// Its name, 1 to 200 characters and not only spaces: no other shape of the file has it.
+    pub name: String,
+    /// The export shape, a JSON object. It must fit the table it reads and every table it links to.
+    pub shape: Json,
+    /// What it is for, in at most 2000 characters.
+    pub description: Option<String>,
+    /// Whether it is the one to offer first: at most one for each of `groups`.
+    pub default: bool,
+    /// The table the shape reads. `None`: the file's first table.
+    pub table: Option<String>,
+    /// The file groups whose keys see the shape (spec 6.8), as for a stored file. Empty, or with `*` among them:
+    /// everyone who opens the file.
+    pub groups: Vec<String>,
+}
+
+impl SaveShape {
+    /// A shape with its name, for everyone, that reads the first table.
+    pub fn new(name: &str, shape: Json) -> SaveShape {
+        SaveShape {
+            name: name.to_owned(),
+            shape,
+            description: None,
+            default: false,
+            table: None,
+            groups: Vec::new(),
+        }
+    }
+}
+
+/// The most saved shapes a file keeps.
+const MAX_SHAPES: usize = 1000;
+
+/// Checks the shapes to keep against the file's tables (spec 6.8), and gives them as they are stored: in the order
+/// of their names, the first table not named, the groups in their standard form.
+fn saved_shapes(shapes: &[SaveShape], tables: &[WriteTable]) -> Result<Vec<SaveShape>> {
+    if shapes.len() > MAX_SHAPES {
+        return Err(invalid(format!("A file keeps at most {MAX_SHAPES} saved shapes")));
+    }
+    let columns_of = |name: &str| tables.iter().find(|table| table.name == name).map(|table| table.columns.as_slice());
+    let mut kept: Vec<SaveShape> = Vec::new();
+    let mut defaults: Vec<(String, String)> = Vec::new();
+    for (n, shape) in shapes.iter().enumerate() {
+        let name = &shape.name;
+        if name.trim().is_empty() || name.encode_utf16().count() > 200 {
+            return Err(invalid(format!("shapes[{n}]: name must be text of 1 to 200 characters")));
+        }
+        let place = format!("Saved shape '{name}'");
+        if shape.shape.as_object().is_none() {
+            return Err(invalid(format!("{place}: the shape must be an object")));
+        }
+        if shape.description.as_ref().is_some_and(|text| text.encode_utf16().count() > 2000) {
+            return Err(invalid(format!("{place}: description must be text of at most 2000 characters")));
+        }
+        let table = match &shape.table {
+            Some(table) if table.is_empty() => return Err(invalid(format!("{place}: table must name a table"))),
+            Some(table) if columns_of(table).is_none() => return Err(invalid(format!("{place}: unknown table '{table}'"))),
+            Some(table) => table.as_str(),
+            None => tables[0].name.as_str(),
+        };
+        let mut groups: Vec<String> = Vec::new();
+        for group in &shape.groups {
+            let units = group.encode_utf16().count();
+            if units == 0 || units > 256 {
+                return Err(invalid(format!("{place}: invalid group name '{group}'")));
+            }
+            if !groups.contains(group) {
+                groups.push(group.clone());
+            }
+        }
+        if groups.is_empty() || groups.iter().any(|group| group == "*") {
+            groups = vec!["*".to_owned()];
+        }
+        groups.sort_by(|a, b| crate::files::text_order(a, b));
+        if kept.iter().any(|other| other.name == *name) {
+            return Err(invalid(format!("Saved shape '{name}' is given twice")));
+        }
+        if shape.default {
+            for group in &groups {
+                if let Some((_, other)) = defaults.iter().find(|(of, _)| of == group) {
+                    let whom = if group == "*" { "everyone".to_owned() } else { format!("group '{group}'") };
+                    return Err(invalid(format!("Saved shapes '{other}' and '{name}' are both the default for {whom}")));
+                }
+                defaults.push((group.clone(), name.clone()));
+            }
+        }
+        // It fits the table it reads, and every table it links to (spec 10.4).
+        let columns = columns_of(table).unwrap_or_default();
+        if let Err(error) = crate::shape::check(columns, &shape.shape, &columns_of) {
+            return Err(invalid(format!("{place}: {error}")));
+        }
+        kept.push(SaveShape {
+            name: name.clone(),
+            shape: shape.shape.clone(),
+            description: shape.description.clone().filter(|text| !text.is_empty()),
+            default: shape.default,
+            table: Some(table.to_owned()).filter(|table| *table != tables[0].name),
+            groups,
+        });
+    }
+    kept.sort_by(|a, b| crate::files::text_order(&a.name, &b.name));
+    Ok(kept)
 }
 
 /// Whether a document, or one of its pages, needs the network (spec 6.8).
@@ -658,6 +767,7 @@ impl Default for WriteOptions {
             metadata: None,
             created: None,
             package: None,
+            shapes: Vec::new(),
             key: None,
             password: None,
             kdf_iterations: 600_000,
@@ -680,6 +790,7 @@ impl std::fmt::Debug for WriteOptions {
             .field("metadata", &self.metadata)
             .field("created", &self.created)
             .field("package", &self.package)
+            .field("shapes", &self.shapes)
             .field("key", &hidden(&self.key))
             .field("password", &hidden(&self.password))
             .field("kdf_iterations", &self.kdf_iterations)
@@ -1062,6 +1173,8 @@ pub struct Writer<W: Write> {
     shared: Option<Shared>,
     /// The embedded files stored so far (spec 6.8).
     stored: Stored,
+    /// The saved shapes the file keeps, as they are stored.
+    shapes: Vec<SaveShape>,
     /// Set when writing failed: what was written is of no use, and nothing more is.
     failed: bool,
 }
@@ -1863,6 +1976,10 @@ impl<W: Write> Writer<W> {
         if options.access.is_some() && options.package.is_some() {
             return Err(invalid("Embedded files in a file shared with access keys are not written yet: give no package"));
         }
+        if options.access.is_some() && !options.shapes.is_empty() {
+            return Err(invalid("Saved shapes in a file shared with access keys are not written yet: give no shapes"));
+        }
+        let shapes = saved_shapes(&options.shapes, &tables)?;
         // What of the settings needs no stored file is checked now, before anything is written.
         if let Some(package) = &options.package {
             let names: Vec<&str> = tables.iter().map(|table| table.name.as_str()).collect();
@@ -1958,6 +2075,7 @@ impl<W: Write> Writer<W> {
             sealing,
             shared,
             stored: Stored::default(),
+            shapes,
             failed: false,
         };
         writer.begin_table(0)?;
@@ -2206,7 +2324,7 @@ impl<W: Write> Writer<W> {
     /// content, the next content id, and the document's settings. `None` for a file with neither.
     fn files_member(&mut self) -> Result<Option<Message>> {
         let package = self.options.package.clone();
-        if self.stored.entries.is_empty() && package.is_none() {
+        if self.stored.entries.is_empty() && package.is_none() && self.shapes.is_empty() {
             return Ok(None);
         }
         let mut settings = String::new();
@@ -2262,7 +2380,35 @@ impl<W: Write> Writer<W> {
             }
             directory.push_str("]}");
         }
-        directory.push_str("]}");
+        directory.push(']');
+        if !self.shapes.is_empty() {
+            directory.push_str(",\"shapes\":[");
+            for (n, shape) in self.shapes.iter().enumerate() {
+                directory.push_str(if n > 0 { ",{\"name\":" } else { "{\"name\":" });
+                crate::export::json_string(&mut directory, &shape.name);
+                if let Some(description) = &shape.description {
+                    directory.push_str(",\"description\":");
+                    crate::export::json_string(&mut directory, description);
+                }
+                if shape.default {
+                    directory.push_str(",\"default\":true");
+                }
+                if let Some(table) = &shape.table {
+                    directory.push_str(",\"table\":");
+                    crate::export::json_string(&mut directory, table);
+                }
+                directory.push_str(",\"groups\":[");
+                for (n, group) in shape.groups.iter().enumerate() {
+                    directory.push_str(if n > 0 { "," } else { "" });
+                    crate::export::json_string(&mut directory, group);
+                }
+                directory.push_str("],\"shape\":");
+                crate::export::json_text(&mut directory, &shape.shape);
+                directory.push('}');
+            }
+            directory.push(']');
+        }
+        directory.push('}');
         // The directory is encrypted with the keyring's secret for files, which a file has once it has any (spec 7.3).
         if let Some(sealing) = &mut self.sealing {
             if sealing.files.is_none() {

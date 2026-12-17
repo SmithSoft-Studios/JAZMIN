@@ -294,8 +294,9 @@ for (const writer of ['js', 'dotnet']) {
 // Saved export shapes (docs/design/saved-shapes.md): each key lists exactly the shapes it can use, and a saved shape gives
 // what the shape itself gives, in files written by either library.
 const savedShapes = JSON.parse(fs.readFileSync(path.join(dir, 'saved-shapes.json'), 'utf8'));
-for (const writer of ['js', 'dotnet']) {
-  for (const [file, keyNames] of [[`${writer}-shapes-key.jzm`, ['key']], [`${writer}-shapes-access.jzm`, Object.keys(savedShapes.views)]]) {
+// The Rust core writes the file with a key (rust-shapes-key.jzm); shapes in a shared file it does not write yet.
+for (const writer of ['js', 'dotnet', 'rust']) {
+  for (const [file, keyNames] of [[`${writer}-shapes-key.jzm`, ['key']], ...(writer === 'rust' ? [] : [[`${writer}-shapes-access.jzm`, Object.keys(savedShapes.views)]])]) {
     for (const keyName of keyNames) {
       test(`interop: ${file} opened with the ${keyName === 'key' ? 'owner' : keyName} key lists the saved shapes it can use`, (t) => {
         const full = path.join(dir, file);

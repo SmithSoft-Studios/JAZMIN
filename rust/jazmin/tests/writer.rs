@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use jazmin::{
     Access, AccessState, CheckedBy, Codec, Column, ColumnGroup, Error, Grant, Granted, Index, Json, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings,
-    Query, Reader, StoreFile, Type, Value, WriteOptions, WriteTable, Writer,
+    Query, Reader, SaveShape, SavedShape, ShapeOptions, StoreFile, Type, Value, WriteOptions, WriteTable, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -3789,5 +3789,321 @@ fn the_fixture_of_a_document_that_the_other_libraries_read() {
     }
     assert_eq!(reader.package().unwrap(), other.package().unwrap());
     assert_eq!(all_rows(&reader), rows);
+    assert_eq!(reader.verify().unwrap().unused_bytes, 0);
+}
+
+fn save(name: &str, shape: &str) -> SaveShape {
+    SaveShape::new(name, Json::parse(shape).unwrap())
+}
+
+/// Two tables for saved shapes: people (id, name, country) and countries (country, people).
+fn shape_tables() -> Vec<WriteTable> {
+    let table = |name: &str, columns: Vec<Column>| WriteTable {
+        name: name.into(),
+        columns,
+        ..WriteTable::default()
+    };
+    vec![
+        table(
+            "people",
+            vec![
+                column("id", Type::Int, false),
+                column("name", Type::String, true),
+                column("country", Type::String, false),
+            ],
+        ),
+        table("countries", vec![column("country", Type::String, false), column("people", Type::Int, false)]),
+    ]
+}
+
+fn file_with_shapes(shapes: Vec<SaveShape>, key: Option<String>) -> jazmin::Result<Vec<u8>> {
+    let options = WriteOptions {
+        shapes,
+        key,
+        ..WriteOptions::default()
+    };
+    let mut writer = Writer::with_tables(Vec::new(), shape_tables(), &options)?;
+    for (id, name, country) in [(1, "Thandi", "ZA"), (2, "Sipho", "ZA"), (3, "Naledi", "BW")] {
+        writer.write_row(vec![Value::Int(id), Value::String(name.into()), Value::String(country.into())])?;
+    }
+    writer.start_table("countries")?;
+    writer.write_row(vec![Value::String("ZA".into()), Value::Int(2)])?;
+    writer.write_row(vec![Value::String("BW".into()), Value::Int(1)])?;
+    writer.finish()
+}
+
+#[test]
+fn saved_shapes_are_read_back_and_run() {
+    let by_country = r#"{"$groupBy":"country","$sort":["country"],"$rows":{"country":"country","people":{"$count":true}}}"#;
+    let shapes = vec![
+        SaveShape {
+            description: Some("How many people live in each country".into()),
+            default: true,
+            ..save("People by country", by_country)
+        },
+        SaveShape {
+            table: Some("countries".into()),
+            groups: vec!["finance".into(), "audit".into(), "finance".into()],
+            ..save("Countries", r#"{"$rows":{"code":"country","people":"people"}}"#)
+        },
+        // The first table named is as none named; a description of nothing is none.
+        SaveShape {
+            table: Some("people".into()),
+            description: Some(String::new()),
+            ..save("Ids", r#"{"$rows":"id","$limit":2}"#)
+        },
+        save(
+            "With country",
+            r#"{"$rows":{"id":"id","country":{"$from":"countries","$on":{"country":"country"},"$one":{"people":"people"}}}}"#,
+        ),
+    ];
+    let expected = |name: &str, description: Option<&str>, default: bool, table: Option<&str>| SavedShape {
+        name: name.into(),
+        description: description.map(str::to_owned),
+        default,
+        table: table.map(str::to_owned),
+        shape: shapes.iter().find(|shape| shape.name == name).unwrap().shape.clone(),
+    };
+    let key = jazmin::generate_key().unwrap();
+    for key in [None, Some(key)] {
+        let bytes = file_with_shapes(shapes.clone(), key.clone()).unwrap();
+        let options = key.clone().map_or_else(OpenOptions::default, OpenOptions::key);
+        let reader = opened(&bytes, options).unwrap();
+        // In the order of their names.
+        assert_eq!(
+            reader.shapes().unwrap(),
+            [
+                expected("Countries", None, false, Some("countries")),
+                expected("Ids", None, false, None),
+                expected("People by country", Some("How many people live in each country"), true, None),
+                expected("With country", None, false, None),
+            ]
+        );
+        let run = |name: &str| reader.saved_shape_json(name, &ShapeOptions::default()).unwrap();
+        assert_eq!(run("People by country"), r#"[{"country":"BW","people":1},{"country":"ZA","people":2}]"#);
+        assert_eq!(run("Countries"), r#"[{"code":"ZA","people":2},{"code":"BW","people":1}]"#);
+        assert_eq!(run("Ids"), "[1,2]");
+        assert!(
+            run("With country").starts_with(r#"[{"id":1,"country":{"people":2}}"#),
+            "{}",
+            run("With country")
+        );
+        // Shapes alone make a file with a directory and no files; they are in it, compressed or encrypted.
+        assert!(reader.files().unwrap().is_empty());
+        assert_eq!(reader.package().unwrap(), None);
+        assert_eq!(reader.verify().unwrap().unused_bytes, 0);
+        assert!(!has(&bytes, b"People by country"));
+    }
+    // No shapes: no directory.
+    let bare = Reader::open(file_with_shapes(Vec::new(), None).unwrap()).unwrap();
+    assert!(bare.shapes().unwrap().is_empty());
+}
+
+#[test]
+fn saved_shapes_that_cannot_be_kept_are_refused() {
+    let rows = r#"{"$rows":"id"}"#;
+    let long = "x".repeat(201);
+    let cases: Vec<(&str, Vec<SaveShape>, &str)> = vec![
+        ("no name", vec![save("", rows)], "shapes[0]: name must be text of 1 to 200 characters"),
+        (
+            "a name of spaces",
+            vec![save("one", rows), save("  ", rows)],
+            "shapes[1]: name must be text of 1 to 200 characters",
+        ),
+        (
+            "a name too long",
+            vec![save(&long, rows)],
+            "shapes[0]: name must be text of 1 to 200 characters",
+        ),
+        ("a shape that is a list", vec![save("a", "[1]")], "Saved shape 'a': the shape must be an object"),
+        (
+            "a shape that is text",
+            vec![save("a", r#""id""#)],
+            "Saved shape 'a': the shape must be an object",
+        ),
+        (
+            "a description too long",
+            vec![SaveShape {
+                description: Some("d".repeat(2001)),
+                ..save("a", rows)
+            }],
+            "Saved shape 'a': description must be text of at most 2000 characters",
+        ),
+        (
+            "a table with no name",
+            vec![SaveShape {
+                table: Some(String::new()),
+                ..save("a", rows)
+            }],
+            "Saved shape 'a': table must name a table",
+        ),
+        (
+            "a table that is not there",
+            vec![SaveShape {
+                table: Some("cities".into()),
+                ..save("a", rows)
+            }],
+            "Saved shape 'a': unknown table 'cities'",
+        ),
+        (
+            "a group with no name",
+            vec![SaveShape {
+                groups: vec![String::new()],
+                ..save("a", rows)
+            }],
+            "Saved shape 'a': invalid group name ''",
+        ),
+        (
+            "a name twice",
+            vec![save("a", rows), save("b", rows), save("a", rows)],
+            "Saved shape 'a' is given twice",
+        ),
+        (
+            "two defaults for everyone",
+            vec![
+                SaveShape {
+                    default: true,
+                    ..save("a", rows)
+                },
+                SaveShape {
+                    default: true,
+                    groups: vec!["x".into(), "*".into()],
+                    ..save("b", rows)
+                },
+            ],
+            "Saved shapes 'a' and 'b' are both the default for everyone",
+        ),
+        (
+            "two defaults for a group",
+            vec![
+                SaveShape {
+                    default: true,
+                    groups: vec!["x".into(), "y".into()],
+                    ..save("a", rows)
+                },
+                SaveShape {
+                    default: true,
+                    groups: vec!["y".into()],
+                    ..save("b", rows)
+                },
+            ],
+            "Saved shapes 'a' and 'b' are both the default for group 'y'",
+        ),
+        ("a column that is not there", vec![save("a", r#"{"$rows":"salary"}"#)], "Saved shape 'a': "),
+        (
+            "a column of the other table",
+            vec![SaveShape {
+                table: Some("countries".into()),
+                ..save("a", rows)
+            }],
+            "Saved shape 'a': ",
+        ),
+        (
+            "a link to a table that is not there",
+            vec![save(
+                "a",
+                r#"{"$rows":{"c":{"$from":"cities","$on":{"country":"country"},"$one":{"people":"people"}}}}"#,
+            )],
+            "Saved shape 'a': ",
+        ),
+        (
+            "an operator that is not known",
+            vec![save("a", r#"{"$rows":"id","$shuffle":true}"#)],
+            "Saved shape 'a': ",
+        ),
+    ];
+    for (what, shapes, says) in cases {
+        let error = error_of(file_with_shapes(shapes, None), what);
+        assert!(matches!(&error, Error::Validation(message) if message.contains(says)), "{what}: {error:?}");
+    }
+    // A default in each of two groups, and the longest name and description, are kept.
+    let kept = vec![
+        SaveShape {
+            default: true,
+            groups: vec!["x".into()],
+            description: Some("d".repeat(2000)),
+            ..save(&"n".repeat(200), rows)
+        },
+        SaveShape {
+            default: true,
+            groups: vec!["y".into()],
+            ..save("b", rows)
+        },
+    ];
+    assert_eq!(Reader::open(file_with_shapes(kept, None).unwrap()).unwrap().shapes().unwrap().len(), 2);
+    // At most 1000 in a file.
+    let many = |count: usize| (0..count).map(|n| save(&format!("shape {n}"), rows)).collect::<Vec<_>>();
+    let error = error_of(file_with_shapes(many(1001), None), "1001 shapes");
+    assert!(
+        matches!(&error, Error::Validation(message) if message.contains("at most 1000 saved shapes")),
+        "{error:?}"
+    );
+    assert_eq!(Reader::open(file_with_shapes(many(1000), None).unwrap()).unwrap().shapes().unwrap().len(), 1000);
+    // Not yet in a file shared with access keys.
+    let owner = jazmin::generate_key().unwrap();
+    let options = WriteOptions {
+        shapes: vec![save("a", rows)],
+        key: Some(owner),
+        access: Some(Access::default()),
+        ..WriteOptions::default()
+    };
+    let refused = Writer::new(Vec::new(), vec![column("id", Type::Int, false)], &options);
+    assert!(
+        matches!(&refused, Err(Error::Validation(message)) if message.contains("shared")),
+        "{:?}",
+        refused.err()
+    );
+}
+
+/// `rust-shapes-key.jzm`: the tables of `js-tables.jzm` with the saved shapes of `saved-shapes.json`, as
+/// `js-shapes-key.jzm` holds them, which the JavaScript and .NET tests read.
+#[test]
+fn the_fixture_with_saved_shapes_that_the_other_libraries_read() {
+    let other = opened(&std::fs::read(fixture("js-shapes-key.jzm")).unwrap(), OpenOptions::key(test_secret("key"))).unwrap();
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        let (tables, rows, metadata) = tables_fixture();
+        let given = Json::parse(&std::fs::read_to_string(fixture("saved-shapes.json")).unwrap()).unwrap();
+        let text = |shape: &Json, name: &str| shape.get(name).and_then(Json::as_str).map(str::to_owned);
+        let shapes = given.get("shapes").and_then(Json::as_array).unwrap().iter();
+        let shapes = shapes.map(|shape| SaveShape {
+            description: text(shape, "description"),
+            default: shape.get("default").and_then(Json::as_bool).unwrap_or(false),
+            table: text(shape, "table"),
+            groups: shape
+                .get("groups")
+                .and_then(Json::as_array)
+                .unwrap_or_default()
+                .iter()
+                .map(|group| group.as_str().unwrap().to_owned())
+                .collect(),
+            ..SaveShape::new(&text(shape, "name").unwrap(), shape.get("shape").unwrap().clone())
+        });
+        let options = WriteOptions {
+            chunk_rows: 64,
+            metadata: Some(metadata),
+            key: Some(test_secret("key")),
+            shapes: shapes.collect(),
+            ..WriteOptions::default()
+        };
+        let mut writer = Writer::with_tables(Vec::new(), tables.clone(), &options).unwrap();
+        for (n, table) in rows.iter().enumerate() {
+            if n > 0 {
+                writer.start_table(&tables[n].name).unwrap();
+            }
+            for row in table {
+                writer.write_row(row.clone()).unwrap();
+            }
+        }
+        std::fs::write(fixture("rust-shapes-key.jzm"), writer.finish().unwrap()).unwrap();
+    }
+    let reader = opened(&std::fs::read(fixture("rust-shapes-key.jzm")).unwrap(), OpenOptions::key(test_secret("key"))).unwrap();
+    assert_eq!(reader.shapes().unwrap(), other.shapes().unwrap());
+    assert_eq!(reader.shapes().unwrap().len(), 5);
+    for shape in reader.shapes().unwrap() {
+        let run = |reader: &Reader| reader.saved_shape_json(&shape.name, &ShapeOptions::default()).unwrap();
+        assert_eq!(run(&reader), run(&other), "{}", shape.name);
+    }
+    assert_eq!(reader.tables(), other.tables());
+    assert_eq!(reader.metadata(), other.metadata());
     assert_eq!(reader.verify().unwrap().unused_bytes, 0);
 }

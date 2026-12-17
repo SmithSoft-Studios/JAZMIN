@@ -1041,6 +1041,7 @@ public class InteropTests
     [Theory]
     [InlineData("js-shapes-key.jzm")]
     [InlineData("js-shapes-access.jzm")]
+    [InlineData("rust-shapes-key.jzm")] // written by the Rust core (rust/jazmin, tests/writer.rs)
     public void ReadsSavedShapesWrittenByJavaScript(string file) => AssertSavedShapes(file, null);
 
     /// <summary>The tables fixtures with the saved shapes; in the shared one, Sally's key also sees the file group 'finance'.</summary>
