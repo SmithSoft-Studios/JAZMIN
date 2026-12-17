@@ -38,7 +38,8 @@ use std::io::BufWriter;
 use std::time::Instant;
 
 use jazmin::{
-    Access, AccessState, Column, ColumnGroup, Grant, Granted, Index, Json, OpenOptions, Package, Reader, StoreFile, Type, Value, WriteOptions, Writer,
+    Access, AccessState, Column, ColumnGroup, Grant, Granted, Index, Json, OpenOptions, Package, Page, PdfSettings, Reader, StoreFile, Type, Value,
+    WriteOptions, Writer,
 };
 
 fn now_ms() -> i64 {
@@ -69,8 +70,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // With `files` the file is a small document: a page that opens first, and an image (spec 6.8).
         Some("files") => WriteOptions {
             package: Some(Package {
-                entry: Some("index.html".into()),
                 title: Some("People".into()),
+                // Its pages, shown as tabs: the first opens first. PDFs of the document are A4, on their side.
+                pages: vec![Page {
+                    path: "index.html".into(),
+                    title: "Everyone".into(),
+                    ..Page::default()
+                }],
+                pdf: Some(PdfSettings {
+                    format: Some("A4".into()),
+                    landscape: Some(true),
+                    ..PdfSettings::default()
+                }),
+                // The image is the document's own: viewers keep it out of their lists of files.
+                files: vec!["img/".into()],
+                ..Package::default()
             }),
             ..WriteOptions::default()
         },
@@ -207,6 +221,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("read back: {} rows, checked by {}", table.row_count(), verified.checked_by.name());
     for file in reader.files()? {
         println!("stores {} ({}, {} bytes)", file.path, file.media_type, file.size);
+    }
+    if let Some(package) = reader.package()? {
+        let mut settings = String::new();
+        for (name, _) in package.as_object().unwrap_or_default() {
+            settings.push_str(if settings.is_empty() { "" } else { ", " });
+            settings.push_str(name);
+        }
+        println!("a document with: {settings}");
     }
     if !table.indexes().is_empty() {
         let started = Instant::now();

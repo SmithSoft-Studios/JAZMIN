@@ -75,6 +75,20 @@ its releases are under "Python package" headings.
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
   is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
   Python release yet. No file-format change.
+- **Rust core: the settings of a document are written** (#337; spec 6.8). `Package` has, besides `entry` and
+  `title`: `allowed_origins`, `allow_wasm`, `online` (`Online::Required` or `Optional`), `pdf` (`PdfSettings`:
+  format, landscape, margin, scale, print_background, prefer_css_page_size), `pages` (`Page`: path, title,
+  online, table, pdf, actions) and `files`, the document's own files. `StoreFile.pdf` gives a file page
+  settings for its PDFs, stored as its `pdf` action. The rules are those of the JavaScript and .NET writers:
+  an origin is https with nothing after the host and port, `online` needs an origin, a page is a stored file
+  listed once with a title, its table is one of the file's, the entry is one of the pages (the first when not
+  given), and an own file or folder is stored. An origin is checked without a URL library, more narrowly than a
+  browser would: a host name in lower case or an IPv4 address (TASKS H-47 (8)). `spec/fixtures/rust-document-key.jzm`
+  holds the files, actions and page settings of `js-document-key.jzm`: the JavaScript and .NET tests read it, the
+  suite's cases on a document include it in all four implementations (710 cases, as before), and CI writes it
+  again in each run. Measured, 200,000 rows, five runs: 264 to 273 ms and 6.7 to 6.9 MB
+  with no files, 269 to 279 ms and 6.7 to 6.9 MB as a document (269 to 274 ms and 271 to 276 ms before). Not written yet: `edit`, `keyService`, `masks`, saved shapes, locks, embedded
+  files in shared files. Not in the Python package yet. No file-format change.
 - **Python package: embedded files are written** (#337; spec 6.8). `Writer.add_file(path, content)` stores
   bytes, a bytearray or text (as UTF-8), and `Writer.add_file(path, file="on-disk.bin")` a file from disk, read
   a block at a time; `type`, `groups` and `actions` as the other libraries have them. `jazmin.write` takes

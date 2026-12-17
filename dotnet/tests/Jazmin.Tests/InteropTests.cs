@@ -394,6 +394,14 @@ public class InteropTests
     [Fact]
     public void ReadsADocumentsFileActionsWrittenByJavaScript() => AssertDocument(Path.Combine(Dir, "js-document-key.jzm"));
 
+    /// <summary>The same document written by the Rust core (rust/jazmin, tests/writer.rs).</summary>
+    [Fact]
+    public void ReadsADocumentsFileActionsWrittenByTheRustCore()
+    {
+        AssertDocument(Path.Combine(Dir, "rust-document-key.jzm"));
+        AssertMatchesDataset("rust-document-key.jzm");
+    }
+
     /// <summary>Every fixture's reader features (spec 3.2): compact indexes and nested columns, by both libraries; none for the rest.</summary>
     [Fact]
     public void ReaderFeatures_AreWhatEachFixtureNeeds()
