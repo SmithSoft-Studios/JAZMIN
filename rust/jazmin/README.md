@@ -7,8 +7,8 @@ for tables of data. This crate is the shared core for the languages that come af
 **Version 0.1 reads files with no key, files encrypted with a key or a password, and files shared with access
 keys.** It writes files with no key, files encrypted with a key or a password, and files shared with access
 keys, keys that expire and online keys among them: one table or several, lists and objects, indexes and a sort
-order, embedded files and saved export shapes ([Writing](#writing)); masked columns, locks, appends and
-changes are not written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
+order, embedded files with their locks and saved export shapes ([Writing](#writing)); masked columns,
+appends and changes are not written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
 placeholder that holds the name.
 
 ## What it passes
@@ -326,6 +326,33 @@ stored once. Every key that sees a saved shape must see every column the shape u
 a key that sees it is refused (`Error::Validation`, with the shape, the key's id and label, and the column),
 when the writer is made for what is certain then, and by `finish` once the partitions the file has are known.
 
+**Locked files** (spec 6.8.1): in a shared file, a stored file may also need a password, an unlock token from
+your key service, or both, before a key that sees it can read it.
+
+```rust
+use jazmin::{generate_file_unlock_token, FileLock, Package, StoreFile};
+
+let token = generate_file_unlock_token()?;                      // "jzf1-...": keep it, give it out from your key service
+let options = WriteOptions {
+    locks: vec![
+        FileLock { password: Some("long passphrase".into()), ..FileLock::new("contracts") },
+        FileLock { unlock_token: Some(token.clone()), ..FileLock::new("payroll") },
+    ],
+    package: Some(Package { key_service: Some("https://keys.example.com/jazmin".into()), ..Package::default() }),
+    ..options
+};
+writer.add_file(&StoreFile { path: "pay/slips.pdf".into(), lock: Some("payroll".into()), ..StoreFile::default() }, &bytes)?;
+```
+
+- A key that sees a locked file lists it with its lock, and reads it after `Reader::unlock`. The owner key opens
+  every lock. One lock may cover several files.
+- An online lock's secret is not in the file: only its token opens it, so it cannot be guessed from the file.
+  A password lock can be guessed offline by whoever has the file and a key that sees what it locks, as fast as
+  PBKDF2 allows (`iterations`, 600,000 by default): give a long password. Write the file again with the same
+  token and the tokens you gave out still open it.
+- `key_service` (of a lock, else `Package::key_service`) is where viewers ask for the token (spec 6.8.2).
+- Locks are refused in a file that is not shared: its one key or password would open them all.
+
 What such a file holds (spec 7.6.3 to 7.6.5): two random secrets of its own, from which the key of every
 partition and of every column group is derived; each chunk in a part for each column group, encrypted with a
 key made from its partition's and its group's; a key slot for the owner and one for each grant, sealed with
@@ -432,8 +459,9 @@ writer.add_file_from(&logo, &mut std::fs::File::open("logo.png")?)?;
   the table it is about. An origin is `https://` and a host in lower case (or an IPv4 address), with a port
   when it is not 443 and nothing after it; `online` needs at least one. What does not need the stored files
   is checked by `Writer::new`, the rest (paths that must be stored) by `finish`.
-- Not yet (TASKS H-47): what a document may change (`edit`), its key service and how masked columns are
-  shown (with locks and masked columns, which are not written either), and a page of a file group's own.
+- `key_service` is the owner's key service for the file's online locks (below).
+- Not yet (TASKS H-47): what a document may change (`edit`) and how masked columns are shown (with masked
+  columns, which are not written either), and a page of a file group's own.
 
 **Saved export shapes** (spec 6.8, 10.4): a file may keep export shapes by name, for viewers and tools to offer
 and for `Reader::saved_shape_json` and `saved_shape_xml` to run.
@@ -470,8 +498,9 @@ four test access keys: Carol's an online key that expires, Erin's one that expir
 (the embedded files and settings of `js-files-key.jzm`), `rust-document-key.jzm` (the files, their actions
 and the page settings of `js-document-key.jzm`), `rust-shapes-key.jzm` (two tables and the saved shapes of
 `saved-shapes.json`), `rust-files-access.jzm` (the files of `js-files-access.jzm` shared with the test keys,
-Bob's key also given the file group `template`) and `rust-shapes-access.jzm` (the shapes shared, Sally's key also
-given the group `finance`) are written by this
+Bob's key also given the file group `template`), `rust-shapes-access.jzm` (the shapes shared, Sally's key also
+given the group `finance`) and `rust-locks-access.jzm` (the locked files of `js-locks-access.jzm`, with its
+unlock tokens) are written by this
 crate's tests (`JAZMIN_WRITE_FIXTURES=1 cargo test --test writer`) and read by theirs, and by the conformance
 suite in all four.
 

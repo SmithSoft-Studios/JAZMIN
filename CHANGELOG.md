@@ -75,6 +75,14 @@ its releases are under "Python package" headings.
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
   is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
   Python release yet. No file-format change.
+- **Rust core: locked stored files** (#337; spec 6.8.1, 6.8.2). In a file shared with access keys, a stored file
+  may need a password, an unlock token from the owner's key service, or both, before a key that sees it reads
+  it: `WriteOptions::locks` (`FileLock`), `StoreFile::lock`, and `generate_file_unlock_token` for the token
+  (`jzf1-...`) of an online lock. The owner directory keeps every lock's key (and an online lock's secret), so
+  the owner opens every lock; a file with locks names the writer feature `file-locks`. `Package::key_service`
+  is the owner's key service for the file's online locks. New fixture `rust-locks-access.jzm` (the locked
+  files of `js-locks-access.jzm`, with its tokens), which the JavaScript and .NET libraries and the suite's
+  lock cases read. No file-format change.
 - **Rust core: embedded files, document settings and saved shapes in a shared file** (#337; spec 6.8, 7.6).
   A file shared with access keys now takes `Writer::add_file`, `package` and `shapes`, which were refused. Each
   file group has its own directory, encrypted with a secret that only keys seeing the group are given in their
