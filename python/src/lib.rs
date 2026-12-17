@@ -925,16 +925,7 @@ fn open(
         _ => AccessState::Default,
     };
     let now = match now {
-        Some(now) if !now.is_none() => {
-            let datetime = py.import("datetime")?;
-            if !now.is_instance(&datetime.getattr("datetime")?)? || now.call_method0("utcoffset")?.is_none() {
-                return Err(PyTypeError::new_err("now is a datetime with a time zone (for example tzinfo=timezone.utc)"));
-            }
-            let utc = datetime.getattr("timezone")?.getattr("utc")?;
-            let since = now.sub(datetime.getattr("datetime")?.call1((1970, 1, 1, 0, 0, 0, 0, utc))?)?;
-            let part = |name: &str| since.getattr(name)?.extract::<i64>();
-            Some(part("days")? * 86_400_000 + part("seconds")? * 1000 + part("microseconds")? / 1000)
-        }
+        Some(now) if !now.is_none() => Some(moment_of(now, "now")?),
         _ => None,
     };
     let options = OpenOptions {
@@ -1246,10 +1237,25 @@ fn granted_of(given: Option<Bound<'_, PyAny>>, values: bool, unfit: &dyn Fn() ->
     Ok(Granted::Named(names))
 }
 
+/// A moment from a datetime with a time zone, in milliseconds since 1970 UTC: microseconds are left off.
+fn moment_of(given: &Bound<'_, PyAny>, what: &str) -> PyResult<i64> {
+    let datetime = given.py().import("datetime")?;
+    if !given.is_instance(&datetime.getattr("datetime")?)? || given.call_method0("utcoffset")?.is_none() {
+        return Err(PyTypeError::new_err(format!(
+            "{what} is a datetime with a time zone (for example tzinfo=timezone.utc)"
+        )));
+    }
+    let utc = datetime.getattr("timezone")?.getattr("utc")?;
+    let since = given.sub(datetime.getattr("datetime")?.call1((1970, 1, 1, 0, 0, 0, 0, utc))?)?;
+    let part = |name: &str| since.getattr(name)?.extract::<i64>();
+    Ok(part("days")? * 86_400_000 + part("seconds")? * 1000 + part("microseconds")? / 1000)
+}
+
 /// What makes a file shared: a dict with `partition_by`, `column_groups` and `grants`, each when wanted.
 fn access_of(given: &Bound<'_, PyAny>) -> PyResult<Access> {
     let unfit = || PyTypeError::new_err("access is a dict, for example {'partition_by': 'country', 'grants': [{'key': 'jza1-...', 'rows': ['ZA']}]}");
     let a_grant = || PyTypeError::new_err("A grant is a dict, for example {'key': 'jza1-...', 'rows': ['ZA'], 'columns': '*', 'label': 'Thandi'}");
+    let a_token = || PyTypeError::new_err("A grant's unlock_token is text: 'jzu1-...', from jazmin.generate_unlock_token()");
     let given = given.cast::<PyDict>().map_err(|_| unfit())?;
     let mut access = Access::default();
     for (member, value) in given.iter() {
@@ -1268,6 +1274,7 @@ fn access_of(given: &Bound<'_, PyAny>) -> PyResult<Access> {
                     let grant = grant?;
                     let grant = grant.cast::<PyDict>().map_err(|_| a_grant())?;
                     let (mut key, mut label) = (None, None);
+                    let (mut expires, mut unlock_token) = (None, None);
                     let (mut rows, mut columns) = (None, None);
                     for (member, value) in grant.iter() {
                         let member = member.cast::<PyString>().map_err(|_| a_grant())?.to_cow()?.into_owned();
@@ -1275,9 +1282,17 @@ fn access_of(given: &Bound<'_, PyAny>) -> PyResult<Access> {
                             "key" => key = Some(value.cast::<PyString>().map_err(|_| a_grant())?.to_cow()?.into_owned()),
                             "label" if value.is_none() => {}
                             "label" => label = Some(value.cast::<PyString>().map_err(|_| a_grant())?.to_cow()?.into_owned()),
+                            "expires" if value.is_none() => {}
+                            "expires" => expires = Some(moment_of(&value, "A grant's expires")?),
+                            "unlock_token" if value.is_none() => {}
+                            "unlock_token" => unlock_token = Some(value.cast::<PyString>().map_err(|_| a_token())?.to_cow()?.into_owned()),
                             "rows" => rows = Some(value),
                             "columns" => columns = Some(value),
-                            other => return Err(invalid(format!("A grant has its key, rows, columns and label: '{other}' is not known"))),
+                            other => {
+                                return Err(invalid(format!(
+                                    "A grant has its key, rows, columns, label, expires and unlock_token: '{other}' is not known"
+                                )))
+                            }
                         }
                     }
                     let rows_unfit = || PyTypeError::new_err("A grant's rows are '*' or a list of partitions: ['ZA', 'NA']");
@@ -1287,7 +1302,8 @@ fn access_of(given: &Bound<'_, PyAny>) -> PyResult<Access> {
                         rows: granted_of(rows, true, &rows_unfit)?,
                         columns: granted_of(columns, false, &columns_unfit)?,
                         label,
-                        ..Grant::default()
+                        expires,
+                        unlock_token,
                     });
                 }
             }
@@ -1931,6 +1947,13 @@ fn generate_access_key(owner_key: &str) -> PyResult<String> {
     core::generate_access_key(owner_key).map_err(raise)
 }
 
+/// A new unlock token, as text: `jzu1-...`. A grant written with it is an online grant: its key opens the file
+/// only together with the token, which you keep and give out.
+#[pyfunction]
+fn generate_unlock_token() -> PyResult<String> {
+    core::generate_unlock_token().map_err(raise)
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
@@ -1950,5 +1973,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(write, m)?)?;
     m.add_function(wrap_pyfunction!(generate_key, m)?)?;
     m.add_function(wrap_pyfunction!(generate_access_key, m)?)?;
+    m.add_function(wrap_pyfunction!(generate_unlock_token, m)?)?;
     Ok(())
 }

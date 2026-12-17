@@ -191,9 +191,15 @@ with tempfile.TemporaryDirectory() as folder:
     owner = jazmin.generate_key()
     thandi = jazmin.generate_access_key(owner)  # "jza1-...": for Thandi
     access = {"partition_by": "name", "column_groups": {"money": ["paid"]}, "grants": [{"key": thandi, "rows": ["Thandi"], "columns": ["*"]}]}
+    # A second key that expires and is an online key: it opens the file only together with its unlock token.
+    sipho, token = jazmin.generate_access_key(owner), jazmin.generate_unlock_token()
+    access["grants"].append({"key": sipho, "rows": ["Sipho"], "expires": datetime(2099, 1, 1, tzinfo=timezone.utc), "unlock_token": token})
     jazmin.write(Path(folder) / "shared.jzm", columns[:4], payments, key=owner, access=access)
     with jazmin.open(Path(folder) / "shared.jzm", key=owner) as all_of_it, jazmin.open(Path(folder) / "shared.jzm", key=thandi) as hers:
         print("   shared: the owner reads", len(list(all_of_it)), "rows; Thandi's key reads", list(hers))
+    # access_state=False keeps no record of the key's use: by default a key that expires leaves one in your own folder.
+    with jazmin.open(Path(folder) / "shared.jzm", key=sipho, unlock_token=token, access_state=False) as his:
+        print("   shared: Sipho's online key, with its token, reads", len(list(his)), "row")
     # Indexes, and the order the rows come in: a filter then reads only the rows it is after.
     with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
         jazmin.write(Path(folder) / "indexed.jzm", reader.columns, reader, indexes=[("country", "sorted"), ("name", "trigram")], sorted_by=["id"])

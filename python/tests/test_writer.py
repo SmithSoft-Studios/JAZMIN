@@ -965,5 +965,103 @@ class Shared(Folder):
             jazmin.open(self.path, key=bob, access_state=False)
 
 
+class Limited(Folder):
+    """Grants that expire and online grants (spec 7.7), with the made-up keys of spec/fixtures/keys.json."""
+
+    KEYS = Shared.KEYS
+    COLUMNS = [{"name": "id", "type": "int"}, {"name": "team", "type": "string"}]
+    ROWS = [{"id": i, "team": "red" if i < 5 else "blue"} for i in range(10)]
+
+    def written(self, grants):
+        jazmin.write(self.path, self.COLUMNS, self.ROWS, key=self.KEYS["key"], access={"partition_by": "team", "grants": grants})
+
+    def rows(self, key, **given):
+        with jazmin.open(self.path, key=key, access_state=False, **given) as reader:
+            return list(reader)
+
+    def test_a_key_that_expires_opens_the_file_until_its_time(self):
+        bob, sally, erin = self.KEYS["bob"], self.KEYS["sally"], self.KEYS["erin"]
+        # A time with another offset is the same moment; microseconds are left off.
+        expires = datetime(2099, 1, 1, 2, 0, 0, 999, tzinfo=timezone(timedelta(hours=2)))
+        moment = datetime(2099, 1, 1, tzinfo=timezone.utc)
+        self.written([
+            {"key": bob, "rows": ["red"], "expires": expires},
+            {"key": sally, "expires": None},
+            {"key": erin, "expires": datetime(2020, 1, 1, tzinfo=timezone.utc)},
+        ])
+        self.assertEqual(self.rows(bob), self.ROWS[:5])
+        self.assertEqual(self.rows(bob, now=moment), self.ROWS[:5])
+        for late in [moment + timedelta(milliseconds=1), datetime(2150, 6, 1, tzinfo=timezone.utc)]:
+            with self.assertRaises(jazmin.JazminAccessExpiredError):
+                self.rows(bob, now=late)
+        with self.assertRaises(jazmin.JazminAccessExpiredError, msg="the clock set back"):
+            self.rows(bob, now=datetime(2000, 1, 1, tzinfo=timezone.utc))
+        # A key with no expiry and the owner are not limited; a grant that had expired is not in the file.
+        self.assertEqual(self.rows(sally, now=datetime(2150, 6, 1, tzinfo=timezone.utc)), self.ROWS)
+        self.assertEqual(self.rows(self.KEYS["key"], now=datetime(2150, 6, 1, tzinfo=timezone.utc)), self.ROWS)
+        with self.assertRaises(jazmin.JazminKeyError):
+            self.rows(erin)
+        self.path.unlink()
+        for wrong in [datetime(2099, 1, 1), 4070908800000, "2099-01-01T00:00:00Z", date(2099, 1, 1)]:
+            with self.assertRaises(TypeError, msg=wrong):
+                self.written([{"key": bob, "expires": wrong}])
+            self.assertFalse(self.path.exists(), wrong)
+
+    def test_an_online_key_opens_the_file_with_its_unlock_token_only(self):
+        bob, carol, sally = self.KEYS["bob"], self.KEYS["carol"], self.KEYS["sally"]
+        token, other = jazmin.generate_unlock_token(), jazmin.generate_unlock_token()
+        self.assertRegex(token, r"^jzu1-[A-Za-z0-9_-]{48}$")
+        self.assertNotEqual(token, other)
+        late = datetime(2099, 1, 1, tzinfo=timezone.utc)
+        self.written([
+            {"key": carol, "rows": ["blue"], "unlock_token": token, "expires": late},
+            {"key": bob, "unlock_token": None},
+            {"key": sally, "unlock_token": other},
+        ])
+        with self.assertRaises(jazmin.JazminUnlockRequiredError):
+            self.rows(carol)
+        self.assertEqual(self.rows(carol, unlock_token=token), self.ROWS[5:])
+        self.assertEqual(self.rows(sally, unlock_token=other), self.ROWS)
+        with self.assertRaises(jazmin.JazminKeyError, msg="another grant's token"):
+            self.rows(carol, unlock_token=other)
+        with self.assertRaises(jazmin.JazminAccessExpiredError):
+            self.rows(carol, unlock_token=token, now=late + timedelta(seconds=1))
+        self.assertEqual(self.rows(bob), self.ROWS)
+        self.assertEqual(self.rows(bob, unlock_token=token), self.ROWS)
+        with jazmin.open(self.path, key=self.KEYS["key"]) as owner:
+            self.assertEqual(owner.verify()["checked_by"], "signature")
+        self.assertNotIn(token.encode(), self.path.read_bytes())
+        self.path.unlink()
+        for error, wrong in [(jazmin.JazminKeyError, ""), (jazmin.JazminKeyError, carol), (jazmin.JazminKeyError, token[:-1]), (TypeError, 5), (TypeError, b"jzu1-")]:
+            with self.assertRaises(error, msg=wrong):
+                self.written([{"key": carol, "unlock_token": wrong}])
+            self.assertFalse(self.path.exists(), wrong)
+
+    def test_the_four_grants_of_the_fixture_read_as_the_file_javascript_wrote(self):
+        tokens = json.loads((FIXTURES.parent / "conformance" / "unlock-tokens.json").read_text(encoding="utf-8"))
+        theirs, mine = tokens["js-access.jzm"]["carol"], jazmin.generate_unlock_token()
+        expiry = datetime(2099, 1, 1, tzinfo=timezone.utc)
+        with jazmin.open(Shared.JS, key=self.KEYS["key"]) as source:
+            columns, rows, metadata = source.columns, list(source), source.metadata
+        access = {
+            "partition_by": "country",
+            "column_groups": {"pii": ["balance", "blob"]},
+            "grants": [
+                {"key": self.KEYS["bob"], "rows": ["ZA"], "columns": ["*"], "label": "Bob"},
+                {"key": self.KEYS["sally"], "rows": ["BW", "NA"], "columns": "*", "label": "Sally"},
+                {"key": self.KEYS["carol"], "columns": ["*"], "label": "Carol", "unlock_token": mine, "expires": expiry},
+                {"key": self.KEYS["erin"], "columns": ["*"], "label": "Erin", "expires": expiry},
+            ],
+        }
+        jazmin.write(self.path, columns, rows, chunk_rows=64, metadata=metadata, key=self.KEYS["key"], access=access)
+        for name in ["bob", "sally", "carol", "erin"]:
+            seen = []
+            for path, token in [(self.path, mine), (Shared.JS, theirs)]:
+                with jazmin.open(path, key=self.KEYS[name], access_state=False, unlock_token=token if name == "carol" else None) as reader:
+                    seen.append((reader.columns, list(reader)))
+            self.assertEqual(seen[0], seen[1], name)
+            self.assertGreater(len(seen[0][1]), 10, name)
+
+
 if __name__ == "__main__":
     unittest.main()

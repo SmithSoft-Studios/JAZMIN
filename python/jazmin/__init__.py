@@ -28,6 +28,7 @@ from ._core import (
     __version__,
     generate_access_key,
     generate_key,
+    generate_unlock_token,
     open,
     write,
 )
@@ -47,6 +48,7 @@ __all__ = [
     "__version__",
     "generate_access_key",
     "generate_key",
+    "generate_unlock_token",
     "open",
     "write",
 ]
