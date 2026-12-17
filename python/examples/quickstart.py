@@ -229,3 +229,13 @@ with tempfile.TemporaryDirectory() as folder:
     with jazmin.open(Path(folder) / "indexed.jzm") as indexed:
         print("   indexes:", indexed.indexes, "sorted by", indexed.sorted_by)
         print("   in NA:", indexed.count({"country": "NA"}), "; with 'son 49' in the name:", [row["id"] for row in indexed.find({"name": {"contains": "son 49"}})][:3])
+
+    print("17. Update a file in its place: a row inserted, one upserted by its key, one set; the metadata merged")
+    done = jazmin.update(Path(folder) / "payments.jzm",
+                         insert=[{"id": 3, "name": "Lerato", "paid": Decimal("15.00")}],
+                         upsert=[(2, "Sipho", Decimal("95.00"), None, [])], key_columns=["id"],
+                         set={"name": "Thandi M."}, where={"id": 1},
+                         metadata={"checked": True})
+    print("   ", done)
+    with jazmin.open(Path(folder) / "payments.jzm") as updated:
+        print("   rows now:", [(row["id"], row["name"], row["paid"]) for row in updated], updated.metadata)

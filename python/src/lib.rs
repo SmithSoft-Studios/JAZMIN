@@ -1797,12 +1797,27 @@ struct Writer {
     current: AtomicUsize,
     /// The rows written to the table rows go to.
     rows: AtomicU64,
+    values: Values,
+}
+
+/// What turns Python values into a table's values, for a writer and an update.
+struct Values {
     decimal: Py<PyAny>,
     datetime: Py<PyAny>,
     epoch: Py<PyAny>,
 }
 
-impl Writer {
+impl Values {
+    fn new(py: Python<'_>) -> PyResult<Values> {
+        let datetime = py.import("datetime")?;
+        let utc = datetime.getattr("timezone")?.getattr("utc")?;
+        Ok(Values {
+            decimal: py.import("decimal")?.getattr("Decimal")?.unbind(),
+            epoch: datetime.getattr("datetime")?.call1((1970, 1, 1, 0, 0, 0, 0, utc))?.unbind(),
+            datetime: datetime.getattr("datetime")?.unbind(),
+        })
+    }
+
     /// A Python value as the value of a column, of a list's item or of an object's field: only the Python type of
     /// its type, and for some a second that loses nothing (an `int` in a float or a decimal column, text of digits
     /// in a decimal column). A list is a list or a tuple; an object is a dict by its fields' names, where a field
@@ -1925,9 +1940,7 @@ impl Writer {
 
     /// A row from Python: a dict by the columns' names (a name left out is null, a name the table has not is
     /// refused), or a list or tuple of values in the order of the columns.
-    fn row(&self, py: Python<'_>, row: &Bound<'_, PyAny>) -> PyResult<Vec<Value>> {
-        let (table, names) = &self.tables[self.current.load(Ordering::Relaxed)];
-        let columns = &table.columns;
+    fn row(&self, py: Python<'_>, columns: &[Column], names: &[Py<PyString>], row: &Bound<'_, PyAny>) -> PyResult<Vec<Value>> {
         let mut values = Vec::with_capacity(columns.len());
         if let Ok(by_name) = row.cast::<PyDict>() {
             let mut found = 0;
@@ -1965,6 +1978,42 @@ impl Writer {
             ));
         }
         Ok(values)
+    }
+
+    /// Rows from Python: a list, tuple or other iterable of rows (see `row`). `what` names them in a message.
+    fn rows(&self, py: Python<'_>, columns: &[Column], names: &[Py<PyString>], rows: &Bound<'_, PyAny>, what: &str) -> PyResult<Vec<Vec<Value>>> {
+        if rows.is_instance_of::<PyDict>() || rows.is_instance_of::<PyString>() || rows.is_instance_of::<PyBytes>() {
+            return Err(PyTypeError::new_err(format!(
+                "{what} is a list of rows: dicts by the columns' names, or tuples"
+            )));
+        }
+        let rows = rows
+            .try_iter()
+            .map_err(|_| PyTypeError::new_err(format!("{what} is a list of rows: dicts by the columns' names, or tuples")))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(self.row(py, columns, names, &row?).map_err(|error| prefixed(py, error, what))?);
+        }
+        Ok(out)
+    }
+}
+
+/// A refused value's error with `what` before its message, of the same type; any other error as it is.
+fn prefixed(py: Python<'_>, error: PyErr, what: &str) -> PyErr {
+    let message = format!("{what}: {}", error.value(py));
+    if error.is_instance_of::<JazminValidationError>(py) {
+        invalid(message)
+    } else if error.is_instance_of::<PyTypeError>(py) {
+        PyTypeError::new_err(message)
+    } else {
+        error
+    }
+}
+
+impl Writer {
+    fn row(&self, py: Python<'_>, row: &Bound<'_, PyAny>) -> PyResult<Vec<Value>> {
+        let (table, names) = &self.tables[self.current.load(Ordering::Relaxed)];
+        self.values.row(py, &table.columns, names, row)
     }
 
     fn write(&self, py: Python<'_>, row: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -2095,8 +2144,6 @@ impl Writer {
                 return Err(raise(error));
             }
         };
-        let datetime = py.import("datetime")?;
-        let utc = datetime.getattr("timezone")?.getattr("utc")?;
         Ok(Writer {
             state: Mutex::new(Writing::Open(Box::new(writer))),
             path,
@@ -2109,9 +2156,7 @@ impl Writer {
                 .collect(),
             current: AtomicUsize::new(0),
             rows: AtomicU64::new(0),
-            decimal: py.import("decimal")?.getattr("Decimal")?.unbind(),
-            epoch: datetime.getattr("datetime")?.call1((1970, 1, 1, 0, 0, 0, 0, utc))?.unbind(),
-            datetime: datetime.getattr("datetime")?.unbind(),
+            values: Values::new(py)?,
         })
     }
 
@@ -2301,6 +2346,201 @@ impl Writer {
         };
         format!("<jazmin.Writer {:?}, {} rows{state}>", self.path, self.row_count())
     }
+}
+
+/// One table's changes from Python: the rows converted with its columns, the filters as the format's.
+#[allow(clippy::too_many_arguments)]
+fn changes_of<'py>(
+    py: Python<'py>,
+    values: &Values,
+    table: &Table,
+    insert: Option<&Bound<'py, PyAny>>,
+    upsert: Option<&Bound<'py, PyAny>>,
+    key_columns: Option<&Bound<'py, PyAny>>,
+    delete: Option<&Bound<'py, PyAny>>,
+    set: Option<&Bound<'py, PyAny>>,
+    set_where: Option<&Bound<'py, PyAny>>,
+) -> PyResult<core::TableChanges> {
+    let given = |value: Option<&Bound<'py, PyAny>>| value.filter(|value| !value.is_none()).cloned();
+    let columns = table.columns();
+    let names: Vec<Py<PyString>> = columns.iter().map(|column| PyString::new(py, &column.name).unbind()).collect();
+    let rows = |value: Option<&Bound<'py, PyAny>>, what: &str| match given(value) {
+        Some(rows) => values.rows(py, columns, &names, &rows, what),
+        None => Ok(Vec::new()),
+    };
+    let filter = |value: Option<&Bound<'py, PyAny>>, what: &str| match given(value) {
+        Some(filter) if filter.is_instance_of::<PyDict>() => filter_json(&filter, 0).map(Some),
+        Some(_) => Err(PyTypeError::new_err(format!(
+            "{what} is a filter: a dict, for example {{'country': 'ZA', 'score': {{'gt': 100}}}}"
+        ))),
+        None => Ok(None),
+    };
+    let mut changes = core::TableChanges {
+        insert: rows(insert, "insert")?,
+        upsert: rows(upsert, "upsert")?,
+        delete: filter(delete, "delete")?,
+        set_where: filter(set_where, "where")?,
+        ..core::TableChanges::default()
+    };
+    if let Some(key_columns) = given(key_columns) {
+        changes.key_columns = names_of(&key_columns, &|| PyTypeError::new_err("key_columns is a list of column names"))?;
+    }
+    if let Some(set) = given(set) {
+        let set = set
+            .cast::<PyDict>()
+            .map_err(|_| PyTypeError::new_err("set is a dict of the values to set by column name, for example {'active': False}"))?;
+        for (name, value) in set.iter() {
+            let name = name
+                .cast::<PyString>()
+                .map_err(|_| PyTypeError::new_err("set: a column's name is text"))?
+                .to_cow()?
+                .into_owned();
+            let column = columns
+                .iter()
+                .find(|column| column.name == name)
+                .ok_or_else(|| invalid(format!("set: the table has no column '{name}'")))?;
+            let value = values
+                .value(py, column, &value, &Place::Column(&name))
+                .map_err(|error| prefixed(py, error, "set"))?;
+            changes.set.push((name, value));
+        }
+    }
+    Ok(changes)
+}
+
+/// Changes the rows and metadata of a file and writes it again in its place (spec 11.1), and gives what was done:
+/// `row_count`, `inserted`, `updated` and `deleted` of its first table, and with `tables` a dict of the same for
+/// each table named there.
+///
+/// `insert` rows are added after the others (in a sorted table, at their place); `upsert` rows replace the row with
+/// the same values in `key_columns`, or are added; `delete` is a filter of the rows to delete; `set` is a dict of
+/// values set in the rows the filter `where` matches (`{}` for every row). Rows are dicts by the columns' names, or
+/// tuples, as `write` takes them. `tables` gives other tables' changes by name, each a dict of the same.
+/// `metadata` is merged into the file's. A file with a key or a password needs it, and is written again with it.
+///
+/// The new version is written beside the file and takes its place only when complete: if anything fails, the file
+/// is as it was. Not yet: files shared with access keys, files with stored files, document settings or saved
+/// shapes, and changes to tables, indexes or the sort order.
+#[pyfunction]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None))]
+#[allow(clippy::too_many_arguments)]
+fn update<'py>(
+    py: Python<'py>,
+    file: &Bound<'py, PyAny>,
+    insert: Option<&Bound<'py, PyAny>>,
+    upsert: Option<&Bound<'py, PyAny>>,
+    key_columns: Option<&Bound<'py, PyAny>>,
+    delete: Option<&Bound<'py, PyAny>>,
+    set: Option<&Bound<'py, PyAny>>,
+    r#where: Option<&Bound<'py, PyAny>>,
+    tables: Option<&Bound<'py, PyAny>>,
+    metadata: Option<&Bound<'py, PyAny>>,
+    key: Option<String>,
+    password: Option<String>,
+    codec: Option<&str>,
+    level: Option<u8>,
+    chunk_rows: Option<usize>,
+    chunk_bytes: Option<usize>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let path: PathBuf = file
+        .extract()
+        .map_err(|_| PyTypeError::new_err("update takes the path of a file (str or os.PathLike)"))?;
+    let codec = match codec {
+        None => None,
+        Some("deflate") => Some(Codec::Deflate),
+        Some("none") => Some(Codec::None),
+        Some(other) => return Err(invalid(format!("'{other}' is not a codec this version writes: deflate or none"))),
+    };
+    let metadata = match metadata.filter(|metadata| !metadata.is_none()) {
+        Some(metadata) if metadata.is_instance_of::<PyDict>() => Some(json_of(metadata, 0).map_err(|why| invalid(format!("The metadata: {why}")))?),
+        Some(_) => return Err(PyTypeError::new_err("metadata is a dict of members, merged into the file's")),
+        None => None,
+    };
+    let opened = py.detach(|| core::Updating::open(&path, key.as_deref(), password.as_deref())).map_err(raise)?;
+    let values = Values::new(py)?;
+    let first = &opened.tables()[0];
+    let mut changes = Vec::new();
+    let top = [insert, upsert, key_columns, delete, set, r#where];
+    if top.iter().any(|given| given.is_some_and(|given| !given.is_none())) {
+        changes.push((
+            first.name().to_owned(),
+            changes_of(py, &values, first, insert, upsert, key_columns, delete, set, r#where)?,
+        ));
+    }
+    let mut named = Vec::new();
+    if let Some(tables) = tables.filter(|tables| !tables.is_none()) {
+        let unfit = || PyTypeError::new_err("tables is a dict of each table's changes by its name: {'countries': {'insert': [...]}}");
+        for (name, given) in tables.cast::<PyDict>().map_err(|_| unfit())?.iter() {
+            let name = name.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+            let table = opened
+                .tables()
+                .iter()
+                .find(|table| table.name() == name)
+                .ok_or_else(|| invalid(format!("tables: the file has no table '{name}'")))?;
+            if !changes.is_empty() && table.name() == first.name() {
+                return Err(invalid(format!(
+                    "tables: give table '{name}''s changes either in tables or with the other arguments, not both"
+                )));
+            }
+            let given = given.cast::<PyDict>().map_err(|_| unfit())?;
+            let mut parts: [Option<Bound<'py, PyAny>>; 6] = Default::default();
+            for (member, value) in given.iter() {
+                let member = member.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+                let at = ["insert", "upsert", "key_columns", "delete", "set", "where"]
+                    .iter()
+                    .position(|known| *known == member)
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "tables: '{member}' is not a change this version makes: insert, upsert, key_columns, delete, set, where"
+                        ))
+                    })?;
+                parts[at] = Some(value);
+            }
+            let [insert, upsert, key_columns, delete, set, set_where] = &parts;
+            let place = format!("tables: '{name}'");
+            let table_changes = changes_of(
+                py,
+                &values,
+                table,
+                insert.as_ref(),
+                upsert.as_ref(),
+                key_columns.as_ref(),
+                delete.as_ref(),
+                set.as_ref(),
+                set_where.as_ref(),
+            )
+            .map_err(|error| prefixed(py, error, &place))?;
+            changes.push((name.clone(), table_changes));
+            named.push(name);
+        }
+    }
+    let update = core::Update {
+        tables: changes,
+        metadata,
+        codec,
+        level,
+        chunk_rows,
+        chunk_bytes,
+        ..core::Update::default()
+    };
+    let done = py.detach(|| opened.apply(&update)).map_err(raise)?;
+    let counts = |updated: &core::Updated| -> PyResult<Bound<'py, PyDict>> {
+        let out = PyDict::new(py);
+        out.set_item("row_count", updated.row_count)?;
+        out.set_item("inserted", updated.inserted)?;
+        out.set_item("updated", updated.updated)?;
+        out.set_item("deleted", updated.deleted)?;
+        Ok(out)
+    };
+    let out = counts(&done[0].1)?;
+    if tables.is_some_and(|tables| !tables.is_none()) {
+        let by_name = PyDict::new(py);
+        for (name, updated) in done.iter().filter(|(name, _)| named.contains(name)) {
+            by_name.set_item(name, counts(updated)?)?;
+        }
+        out.set_item("tables", by_name)?;
+    }
+    Ok(out)
 }
 
 /// Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`. With
@@ -2499,6 +2739,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Writer>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;
+    m.add_function(wrap_pyfunction!(update, m)?)?;
     m.add_function(wrap_pyfunction!(generate_key, m)?)?;
     m.add_function(wrap_pyfunction!(generate_access_key, m)?)?;
     m.add_function(wrap_pyfunction!(generate_unlock_token, m)?)?;

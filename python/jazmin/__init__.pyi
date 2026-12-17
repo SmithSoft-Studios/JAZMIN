@@ -1,7 +1,7 @@
 import os
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime
-from typing import Any, Literal, Optional, Union, final
+from typing import Any, Literal, Optional, TypedDict, Union, final
 
 __version__: str
 __all__ = [
@@ -258,6 +258,48 @@ def write(
     `default`, `table`, `groups`), checked against the tables before anything is written. With
     `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
     row is refused, or the rows fail, no file is left."""
+
+class _Updated(TypedDict):
+    row_count: int
+    inserted: int
+    updated: int
+    deleted: int
+
+class _UpdateResult(_Updated, total=False):
+    tables: dict[str, _Updated]
+
+def update(
+    file: Union[str, "os.PathLike[str]"],
+    *,
+    insert: Optional[Iterable[_RowToWrite]] = None,
+    upsert: Optional[Iterable[_RowToWrite]] = None,
+    key_columns: Optional[Iterable[str]] = None,
+    delete: Optional[_Filter] = None,
+    set: Optional[dict[str, Any]] = None,
+    where: Optional[_Filter] = None,
+    tables: Optional[dict[str, dict[str, Any]]] = None,
+    metadata: Optional[dict[str, Any]] = None,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    codec: Optional[Literal["deflate", "none"]] = None,
+    level: Optional[int] = None,
+    chunk_rows: Optional[int] = None,
+    chunk_bytes: Optional[int] = None,
+) -> _UpdateResult:
+    """Changes the rows and metadata of a file and writes it again in its place (spec 11.1), and gives what was
+    done: `row_count`, `inserted`, `updated` and `deleted` of its first table, and with `tables` a dict of the
+    same for each table named there.
+
+    `insert` rows are added after the others (in a sorted table, at their place); `upsert` rows replace the row
+    with the same values in `key_columns`, or are added; `delete` is a filter of the rows to delete; `set` is a
+    dict of values set in the rows the filter `where` matches (`{}` for every row). Rows are dicts by the
+    columns' names, or tuples, as `write` takes them. `tables` gives other tables' changes by name, each a dict
+    of the same. `metadata` is merged into the file's. A file with a key or a password needs it, and is written
+    again with it.
+
+    The new version is written beside the file and takes its place only when complete: if anything fails, the
+    file is as it was. Not yet: files shared with access keys, files with stored files, document settings or
+    saved shapes, and changes to tables, indexes or the sort order."""
 
 def generate_key() -> str:
     """A new key for a file, as text: `jzk1-...`. Whoever has it reads the files written with it: keep it as a

@@ -6422,7 +6422,31 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
 - Not yet: text orders that ignore case or read numbers
   (`nocase`, `natural`), links between tables, appends, and rows straight from pandas or Arrow.
 
-### 27.8 Good to know
+### 27.8 Updating a file
+
+Not in a release yet. `jazmin.update` changes a file's rows and metadata and writes it again in its place, as
+`update()` does in JavaScript (section 11), with the same results:
+
+```python
+done = jazmin.update("people.jzm",
+                     insert=[{"id": 9000, "name": "Lerato"}],
+                     upsert=[{"id": 20, "name": "Thandi"}], key_columns=["id"],
+                     delete={"country": "NA"},
+                     set={"active": False}, where={"id": {"lt": 10}},
+                     metadata={"version": 2})
+# {'row_count': ..., 'inserted': ..., 'updated': ..., 'deleted': ...}
+```
+
+- The names are JavaScript's in Python's spelling: `key_columns` for `keyColumns`; the counts are `row_count`,
+  `inserted`, `updated` and `deleted`. Rows are dicts or tuples, as `jazmin.write` takes them.
+- The changes are for the first table; `tables={"countries": {...}}` gives other tables' changes, and the result
+  then has each one's counts under `tables`.
+- A file with a key or a password needs it, and is written again with it. If anything fails, the file is as it
+  was.
+- Not yet: files shared with access keys, files with stored files, document settings or saved shapes, and
+  changes to tables, indexes or the sort order. Use the JavaScript or .NET library for those.
+
+### 27.9 Good to know
 
 - **Threads:** one reader can be used from several threads; reading does not hold Python's lock. A writer is for
   one thread at a time.

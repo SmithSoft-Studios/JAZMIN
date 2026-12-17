@@ -17,7 +17,8 @@ file's statistics and indexes say may hold its rows.
 
 **It writes** (not in a release yet): a file of one table or several, lists and objects included, from rows that
 are dicts or tuples, with indexes and a sort order when asked, and encrypted with a key or a password when one
-is given, or shared with access keys that each open some of its rows and columns ([Writing](#writing)).
+is given, or shared with access keys that each open some of its rows and columns ([Writing](#writing)). It
+updates a file in its place: rows inserted, upserted, deleted and set ([Updating](#updating)).
 
 ## Install
 
@@ -408,6 +409,45 @@ without them in the same runs; the file, 4.84 MB, is the size of the one the cor
 JavaScript library gets the same rows from it as from the JavaScript writer's for 15 filters. The memory of
 indexes grows with the rows (TASKS H-42).
 
+### Updating
+
+`jazmin.update` changes a file's rows and metadata and writes it again in its place (spec 11.1), as the
+JavaScript library's `update` does (not in a release yet):
+
+```python
+done = jazmin.update(
+    "people.jzm",
+    insert=[{"id": 9000, "name": "Lerato"}],                   # added after the others
+    upsert=[{"id": 20, "name": "Thandi"}], key_columns=["id"],  # replaces the row with id 20, or is added
+    delete={"country": "NA"},                                  # a filter of the rows to delete
+    set={"active": False}, where={"id": {"lt": 10}},           # set in the rows the filter matches
+    metadata={"version": 2},                                   # merged into the file's
+)
+# {'row_count': 404, 'inserted': 1, 'updated': 10, 'deleted': 99}
+```
+
+- Rows are dicts by the columns' names, or tuples, as `write` takes them. An upserted row takes the place of the
+  first row with its key; later rows with that key go. Keys compare by value: `-0.0` is `0.0`, and decimals
+  compare by value. `where={}` sets the values in every row.
+- These changes are for the file's first table. `tables={"countries": {"insert": [...], "delete": {...}}}` gives
+  other tables' changes by name (the same names: `insert`, `upsert`, `key_columns`, `delete`, `set`,
+  `where`). The result then has `tables`, the counts of each table named there.
+- In a sorted table, inserted and upserted rows go to their place in the order, and so do rows whose sort columns
+  `set` changes (at most 25,000 of them).
+- Indexes, the sort order, column descriptions and metadata carry over. A file with a key or a password needs it
+  (`key=` or `password=`), and is written again with it.
+- The new version is written beside the file, flushed to disk, and takes its place only when complete: if a row
+  is refused or anything fails, the file is as it was and nothing is left beside it. Python's lock is released
+  while the file is read and written.
+- Not yet: files shared with access keys, files with stored files, document settings or saved shapes, tables with
+  text orders that ignore case or read numbers (each refused, with the file left as it was: TASKS H-48),
+  changes to tables, indexes or the sort order, and appends.
+
+Measured (in Docker on one machine, five runs, a new process each): 200,000 rows of 9 columns, with the rows of NA
+deleted, a column set in 20,000 rows, 1,000 rows upserted and 1,000 inserted, all made in Python: 413 to 424 ms, with
+21.8 to 21.9 MB of memory (11.7 MB is Python with the package loaded). The same update from Rust, in the same session,
+343 to 353 ms; the JavaScript library, 1.3 to 1.9 s and 188 to 190 MB.
+
 ### Errors
 
 | Exception | When |
@@ -421,7 +461,7 @@ indexes grows with the rows (TASKS H-42).
 | `jazmin.JazminUnsupportedError` | A part of a file this version does not read yet |
 | `OSError` (`FileNotFoundError`, ...) | The file could not be read from disk |
 | `ValueError` | The reader was used after `close()` |
-| `TypeError` | A filter that is not a dict, or a value in it that a filter cannot hold |
+| `TypeError` | A filter that is not a dict, or a value in it that a filter cannot hold; in `update`, changes of the wrong kind (rows that are not a list, `set` that is not a dict) |
 
 All the `Jazmin...Error` classes are `jazmin.JazminError`.
 

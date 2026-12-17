@@ -7,6 +7,14 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Python: `jazmin.update`** (#337; spec 11.1). Changes a file's rows and metadata and writes it again in its
+  place, as the JavaScript library's `update` does: `insert`, `upsert` with `key_columns`, `delete` (a filter),
+  `set` with `where`, and `metadata`, for the first table, and `tables` for others by name. Gives the counts
+  (`row_count`, `inserted`, `updated`, `deleted`). Rows are dicts or tuples, as `write` takes them. A file
+  with a key or a password is written again with it. The test makes `rust-update-tables.jzm` from
+  `js-tables.jzm` and `update-changes.json` and compares every table. The Rust core's new `Updating` opens the
+  file once, then applies the changes (a password's key is derived once). Refuses the files the core refuses
+  (TASKS H-48). 200,000 rows: 413 to 424 ms and 21.9 MB. No file-format change.
 - **Rust core: updates** (#337; spec 11.1). `jazmin::update(path, &Update)` changes a file's rows and metadata and
   writes it again in its place: for each table, rows inserted, upserted by key columns (an upserted row takes the
   place of the row with its key; later rows with that key go), deleted by a filter, and columns set in the rows a
