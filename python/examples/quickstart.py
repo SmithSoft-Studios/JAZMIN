@@ -239,3 +239,11 @@ with tempfile.TemporaryDirectory() as folder:
     print("   ", done)
     with jazmin.open(Path(folder) / "payments.jzm") as updated:
         print("   rows now:", [(row["id"], row["name"], row["paid"]) for row in updated], updated.metadata)
+
+    print("18. Append to it: a row added and one deleted, without writing the file again")
+    done = jazmin.append(Path(folder) / "payments.jzm",
+                         insert=[{"id": 4, "name": "Naledi", "paid": Decimal("42.00")}],
+                         delete={"id": 3})
+    print("   ", done)
+    with jazmin.open(Path(folder) / "payments.jzm") as appended:
+        print("   rows now:", [(row["id"], row["name"], row["paid"]) for row in appended])

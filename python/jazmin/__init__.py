@@ -11,6 +11,7 @@ tables of data.
                  [{"id": 1, "name": "Thandi"}, {"id": 2, "name": None}])
 
     jazmin.update("people.jzm", insert=[{"id": 3, "name": "Sipho"}], delete={"id": 2})
+    jazmin.append("people.jzm", insert=[{"id": 4, "name": "Lerato"}])
 
 The work is done by the same Rust core as the other new languages (https://jazmin.smithsoft.co.za/).
 """
@@ -28,6 +29,7 @@ from ._core import (
     Rows,
     Writer,
     __version__,
+    append,
     generate_access_key,
     generate_file_unlock_token,
     generate_key,
@@ -50,6 +52,7 @@ __all__ = [
     "Rows",
     "Writer",
     "__version__",
+    "append",
     "generate_access_key",
     "generate_file_unlock_token",
     "generate_key",

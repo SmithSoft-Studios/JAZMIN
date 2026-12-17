@@ -1,0 +1,174 @@
+"""Appends from Python (spec 11.2): rows added to a file after its last trailer, deleted and upserted, as the
+JavaScript library appends them; the file before it unchanged but for its flags.
+
+    python -m unittest discover -s tests -v        (in python/, with the package installed)
+"""
+
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+
+import jazmin
+
+FIXTURES = Path(__file__).resolve().parents[2] / "spec" / "fixtures"
+KEYS = json.loads((FIXTURES / "keys.json").read_text(encoding="utf-8"))
+
+
+def rows_of(path, **options):
+    with jazmin.open(path, **options) as reader:
+        reader.verify()
+        return list(reader)
+
+
+class Folder(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="jazmin-append-"))
+        self.addCleanup(shutil.rmtree, self.folder, True)
+
+    def copy(self, name):
+        path = self.folder / name
+        shutil.copyfile(FIXTURES / name, path)
+        return path
+
+    def people(self, ids, sorted_by=None):
+        path = self.folder / "people.jzm"
+        columns = [
+            {"name": "id", "type": "int", "nullable": False},
+            {"name": "name", "type": "string"},
+            {"name": "balance", "type": "decimal"},
+        ]
+        jazmin.write(path, columns, [(i, f"p{i}", Decimal(f"{i}.50")) for i in ids], sorted_by=sorted_by, chunk_rows=2)
+        return path
+
+
+class Fixture(Folder):
+    def test_the_appended_fixture_is_made_as_the_other_libraries_make_it(self):
+        with jazmin.open(FIXTURES / "js-plain.jzm") as source:
+            columns, indexes, metadata, rows = source.columns, source.indexes, source.metadata, list(source)
+        path = self.folder / "appended.jzm"
+        jazmin.write(path, columns, rows[:400], metadata=metadata, indexes=indexes, chunk_rows=64)
+        done = jazmin.append(path, insert=rows[400:], delete={"id": {"lt": 10}}, chunk_rows=64)
+        self.assertEqual(done, {
+            "row_count": 490, "inserted": 100, "updated": 0, "deleted": 10, "append_count": 1, "deleted_row_count": 10,
+        })
+        self.assertEqual(os.listdir(self.folder), ["appended.jzm"], "no lock file is left")
+        for theirs in ("js-appended.jzm", "dotnet-appended.jzm", "rust-appended.jzm"):
+            self.assertEqual(rows_of(path), rows_of(FIXTURES / theirs), theirs)
+            with jazmin.open(path) as ours, jazmin.open(FIXTURES / theirs) as other:
+                for query in ({"country": "NA"}, {"name": {"contains": "son 49"}}, {"id": {"gte": 395, "lt": 405}}):
+                    self.assertEqual(list(ours.find(query)), list(other.find(query)), f"{query} in {theirs}")
+        self.assertEqual(rows_of(path), rows[10:])
+
+
+class Changes(Folder):
+    def test_rows_are_added_deleted_and_upserted(self):
+        path = self.people(range(1, 7))
+        before = path.read_bytes()
+        done = jazmin.append(
+            path,
+            insert=[{"id": 10, "name": "inserted"}],
+            upsert=[(3, "three", None), {"id": 11, "name": "new"}, (3, "three again", Decimal("3"))],
+            key_columns=["id"],
+            delete={"id": {"in": [5]}},
+            metadata={"note": "appended"},
+        )
+        self.assertEqual(done, {
+            "row_count": 7, "inserted": 2, "updated": 1, "deleted": 1, "append_count": 1, "deleted_row_count": 2,
+        })
+        after = path.read_bytes()
+        self.assertEqual(after[:4], before[:4])
+        self.assertEqual(after[4] & 8, 8, "the APPENDED flag")
+        self.assertEqual(after[5:len(before) - 44], before[5:len(before) - 44], "nothing else before changes")
+        with jazmin.open(path) as reader:
+            self.assertEqual([(row["id"], row["name"]) for row in reader], [
+                (1, "p1"), (2, "p2"), (4, "p4"), (6, "p6"), (10, "inserted"), (11, "new"), (3, "three again"),
+            ])
+            self.assertEqual(next(reader.find({"id": 3}))["balance"], Decimal("3"))
+            self.assertEqual(reader.metadata, {"note": "appended"})
+        self.assertEqual(jazmin.append(path, insert=[(12, "twelve", None)])["append_count"], 2)
+
+    def test_the_chunks_are_cut_as_asked(self):
+        rows = [(i, f"p{i}", None) for i in range(10, 70)]
+        sizes = []
+        for chunk_rows in (None, 5):
+            path = self.people([1])
+            jazmin.append(path, insert=rows, chunk_rows=chunk_rows)
+            self.assertEqual(len(rows_of(path)), 61)
+            sizes.append(path.stat().st_size)
+            path.unlink()
+        self.assertGreater(sizes[1], sizes[0], "twelve chunks take more room than one")
+
+    def test_a_sorted_table_takes_rows_at_or_after_its_last(self):
+        path = self.people((10, 20, 30), sorted_by=["id"])
+        done = jazmin.append(path, insert=[(50, "b", None), (30, "a", None), (40, "c", None)])
+        self.assertEqual(done["row_count"], 6)
+        with jazmin.open(path) as reader:
+            self.assertEqual([row["name"] for row in reader], ["p10", "p20", "p30", "a", "c", "b"])
+        before = path.read_bytes()
+        with self.assertRaises(jazmin.JazminValidationError) as raised:
+            jazmin.append(path, insert=[(45, "too early", None)])
+        self.assertIn("must sort at or after", str(raised.exception))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_an_encrypted_file_takes_rows_with_its_password(self):
+        path = self.copy("js-password.jzm")
+        with jazmin.open(path, password=KEYS["password"]) as reader:
+            row = dict(next(reader.find({"id": 7})), id=7000)
+        done = jazmin.append(path, insert=[row], delete={"id": {"lt": 5}}, password=KEYS["password"])
+        self.assertEqual((done["row_count"], done["inserted"], done["deleted"]), (496, 1, 5))
+        with self.assertRaises(jazmin.JazminKeyError):
+            jazmin.open(path)
+        self.assertEqual(rows_of(path, password=KEYS["password"])[-1], row)
+
+    def test_a_table_is_chosen_by_name(self):
+        path = self.copy("js-tables.jzm")
+        with jazmin.open(path, table="countries") as countries:
+            added = dict(next(iter(countries)), country="ZZ")
+        done = jazmin.append(path, table="countries", insert=[added])
+        self.assertEqual(done["inserted"], 1)
+        self.assertEqual(rows_of(path, table="countries")[-1], added)
+        self.assertEqual(len(rows_of(path, table="people")), 500)
+
+
+class Refused(Folder):
+    def assert_refused(self, error, message, path, **given):
+        before = path.read_bytes()
+        with self.assertRaises(error) as raised:
+            jazmin.append(path, **given)
+        self.assertIn(message, str(raised.exception))
+        self.assertEqual(path.read_bytes(), before, "the file is as it was")
+        self.assertEqual([n for n in os.listdir(self.folder) if not n.endswith(".lock")], [path.name], "nothing else is left")
+
+    def test_what_is_wrong_is_named_and_nothing_is_written(self):
+        path = self.people([1])
+        V, T = jazmin.JazminValidationError, TypeError
+        self.assert_refused(V, "insert: Column 'id' is int", path, insert=[{"id": "1"}])
+        self.assert_refused(V, "insert: The table has no column 'age'", path, insert=[{"id": 2, "age": 3}])
+        self.assert_refused(V, "upsert needs key_columns", path, upsert=[{"id": 1}])
+        self.assert_refused(V, "unknown column 'age'", path, delete={"age": 1})
+        self.assert_refused(V, "unknown column 'age'", path, upsert=[{"id": 1}], key_columns=["age"])
+        self.assert_refused(V, "Give the file's key or its password, not both", path, key=KEYS["key"], password="x")
+        self.assert_refused(V, "not a codec", path, codec="zstd")
+        self.assert_refused(T, "delete is a filter", path, delete=[1])
+        self.assert_refused(T, "insert is a list of rows", path, insert={"id": 1})
+        self.assert_refused(T, "metadata is a dict", path, metadata=[1])
+        self.assertEqual(os.listdir(self.folder), ["people.jzm"], "no lock is left")
+
+    def test_another_writer_at_work_is_waited_for_by_no_one(self):
+        path = self.people([1])
+        lock = self.folder / "people.jzm.lock"
+        lock.write_bytes(b"")
+        self.assert_refused(OSError, "Another writer", path, insert=[(2, "two", None)])
+        self.assertTrue(lock.exists(), "another writer's lock stays")
+
+    def test_a_shared_file_is_left_as_it_was(self):
+        self.assert_refused(jazmin.JazminUnsupportedError, "shared with access keys", self.copy("js-access.jzm"), key=KEYS["key"])
+        self.assertEqual(os.listdir(self.folder), ["js-access.jzm"])
+
+
+if __name__ == "__main__":
+    unittest.main()

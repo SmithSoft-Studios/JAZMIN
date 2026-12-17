@@ -259,6 +259,42 @@ def write(
     `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
     row is refused, or the rows fail, no file is left."""
 
+class _Appended(TypedDict):
+    row_count: int
+    inserted: int
+    updated: int
+    deleted: int
+    append_count: int
+    deleted_row_count: int
+
+def append(
+    file: Union[str, "os.PathLike[str]"],
+    *,
+    insert: Optional[Iterable[_RowToWrite]] = None,
+    upsert: Optional[Iterable[_RowToWrite]] = None,
+    key_columns: Optional[Iterable[str]] = None,
+    delete: Optional[_Filter] = None,
+    table: Optional[str] = None,
+    metadata: Optional[dict[str, Any]] = None,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    codec: Optional[Literal["deflate", "none"]] = None,
+    level: Optional[int] = None,
+    chunk_rows: Optional[int] = None,
+    chunk_bytes: Optional[int] = None,
+) -> _Appended:
+    """Appends to a table of a file without writing the file again (spec 11.2), and gives what was done:
+    `row_count`, `inserted`, `updated`, `deleted`, `append_count` and `deleted_row_count`.
+
+    `insert` rows, then `upsert` rows, are added after the table's rows; an upserted row deletes the rows with
+    the same values in `key_columns` (of several with one key, the last is kept). `delete` is a filter of the
+    rows to delete. In a sorted table the rows are put in its order and must sort at or after its last row.
+    `table` names the table (the first when not given). `metadata` is merged into the file's. A file with a key
+    or a password needs it; the new rows are encrypted with the file's own keys.
+
+    `<file>.lock` is held while it works: another writer at work makes it fail. If anything fails, the file is
+    as it was. Not yet: files shared with access keys, and new columns."""
+
 class _Updated(TypedDict):
     row_count: int
     inserted: int

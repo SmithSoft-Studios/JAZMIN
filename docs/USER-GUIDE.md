@@ -6446,7 +6446,27 @@ done = jazmin.update("people.jzm",
 - Not yet: files shared with access keys, files with stored files, document settings or saved shapes, and
   changes to tables, indexes or the sort order. Use the JavaScript or .NET library for those.
 
-### 27.9 Good to know
+### 27.9 Appending to a file
+
+Not in a release yet. `jazmin.append` adds to a table of a file without writing the file again, as `append()` does
+in JavaScript (section 11), with the same results:
+
+```python
+done = jazmin.append("people.jzm",
+                     insert=[{"id": 9000, "name": "Lerato"}],
+                     upsert=[{"id": 20, "name": "Thandi"}], key_columns=["id"],
+                     delete={"country": "NA"})
+# {'row_count': ..., 'inserted': ..., 'updated': ..., 'deleted': ..., 'append_count': ..., 'deleted_row_count': ...}
+```
+
+- The names are JavaScript's in Python's spelling: `key_columns`, and the counts `row_count`, `inserted`,
+  `updated`, `deleted`, `append_count` and `deleted_row_count`. `table=` names the table (the first when not given).
+- In a sorted table, the rows must sort at or after its last row; use `jazmin.update` for rows in the middle.
+- A file with a key or a password needs it; the new rows are encrypted with the file's own keys. `<file>.lock`
+  is held while it works. If anything fails, the file is as it was.
+- Not yet: files shared with access keys, and new columns. Use the JavaScript or .NET library for those.
+
+### 27.10 Good to know
 
 - **Threads:** one reader can be used from several threads; reading does not hold Python's lock. A writer is for
   one thread at a time.

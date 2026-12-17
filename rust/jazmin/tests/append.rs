@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use jazmin::{append, Append, Appended, Column, Error, Json, OpenOptions, Query, Reader, Type, Value, WriteOptions, Writer};
+use jazmin::{append, Append, Appended, Appending, Column, Error, Json, OpenOptions, Query, Reader, Type, Value, WriteOptions, Writer};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)
@@ -546,4 +546,36 @@ fn one_table_of_several_is_appended_to() {
     let reader = Reader::open_path(&path).unwrap();
     assert_eq!(reader.metadata().get("appended"), Some(&Json::Bool(true)));
     assert_eq!(reader.tables(), ["people", "countries"]);
+}
+
+/// In two steps the columns are known before the rows are given; the lock is held between, and given back when the
+/// append is dropped without being applied.
+#[test]
+fn in_two_steps_the_file_is_held_between() {
+    let folder = Folder::new();
+    let path = sorted_file(&folder);
+    let before = std::fs::read(&path).unwrap();
+    let opened = Appending::open(&path, None, None).unwrap();
+    let names: Vec<String> = opened
+        .reader()
+        .table(None)
+        .unwrap()
+        .columns()
+        .iter()
+        .map(|column| column.name.clone())
+        .collect();
+    assert_eq!(names, ["id", "name"]);
+    assert!(matches!(append(&path, &Append::default()), Err(Error::Io(e)) if e.to_string().contains("Another writer")));
+    drop(opened);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(folder.names(), ["sorted.jzm"]);
+    let opened = Appending::open(&path, None, None).unwrap();
+    let done = opened
+        .apply(&Append {
+            insert: vec![row(40, "d")],
+            ..Append::default()
+        })
+        .unwrap();
+    assert_eq!((done.row_count, done.inserted), (4, 1));
+    assert_eq!(folder.names(), ["sorted.jzm"]);
 }

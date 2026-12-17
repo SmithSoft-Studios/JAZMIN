@@ -7,6 +7,15 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Python: `jazmin.append`** (#337; spec 11.2). Adds to a table of a file without writing the file again, as the
+  JavaScript library's `append` does: `insert`, `upsert` with `key_columns`, `delete` (a filter), `table` and
+  `metadata`. Gives the counts (`row_count`, `inserted`, `updated`, `deleted`, `append_count`,
+  `deleted_row_count`). Rows are dicts or tuples, as `write` takes them. A file with a key or a password needs
+  it; the new rows are encrypted with the file's own keys. The test appends to 400 rows of the dataset as
+  `js-appended.jzm` was made, and compares the rows and filters with the JavaScript, .NET and Rust core files. The
+  Rust core's new `Appending` takes the lock and opens the file once, then appends (a password's key is derived
+  once). Refuses the files the core refuses (TASKS H-49). 200,000 rows: 73 to 78 ms and 20.2 MB. No file-format
+  change.
 - **Rust core: appends** (#337; spec 11.2). `jazmin::append(path, &Append)` adds rows to a table of a file after
   its last trailer, deletes the rows a filter matches, and upserts rows by key columns (the old rows deleted, the
   new ones added), as the JavaScript library's `append` does; the file before it is not changed but for the

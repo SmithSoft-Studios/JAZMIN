@@ -2543,6 +2543,81 @@ fn update<'py>(
     Ok(out)
 }
 
+/// Appends to a table of a file without writing the file again (spec 11.2), and gives what was done: `row_count`,
+/// `inserted`, `updated`, `deleted`, `append_count` and `deleted_row_count`.
+///
+/// `insert` rows, then `upsert` rows, are added after the table's rows; an upserted row deletes the rows with the
+/// same values in `key_columns` (of several with one key, the last is kept). `delete` is a filter of the rows to
+/// delete. In a sorted table the rows are put in its order and must sort at or after its last row. `table` names
+/// the table (the first when not given). `metadata` is merged into the file's. A file with a key or a password
+/// needs it; the new rows are encrypted with the file's own keys.
+///
+/// `<file>.lock` is held while it works: another writer at work makes it fail. If anything fails, the file is as
+/// it was. Not yet: files shared with access keys, and new columns.
+#[pyfunction]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None))]
+#[allow(clippy::too_many_arguments)]
+fn append<'py>(
+    py: Python<'py>,
+    file: &Bound<'py, PyAny>,
+    insert: Option<&Bound<'py, PyAny>>,
+    upsert: Option<&Bound<'py, PyAny>>,
+    key_columns: Option<&Bound<'py, PyAny>>,
+    delete: Option<&Bound<'py, PyAny>>,
+    table: Option<String>,
+    metadata: Option<&Bound<'py, PyAny>>,
+    key: Option<String>,
+    password: Option<String>,
+    codec: Option<&str>,
+    level: Option<u8>,
+    chunk_rows: Option<usize>,
+    chunk_bytes: Option<usize>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let path: PathBuf = file
+        .extract()
+        .map_err(|_| PyTypeError::new_err("append takes the path of a file (str or os.PathLike)"))?;
+    let codec = match codec {
+        None => None,
+        Some("deflate") => Some(Codec::Deflate),
+        Some("none") => Some(Codec::None),
+        Some(other) => return Err(invalid(format!("'{other}' is not a codec this version writes: deflate or none"))),
+    };
+    let metadata = match metadata.filter(|metadata| !metadata.is_none()) {
+        Some(metadata) if metadata.is_instance_of::<PyDict>() => Some(json_of(metadata, 0).map_err(|why| invalid(format!("The metadata: {why}")))?),
+        Some(_) => return Err(PyTypeError::new_err("metadata is a dict of members, merged into the file's")),
+        None => None,
+    };
+    // The lock is taken and the file opened once; the rows are turned into values with its columns in between.
+    let opened = py.detach(|| core::Appending::open(&path, key.as_deref(), password.as_deref())).map_err(raise)?;
+    let values = Values::new(py)?;
+    let changes = {
+        let chosen = opened.reader().table(table.as_deref()).map_err(raise)?;
+        changes_of(py, &values, &chosen, insert, upsert, key_columns, delete, None, None)?
+    };
+    let given = core::Append {
+        table,
+        insert: changes.insert,
+        upsert: changes.upsert,
+        key_columns: changes.key_columns,
+        delete: changes.delete,
+        metadata,
+        codec,
+        level,
+        chunk_rows,
+        chunk_bytes,
+        ..core::Append::default()
+    };
+    let done = py.detach(|| opened.apply(&given)).map_err(raise)?;
+    let out = PyDict::new(py);
+    out.set_item("row_count", done.row_count)?;
+    out.set_item("inserted", done.inserted)?;
+    out.set_item("updated", done.updated)?;
+    out.set_item("deleted", done.deleted)?;
+    out.set_item("append_count", done.append_count)?;
+    out.set_item("deleted_row_count", done.deleted_row_count)?;
+    Ok(out)
+}
+
 /// Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`. With
 /// `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
 /// row is refused, or the rows fail, no file is left.
@@ -2739,6 +2814,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Writer>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;
+    m.add_function(wrap_pyfunction!(append, m)?)?;
     m.add_function(wrap_pyfunction!(update, m)?)?;
     m.add_function(wrap_pyfunction!(generate_key, m)?)?;
     m.add_function(wrap_pyfunction!(generate_access_key, m)?)?;

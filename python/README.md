@@ -441,12 +441,41 @@ done = jazmin.update(
   while the file is read and written.
 - Not yet: files shared with access keys, files with stored files, document settings or saved shapes, tables with
   text orders that ignore case or read numbers (each refused, with the file left as it was: TASKS H-48),
-  changes to tables, indexes or the sort order, and appends.
+  changes to tables, indexes or the sort order.
 
 Measured (in Docker on one machine, five runs, a new process each): 200,000 rows of 9 columns, with the rows of NA
 deleted, a column set in 20,000 rows, 1,000 rows upserted and 1,000 inserted, all made in Python: 413 to 424 ms, with
 21.8 to 21.9 MB of memory (11.7 MB is Python with the package loaded). The same update from Rust, in the same session,
 343 to 353 ms; the JavaScript library, 1.3 to 1.9 s and 188 to 190 MB.
+
+### Appending
+
+`jazmin.append` adds to a table of a file without writing the file again (spec 11.2), as the JavaScript library's
+`append` does (not in a release yet):
+
+```python
+done = jazmin.append(
+    "people.jzm",
+    insert=[{"id": 9000, "name": "Lerato"}],                   # added after the table's rows
+    upsert=[{"id": 20, "name": "Thandi"}], key_columns=["id"],  # the rows with id 20 deleted, this one added
+    delete={"country": "NA"},                                  # a filter of the rows to delete
+)
+# {'row_count': 490, 'inserted': 1, 'updated': 1, 'deleted': 33, 'append_count': 1, 'deleted_row_count': 34}
+```
+
+- Rows are dicts or tuples, as `write` takes them. Of several upserted rows with one key, the last is kept.
+  `table=` names the table (the first when not given); `metadata=` is merged into the file's.
+- Only the new rows are written, after the file's last version, which is not changed: a reader that opened the
+  file before keeps reading it. Deleted rows stay in the file until it is written again whole (`jazmin.update`).
+- In a sorted table, the rows are put in its order and must sort at or after its last row, deleted or not.
+- A file with a key or a password needs it; the new rows are encrypted with the file's own keys.
+- `<file>.lock` is held while it works: an append that finds another writer's lock fails with `OSError`. If
+  anything fails, the file is as it was. Python's lock is released while the file is read and written.
+- Not yet: files shared with access keys and new columns (each refused, with the file left as it was: TASKS H-49).
+
+Measured (in Docker on one machine, the package copied into the container, a new process each): 200,000 rows of
+9 columns, 1,000 rows inserted, 1,000 upserted by id and the 33,167 rows of NA deleted, all made in Python: 73 to
+78 ms, with 20.0 to 20.2 MB of memory. The same append from Rust in the same session: 59 to 64 ms.
 
 ### Errors
 
