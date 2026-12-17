@@ -7,6 +7,15 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Rust core: change files** (#337; spec 7.9). `write_changes` makes a change file for a document whose package has
+  `edit` (rows updated, added and deleted, each with the values the sender saw), sealed with the file's key or
+  password; `apply_changes` applies one, checking every change again against the document's settings as they are
+  now: changes to rows that changed since the sender's copy, added keys that exist and rows that are gone are held
+  as conflicts (`overwrite` applies them), changes the document does not allow are refused, and `dry_run` writes
+  nothing. The changed rows are appended. New fixture `rust-edit-changes.jzm`, the core's change file for
+  `rust-edit-key.jzm`: the JavaScript and .NET tests apply it, and the core applies theirs to both documents. Not
+  yet (refused): files shared with access keys, and, in a sorted table, changes to rows that do not sort at its end
+  in a file with document settings (TASKS H-50). No file-format change.
 - **Rust core and Python: what a document may change, and how masked values show** (#337; spec 7.9, 7.6.8). The
   core writes the package's `edit` (`Package::edit`, `EditSettings`: the table, its key columns, the columns a
   change may set, whether rows may be added or deleted) and `masks` (`Package::masks`, `MaskSettings`, `Reveal`:

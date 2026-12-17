@@ -1,0 +1,694 @@
+//! Change files (spec 7.9): made by the core as the JavaScript and .NET libraries make them, and theirs applied by the
+//! core; changes held when a row changed since the sender's copy, and refused when the document does not allow them.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use jazmin::{
+    apply_changes, write_changes, Applied, ApplyOptions, ChangedColumn, Changes, Column, ConflictKind, EditSettings, Error, Json, OpenOptions, Package, Query,
+    Reader, Type, Value, WriteOptions, Writer,
+};
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)
+}
+
+fn test_key() -> String {
+    let keys = Json::parse(&std::fs::read_to_string(fixture("keys.json")).unwrap()).unwrap();
+    keys.get("key").and_then(Json::as_str).unwrap().to_owned()
+}
+
+/// A folder of its own for each test, removed afterwards.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Folder {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!("jazmin-changes-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&path).unwrap();
+        Folder(path)
+    }
+
+    fn copy(&self, name: &str) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::copy(fixture(name), &path).unwrap();
+        path
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn text(value: &str) -> Value {
+    Value::String(value.into())
+}
+
+fn named(values: &[(&str, Value)]) -> Vec<(String, Value)> {
+    values.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect()
+}
+
+/// EDIT_CHANGES of js/test/fixture-helpers.js.
+fn edit_changes() -> Changes {
+    Changes {
+        update: vec![named(&[
+            ("claim", text("C-1")),
+            ("status", text("paid")),
+            ("amount", Value::Decimal("99.95".into())),
+            ("due", Value::DateTime(1_793_491_200_000)),
+        ])],
+        add: vec![named(&[
+            ("claim", text("C-9")),
+            ("region", text("B")),
+            ("status", text("new")),
+            ("note", text("from the document")),
+        ])],
+        delete: vec![named(&[("claim", text("C-2"))])],
+    }
+}
+
+/// EDIT_AFTER of js/test/fixture-helpers.js: the rows once the changes are applied, by claim.
+fn edit_after() -> Vec<Vec<Value>> {
+    vec![
+        vec![
+            text("C-1"),
+            text("A"),
+            text("paid"),
+            Value::Decimal("99.95".into()),
+            Value::DateTime(1_793_491_200_000),
+            Value::Null,
+        ],
+        vec![text("C-3"), text("B"), text("closed"), Value::Decimal("7.25".into()), Value::Null, Value::Null],
+        vec![text("C-9"), text("B"), text("new"), Value::Null, Value::Null, text("from the document")],
+    ]
+}
+
+fn keyed() -> ApplyOptions {
+    ApplyOptions {
+        key: Some(test_key()),
+        ..ApplyOptions::default()
+    }
+}
+
+fn rows_by_claim(path: &Path, key: Option<String>) -> Vec<Vec<Value>> {
+    let options = key.map(OpenOptions::key).unwrap_or_default();
+    let reader = Reader::open_path_with(path, &options).unwrap();
+    reader.verify().unwrap();
+    let mut rows = reader.table(None).unwrap().rows(&Query::default()).unwrap().rows;
+    rows.sort_by(|a, b| format!("{:?}", a[0]).cmp(&format!("{:?}", b[0])));
+    rows
+}
+
+fn applied(updated: u64, added: u64, deleted: u64, file_changed: bool) -> Applied {
+    Applied {
+        file_changed,
+        updated,
+        added,
+        deleted,
+        ..Applied::default()
+    }
+}
+
+/// `spec/fixtures/rust-edit-changes.jzm`: EDIT_CHANGES made on `rust-edit-key.jzm` by the core, as
+/// `js-edit-changes.jzm` was made on `js-edit-key.jzm`. The JavaScript and .NET tests apply it to the core's document;
+/// the core applies it, and the JavaScript change file, to both documents.
+#[test]
+fn the_change_file_is_the_one_the_other_libraries_make() {
+    let source = Reader::open_path_with(fixture("rust-edit-key.jzm"), &OpenOptions::key(test_key())).unwrap();
+    let made = write_changes(&source, &edit_changes(), Some(&test_key()), None).unwrap();
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::write(fixture("rust-edit-changes.jzm"), &made).unwrap();
+    }
+    // Its columns, rows and metadata are those of the JavaScript library's, but for the file it was made on.
+    let ours = Reader::open_with(made.clone(), &OpenOptions::key(test_key())).unwrap();
+    let theirs = Reader::open_path_with(fixture("js-edit-changes.jzm"), &OpenOptions::key(test_key())).unwrap();
+    let (a, b) = (ours.table(None).unwrap(), theirs.table(None).unwrap());
+    assert_eq!(a.columns(), b.columns());
+    assert_eq!(a.rows(&Query::default()).unwrap().rows, b.rows(&Query::default()).unwrap().rows);
+    let meta = |reader: &Reader| {
+        let mut meta = reader.metadata().get("jazmin.changes").unwrap().as_object().unwrap().to_vec();
+        meta.retain(|(name, _)| name != "file" && name != "based");
+        meta
+    };
+    assert_eq!(meta(&ours), meta(&theirs));
+    let based = ours.metadata().get("jazmin.changes").and_then(|meta| meta.get("based")).unwrap();
+    assert_eq!(based.get("appendCount"), Some(&Json::Number("0".into())));
+    assert!(based.get("writtenAt").and_then(Json::as_str).unwrap().ends_with('Z'));
+    assert!(
+        matches!(Reader::open_with(made.clone(), &OpenOptions::default()), Err(Error::Key(_))),
+        "sealed with the file's key"
+    );
+
+    let folder = Folder::new();
+    for (document, change, changed) in [
+        ("rust-edit-key.jzm", made.clone(), false),
+        ("rust-edit-key.jzm", std::fs::read(fixture("js-edit-changes.jzm")).unwrap(), true),
+        ("js-edit-key.jzm", std::fs::read(fixture("js-edit-changes.jzm")).unwrap(), false),
+        ("js-edit-key.jzm", made.clone(), true),
+    ] {
+        let path = folder.copy(document);
+        assert_eq!(apply_changes(&path, &change, &keyed()).unwrap(), applied(1, 1, 1, changed), "{document}");
+        assert_eq!(rows_by_claim(&path, Some(test_key())), edit_after(), "{document}");
+        std::fs::remove_file(&path).unwrap();
+    }
+    if let Ok(theirs) = std::fs::read(fixture("rust-edit-changes.jzm")) {
+        let path = folder.copy("rust-edit-key.jzm");
+        assert_eq!(apply_changes(&path, &theirs, &keyed()).unwrap(), applied(1, 1, 1, false));
+    }
+}
+
+fn column(name: &str, column_type: Type, nullable: bool) -> Column {
+    Column {
+        name: name.into(),
+        column_type,
+        nullable,
+        description: None,
+        attributes: None,
+        item: None,
+        fields: Vec::new(),
+    }
+}
+
+/// A document of people that changes its rows: id (the key), name (can't be empty) and score.
+fn people(path: &Path, edit: EditSettings, sorted: bool) {
+    let options = WriteOptions {
+        package: Some(Package {
+            edit: Some(edit),
+            ..Package::default()
+        }),
+        sorted_by: if sorted { vec!["id".into()] } else { Vec::new() },
+        chunk_rows: 2,
+        ..WriteOptions::default()
+    };
+    let columns = vec![
+        column("id", Type::Int, false),
+        column("name", Type::String, false),
+        column("score", Type::Float, true),
+    ];
+    let mut writer = Writer::new(std::fs::File::create(path).unwrap(), columns, &options).unwrap();
+    for id in [10, 20, 30, 40] {
+        writer
+            .write_row(vec![Value::Int(id), text(&format!("p{id}")), Value::Float(id as f64 / 10.0)])
+            .unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+fn everything() -> EditSettings {
+    EditSettings {
+        key: vec!["id".into()],
+        columns: vec!["name".into(), "score".into()],
+        add: Some(true),
+        delete: Some(true),
+        ..EditSettings::default()
+    }
+}
+
+fn folder_names(folder: &Folder) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(&folder.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn open(path: &Path) -> Reader {
+    Reader::open_path(path).unwrap()
+}
+
+/// The rows' ids and names, by id: an append puts changed rows after the others.
+fn ids_and_names(path: &Path) -> Vec<(i64, String)> {
+    let reader = open(path);
+    let mut rows: Vec<(i64, String)> = reader
+        .table(None)
+        .unwrap()
+        .rows(&Query::default())
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|row| match (&row[0], &row[1]) {
+            (Value::Int(id), Value::String(name)) => (*id, name.clone()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+#[test]
+fn rows_changed_since_the_senders_copy_are_held() {
+    let folder = Folder::new();
+    let path = folder.0.join("people.jzm");
+    people(&path, everything(), false);
+    let sender = open(&path);
+    let change = write_changes(
+        &sender,
+        &Changes {
+            update: vec![
+                named(&[("id", Value::Int(10)), ("name", text("ten"))]),
+                named(&[("id", Value::Int(20)), ("score", Value::Float(9.0))]),
+            ],
+            add: vec![named(&[("id", Value::Int(50)), ("name", text("fifty"))])],
+            delete: vec![named(&[("id", Value::Int(30))]), named(&[("id", Value::Int(40))])],
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    drop(sender);
+    // Meanwhile the owner changed row 10's name and row 30's score, added 50 and deleted 40.
+    let meanwhile = write_changes(
+        &open(&path),
+        &Changes {
+            update: vec![
+                named(&[("id", Value::Int(10)), ("name", text("TEN")), ("score", Value::Float(5.0))]),
+                named(&[("id", Value::Int(30)), ("score", Value::Null)]),
+            ],
+            add: vec![named(&[("id", Value::Int(50)), ("name", text("owner's"))])],
+            delete: vec![named(&[("id", Value::Int(40))])],
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(apply_changes(&path, &meanwhile, &ApplyOptions::default()).unwrap(), applied(2, 1, 1, false));
+    let before = std::fs::read(&path).unwrap();
+
+    let dry = ApplyOptions {
+        dry_run: true,
+        ..ApplyOptions::default()
+    };
+    let result = apply_changes(&path, &change, &dry).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), before, "a dry run writes nothing");
+    assert_eq!((result.updated, result.added, result.deleted), (1, 0, 0), "only row 20's score goes in");
+    assert!(result.refused.is_empty());
+    type Held = (String, Vec<(String, Value)>, ConflictKind);
+    let kinds: Vec<Held> = result.conflicts.iter().map(|c| (c.op.clone(), c.key.clone(), c.kind)).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("add".to_owned(), named(&[("id", Value::Int(50))]), ConflictKind::Exists),
+            ("update".to_owned(), named(&[("id", Value::Int(10))]), ConflictKind::Changed),
+            ("delete".to_owned(), named(&[("id", Value::Int(30))]), ConflictKind::Changed),
+            ("delete".to_owned(), named(&[("id", Value::Int(40))]), ConflictKind::Missing),
+        ]
+    );
+    assert_eq!(
+        result.conflicts[1].columns,
+        [ChangedColumn {
+            name: "name".into(),
+            before: text("p10"),
+            wanted: Some(text("ten")),
+            now: text("TEN"),
+        }],
+        "the score the sender did not set is not compared"
+    );
+    assert_eq!(
+        result.conflicts[2].columns,
+        [ChangedColumn {
+            name: "score".into(),
+            before: Value::Float(3.0),
+            wanted: None,
+            now: Value::Null,
+        }]
+    );
+    assert_eq!(apply_changes(&path, &change, &ApplyOptions::default()).unwrap(), result);
+    assert_eq!(
+        ids_and_names(&path),
+        [(10, "TEN".into()), (20, "p20".into()), (30, "p30".into()), (50, "owner's".into())]
+    );
+
+    // Overwriting applies the held changes; a row that is gone stays gone.
+    let overwrite = ApplyOptions {
+        overwrite: true,
+        ..ApplyOptions::default()
+    };
+    let result = apply_changes(&path, &change, &overwrite).unwrap();
+    assert_eq!((result.updated, result.added, result.deleted, result.conflicts.len()), (3, 0, 1, 1));
+    assert_eq!(ids_and_names(&path), [(10, "ten".into()), (20, "p20".into()), (50, "fifty".into())]);
+}
+
+#[test]
+fn what_the_document_does_not_allow_is_refused_when_applied() {
+    let folder = Folder::new();
+    let sender = folder.0.join("sender.jzm");
+    people(&sender, everything(), false);
+    let change = write_changes(
+        &open(&sender),
+        &Changes {
+            update: vec![
+                named(&[("id", Value::Int(10)), ("score", Value::Float(1.0))]),
+                named(&[("id", Value::Int(20)), ("name", text("twenty"))]),
+            ],
+            add: vec![named(&[("id", Value::Int(50)), ("score", Value::Float(5.0))])],
+            delete: vec![named(&[("id", Value::Int(30))])],
+        },
+        None,
+        None,
+    );
+    // An added row without a name: the sender's document lets it through, as the other libraries' do, and the file's
+    // check refuses it.
+    let change = change.unwrap();
+    // The document as it is now: names only, no deletes.
+    let target = folder.0.join("target.jzm");
+    people(
+        &target,
+        EditSettings {
+            columns: vec!["name".into()],
+            delete: Some(false),
+            ..everything()
+        },
+        false,
+    );
+    let result = apply_changes(&target, &change, &ApplyOptions::default()).unwrap();
+    let refused: Vec<(String, String)> = result.refused.iter().map(|r| (r.op.clone(), r.reason.clone())).collect();
+    assert_eq!(
+        refused,
+        [
+            ("add".to_owned(), "column 'score' can't be changed by this sender".to_owned()),
+            ("update".to_owned(), "column 'score' can't be changed by this sender".to_owned()),
+            ("delete".to_owned(), "the document doesn't allow deleting rows".to_owned()),
+        ]
+    );
+    assert_eq!((result.updated, result.file_changed), (1, true));
+    assert_eq!(ids_and_names(&target)[1], (20, "twenty".into()));
+    // Added rows must set every column that can't be empty.
+    let change = write_changes(
+        &open(&sender),
+        &Changes {
+            add: vec![named(&[("id", Value::Int(60)), ("score", Value::Float(6.0))])],
+            ..Changes::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let result = apply_changes(&sender, &change, &ApplyOptions::default()).unwrap();
+    assert_eq!(result.refused[0].reason, "column 'name' can't be empty");
+    assert_eq!(result.added, 0);
+}
+
+#[test]
+fn a_sorted_table_takes_changes_that_sort_at_its_end() {
+    let folder = Folder::new();
+    let path = folder.0.join("sorted.jzm");
+    people(&path, everything(), true);
+    let change = write_changes(
+        &open(&path),
+        &Changes {
+            update: vec![named(&[("id", Value::Int(20)), ("name", text("twenty"))])],
+            add: vec![named(&[("id", Value::Int(25)), ("name", text("between"))])],
+            ..Changes::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    // Not yet: the rows go in their place by writing the file again, which the core does not do for a file with
+    // document settings (TASKS H-48). Nothing is written.
+    let before = std::fs::read(&path).unwrap();
+    match apply_changes(&path, &change, &ApplyOptions::default()) {
+        Err(Error::Unsupported(message)) => assert!(message.starts_with("The changes put rows in the middle of the sorted table"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(folder_names(&folder), ["sorted.jzm"]);
+    // Rows that sort at the end are appended.
+    let change = write_changes(
+        &open(&path),
+        &Changes {
+            add: vec![named(&[("id", Value::Int(50)), ("name", text("last"))])],
+            update: vec![named(&[("id", Value::Int(40)), ("name", text("forty"))])],
+            ..Changes::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(apply_changes(&path, &change, &ApplyOptions::default()).unwrap(), applied(1, 1, 0, false));
+    let reader = open(&path);
+    let ids: Vec<Value> = reader
+        .table(None)
+        .unwrap()
+        .rows(&Query::default())
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|row| row[0].clone())
+        .collect();
+    assert_eq!(ids, [10, 20, 30, 40, 50].map(Value::Int), "in order");
+}
+
+#[test]
+fn changes_that_cannot_be_sent_are_refused_before_a_file_is_made() {
+    let folder = Folder::new();
+    let path = folder.0.join("people.jzm");
+    people(&path, everything(), false);
+    let reader = open(&path);
+    let refused = |changes: Changes| match write_changes(&reader, &changes, None, None) {
+        Err(Error::Validation(message)) => message,
+        other => panic!("{other:?}"),
+    };
+    let row = |values: &[(&str, Value)]| vec![named(values)];
+    assert_eq!(refused(Changes::default()), "No changes to save");
+    assert_eq!(
+        refused(Changes {
+            update: row(&[("id", Value::Int(10))]),
+            ..Changes::default()
+        }),
+        "Changes: the update of id 10 changes nothing"
+    );
+    assert_eq!(
+        refused(Changes {
+            update: row(&[("name", text("x"))]),
+            ..Changes::default()
+        }),
+        "Changes: a row to update without its key column 'id'"
+    );
+    assert_eq!(
+        refused(Changes {
+            update: row(&[("id", Value::Int(10)), ("age", Value::Int(3))]),
+            ..Changes::default()
+        }),
+        "Column 'age' can't be changed through this document"
+    );
+    assert_eq!(
+        refused(Changes {
+            delete: row(&[("id", Value::Int(10)), ("name", text("x"))]),
+            ..Changes::default()
+        }),
+        "Changes: give the rows to delete by their key only ('name' isn't a key column)"
+    );
+    assert_eq!(
+        refused(Changes {
+            update: row(&[("id", Value::Int(10)), ("name", text("x"))]),
+            delete: row(&[("id", Value::Int(10))]),
+            ..Changes::default()
+        }),
+        "Changes: id 10 appears twice: one change per row"
+    );
+    assert_eq!(
+        refused(Changes {
+            add: row(&[("id", Value::Int(10)), ("name", text("x"))]),
+            ..Changes::default()
+        }),
+        "A row with id 10 is already there: change it instead"
+    );
+    assert_eq!(
+        refused(Changes {
+            update: row(&[("id", Value::Int(11)), ("name", text("x"))]),
+            ..Changes::default()
+        }),
+        "No row with id 11 is visible with this key"
+    );
+    assert!(matches!(
+        write_changes(
+            &reader,
+            &Changes {
+                update: row(&[("id", Value::Int(10)), ("score", text("high"))]),
+                ..Changes::default()
+            },
+            None,
+            None
+        ),
+        Err(Error::Validation(_))
+    ));
+
+    let no_deletes = folder.0.join("no-deletes.jzm");
+    people(&no_deletes, EditSettings { delete: None, ..everything() }, false);
+    assert!(matches!(
+        write_changes(&open(&no_deletes), &Changes { delete: row(&[("id", Value::Int(10))]), ..Changes::default() }, None, None),
+        Err(Error::Validation(m)) if m == "This document doesn't allow deleting rows"
+    ));
+    let plain = Reader::open_path(fixture("js-plain.jzm")).unwrap();
+    assert!(matches!(
+        write_changes(&plain, &Changes::default(), None, None),
+        Err(Error::Validation(m)) if m == "This file's document doesn't allow changes (it has no package.edit)"
+    ));
+    let keyed = Reader::open_path_with(fixture("rust-edit-key.jzm"), &OpenOptions::key(test_key())).unwrap();
+    assert!(matches!(
+        write_changes(&keyed, &Changes { delete: row(&[("claim", text("C-1"))]), ..Changes::default() }, None, None),
+        Err(Error::Validation(m)) if m == "Give the key or password the file opens with, to seal its changes with"
+    ));
+}
+
+#[test]
+fn a_change_file_for_another_document_is_refused() {
+    let folder = Folder::new();
+    let people_file = folder.0.join("people.jzm");
+    people(&people_file, everything(), false);
+    let before = std::fs::read(&people_file).unwrap();
+    let refused = |change: &[u8], options: &ApplyOptions| match apply_changes(&people_file, change, options) {
+        Err(Error::Validation(message)) => message,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        refused(&std::fs::read(fixture("js-plain.jzm")).unwrap(), &ApplyOptions::default()),
+        "This is not a change file (version 1)"
+    );
+    assert_eq!(
+        refused(&std::fs::read(fixture("js-edit-changes.jzm")).unwrap(), &ApplyOptions::default()),
+        "The change file doesn't open with this file's key: it was made for another file"
+    );
+    let change = write_changes(
+        &open(&people_file),
+        &Changes {
+            delete: vec![named(&[("id", Value::Int(10))])],
+            ..Changes::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    // A document with a key takes change files sealed with it: one that is not is refused.
+    let claims = folder.copy("rust-edit-key.jzm");
+    assert_eq!(
+        match apply_changes(&claims, &change, &keyed()) {
+            Err(Error::Validation(message)) => message,
+            other => panic!("{other:?}"),
+        },
+        "The change file doesn't open with this file's key: it was made for another file"
+    );
+    // Another key.
+    let by_name = folder.0.join("by-name.jzm");
+    people(
+        &by_name,
+        EditSettings {
+            key: vec!["name".into()],
+            columns: vec!["score".into()],
+            ..EditSettings::default()
+        },
+        false,
+    );
+    assert_eq!(
+        match apply_changes(&by_name, &change, &ApplyOptions::default()) {
+            Err(Error::Validation(message)) => message,
+            other => panic!("{other:?}"),
+        },
+        "The change file is for table '' by [\"id\"]; this file's document changes '' by [\"name\"]"
+    );
+    // The same key, another type.
+    let other = folder.0.join("other.jzm");
+    let options = WriteOptions {
+        package: Some(Package {
+            edit: Some(EditSettings {
+                key: vec!["id".into()],
+                columns: vec!["name".into()],
+                ..EditSettings::default()
+            }),
+            ..Package::default()
+        }),
+        ..WriteOptions::default()
+    };
+    let mut writer = Writer::new(
+        std::fs::File::create(&other).unwrap(),
+        vec![column("id", Type::String, false), column("name", Type::Int, true)],
+        &options,
+    )
+    .unwrap();
+    writer.write_row(vec![text("10"), Value::Int(1)]).unwrap();
+    writer.finish().unwrap();
+    assert_eq!(
+        match apply_changes(&other, &change, &ApplyOptions::default()) {
+            Err(Error::Validation(message)) => message,
+            other => panic!("{other:?}"),
+        },
+        "Column 'id' is int in the change file, string in this file"
+    );
+    assert_eq!(std::fs::read(&people_file).unwrap(), before);
+    let no_edit = folder.copy("js-plain.jzm");
+    assert!(matches!(
+        apply_changes(&no_edit, &change, &ApplyOptions::default()),
+        Err(Error::Validation(m)) if m == "The file doesn't take changes: its document has no package.edit"
+    ));
+}
+
+/// A change file another program made, with rows the core would not send: each is refused, and the rest applies.
+#[test]
+fn rows_a_sender_should_not_have_sent_are_refused() {
+    let folder = Folder::new();
+    let path = folder.0.join("people.jzm");
+    people(&path, everything(), false);
+    let file_id = {
+        let made = write_changes(
+            &open(&path),
+            &Changes {
+                delete: vec![named(&[("id", Value::Int(40))])],
+                ..Changes::default()
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        Reader::open_with(made, &OpenOptions::default())
+            .unwrap()
+            .metadata()
+            .get("jazmin.changes")
+            .unwrap()
+            .get("file")
+            .cloned()
+            .unwrap()
+    };
+    let columns = vec![
+        column("jazmin.op", Type::String, false),
+        column("jazmin.set", Type::Json, true),
+        column("id", Type::Int, true),
+        column("name", Type::String, true),
+        column("jazmin.before.name", Type::String, true),
+    ];
+    let meta = Json::parse(&format!(
+        r#"{{"jazmin.changes": {{"version": 1, "file": {file_id}, "table": "", "key": ["id"], "columns": ["name"], "sender": null,
+            "based": {{"writtenAt": "2026-12-18T00:00:00.000Z", "appendCount": 0}}}}}}"#
+    ))
+    .unwrap();
+    let options = WriteOptions {
+        metadata: Some(meta),
+        ..WriteOptions::default()
+    };
+    let mut writer = Writer::new(Vec::new(), columns, &options).unwrap();
+    let names = |list: &str| Value::Json(Json::parse(list).unwrap());
+    for row in [
+        vec![text("update"), names(r#"["name"]"#), Value::Null, text("nobody"), text("p10")],
+        vec![text("rename"), names(r#"["name"]"#), Value::Int(10), text("x"), text("p10")],
+        vec![text("update"), Value::Null, Value::Int(20), text("x"), text("p20")],
+        vec![text("update"), names(r#"["name"]"#), Value::Int(30), text("thirty"), text("p30")],
+    ] {
+        writer.write_row(row).unwrap();
+    }
+    let change = writer.finish().unwrap();
+    let result = apply_changes(&path, &change, &ApplyOptions::default()).unwrap();
+    let refused: Vec<(String, String)> = result.refused.iter().map(|r| (r.op.clone(), r.reason.clone())).collect();
+    assert_eq!(
+        refused,
+        [
+            ("update".to_owned(), "no key".to_owned()),
+            ("rename".to_owned(), "unknown operation 'rename'".to_owned()),
+            ("update".to_owned(), "no list of the columns it sets".to_owned()),
+        ]
+    );
+    assert_eq!((result.updated, result.file_changed), (1, false));
+    assert_eq!(ids_and_names(&path)[2], (30, "thirty".into()));
+}
