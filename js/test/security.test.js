@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { JazminFormatError, JazminKey, JazminValidationError, open, update, write } from '../src/index.js';
+import { JazminFormatError, JazminKey, JazminKeyError, JazminValidationError, open, openAsync, update, write } from '../src/index.js';
 
 const columns = [{ name: 'id', type: 'int' }, { name: 'branch', type: 'string' }];
 const rows = Array.from({ length: 10 }, (_, i) => ({ id: i, branch: i < 5 ? 'A' : 'B' }));
@@ -43,6 +43,24 @@ test('an empty password, or one that is not text, is refused: the file would be 
     assert.equal(reader.encrypted, false);
     reader.close();
   }
+});
+
+test('an empty key or password given for a file with no key is refused, as one that is not empty is (spec 7.5)', async () => {
+  const plain = write(null, rows, { columns });
+  const refused = (error) => error instanceof JazminKeyError && error.message === 'A key was supplied but the file is not encrypted';
+  for (const options of [{ password: '' }, { key: '' }, { password: 'pw' }, { key: JazminKey.generate() }, { key: '', password: '' }]) {
+    assert.throws(() => open(plain, options), refused, JSON.stringify(Object.keys(options)));
+    await assert.rejects(() => openAsync(plain, options), refused, JSON.stringify(Object.keys(options)));
+  }
+  // Nothing given is nothing given: left out, undefined or null.
+  for (const options of [undefined, {}, { key: undefined, password: undefined }, { key: null, password: null }]) {
+    const reader = open(plain, options);
+    assert.equal(reader.rowCount, rows.length);
+    reader.close();
+  }
+  // And for a file with a password, an empty one does not open it.
+  const locked = write(null, rows, { columns, password: 'pw', kdfIterations: 1000 });
+  assert.throws(() => open(locked, { password: '' }), JazminKeyError);
 });
 
 test('the signature and key-slot sections must be stored uncompressed and unencrypted', () => {

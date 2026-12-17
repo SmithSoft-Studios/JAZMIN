@@ -330,6 +330,12 @@ its releases are under "Python package" headings.
   document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
   whole-file check. No file or library changes.
 ### Fixed
+- **JavaScript: an empty key or password given for a file with no key is refused when the file is opened.**
+  `open` and `openAsync` given `password: ''` (or `key: ''`) read a file with no key, where a password that is
+  not empty was refused (spec 7.5): the caller believes the file is protected. It is now `JazminKeyError` ("A key
+  was supplied but the file is not encrypted"), as .NET, the Rust core and the Python package already did.
+  `undefined` and `null` still mean that nothing was given. Compatibility: a call that passes an empty string
+  for a file with no key now fails; leave the option out.
 - **JavaScript: an empty password is refused when a file is written.** `write` and `JazminWriter` given
   `password: ''` wrote a file with no key and gave no error, so a caller who passed an empty password believed
   the file was protected. It is now `JazminValidationError` ("password must be a non-empty string"), as the browser

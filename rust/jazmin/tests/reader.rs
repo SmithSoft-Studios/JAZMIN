@@ -693,6 +693,8 @@ fn what_does_not_open_a_file_is_a_key_error() {
     // A file with no key is not read with one: the caller believes it is protected (spec 7.5).
     assert_eq!(kind("js-plain.jzm", with_key(key.clone())), Some("key"));
     assert_eq!(kind("js-plain.jzm", OpenOptions::password(password.clone())), Some("key"));
+    // An empty password was still given: it is refused as any other is.
+    assert_eq!(kind("js-plain.jzm", OpenOptions::password("")), Some("key"));
     // Both at once is a mistake in the call.
     assert_eq!(
         kind(
