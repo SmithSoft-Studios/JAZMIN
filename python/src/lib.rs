@@ -1853,6 +1853,7 @@ impl Writer {
         let (named, tables) = match (columns, tables) {
             (Some(columns), None) => {
                 let table = WriteTable {
+                    masks: Vec::new(),
                     columns: columns_of(columns)?,
                     ..WriteTable::default()
                 };

@@ -857,6 +857,10 @@ pub struct Access {
     pub column_groups: Vec<ColumnGroup>,
     /// The access keys that open the file, and what each opens.
     pub grants: Vec<Grant>,
+    /// Columns shown masked until a lock opens them (spec 7.6.8). Each goes into a column group of its own,
+    /// `mask.<column>`, that a grant names to give it, masked, to its key; the columns the masks add go into a
+    /// group given with it.
+    pub masks: Vec<crate::Mask>,
 }
 
 /// A named group of columns that a grant gives or withholds as one (spec 7.6.2).
@@ -1044,6 +1048,22 @@ struct Shared {
     file_groups: Vec<String>,
     /// The locks of stored files (spec 6.8.1), in the order of their ids.
     locks: Vec<WriterLock>,
+    /// The masked columns of every table (spec 7.6.8), in the order of the tables and of their columns.
+    masks: Vec<OwnerMask>,
+}
+
+/// A masked column as the owner directory and the key slots tell of it (spec 7.6.8).
+struct OwnerMask {
+    group: String,
+    lock: String,
+    table: usize,
+    position: usize,
+    column: String,
+    type_name: &'static str,
+    shown: Option<String>,
+    unmasked: Option<String>,
+    show: crate::MaskShow,
+    rows: Option<Json>,
 }
 
 impl Shared {
@@ -1321,6 +1341,8 @@ pub struct WriteTable {
     pub partition_by: Option<String>,
     /// In an access-controlled file, its column groups, as [`Access::column_groups`].
     pub column_groups: Vec<ColumnGroup>,
+    /// In an access-controlled file, its masked columns, as [`Access::masks`].
+    pub masks: Vec<crate::Mask>,
 }
 
 /// An index being built.
@@ -1436,6 +1458,8 @@ pub struct Writer<W: Write> {
     stored: Stored,
     /// The saved shapes the file keeps, as they are stored.
     shapes: Vec<SaveShape>,
+    /// Each table's masked columns (spec 7.6.8): what a row of it needs before it is stored.
+    masking: Vec<crate::masks::Masking>,
     /// Set when writing failed: what was written is of no use, and nothing more is.
     failed: bool,
 }
@@ -2170,6 +2194,7 @@ impl<W: Write> Writer<W> {
             sorted_by: options.sorted_by.clone(),
             partition_by: options.access.as_ref().and_then(|access| access.partition_by.clone()),
             column_groups: options.access.as_ref().map_or_else(Vec::new, |access| access.column_groups.clone()),
+            masks: options.access.as_ref().map_or_else(Vec::new, |access| access.masks.clone()),
         };
         Writer::begin(out, vec![table], options)
     }
@@ -2191,6 +2216,9 @@ impl<W: Write> Writer<W> {
         {
             return Err(invalid("With tables, give partition_by and column_groups in each table"));
         }
+        if options.access.as_ref().is_some_and(|access| !access.masks.is_empty()) {
+            return Err(invalid("With tables, give masks in each table"));
+        }
         for (i, table) in tables.iter().enumerate() {
             if table.name.is_empty() {
                 return Err(invalid("Each table needs a name"));
@@ -2202,7 +2230,7 @@ impl<W: Write> Writer<W> {
         Writer::begin(out, tables, options)
     }
 
-    fn begin(out: W, tables: Vec<WriteTable>, options: &WriteOptions) -> Result<Writer<W>> {
+    fn begin(out: W, mut tables: Vec<WriteTable>, options: &WriteOptions) -> Result<Writer<W>> {
         if options.chunk_rows < 1 || options.chunk_rows > u32::MAX as usize {
             return Err(invalid("chunk_rows must be a positive integer"));
         }
@@ -2211,6 +2239,37 @@ impl<W: Write> Writer<W> {
         }
         if options.metadata.as_ref().is_some_and(|metadata| metadata.as_object().is_none()) {
             return Err(invalid("metadata must be a JSON object"));
+        }
+        // Masked columns (spec 7.6.8): each table gets the columns and the column groups its masks need.
+        let in_table = |table: &WriteTable, error: Error| match error {
+            Error::Validation(message) if !table.name.is_empty() => invalid(format!("Table '{}': {message}", table.name)),
+            other => other,
+        };
+        let lock_ids: Vec<&str> = options.locks.iter().map(|lock| lock.id.as_str()).collect();
+        let mut masking = Vec::with_capacity(tables.len());
+        for table in &mut tables {
+            if let (Some(mask), None) = (table.masks.first(), &options.access) {
+                return Err(invalid(format!(
+                    "Column '{}': masked columns need an access-controlled file (spec 7.6.8): only its keys can be given a column masked",
+                    mask.column
+                )));
+            }
+            let given = std::mem::take(&mut table.masks);
+            let checked = crate::masks::table_masks(&mut table.columns, &mut table.column_groups, &given, &lock_ids);
+            table.masks = given;
+            let checked = checked.map_err(|error| in_table(table, error))?;
+            for mask in &checked.masks {
+                if masking
+                    .iter()
+                    .any(|other: &crate::masks::Masking| other.masks.iter().any(|known| known.group == mask.group))
+                {
+                    return Err(invalid(format!(
+                        "Column '{}': a masked column group is of one table ('{}' is in two)",
+                        mask.column, mask.group
+                    )));
+                }
+            }
+            masking.push(checked);
         }
         // Every table is checked before anything is written; what is wrong in a table with a name says which.
         let mut groups: Vec<String> = Vec::new();
@@ -2252,8 +2311,37 @@ impl<W: Write> Writer<W> {
                     (Some(key), None) if !key.starts_with("jza1-") => keys::parse_key(key)?,
                     _ => return Err(invalid("An access-controlled file needs the owner's master key (jzk1-...) as `key`")),
                 };
-                let grants = grantings(&access.grants, &groups, &master)?;
+                let mut grants = grantings(&access.grants, &groups, &master)?;
+                // A masked column's shown and unmasked columns go with it (spec 7.6.8): a grant of its group gets
+                // theirs too.
+                for grant in &mut grants {
+                    let Granted::Named(names) = &mut grant.columns else { continue };
+                    for mask in masking.iter().flat_map(|table| &table.masks) {
+                        let open = crate::masks::open_group_name(&mask.group);
+                        if names.contains(&mask.group) && groups.contains(&open) && !names.contains(&open) {
+                            names.push(open);
+                        }
+                    }
+                }
                 let locks = writer_locks(&options.locks, true)?;
+                let masks = masking
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(table, masking)| {
+                        masking.masks.iter().map(move |mask| OwnerMask {
+                            group: mask.group.clone(),
+                            lock: mask.lock.clone(),
+                            table,
+                            position: mask.at,
+                            column: mask.column.clone(),
+                            type_name: mask.type_name,
+                            shown: mask.shown.as_ref().map(|(name, _)| name.clone()),
+                            unmasked: mask.unmasked.as_ref().map(|(name, _)| name.clone()),
+                            show: mask.show.clone(),
+                            rows: mask.rows.as_ref().map(|(filter, _)| filter.clone()),
+                        })
+                    })
+                    .collect();
                 // A saved shape that a key certainly sees and cannot run is refused now; what depends on the
                 // partitions the file comes to have, and on the time it is written, when it is finished.
                 let certain = |grant: &&Granting| grant.expires.is_none_or(|expires| options.created.is_some_and(|created| expires > created));
@@ -2281,6 +2369,7 @@ impl<W: Write> Writer<W> {
                     indexes: tables.iter().map(|_| Vec::new()).collect(),
                     file_groups: Vec::new(),
                     locks,
+                    masks,
                 })
             }
         };
@@ -2342,6 +2431,7 @@ impl<W: Write> Writer<W> {
             shared,
             stored: Stored::default(),
             shapes,
+            masking,
             failed: false,
         };
         writer.begin_table(0)?;
@@ -2829,9 +2919,14 @@ impl<W: Write> Writer<W> {
 
     /// Appends a row: one value for each column, in the columns' order. A value that is not of its column's type,
     /// or a null where the column allows none, is [`Error::Validation`], and the row is not written.
-    pub fn write_row(&mut self, row: Vec<Value>) -> Result<()> {
+    pub fn write_row(&mut self, mut row: Vec<Value>) -> Result<()> {
         if self.failed {
             return Err(invalid("Writing failed earlier: this file cannot be finished"));
+        }
+        // A table with masked columns (spec 7.6.8): the row comes with its columns, or with those the masks add as
+        // well; what a masked value shows, and the values of the rows not masked, are made here.
+        if let Some(masking) = self.masking.get(self.current).filter(|masking| !masking.masks.is_empty()) {
+            masking.apply(&mut row);
         }
         if row.len() != self.columns.len() {
             return Err(invalid(format!("A row has {} values and the table {} columns", row.len(), self.columns.len())));
@@ -3204,10 +3299,60 @@ impl<W: Write> Writer<W> {
                     groups.push(name);
                 }
             }
+            let masked = |name: &str| shared.masks.iter().find(|mask| mask.group == name);
             let columns = groups
                 .iter()
+                .filter(|name| masked(name).is_none())
                 .map(|name| Ok((*name, keys.column_group(name)?)))
                 .collect::<Result<Vec<(&str, Secret)>>>()?;
+            // A masked column group (spec 7.6.8): its secret sealed under its lock, with the column, under `masks`.
+            let mut mask_locks = String::new();
+            let mut mask_groups = String::new();
+            let mut locks_seen: Vec<&str> = Vec::new();
+            for mask in groups.iter().filter_map(|name| masked(name)) {
+                let lock = shared
+                    .locks
+                    .iter()
+                    .find(|lock| lock.id == mask.lock)
+                    .expect("a mask's lock is one of the file's");
+                if !locks_seen.contains(&lock.id.as_str()) {
+                    mask_locks.push_str(if locks_seen.is_empty() { "" } else { "," });
+                    locks_seen.push(&lock.id);
+                    crate::export::json_string(&mut mask_locks, &lock.id);
+                    mask_locks.push_str(&format!(":{{\"kind\":\"{}\",\"salt\":\"", lock.kind.name()));
+                    crate::export::base64(&mut mask_locks, &lock.salt);
+                    mask_locks.push('"');
+                    if let Some(iterations) = lock.iterations {
+                        mask_locks.push_str(&format!(",\"iterations\":{iterations}"));
+                    }
+                    if let Some(address) = &lock.key_service {
+                        mask_locks.push_str(",\"keyService\":");
+                        crate::export::json_string(&mut mask_locks, address);
+                    }
+                    mask_locks.push('}');
+                }
+                mask_groups.push_str(if mask_groups.is_empty() { "" } else { "," });
+                crate::export::json_string(&mut mask_groups, &mask.group);
+                mask_groups.push_str(":{\"lock\":");
+                crate::export::json_string(&mut mask_groups, &lock.id);
+                mask_groups.push_str(",\"sealed\":\"");
+                let secret = keys.column_group(&mask.group)?;
+                crate::export::base64(
+                    &mut mask_groups,
+                    &crate::locks::seal_group_secret(&lock.key, &lock.id, &mask.group, secret.bytes())?,
+                );
+                mask_groups.push_str(&format!("\",\"column\":{{\"table\":{},\"position\":{},\"name\":", mask.table, mask.position));
+                crate::export::json_string(&mut mask_groups, &mask.column);
+                mask_groups.push_str(&format!(",\"type\":\"{}\"", mask.type_name));
+                for (name, column) in [("shown", &mask.shown), ("unmasked", &mask.unmasked)] {
+                    if let Some(column) = column {
+                        mask_groups.push_str(&format!(",\"{name}\":"));
+                        crate::export::json_string(&mut mask_groups, column);
+                    }
+                }
+                mask_groups.push_str("}}");
+            }
+            let masks = (!locks_seen.is_empty()).then(|| format!("{{\"locks\":{{{mask_locks}}},\"groups\":{{{mask_groups}}}}}"));
             let submission = access::submission_key(&shared.master, &access::slot_id(&grant.secret));
             // The secret of each file group the key sees: it opens that group's directory.
             let files = file_groups
@@ -3215,7 +3360,16 @@ impl<W: Write> Writer<W> {
                 .filter(|(name, _)| sees_file_group(grant, name, &shared.known))
                 .map(|(_, id)| Ok((id.as_str(), keys.file_group(id)?)))
                 .collect::<Result<Vec<(&str, Secret)>>>()?;
-            let bundle = access::access_bundle(&shared.header, &partitions, &columns, &submission, &files, grant.expires, grant.share.is_some());
+            let bundle = access::access_bundle(
+                &shared.header,
+                &partitions,
+                &columns,
+                &submission,
+                &files,
+                masks.as_deref(),
+                grant.expires,
+                grant.share.is_some(),
+            );
             slots.push(access::seal_slot(&grant.secret, grant.share.as_ref(), &shared.salt, &shared.file_id, bundle)?);
         }
         Ok(slots)
@@ -3257,7 +3411,27 @@ impl<W: Write> Writer<W> {
             directory.push_str(",\"rows\":");
             granted(&mut directory, &grant.rows);
             directory.push_str(",\"columns\":");
-            granted(&mut directory, &grant.columns);
+            if shared.masks.is_empty() {
+                granted(&mut directory, &grant.columns);
+            } else {
+                // Masked groups in `maskedColumns`, and every group as those listed with `allColumns` (spec 7.6.8): a
+                // writer that doesn't know masks then grants no one a masked group when it rewrites the file.
+                let names = match &grant.columns {
+                    Granted::All => &shared.groups,
+                    Granted::Named(names) => names,
+                };
+                let is_masked = |name: &&String| shared.masks.iter().any(|mask| mask.group == **name);
+                let plain: Vec<String> = names.iter().filter(|name| !is_masked(name)).cloned().collect();
+                let masked: Vec<String> = names.iter().filter(is_masked).cloned().collect();
+                granted(&mut directory, &Granted::Named(plain));
+                if !masked.is_empty() {
+                    directory.push_str(",\"maskedColumns\":");
+                    granted(&mut directory, &Granted::Named(masked));
+                }
+                if grant.columns == Granted::All {
+                    directory.push_str(",\"allColumns\":true");
+                }
+            }
             if let Some(label) = &grant.label {
                 directory.push_str(",\"label\":");
                 crate::export::json_string(&mut directory, label);
@@ -3305,6 +3479,39 @@ impl<W: Write> Writer<W> {
                 crate::export::json_string(&mut directory, address);
             }
             directory.push_str(if n + 1 == shared.locks.len() { "}]" } else { "}" });
+        }
+        // Every masked column, so rewrites and appends keep them and write each key slot again (spec 7.6.8).
+        for (n, mask) in shared.masks.iter().enumerate() {
+            directory.push_str(if n > 0 { ",{\"group\":" } else { ",\"masks\":[{\"group\":" });
+            crate::export::json_string(&mut directory, &mask.group);
+            directory.push_str(",\"lock\":");
+            crate::export::json_string(&mut directory, &mask.lock);
+            directory.push_str(&format!(",\"table\":{},\"position\":{},\"column\":", mask.table, mask.position));
+            crate::export::json_string(&mut directory, &mask.column);
+            directory.push_str(&format!(",\"type\":\"{}\"", mask.type_name));
+            for (name, column) in [("shown", &mask.shown), ("unmasked", &mask.unmasked)] {
+                if let Some(column) = column {
+                    directory.push_str(&format!(",\"{name}\":"));
+                    crate::export::json_string(&mut directory, column);
+                }
+            }
+            directory.push_str(",\"show\":");
+            match &mask.show {
+                crate::MaskShow::None => directory.push_str("\"none\""),
+                crate::MaskShow::Last(last) => directory.push_str(&format!("{{\"last\":{last}}}")),
+                crate::MaskShow::FirstLast { first, last } => directory.push_str(&format!("{{\"first\":{first},\"last\":{last}}}")),
+                crate::MaskShow::KeepFormat { last } => directory.push_str(&format!("{{\"keepFormat\":true,\"last\":{last}}}")),
+                crate::MaskShow::Column(column) => {
+                    directory.push_str("{\"column\":");
+                    crate::export::json_string(&mut directory, column);
+                    directory.push('}');
+                }
+            }
+            if let Some(rows) = &mask.rows {
+                directory.push_str(",\"rows\":");
+                crate::export::json_text(&mut directory, rows);
+            }
+            directory.push_str(if n + 1 == shared.masks.len() { "}]" } else { "}" });
         }
         directory.push('}');
         directory
@@ -3392,6 +3599,11 @@ impl<W: Write> Writer<W> {
         // A file with locks: a writer that rewrote it without them would lose the locked contents' keys (spec 12).
         if self.shared.as_ref().is_some_and(|shared| !shared.locks.is_empty()) {
             header.bytes(2, b"file-locks");
+        }
+        // A file with masked columns: a writer that rewrote its key slots without them would leave keys without the
+        // columns (spec 7.6.8).
+        if self.shared.as_ref().is_some_and(|shared| !shared.masks.is_empty()) {
+            header.bytes(2, b"masked-columns");
         }
         header.uint(3, created as u64);
         header.bytes(6, metadata.as_bytes());
@@ -3549,6 +3761,7 @@ mod tests {
                 SaveShape::new("Everyone's", Json::parse(r#"{"$rows":"id"}"#).unwrap()),
             ],
             access: Some(Access {
+                masks: Vec::new(),
                 grants: vec![Grant {
                     key: holder,
                     files: Some(Granted::Named(vec!["a".into()])),
@@ -3607,6 +3820,7 @@ mod tests {
     #[test]
     fn saved_shapes_as_they_are_stored() {
         let table = |name: &str| WriteTable {
+            masks: Vec::new(),
             name: name.into(),
             columns: vec![Column {
                 name: "id".into(),
@@ -3937,6 +4151,7 @@ mod tests {
             fields: Vec::new(),
         };
         let table = |name: &str, partition_by: &str| WriteTable {
+            masks: Vec::new(),
             name: name.into(),
             columns: vec![column("id", Type::Int), column("country", Type::String), column("balance", Type::Decimal)],
             indexes: vec![Index {
@@ -3958,6 +4173,7 @@ mod tests {
             key: Some(owner.clone()),
             created: Some(1_800_000_000_000),
             access: Some(Access {
+                masks: Vec::new(),
                 grants: vec![
                     Grant {
                         key: bob.clone(),

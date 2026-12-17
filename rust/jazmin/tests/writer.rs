@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use jazmin::{
-    Access, AccessState, CheckedBy, Codec, Column, ColumnGroup, Error, FileLock, Grant, Granted, Index, Json, Online, OpenOptions, Package, Page, PdfMargin,
-    PdfSettings, Query, Reader, SaveShape, SavedShape, ShapeOptions, StoreFile, Type, Value, WriteOptions, WriteTable, Writer,
+    Access, AccessState, CheckedBy, Codec, Column, ColumnGroup, Error, FileLock, Grant, Granted, Index, Json, Mask, MaskShow, Online, OpenOptions, Package,
+    Page, PdfMargin, PdfSettings, Query, Reader, SaveShape, SavedShape, ShapeOptions, StoreFile, Type, Value, WriteOptions, WriteTable, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -945,6 +945,7 @@ fn tables_fixture() -> (Vec<WriteTable>, Vec<Vec<Vec<Value>>>, Json) {
     for name in ["people", "countries"] {
         let table = source.table(Some(name)).unwrap();
         tables.push(WriteTable {
+            masks: Vec::new(),
             name: name.into(),
             columns: table.columns().to_vec(),
             indexes: table.indexes(),
@@ -1031,6 +1032,7 @@ fn several_tables_are_read_back_as_written() {
 #[test]
 fn tables_are_started_once_and_one_never_started_is_empty() {
     let id = |name: &str| WriteTable {
+        masks: Vec::new(),
         name: name.into(),
         columns: vec![column("id", Type::Int, false), column("at", Type::String, true)],
         indexes: vec![index("id", "sorted")],
@@ -1038,6 +1040,7 @@ fn tables_are_started_once_and_one_never_started_is_empty() {
         ..WriteTable::default()
     };
     let nested = WriteTable {
+        masks: Vec::new(),
         name: "deep".into(),
         columns: vec![list("tags", column("item", Type::String, true), true)],
         ..WriteTable::default()
@@ -1467,6 +1470,7 @@ fn a_key_or_a_password_that_cannot_be_used_is_refused_and_nothing_is_written() {
 #[test]
 fn every_kind_of_section_is_encrypted_under_its_own_name() {
     let people = WriteTable {
+        masks: Vec::new(),
         name: "people".into(),
         columns: vec![
             column("id", Type::Int, false),
@@ -1478,6 +1482,7 @@ fn every_kind_of_section_is_encrypted_under_its_own_name() {
         ..WriteTable::default()
     };
     let codes = WriteTable {
+        masks: Vec::new(),
         name: "codes".into(),
         columns: vec![column("code", Type::String, false), column("n", Type::Int, true)],
         indexes: vec![index("n", "sorted")],
@@ -1485,6 +1490,7 @@ fn every_kind_of_section_is_encrypted_under_its_own_name() {
         ..WriteTable::default()
     };
     let empty = WriteTable {
+        masks: Vec::new(),
         name: "empty".into(),
         columns: vec![column("x", Type::Float, true)],
         indexes: vec![index("x", "sorted")],
@@ -1666,6 +1672,7 @@ fn a_shared_file_gives_its_owner_everything_and_each_key_its_grant() {
             indexes: table.indexes(),
             key: Some(owner.clone()),
             access: Some(Access {
+                masks: Vec::new(),
                 partition_by: Some("country".into()),
                 column_groups: vec![group("pii", &["blob", "balance"])],
                 grants: vec![
@@ -1860,6 +1867,7 @@ fn small_shared_file() -> (Vec<u8>, Vec<Vec<Value>>, String, String) {
         key: Some(owner.clone()),
         indexes: vec![index("id", "sorted"), index("name", "sorted"), index("name", "trigram")],
         access: Some(Access {
+            masks: Vec::new(),
             partition_by: Some("part".into()),
             column_groups: vec![group("hidden", &["secret"])],
             grants: vec![
@@ -1976,6 +1984,7 @@ fn many_partitions_and_many_keys() {
         key: Some(owner.clone()),
         indexes: vec![index("n", "sorted")],
         access: Some(Access {
+            masks: Vec::new(),
             partition_by: Some("tenant".into()),
             column_groups: vec![group("money", &["cost"])],
             grants,
@@ -2058,6 +2067,7 @@ fn several_tables_share_the_names_of_partitions_and_column_groups() {
     tables[1].partition_by = Some("country".into());
     tables[1].column_groups = vec![group("counts", &[tables[1].columns[1].name.as_str()])];
     let notes = WriteTable {
+        masks: Vec::new(),
         name: "notes".into(),
         columns: vec![
             column("at", Type::Int, false),
@@ -2070,6 +2080,7 @@ fn several_tables_share_the_names_of_partitions_and_column_groups() {
         ..WriteTable::default()
     };
     let empty = WriteTable {
+        masks: Vec::new(),
         name: "empty".into(),
         columns: vec![column("x", Type::Float, true), column("y", Type::String, true)],
         indexes: vec![index("x", "sorted")],
@@ -2090,6 +2101,7 @@ fn several_tables_share_the_names_of_partitions_and_column_groups() {
         metadata: Some(metadata),
         key: Some(owner.clone()),
         access: Some(Access {
+            masks: Vec::new(),
             grants: vec![
                 grant(&bob, named(&["ZA"]), named(&["*", "counts"])),
                 // The partition of a table with no partition column is named `*`.
@@ -2224,6 +2236,7 @@ fn nested_columns_in_a_restricted_column_group() {
         chunk_rows: 30,
         key: Some(owner.clone()),
         access: Some(Access {
+            masks: Vec::new(),
             partition_by: Some("team".into()),
             column_groups: vec![group("nested", &["home", "tags"])],
             grants: vec![grant(&with, named(&["blue"]), Granted::All), grant(&without, named(&["red"]), named(&["*"]))],
@@ -2259,6 +2272,7 @@ fn a_shared_file_with_no_rows_or_no_grants() {
         key: Some(owner.clone()),
         indexes: vec![index("id", "sorted")],
         access: Some(Access {
+            masks: Vec::new(),
             partition_by: Some("part".into()),
             column_groups: vec![group("all", &["id"])],
             grants,
@@ -2298,6 +2312,7 @@ fn a_shared_file_that_cannot_be_written_is_refused_and_says_why() {
     let owner = test_secret("key");
     let (bob, sally) = (test_secret("bob"), test_secret("sally"));
     let base = || Access {
+        masks: Vec::new(),
         partition_by: Some("part".into()),
         column_groups: vec![group("pii", &["note"])],
         grants: vec![grant(&bob, named(&["a"]), named(&["*", "pii"])), grant(&sally, Granted::All, Granted::All)],
@@ -2352,6 +2367,7 @@ fn a_shared_file_that_cannot_be_written_is_refused_and_says_why() {
 
     // The partition column.
     let partition_by = |name: &str| Access {
+        masks: Vec::new(),
         partition_by: Some(name.into()),
         ..base()
     };
@@ -2365,6 +2381,7 @@ fn a_shared_file_that_cannot_be_written_is_refused_and_says_why() {
 
     // The column groups.
     let groups = |column_groups: Vec<ColumnGroup>| Access {
+        masks: Vec::new(),
         column_groups,
         grants: Vec::new(),
         ..base()
@@ -2404,6 +2421,7 @@ fn a_shared_file_that_cannot_be_written_is_refused_and_says_why() {
         "The partition column 'part' must stay in the default column group",
     );
     let no_default = Access {
+        masks: Vec::new(),
         partition_by: None,
         ..groups(vec![group("a", &["id", "part"]), group("b", &["score", "note"])])
     };
@@ -2417,6 +2435,7 @@ fn a_shared_file_that_cannot_be_written_is_refused_and_says_why() {
     );
     // A table with no default group has no group `*` to grant.
     let named_default = Access {
+        masks: Vec::new(),
         grants: vec![grant(&sally, Granted::All, Granted::All), grant(&bob, Granted::All, named(&["*"]))],
         ..no_default
     };
@@ -2465,6 +2484,7 @@ fn a_shared_file_that_cannot_be_written_is_refused_and_says_why() {
 
     // Several tables: the partition column and the column groups are each table's, and what is wrong names its table.
     let table = |name: &str, partition_by: Option<&str>, column_groups: Vec<ColumnGroup>| WriteTable {
+        masks: Vec::new(),
         name: name.into(),
         columns: columns.clone(),
         partition_by: partition_by.map(str::to_owned),
@@ -2477,6 +2497,7 @@ fn a_shared_file_that_cannot_be_written_is_refused_and_says_why() {
         Err(other) => panic!("{what}: a {} error: {other}", other.kind()),
     };
     let file = options(Access {
+        masks: Vec::new(),
         grants: vec![grant(&bob, named(&["a"]), named(&["*", "pii"]))],
         ..Access::default()
     });
@@ -2533,6 +2554,7 @@ fn two_shared_files_of_one_owner_share_nothing() {
         key: Some(owner.clone()),
         codec: Codec::None,
         access: Some(Access {
+            masks: Vec::new(),
             partition_by: Some("part".into()),
             grants: vec![grant(&holder, Granted::All, Granted::All)],
             ..Access::default()
@@ -2602,6 +2624,7 @@ fn the_shared_fixture_that_the_other_libraries_read() {
             indexes: table.indexes(),
             key: Some(test_secret("key")),
             access: Some(Access {
+                masks: Vec::new(),
                 partition_by: Some("country".into()),
                 column_groups: vec![group("pii", &["balance", "blob"])],
                 grants: vec![
@@ -2700,6 +2723,7 @@ fn limited_file(created: i64, grants: impl FnOnce(&str) -> Vec<Grant>) -> jazmin
         created: Some(created),
         key: Some(owner.clone()),
         access: Some(Access {
+            masks: Vec::new(),
             partition_by: Some("part".into()),
             column_groups: vec![group("hidden", &["secret"])],
             grants: grants(&owner),
@@ -2970,6 +2994,7 @@ fn an_unlock_token_given_again_opens_the_file_written_again() {
             created: Some(created),
             key: Some(owner.clone()),
             access: Some(Access {
+                masks: Vec::new(),
                 grants: vec![Grant {
                     unlock_token: Some(token.clone()),
                     ..grant(&key, Granted::All, Granted::All)
@@ -3454,6 +3479,7 @@ fn document_file(change: impl FnOnce(&mut Package)) -> jazmin::Result<Vec<u8>> {
         ..WriteOptions::default()
     };
     let table = |name: &str| WriteTable {
+        masks: Vec::new(),
         name: name.into(),
         columns: vec![column("id", Type::Int, false)],
         ..WriteTable::default()
@@ -3783,6 +3809,7 @@ fn save(name: &str, shape: &str) -> SaveShape {
 /// Two tables for saved shapes: people (id, name, country) and countries (country, people).
 fn shape_tables() -> Vec<WriteTable> {
     let table = |name: &str, columns: Vec<Column>| WriteTable {
+        masks: Vec::new(),
         name: name.into(),
         columns,
         ..WriteTable::default()
@@ -4126,6 +4153,7 @@ fn embedded_files_in_a_shared_file_are_seen_by_their_groups() {
             ..Package::default()
         }),
         access: Some(Access {
+            masks: Vec::new(),
             partition_by: Some("country".into()),
             column_groups: Vec::new(),
             grants: vec![
@@ -4258,6 +4286,7 @@ fn a_shared_file_with_settings_or_files_alone() {
         key: Some(owner.clone()),
         package,
         access: Some(Access {
+            masks: Vec::new(),
             partition_by: None,
             column_groups: Vec::new(),
             grants,
@@ -4330,6 +4359,7 @@ fn the_shared_fixture_with_embedded_files_that_the_other_libraries_read() {
                 ..Package::default()
             }),
             access: Some(Access {
+                masks: Vec::new(),
                 partition_by: Some("country".into()),
                 column_groups: vec![group("pii", &["balance", "blob"])],
                 grants,
@@ -4391,6 +4421,7 @@ fn the_shared_fixture_with_embedded_files_that_the_other_libraries_read() {
 /// A small shared file of people and countries with saved shapes: `secret` is in the column group `hidden`.
 fn shared_with_shapes(shapes: Vec<SaveShape>, owner: &str, grants: Vec<Grant>, countries: &[&str]) -> jazmin::Result<Vec<u8>> {
     let table = |name: &str, columns: Vec<Column>, groups: Vec<ColumnGroup>| WriteTable {
+        masks: Vec::new(),
         name: name.into(),
         columns,
         partition_by: Some("country".into()),
@@ -4414,6 +4445,7 @@ fn shared_with_shapes(shapes: Vec<SaveShape>, owner: &str, grants: Vec<Grant>, c
         shapes,
         key: Some(owner.to_owned()),
         access: Some(Access {
+            masks: Vec::new(),
             partition_by: None,
             column_groups: Vec::new(),
             grants,
@@ -4568,6 +4600,7 @@ fn a_saved_shape_that_a_key_sees_and_cannot_run_is_refused() {
         shapes: vec![secret(&[])],
         key: Some(owner.clone()),
         access: Some(Access {
+            masks: Vec::new(),
             partition_by: None,
             column_groups: vec![group("hidden", &["secret"])],
             grants: vec![narrow(named(&[]), None)],
@@ -4638,6 +4671,7 @@ fn the_shared_fixture_with_saved_shapes_that_the_other_libraries_read() {
             key: Some(test_secret("key")),
             shapes: shapes.collect(),
             access: Some(Access {
+                masks: Vec::new(),
                 partition_by: None,
                 column_groups: Vec::new(),
                 grants,
@@ -4726,6 +4760,7 @@ fn locked_files_open_with_their_lock_only() {
             lock("spare", Some("spare-password"), None),
         ],
         access: Some(Access {
+            masks: Vec::new(),
             partition_by: Some("country".into()),
             column_groups: Vec::new(),
             grants: vec![grant(&holder, Granted::All, Granted::All)],
@@ -4983,6 +5018,7 @@ fn the_fixture_with_locks_that_the_other_libraries_read() {
                 lock("board", Some("board-password"), Some(&board)),
             ],
             access: Some(Access {
+                masks: Vec::new(),
                 partition_by: Some("country".into()),
                 column_groups: vec![group("pii", &["balance", "blob"])],
                 grants,
@@ -5047,4 +5083,380 @@ fn the_fixture_with_locks_that_the_other_libraries_read() {
     let verified = owner.verify().unwrap();
     assert_eq!((verified.checked_by, verified.unused_bytes), (CheckedBy::Signature, 0));
     assert_eq!(all_rows(&owner), rows);
+}
+
+// ---- masked columns (spec 7.6.8) ----
+
+fn masked_names(table: &jazmin::Table) -> Vec<(String, bool)> {
+    table.masked().unwrap().into_iter().map(|m| (m.column, m.lock.unlocked)).collect()
+}
+
+fn column_names(table: &jazmin::Table) -> Vec<String> {
+    table.columns().iter().map(|c| c.name.clone()).collect()
+}
+
+fn column_values(table: &jazmin::Table, column: &str) -> jazmin::Result<Vec<Value>> {
+    let query = Query {
+        select: Some(vec![column.into()]),
+        ..Query::default()
+    };
+    Ok(table.rows(&query)?.rows.into_iter().map(|mut row| row.remove(0)).collect())
+}
+
+/// A table with a card number masked under a password (showing its form and last digits), and a salary masked under
+/// an unlock token in the rows with an id of 2 or more (showing nothing).
+fn masked_options(token: &str) -> (Vec<Column>, WriteOptions) {
+    let columns = vec![
+        column("id", Type::Int, false),
+        column("card", Type::String, true),
+        column("salary", Type::Float, true),
+        column("country", Type::String, true),
+    ];
+    let options = WriteOptions {
+        key: Some(test_secret("key")),
+        locks: vec![lock("cards", Some("open-cards"), None), lock("pay", None, Some(token))],
+        access: Some(Access {
+            partition_by: Some("country".into()),
+            masks: vec![
+                Mask {
+                    show: MaskShow::KeepFormat { last: 4 },
+                    ..Mask::new("card", "cards")
+                },
+                Mask {
+                    rows: Some(Json::parse("{\"id\":{\"gte\":2}}").unwrap()),
+                    ..Mask::new("salary", "pay")
+                },
+            ],
+            grants: vec![
+                grant(&test_secret("bob"), Granted::All, named(&["*", "mask.card"])),
+                grant(&test_secret("sally"), Granted::All, Granted::All),
+                grant(&test_secret("erin"), Granted::All, named(&["*"])),
+            ],
+            ..Access::default()
+        }),
+        ..WriteOptions::default()
+    };
+    (columns, options)
+}
+
+fn masked_file(token: &str) -> Vec<u8> {
+    let (columns, options) = masked_options(token);
+    let mut out = Vec::new();
+    let mut writer = Writer::new(&mut out, columns, &options).unwrap();
+    assert_eq!(
+        writer.columns().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["id", "card", "salary", "country", "card_shown", "salary_unmasked"]
+    );
+    for i in 0..4i64 {
+        let row = vec![
+            Value::Int(i),
+            Value::String(format!("4111-1111-1111-482{i}")),
+            Value::Float(i as f64 * 1000.5),
+            Value::String("ZA".into()),
+        ];
+        writer.write_row(row).unwrap();
+    }
+    // A row with the columns the masks add is taken too: what they hold is made again.
+    let full = vec![
+        Value::Int(4),
+        Value::Null,
+        Value::Float(9.0),
+        Value::String("ZA".into()),
+        Value::String("given".into()),
+        Value::Float(1.0),
+    ];
+    writer.write_row(full).unwrap();
+    let short = writer.write_row(vec![Value::Int(5)]).unwrap_err();
+    assert_eq!(short.to_string(), "A row has 1 values and the table 6 columns");
+    writer.finish().unwrap();
+    out
+}
+
+#[test]
+fn masked_columns_are_seen_masked_until_their_lock_opens() {
+    let token = jazmin::generate_file_unlock_token().unwrap();
+    let bytes = masked_file(&token);
+    let open = |who: &str| opened(&bytes, OpenOptions::key(test_secret(who))).unwrap();
+    let text = |s: &str| Value::String(s.into());
+    // The owner reads every column, and is told which are masked for others.
+    let owner = open("key");
+    assert_eq!(owner.writer_features(), ["file-locks", "masked-columns"]);
+    let table = owner.table(None).unwrap();
+    assert_eq!(column_names(&table), ["id", "card", "salary", "country", "card_shown", "salary_unmasked"]);
+    assert_eq!(masked_names(&table), [("card".to_owned(), true), ("salary".to_owned(), true)]);
+    let shown: Vec<Value> = (0..4).map(|i| text(&format!("••••-••••-••••-482{i}"))).chain([Value::Null]).collect();
+    assert_eq!(column_values(&table, "card_shown").unwrap(), shown);
+    // The rows with an id under 2 are not masked: their salaries are in the unmasked column, and the given values of
+    // the columns the masks add are made again.
+    assert_eq!(
+        column_values(&table, "salary").unwrap(),
+        [Value::Null, Value::Null, Value::Float(2001.0), Value::Float(3001.5), Value::Float(9.0)]
+    );
+    assert_eq!(
+        column_values(&table, "salary_unmasked").unwrap(),
+        [Value::Float(0.0), Value::Float(1000.5), Value::Null, Value::Null, Value::Null]
+    );
+    type Listed = (String, String, Option<String>, Option<String>, usize);
+    let masks: Vec<Listed> = table
+        .masked()
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.column, m.group, m.shown, m.unmasked, m.at))
+        .collect();
+    assert_eq!(
+        masks,
+        [
+            ("card".into(), "mask.card".into(), Some("card_shown".into()), None, 1),
+            ("salary".into(), "mask.salary".into(), None, Some("salary_unmasked".into()), 2)
+        ]
+    );
+    // Bob was granted the card, masked: he reads what it shows, and the card once he opens its lock.
+    let bob = open("bob");
+    let before = bob.table(None).unwrap();
+    assert_eq!(column_names(&before), ["id", "country", "card_shown"]);
+    assert_eq!(masked_names(&before), [("card".to_owned(), false)]);
+    assert_eq!(column_values(&before, "card_shown").unwrap(), shown);
+    assert_eq!(column_values(&before, "card").unwrap_err().kind(), "validation");
+    assert_eq!(bob.locks().unwrap().into_iter().map(|l| l.id).collect::<Vec<_>>(), ["cards"]);
+    assert_eq!(
+        bob.unlock("cards", Some("open-card"), None).unwrap_err().to_string(),
+        "Wrong password for lock 'cards'"
+    );
+    bob.unlock("cards", Some("open-cards"), None).unwrap();
+    let after = bob.table(None).unwrap();
+    assert_eq!(column_names(&after), ["id", "card", "country", "card_shown"]);
+    let cards: Vec<Value> = (0..4).map(|i| text(&format!("4111-1111-1111-482{i}"))).chain([Value::Null]).collect();
+    assert_eq!(column_values(&after, "card").unwrap(), cards);
+    // Sally was granted every group: both masked, the unmasked salaries readable, the rest once the token is given.
+    let sally = open("sally");
+    let table = sally.table(None).unwrap();
+    assert_eq!(column_names(&table), ["id", "country", "card_shown", "salary_unmasked"]);
+    assert_eq!(masked_names(&table), [("card".to_owned(), false), ("salary".to_owned(), false)]);
+    assert_eq!(column_values(&table, "salary_unmasked").unwrap()[1], Value::Float(1000.5));
+    let wrong = jazmin::generate_file_unlock_token().unwrap();
+    assert_eq!(
+        sally.unlock("pay", None, Some(&wrong)).unwrap_err().to_string(),
+        "Wrong unlock token for lock 'pay'"
+    );
+    sally.unlock("pay", None, Some(&token)).unwrap();
+    assert_eq!(column_values(&sally.table(None).unwrap(), "salary").unwrap()[3], Value::Float(3001.5));
+    // Erin was granted none: to her the file has no masked column, no lock, and none of the columns they add.
+    let erin = open("erin");
+    let table = erin.table(None).unwrap();
+    assert_eq!(column_names(&table), ["id", "country"]);
+    assert!(table.masked().unwrap().is_empty());
+    assert!(erin.locks().unwrap().is_empty());
+}
+
+#[test]
+fn masks_that_cannot_be_are_refused() {
+    let token = jazmin::generate_file_unlock_token().unwrap();
+    let refused = |change: &dyn Fn(&mut Vec<Column>, &mut WriteOptions)| {
+        let (mut columns, mut options) = masked_options(&token);
+        change(&mut columns, &mut options);
+        error_of(Writer::new(Vec::new(), columns, &options), "masks").to_string()
+    };
+    fn masks(options: &mut WriteOptions) -> &mut Vec<Mask> {
+        &mut options.access.as_mut().unwrap().masks
+    }
+    let rows = |text: &str| Some(Json::parse(text).unwrap());
+    type Change<'a> = Box<dyn Fn(&mut Vec<Column>, &mut WriteOptions) + 'a>;
+    let cases: Vec<(Change, &str)> = vec![
+        (Box::new(|_, o| masks(o)[0].column = "nope".into()), "Column 'nope': mask: no column 'nope'"),
+        (
+            Box::new(|c, o| {
+                c.push(column("extra", Type::Json, true));
+                masks(o)[0].column = "extra".into();
+            }),
+            "Column 'extra': mask: a json column can't be masked",
+        ),
+        (
+            Box::new(|_, o| masks(o)[0].lock = "other".into()),
+            "Column 'card': mask: no lock 'other' (locks: cards, pay)",
+        ),
+        (
+            Box::new(|_, o| {
+                o.locks.clear();
+                masks(o).truncate(1);
+            }),
+            "Column 'card': mask: no lock 'cards' (no locks given)",
+        ),
+        (
+            Box::new(|_, o| masks(o)[0].lock = String::new()),
+            "Column 'card': mask needs the lock that opens it (one of locks)",
+        ),
+        (
+            Box::new(|_, o| masks(o)[0].show = MaskShow::Last(65)),
+            "Column 'card': mask: show.last must be a whole number from 0 to 64",
+        ),
+        (
+            Box::new(|_, o| masks(o)[0].show = MaskShow::FirstLast { first: 65, last: 0 }),
+            "Column 'card': mask: show.first must be a whole number from 0 to 64",
+        ),
+        (
+            Box::new(|_, o| masks(o)[0].show = MaskShow::Column("x".into())),
+            "Column 'card': mask: show.column 'x' is not a column",
+        ),
+        (Box::new(|_, o| masks(o)[1].column = "card".into()), "Column 'card' is masked twice"),
+        (
+            Box::new(|c, _| c.push(column("card_shown", Type::String, true))),
+            "Column 'card': mask: a column 'card_shown' is there already; name the column the shown values are made in with MaskShow::Column, or rename it",
+        ),
+        (
+            Box::new(|c, _| c.push(column("salary_unmasked", Type::Float, true))),
+            "Column 'salary': mask: a column 'salary_unmasked' is there already, for the rows that aren't masked: rename it",
+        ),
+        (Box::new(|_, o| masks(o)[1].rows = rows("{\"nope\":1}")), "Column 'salary': mask: rows: "),
+        (
+            Box::new(|_, o| masks(o)[0].column = "country".into()),
+            "The partition column 'country' must stay in the default column group",
+        ),
+        (
+            Box::new(|_, o| o.access.as_mut().unwrap().column_groups.push(group("pii", &["card"]))),
+            "Column 'card' is in two column groups",
+        ),
+        (
+            Box::new(|_, o| o.access.as_mut().unwrap().grants[0].columns = named(&["*", "mask.cards"])),
+            "grant 0: unknown column group 'mask.cards'",
+        ),
+    ];
+    for (n, (change, expected)) in cases.into_iter().enumerate() {
+        let message = refused(&*change);
+        assert!(message.starts_with(expected), "case {n}: {message}");
+    }
+    // Masked columns are of a shared file.
+    let table = |name: &str| WriteTable {
+        name: name.into(),
+        columns: vec![column("id", Type::Int, false), column("card", Type::String, true)],
+        masks: vec![Mask::new("card", "cards")],
+        ..WriteTable::default()
+    };
+    let plain = WriteOptions {
+        key: Some(test_secret("key")),
+        ..WriteOptions::default()
+    };
+    assert_eq!(
+        error_of(Writer::with_tables(Vec::new(), vec![table("a")], &plain), "no access").to_string(),
+        "Column 'card': masked columns need an access-controlled file (spec 7.6.8): only its keys can be given a column masked"
+    );
+    // With tables, each table has its own masks, and a masked group is of one table.
+    let (_, mut options) = masked_options(&token);
+    options.access.as_mut().unwrap().partition_by = None;
+    assert_eq!(
+        error_of(Writer::with_tables(Vec::new(), vec![table("a")], &options), "masks of the file").to_string(),
+        "With tables, give masks in each table"
+    );
+    let shared = WriteOptions {
+        access: Some(Access {
+            masks: Vec::new(),
+            ..options.access.clone().unwrap()
+        }),
+        ..options.clone()
+    };
+    let shared = WriteOptions {
+        access: Some(Access {
+            partition_by: None,
+            grants: Vec::new(),
+            ..shared.access.clone().unwrap()
+        }),
+        ..shared
+    };
+    assert_eq!(
+        error_of(Writer::with_tables(Vec::new(), vec![table("a"), table("b")], &shared), "two tables").to_string(),
+        "Column 'card': a masked column group is of one table ('mask.card' is in two)"
+    );
+    let mut b = table("b");
+    b.masks[0].lock = "nope".into();
+    assert_eq!(
+        error_of(Writer::with_tables(Vec::new(), vec![table("a"), b], &shared), "in a table").to_string(),
+        "Table 'b': Column 'card': mask: no lock 'nope' (locks: cards, pay)"
+    );
+}
+
+/// rust-masks-access.jzm: the dataset with the masked columns of js-masks-access.jzm (js/test/fixture-helpers.js,
+/// maskFixtureColumns, MASK_LOCKS and masksAccessFixture), with its unlock tokens. Each key sees the same columns,
+/// masked columns and rows as in the JavaScript file, before and after it opens the locks it sees.
+#[test]
+fn the_fixture_with_masked_columns_that_the_other_libraries_read() {
+    let other = std::fs::read(fixture("js-masks-access.jzm")).unwrap();
+    let tokens = Json::parse(&std::fs::read_to_string(fixture("../conformance/unlock-tokens.json")).unwrap()).unwrap();
+    let token = |name: &str| {
+        let of_file = tokens.get("js-masks-access.jzm").unwrap();
+        of_file.get(name).and_then(Json::as_str).unwrap().to_owned()
+    };
+    let (names, dates) = (token("lock-names"), token("lock-dates"));
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        // The dataset's rows and columns as they are before any masking: those of the locks fixture.
+        let source = opened(&std::fs::read(fixture("js-locks-access.jzm")).unwrap(), OpenOptions::key(test_secret("key"))).unwrap();
+        let table = source.table(None).unwrap();
+        let rows = table.rows(&Query::default()).unwrap().rows;
+        let mut grants = fixture_grants();
+        grants[0].columns = named(&["*", "mask.score", "mask.name"]);
+        let options = WriteOptions {
+            chunk_rows: 64,
+            metadata: Some(source.metadata().clone()),
+            indexes: table.indexes(),
+            key: Some(test_secret("key")),
+            locks: vec![
+                lock("scores", Some("see-scores"), None),
+                lock("names", None, Some(&names)),
+                lock("dates", Some("see-dates"), Some(&dates)),
+            ],
+            access: Some(Access {
+                partition_by: Some("country".into()),
+                column_groups: vec![group("pii", &["balance", "blob"])],
+                grants,
+                masks: vec![
+                    Mask::new("score", "scores"),
+                    Mask {
+                        show: MaskShow::FirstLast { first: 1, last: 2 },
+                        rows: Some(Json::parse("{\"id\":{\"gte\":100}}").unwrap()),
+                        ..Mask::new("name", "names")
+                    },
+                    Mask::new("joined", "dates"),
+                ],
+            }),
+            ..WriteOptions::default()
+        };
+        let mut out = Vec::new();
+        let mut writer = Writer::new(&mut out, table.columns().to_vec(), &options).unwrap();
+        for row in rows {
+            writer.write_row(row).unwrap();
+        }
+        writer.finish().unwrap();
+        std::fs::write(fixture("rust-masks-access.jzm"), out).unwrap();
+    }
+    let bytes = std::fs::read(fixture("rust-masks-access.jzm")).unwrap();
+    let carol = token("carol");
+    let with = |name: &str, token: &str| OpenOptions {
+        unlock_token: (name == "carol").then(|| token.to_owned()),
+        ..OpenOptions::key(test_secret(name))
+    };
+    let mut seen = Vec::new();
+    for name in ["key", "bob", "sally", "carol", "erin"] {
+        let reader = opened(&bytes, with(name, CAROL_TOKEN)).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let expected = opened(&other, with(name, &carol)).unwrap();
+        assert_eq!(reader.writer_features(), expected.writer_features(), "{name}");
+        assert_eq!(reader.locks().unwrap(), expected.locks().unwrap(), "{name}");
+        let same = |reader: &Reader, expected: &Reader, when: &str| {
+            let (mine, theirs) = (reader.table(None).unwrap(), expected.table(None).unwrap());
+            assert_eq!(mine.columns(), theirs.columns(), "{name} {when}");
+            assert_eq!(mine.masked().unwrap(), theirs.masked().unwrap(), "{name} {when}");
+            assert_eq!(all_rows(reader), all_rows(expected), "{name} {when}");
+        };
+        same(&reader, &expected, "before");
+        let locks = reader.locks().unwrap();
+        for lock in locks.iter().filter(|lock| !lock.unlocked) {
+            let (password, token) = match lock.id.as_str() {
+                "scores" => (Some("see-scores"), None),
+                "names" => (None, Some(names.as_str())),
+                _ => (Some("see-dates"), Some(dates.as_str())),
+            };
+            reader.unlock(&lock.id, password, token).unwrap();
+            expected.unlock(&lock.id, password, token).unwrap();
+        }
+        same(&reader, &expected, "after");
+        seen.push((reader.table(None).unwrap().masked().unwrap().len(), locks.len()));
+    }
+    assert_eq!(seen, [(3, 3), (2, 2), (3, 3), (0, 0), (0, 0)]);
 }

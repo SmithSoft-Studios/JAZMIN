@@ -86,13 +86,17 @@ pub(crate) fn owner_bundle(header: &Secret, owner: &Secret) -> String {
 /// An access key's bundle (spec 7.6.4): `H`, the secret and the name of each partition it was granted (by id), the
 /// secret of each column group it was granted (by name), and its submission key. Each id and each group once. Then
 /// `files`, when the key sees a file group (spec 6.8): the secret of each one's directory, by the group's id. Then
-/// what limits the key (spec 7.7): when it expires, as a date in UTC with milliseconds, and that it is an online key.
+/// `masks`, the masked column groups it was granted (spec 7.6.8), as their JSON. Then what limits the key (spec 7.7):
+/// when it expires, as a date in UTC with milliseconds, and that it is an online key. One argument for each member, in
+/// the order they are written.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn access_bundle(
     header: &Secret,
     partitions: &[(&str, &str, &Secret)],
     columns: &[(&str, Secret)],
     submission: &Secret,
     files: &[(&str, Secret)],
+    masks: Option<&str>,
     expires: Option<i64>,
     online: bool,
 ) -> String {
@@ -124,6 +128,11 @@ pub(crate) fn access_bundle(
             member(&mut out, id, secret);
         }
         out.push('}');
+    }
+    // The masked column groups the key was granted, each sealed under its lock (spec 7.6.8).
+    if let Some(masks) = masks {
+        out.push_str(",\"masks\":");
+        out.push_str(masks);
     }
     if let Some(expires) = expires {
         out.push_str(",\"expires\":");
@@ -611,8 +620,11 @@ mod tests {
                 } else {
                     Vec::new()
                 };
-                let bundle = access_bundle(&h, &partitions, &columns, &secret(n * 10 + 9), &files, expires(n), share(n).is_some());
+                // Every eleventh has a masked column group (spec 7.6.8).
+                let masks = (n % 11 == 4).then_some("{\"locks\":{\"a\":{\"kind\":\"password\",\"salt\":\"AA==\",\"iterations\":1000}},\"groups\":{}}");
+                let bundle = access_bundle(&h, &partitions, &columns, &secret(n * 10 + 9), &files, masks, expires(n), share(n).is_some());
                 assert!(Json::parse_unique(&bundle).is_some(), "{bundle}");
+                assert_eq!(bundle.contains("\"masks\":{\"locks\""), n % 11 == 4, "{bundle}");
                 assert_eq!(bundle.contains("\"files\":"), n % 7 == 2, "{bundle}");
                 assert_eq!(bundle.contains("\"expires\":\"2096-10-02T07:06:40.0"), n % 3 == 1, "{bundle}");
                 assert_eq!(bundle.ends_with(",\"online\":true}"), n % 5 == 3, "{bundle}");

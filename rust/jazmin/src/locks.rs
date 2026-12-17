@@ -313,6 +313,13 @@ pub(crate) fn seal_content_key(key: &Secret, id: &str, content: u64, content_key
     crypto::seal(key, content_key, format!("JAZMIN/1/lock/{id}/{content}").as_bytes())
 }
 
+/// A masked column group's secret `C(g)` sealed under a lock key, as an access bundle's `masks` keeps it (spec
+/// 7.6.8): `nonce || AES-256-GCM(C(g)) || tag`, with `"JAZMIN/1/lock/" || id || "/column-group/" || g` as additional
+/// data.
+pub(crate) fn seal_group_secret(key: &Secret, id: &str, group: &str, secret: &[u8]) -> Result<Vec<u8>> {
+    crypto::seal(key, secret, format!("JAZMIN/1/lock/{id}/column-group/{group}").as_bytes())
+}
+
 /// The secret `S` of an online lock from its unlock token, `"jzf1-" || base64url(S || SHA-256(S)[0..3])`.
 pub(crate) fn token_secret(text: &str) -> Result<Vec<u8>> {
     let body = text

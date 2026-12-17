@@ -124,6 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let owner = options.key.as_deref().ok_or("shared: give the owner key in JAZMIN_KEY")?;
         access_keys = vec![jazmin::generate_access_key(owner)?, jazmin::generate_access_key(owner)?];
         options.access = Some(Access {
+            masks: Vec::new(),
             partition_by: Some("country".into()),
             column_groups: vec![ColumnGroup {
                 name: "pii".into(),
