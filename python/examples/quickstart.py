@@ -187,6 +187,13 @@ with tempfile.TemporaryDirectory() as folder:
         jazmin.open(Path(folder) / "secret.jzm")
     except jazmin.JazminKeyError as error:
         print("   without the key:", error)
+    # A file shared with access keys: the owner key reads all of it, and each access key what it was granted.
+    owner = jazmin.generate_key()
+    thandi = jazmin.generate_access_key(owner)  # "jza1-...": for Thandi
+    access = {"partition_by": "name", "column_groups": {"money": ["paid"]}, "grants": [{"key": thandi, "rows": ["Thandi"], "columns": ["*"]}]}
+    jazmin.write(Path(folder) / "shared.jzm", columns[:4], payments, key=owner, access=access)
+    with jazmin.open(Path(folder) / "shared.jzm", key=owner) as all_of_it, jazmin.open(Path(folder) / "shared.jzm", key=thandi) as hers:
+        print("   shared: the owner reads", len(list(all_of_it)), "rows; Thandi's key reads", list(hers))
     # Indexes, and the order the rows come in: a filter then reads only the rows it is after.
     with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
         jazmin.write(Path(folder) / "indexed.jzm", reader.columns, reader, indexes=[("country", "sorted"), ("name", "trigram")], sorted_by=["id"])

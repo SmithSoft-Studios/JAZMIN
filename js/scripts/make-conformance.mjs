@@ -25,10 +25,11 @@ const both = (name) => [`js-${name}.jzm`, `dotnet-${name}.jzm`];
 
 // The unlock tokens of the fixtures' online grants (spec 7.7), worked out with the owner key: a key service would
 // give them out. Written first, because the cases below read them from the file as any implementation does.
-// Only of the files the JavaScript library wrote: a token belongs to one writing of a file, and the .NET tests
-// write the dotnet-*.jzm fixtures again on every build, so those files have no token that lasts.
+// Only of the files the JavaScript library wrote, and of the Rust core's, which is written with the same token each
+// time: a token belongs to one writing of a file, and the .NET tests write the dotnet-*.jzm fixtures again on every
+// build, so those files have no token that lasts.
 const tokens = {};
-for (const file of fs.readdirSync(FIXTURES).filter((f) => /^js-.*access\.jzm$/.test(f)).sort()) {
+for (const file of fs.readdirSync(FIXTURES).filter((f) => /^(js-.*|rust-)access\.jzm$/.test(f)).sort()) {
   const found = listUnlockTokens(path.join(FIXTURES, file), JazminKey.parse(read('keys.json').key));
   // And of its online locks of stored files (spec 6.8.1), as `lock-<id>`.
   const locks = listFileUnlockTokens(path.join(FIXTURES, file), JazminKey.parse(read('keys.json').key));
@@ -335,9 +336,8 @@ const BOB = ACCESS_KEY; // rows of country ZA, without the column group "pii" (b
 const SALLY = { $ref: 'fixtures/keys.json#/sally' }; // rows of BW and NA, every column
 const CAROL = { $ref: 'fixtures/keys.json#/carol' }; // every row, without "pii"; online: needs an unlock token
 const ERIN = { $ref: 'fixtures/keys.json#/erin' }; // every row, without "pii"; expires in 2099
-const SHARED = both('access');
-// rust-access.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) with the grants of Bob and Sally only.
-const SHARED_ALL = [...SHARED, 'rust-access.jzm'];
+// rust-access.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) with the same grants.
+const SHARED = [...both('access'), 'rust-access.jzm'];
 const visible = (rows, hidden) => rows.map((r) => Object.fromEntries(Object.entries(r).filter(([name]) => !hidden.includes(name))));
 const PII = ['balance', 'blob'];
 SETS['shared-bob'] = { ref: 'conformance/rows/shared-bob.json', rows: visible(dataset.rows.filter((r) => r.country === 'ZA'), PII) };
@@ -347,17 +347,17 @@ SETS['shared-erin'] = { ref: 'conformance/rows/shared-erin.json', rows: visible(
 group('shared', 'owner', 'An access-controlled file opened with its owner key (spec 7.6): every row and column, as from a file '
   + 'with one key. The owner reads through the indexes, which only the owner has (7.6.5).', (add) => {
   const open = { key: KEY };
-  add('rows', ['7.6.3', '7.6.6'], SHARED_ALL, { op: 'rows' }, { open, rows: 'dataset' });
-  add('describe', ['7.6.5'], SHARED_ALL, { op: 'describe' }, { open });
-  add('verify', ['7.6.4', '7.6.5'], SHARED_ALL, { op: 'verify' }, { open });
-  add('count', ['7.6.6'], SHARED_ALL, { op: 'count' }, { open });
-  add('get', ['7.6.6'], SHARED_ALL, { op: 'get', row: 499 }, { open });
-  add('find', ['7.6.6', '9.2'], SHARED_ALL, ids({ country: 'ZA', score: { gte: 50 } }), { open });
-  add('find-through-an-index', ['7.6.5', '8.1'], SHARED_ALL, ids({ name: { startsWith: 'Person 1' } }), { open });
-  add('find-text-through-an-index', ['7.6.5', '8.2'], SHARED_ALL, ids({ name: { icontains: 'ndlovu' } }), { open });
-  add('find-on-a-restricted-column', ['7.6.2', '9.2'], SHARED_ALL, ids({ balance: { gte: '499.5' } }), { open });
-  add('count-with-a-filter', ['7.6.6', '9.2'], SHARED_ALL, { op: 'count', filter: { active: true } }, { open });
-  add('reverse', ['7.6.6'], SHARED_ALL, { op: 'rows', reverse: true, limit: 3, select: ['id', 'balance'] }, { open });
+  add('rows', ['7.6.3', '7.6.6'], SHARED, { op: 'rows' }, { open, rows: 'dataset' });
+  add('describe', ['7.6.5'], SHARED, { op: 'describe' }, { open });
+  add('verify', ['7.6.4', '7.6.5'], SHARED, { op: 'verify' }, { open });
+  add('count', ['7.6.6'], SHARED, { op: 'count' }, { open });
+  add('get', ['7.6.6'], SHARED, { op: 'get', row: 499 }, { open });
+  add('find', ['7.6.6', '9.2'], SHARED, ids({ country: 'ZA', score: { gte: 50 } }), { open });
+  add('find-through-an-index', ['7.6.5', '8.1'], SHARED, ids({ name: { startsWith: 'Person 1' } }), { open });
+  add('find-text-through-an-index', ['7.6.5', '8.2'], SHARED, ids({ name: { icontains: 'ndlovu' } }), { open });
+  add('find-on-a-restricted-column', ['7.6.2', '9.2'], SHARED, ids({ balance: { gte: '499.5' } }), { open });
+  add('count-with-a-filter', ['7.6.6', '9.2'], SHARED, { op: 'count', filter: { active: true } }, { open });
+  add('reverse', ['7.6.6'], SHARED, { op: 'rows', reverse: true, limit: 3, select: ['id', 'balance'] }, { open });
 });
 
 group('shared', 'keys', 'The same file opened with access keys (spec 7.6.6): each key gets the partitions and column groups it was '
@@ -366,22 +366,22 @@ group('shared', 'keys', 'The same file opened with access keys (spec 7.6.6): eac
   const bob = { key: BOB };
   const sally = { key: SALLY };
   const erin = { key: ERIN };
-  add('bob-rows', ['7.6.2', '7.6.6'], SHARED_ALL, { op: 'rows' }, { open: bob, rows: 'shared-bob' });
-  add('bob-describe', ['7.6.5', '7.6.6'], SHARED_ALL, { op: 'describe' }, { open: bob });
-  add('bob-count', ['7.6.6'], SHARED_ALL, { op: 'count' }, { open: bob });
+  add('bob-rows', ['7.6.2', '7.6.6'], SHARED, { op: 'rows' }, { open: bob, rows: 'shared-bob' });
+  add('bob-describe', ['7.6.5', '7.6.6'], SHARED, { op: 'describe' }, { open: bob });
+  add('bob-count', ['7.6.6'], SHARED, { op: 'count' }, { open: bob });
   // Only the owner can check the whole file: an access key cannot open the sections of other keys.
-  add('bob-verify', ['7.6.3'], SHARED_ALL, { op: 'verify' }, { open: bob });
-  add('bob-find', ['7.6.6', '9.2'], SHARED_ALL, ids({ score: { gte: 50 } }), { open: bob });
-  add('bob-find-another-partition', ['7.6.6'], SHARED_ALL, ids({ country: 'BW' }), { open: bob });
-  add('bob-find-text', ['7.6.6', '9.2'], SHARED_ALL, ids({ name: { icontains: 'ndlovu' } }), { open: bob });
-  add('bob-count-with-a-filter', ['7.6.6', '9.2'], SHARED_ALL, { op: 'count', filter: { name: null } }, { open: bob });
-  add('bob-filter-on-a-hidden-column', ['7.6.6'], SHARED_ALL, ids({ balance: { gte: 1 } }), { open: bob });
-  add('bob-select-a-hidden-column', ['7.6.6'], SHARED_ALL, { op: 'rows', select: ['id', 'balance'], limit: 2 }, { open: bob });
-  add('bob-paging', ['7.6.6', '9.4'], SHARED_ALL, { op: 'rows', offset: 5, limit: 4, select: ['id', 'country'] }, { open: bob });
-  add('bob-reverse', ['7.6.6', '9.4'], SHARED_ALL, { op: 'rows', reverse: true, limit: 3, select: ['id'] }, { open: bob });
-  add('sally-rows', ['7.6.2', '7.6.6'], SHARED_ALL, { op: 'rows' }, { open: sally, rows: 'shared-sally' });
-  add('sally-describe', ['7.6.5', '7.6.6'], SHARED_ALL, { op: 'describe' }, { open: sally });
-  add('sally-find-on-a-restricted-column', ['7.6.2', '9.2'], SHARED_ALL, ids({ balance: { gte: '400' } }), { open: sally });
+  add('bob-verify', ['7.6.3'], SHARED, { op: 'verify' }, { open: bob });
+  add('bob-find', ['7.6.6', '9.2'], SHARED, ids({ score: { gte: 50 } }), { open: bob });
+  add('bob-find-another-partition', ['7.6.6'], SHARED, ids({ country: 'BW' }), { open: bob });
+  add('bob-find-text', ['7.6.6', '9.2'], SHARED, ids({ name: { icontains: 'ndlovu' } }), { open: bob });
+  add('bob-count-with-a-filter', ['7.6.6', '9.2'], SHARED, { op: 'count', filter: { name: null } }, { open: bob });
+  add('bob-filter-on-a-hidden-column', ['7.6.6'], SHARED, ids({ balance: { gte: 1 } }), { open: bob });
+  add('bob-select-a-hidden-column', ['7.6.6'], SHARED, { op: 'rows', select: ['id', 'balance'], limit: 2 }, { open: bob });
+  add('bob-paging', ['7.6.6', '9.4'], SHARED, { op: 'rows', offset: 5, limit: 4, select: ['id', 'country'] }, { open: bob });
+  add('bob-reverse', ['7.6.6', '9.4'], SHARED, { op: 'rows', reverse: true, limit: 3, select: ['id'] }, { open: bob });
+  add('sally-rows', ['7.6.2', '7.6.6'], SHARED, { op: 'rows' }, { open: sally, rows: 'shared-sally' });
+  add('sally-describe', ['7.6.5', '7.6.6'], SHARED, { op: 'describe' }, { open: sally });
+  add('sally-find-on-a-restricted-column', ['7.6.2', '9.2'], SHARED, ids({ balance: { gte: '400' } }), { open: sally });
   add('erin-rows', ['7.6.6', '7.7'], SHARED, { op: 'rows' }, { open: erin, rows: 'shared-erin' });
   add('erin-describe', ['7.6.6', '7.7'], SHARED, { op: 'describe' }, { open: erin });
   add('erin-find', ['7.6.6', '7.7', '9.2'], SHARED, ids({ country: null }), { open: erin });
@@ -389,9 +389,9 @@ group('shared', 'keys', 'The same file opened with access keys (spec 7.6.6): eac
 
 group('shared', 'refused', 'What does not open an access-controlled file (spec 7.6.6, 7.7): no key, a password, a master key that is '
   + 'not its owner\'s, and an online key without its unlock token.', (add) => {
-  add('without-a-key', ['7.6'], SHARED_ALL, { op: 'open' });
-  add('with-a-password', ['7.6'], SHARED_ALL, { op: 'open' }, { open: { password: PASSWORD } });
-  add('with-another-master-key', ['7.6.6'], SHARED_ALL, { op: 'open' }, { open: { key: OTHER_KEY } });
+  add('without-a-key', ['7.6'], SHARED, { op: 'open' });
+  add('with-a-password', ['7.6'], SHARED, { op: 'open' }, { open: { password: PASSWORD } });
+  add('with-another-master-key', ['7.6.6'], SHARED, { op: 'open' }, { open: { key: OTHER_KEY } });
   add('online-key-without-its-token', ['7.7'], SHARED, { op: 'open' }, { open: { key: CAROL } });
 });
 
@@ -538,9 +538,9 @@ group('shared', 'masks', 'Masked columns (spec 7.6.8): a key granted one is told
 
 group('shared', 'online', 'An online key (spec 7.7): Carol\'s key opens its slot only with the unlock token of that file, which the '
   + 'owner\'s key service gives out. The tokens are in spec/conformance/unlock-tokens.json, for the fixtures the JavaScript '
-  + 'library wrote: a file has its own, so each case here reads one file. With its token the key reads every row, without '
+  + 'library and the Rust core wrote: a file has its own, so each case here reads one file. With its token the key reads every row, without '
   + 'balance and blob.', (add) => {
-  for (const [writer, file] of [['js', 'js-access.jzm']]) {
+  for (const [writer, file] of [['js', 'js-access.jzm'], ['rust', 'rust-access.jzm']]) {
     const other = 'js-regrouped-access.jzm';
     const open = { key: CAROL, unlockToken: TOKEN(file) };
     add(`${writer}-rows`, ['7.6.6', '7.7'], [file], { op: 'rows' }, { open, rows: 'shared-erin' });
@@ -570,10 +570,10 @@ group('shared', 'clock', 'Keys that expire, read at a given time (spec 7.7): a c
   add('erin-a-millisecond-later', ['7.7'], SHARED, { op: 'open' }, { open: erin('2099-01-01T00:00:00.001Z') });
   add('erin-long-after', ['7.7'], SHARED, { op: 'rows' }, { open: erin('2150-06-01T12:00:00.000Z') });
   add('erin-with-the-clock-set-back', ['7.7'], SHARED, { op: 'open' }, { open: erin('2000-01-01T00:00:00.000Z') });
-  add('bob-long-after', ['7.7'], SHARED_ALL, { op: 'count' }, { open: { key: BOB, now: '2150-06-01T12:00:00.000Z' } });
-  add('bob-with-the-clock-set-back', ['7.7'], SHARED_ALL, { op: 'count' }, { open: { key: BOB, now: '2000-01-01T00:00:00.000Z' } });
-  add('owner-long-after', ['7.7'], SHARED_ALL, { op: 'count' }, { open: { key: KEY, now: '2150-06-01T12:00:00.000Z' } });
-  add('owner-with-the-clock-set-back', ['7.7'], SHARED_ALL, { op: 'count' }, { open: { key: KEY, now: '2000-01-01T00:00:00.000Z' } });
+  add('bob-long-after', ['7.7'], SHARED, { op: 'count' }, { open: { key: BOB, now: '2150-06-01T12:00:00.000Z' } });
+  add('bob-with-the-clock-set-back', ['7.7'], SHARED, { op: 'count' }, { open: { key: BOB, now: '2000-01-01T00:00:00.000Z' } });
+  add('owner-long-after', ['7.7'], SHARED, { op: 'count' }, { open: { key: KEY, now: '2150-06-01T12:00:00.000Z' } });
+  add('owner-with-the-clock-set-back', ['7.7'], SHARED, { op: 'count' }, { open: { key: KEY, now: '2000-01-01T00:00:00.000Z' } });
 });
 
 // ---- level: files ----
@@ -701,7 +701,7 @@ group('files', 'settings', 'What a file says to viewers (spec 6.8): its package 
   add('package-with-limits-per-key-for-the-owner', ['6.8', '7.9.1'], LIMITS, { op: 'package' }, { open });
   add('no-package-with-a-key', ['6.8'], both('key'), { op: 'package' }, { open });
   add('no-package-without-a-key', ['6.8'], PLAIN, { op: 'package' });
-  add('no-package-in-a-shared-file', ['6.8'], SHARED_ALL, { op: 'package' }, { open: { key: SALLY } });
+  add('no-package-in-a-shared-file', ['6.8'], SHARED, { op: 'package' }, { open: { key: SALLY } });
   add('actions-some-refused', ['6.8'], DOCUMENT, { op: 'actions', path: 'data.csv' }, { open });
   add('actions-with-page-settings', ['6.8'], DOCUMENT, { op: 'actions', path: 'index.html' }, { open });
   add('actions-none-given', ['6.8'], DOCUMENT, { op: 'actions', path: 'logo.svg' }, { open });
@@ -788,9 +788,9 @@ group('files', 'shape-json', 'Export shapes run to JSON (spec 10.4): a template 
   add('the-second-table', ['10.4', '6.2'], both('tables'), run({ $rows: { country: 'country' }, $sort: ['-country'], $limit: 3 }), { table: 'countries' });
   add('after-appends-and-deletes', ['10.4'], both('appended'), run({ rows: { $count: true }, low: { $min: 'id' }, first: { $rows: 'id', $limit: 3 } }));
   // Access keys: the rows and columns of the grant.
-  add('an-access-key-sees-its-rows', ['10.4', '7.6.6'], SHARED_ALL, run({ rows: { $count: true }, byCountry: { $groupBy: 'country', $rows: { country: 'country', people: { $count: true } } } }), { open: { key: BOB } });
-  add('an-access-key-with-every-column', ['10.4', '7.6.6'], SHARED_ALL, run({ $groupBy: 'country', $sort: ['country'], $rows: { country: 'country', total: { $sum: 'balance' } } }), { open: { key: SALLY } });
-  add('a-column-the-key-cannot-see', ['10.4', '7.6.6'], SHARED_ALL, run({ $rows: { id: 'id', balance: 'balance' } }), { open: { key: BOB } });
+  add('an-access-key-sees-its-rows', ['10.4', '7.6.6'], SHARED, run({ rows: { $count: true }, byCountry: { $groupBy: 'country', $rows: { country: 'country', people: { $count: true } } } }), { open: { key: BOB } });
+  add('an-access-key-with-every-column', ['10.4', '7.6.6'], SHARED, run({ $groupBy: 'country', $sort: ['country'], $rows: { country: 'country', total: { $sum: 'balance' } } }), { open: { key: SALLY } });
+  add('a-column-the-key-cannot-see', ['10.4', '7.6.6'], SHARED, run({ $rows: { id: 'id', balance: 'balance' } }), { open: { key: BOB } });
   // Mistakes: found before any row is read.
   add('an-unknown-column', ['10.4'], DATA, run({ people: { $rows: { id: 'id', town: 'town' } } }));
   add('a-shape-that-is-not-an-object', ['10.4'], DATA, run([{ $rows: 'id' }]));

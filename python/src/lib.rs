@@ -16,7 +16,10 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
 use ::jazmin as core;
-use core::{AccessState, Codec, Column, Cursor, Index, Json, OpenOptions, Query, ShapeOptions, Table, Type, Value, WriteOptions, WriteTable};
+use core::{
+    Access, AccessState, Codec, Column, ColumnGroup, Cursor, Grant, Granted, Index, Json, OpenOptions, Query, ShapeOptions, Table, Type, Value, WriteOptions,
+    WriteTable,
+};
 
 pyo3::create_exception!(
     jazmin,
@@ -1162,13 +1165,136 @@ fn table_of(given: &Bound<'_, PyAny>) -> PyResult<WriteTable> {
             }
             "indexes" => table.indexes = indexes_of(Some(&value))?,
             "sorted_by" => table.sorted_by = sorted_by_of(Some(&value))?,
-            other => return Err(invalid(format!("A table has its name, columns, indexes and sorted_by: '{other}' is not known"))),
+            "partition_by" => table.partition_by = partition_by_of(&value)?,
+            "column_groups" => table.column_groups = column_groups_of(&value)?,
+            other => {
+                return Err(invalid(format!(
+                    "A table has its name, columns, indexes, sorted_by, partition_by and column_groups: '{other}' is not known"
+                )))
+            }
         }
     }
     if !columns && !table.name.is_empty() {
         return Err(invalid(format!("Table '{}' needs its columns", table.name)));
     }
     Ok(table)
+}
+
+/// A partition column: its name, or None.
+fn partition_by_of(given: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    if given.is_none() {
+        return Ok(None);
+    }
+    let name = given
+        .cast::<PyString>()
+        .map_err(|_| PyTypeError::new_err("partition_by is the name of a column"))?;
+    Ok(Some(name.to_cow()?.into_owned()))
+}
+
+/// Names in a list or tuple: of columns, of column groups.
+fn names_of(given: &Bound<'_, PyAny>, unfit: &dyn Fn() -> PyErr) -> PyResult<Vec<String>> {
+    // Text is an iterable too, of its letters: it is not a list of names.
+    if given.is_instance_of::<PyString>() || given.is_instance_of::<PyBytes>() {
+        return Err(unfit());
+    }
+    let mut names = Vec::new();
+    for name in given.try_iter().map_err(|_| unfit())? {
+        names.push(name?.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned());
+    }
+    Ok(names)
+}
+
+/// Column groups: a dict of each group's columns by its name.
+fn column_groups_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<ColumnGroup>> {
+    if given.is_none() {
+        return Ok(Vec::new());
+    }
+    let unfit = || PyTypeError::new_err("column_groups is a dict of lists of column names by group name: {'pay': ['salary', 'bonus']}");
+    let given = given.cast::<PyDict>().map_err(|_| unfit())?;
+    let mut groups = Vec::with_capacity(given.len());
+    for (name, columns) in given.iter() {
+        groups.push(ColumnGroup {
+            name: name.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned(),
+            columns: names_of(&columns, &unfit)?,
+        });
+    }
+    Ok(groups)
+}
+
+/// What a grant opens: "*" or left out for all, or a list of names. A partition may be named by its value: 7 is "7".
+fn granted_of(given: Option<Bound<'_, PyAny>>, values: bool, unfit: &dyn Fn() -> PyErr) -> PyResult<Granted> {
+    let Some(given) = given.filter(|given| !given.is_none()) else {
+        return Ok(Granted::All);
+    };
+    if let Ok(text) = given.cast::<PyString>() {
+        return if text.to_cow()? == "*" { Ok(Granted::All) } else { Err(unfit()) };
+    }
+    if given.is_instance_of::<PyBytes>() {
+        return Err(unfit());
+    }
+    let mut names = Vec::new();
+    for name in given.try_iter().map_err(|_| unfit())? {
+        let name = name?;
+        if let Ok(text) = name.cast::<PyString>() {
+            names.push(text.to_cow()?.into_owned());
+        } else if values && name.is_exact_instance_of::<PyInt>() {
+            names.push(name.str()?.to_cow()?.into_owned());
+        } else {
+            return Err(unfit());
+        }
+    }
+    Ok(Granted::Named(names))
+}
+
+/// What makes a file shared: a dict with `partition_by`, `column_groups` and `grants`, each when wanted.
+fn access_of(given: &Bound<'_, PyAny>) -> PyResult<Access> {
+    let unfit = || PyTypeError::new_err("access is a dict, for example {'partition_by': 'country', 'grants': [{'key': 'jza1-...', 'rows': ['ZA']}]}");
+    let a_grant = || PyTypeError::new_err("A grant is a dict, for example {'key': 'jza1-...', 'rows': ['ZA'], 'columns': '*', 'label': 'Thandi'}");
+    let given = given.cast::<PyDict>().map_err(|_| unfit())?;
+    let mut access = Access::default();
+    for (member, value) in given.iter() {
+        let member = member.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+        match member.as_str() {
+            "partition_by" => access.partition_by = partition_by_of(&value)?,
+            "column_groups" => access.column_groups = column_groups_of(&value)?,
+            "grants" => {
+                if value.is_none() {
+                    continue;
+                }
+                if value.is_instance_of::<PyString>() || value.is_instance_of::<PyBytes>() || value.is_instance_of::<PyDict>() {
+                    return Err(a_grant());
+                }
+                for grant in value.try_iter().map_err(|_| a_grant())? {
+                    let grant = grant?;
+                    let grant = grant.cast::<PyDict>().map_err(|_| a_grant())?;
+                    let (mut key, mut label) = (None, None);
+                    let (mut rows, mut columns) = (None, None);
+                    for (member, value) in grant.iter() {
+                        let member = member.cast::<PyString>().map_err(|_| a_grant())?.to_cow()?.into_owned();
+                        match member.as_str() {
+                            "key" => key = Some(value.cast::<PyString>().map_err(|_| a_grant())?.to_cow()?.into_owned()),
+                            "label" if value.is_none() => {}
+                            "label" => label = Some(value.cast::<PyString>().map_err(|_| a_grant())?.to_cow()?.into_owned()),
+                            "rows" => rows = Some(value),
+                            "columns" => columns = Some(value),
+                            other => return Err(invalid(format!("A grant has its key, rows, columns and label: '{other}' is not known"))),
+                        }
+                    }
+                    let rows_unfit = || PyTypeError::new_err("A grant's rows are '*' or a list of partitions: ['ZA', 'NA']");
+                    let columns_unfit = || PyTypeError::new_err("A grant's columns are '*' or a list of column groups: ['*', 'pay']");
+                    access.grants.push(Grant {
+                        key: key.ok_or_else(|| invalid("A grant needs its key: an access key (jza1-...)"))?,
+                        rows: granted_of(rows, true, &rows_unfit)?,
+                        columns: granted_of(columns, false, &columns_unfit)?,
+                        label,
+                        ..Grant::default()
+                    });
+                }
+            }
+            other => return Err(invalid(format!("access has partition_by, column_groups and grants: '{other}' is not known"))),
+        }
+    }
+    Ok(access)
 }
 
 /// The columns a writer or a table was given: each a dict.
@@ -1473,7 +1599,7 @@ impl Writer {
 #[pymethods]
 impl Writer {
     #[new]
-    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000))]
+    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1490,6 +1616,7 @@ impl Writer {
         key: Option<String>,
         password: Option<String>,
         kdf_iterations: u32,
+        access: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Writer> {
         let unfit = || PyTypeError::new_err("A writer takes the path of the file to make (str or os.PathLike)");
         if file.is_instance_of::<PyBytes>() || file.is_instance_of::<PyByteArray>() {
@@ -1539,7 +1666,7 @@ impl Writer {
             key,
             password,
             kdf_iterations,
-            access: None,
+            access: access.filter(|given| !given.is_none()).map(access_of).transpose()?,
         };
         if chunk_rows == 0 {
             return Err(invalid("chunk_rows is at least 1"));
@@ -1708,7 +1835,7 @@ impl Writer {
 /// `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
 /// row is refused, or the rows fail, no file is left.
 #[pyfunction]
-#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000))]
+#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None))]
 #[allow(clippy::too_many_arguments)]
 fn write(
     py: Python<'_>,
@@ -1726,6 +1853,7 @@ fn write(
     key: Option<String>,
     password: Option<String>,
     kdf_iterations: u32,
+    access: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<u64> {
     let rows = rows.filter(|rows| !rows.is_none());
     let by_table = match (tables.filter(|tables| !tables.is_none()), rows) {
@@ -1751,6 +1879,7 @@ fn write(
         key,
         password,
         kdf_iterations,
+        access,
     )?;
     let all = || -> PyResult<u64> {
         let mut written = 0;
@@ -1795,6 +1924,13 @@ fn generate_key() -> PyResult<String> {
     core::generate_key().map_err(raise)
 }
 
+/// A new access key of an owner key, as text: `jza1-...`. On its own it opens nothing: a file written with that
+/// owner key gives it rows and columns with a grant.
+#[pyfunction]
+fn generate_access_key(owner_key: &str) -> PyResult<String> {
+    core::generate_access_key(owner_key).map_err(raise)
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
@@ -1813,5 +1949,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;
     m.add_function(wrap_pyfunction!(generate_key, m)?)?;
+    m.add_function(wrap_pyfunction!(generate_access_key, m)?)?;
     Ok(())
 }

@@ -5,6 +5,6 @@
     {"id":"shared/refused/without-a-key","spec":["7.6"],"files":["js-access.jzm","dotnet-access.jzm","rust-access.jzm"],"do":{"op":"open"},"expect":{"error":"key"}},
     {"id":"shared/refused/with-a-password","spec":["7.6"],"files":["js-access.jzm","dotnet-access.jzm","rust-access.jzm"],"open":{"password":{"$ref":"fixtures/keys.json#/password"}},"do":{"op":"open"},"expect":{"error":"key"}},
     {"id":"shared/refused/with-another-master-key","spec":["7.6.6"],"files":["js-access.jzm","dotnet-access.jzm","rust-access.jzm"],"open":{"key":{"$ref":"fixtures/publisher/expected.json#/secrets/key"}},"do":{"op":"open"},"expect":{"error":"key"}},
-    {"id":"shared/refused/online-key-without-its-token","spec":["7.7"],"files":["js-access.jzm","dotnet-access.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/carol"}},"do":{"op":"open"},"expect":{"error":"unlock-required"}}
+    {"id":"shared/refused/online-key-without-its-token","spec":["7.7"],"files":["js-access.jzm","dotnet-access.jzm","rust-access.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/carol"}},"do":{"op":"open"},"expect":{"error":"unlock-required"}}
   ]
 }

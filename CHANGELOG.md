@@ -7,10 +7,10 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 701 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 710 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
-  operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (151
+  operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (160
   cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
   expires, read at a given time, an online key with its unlock token, masked columns and their locks, and what does not open such a file) and the first part of `files` (225 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
   sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
@@ -75,6 +75,31 @@ its releases are under "Python package" headings.
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
   is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
   Python release yet. No file-format change.
+- **Rust core: keys that expire and online keys are written** (#337; spec 7.7). A `Grant` takes `expires`
+  (milliseconds since 1970 UTC) and `unlock_token` (`jzu1-...`, from the new `jazmin::generate_unlock_token()`),
+  which makes it an online grant: its key slot is sealed under the key and the token's share together and marked
+  online, and the share is kept in the owner directory, so the JavaScript and .NET libraries issue the same
+  token from the file. The expiry is in the key's slot and in the owner directory, as the other writers write
+  it. A grant whose time is not after the time the file is written is left out; a time that is not a date and
+  text that is not an unlock token are refused before anything is written. `spec/fixtures/rust-access.jzm` now
+  has the four grants of `js-access.jzm` (Carol's key online and expiring in 2099, Erin's expiring in 2099): the
+  JavaScript, browser and .NET tests read it with each key as they read their own, and the suite's cases for
+  Erin, for the clock and for the online key run on it in all four implementations, with nine new cases for
+  its unlock token (710 cases; 160 at the level `shared`). Measured: 200,000 rows shared with two keys, one of them
+  online and expiring, five runs: 271 to 286 ms and 6.9 to 7.1 MB, against 268 to 271 ms and 6.9 to 7.1 MB before
+  (both keys plain); the file is about 140 bytes larger. Not written yet (TASKS H-46):
+  masked columns, what a key may change and send back, embedded files and locks, appends. Not in the Python
+  package yet. No file-format change.
+- **Python package: files shared with access keys are written** (#337; spec 7.6). `jazmin.Writer` and
+  `jazmin.write` take `access`: a dict with `partition_by`, `column_groups` (lists of column names by group
+  name) and `grants` (each an access key with the partitions and the column groups it reads). The file's `key`
+  is then its owner key, and `jazmin.generate_access_key(owner_key)` makes an access key. With `tables`, each
+  table has its own `partition_by` and `column_groups`. The core does the work; what it refuses is refused
+  before a file is made. Each key reads from a file written this way what it reads from the file the
+  JavaScript library wrote with the same grants. Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
+  16.6 MB shared (6 partitions, 2 column groups, 2 access keys), against 597 to 626 ms and 15.4 to 16.0 MB
+  with no key and 589 to 618 ms with a key. Not yet: keys that expire,
+  online keys, masked columns, embedded files (TASKS H-46). Not in a Python release yet. No file-format change.
 - **Rust core: files shared with access keys are written** (#337; spec 7.6). `WriteOptions` takes `access` with
   the owner key in `key`: the column a table is partitioned by (`partition_by`), named column groups
   (`column_groups`) and grants, each an access key (`jza1-...`) with the partitions and the column groups it may

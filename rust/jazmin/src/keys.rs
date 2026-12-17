@@ -75,6 +75,19 @@ pub fn generate_key() -> Result<String> {
     Ok(text)
 }
 
+/// A new unlock token as text (spec 7.7): 32 random bytes, the share of an online grant, and the checksum that
+/// shows a mistyped token, `jzu1-...`. The owner gives it to a grant when the file is written, keeps it, and
+/// gives it out to whoever may open the file with that grant's key: the key opens nothing without it.
+pub fn generate_unlock_token() -> Result<String> {
+    let share = Secret::new(crypto::random_bytes::<KEY_SIZE>()?);
+    let mut raw = [0u8; KEY_SIZE + CHECKSUM_SIZE];
+    raw[..KEY_SIZE].copy_from_slice(share.bytes());
+    raw[KEY_SIZE..].copy_from_slice(&crypto::sha256(&[share.bytes()])[..CHECKSUM_SIZE]);
+    let text = format!("{UNLOCK_PREFIX}{}", base64_text(&raw));
+    raw.fill(0);
+    Ok(text)
+}
+
 /// A new access key of an owner key, as text (spec 7.6.1): 32 random bytes, the fingerprint of the key its owner
 /// signs with, and the checksum that shows a mistyped key, `jza1-...`. `owner_key` is the owner's master key,
 /// `jzk1-...`. On its own the key opens nothing: a file gives it rows and columns with a grant

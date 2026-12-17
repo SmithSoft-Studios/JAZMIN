@@ -1614,7 +1614,7 @@ fn grant(key: &str, rows: Granted, columns: Granted) -> Grant {
         key: key.into(),
         rows,
         columns,
-        label: None,
+        ..Grant::default()
     }
 }
 
@@ -2613,6 +2613,18 @@ fn the_shared_fixture_that_the_other_libraries_read() {
                         label: Some("Sally".into()),
                         ..grant(&test_secret("sally"), named(&["BW", "NA"]), Granted::All)
                     },
+                    // Carol's key is an online key that expires, and Erin's expires (spec 7.7).
+                    Grant {
+                        label: Some("Carol".into()),
+                        expires: Some(FIXTURE_EXPIRY),
+                        unlock_token: Some(CAROL_TOKEN.into()),
+                        ..grant(&test_secret("carol"), Granted::All, named(&["*"]))
+                    },
+                    Grant {
+                        label: Some("Erin".into()),
+                        expires: Some(FIXTURE_EXPIRY),
+                        ..grant(&test_secret("erin"), Granted::All, named(&["*"]))
+                    },
                 ],
             }),
             ..WriteOptions::default()
@@ -2622,9 +2634,17 @@ fn the_shared_fixture_that_the_other_libraries_read() {
     let bytes = std::fs::read(fixture("rust-access.jzm")).unwrap();
     let other = std::fs::read(fixture("js-access.jzm")).unwrap();
     // Each key reads what it reads of the JavaScript writer's file.
-    for name in ["key", "bob", "sally"] {
-        let reader = opened(&bytes, OpenOptions::key(test_secret(name))).unwrap_or_else(|error| panic!("{name}: {error}"));
-        let expected = opened(&other, OpenOptions::key(test_secret(name))).unwrap();
+    // Carol's key needs the unlock token of each file: this file's is the one it was written with, and the
+    // JavaScript writer's is in the suite's list of tokens.
+    let tokens = Json::parse(&std::fs::read_to_string(fixture("../conformance/unlock-tokens.json")).unwrap()).unwrap();
+    let theirs = tokens.get("js-access.jzm").and_then(|file| file.get("carol")).and_then(Json::as_str).unwrap();
+    let with = |name: &str, token: &str| OpenOptions {
+        unlock_token: (name == "carol").then(|| token.to_owned()),
+        ..OpenOptions::key(test_secret(name))
+    };
+    for name in ["key", "bob", "sally", "carol", "erin"] {
+        let reader = opened(&bytes, with(name, CAROL_TOKEN)).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let expected = opened(&other, with(name, theirs)).unwrap();
         assert_eq!(reader.metadata(), expected.metadata(), "{name}");
         let (written, theirs) = (reader.table(None).unwrap(), expected.table(None).unwrap());
         assert_eq!(written.columns(), theirs.columns(), "{name}");
@@ -2643,8 +2663,327 @@ fn the_shared_fixture_that_the_other_libraries_read() {
     assert_eq!(owner.verify().unwrap().checked_by, CheckedBy::Signature);
     assert_eq!(owner.table(None).unwrap().rows(&Query::default()).unwrap().rows, rows);
     assert_eq!(owner.table(None).unwrap().indexes(), table.indexes());
-    // Carol and Erin have a grant in the JavaScript writer's file (one that expires, one online) and none here.
+    // Carol's key alone, and with the token of the other file, opens nothing; after 2099 neither key does.
+    assert!(matches!(opened(&bytes, OpenOptions::key(test_secret("carol"))), Err(Error::UnlockRequired(_))));
+    assert!(matches!(opened(&bytes, with("carol", theirs)), Err(Error::Key(_))));
     for name in ["carol", "erin"] {
-        assert!(matches!(opened(&bytes, OpenOptions::key(test_secret(name))), Err(Error::Key(_))), "{name}");
+        let late = OpenOptions {
+            now: Some(FIXTURE_EXPIRY + 1),
+            ..with(name, CAROL_TOKEN)
+        };
+        assert!(matches!(opened(&bytes, late), Err(Error::AccessExpired(_))), "{name}");
+    }
+}
+
+const MINUTE: i64 = 60_000;
+
+/// When the keys of Carol and Erin expire in the fixtures: 2099-01-01T00:00:00.000Z.
+const FIXTURE_EXPIRY: i64 = 4_070_908_800_000;
+
+/// The unlock token of Carol's key in `rust-access.jzm`. Made up for the fixture and published on purpose, as the
+/// keys of `keys.json` are: the file is written again with it, so the token in the suite's list stays the file's.
+const CAROL_TOKEN: &str = "jzu1-OM_mTEK-T4K7sleSKAlfMWdve9iPzyVqsbgkA7oWNL5MPGvZ";
+
+/// A small shared file written at `created`, with what the test gives of each grant. Its rows, and the owner key.
+fn limited_file(created: i64, grants: impl FnOnce(&str) -> Vec<Grant>) -> jazmin::Result<(Vec<u8>, Vec<Vec<Value>>, String)> {
+    let columns = [
+        column("id", Type::Int, false),
+        column("part", Type::String, true),
+        column("secret", Type::Float, true),
+    ];
+    let rows: Vec<Vec<Value>> = (0..24)
+        .map(|i| vec![Value::Int(i), text(["a", "b", "c"][(i / 8) as usize]), Value::Float(f64::from(i as i32) / 4.0)])
+        .collect();
+    let owner = jazmin::generate_key().unwrap();
+    let options = WriteOptions {
+        chunk_rows: 4,
+        created: Some(created),
+        key: Some(owner.clone()),
+        access: Some(Access {
+            partition_by: Some("part".into()),
+            column_groups: vec![group("hidden", &["secret"])],
+            grants: grants(&owner),
+        }),
+        ..WriteOptions::default()
+    };
+    let mut out = Vec::new();
+    let mut writer = Writer::new(&mut out, columns.to_vec(), &options)?;
+    for row in &rows {
+        writer.write_row(row.clone())?;
+    }
+    writer.finish()?;
+    Ok((out, rows, owner))
+}
+
+fn opened_at(bytes: &[u8], key: &str, now: i64, unlock_token: Option<&str>) -> jazmin::Result<Reader> {
+    let options = OpenOptions {
+        now: Some(now),
+        unlock_token: unlock_token.map(str::to_owned),
+        ..OpenOptions::key(key)
+    };
+    opened(bytes, options)
+}
+
+fn all_rows(reader: &Reader) -> Vec<Vec<Value>> {
+    reader.table(None).unwrap().rows(&Query::default()).unwrap().rows
+}
+
+/// A grant may expire (spec 7.7): its key opens the file until that time and not after, nor when the clock is more
+/// than five minutes behind the time the file was written. The other keys and the owner are not limited by it.
+#[test]
+fn a_key_that_expires_opens_the_file_until_its_time() {
+    let created = 1_800_000_000_000;
+    let expires = created + 90 * 24 * 60 * MINUTE + 7;
+    let (mut limited, mut lasting) = (String::new(), String::new());
+    let (bytes, rows, owner) = limited_file(created, |owner| {
+        limited = jazmin::generate_access_key(owner).unwrap();
+        lasting = jazmin::generate_access_key(owner).unwrap();
+        vec![
+            Grant {
+                expires: Some(expires),
+                ..grant(&limited, named(&["b"]), named(&["*"]))
+            },
+            grant(&lasting, named(&["a"]), Granted::All),
+        ]
+    })
+    .unwrap();
+    let hers = granted_rows(&rows, 1, &["b"], &[0, 1]);
+    for now in [created, created + 1, expires - 1, expires, created - 5 * MINUTE] {
+        let reader = opened_at(&bytes, &limited, now, None).unwrap_or_else(|error| panic!("{now}: {error}"));
+        assert_eq!(all_rows(&reader), hers, "{now}");
+    }
+    for now in [expires + 1, expires + 400 * 24 * 60 * MINUTE, created - 5 * MINUTE - 1, 0] {
+        let error = error_of(opened_at(&bytes, &limited, now, None), "a key past its time");
+        assert!(matches!(error, Error::AccessExpired(_)), "{now}: {error:?}");
+    }
+    // A key with no expiry and the owner open the file at any time.
+    for now in [0, created, expires + 1] {
+        assert_eq!(
+            all_rows(&opened_at(&bytes, &lasting, now, None).unwrap()),
+            granted_rows(&rows, 1, &["a"], &[0, 1, 2]),
+            "{now}"
+        );
+        let reader = opened_at(&bytes, &owner, now, None).unwrap();
+        assert_eq!(all_rows(&reader), rows, "{now}");
+        assert_eq!(reader.verify().unwrap().checked_by, CheckedBy::Signature);
+    }
+    // The time is in the key's own slot, not beside it: an unlock token changes nothing for a key that is not online.
+    let token = jazmin::generate_unlock_token().unwrap();
+    assert_eq!(all_rows(&opened_at(&bytes, &limited, created, Some(&token)).unwrap()), hers);
+    assert!(matches!(opened_at(&bytes, &limited, expires + 1, Some(&token)), Err(Error::AccessExpired(_))));
+}
+
+/// A grant whose time is not after the time the file is written is left out (spec 7.7): its key has no slot, as a
+/// key that was never granted. One a millisecond later is kept.
+#[test]
+fn a_grant_that_has_expired_when_the_file_is_written_is_left_out() {
+    let created = 1_800_000_000_000;
+    let mut keys: Vec<String> = Vec::new();
+    let (bytes, rows, owner) = limited_file(created, |owner| {
+        keys = (0..5).map(|_| jazmin::generate_access_key(owner).unwrap()).collect();
+        let token = jazmin::generate_unlock_token().unwrap();
+        vec![
+            Grant {
+                expires: Some(created - 1),
+                ..grant(&keys[0], Granted::All, Granted::All)
+            },
+            Grant {
+                expires: Some(created),
+                ..grant(&keys[1], Granted::All, Granted::All)
+            },
+            Grant {
+                expires: Some(created + 1),
+                ..grant(&keys[2], Granted::All, Granted::All)
+            },
+            Grant {
+                expires: Some(created - 400 * 24 * 60 * MINUTE),
+                unlock_token: Some(token),
+                ..grant(&keys[3], Granted::All, Granted::All)
+            },
+            grant(&keys[4], Granted::All, Granted::All),
+        ]
+    })
+    .unwrap();
+    for at in [0, 1, 3] {
+        let error = error_of(opened_at(&bytes, &keys[at], created, None), "a grant that had expired");
+        assert!(matches!(error, Error::Key(_)), "{at}: {error:?}");
+    }
+    for at in [2, 4] {
+        assert_eq!(all_rows(&opened_at(&bytes, &keys[at], created, None).unwrap()), rows, "{at}");
+    }
+    assert_eq!(
+        opened_at(&bytes, &owner, created, None).unwrap().verify().unwrap().checked_by,
+        CheckedBy::Signature
+    );
+    // Left out, a grant is still checked: a key of another owner is refused whenever it expires.
+    let error = error_of(
+        limited_file(created, |_| {
+            let other = jazmin::generate_access_key(&jazmin::generate_key().unwrap()).unwrap();
+            vec![Grant {
+                expires: Some(created - 1),
+                ..grant(&other, Granted::All, Granted::All)
+            }]
+        }),
+        "another owner's key",
+    );
+    assert!(matches!(error, Error::Validation(_)), "{error:?}");
+    // A time the readers could not read back, one outside the years 0 to 9999, is refused, and the grant is named.
+    for wrong in [i64::MIN, i64::MAX, 8_640_000_000_000_001, 253_402_300_800_000, -62_167_219_200_001] {
+        let error = error_of(
+            limited_file(created, |owner| {
+                vec![Grant {
+                    expires: Some(wrong),
+                    ..grant(&jazmin::generate_access_key(owner).unwrap(), Granted::All, Granted::All)
+                }]
+            }),
+            "a time that is no date",
+        );
+        assert!(
+            matches!(&error, Error::Validation(message) if message.starts_with("grant 0: ")),
+            "{wrong}: {error:?}"
+        );
+    }
+    // The last millisecond of the year 9999 is a time a key may expire at.
+    let mut key = String::new();
+    let (bytes, rows, _) = limited_file(created, |owner| {
+        key = jazmin::generate_access_key(owner).unwrap();
+        vec![Grant {
+            expires: Some(253_402_300_799_999),
+            ..grant(&key, Granted::All, Granted::All)
+        }]
+    })
+    .unwrap();
+    assert_eq!(all_rows(&opened_at(&bytes, &key, 253_402_300_799_999, None).unwrap()), rows);
+    // With no grant left the file is its owner's alone.
+    let mut key = String::new();
+    let (bytes, rows, owner) = limited_file(created, |owner| {
+        key = jazmin::generate_access_key(owner).unwrap();
+        vec![Grant {
+            expires: Some(created),
+            ..grant(&key, Granted::All, Granted::All)
+        }]
+    })
+    .unwrap();
+    assert!(matches!(opened_at(&bytes, &key, created, None), Err(Error::Key(_))));
+    assert_eq!(all_rows(&opened_at(&bytes, &owner, created, None).unwrap()), rows);
+}
+
+/// An online grant (spec 7.7): its key opens the file only with the grant's unlock token, which the owner keeps
+/// and gives out. Another token is refused as a wrong key is.
+#[test]
+fn an_online_key_opens_the_file_with_its_unlock_token_only() {
+    let created = 1_800_000_000_000;
+    let expires = created + 60 * MINUTE;
+    let tokens: Vec<String> = (0..3).map(|_| jazmin::generate_unlock_token().unwrap()).collect();
+    assert!(tokens.iter().all(|token| token.starts_with("jzu1-") && token.len() == 53), "{tokens:?}");
+    assert_ne!(tokens[0], tokens[1]);
+    let mut keys: Vec<String> = Vec::new();
+    let (bytes, rows, owner) = limited_file(created, |owner| {
+        keys = (0..3).map(|_| jazmin::generate_access_key(owner).unwrap()).collect();
+        vec![
+            Grant {
+                unlock_token: Some(tokens[0].clone()),
+                ..grant(&keys[0], named(&["c"]), named(&["*"]))
+            },
+            Grant {
+                unlock_token: Some(tokens[1].clone()),
+                expires: Some(expires),
+                ..grant(&keys[1], Granted::All, Granted::All)
+            },
+            grant(&keys[2], named(&["a"]), Granted::All),
+        ]
+    })
+    .unwrap();
+    // Without its token an online key is told that it needs one, and not what the file holds.
+    for at in [0, 1] {
+        let error = error_of(opened_at(&bytes, &keys[at], created, None), "an online key alone");
+        assert!(matches!(error, Error::UnlockRequired(_)), "{at}: {error:?}");
+    }
+    assert_eq!(
+        all_rows(&opened_at(&bytes, &keys[0], created, Some(&tokens[0])).unwrap()),
+        granted_rows(&rows, 1, &["c"], &[0, 1])
+    );
+    assert_eq!(all_rows(&opened_at(&bytes, &keys[1], created, Some(&tokens[1])).unwrap()), rows);
+    // Another grant's token, and a token of no grant, open nothing.
+    for (at, token) in [(0, &tokens[1]), (1, &tokens[0]), (0, &tokens[2])] {
+        let error = error_of(opened_at(&bytes, &keys[at], created, Some(token)), "another token");
+        assert!(matches!(error, Error::Key(_)), "{at}: {error:?}");
+    }
+    // An online key that expires is refused after its time, token or no token.
+    assert!(opened_at(&bytes, &keys[1], expires, Some(&tokens[1])).is_ok());
+    assert!(matches!(
+        opened_at(&bytes, &keys[1], expires + 1, Some(&tokens[1])),
+        Err(Error::AccessExpired(_))
+    ));
+    // The key that is not online opens with no token and with any; the owner needs none.
+    assert_eq!(
+        all_rows(&opened_at(&bytes, &keys[2], created, None).unwrap()),
+        granted_rows(&rows, 1, &["a"], &[0, 1, 2])
+    );
+    assert!(opened_at(&bytes, &keys[2], created, Some(&tokens[0])).is_ok());
+    let reader = opened_at(&bytes, &owner, created, None).unwrap();
+    assert_eq!(all_rows(&reader), rows);
+    assert_eq!(reader.verify().unwrap().checked_by, CheckedBy::Signature);
+    // The token is not in the file as it is given, nor are its bytes: the share is in the owner's directory only.
+    assert!(!has(&bytes, tokens[0].as_bytes()) && !has(&bytes, &tokens[0].as_bytes()[5..40]));
+
+    // What is not an unlock token is refused before a file is made, and the grant is named.
+    let mistyped = format!("jzu1-{}{}", if tokens[0].as_bytes()[5] == b'A' { 'B' } else { 'A' }, &tokens[0][6..]);
+    for (wrong, says) in [
+        ("", "jzu1-"),
+        ("secret", "jzu1-"),
+        (keys[0].as_str(), "jzu1-"),
+        (&tokens[0][..51], "length"),
+        (mistyped.as_str(), "checksum"),
+    ] {
+        let error = error_of(
+            limited_file(created, |owner| {
+                vec![
+                    grant(&jazmin::generate_access_key(owner).unwrap(), Granted::All, Granted::All),
+                    Grant {
+                        unlock_token: Some(wrong.to_owned()),
+                        ..grant(&jazmin::generate_access_key(owner).unwrap(), Granted::All, Granted::All)
+                    },
+                ]
+            }),
+            wrong,
+        );
+        assert!(
+            matches!(&error, Error::Key(message) if message.starts_with("grant 1: ") && message.contains(says)),
+            "{wrong}: {error:?}"
+        );
+    }
+}
+
+/// The same grants written twice with the same unlock token: the token opens both files (spec 7.7: a share stays
+/// the same when a file is written again), though the two share no salt and no slot bytes.
+#[test]
+fn an_unlock_token_given_again_opens_the_file_written_again() {
+    let created = 1_800_000_000_000;
+    let owner = jazmin::generate_key().unwrap();
+    let key = jazmin::generate_access_key(&owner).unwrap();
+    let token = jazmin::generate_unlock_token().unwrap();
+    let columns = [column("id", Type::Int, false)];
+    let rows: Vec<Vec<Value>> = (0..5).map(|i| vec![Value::Int(i)]).collect();
+    let file = || {
+        let options = WriteOptions {
+            created: Some(created),
+            key: Some(owner.clone()),
+            access: Some(Access {
+                grants: vec![Grant {
+                    unlock_token: Some(token.clone()),
+                    ..grant(&key, Granted::All, Granted::All)
+                }],
+                ..Access::default()
+            }),
+            ..WriteOptions::default()
+        };
+        write(&columns, &rows, &options)
+    };
+    let (one, two) = (file(), file());
+    assert_ne!(one[24..56], two[24..56]);
+    for bytes in [&one, &two] {
+        assert_eq!(all_rows(&opened_at(bytes, &key, created, Some(&token)).unwrap()), rows);
+        assert!(matches!(opened_at(bytes, &key, created, None), Err(Error::UnlockRequired(_))));
     }
 }
