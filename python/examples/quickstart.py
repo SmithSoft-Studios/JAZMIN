@@ -203,6 +203,17 @@ with tempfile.TemporaryDirectory() as folder:
     # access_state=False keeps no record of the key's use: by default a key that expires leaves one in your own folder.
     with jazmin.open(Path(folder) / "shared.jzm", key=sipho, unlock_token=token, access_state=False) as his:
         print("   shared: Sipho's online key, with its token, reads", len(list(his)), "row")
+    # A stored file behind a lock, and a column masked under the same lock: Thandi's key sees "paid" as "••••50"
+    # until the lock is opened (a password here; an unlock token from jazmin.generate_file_unlock_token() also works).
+    locks = [{"id": "money", "password": "a long passphrase of yours"}]
+    masked = [*columns[:2], {**columns[2], "mask": {"lock": "money", "show": {"last": 2}}}, columns[3]]
+    grants = [{"key": thandi, "rows": ["Thandi"], "columns": "*"}]
+    jazmin.write(Path(folder) / "locked.jzm", masked, payments, key=owner, access={"partition_by": "name", "grants": grants}, locks=locks,
+                 files=[{"path": "contract.txt", "content": "Signed", "lock": "money"}])
+    with jazmin.open(Path(folder) / "locked.jzm", key=thandi) as hers:
+        print("   masked: Thandi's key reads", [(row["name"], row["paid_shown"]) for row in hers], "behind the lock", hers.locks[0]["id"])
+        hers.unlock("money", password="a long passphrase of yours")
+        print("   unlocked:", [(row["name"], row["paid"]) for row in hers], hers.read_file("contract.txt"))
     # A file that stores other files: a page that opens first, and an image that viewers offer no "save" for.
     with jazmin.Writer(Path(folder) / "report.jzm", columns[:4], package={"title": "Payments", "pages": [{"path": "index.html", "title": "All"}], "pdf": {"format": "A4", "landscape": True}, "files": ["img/"]},
                        shapes=[{"name": "Names", "shape": {"$rows": "name"}, "default": True}]) as writer:

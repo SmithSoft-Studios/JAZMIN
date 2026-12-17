@@ -1490,5 +1490,247 @@ class SharedFiles(Folder):
             self.assertFalse(self.path.exists(), files)
 
 
+class Locks(Folder):
+    """Locks of stored files (spec 6.8.1): a key that sees a locked file reads it once `unlock` opens its lock, with
+    a password, an unlock token (`jzf1-...`) or both. Only in a file shared with access keys."""
+
+    KEYS = Shared.KEYS
+    COLUMNS = SharedFiles.COLUMNS
+    ROWS = SharedFiles.ROWS
+    PASSWORD = "correct horse battery staple"
+
+    def access(self):
+        return {"partition_by": "country", "grants": [{"key": self.KEYS["bob"], "rows": ["ZA"]}]}
+
+    def test_a_locked_file_is_read_once_its_lock_is_opened(self):
+        token = jazmin.generate_file_unlock_token()
+        self.assertTrue(token.startswith("jzf1-"), token)
+        self.assertNotEqual(token, jazmin.generate_file_unlock_token())
+        locks = [
+            {"id": "contracts", "password": self.PASSWORD, "iterations": 1000},
+            {"id": "board", "unlock_token": token, "key_service": "https://keys.example.com/jazmin"},
+            {"id": "both", "password": self.PASSWORD, "unlock_token": token, "iterations": 1000, "key_service": None},
+        ]
+        with jazmin.Writer(self.path, self.COLUMNS, key=self.KEYS["key"], access=self.access(), locks=locks, package={"keyService": "https://keys.example.com/file"}) as writer:
+            writer.write_rows(self.ROWS)
+            writer.add_file("open.txt", "open")
+            writer.add_file("contract.txt", "signed", lock="contracts")
+            writer.add_file("minutes.txt", b"minutes", lock="board")
+            writer.add_file("both.txt", b"both", lock="both", groups=["ZA"])
+            with self.assertRaises(jazmin.JazminValidationError) as raised:
+                writer.add_file("other.txt", b"x", lock="nobody")
+            self.assertIn("nobody", str(raised.exception))
+        with jazmin.open(self.path, key=self.KEYS["bob"], access_state=False) as bob:
+            self.assertIn("file-locks", bob.writer_features)
+            self.assertEqual(bob.package["keyService"], "https://keys.example.com/file")
+            self.assertEqual({f["path"]: f["lock"] for f in bob.files}, {"open.txt": None, "contract.txt": "contracts", "minutes.txt": "board", "both.txt": "both"})
+            self.assertEqual(
+                [(lock["id"], lock["kind"], lock["unlocked"], lock["key_service"]) for lock in bob.locks],
+                [("board", "online", False, "https://keys.example.com/jazmin"), ("both", "both", False, "https://keys.example.com/file"), ("contracts", "password", False, None)],
+            )
+            self.assertEqual(bob.read_file("open.txt"), b"open")
+            for path in ("contract.txt", "minutes.txt", "both.txt"):
+                with self.assertRaises(jazmin.JazminFileLockedError, msg=path):
+                    bob.read_file(path)
+            with self.assertRaises(jazmin.JazminKeyError):
+                bob.unlock("contracts", password="wrong horse")
+            with self.assertRaises(jazmin.JazminKeyError):
+                bob.unlock("board", unlock_token=jazmin.generate_file_unlock_token())
+            with self.assertRaises(jazmin.JazminValidationError):
+                bob.unlock("both", password=self.PASSWORD)
+            bob.unlock("contracts", password=self.PASSWORD)
+            bob.unlock("board", unlock_token=token)
+            bob.unlock("both", password=self.PASSWORD, unlock_token=token)
+            self.assertEqual([bob.read_file(p) for p in ("contract.txt", "minutes.txt", "both.txt")], [b"signed", b"minutes", b"both"])
+        with jazmin.open(self.path, key=self.KEYS["key"], access_state=False) as owner:
+            owner.verify()
+            self.assertEqual([lock["unlocked"] for lock in owner.locks], [True, True, True])
+            self.assertEqual(owner.read_file("both.txt"), b"both")
+            self.assertEqual(list(owner), [dict(zip(("id", "country", "pay"), r)) for r in self.ROWS])
+
+    def test_write_takes_the_locks_and_each_file_its_lock(self):
+        locks = [{"id": "contracts", "password": self.PASSWORD, "iterations": 1000}]
+        files = [{"path": "contract.txt", "content": "signed", "lock": "contracts"}, {"path": "open.txt", "content": "open", "lock": None}]
+        jazmin.write(self.path, self.COLUMNS, self.ROWS, key=self.KEYS["key"], access=self.access(), locks=locks, files=files)
+        with jazmin.open(self.path, key=self.KEYS["bob"], access_state=False) as bob:
+            self.assertEqual({f["path"]: f["lock"] for f in bob.files}, {"contract.txt": "contracts", "open.txt": None})
+            bob.unlock("contracts", password=self.PASSWORD)
+            self.assertEqual(bob.read_file("contract.txt"), b"signed")
+
+    def test_locks_that_cannot_be_are_refused(self):
+        def write(locks, **options):
+            options.setdefault("key", self.KEYS["key"])
+            options.setdefault("access", self.access())
+            jazmin.write(self.path, self.COLUMNS, self.ROWS, locks=locks, **options)
+
+        token = jazmin.generate_file_unlock_token()
+        for locks in ["contracts", {"id": "contracts"}, [5], [{"id": 5, "password": "x"}], [{"id": "a", "password": 5}], [{"id": "a", "password": "p", "iterations": True}], [{"id": "a", "password": "p", "iterations": "1000"}], [{"id": "a", "unlock_token": b"jzf1-"}]]:
+            with self.assertRaises(TypeError, msg=locks):
+                write(locks)
+            self.assertFalse(self.path.exists(), locks)
+        for locks, options, said in [
+            ([{"password": self.PASSWORD}], {}, "needs its id"),
+            ([{"id": "a", "password": self.PASSWORD, "colour": "red"}], {}, "'colour' is not known"),
+            ([{"id": "a"}], {}, "a"),
+            ([{"id": "a", "password": self.PASSWORD, "iterations": 999}], {}, "iterations"),
+            ([{"id": "a", "password": self.PASSWORD, "iterations": -1}], {}, "iterations"),
+            ([{"id": "a", "unlock_token": "jzf1-nonsense"}], {}, ""),
+            ([{"id": "a", "password": self.PASSWORD, "key_service": "https://keys.example.com"}], {}, "keyService"),
+            ([{"id": "a", "unlock_token": token, "key_service": "http://keys.example.com"}], {}, "keyService"),
+            ([{"id": "a", "password": self.PASSWORD}, {"id": "a", "password": self.PASSWORD}], {}, "'a'"),
+            ([{"id": "a", "password": self.PASSWORD}], {"access": None}, "Locks need a file shared with access keys"),
+        ]:
+            with self.assertRaises((jazmin.JazminValidationError, jazmin.JazminKeyError), msg=locks) as raised:
+                write(locks, **options)
+            self.assertIn(said, str(raised.exception), locks)
+            self.assertFalse(self.path.exists(), locks)
+        # A file given a lock no lock has is refused, and no file is left.
+        with self.assertRaises(jazmin.JazminValidationError):
+            jazmin.write(self.path, self.COLUMNS, self.ROWS, key=self.KEYS["key"], access=self.access(), files=[{"path": "a.txt", "content": "a", "lock": "nobody"}])
+        self.assertFalse(self.path.exists())
+        with self.assertRaises(TypeError):
+            jazmin.write(self.path, self.COLUMNS, self.ROWS, key=self.KEYS["key"], access=self.access(), files=[{"path": "a.txt", "content": "a", "lock": 5}])
+
+
+class Masks(Folder):
+    """Masked columns (spec 7.6.8): a key granted a masked column is told it is there, sees what it shows, and reads
+    it once its lock is opened. A column's `mask` names the lock, and what the masked values show."""
+
+    KEYS = Shared.KEYS
+    PASSWORD = "correct horse battery staple"
+    COLUMNS = [
+        {"name": "id", "type": "int"},
+        {"name": "country", "type": "string"},
+        {"name": "name", "type": "string", "mask": {"lock": "people", "show": {"first": 1, "last": 3}, "rows": {"id": {"gte": 2}}}},
+        {"name": "card", "type": "string", "mask": {"lock": "people", "show": {"keep_format": True}}},  # the last 4 kept
+        {"name": "score", "type": "int", "mask": {"lock": "scores"}},
+    ]
+    ROWS = [(1, "ZA", "Thandi", "4111-1111-1111-4821", 10), (2, "ZA", "Pieter", "5500 0000 0000 0004", 20), (3, "BW", "Mpho", None, 30)]
+
+    def locks(self):
+        return [{"id": "people", "password": self.PASSWORD, "iterations": 1000}, {"id": "scores", "password": "scores", "iterations": 1000}]
+
+    def access(self, grants=None):
+        return {
+            "partition_by": "country",
+            "grants": grants or [
+                {"key": self.KEYS["bob"], "rows": ["ZA"], "columns": ["*", "mask.name", "mask.card"], "label": "Bob"},
+                {"key": self.KEYS["sally"], "columns": "*", "label": "Sally"},
+                {"key": self.KEYS["erin"], "columns": ["*"], "label": "Erin"},
+            ],
+        }
+
+    def write(self, columns=None, **options):
+        options.setdefault("key", self.KEYS["key"])
+        options.setdefault("access", self.access())
+        options.setdefault("locks", self.locks())
+        jazmin.write(self.path, columns or self.COLUMNS, self.ROWS, **options)
+
+    def opened(self, who):
+        return jazmin.open(self.path, key=self.KEYS[who], access_state=False)
+
+    def test_a_masked_column_is_seen_masked_until_its_lock_opens(self):
+        self.write()
+        with self.opened("key") as owner:
+            owner.verify()
+            self.assertIn("masked-columns", owner.writer_features)
+            self.assertEqual([m["column"] for m in owner.masked], ["name", "card", "score"])
+            self.assertEqual(
+                [{k: r[k] for k in ("id", "name", "name_shown", "name_unmasked", "card", "card_shown", "score")} for r in owner],
+                [
+                    {"id": 1, "name": None, "name_shown": None, "name_unmasked": "Thandi", "card": "4111-1111-1111-4821", "card_shown": "••••-••••-••••-4821", "score": 10},
+                    {"id": 2, "name": "Pieter", "name_shown": "P••••ter", "name_unmasked": None, "card": "5500 0000 0000 0004", "card_shown": "•••• •••• •••• 0004", "score": 20},
+                    {"id": 3, "name": "Mpho", "name_shown": "••••", "name_unmasked": None, "card": None, "card_shown": None, "score": 30},
+                ],
+            )
+        with self.opened("bob") as bob:
+            self.assertEqual([(m["column"], m["group"], m["lock"]["id"], m["lock"]["unlocked"], m["shown"], m["unmasked"], m["at"]) for m in bob.masked], [
+                ("name", "mask.name", "people", False, "name_shown", "name_unmasked", 2),
+                ("card", "mask.card", "people", False, "card_shown", None, 2),
+            ])
+            self.assertEqual(bob.columns and [c["name"] for c in bob.columns], ["id", "country", "name_shown", "name_unmasked", "card_shown"])
+            self.assertEqual([(r["id"], r["name_shown"], r["name_unmasked"], r["card_shown"]) for r in bob], [(1, None, "Thandi", "••••-••••-••••-4821"), (2, "P••••ter", None, "•••• •••• •••• 0004")])
+            bob.unlock("people", password=self.PASSWORD)
+            self.assertEqual([(r["id"], r["name"], r["card"]) for r in bob], [(1, None, "4111-1111-1111-4821"), (2, "Pieter", "5500 0000 0000 0004")])
+            with self.assertRaises(jazmin.JazminValidationError):
+                bob.unlock("scores", password="scores")
+        with self.opened("sally") as sally:
+            self.assertEqual([m["column"] for m in sally.masked], ["name", "card", "score"])
+            self.assertNotIn("score", [c["name"] for c in sally.columns])
+            sally.unlock("scores", password="scores")
+            self.assertEqual([r["score"] for r in sally], [10, 20, 30])
+        with self.opened("erin") as erin:
+            self.assertEqual((erin.masked, [c["name"] for c in erin.columns]), ([], ["id", "country"]))
+
+    def test_with_tables_each_table_has_its_masks(self):
+        tables = [
+            {"name": "people", "columns": self.COLUMNS, "partition_by": "country"},
+            {"name": "notes", "columns": [{"name": "id", "type": "int"}, {"name": "note", "type": "string", "mask": {"lock": "scores", "show": {"last": 3}}}]},
+        ]
+        grants = [{"key": self.KEYS["bob"], "rows": "*", "columns": ["*", "mask.note"]}]
+        jazmin.write(self.path, tables=tables, rows={"people": self.ROWS, "notes": [(1, "a secret")]}, key=self.KEYS["key"], access={"grants": grants}, locks=self.locks())
+        with self.opened("bob") as bob:
+            notes = bob.table("notes")
+            self.assertEqual([(m["column"], m["shown"]) for m in notes.masked], [("note", "note_shown")])
+            self.assertEqual(list(notes), [{"id": 1, "note_shown": "••••ret"}])
+            self.assertEqual(bob.table("people").masked, [])
+            notes.unlock("scores", password="scores")
+            self.assertEqual(list(bob.table("notes")), [{"id": 1, "note": "a secret", "note_shown": "••••ret"}])
+
+    def test_a_masked_column_can_show_a_column_the_owner_fills(self):
+        columns = [
+            {"name": "id", "type": "int"},
+            {"name": "country", "type": "string"},
+            {"name": "salary", "type": "int", "mask": {"lock": "scores", "show": {"column": "band"}}},
+            {"name": "band", "type": "string"},
+        ]
+        jazmin.write(self.path, columns, [(1, "ZA", 1000, "B2")], key=self.KEYS["key"], access=self.access([{"key": self.KEYS["bob"], "columns": "*"}]), locks=self.locks())
+        with self.opened("bob") as bob:
+            self.assertEqual([(m["column"], m["shown"]) for m in bob.masked], [("salary", "band")])
+            self.assertEqual(list(bob), [{"id": 1, "country": "ZA", "band": "B2"}])
+
+    def test_masks_that_cannot_be_are_refused(self):
+        name = lambda mask, **more: [{"name": "id", "type": "int"}, {"name": "country", "type": "string"}, {"name": "name", "type": "string", "mask": mask, **more}]
+        for columns in [
+            name("people"),
+            name({"lock": 5}),
+            name({"lock": "people", "show": 4}),
+            name({"lock": "people", "show": ["last", 4]}),
+            name({"lock": "people", "show": {"last": "4"}}),
+            name({"lock": "people", "show": {"last": True}}),
+            name({"lock": "people", "show": {"keep_format": "yes"}}),
+            name({"lock": "people", "show": {"column": 5}}),
+        ]:
+            with self.assertRaises(TypeError, msg=columns):
+                self.write(columns)
+            self.assertFalse(self.path.exists(), columns)
+        for columns, options, said in [
+            (name({"show": "none"}), {}, "needs the lock that opens it"),
+            (name({"lock": "people", "colour": "red"}), {}, "'colour' is not known"),
+            (name({"lock": "people", "show": "last4"}), {}, "show is 'none'"),
+            (name({"lock": "people", "show": {}}), {}, "show needs last, first, keep_format or column"),
+            (name({"lock": "people", "show": {"last": 65}}), {}, "from 0 to 64"),
+            (name({"lock": "people", "show": {"last": -1}}), {}, "from 0 to 64"),
+            (name({"lock": "people", "show": {"keepFormat": True}}), {}, "'keepFormat' is not known"),
+            (name({"lock": "people", "show": {"keep_format": False}}), {}, "keep_format"),
+            (name({"lock": "people", "show": {"keep_format": True, "first": 1}}), {}, "keep_format"),
+            (name({"lock": "people", "show": {"column": "id", "last": 1}}), {}, "alone"),
+            (name({"lock": "people", "show": {"column": "nothing"}}), {}, "'nothing' is not a column"),
+            (name({"lock": "people", "rows": {"nothing": 1}}), {}, "nothing"),
+            (name({"lock": "nobody"}), {}, "nobody"),
+            (name({"lock": "people"}), {"access": None, "locks": None}, "masked columns need an access-controlled file"),
+            (name({"lock": "people"}, type="binary"), {}, "name"),
+            ([{"name": "id", "type": "int"}, {"name": "country", "type": "string", "mask": {"lock": "people"}}], {}, "country"),
+            ([{"name": "tags", "type": "list", "item": {"type": "string", "mask": {"lock": "people"}}}], {}, "mask"),
+        ]:
+            with self.assertRaises(jazmin.JazminValidationError, msg=columns) as raised:
+                self.write(columns, **options)
+            self.assertIn(said, str(raised.exception), columns)
+            self.assertFalse(self.path.exists(), columns)
+        # A mask of None is no mask.
+        jazmin.write(self.path, name(None), [(1, "ZA", "Thandi")], key=self.KEYS["key"], access=self.access([{"key": self.KEYS["bob"], "columns": "*"}]))
+        with self.opened("bob") as bob:
+            self.assertEqual(bob.masked, [])
+
 if __name__ == "__main__":
     unittest.main()

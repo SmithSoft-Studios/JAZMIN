@@ -281,9 +281,50 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   It is the reader that refuses a key past its time, so the limit holds for whoever reads with this software.
   An online key is useless without its token; write the file again with the same token and the tokens you gave
   out still open it. A grant's `"files"` (`"*"` or a list of file groups) gives its key the stored files and
-  saved shapes of those groups ([embedded files](#writing)). Not yet for shared files: masked columns (TASKS H-46). Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
+  saved shapes of those groups ([embedded files](#writing)). Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
   16.6 MB shared (6 partitions, 2 column groups, 2 access keys), against 597 to 626 ms and 15.4 to 16.0 MB
   with no key and 589 to 618 ms with a key.
+- **Locks and masked columns** (after 0.2.0): in a shared file, a stored file can be behind a lock, and a
+  column can be masked under one. A key that sees the file, or was granted the column, reads it once
+  `reader.unlock` opens the lock; until then a masked column shows what its mask says.
+
+  ```python
+  token = jazmin.generate_file_unlock_token()        # "jzf1-...": keep it, and give it out when you choose
+  locks = [
+      {"id": "contracts", "password": "a long passphrase"},
+      {"id": "pay", "unlock_token": token, "key_service": "https://keys.example.com/jazmin"},
+  ]
+  columns = [
+      {"name": "id", "type": "int"},
+      {"name": "branch", "type": "string"},
+      {"name": "account", "type": "string", "mask": {"lock": "pay", "show": {"keep_format": True, "last": 4}}},
+      {"name": "salary", "type": "decimal", "mask": {"lock": "pay", "rows": {"grade": {"gte": "M1"}}}},
+      {"name": "grade", "type": "string"},
+  ]
+  grants = [{"key": thandi, "rows": ["George"], "columns": ["*", "mask.account"]}]
+  with jazmin.Writer("pay.jzm", columns, key=owner, access={"partition_by": "branch", "grants": grants}, locks=locks) as writer:
+      writer.write_rows(rows)
+      writer.add_file("contract.pdf", file="contract.pdf", lock="contracts")
+  with jazmin.open("pay.jzm", key=thandi) as reader:
+      reader.masked                                   # account: shown as account_shown, "••••-••••-••••-4821"
+      reader.unlock("pay", unlock_token=token)        # now "account" is one of reader.columns
+  ```
+
+  A lock has its `id`, and a `password`, an `unlock_token` (`jzf1-...`, from
+  `jazmin.generate_file_unlock_token()`) or both; when wanted `iterations` (the password's PBKDF2 rounds, 600,000
+  when not given) and `key_service` (where viewers get the token, when it is not the file's
+  `package["keyService"]`). Keep an online lock's token: a file written again with it is opened by the tokens
+  you gave out. A column's `mask` names its `lock`, and when wanted what a masked value shows (`show`:
+  `"none"`, the default, `{"last": 4}`, `{"first": 1, "last": 2}`, `{"keep_format": True, "last": 4}`, or
+  `{"column": "band"}`, a column you fill) and which rows are masked (`rows`, a filter: the others' values go to
+  `<column>_unmasked`, which the keys granted the column read without the lock). The writer makes
+  `<column>_shown`. A masked column is in a column group of its own, `mask.<column>`: a grant of every column
+  (`"columns": "*"`) has it, and a list of groups has it when it names it. A string, int, float, decimal,
+  datetime or bool column can be masked, not the partition column. With `tables`, each table's columns have
+  their own masks. Measured, 200,000 rows of 9 columns from tuples in a shared file, five runs: with two masked
+  columns (one showing its form, one its first and last letters in half the rows) 612 to 625 ms and 18.8 to
+  19.1 MB, against 472 to 491 ms and 17.6 to 18.1 MB with none; with 20 stored files of 256 kB, half of them
+  locked, 550 to 564 ms and 18.0 to 18.4 MB.
 - **Embedded files** (after 0.2.0): a file may store other files, such as a page, its styles, images and
   documents, with no key, with a key or with a password.
 
@@ -322,10 +363,11 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   ```
 
   `entry` is the stored file that opens first; with `pages` it is one of them, the first when not given. A
-  setting that is not known, or one this version does not write (`edit`, `keyService`, `masks`), is refused. With a key or a password nothing
+  setting that is not known, or one this version does not write (`edit`, `masks`), is refused; `keyService` is
+  the owner's key service for the file's online locks. With a key or a password nothing
   of a stored file or of its path is in the clear. A file given as `file=` is read twice, and must not change
   meanwhile; `content` is held in memory by you, so give large files as `file=`. Not yet (TASKS H-47):
-  what a document may change, and locks. In a file shared with access keys a stored file or a saved shape in
+  what a document may change (`edit`). In a file shared with access keys a stored file or a saved shape in
   the group `"*"` (none given) is for every key, one in a group named as a partition for the keys granted it,
   and a grant's `"files"` gives its key other groups (`"*"` for all).
   Measured, a file of 300 MB of random bytes, five runs: from disk in 4.7 to 6.1 s with 12.6 to 13.3 MB of
@@ -345,8 +387,8 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   A shape is a dict as `Reader.shapes` gives it back: `name` (1 to 200 characters, once in the file) and `shape`,
   and when wanted `description`, `default` (at most one for each group), `table` (the table it reads: the first
   when not given) and `groups`. Each is checked against the tables before anything is written: one that would
-  not run is a `JazminValidationError` that names the shape and the mistake. Not yet in a file shared with
-  access keys.
+  not run is a `JazminValidationError` that names the shape and the mistake; in a file shared with access
+  keys, also against every key that sees it.
 - **Not yet:** text orders that ignore case or read numbers,
   links between tables, appends; rows straight from a pandas DataFrame or an Arrow table
   (numpy values are not Python values, and are refused). A writer is for one thread at a time.
