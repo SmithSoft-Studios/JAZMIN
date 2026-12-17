@@ -6392,8 +6392,18 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   JavaScript or .NET library. Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
   16.6 MB shared (6 partitions, 2 column groups, 2 access keys), against 597 to 626 ms and 15.4 to 16.0 MB
   with no key and 589 to 618 ms with a key.
+- Embedded files (section 19): `writer.add_file("index.html", "<h1>Report</h1>")` stores text (as UTF-8) or
+  bytes under a path, and `writer.add_file("video/intro.mp4", file="intro.mp4")` stores a file from disk, read
+  a block at a time, at any time before the file is finished. `jazmin.write(..., files=[{"path": "index.html",
+  "content": "..."}])` takes them as a list. `type=` gives the media type (else from the path's extension),
+  `actions={"save": False}` what viewers may do with the file, and `package={"entry": "index.html", "title":
+  "Report"}` the stored file that opens first and a title. The same bytes under several paths are stored once.
+  In a file with no key, with a key or with a password; not yet in a shared file, and not yet the other
+  settings of a document or locks: write those with the JavaScript or .NET library. Measured, a file of 300 MB
+  of random bytes, five runs: from disk in 4.7 to 6.1 s with 12.6 to 13.3 MB of memory; from `bytes` in 5.0 to
+  6.2 s, with the 300 MB you hold.
 - Not yet: text orders that ignore case or read numbers
-  (`nocase`, `natural`), links between tables, embedded files, appends, and rows straight from pandas or Arrow.
+  (`nocase`, `natural`), links between tables, appends, and rows straight from pandas or Arrow.
 
 ### 27.8 Good to know
 
