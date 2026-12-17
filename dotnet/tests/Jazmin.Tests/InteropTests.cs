@@ -673,6 +673,20 @@ public class InteropTests
     [InlineData("js-files-access.jzm", true)]
     public void ReadsEmbeddedFilesWrittenByJavaScript(string file, bool accessControlled) => AssertFilesViews(file, null, accessControlled);
 
+    /// <summary>Embedded files written by the Rust core (rust/jazmin, tests/writer.rs): the files and the settings of
+    /// js-files-key.jzm, and the whole file checks with no byte unaccounted for.</summary>
+    [Fact]
+    public void ReadsEmbeddedFilesWrittenByTheRustCore()
+    {
+        const string file = "rust-files-key.jzm";
+        AssertFilesViews(file, null, false);
+        AssertMatchesDataset(file);
+        using var reader = JazminReader.Open(Path.Combine(Dir, file), new JazminReadOptions { Key = JazminKey.Parse((string)Keys["key"]!) });
+        Assert.Equal(0, reader.Verify().UnusedBytes);
+        Assert.Equal("index", reader.Explain(JazminFilter.Eq("id", 250)).Strategy);
+        Assert.All(reader.Files, f => Assert.Null(f.Actions));
+    }
+
     /// <summary>Embedded files written by the browser writer (js/browser): the same files, and no package settings.</summary>
     [Fact]
     public void ReadsEmbeddedFilesWrittenInTheBrowser()

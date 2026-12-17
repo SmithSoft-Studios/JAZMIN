@@ -578,7 +578,9 @@ group('shared', 'clock', 'Keys that expire, read at a given time (spec 7.7): a c
 
 // ---- level: files ----
 
-const WITH_FILES = [...both('files-key'), 'browser-files-key.jzm'];
+// rust-files-key.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) with the same files and settings.
+const KEY_FILES = [...both('files-key'), 'rust-files-key.jzm'];
+const WITH_FILES = [...KEY_FILES, 'browser-files-key.jzm'];
 const SHARED_FILES = both('files-access');
 const BLOCK = 256 * 1024; // the reference writers' block size: docs/za.bin (600,000 bytes) is three blocks
 
@@ -692,7 +694,7 @@ group('files', 'settings', 'What a file says to viewers (spec 6.8): its package 
   const DOCUMENT = both('document-key');
   add('package-of-a-document', ['6.8'], DOCUMENT, { op: 'package' }, { open });
   add('package-with-edit-settings', ['6.8', '7.9'], both('edit-key'), { op: 'package' }, { open });
-  add('package-of-a-file-with-files', ['6.8'], both('files-key'), { op: 'package' }, { open });
+  add('package-of-a-file-with-files', ['6.8'], KEY_FILES, { op: 'package' }, { open });
   add('package-with-the-owner-key', ['6.8', '7.6.5'], SHARED_FILES, { op: 'package' }, { open });
   add('package-with-an-access-key', ['6.8', '7.6.5'], SHARED_FILES, { op: 'package' }, { open: { key: BOB } });
   // A file whose grants limit what keys send back stores its edit settings as editByKey: a reader gives them as edit.
@@ -725,7 +727,7 @@ group('files', 'shapes', 'Saved export shapes (spec 6.8): the named shapes a fil
   add('a-key-without-a-column-a-shape-uses', ['6.8', '10.4'], SHARED_SHAPES, { op: 'shapes' }, { open: { key: BOB } });
   add('a-key-without-the-file-group-of-a-shape', ['6.8', '7.6.6'], SHARED_SHAPES, { op: 'shapes' }, { open: { key: SALLY } });
   add('a-key-that-expires', ['6.8', '7.7'], SHARED_SHAPES, { op: 'shapes' }, { open: { key: ERIN } });
-  add('no-shapes-in-a-file-with-files', ['6.8'], both('files-key'), { op: 'shapes' }, { open: { key: KEY } });
+  add('no-shapes-in-a-file-with-files', ['6.8'], KEY_FILES, { op: 'shapes' }, { open: { key: KEY } });
   add('no-shapes-in-a-shared-file-with-files', ['6.8'], SHARED_FILES, { op: 'shapes' }, { open: { key: BOB } });
   add('no-shapes-in-a-file-without-files', ['6.8'], PLAIN, { op: 'shapes' });
   add('the-second-table-lists-the-same-shapes', ['6.8'], WITH_KEY, { op: 'shapes' }, { open: { key: KEY }, table: 'countries' });

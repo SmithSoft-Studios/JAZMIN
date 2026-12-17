@@ -145,6 +145,29 @@ for (const writer of ['js', 'dotnet']) {
   }
 }
 
+test('interop: rust-files-key.jzm, written by the Rust core, has the files and settings of js-files-key.jzm', () => {
+  const reader = open(path.join(dir, 'rust-files-key.jzm'), { key: keys.key });
+  const ours = open(path.join(dir, 'js-files-key.jzm'), { key: keys.key });
+  try {
+    const verified = reader.verify();
+    assert.equal(verified.unusedBytes, 0);
+    const listed = (r) => r.files.map((f) => [f.path, f.type, f.size, f.sha256, f.actions]).sort();
+    assert.deepEqual(listed(reader), listed(ours));
+    assert.deepEqual(reader.files.map((f) => f.path).sort(), FILES_VIEWS.key);
+    for (const p of FILES_VIEWS.key) assert.ok(reader.readFile(p).equals(expectedFiles.get(p)), p);
+    // The same bytes under two paths are stored once: the file is not 600,000 bytes larger than the other.
+    assert.ok(fs.statSync(path.join(dir, 'rust-files-key.jzm')).size < fs.statSync(path.join(dir, 'js-files-key.jzm')).size + 100_000);
+    assert.deepEqual(reader.package, FIXTURE_PACKAGE);
+    assert.deepEqual(reader.indexes, ours.indexes);
+    assert.deepEqual([...reader.rows()], [...ours.rows()]);
+    assert.equal(reader.explain({ id: 250 }).strategy, 'index');
+  } finally {
+    reader.close();
+    ours.close();
+  }
+  assert.throws(() => open(path.join(dir, 'rust-files-key.jzm'), { key: JazminKey.generate() }), JazminKeyError);
+});
+
 // A document (format 1.4): what viewers may do with its files, and its page settings, from either writer.
 for (const writer of ['js', 'dotnet']) {
   test(`interop: ${writer}-document-key.jzm has its files' actions and its page settings`, (t) => {
