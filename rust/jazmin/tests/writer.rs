@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use jazmin::{
-    Access, AccessState, CheckedBy, Codec, Column, ColumnGroup, Error, Grant, Granted, Index, Json, OpenOptions, Query, Reader, Type, Value, WriteOptions,
-    WriteTable, Writer,
+    Access, AccessState, CheckedBy, Codec, Column, ColumnGroup, Error, Grant, Granted, Index, Json, OpenOptions, Package, Query, Reader, StoreFile, Type,
+    Value, WriteOptions, WriteTable, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -2986,4 +2986,432 @@ fn an_unlock_token_given_again_opens_the_file_written_again() {
         assert_eq!(all_rows(&opened_at(bytes, &key, created, Some(&token)).unwrap()), rows);
         assert!(matches!(opened_at(bytes, &key, created, None), Err(Error::UnlockRequired(_))));
     }
+}
+
+fn stored(path: &str) -> StoreFile {
+    StoreFile {
+        path: path.into(),
+        ..StoreFile::default()
+    }
+}
+
+/// 600,000 bytes that do not compress to nothing: three blocks of a stored file.
+fn pattern() -> Vec<u8> {
+    (0..600_000u32).map(|i| ((i * 31 + 7) & 255) as u8).collect()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    // The reader gives a file's SHA-256 as it checked it: the tests compare what two files give.
+    let mut out = Vec::new();
+    let mut writer = Writer::new(&mut out, vec![column("id", Type::Int, false)], &WriteOptions::default()).unwrap();
+    writer.add_file(&stored("x"), bytes).unwrap();
+    writer.finish().unwrap();
+    Reader::open(out).unwrap().files().unwrap()[0].sha256.clone()
+}
+
+/// A file with embedded files (spec 6.8), in each kind of file that is not shared. The files given, with what
+/// each should read as: path, type, bytes, actions.
+/// What a stored file should read as: its path, type, bytes and actions.
+type Expected = (String, String, Vec<u8>, String);
+
+fn file_with_files(options: &WriteOptions) -> (Vec<u8>, Vec<Expected>) {
+    let columns = vec![column("id", Type::Int, false), column("name", Type::String, true)];
+    let mut out = Vec::new();
+    let options = WriteOptions {
+        chunk_rows: 8,
+        package: Some(Package {
+            entry: Some("index.html".into()),
+            title: Some("A \"document\"".into()),
+        }),
+        ..options.clone()
+    };
+    let mut writer = Writer::new(&mut out, columns, &options).unwrap();
+    let big = pattern();
+    writer.add_file(&stored("index.html"), b"<h1>Hello</h1>").unwrap();
+    // Files may come between rows: a chunk being gathered is not disturbed.
+    for i in 0..20 {
+        writer.write_row(vec![Value::Int(i), text(&format!("name {i}"))]).unwrap();
+        if i == 5 {
+            writer.add_file(&stored("data/big.bin"), &big).unwrap();
+        }
+    }
+    let actions = StoreFile {
+        actions: vec![("save".into(), false), ("print".into(), true), ("list".into(), false)],
+        media_type: Some("application/x-custom".into()),
+        groups: vec!["b".into(), "a".into(), "b".into()],
+        ..stored("data/copy.bin")
+    };
+    // The same bytes under another path are stored once; an empty file has no blocks.
+    writer.add_file_from(&actions, &mut std::io::Cursor::new(big.clone())).unwrap();
+    writer.add_file(&stored("empty.txt"), b"").unwrap();
+    writer
+        .add_file(&stored("img/Logo.SVG"), b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+        .unwrap();
+    writer.add_file(&stored("no extension"), "caf\u{e9}".as_bytes()).unwrap();
+    writer.finish().unwrap();
+    let expected = vec![
+        ("data/big.bin", "application/octet-stream", big.clone(), "{}"),
+        ("data/copy.bin", "application/x-custom", big, r#"{"save":false,"print":true,"list":false}"#),
+        ("empty.txt", "text/plain", Vec::new(), "{}"),
+        ("img/Logo.SVG", "image/svg+xml", b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec(), "{}"),
+        ("index.html", "text/html", b"<h1>Hello</h1>".to_vec(), "{}"),
+        ("no extension", "application/octet-stream", "caf\u{e9}".as_bytes().to_vec(), "{}"),
+    ];
+    (
+        out,
+        expected
+            .into_iter()
+            .map(|(path, kind, bytes, actions)| (path.to_owned(), kind.to_owned(), bytes, actions.to_owned()))
+            .collect(),
+    )
+}
+
+/// Embedded files are read back as they were stored, from a file with no key, with a key and with a password: the
+/// path, the type (given, or from the path's extension), the bytes whole and in part, and what viewers may do.
+#[test]
+fn embedded_files_are_read_back_as_they_were_stored() {
+    let key = jazmin::generate_key().unwrap();
+    let kinds = [
+        (WriteOptions::default(), OpenOptions::default()),
+        (
+            WriteOptions {
+                key: Some(key.clone()),
+                ..WriteOptions::default()
+            },
+            OpenOptions::key(key.clone()),
+        ),
+        (
+            WriteOptions {
+                password: Some("files".into()),
+                kdf_iterations: 1000,
+                codec: Codec::None,
+                ..WriteOptions::default()
+            },
+            OpenOptions::password("files"),
+        ),
+    ];
+    for (n, (options, open)) in kinds.into_iter().enumerate() {
+        let (bytes, expected) = file_with_files(&options);
+        let reader = opened(&bytes, open).unwrap_or_else(|error| panic!("{n}: {error}"));
+        let files = reader.files().unwrap();
+        assert_eq!(
+            files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(),
+            expected.iter().map(|file| file.0.as_str()).collect::<Vec<_>>()
+        );
+        for (file, (path, kind, content, actions)) in files.iter().zip(&expected) {
+            assert_eq!(&file.media_type, kind, "{n} {path}");
+            assert_eq!(file.size, content.len() as u64, "{n} {path}");
+            assert_eq!(file.sha256, sha256_hex(content), "{n} {path}");
+            assert_eq!(file.actions.to_string(), *actions, "{n} {path}");
+            assert_eq!(file.lock, None);
+            assert_eq!(&reader.read_file(path).unwrap(), content, "{n} {path}");
+        }
+        // Part of a file of several blocks, across the end of a block.
+        let big = &expected[0].2;
+        assert_eq!(reader.read_file_range("data/big.bin", 262_100, Some(262_200)).unwrap(), big[262_100..262_200]);
+        assert_eq!(reader.read_file_range("data/copy.bin", 599_990, None).unwrap(), big[599_990..]);
+        assert_eq!(
+            reader.package().unwrap().unwrap().to_string(),
+            r#"{"entry":"index.html","title":"A \"document\""}"#
+        );
+        // The rows are untouched, and the whole file checks, every byte of it accounted for.
+        assert_eq!(reader.table(None).unwrap().row_count(), 20);
+        assert_eq!(all_rows(&reader)[19], vec![Value::Int(19), text("name 19")]);
+        let verified = reader.verify().unwrap();
+        assert_eq!(verified.unused_bytes, 0, "{n}");
+        // The 600,000 bytes are in the file once, not twice.
+        assert!(bytes.len() < 700_000, "{n}: {} bytes", bytes.len());
+        // With a key nothing of a file is in the clear, nor a path.
+        let clear = has(&bytes, b"<h1>Hello</h1>") || has(&bytes, b"index.html") || has(&bytes, &big[1000..1040]);
+        assert_eq!(clear, n == 0, "{n}");
+    }
+}
+
+/// A file with no embedded files has nothing of them: no member in its header, and with a key no secret for them.
+#[test]
+fn a_file_with_no_embedded_files_says_nothing_of_them() {
+    let columns = [column("id", Type::Int, false)];
+    for options in [
+        WriteOptions::default(),
+        WriteOptions {
+            key: Some(jazmin::generate_key().unwrap()),
+            ..WriteOptions::default()
+        },
+    ] {
+        let bytes = write(&columns, &[vec![Value::Int(1)]], &options);
+        let open = options.key.clone().map_or_else(OpenOptions::default, OpenOptions::key);
+        let reader = opened(&bytes, open).unwrap();
+        assert!(reader.files().unwrap().is_empty());
+        assert_eq!(reader.package().unwrap(), None);
+    }
+    // Package settings alone make a file with settings and no files; an entry needs its file.
+    let titled = WriteOptions {
+        package: Some(Package {
+            entry: None,
+            title: Some("Only a title".into()),
+        }),
+        ..WriteOptions::default()
+    };
+    let reader = Reader::open(write(&columns, &[], &titled)).unwrap();
+    assert!(reader.files().unwrap().is_empty());
+    assert_eq!(reader.package().unwrap().unwrap().to_string(), r#"{"title":"Only a title"}"#);
+    assert_eq!(reader.verify().unwrap().unused_bytes, 0);
+}
+
+/// Each stored content has a key of its own in a file with a key (spec 6.8): two files of the same bytes written
+/// with one key share no block bytes, and the same bytes stored in two files are not the same bytes on disk.
+#[test]
+fn stored_contents_are_encrypted_each_with_a_key_of_its_own() {
+    let key = jazmin::generate_key().unwrap();
+    let options = WriteOptions {
+        key: Some(key.clone()),
+        codec: Codec::None,
+        ..WriteOptions::default()
+    };
+    let file = || {
+        let mut out = Vec::new();
+        let mut writer = Writer::new(&mut out, vec![column("id", Type::Int, false)], &options).unwrap();
+        writer.add_file(&stored("a.bin"), &[7u8; 5000]).unwrap();
+        writer.add_file(&stored("b.bin"), &[8u8; 5000]).unwrap();
+        writer.finish().unwrap();
+        out
+    };
+    let (one, two) = (file(), file());
+    // A run of one byte would show in the clear, and two contents under one key and nonce would differ in one bit.
+    for bytes in [&one, &two] {
+        assert!(!has(bytes, &[7u8; 64]) && !has(bytes, &[8u8; 64]));
+        let reader = opened(bytes, OpenOptions::key(key.clone())).unwrap();
+        assert_eq!(reader.read_file("a.bin").unwrap(), [7u8; 5000]);
+        assert_eq!(reader.read_file("b.bin").unwrap(), [8u8; 5000]);
+        assert_eq!(reader.verify().unwrap().unused_bytes, 0);
+    }
+    // The two contents are the first sections of each file, after the preamble and a section's envelope: no 16
+    // bytes of the one file's are anywhere in the other file.
+    let shared_run = one[76..10_000].chunks(16).any(|run| has(&two, run));
+    assert!(!shared_run, "two files of one key share 16 bytes of a stored file");
+    // Another key does not open it, and with no key nothing is listed.
+    assert!(matches!(opened(&one, OpenOptions::key(jazmin::generate_key().unwrap())), Err(Error::Key(_))));
+}
+
+/// A source that is read from: the file is read twice, once for its SHA-256 and once for its blocks, a block in
+/// memory at a time. A source that changes between the two is refused, and the file cannot be finished.
+#[test]
+fn a_file_is_stored_from_a_source_that_is_read_twice() {
+    struct Changing {
+        inner: std::io::Cursor<Vec<u8>>,
+        rewinds: u32,
+        change_on: u32,
+        change: &'static str,
+    }
+    impl std::io::Read for Changing {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            // Small reads: a block is filled over many of them.
+            let n = buffer.len().min(70_001);
+            self.inner.read(&mut buffer[..n])
+        }
+    }
+    impl std::io::Seek for Changing {
+        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+            if to == std::io::SeekFrom::Start(0) {
+                self.rewinds += 1;
+                if self.rewinds == self.change_on {
+                    match self.change {
+                        "a byte" => self.inner.get_mut()[300_000] ^= 1,
+                        "longer" => self.inner.get_mut().push(1),
+                        "a block longer" => self.inner.get_mut().extend_from_slice(&[1u8; 262_144]),
+                        "shorter" => self.inner.get_mut().truncate(599_999),
+                        "a block shorter" => self.inner.get_mut().truncate(262_144),
+                        _ => self.inner.get_mut().clear(),
+                    }
+                }
+            }
+            self.inner.seek(to)
+        }
+    }
+    let big = pattern();
+    let source = |change_on, change| Changing {
+        inner: std::io::Cursor::new(big.clone()),
+        rewinds: 0,
+        change_on,
+        change,
+    };
+    let mut out = Vec::new();
+    let mut writer = Writer::new(&mut out, vec![column("id", Type::Int, false)], &WriteOptions::default()).unwrap();
+    writer.add_file_from(&stored("big.bin"), &mut source(0, "")).unwrap();
+    writer.finish().unwrap();
+    let reader = Reader::open(out).unwrap();
+    assert_eq!(reader.read_file("big.bin").unwrap(), big);
+    assert_eq!(reader.files().unwrap()[0].sha256, sha256_hex(&big));
+
+    for change in ["a byte", "longer", "a block longer", "shorter", "a block shorter", "empty"] {
+        let mut out = Vec::new();
+        let mut writer = Writer::new(&mut out, vec![column("id", Type::Int, false)], &WriteOptions::default()).unwrap();
+        let error = error_of(writer.add_file_from(&stored("big.bin"), &mut source(2, change)), change);
+        assert!(
+            matches!(&error, Error::Validation(message) if message.contains("big.bin") && message.contains("changed")),
+            "{change}: {error:?}"
+        );
+        assert!(matches!(writer.finish(), Err(Error::Validation(_))), "{change}");
+    }
+}
+
+/// What cannot be stored is refused and says why, and a refusal leaves the writer as it was.
+#[test]
+fn a_file_that_cannot_be_stored_is_refused() {
+    let columns = vec![column("id", Type::Int, false)];
+    let mut out = Vec::new();
+    let mut writer = Writer::new(&mut out, columns.clone(), &WriteOptions::default()).unwrap();
+    writer.add_file(&stored("a/b.txt"), b"one").unwrap();
+    let long = "x".repeat(1025);
+    for (path, says) in [
+        ("", "1 to 1024"),
+        (long.as_str(), "1 to 1024"),
+        ("/a.txt", "Invalid file path"),
+        ("a//b.txt", "Invalid file path"),
+        ("a/./b.txt", "Invalid file path"),
+        ("a/../b.txt", "Invalid file path"),
+        ("a/b/", "Invalid file path"),
+        ("a\\b.txt", "Invalid file path"),
+        ("a/b.txt", "added twice"),
+    ] {
+        let error = error_of(writer.add_file(&stored(path), b"two"), path);
+        assert!(matches!(&error, Error::Validation(message) if message.contains(says)), "{path}: {error:?}");
+    }
+    for (file, says) in [
+        (
+            StoreFile {
+                actions: vec![("delete".into(), true)],
+                ..stored("c.txt")
+            },
+            "unknown action 'delete'",
+        ),
+        (
+            StoreFile {
+                actions: vec![("save".into(), true), ("save".into(), false)],
+                ..stored("c.txt")
+            },
+            "twice",
+        ),
+        (
+            StoreFile {
+                groups: vec![String::new()],
+                ..stored("c.txt")
+            },
+            "group name",
+        ),
+        (
+            StoreFile {
+                groups: vec!["g".repeat(257)],
+                ..stored("c.txt")
+            },
+            "group name",
+        ),
+        (
+            StoreFile {
+                media_type: Some(String::new()),
+                ..stored("c.txt")
+            },
+            "type",
+        ),
+    ] {
+        let error = error_of(writer.add_file(&file, b"two"), says);
+        assert!(
+            matches!(&error, Error::Validation(message) if message.contains(says) && message.contains("c.txt")),
+            "{says}: {error:?}"
+        );
+    }
+    // A path of 1,024 characters, and a group that names everyone among others, are taken.
+    let everyone = StoreFile {
+        groups: vec!["team".into(), "*".into()],
+        ..stored(&"y".repeat(1024))
+    };
+    writer.add_file(&everyone, b"three").unwrap();
+    writer.finish().unwrap();
+    let reader = Reader::open(out).unwrap();
+    assert_eq!(reader.files().unwrap().len(), 2);
+    assert_eq!(reader.read_file("a/b.txt").unwrap(), b"one");
+
+    // An entry that is not a stored file is refused when the file is finished.
+    let options = WriteOptions {
+        package: Some(Package {
+            entry: Some("index.html".into()),
+            title: None,
+        }),
+        ..WriteOptions::default()
+    };
+    let mut writer = Writer::new(Vec::new(), columns.clone(), &options).unwrap();
+    writer.add_file(&stored("Index.html"), b"x").unwrap();
+    let error = error_of(writer.finish(), "an entry that is not stored");
+    assert!(
+        matches!(&error, Error::Validation(message) if message.contains("package.entry 'index.html'")),
+        "{error:?}"
+    );
+
+    // A shared file takes no files yet.
+    let owner = jazmin::generate_key().unwrap();
+    let shared = WriteOptions {
+        key: Some(owner),
+        access: Some(Access::default()),
+        ..WriteOptions::default()
+    };
+    let mut writer = Writer::new(Vec::new(), columns.clone(), &shared).unwrap();
+    assert!(matches!(writer.add_file(&stored("a.txt"), b"x"), Err(Error::Validation(_))));
+    writer.finish().unwrap();
+    let with_package = WriteOptions {
+        package: Some(Package::default()),
+        ..shared
+    };
+    assert!(matches!(Writer::new(Vec::new(), columns, &with_package).map(|_| ()), Err(Error::Validation(_))));
+}
+
+/// The files of `js-files-key.jzm`, written by this writer with the same key: `rust-files-key.jzm`, which the other
+/// libraries' tests and the conformance suite read. Set JAZMIN_WRITE_FIXTURES to write it again.
+#[test]
+fn the_fixture_with_embedded_files_that_the_other_libraries_read() {
+    let other = opened(&std::fs::read(fixture("js-files-key.jzm")).unwrap(), OpenOptions::key(test_secret("key"))).unwrap();
+    let table = other.table(None).unwrap();
+    let rows = table.rows(&Query::default()).unwrap().rows;
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        let options = WriteOptions {
+            chunk_rows: 64,
+            metadata: Some(other.metadata().clone()),
+            indexes: table.indexes(),
+            key: Some(test_secret("key")),
+            package: Some(Package {
+                entry: Some("index.html".into()),
+                title: Some("Interop".into()),
+            }),
+            ..WriteOptions::default()
+        };
+        let mut out = Vec::new();
+        let mut writer = Writer::new(&mut out, table.columns().to_vec(), &options).unwrap();
+        let grouped = |path: &str, groups: &[&str]| StoreFile {
+            groups: groups.iter().map(|group| (*group).to_owned()).collect(),
+            ..stored(path)
+        };
+        // The files of the JavaScript fixtures (js/test/fixture-helpers.js, fixtureFiles).
+        writer.add_file(&stored("index.html"), b"<h1>JAZMIN interop</h1>").unwrap();
+        writer.add_file(&grouped("docs/za.bin", &["ZA"]), &pattern()).unwrap();
+        writer.add_file(&grouped("docs/shared.bin", &["BW", "NA"]), &pattern()).unwrap();
+        writer
+            .add_file(&grouped("img/logo.svg", &["template"]), b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+            .unwrap();
+        writer.add_file(&stored("empty.txt"), b"").unwrap();
+        for row in &rows {
+            writer.write_row(row.clone()).unwrap();
+        }
+        writer.finish().unwrap();
+        std::fs::write(fixture("rust-files-key.jzm"), out).unwrap();
+    }
+    let reader = opened(&std::fs::read(fixture("rust-files-key.jzm")).unwrap(), OpenOptions::key(test_secret("key"))).unwrap();
+    assert_eq!(reader.files().unwrap(), other.files().unwrap());
+    assert_eq!(reader.files().unwrap().len(), 5);
+    for file in reader.files().unwrap() {
+        assert_eq!(reader.read_file(&file.path).unwrap(), other.read_file(&file.path).unwrap(), "{}", file.path);
+    }
+    assert_eq!(reader.package().unwrap(), other.package().unwrap());
+    assert_eq!(reader.metadata(), other.metadata());
+    assert_eq!(all_rows(&reader), rows);
+    assert_eq!(reader.table(None).unwrap().indexes(), table.indexes());
+    assert_eq!(reader.verify().unwrap().unused_bytes, 0);
 }

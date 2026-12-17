@@ -24,13 +24,22 @@
 //! JAZMIN_KEY=jzk1-... cargo run --release --example write_rows -- people.jzm 200000 shared
 //! ```
 //!
+//! With `files` the file stores a page and an image too (spec 6.8), which are listed when it is read back:
+//!
+//! ```text
+//! cargo run --release --example write_rows -- people.jzm 200000 files
+//! cargo run --release --example write_rows -- people.jzm 200000 files video.mp4    # and a file from disk
+//! ```
+//!
 //! Prints the rows written, the file's size, the time taken and, on Linux, the most memory the process held.
 
 use std::fs::File;
 use std::io::BufWriter;
 use std::time::Instant;
 
-use jazmin::{Access, AccessState, Column, ColumnGroup, Grant, Granted, Index, Json, OpenOptions, Reader, Type, Value, WriteOptions, Writer};
+use jazmin::{
+    Access, AccessState, Column, ColumnGroup, Grant, Granted, Index, Json, OpenOptions, Package, Reader, StoreFile, Type, Value, WriteOptions, Writer,
+};
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -57,9 +66,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             sorted_by: vec!["id".into()],
             ..WriteOptions::default()
         },
+        // With `files` the file is a small document: a page that opens first, and an image (spec 6.8).
+        Some("files") => WriteOptions {
+            package: Some(Package {
+                entry: Some("index.html".into()),
+                title: Some("People".into()),
+            }),
+            ..WriteOptions::default()
+        },
         Some("shared") | None => WriteOptions::default(),
-        Some(other) => return Err(format!("'{other}' is not known: indexed or shared").into()),
+        Some(other) => return Err(format!("'{other}' is not known: indexed, shared or files").into()),
     };
+    let files = std::env::args().nth(3).as_deref() == Some("files");
     let shared = std::env::args().nth(3).as_deref() == Some("shared");
     // A key or a password from the environment: the file is encrypted with it, and read back with it.
     let secret = |name: &str| std::env::var(name).ok().filter(|text| !text.is_empty());
@@ -148,6 +166,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Value::Json(Json::parse(&format!(r#"{{"i":{i},"tags":["x",{}]}}"#, i % 2 == 0)).ok_or("not JSON")?),
         ])?;
     }
+    if files {
+        let stored = |path: &str| StoreFile {
+            path: path.into(),
+            ..StoreFile::default()
+        };
+        writer.add_file(&stored("index.html"), b"<h1>People</h1><img src=\"img/dot.svg\">")?;
+        // Bytes that come from a source, as a file on disk does, are read a block at a time. Viewers offer no
+        // "save" for this one.
+        let dot = StoreFile {
+            actions: vec![("save".into(), false)],
+            ..stored("img/dot.svg")
+        };
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"><circle cx=\"4\" cy=\"4\" r=\"4\"/></svg>";
+        writer.add_file_from(&dot, &mut std::io::Cursor::new(&svg[..]))?;
+        // A fifth argument names a file on disk to store as well: it is read a block at a time, however large.
+        if let Some(on_disk) = std::env::args().nth(4) {
+            let name = std::path::Path::new(&on_disk)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("the file to store needs a name")?;
+            let started = Instant::now();
+            writer.add_file_from(&stored(&format!("attached/{name}")), &mut File::open(&on_disk)?)?;
+            println!("stored {on_disk} in {} ms", started.elapsed().as_millis());
+        }
+    }
     writer.finish()?;
     let written = started.elapsed();
     println!("{rows} rows, {} bytes written in {} ms", std::fs::metadata(&path)?.len(), written.as_millis());
@@ -162,6 +205,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let table = reader.table(None)?;
     let verified = reader.verify()?;
     println!("read back: {} rows, checked by {}", table.row_count(), verified.checked_by.name());
+    for file in reader.files()? {
+        println!("stores {} ({}, {} bytes)", file.path, file.media_type, file.size);
+    }
     if !table.indexes().is_empty() {
         let started = Instant::now();
         let found = table.count(Json::parse(r#"{"name":{"contains":"99999"}}"#).as_ref())?;
