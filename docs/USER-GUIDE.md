@@ -6399,8 +6399,8 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   masks it: `show` is `"none"`, `{"last": n}`, `{"first": n, "last": n}`, `{"keep_format": True, "last": n}`
   or `{"column": name}` (spelled `keepFormat` in JavaScript and `KeepFormat` in .NET), and `rows` a filter of
   the rows that are masked. Grants name `mask.<column>` to give a key the column, masked; `"columns": "*"`
-  includes it. Only in a file shared with access keys. Measured, 200,000 rows of 9 columns, five runs: 612 to
-  625 ms with two masked columns, against 472 to 491 ms with none.
+  includes it. Only in a file shared with access keys. Measured, 200,000 rows of 9 columns, seven runs: 570 to
+  586 ms with two masked columns, against 472 to 491 ms with none.
 - Embedded files (section 19): `writer.add_file("index.html", "<h1>Report</h1>")` stores text (as UTF-8) or
   bytes under a path, and `writer.add_file("video/intro.mp4", file="intro.mp4")` stores a file from disk, read
   a block at a time, at any time before the file is finished. `jazmin.write(..., files=[{"path": "index.html",

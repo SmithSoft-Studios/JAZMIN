@@ -4,6 +4,7 @@
 
 use crate::filter::Filter;
 use crate::{Column, Error, Json, Result, Type, Value};
+use std::borrow::Cow;
 
 /// What a masked value shows to a key that has not opened its lock (spec 7.6.8), in a column of its own beside the
 /// masked one (`<column>_shown`, text). Counts are of characters (code points), 0 to 64.
@@ -315,61 +316,97 @@ impl Masking {
     }
 }
 
-/// A value as text, as the other libraries make what it shows.
-fn value_text(value: &Value) -> Option<String> {
+/// A value as text, as the other libraries make what it shows: text is borrowed, not copied.
+fn value_text(value: &Value) -> Option<Cow<'_, str>> {
     Some(match value {
-        Value::String(text) | Value::Decimal(text) => text.clone(),
-        Value::Int(n) => n.to_string(),
-        Value::Float(f) => crate::export::js_number(*f),
-        Value::DateTime(ms) => crate::value::datetime_text(*ms),
-        Value::Bool(b) => b.to_string(),
+        Value::String(text) | Value::Decimal(text) => Cow::Borrowed(text.as_str()),
+        Value::Int(n) => Cow::Owned(n.to_string()),
+        Value::Float(f) => Cow::Owned(crate::export::js_number(*f)),
+        Value::DateTime(ms) => Cow::Owned(crate::value::datetime_text(*ms)),
+        Value::Bool(b) => Cow::Owned(b.to_string()),
         _ => return None,
     })
 }
 
+/// Where the character numbered `n` (from 0) starts in `text`, which has `count` characters: its length when
+/// `n` is `count`. Text of ASCII alone (`count` is its length) is not walked.
+fn char_start(text: &str, count: usize, n: usize) -> usize {
+    if n >= count {
+        return text.len();
+    }
+    if count == text.len() {
+        return n;
+    }
+    text.char_indices().nth(n).map_or(text.len(), |(at, _)| at)
+}
+
 /// What a masked value shows by its rule (`None` for none), by code points so a character is never split.
 pub(crate) fn shown_text(show: &MaskShow, value: &Value) -> Option<String> {
-    let plain = value_text(value)?;
-    let text: Vec<char> = plain.chars().collect();
-    let n = text.len();
-    let join = |part: &[char]| part.iter().collect::<String>();
+    if matches!(show, MaskShow::None | MaskShow::Column(_)) {
+        return None;
+    }
+    let text = value_text(value)?;
+    let text = text.as_ref();
+    let count = if text.is_ascii() { text.len() } else { text.chars().count() };
     Some(match show {
         MaskShow::Last(last) => {
             let last = *last as usize;
-            if n > last {
-                format!("{DOTS}{}", join(&text[n - last..]))
+            if count > last {
+                let mut out = String::with_capacity(DOTS.len() + text.len());
+                out.push_str(DOTS);
+                out.push_str(&text[char_start(text, count, count - last)..]);
+                out
             } else {
                 DOTS.to_owned()
             }
         }
         MaskShow::FirstLast { first, last } => {
             let (first, last) = (*first as usize, *last as usize);
-            if n > first + last {
-                format!("{}{DOTS}{}", join(&text[..first]), join(&text[n - last..]))
+            if count > first + last {
+                let mut out = String::with_capacity(DOTS.len() + text.len());
+                out.push_str(&text[..char_start(text, count, first)]);
+                out.push_str(DOTS);
+                out.push_str(&text[char_start(text, count, count - last)..]);
+                out
             } else {
                 DOTS.to_owned()
             }
         }
-        MaskShow::KeepFormat { last } => match text.iter().rposition(|c| *c == '@') {
+        MaskShow::KeepFormat { last } => match text.rfind('@') {
             // An email address: its first character and its domain kept.
-            Some(at) if at > 0 => format!("{}{}{}", text[0], "•".repeat(at - 1), join(&text[at..])),
+            Some(at) if at > 0 => {
+                let first = text.chars().next().expect("text before the @");
+                let between = text[first.len_utf8()..at].chars().count();
+                let mut out = String::with_capacity(text.len() + 2 * between);
+                out.push(first);
+                out.extend(std::iter::repeat_n('•', between));
+                out.push_str(&text[at..]);
+                out
+            }
             _ => {
-                // The last letters and digits stay; other letters and digits are masked.
-                let mut keep = *last;
-                let mut out: Vec<char> = text.clone();
-                for c in out.iter_mut().rev() {
-                    if is_word(*c) {
-                        if keep > 0 {
-                            keep -= 1;
-                        } else {
-                            *c = '•';
+                // The last letters and digits stay; other letters and digits before them are masked. `kept` is
+                // where the kept part starts: the last `last` letters and digits, and what is between them.
+                let mut kept = text.len();
+                if *last > 0 {
+                    let mut found = 0;
+                    kept = 0;
+                    for (at, c) in text.char_indices().rev() {
+                        if is_word(c) {
+                            found += 1;
+                            if found == *last {
+                                kept = at;
+                                break;
+                            }
                         }
                     }
                 }
-                out.into_iter().collect()
+                let mut out = String::with_capacity(text.len() + 2 * kept);
+                out.extend(text[..kept].chars().map(|c| if is_word(c) { '•' } else { c }));
+                out.push_str(&text[kept..]);
+                out
             }
         },
-        MaskShow::None | MaskShow::Column(_) => return None,
+        MaskShow::None | MaskShow::Column(_) => unreachable!("left before"),
     })
 }
 
@@ -392,6 +429,98 @@ static WORDS: [u32; 1550] = [0xAA, 0xAA, 0xB2, 0xB3, 0xB5, 0xB5, 0xB9, 0xBA, 0xB
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a masked value shows, made as it was first made (by a list of characters): the reference the
+    /// faster `shown_text` is checked against.
+    fn shown_by_chars(show: &MaskShow, value: &Value) -> Option<String> {
+        let plain = value_text(value)?.into_owned();
+        let text: Vec<char> = plain.chars().collect();
+        let n = text.len();
+        let join = |part: &[char]| part.iter().collect::<String>();
+        Some(match show {
+            MaskShow::Last(last) => {
+                let last = *last as usize;
+                if n > last {
+                    format!("{DOTS}{}", join(&text[n - last..]))
+                } else {
+                    DOTS.to_owned()
+                }
+            }
+            MaskShow::FirstLast { first, last } => {
+                let (first, last) = (*first as usize, *last as usize);
+                if n > first + last {
+                    format!("{}{DOTS}{}", join(&text[..first]), join(&text[n - last..]))
+                } else {
+                    DOTS.to_owned()
+                }
+            }
+            MaskShow::KeepFormat { last } => match text.iter().rposition(|c| *c == '@') {
+                Some(at) if at > 0 => format!("{}{}{}", text[0], "•".repeat(at - 1), join(&text[at..])),
+                _ => {
+                    let mut keep = *last;
+                    let mut out: Vec<char> = text.clone();
+                    for c in out.iter_mut().rev() {
+                        if is_word(*c) {
+                            if keep > 0 {
+                                keep -= 1;
+                            } else {
+                                *c = '•';
+                            }
+                        }
+                    }
+                    out.into_iter().collect()
+                }
+            },
+            MaskShow::None | MaskShow::Column(_) => return None,
+        })
+    }
+
+    /// Every rule, with counts from 0 to past the text's length, on text of ASCII, of letters above it, of
+    /// characters of four bytes, of emails and of none: the same as the reference.
+    #[test]
+    fn shown_text_is_what_the_reference_makes() {
+        let texts = [
+            "",
+            "a",
+            "ab",
+            "4111-1111-1111-4821",
+            "4111 1111 1111 4821",
+            "Person 3 Zoë 👋",
+            "Zoë Ångström",
+            "👋👋👋👋👋",
+            "thandi@example.com",
+            "@example.com",
+            "t@",
+            "a@b@c.d",
+            "Zoë@exämple.com",
+            "日本語のテキスト123",
+            "--//--",
+            "ab-cd",
+            "مرحبا ١٢٣",
+            "e\u{301}e\u{301}e\u{301}",
+        ];
+        let long = "x".repeat(70);
+        let values = texts.iter().copied().chain([long.as_str()]).map(|text| Value::String(text.to_owned())).chain([
+            Value::Int(-9_007_199_254_740_993),
+            Value::Float(-1.25),
+            Value::DateTime(0),
+            Value::Bool(true),
+            Value::Decimal("-12.50".into()),
+        ]);
+        let mut checked = 0;
+        for value in values {
+            for a in 0..=72u32 {
+                let shows = [MaskShow::Last(a), MaskShow::KeepFormat { last: a }]
+                    .into_iter()
+                    .chain((0..=12u32).map(|b| MaskShow::FirstLast { first: a, last: b }));
+                for show in shows {
+                    assert_eq!(shown_text(&show, &value), shown_by_chars(&show, &value), "{show:?} of {value:?}");
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 26_280);
+    }
 
     fn shown(show: MaskShow, text: &str) -> String {
         shown_text(&show, &Value::String(text.into())).unwrap()
