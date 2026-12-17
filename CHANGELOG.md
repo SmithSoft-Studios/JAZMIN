@@ -7,7 +7,7 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 710 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 712 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (160
@@ -75,6 +75,16 @@ its releases are under "Python package" headings.
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
   is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
   Python release yet. No file-format change.
+- **Rust core: embedded files, document settings and saved shapes in a shared file** (#337; spec 6.8, 7.6).
+  A file shared with access keys now takes `Writer::add_file`, `package` and `shapes`, which were refused. Each
+  file group has its own directory, encrypted with a secret that only keys seeing the group are given in their
+  key slot; a key sees the group `*`, the groups named as the partitions it was granted, and the groups of its
+  grant's new `files` (`Grant::files`: named, or all). Blocks carry their SHA-256, as readers check in shared
+  files. A saved shape that a key sees and cannot run (a column it was not granted) is refused, naming the
+  shape, the key's id and label, and the mistake. New fixtures `rust-files-access.jzm` and
+  `rust-shapes-access.jzm`, which the JavaScript and .NET libraries read, and 42 conformance cases with them
+  (2 of them new: 712 in all). Each directory now lists its files in the order of their paths, as the other writers do. No
+  file-format change.
 - **Python package: saved export shapes are written** (#337; spec 6.8, 10.4). `shapes` of `Writer` and `write`
   takes a list of dicts as `Reader.shapes` gives them back (`name`, `shape`, and when wanted `description`,
   `default`, `table`, `groups`), so the shapes of one file can be given to another. Each is checked against

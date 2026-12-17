@@ -1186,8 +1186,6 @@ class Files(Folder):
             (jazmin.JazminValidationError, {"files": [{"path": "a.txt", "content": b"", "colour": "red"}]}),
             (jazmin.JazminValidationError, {"files": [{"content": b""}]}),
             (jazmin.JazminValidationError, {"package": {"entry": "index.html"}}),
-            (jazmin.JazminValidationError, {"files": [{"path": "a.txt", "content": b""}], "key": Shared.KEYS["key"], "access": {}}),
-            (jazmin.JazminValidationError, {"package": {"title": "x"}, "key": Shared.KEYS["key"], "access": {}}),
         ]:
             with self.assertRaises(error, msg=given):
                 jazmin.write(self.path, self.COLUMNS, [{"id": 1}], **given)
@@ -1406,8 +1404,12 @@ class SavedShapes(Folder):
             with self.assertRaises(error, msg=shapes):
                 self.written(shapes)
             self.assertFalse(self.path.exists(), shapes)
-        with self.assertRaises(jazmin.JazminValidationError):
-            self.written([{"name": "a", "shape": rows}], key=Shared.KEYS["key"], access={})
+        # In a shared file too: the owner lists the shape, which is for every key.
+        owner = Shared.KEYS["key"]
+        jazmin.write(self.path, None, self.ROWS, tables=self.TABLES, shapes=[{"name": "a", "shape": rows}], key=owner, access={})
+        with jazmin.open(self.path, key=owner) as reader:
+            self.assertEqual([s["name"] for s in reader.shapes], ["a"])
+            self.assertEqual(reader.to_json("a"), "[1,2,3]")
 
 
 if __name__ == "__main__":
