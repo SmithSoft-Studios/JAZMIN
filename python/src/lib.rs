@@ -1539,6 +1539,7 @@ impl Writer {
             key,
             password,
             kdf_iterations,
+            access: None,
         };
         if chunk_rows == 0 {
             return Err(invalid("chunk_rows is at least 1"));

@@ -38,8 +38,13 @@ const liveRows = (file) => {
   return file.includes('-appended') ? dataset.rows.filter(appendedLive) : dataset.rows;
 };
 
+// rust-access.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) with the grants of Bob and Sally only: it
+// writes no grant that expires or that is online.
+const RUST_VIEWS = ACCESS_VIEWS.filter(([keyName]) => ['key', 'bob', 'sally'].includes(keyName));
+const viewsOf = (file) => (file.includes('-many-partitions') ? PARTITION_VIEWS : file.startsWith('rust-') ? RUST_VIEWS : ACCESS_VIEWS);
+
 for (const file of accessFiles) {
-  for (const [keyName, visible, hidden] of file.includes('-many-partitions') ? PARTITION_VIEWS : ACCESS_VIEWS) {
+  for (const [keyName, visible, hidden] of viewsOf(file)) {
     test(`interop: ${file} opened with the ${keyName === 'key' ? 'owner' : keyName} key shows exactly its grant`, () => {
       const options = { key: keys[keyName], accessState: false };
       if (keyName === 'carol') options.unlockToken = issueUnlockToken(path.join(dir, file), keys.key, JazminAccessKey.parse(keys.carol));
@@ -60,6 +65,50 @@ for (const file of accessFiles) {
     });
   }
 }
+
+test('interop: rust-access.jzm, which the Rust core shared, is signed by its owner and opens with its keys only', () => {
+  const full = path.join(dir, 'rust-access.jzm');
+  const reader = open(full, { key: keys.key });
+  const ours = open(path.join(dir, 'js-access.jzm'), { key: keys.key });
+  try {
+    const verified = reader.verify();
+    assert.equal(verified.checkedBy, 'signature');
+    assert.equal(verified.unusedBytes, 0);
+    assert.deepEqual(reader.indexes, ours.indexes);
+    // What the owner reads of the file's sharing: the partition column, the column groups and their columns, the
+    // partitions, and the two grants, which are those the JavaScript writer's file has for the same keys.
+    const { grants, ...shared } = reader.access;
+    const { grants: theirs, ...expected } = ours.access;
+    assert.deepEqual(shared, expected);
+    assert.deepEqual(shared.groupColumns, { '*': ['id', 'name', 'country', 'score', 'joined', 'active', 'extra'], pii: ['balance', 'blob'] });
+    assert.deepEqual(grants.map((g) => g.label), ['Bob', 'Sally']);
+    assert.deepEqual(grants, theirs.filter((g) => ['Bob', 'Sally'].includes(g.label)));
+    for (const filter of [{ id: 250 }, { name: { startsWith: 'Person 4' } }, { country: 'ZA' }, { active: true }]) {
+      assert.equal(reader.explain(filter).strategy, 'index', JSON.stringify(filter));
+      assert.deepEqual([...reader.rows({ filter })], [...ours.rows({ filter })], JSON.stringify(filter));
+    }
+  } finally {
+    reader.close();
+    ours.close();
+  }
+  // An access key reads the file with no index, and has the key its changes are sent back with (spec 7.8).
+  for (const name of ['bob', 'sally']) {
+    const mine = open(full, { key: keys[name], accessState: false });
+    const theirs = open(path.join(dir, 'js-access.jzm'), { key: keys[name], accessState: false });
+    try {
+      assert.deepEqual(mine.indexes, []);
+      assert.deepEqual([...mine.rows({ filter: { score: { gte: 50 } } })], [...theirs.rows({ filter: { score: { gte: 50 } } })]);
+      assert.deepEqual(mine.access, theirs.access);
+      assert.equal(mine.submissionKey.export(), JazminKey.parse(keys.key).submissionKey(mine.access.keyId).export());
+    } finally {
+      mine.close();
+      theirs.close();
+    }
+  }
+  for (const options of [{}, { password: keys.password }, { key: JazminKey.generate() }, { key: keys.carol }, { key: keys.erin }]) {
+    assert.throws(() => open(full, options), JazminKeyError, JSON.stringify(Object.keys(options)));
+  }
+});
 
 // Embedded files (format 1.3): same files, same per-key visibility, from either writer.
 const expectedFiles = new Map(fixtureFiles().map((f) => [f.path, Buffer.from(f.content)]));

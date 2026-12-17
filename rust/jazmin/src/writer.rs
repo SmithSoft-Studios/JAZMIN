@@ -1,23 +1,27 @@
 //! Writing a file (spec 4, 5.3, 6.1 to 6.4, 11.1): rows in, one chunk of them in memory at a time.
 //!
-//! This writer makes a file with no key, of one table. Values are kept by column until a chunk is full, then
+//! Values are kept by column until a chunk is full, then
 //! encoded the way the specification allows that takes the fewest bytes (differences for numbers that run, scaled
 //! integers for floats with few digits, a dictionary for text that repeats), with the chunk's statistics, so that
 //! readers skip chunks a filter rules out. A list or an object keeps its parts in columns of their own (spec 5.4),
 //! with the statistics of each part. The table's indexes (spec 8) are built as the rows come and written when the
-//! file is finished, and a table may declare the order of its rows (spec 6.7).
+//! file is finished, and a table may declare the order of its rows (spec 6.7). A file is written with no key, with a
+//! key or a password (spec 7.2 to 7.5), or shared with access keys (spec 7.6): then each chunk holds rows of one
+//! partition, in a part for each column group, and the file ends with its key slots and its owner's signature.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::access;
 use crate::bytes::crc32;
+use crate::catalog::SectionRef;
 use crate::crypto::{self, Secret};
 use crate::decimal::{compare_text, is_decimal_text};
 use crate::error::{Error, Result};
 use crate::json::Json;
-use crate::keys::{self, FileKeys, Group};
+use crate::keys::{self, AccessKeys, AnyKey, FileKeys, Group, Keys, Scope};
 use crate::reader::Index;
 use crate::section::ENVELOPE_SIZE;
 use crate::value::{Column, Type, Value, MAX_DATE_MS};
@@ -45,6 +49,13 @@ const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 const MAX_TEXT_BOUND: usize = 64;
 /// Catalog sections with fewer raw bytes than this are stored as they are: compressing them saves nothing.
 const TINY_SECTION: usize = 256;
+/// The default column group, and the partition of a table that has no partition column (spec 6.2, 6.3).
+const DEFAULT_GROUP: &str = "*";
+const WHOLE_TABLE: &str = "*";
+/// A table lists this many partitions in the header; more are listed in a section of their own (spec 6.3).
+const INLINE_PARTITIONS: usize = 64;
+/// A column group's name is this long at most (spec 7.6.2).
+const MAX_GROUP_NAME: usize = 64;
 
 /// How sections are compressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +94,75 @@ pub struct WriteOptions {
     /// The columns the rows come sorted by (spec 6.7), nulls first: a row that breaks the order is refused. A
     /// reader finds the first column's values from the chunks' statistics, so a sorted index on it is not written.
     pub sorted_by: Vec<String>,
+    /// Makes the file access-controlled (spec 7.6): `key` is then its owner key, and each access key that is
+    /// granted here opens the partitions and the column groups of its grant, and nothing else. `None`: a file that
+    /// whoever has its key or password reads whole.
+    pub access: Option<Access>,
+}
+
+/// What makes a file access-controlled (spec 7.6): how its rows and columns are divided, and which access key
+/// opens which part. The owner key ([`WriteOptions::key`]) reads everything, and only it can write the file.
+///
+/// A file of one table takes `partition_by` and `column_groups` here; a file of several tables takes them in each
+/// table ([`WriteTable`]), and the grants here. A grant's partition and column group names are of every table.
+#[derive(Debug, Clone, Default)]
+pub struct Access {
+    /// The column whose value says which partition a row is in: a `string` or an `int` column. A partition is
+    /// named by the value as text (digits for an `int`, the empty text for null). `None`: one partition, named `*`.
+    /// Rows should come a partition at a time: a chunk holds rows of one partition, so each change of partition
+    /// starts a chunk.
+    pub partition_by: Option<String>,
+    /// The columns that only some keys read, in groups with a name. A column in no group is in the default group,
+    /// `*`. The partition column and the `sorted_by` columns stay in the default group.
+    pub column_groups: Vec<ColumnGroup>,
+    /// The access keys that open the file, and what each opens.
+    pub grants: Vec<Grant>,
+}
+
+/// A named group of columns that a grant gives or withholds as one (spec 7.6.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ColumnGroup {
+    /// 1 to 64 of the letters `A-Z a-z 0-9 _ . -`. Not `*`, the default group.
+    pub name: String,
+    /// The names of its columns: at least one, and none that another group has.
+    pub columns: Vec<String>,
+}
+
+/// What a grant opens of the partitions, or of the column groups.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Granted {
+    /// Every partition the file has when it is written; every column group.
+    #[default]
+    All,
+    /// Those with these names. A partition the file has not is no error: the key then opens nothing of it. The
+    /// default column group is named `*`.
+    Named(Vec<String>),
+}
+
+/// What one access key opens of a file (spec 7.6.4).
+#[derive(Clone, Default)]
+pub struct Grant {
+    /// The access key as text, `jza1-...`, from [`generate_access_key`](crate::generate_access_key) with the file's
+    /// owner key, or from the other libraries. A key of another owner is refused.
+    pub key: String,
+    /// The partitions whose rows the key reads.
+    pub rows: Granted,
+    /// The column groups whose columns the key reads.
+    pub columns: Granted,
+    /// A name for the grant, which only the owner reads.
+    pub label: Option<String>,
+}
+
+/// The key is not printed.
+impl std::fmt::Debug for Grant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Grant")
+            .field("key", &"(not shown)")
+            .field("rows", &self.rows)
+            .field("columns", &self.columns)
+            .field("label", &self.label)
+            .finish()
+    }
 }
 
 impl Default for WriteOptions {
@@ -99,6 +179,7 @@ impl Default for WriteOptions {
             kdf_iterations: 600_000,
             indexes: Vec::new(),
             sorted_by: Vec::new(),
+            access: None,
         }
     }
 }
@@ -119,6 +200,7 @@ impl std::fmt::Debug for WriteOptions {
             .field("kdf_iterations", &self.kdf_iterations)
             .field("indexes", &self.indexes)
             .field("sorted_by", &self.sorted_by)
+            .field("access", &self.access)
             .finish()
     }
 }
@@ -135,12 +217,213 @@ struct Sealing {
     index: Secret,
 }
 
-/// Which key a section is encrypted with: the header's, or one of a keyring group (spec 7.3).
+/// What a section is, which says which key it is encrypted with: the header's; that of its kind (a keyring group in a
+/// file with a key or a password, spec 7.3; one of the file's secrets in a shared file, spec 7.6.3); or none, for the
+/// key slots and the signature of a shared file, which are read before any key is known (spec 7.6.4).
 #[derive(Clone, Copy)]
-enum Keyed {
+enum Keyed<'a> {
     Header,
-    Data,
-    Index,
+    Section(Scope<'a>),
+    Open,
+}
+
+/// The chunk parts and statistics of a file that is not shared: its one partition and its one column group.
+const DATA: Keyed<'static> = Keyed::Section(Scope::Part(WHOLE_TABLE, DEFAULT_GROUP));
+
+/// A grant as it was checked: the access key's secret, and its text in its standard form.
+struct Granting {
+    secret: Secret,
+    text: String,
+    rows: Granted,
+    columns: Granted,
+    label: Option<String>,
+}
+
+/// A partition of a shared file: its name, and its id as text and as bytes (spec 7.6.3).
+struct Partition {
+    name: String,
+    id: String,
+    bytes: [u8; keys::PARTITION_ID_SIZE],
+}
+
+/// What makes a file shared (spec 7.6): the owner key, the two secrets of this file, and what is gathered for its
+/// end: the partitions written, each table's indexes, the grants.
+struct Shared {
+    /// The owner's keys of the file's sections, from `H` and `O`.
+    keys: Keys,
+    file_id: [u8; 16],
+    salt: [u8; 32],
+    /// The owner key: it opens the owner's slot, and signs the file.
+    master: Secret,
+    /// `H` and `O`, new for this file: every other secret of the file is derived from them.
+    header: Secret,
+    owner: Secret,
+    grants: Vec<Granting>,
+    /// The partitions of every table, in the order they were first written, and each one's place by its name.
+    partitions: Vec<Partition>,
+    known: HashMap<String, u32>,
+    /// The column groups of every table, each once: a grant of all columns gets them all.
+    groups: Vec<String>,
+    /// Each table's indexes, for the owner catalog (spec 7.6.5).
+    indexes: Vec<Vec<Vec<u8>>>,
+}
+
+impl Shared {
+    fn access(&self) -> &AccessKeys {
+        self.keys.access().expect("a shared file has the owner's keys")
+    }
+
+    /// The place of the partition `name` in the file's list: a new partition gets its id.
+    fn partition(&mut self, name: &str) -> Result<u32> {
+        if let Some(at) = self.known.get(name) {
+            return Ok(*at);
+        }
+        let bytes = self
+            .access()
+            .partition_id(name)
+            .ok_or_else(|| invalid("Only the owner key writes a shared file"))?;
+        let at = u32::try_from(self.partitions.len()).map_err(|_| invalid("A file holds at most 4,294,967,295 partitions"))?;
+        self.partitions.push(Partition {
+            name: name.to_owned(),
+            id: keys::base64_text(&bytes),
+            bytes,
+        });
+        self.known.insert(name.to_owned(), at);
+        Ok(at)
+    }
+}
+
+/// A table's column groups and partition column, checked (spec 7.6.2). A file that is not shared has the default
+/// group, with every column.
+struct Layout {
+    partition: Option<usize>,
+    /// Each group's name and the places of its columns, in the table's order: the default group first, when it has
+    /// a column.
+    groups: Vec<(String, Vec<usize>)>,
+}
+
+/// Checks how a table is divided: its partition column and its column groups. `sort_columns` are the places of the
+/// columns of its sort order.
+fn layout(table: &WriteTable, shared: bool, sort_columns: &[usize]) -> Result<Layout> {
+    let columns = &table.columns;
+    if !shared {
+        if table.partition_by.is_some() || !table.column_groups.is_empty() {
+            return Err(invalid("partition_by and column_groups need an access-controlled file (the access option)"));
+        }
+        return Ok(Layout {
+            partition: None,
+            groups: vec![(DEFAULT_GROUP.to_owned(), (0..columns.len()).collect())],
+        });
+    }
+    let partition = match &table.partition_by {
+        None => None,
+        Some(name) => {
+            let at = columns
+                .iter()
+                .position(|column| column.name == *name)
+                .ok_or_else(|| invalid(format!("partition_by: unknown column '{name}'")))?;
+            if !matches!(columns[at].column_type, Type::String | Type::Int) {
+                return Err(invalid("partition_by must be a string or int column"));
+            }
+            Some(at)
+        }
+    };
+    let mut group_of: Vec<Option<usize>> = vec![None; columns.len()];
+    let mut named: Vec<(String, Vec<usize>)> = Vec::new();
+    for group in &table.column_groups {
+        let name = &group.name;
+        let letters = name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'));
+        if name.is_empty() || name.len() > MAX_GROUP_NAME || !letters {
+            return Err(invalid(format!("Invalid column group name '{name}'")));
+        }
+        if named.iter().any(|(other, _)| other == name) {
+            return Err(invalid(format!("Column group '{name}' is there twice")));
+        }
+        if group.columns.is_empty() {
+            return Err(invalid(format!("Column group '{name}' needs at least one column")));
+        }
+        let mut places = Vec::with_capacity(group.columns.len());
+        for member in &group.columns {
+            let at = columns
+                .iter()
+                .position(|column| column.name == *member)
+                .ok_or_else(|| invalid(format!("Column group '{name}': unknown column '{member}'")))?;
+            if group_of[at].is_some() {
+                return Err(invalid(format!("Column '{member}' is in two column groups")));
+            }
+            group_of[at] = Some(named.len());
+            places.push(at);
+        }
+        places.sort_unstable();
+        named.push((name.clone(), places));
+    }
+    if let Some(at) = partition.filter(|at| group_of[*at].is_some()) {
+        return Err(invalid(format!(
+            "The partition column '{}' must stay in the default column group",
+            columns[at].name
+        )));
+    }
+    if let Some(at) = sort_columns.iter().find(|at| group_of[**at].is_some()) {
+        return Err(invalid(format!(
+            "The sorted_by column '{}' must stay in the default column group",
+            columns[*at].name
+        )));
+    }
+    let rest: Vec<usize> = (0..columns.len()).filter(|at| group_of[*at].is_none()).collect();
+    let mut groups = Vec::with_capacity(named.len() + 1);
+    if !rest.is_empty() {
+        groups.push((DEFAULT_GROUP.to_owned(), rest));
+    }
+    groups.extend(named);
+    Ok(Layout { partition, groups })
+}
+
+/// Checks the grants of a shared file (spec 7.6.4, 7.6.7): each key an access key that this owner issued, granted
+/// once, and each column group one that a table has.
+fn grantings(grants: &[Grant], groups: &[String], owner: &Secret) -> Result<Vec<Granting>> {
+    let mut checked: Vec<(Granting, [u8; keys::FINGERPRINT_SIZE])> = Vec::with_capacity(grants.len());
+    for (n, grant) in grants.iter().enumerate() {
+        let key = keys::parse_any_key(&grant.key).map_err(|error| match error {
+            Error::Key(message) => Error::Key(format!("grant {n}: {message}")),
+            other => other,
+        })?;
+        let AnyKey::Access { secret, owner: issued_by } = key else {
+            return Err(invalid(format!("grant {n}: key must be an access key (jza1-...)")));
+        };
+        if let Granted::Named(names) = &grant.columns {
+            if let Some(unknown) = names.iter().find(|name| !groups.contains(name)) {
+                return Err(invalid(format!("grant {n}: unknown column group '{unknown}'")));
+            }
+        }
+        let text = keys::access_key_text(&secret, &issued_by);
+        let granting = Granting {
+            secret,
+            text,
+            rows: grant.rows.clone(),
+            columns: grant.columns.clone(),
+            label: grant.label.clone(),
+        };
+        checked.push((granting, issued_by));
+    }
+    let mut seen: HashMap<[u8; 8], ()> = HashMap::with_capacity(checked.len());
+    for (granting, _) in &checked {
+        let id = access::slot_id(&granting.secret);
+        if seen.insert(id, ()).is_some() {
+            return Err(invalid(format!("The same access key is granted twice ({})", crate::files::hex(&id))));
+        }
+    }
+    // Readers accept a file only from the owner whose fingerprint their key carries (spec 7.6.6): a key of another
+    // owner would open nothing, and is refused here.
+    let fingerprint = keys::owner_fingerprint(owner)?;
+    for (granting, issued_by) in &checked {
+        if !crypto::same(issued_by, &fingerprint) {
+            return Err(invalid(format!(
+                "Access key {} was issued by a different owner key",
+                crate::files::hex(&access::slot_id(&granting.secret))
+            )));
+        }
+    }
+    Ok(checked.into_iter().map(|(granting, _)| granting).collect())
 }
 
 /// A table of a file of several tables ([`Writer::with_tables`]).
@@ -153,6 +436,10 @@ pub struct WriteTable {
     pub indexes: Vec<Index>,
     /// The columns its rows come sorted by, as [`WriteOptions::sorted_by`].
     pub sorted_by: Vec<String>,
+    /// In an access-controlled file, the column that says which partition a row is in, as [`Access::partition_by`].
+    pub partition_by: Option<String>,
+    /// In an access-controlled file, its column groups, as [`Access::column_groups`].
+    pub column_groups: Vec<ColumnGroup>,
 }
 
 /// An index being built.
@@ -226,8 +513,8 @@ struct LeafLog {
 struct ChunkEntry {
     row_start: u64,
     row_count: u64,
-    offset: u64,
-    length: u64,
+    /// In a shared file, the place of its partition in the file's list.
+    partition: u32,
 }
 
 /// Writes a JAZMIN file: [`Writer::new`], [`Writer::write_row`] for each row, then [`Writer::finish`]. A file that
@@ -247,6 +534,13 @@ pub struct Writer<W: Write> {
     chunk_bytes: usize,
     rows: u64,
     chunks: Vec<ChunkEntry>,
+    /// Where each chunk's parts are: one for each column group, chunk by chunk.
+    parts: Vec<SectionRef>,
+    /// The table's column groups: each one's name and the places of its columns.
+    groups: Vec<(String, Vec<usize>)>,
+    /// In a shared file: the place of the partition column, and its value in the rows of the chunk being gathered.
+    partition_column: Option<usize>,
+    chunk_partition: Value,
     log: Vec<ColumnLog>,
     /// The indexes: each one's column (its place) and kind.
     indexes: Vec<(usize, &'static str, IndexBuilder)>,
@@ -255,6 +549,8 @@ pub struct Writer<W: Write> {
     last_sorted: Vec<Value>,
     /// The keys of a file with a key or a password; `None` for a file with no key.
     sealing: Option<Sealing>,
+    /// What makes the file shared with access keys; `None` for any other file.
+    shared: Option<Shared>,
     /// Set when writing failed: what was written is of no use, and nothing more is.
     failed: bool,
 }
@@ -262,6 +558,7 @@ pub struct Writer<W: Write> {
 /// The preamble's flags (spec 4.1) and a section's (4.3).
 const FLAG_ENCRYPTED: u8 = 1;
 const FLAG_PASSWORD: u8 = 2;
+const FLAG_ACCESS: u8 = 4;
 const SECTION_ENCRYPTED: u8 = 1;
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -891,11 +1188,14 @@ impl Message {
         self.bytes(field, &inner);
     }
 
-    /// A reference to a section: where it starts and its length.
-    fn section(&mut self, field: u64, (offset, length): (u64, u64)) {
+    /// A reference to a section: where it starts, its length and, in a shared file, its digest (spec 7.6.5).
+    fn section(&mut self, field: u64, section: SectionRef) {
         let mut inner = Message::default();
-        inner.uint(1, offset);
-        inner.uint(2, length);
+        inner.uint(1, section.offset);
+        inner.uint(2, u64::from(section.length));
+        if let Some(digest) = &section.digest {
+            inner.bytes(3, digest);
+        }
         self.always(field, &inner.0);
     }
 }
@@ -983,6 +1283,8 @@ impl<W: Write> Writer<W> {
             columns,
             indexes: options.indexes.clone(),
             sorted_by: options.sorted_by.clone(),
+            partition_by: options.access.as_ref().and_then(|access| access.partition_by.clone()),
+            column_groups: options.access.as_ref().map_or_else(Vec::new, |access| access.column_groups.clone()),
         };
         Writer::begin(out, vec![table], options)
     }
@@ -996,6 +1298,13 @@ impl<W: Write> Writer<W> {
         }
         if !options.indexes.is_empty() || !options.sorted_by.is_empty() {
             return Err(invalid("With tables, give indexes and sorted_by in each table"));
+        }
+        if options
+            .access
+            .as_ref()
+            .is_some_and(|access| access.partition_by.is_some() || !access.column_groups.is_empty())
+        {
+            return Err(invalid("With tables, give partition_by and column_groups in each table"));
         }
         for (i, table) in tables.iter().enumerate() {
             if table.name.is_empty() {
@@ -1019,11 +1328,18 @@ impl<W: Write> Writer<W> {
             return Err(invalid("metadata must be a JSON object"));
         }
         // Every table is checked before anything is written; what is wrong in a table with a name says which.
+        let mut groups: Vec<String> = Vec::new();
         for table in &tables {
-            prepare(table).map_err(|error| match error {
+            let checked = prepare(table).and_then(|(sort_columns, _)| layout(table, options.access.is_some(), &sort_columns));
+            let layout = checked.map_err(|error| match error {
                 Error::Validation(message) if !table.name.is_empty() => invalid(format!("Table '{}': {message}", table.name)),
                 other => other,
             })?;
+            for (name, _) in layout.groups {
+                if !groups.contains(&name) {
+                    groups.push(name);
+                }
+            }
         }
         // The preamble (spec 4.1): the file's id, new for each file; in a file with no key, no flags, salt or rounds.
         let file_id = crypto::random_bytes::<16>()?;
@@ -1031,7 +1347,42 @@ impl<W: Write> Writer<W> {
         preamble[..4].copy_from_slice(MAGIC);
         preamble[8..24].copy_from_slice(&file_id);
         // With a key or a password (spec 7.2, 7.3): a new salt, and a keyring of new secrets for the header to carry.
-        let sealing = if options.key.is_some() || options.password.is_some() {
+        // Shared with access keys (spec 7.6): the owner key, never a password; a new salt, and the two secrets every
+        // other secret of this file is derived from.
+        let shared = match &options.access {
+            None => None,
+            Some(access) => {
+                let master = match (&options.key, &options.password) {
+                    (Some(_), Some(_)) => return Err(invalid("Give a key or a password, not both")),
+                    (Some(key), None) if !key.starts_with("jza1-") => keys::parse_key(key)?,
+                    _ => return Err(invalid("An access-controlled file needs the owner's master key (jzk1-...) as `key`")),
+                };
+                let grants = grantings(&access.grants, &groups, &master)?;
+                let salt = crypto::random_bytes::<32>()?;
+                let (mut header, mut owner) = (crypto::random_bytes::<32>()?, crypto::random_bytes::<32>()?);
+                let keys = AccessKeys::new(salt, Secret::new(header), Some(Secret::new(owner)), Vec::new(), Vec::new(), Vec::new());
+                let secrets = (Secret::new(header), Secret::new(owner));
+                header.fill(0);
+                owner.fill(0);
+                std::hint::black_box((&header, &owner));
+                preamble[4] |= FLAG_ENCRYPTED | FLAG_ACCESS;
+                preamble[24..56].copy_from_slice(&salt);
+                Some(Shared {
+                    keys: Keys::Access(keys),
+                    file_id,
+                    salt,
+                    master,
+                    header: secrets.0,
+                    owner: secrets.1,
+                    grants,
+                    partitions: Vec::new(),
+                    known: HashMap::new(),
+                    groups,
+                    indexes: tables.iter().map(|_| Vec::new()).collect(),
+                })
+            }
+        };
+        let sealing = if shared.is_none() && (options.key.is_some() || options.password.is_some()) {
             let salt = crypto::random_bytes::<32>()?;
             let master = match (&options.key, &options.password) {
                 (Some(_), Some(_)) => return Err(invalid("Give a key or a password, not both")),
@@ -1071,11 +1422,16 @@ impl<W: Write> Writer<W> {
             chunk_bytes: 0,
             rows: 0,
             chunks: Vec::new(),
+            parts: Vec::new(),
+            groups: Vec::new(),
+            partition_column: None,
+            chunk_partition: Value::Null,
             log: Vec::new(),
             indexes: Vec::new(),
             sort_columns: Vec::new(),
             last_sorted: Vec::new(),
             sealing,
+            shared,
             failed: false,
         };
         writer.begin_table(0)?;
@@ -1086,6 +1442,9 @@ impl<W: Write> Writer<W> {
     /// Makes a declared table the one rows go to, with nothing of the table before it left.
     fn begin_table(&mut self, index: usize) -> Result<()> {
         let (sort_columns, indexes) = prepare(&self.tables[index])?;
+        let layout = layout(&self.tables[index], self.shared.is_some(), &sort_columns)?;
+        self.groups = layout.groups;
+        self.partition_column = layout.partition;
         let columns = self.tables[index].columns.clone();
         self.buffers = columns.iter().map(Buffer::new).collect();
         self.log = columns
@@ -1104,6 +1463,7 @@ impl<W: Write> Writer<W> {
         self.sort_columns = sort_columns;
         self.last_sorted.clear();
         self.chunks.clear();
+        self.parts.clear();
         self.chunk_rows = 0;
         self.chunk_bytes = 0;
         self.rows = 0;
@@ -1151,8 +1511,9 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    /// Writes a section (spec 4.3) and gives where it is: its offset and its length.
-    fn section(&mut self, raw: &[u8], codec: Codec, id: &str, keyed: Keyed) -> Result<(u64, u64)> {
+    /// Writes a section (spec 4.3) and gives where it is: its offset and its length and, in a shared file, the
+    /// SHA-256 of the whole section, which whatever names the section keeps with it (spec 7.6.5).
+    fn section(&mut self, raw: &[u8], codec: Codec, id: &str, keyed: Keyed) -> Result<SectionRef> {
         if raw.len() > u32::MAX as usize {
             return Err(invalid("A section exceeds 4 GiB: write smaller chunks"));
         }
@@ -1166,24 +1527,35 @@ impl<W: Write> Writer<W> {
         envelope[4..8].copy_from_slice(&(raw.len() as u32).to_le_bytes());
         // In a file with a key every section is encrypted (spec 7.5), after it is compressed, with a key of its own
         // from its name; the file's id, the start of its envelope and its name are bound to it (spec 7.4).
-        let sealed = match &self.sealing {
-            None => None,
-            Some(sealing) => {
+        let sealed = match (&self.sealing, &self.shared, keyed) {
+            (None, None, _) | (_, _, Keyed::Open) => None,
+            (Some(sealing), _, _) => {
                 envelope[1] = SECTION_ENCRYPTED;
                 let derived;
                 let key = match keyed {
-                    Keyed::Header => sealing.keys.header_key(),
-                    Keyed::Data => {
-                        derived = sealing.keys.section_key(Group::Data, id)?;
-                        &derived
-                    }
-                    Keyed::Index => {
+                    Keyed::Section(Scope::Index) => {
                         derived = sealing.keys.section_key(Group::Index, id)?;
                         &derived
                     }
+                    Keyed::Section(_) => {
+                        derived = sealing.keys.section_key(Group::Data, id)?;
+                        &derived
+                    }
+                    Keyed::Header | Keyed::Open => sealing.keys.header_key(),
                 };
                 let associated = [&sealing.file_id[..], &envelope[..8], id.as_bytes()].concat();
                 Some(crypto::seal(key, body, &associated)?)
+            }
+            // In a shared file, the key is derived from the secret of the section's kind (spec 7.6.3) and its name:
+            // no two sections of a file have one name, so no key seals twice.
+            (None, Some(shared), _) => {
+                envelope[1] = SECTION_ENCRYPTED;
+                let key = match keyed {
+                    Keyed::Section(scope) => shared.keys.section_key(scope, id)?,
+                    Keyed::Header | Keyed::Open => shared.keys.header_key(),
+                };
+                let associated = [&shared.file_id[..], &envelope[..8], id.as_bytes()].concat();
+                Some(crypto::seal(&key, body, &associated)?)
             }
         };
         let stored = sealed.as_deref().unwrap_or(body);
@@ -1192,14 +1564,19 @@ impl<W: Write> Writer<W> {
         }
         envelope[8..12].copy_from_slice(&(stored.len() as u32).to_le_bytes());
         envelope[12..16].copy_from_slice(&crc32(stored).to_le_bytes());
+        let digest = self.shared.as_ref().map(|_| crypto::sha256(&[&envelope, stored]));
         let at = self.position;
         self.put(&envelope)?;
         self.put(stored)?;
-        Ok((at, (ENVELOPE_SIZE + stored.len()) as u64))
+        Ok(SectionRef {
+            offset: at,
+            length: (ENVELOPE_SIZE + stored.len()) as u32,
+            digest,
+        })
     }
 
     /// A catalog section: a tiny one is stored as it is.
-    fn catalog_section(&mut self, raw: &[u8], id: &str, keyed: Keyed) -> Result<(u64, u64)> {
+    fn catalog_section(&mut self, raw: &[u8], id: &str, keyed: Keyed) -> Result<SectionRef> {
         let codec = if raw.len() < TINY_SECTION { Codec::None } else { self.options.codec };
         self.section(raw, codec, id, keyed)
     }
@@ -1233,6 +1610,17 @@ impl<W: Write> Writer<W> {
             }
             self.last_sorted.clear();
             self.last_sorted.extend(self.sort_columns.iter().map(|at| row[*at].clone()));
+        }
+        if self.shared.is_some() {
+            // A chunk holds rows of one partition only (spec 7.6.2), so that a key is given whole chunks: a row of
+            // another partition than the chunk's ends the chunk.
+            let partition = self.partition_column.map_or(&Value::Null, |at| &row[at]);
+            if self.chunk_rows > 0 && *partition != self.chunk_partition {
+                self.end_chunk()?;
+            }
+            if self.chunk_rows == 0 {
+                self.chunk_partition = partition.clone();
+            }
         }
         for (at, _, builder) in &mut self.indexes {
             match builder {
@@ -1272,15 +1660,36 @@ impl<W: Write> Writer<W> {
                     leaf.max.push(max);
                 }
             }
-            buffer.encode(&mut raw, &mut body);
         }
-        let id = format!("{}/chunk/{}/*", self.current, self.chunks.len());
-        let (offset, length) = self.section(&raw, self.options.codec, &id, Keyed::Data)?;
+        // In a shared file the chunk is of the partition its rows name (spec 7.6.2): the value's text, digits for
+        // an int, the empty text for null; `*` in a table with no partition column.
+        let mut partition = (0, String::new());
+        if let Some(shared) = &mut self.shared {
+            let at = match (self.partition_column, &self.chunk_partition) {
+                (None, _) => shared.partition(WHOLE_TABLE)?,
+                (Some(_), Value::String(name)) => shared.partition(name)?,
+                (Some(_), Value::Int(number)) => shared.partition(&number.to_string())?,
+                (Some(_), _) => shared.partition("")?,
+            };
+            partition = (at, shared.partitions[at as usize].id.clone());
+        }
+        // A part for each column group (spec 6.3): in a file that is not shared, the one part of the default group.
+        let ordinal = self.chunks.len();
+        for g in 0..self.groups.len() {
+            raw.clear();
+            for at in &self.groups[g].1 {
+                self.buffers[*at].encode(&mut raw, &mut body);
+            }
+            let group = self.groups[g].0.clone();
+            let id = format!("{}/chunk/{ordinal}/{group}", self.current);
+            let keyed = Keyed::Section(Scope::Part(&partition.1, &group));
+            let part = self.section(&raw, self.options.codec, &id, keyed)?;
+            self.parts.push(part);
+        }
         self.chunks.push(ChunkEntry {
             row_start: self.rows - rows as u64,
             row_count: rows as u64,
-            offset,
-            length,
+            partition: partition.0,
         });
         self.chunk_rows = 0;
         self.chunk_bytes = 0;
@@ -1300,31 +1709,33 @@ impl<W: Write> Writer<W> {
             // The names of an index's sections (spec 8): they key them in a file with a key.
             let base = format!("{}/index/{}/{kind}", self.current, self.columns[at].name);
             let section = match builder {
-                IndexBuilder::Trigram(builder) => self.section(&builder.section(), codec, &base, Keyed::Index)?,
+                IndexBuilder::Trigram(builder) => self.section(&builder.section(), codec, &base, INDEX)?,
                 IndexBuilder::Sorted(mut builder) => {
                     let nulls = std::mem::take(&mut builder.nulls);
                     let mut pages = Vec::new();
                     builder.pages(PAGE_BYTES, |page| {
-                        let (offset, length) = self.section(&page.raw, codec, &format!("{base}/page/{}", pages.len()), Keyed::Index)?;
-                        pages.push((page.first, page.count, offset, length));
+                        let section = self.section(&page.raw, codec, &format!("{base}/page/{}", pages.len()), INDEX)?;
+                        pages.push((page.first, page.count, section));
                         Ok::<(), Error>(())
                     })?;
                     let nulls = if nulls.is_empty() {
                         None
                     } else {
-                        Some(self.section(&nulls.section(), codec, &format!("{base}/nulls"), Keyed::Index)?)
+                        Some(self.section(&nulls.section(), codec, &format!("{base}/nulls"), INDEX)?)
                     };
                     let mut directory = Message::default();
                     for (first, ..) in &pages {
                         directory.always(1, first);
                     }
                     directory.packed(2, pages.iter().map(|page| page.1));
-                    directory.packed(3, differences(pages.iter().map(|page| page.2)));
-                    directory.packed(4, pages.iter().map(|page| page.3));
+                    directory.packed(3, differences(pages.iter().map(|page| page.2.offset)));
+                    directory.packed(4, pages.iter().map(|page| u64::from(page.2.length)));
+                    // In a shared file each page's digest (spec 7.6.5): none in any other file.
+                    directory.bytes(5, &pages.iter().filter_map(|page| page.2.digest).flatten().collect::<Vec<u8>>());
                     if let Some(nulls) = nulls {
                         directory.section(6, nulls);
                     }
-                    self.catalog_section(&directory.0, &base, Keyed::Index)?
+                    self.catalog_section(&directory.0, &base, INDEX)?
                 }
             };
             let mut index = Message::default();
@@ -1335,65 +1746,68 @@ impl<W: Write> Writer<W> {
         }
 
         // Statistics (spec 6.4), a section for each column so that a filter reads its own columns' only; then the
-        // chunk directory of the table's one partition (spec 6.3). A table with no rows has neither.
+        // chunk directory of the table's one partition (spec 6.3). A table with no rows has neither. A shared file
+        // has them for each partition.
         let mut directory = None;
-        if !self.chunks.is_empty() {
+        let mut partitions: Vec<([u8; keys::PARTITION_ID_SIZE], SectionRef)> = Vec::new();
+        if self.shared.is_some() {
+            partitions = self.shared_directories()?;
+        } else if !self.chunks.is_empty() {
             let mut blocks = Vec::with_capacity(self.columns.len());
             for log in std::mem::take(&mut self.log) {
-                let mut column = Message::default();
-                column.packed(1, log.nulls.iter().copied());
-                for bound in &log.min {
-                    column.always(2, bound);
-                }
-                for bound in &log.max {
-                    column.always(3, bound);
-                }
-                for leaf in &log.leaves {
-                    let mut message = Message::default();
-                    message.packed(1, leaf.path.iter().copied());
-                    message.packed(2, leaf.counts.iter().copied());
-                    message.packed(3, leaf.nulls.iter().copied());
-                    for bound in &leaf.min {
-                        message.always(4, bound);
-                    }
-                    for bound in &leaf.max {
-                        message.always(5, bound);
-                    }
-                    column.always(4, &message.0);
-                }
                 let mut statistics = Message::default();
-                statistics.always(1, &column.0);
+                statistics.always(1, &column_statistics(&log, 0..self.chunks.len()).0);
                 let id = format!("{}/stats/*/{}", self.current, blocks.len());
-                blocks.push(self.catalog_section(&statistics.0, &id, Keyed::Data)?);
+                blocks.push(self.catalog_section(&statistics.0, &id, DATA)?);
             }
             let chunks = &self.chunks;
             let mut message = Message::default();
             message.packed(1, differences(0..chunks.len() as u64));
             message.packed(2, differences(chunks.iter().map(|c| c.row_start)));
             message.packed(3, chunks.iter().map(|c| c.row_count));
-            message.packed(4, differences(chunks.iter().map(|c| c.offset)));
-            message.packed(5, chunks.iter().map(|c| c.length));
+            message.packed(4, differences(self.parts.iter().map(|part| part.offset)));
+            message.packed(5, self.parts.iter().map(|part| u64::from(part.length)));
             for (position, block) in blocks.into_iter().enumerate() {
                 let mut statistics = Message::default();
                 statistics.packed(1, std::iter::once(position as u64));
                 statistics.section(2, block);
                 message.always(7, &statistics.0);
             }
-            directory = Some(self.catalog_section(&message.0, &format!("{}/dir/*", self.current), Keyed::Data)?);
+            let scope = Keyed::Section(Scope::Directory(WHOLE_TABLE));
+            directory = Some(self.catalog_section(&message.0, &format!("{}/dir/*", self.current), scope)?);
         }
 
-        // The table (spec 6.2): its name, its columns in the default column group, and its one partition.
-        let mut group = Message::default();
-        group.bytes(1, b"*");
-        for (position, column) in self.columns.iter().enumerate() {
-            group.always(2, &definition(column, position).0);
-        }
+        // The table (spec 6.2): its name, its columns by column group, and its partitions. In a shared file a
+        // restricted group's columns are in a section of the group's own (spec 7.6.5), so that a key that was not
+        // given the group does not learn their names.
         let mut table = Message::default();
         table.bytes(1, self.tables[self.current].name.as_bytes());
         table.uint(2, self.columns.len() as u64);
-        table.always(3, &group.0);
+        for g in 0..self.groups.len() {
+            let name = self.groups[g].0.clone();
+            let mut group = Message::default();
+            group.bytes(1, name.as_bytes());
+            if name == DEFAULT_GROUP {
+                for position in &self.groups[g].1 {
+                    group.always(2, &definition(&self.columns[*position], *position).0);
+                }
+            } else {
+                let mut definitions = Message::default();
+                for position in &self.groups[g].1 {
+                    definitions.always(1, &definition(&self.columns[*position], *position).0);
+                }
+                let id = format!("{}/columns/{name}", self.current);
+                let section = self.catalog_section(&definitions.0, &id, Keyed::Section(Scope::Definitions(&name)))?;
+                group.uint(3, self.groups[g].1.len() as u64);
+                group.section(4, section);
+            }
+            table.always(3, &group.0);
+        }
         for name in &self.tables[self.current].sorted_by {
             table.bytes(4, name.as_bytes());
+        }
+        if let Some(at) = self.partition_column {
+            table.bytes(5, self.columns[at].name.as_bytes());
         }
         table.uint(6, self.rows);
         table.uint(8, self.chunks.len() as u64);
@@ -1402,15 +1816,221 @@ impl<W: Write> Writer<W> {
             partition.section(2, directory);
             table.always(9, &partition.0);
         }
-        for index in &index_refs {
-            table.always(11, index);
+        // A shared file's partitions, in the order of their ids (spec 6.3): in the header, or above 64 of them in a
+        // section of their own, where a key holder finds its own. Each with its id first.
+        partitions.sort_unstable_by_key(|partition| partition.0);
+        let listed = |into: &mut Message, field: u64| {
+            for (id, directory) in &partitions {
+                let mut partition = Message::default();
+                partition.bytes(1, id);
+                partition.section(2, *directory);
+                into.always(field, &partition.0);
+            }
+        };
+        if partitions.len() > INLINE_PARTITIONS {
+            // Ids and digests do not compress, and a reader looks through the list for its own: stored as it is.
+            let mut list = Message::default();
+            listed(&mut list, 1);
+            let id = format!("{}/partitions", self.current);
+            let section = self.section(&list.0, Codec::None, &id, Keyed::Section(Scope::Catalog))?;
+            table.section(10, section);
+        } else {
+            listed(&mut table, 9);
+        }
+        // The indexes: in the table, or in a shared file in the owner catalog (spec 7.6.5), which only the owner
+        // reads: they describe every partition, and name columns of restricted groups.
+        match &mut self.shared {
+            Some(shared) => shared.indexes[self.current] = index_refs,
+            None => {
+                for index in &index_refs {
+                    table.always(11, index);
+                }
+            }
         }
         self.written[self.current] = Some(table.0);
         Ok(())
     }
 
-    /// Ends the file: the last chunk, the chunks' statistics and directory, the header and the trailer. Gives back
-    /// what was written to.
+    /// In a shared file, the statistics and the chunk directory of each partition of the table (spec 6.3, 6.4,
+    /// 7.6.3): a statistics block for each column group, keyed as the group's chunk parts are, and a directory
+    /// segment with each part's digest, keyed by the partition's secret. Gives each partition's id and directory.
+    fn shared_directories(&mut self) -> Result<Vec<([u8; keys::PARTITION_ID_SIZE], SectionRef)>> {
+        // The table's partitions in the order they were first written, each with its chunks.
+        let mut order: Vec<(u32, Vec<usize>)> = Vec::new();
+        let mut place: HashMap<u32, usize> = HashMap::new();
+        for (ordinal, chunk) in self.chunks.iter().enumerate() {
+            let at = *place.entry(chunk.partition).or_insert_with(|| {
+                order.push((chunk.partition, Vec::new()));
+                order.len() - 1
+            });
+            order[at].1.push(ordinal);
+        }
+        let g = self.groups.len();
+        let mut written = Vec::with_capacity(order.len());
+        for (partition, chunks) in order {
+            let (id, bytes) = match &self.shared {
+                Some(shared) => (shared.partitions[partition as usize].id.clone(), shared.partitions[partition as usize].bytes),
+                None => return Err(invalid("Only a shared file has partitions")),
+            };
+            let mut blocks = Vec::with_capacity(g);
+            for b in 0..g {
+                let mut statistics = Message::default();
+                for position in &self.groups[b].1 {
+                    statistics.always(1, &column_statistics(&self.log[*position], chunks.iter().copied()).0);
+                }
+                let group = self.groups[b].0.clone();
+                let section_id = format!("{}/stats/{id}/{b}", self.current);
+                blocks.push(self.catalog_section(&statistics.0, &section_id, Keyed::Section(Scope::Part(&id, &group)))?);
+            }
+            let parts = || chunks.iter().flat_map(|ordinal| &self.parts[ordinal * g..(ordinal + 1) * g]);
+            let mut message = Message::default();
+            message.packed(1, differences(chunks.iter().map(|ordinal| *ordinal as u64)));
+            message.packed(2, differences(chunks.iter().map(|ordinal| self.chunks[*ordinal].row_start)));
+            message.packed(3, chunks.iter().map(|ordinal| self.chunks[*ordinal].row_count));
+            message.packed(4, differences(parts().map(|part| part.offset)));
+            message.packed(5, parts().map(|part| u64::from(part.length)));
+            message.bytes(6, &parts().filter_map(|part| part.digest).flatten().collect::<Vec<u8>>());
+            for (b, block) in blocks.into_iter().enumerate() {
+                let mut statistics = Message::default();
+                statistics.packed(1, self.groups[b].1.iter().map(|position| *position as u64));
+                statistics.section(2, block);
+                message.always(7, &statistics.0);
+            }
+            let section_id = format!("{}/dir/{id}", self.current);
+            let directory = self.catalog_section(&message.0, &section_id, Keyed::Section(Scope::Directory(&id)))?;
+            written.push((bytes, directory));
+        }
+        Ok(written)
+    }
+
+    /// The key slots of a shared file (spec 7.6.4): the owner's, with `H` and `O`, and one for each grant, with
+    /// `H` and the secrets of the partitions and the column groups it was granted, and no other secret.
+    fn key_slots(shared: &Shared) -> Result<Vec<access::Slot>> {
+        let keys = shared.access();
+        let mut slots = Vec::with_capacity(1 + shared.grants.len());
+        let bundle = access::owner_bundle(&shared.header, &shared.owner);
+        slots.push(access::seal_slot(&shared.master, &shared.salt, &shared.file_id, bundle)?);
+        if shared.grants.is_empty() {
+            return Ok(slots);
+        }
+        // Each partition's secret, derived once: a grant may have them all.
+        let secrets = shared
+            .partitions
+            .iter()
+            .map(|partition| keys.partition(&partition.id))
+            .collect::<Result<Vec<Secret>>>()?;
+        for grant in &shared.grants {
+            // The partitions the file has, in the grant's order, each once; one that was granted and is not in the
+            // file gives nothing.
+            let mut places: Vec<u32> = Vec::new();
+            match &grant.rows {
+                Granted::All => places.extend(0..shared.partitions.len() as u32),
+                Granted::Named(names) => {
+                    for at in names.iter().filter_map(|name| shared.known.get(name).copied()) {
+                        if !places.contains(&at) {
+                            places.push(at);
+                        }
+                    }
+                }
+            }
+            let partitions: Vec<(&str, &str, &Secret)> = places
+                .iter()
+                .map(|at| {
+                    let partition = &shared.partitions[*at as usize];
+                    (partition.id.as_str(), partition.name.as_str(), &secrets[*at as usize])
+                })
+                .collect();
+            let mut groups: Vec<&str> = Vec::new();
+            for name in match &grant.columns {
+                Granted::All => &shared.groups,
+                Granted::Named(names) => names,
+            } {
+                if !groups.contains(&name.as_str()) {
+                    groups.push(name);
+                }
+            }
+            let columns = groups
+                .iter()
+                .map(|name| Ok((*name, keys.column_group(name)?)))
+                .collect::<Result<Vec<(&str, Secret)>>>()?;
+            let submission = access::submission_key(&shared.master, &access::slot_id(&grant.secret));
+            let bundle = access::access_bundle(&shared.header, &partitions, &columns, &submission);
+            slots.push(access::seal_slot(&grant.secret, &shared.salt, &shared.file_id, bundle)?);
+        }
+        Ok(slots)
+    }
+
+    /// The end of a shared file before its header (spec 7.6.4, 7.6.5): the owner catalog and the owner directory,
+    /// which the header then names, and the key slots in pages with the list of the pages. Gives the header's
+    /// member that names the first two, and where the key-slot list is.
+    fn shared_end(&mut self) -> Result<Option<(Message, SectionRef)>> {
+        let Some(shared) = &self.shared else { return Ok(None) };
+        // The owner catalog: each table's indexes.
+        let mut catalog = Message::default();
+        for (table, indexes) in shared.indexes.iter().enumerate() {
+            let mut entry = Message::default();
+            entry.uint(1, table as u64);
+            for index in indexes {
+                entry.always(2, index);
+            }
+            catalog.always(1, &entry.0);
+        }
+        // The owner directory: the partitions' names and the grants, with their keys, as JSON (spec 7.6.5).
+        let mut directory = String::from("{\"partitions\":[");
+        for (n, partition) in shared.partitions.iter().enumerate() {
+            directory.push_str(if n > 0 { "," } else { "" });
+            crate::export::json_string(&mut directory, &partition.name);
+        }
+        directory.push_str("],\"grants\":[");
+        let granted = |out: &mut String, granted: &Granted| match granted {
+            Granted::All => out.push_str("\"*\""),
+            Granted::Named(names) => {
+                out.push('[');
+                for (n, name) in names.iter().enumerate() {
+                    out.push_str(if n > 0 { "," } else { "" });
+                    crate::export::json_string(out, name);
+                }
+                out.push(']');
+            }
+        };
+        for (n, grant) in shared.grants.iter().enumerate() {
+            directory.push_str(if n > 0 { ",{\"key\":" } else { "{\"key\":" });
+            crate::export::json_string(&mut directory, &grant.text);
+            directory.push_str(",\"rows\":");
+            granted(&mut directory, &grant.rows);
+            directory.push_str(",\"columns\":");
+            granted(&mut directory, &grant.columns);
+            if let Some(label) = &grant.label {
+                directory.push_str(",\"label\":");
+                crate::export::json_string(&mut directory, label);
+            }
+            directory.push_str(",\"mode\":\"offline\"}");
+        }
+        directory.push_str("]}");
+        let slots = Self::key_slots(shared)?;
+
+        let catalog = self.catalog_section(&catalog.0, "owner/catalog", Keyed::Section(Scope::Owner))?;
+        // Not compressed: its size must not hint at the keys and names it holds (spec 7.6.5, 13).
+        let mut directory = directory.into_bytes();
+        let written = self.section(&directory, Codec::None, "owner", Keyed::Section(Scope::Owner));
+        directory.fill(0);
+        std::hint::black_box(&directory);
+        let mut member = Message::default();
+        member.section(1, written?);
+        member.section(2, catalog);
+
+        // The key slots in pages, then the list of the pages, which the owner signs (spec 7.6.4). Not encrypted and
+        // not compressed: a reader finds its slot before it has any key, and a sealed slot is random bytes.
+        let mut pages = Vec::new();
+        for (n, (first, raw)) in access::paged_slots(slots, access::KEY_SLOT_PAGE_BYTES)?.into_iter().enumerate() {
+            pages.push((first, self.section(&raw, Codec::None, &format!("keyslots/{n}"), Keyed::Open)?));
+        }
+        let list = self.section(&access::key_slot_list(&pages), Codec::None, "keyslots", Keyed::Open)?;
+        Ok(Some((member, list)))
+    }
+
+    /// Ends the file: the last chunk, the chunks' statistics and directory, the header and the trailer; in a shared
+    /// file also the key slots and the owner's signature. Gives back what was written to.
     pub fn finish(mut self) -> Result<W> {
         if self.failed {
             return Err(invalid("Writing failed earlier: this file cannot be finished"));
@@ -1446,12 +2066,33 @@ impl<W: Write> Writer<W> {
             keyring.bytes(2, sealing.index.bytes());
             header.always(8, &keyring.0);
         }
-        let (offset, length) = self.section(&header.0, self.options.codec, "header", Keyed::Header)?;
+        let shared_end = self.shared_end()?;
+        if let Some((member, _)) = &shared_end {
+            header.always(10, &member.0);
+        }
+        let written = self.section(&header.0, self.options.codec, "header", Keyed::Header)?;
 
-        // The trailer (spec 4.2): where the header is, nothing for key slots and a signature, a CRC-32, the magic.
+        // The trailer (spec 4.2): where the header is, a CRC-32, the magic; nothing for key slots and a signature,
+        // but in a shared file.
         let mut trailer = [0u8; TRAILER_SIZE];
-        trailer[..8].copy_from_slice(&offset.to_le_bytes());
-        trailer[8..12].copy_from_slice(&(length as u32).to_le_bytes());
+        trailer[..8].copy_from_slice(&written.offset.to_le_bytes());
+        trailer[8..12].copy_from_slice(&written.length.to_le_bytes());
+        if let (Some(shared), Some((_, list))) = (&self.shared, &shared_end) {
+            // The owner signs the file's id, the key-slot list and the header, each whole section by its SHA-256
+            // (spec 7.6.4): the list has each page's digest and the header every other section's, or that of a
+            // section that has it.
+            let digests = list
+                .digest
+                .zip(written.digest)
+                .ok_or_else(|| invalid("A section of a shared file has no digest"))?;
+            let message = access::signed_message_of(&shared.file_id, &digests.0, &digests.1);
+            let signature = access::signature(&shared.master, &message)?;
+            let signature = self.section(&signature, Codec::None, "signature", Keyed::Open)?;
+            trailer[12..20].copy_from_slice(&list.offset.to_le_bytes());
+            trailer[20..24].copy_from_slice(&list.length.to_le_bytes());
+            trailer[24..32].copy_from_slice(&signature.offset.to_le_bytes());
+            trailer[32..36].copy_from_slice(&signature.length.to_le_bytes());
+        }
         let crc = crc32(&trailer[..36]);
         trailer[36..40].copy_from_slice(&crc.to_le_bytes());
         trailer[40..].copy_from_slice(MAGIC);
@@ -1461,6 +2102,36 @@ impl<W: Write> Writer<W> {
         }
         Ok(self.out)
     }
+}
+
+/// An index's sections: its pages, its null postings and its directory, or a trigram index (spec 8).
+const INDEX: Keyed<'static> = Keyed::Section(Scope::Index);
+
+/// A column's entry in a statistics section (spec 6.4): its nulls and its bounds in each of `chunks` (their places
+/// in the table), and those of its leaves when it is a list or an object.
+fn column_statistics(log: &ColumnLog, chunks: impl Iterator<Item = usize> + Clone) -> Message {
+    let mut column = Message::default();
+    column.packed(1, chunks.clone().map(|c| log.nulls[c]));
+    for c in chunks.clone() {
+        column.always(2, &log.min[c]);
+    }
+    for c in chunks.clone() {
+        column.always(3, &log.max[c]);
+    }
+    for leaf in &log.leaves {
+        let mut message = Message::default();
+        message.packed(1, leaf.path.iter().copied());
+        message.packed(2, chunks.clone().map(|c| leaf.counts[c]));
+        message.packed(3, chunks.clone().map(|c| leaf.nulls[c]));
+        for c in chunks.clone() {
+            message.always(4, &leaf.min[c]);
+        }
+        for c in chunks.clone() {
+            message.always(5, &leaf.max[c]);
+        }
+        column.always(4, &message.0);
+    }
+    column
 }
 
 /// A column's definition (spec 6.2), or that of a list's item or an object's field, with those inside it.

@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
-use jazmin::{AccessState, CheckedBy, Codec, Column, Error, Index, Json, OpenOptions, Query, Reader, Type, Value, WriteOptions, WriteTable, Writer};
+use jazmin::{
+    Access, AccessState, CheckedBy, Codec, Column, ColumnGroup, Error, Grant, Granted, Index, Json, OpenOptions, Query, Reader, Type, Value, WriteOptions,
+    WriteTable, Writer,
+};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)
@@ -946,6 +949,7 @@ fn tables_fixture() -> (Vec<WriteTable>, Vec<Vec<Vec<Value>>>, Json) {
             columns: table.columns().to_vec(),
             indexes: table.indexes(),
             sorted_by: table.sorted_by().to_vec(),
+            ..WriteTable::default()
         });
         rows.push(table.rows(&Query::default()).unwrap().rows);
     }
@@ -1031,6 +1035,7 @@ fn tables_are_started_once_and_one_never_started_is_empty() {
         columns: vec![column("id", Type::Int, false), column("at", Type::String, true)],
         indexes: vec![index("id", "sorted")],
         sorted_by: vec!["at".into()],
+        ..WriteTable::default()
     };
     let nested = WriteTable {
         name: "deep".into(),
@@ -1470,19 +1475,20 @@ fn every_kind_of_section_is_encrypted_under_its_own_name() {
             object("home", vec![column("city", Type::String, true), column("floor", Type::Int, true)], true),
         ],
         indexes: vec![index("id", "sorted"), index("name", "sorted"), index("name", "trigram")],
-        sorted_by: Vec::new(),
+        ..WriteTable::default()
     };
     let codes = WriteTable {
         name: "codes".into(),
         columns: vec![column("code", Type::String, false), column("n", Type::Int, true)],
         indexes: vec![index("n", "sorted")],
         sorted_by: vec!["code".into()],
+        ..WriteTable::default()
     };
     let empty = WriteTable {
         name: "empty".into(),
         columns: vec![column("x", Type::Float, true)],
         indexes: vec![index("x", "sorted")],
-        sorted_by: Vec::new(),
+        ..WriteTable::default()
     };
     let person = |i: i64| {
         vec![
@@ -1589,5 +1595,1056 @@ fn the_fixtures_with_a_key_and_a_password_that_the_other_libraries_read() {
         assert_eq!(written.rows(&Query::default()).unwrap().rows, expected.rows, "{name}");
         assert_eq!(reader.metadata(), source.metadata(), "{name}");
         assert_eq!(reader.verify().unwrap().checked_by, CheckedBy::Encryption, "{name}");
+    }
+}
+
+fn group(name: &str, columns: &[&str]) -> ColumnGroup {
+    ColumnGroup {
+        name: name.into(),
+        columns: columns.iter().map(|column| (*column).to_owned()).collect(),
+    }
+}
+
+fn named(names: &[&str]) -> Granted {
+    Granted::Named(names.iter().map(|name| (*name).to_owned()).collect())
+}
+
+fn grant(key: &str, rows: Granted, columns: Granted) -> Grant {
+    Grant {
+        key: key.into(),
+        rows,
+        columns,
+        label: None,
+    }
+}
+
+/// The rows of `rows` whose value in column `by` is one of `partitions` (as a partition is named: the text, the
+/// digits, the empty text for null), with the columns at `keep` only: what a key granted them reads.
+fn granted_rows(rows: &[Vec<Value>], by: usize, partitions: &[&str], keep: &[usize]) -> Vec<Vec<Value>> {
+    let name = |value: &Value| match value {
+        Value::String(text) => text.clone(),
+        Value::Int(n) => n.to_string(),
+        Value::Null => String::new(),
+        other => panic!("{other:?} names no partition"),
+    };
+    rows.iter()
+        .filter(|row| partitions.contains(&name(&row[by]).as_str()))
+        .map(|row| keep.iter().map(|at| row[*at].clone()).collect())
+        .collect()
+}
+
+fn error_of<T>(result: jazmin::Result<T>, what: &str) -> Error {
+    match result {
+        Ok(_) => panic!("{what}: taken"),
+        Err(error) => error,
+    }
+}
+
+/// The key-slot pages a shared file has: the count its key-slot list gives, found by the trailer (spec 4.2, 7.6.4).
+fn key_slot_pages(bytes: &[u8]) -> u32 {
+    let trailer = &bytes[bytes.len() - 44..];
+    let list = u64::from_le_bytes(trailer[12..20].try_into().unwrap()) as usize;
+    u32::from_le_bytes(bytes[list + 16..list + 20].try_into().unwrap())
+}
+
+/// A file shared with access keys (spec 7.6): its owner reads every row, column and index, and checks the whole file
+/// by its signature; each access key reads the partitions and the column groups it was granted, and nothing else;
+/// nothing else opens the file. The rows are the dataset's as they come: nearly every row changes the partition.
+#[test]
+fn a_shared_file_gives_its_owner_everything_and_each_key_its_grant() {
+    let source = Reader::open_path(fixture("js-plain.jzm")).unwrap();
+    let table = source.table(None).unwrap();
+    let rows = table.rows(&Query::default()).unwrap().rows;
+    let owner = jazmin::generate_key().unwrap();
+    let key = || jazmin::generate_access_key(&owner).unwrap();
+    let (bob, sally, nulls, all, absent, stranger) = (key(), key(), key(), key(), key(), key());
+    for codec in [Codec::Deflate, Codec::None] {
+        let options = WriteOptions {
+            chunk_rows: 64,
+            codec,
+            metadata: Some(source.metadata().clone()),
+            indexes: table.indexes(),
+            key: Some(owner.clone()),
+            access: Some(Access {
+                partition_by: Some("country".into()),
+                column_groups: vec![group("pii", &["blob", "balance"])],
+                grants: vec![
+                    Grant {
+                        label: Some("Bob the holder".into()),
+                        ..grant(&bob, named(&["ZA"]), named(&["*"]))
+                    },
+                    grant(&sally, named(&["BW", "NA", "BW"]), Granted::All),
+                    // The rows with no country, and the restricted columns without the others.
+                    grant(&nulls, named(&[""]), named(&["pii", "pii"])),
+                    grant(&all, Granted::All, Granted::All),
+                    // A partition the file has not: the key opens the file and reads no row.
+                    grant(&absent, named(&["XX"]), Granted::All),
+                ],
+            }),
+            ..WriteOptions::default()
+        };
+        let bytes = write(table.columns(), &rows, &options);
+
+        // The preamble (spec 4.1, 7.6): encrypted and access-controlled, never with a password; a salt; no rounds.
+        assert_eq!(&bytes[..4], b"JZM1");
+        assert_eq!(bytes[4..8], [5, 0, 0, 0]);
+        assert_ne!(bytes[8..24], [0; 16]);
+        assert_ne!(bytes[24..56], [0; 32]);
+        assert_eq!(bytes[56..64], [0; 8]);
+        assert_eq!(key_slot_pages(&bytes), 1);
+
+        // The owner: everything, as from the file with no key.
+        let reader = opened(&bytes, OpenOptions::key(owner.clone())).unwrap();
+        assert!(reader.is_encrypted());
+        assert_eq!(reader.metadata(), source.metadata());
+        let verified = reader.verify().unwrap();
+        assert_eq!(verified.checked_by, CheckedBy::Signature);
+        assert_eq!(verified.checked_by.name(), "signature");
+        assert_eq!(verified.unused_bytes, 0);
+        // The owner directory is read, and is JSON the reader takes: no lock in it.
+        assert!(reader.locks().unwrap().is_empty());
+        let written = reader.table(None).unwrap();
+        assert_eq!(written.columns(), table.columns());
+        assert_eq!(written.indexes(), table.indexes());
+        assert_eq!(written.row_count(), 500);
+        assert_eq!(written.rows(&Query::default()).unwrap().rows, rows, "{codec:?}");
+        for filter in [
+            r#"{"id":250}"#,
+            r#"{"id":{"gte":490}}"#,
+            r#"{"name":{"contains":"son"}}"#,
+            r#"{"name":{"startsWith":"Person 4"}}"#,
+            r#"{"name":null}"#,
+            r#"{"country":{"in":["NA","BW"]},"active":true}"#,
+            r#"{"country":null}"#,
+            r#"{"balance":{"gt":"400"}}"#,
+            r#"{"joined":{"gte":"2020-01-01T00:00:00Z","lt":"2020-03-01T00:00:00Z"}}"#,
+            r#"{"active":false}"#,
+        ] {
+            assert_eq!(ids(&written, filter), ids(&table, filter), "{codec:?} {filter}");
+            assert_eq!(
+                written.count(query(filter).filter.as_ref()).unwrap(),
+                ids(&table, filter).len() as u64,
+                "{filter}"
+            );
+        }
+        for row in [0, 1, 63, 64, 250, 499] {
+            assert_eq!(written.get(row).unwrap(), rows[row as usize]);
+        }
+
+        // Each access key: the rows of its partitions, with the columns of its column groups, in the file's order.
+        let every: Vec<usize> = (0..9).collect();
+        let open: Vec<usize> = vec![0, 1, 2, 3, 5, 6, 8]; // without balance (4) and blob (7)
+        for (who, key, partitions, keep) in [
+            ("bob", &bob, vec!["ZA"], open.clone()),
+            ("sally", &sally, vec!["BW", "NA"], every.clone()),
+            ("nulls", &nulls, vec![""], vec![4, 7]),
+            ("all", &all, vec!["ZA", "NA", "BW", "ZW", "Côte d’Ivoire", ""], every.clone()),
+            ("absent", &absent, vec![], every.clone()),
+        ] {
+            let reader = opened(&bytes, OpenOptions::key(key.clone())).unwrap_or_else(|error| panic!("{who}: {error}"));
+            assert!(reader.is_encrypted());
+            assert_eq!(reader.metadata(), source.metadata(), "{who}");
+            let part = reader.table(None).unwrap();
+            let columns: Vec<Column> = keep.iter().map(|at| table.columns()[*at].clone()).collect();
+            assert_eq!(part.columns(), columns, "{who}");
+            let expected = granted_rows(&rows, 2, &partitions, &keep);
+            assert_eq!(part.rows(&Query::default()).unwrap().rows, expected, "{codec:?} {who}");
+            assert_eq!(part.row_count(), expected.len() as u64, "{who}");
+            assert_eq!(part.count(None).unwrap(), expected.len() as u64, "{who}");
+            // Row numbers are the file's: a row of its partitions by its number, and no other row.
+            let mut read = 0;
+            for row in 0..500u64 {
+                let mine = partitions.contains(&rows[row as usize][2].as_str_or_empty());
+                match part.get(row) {
+                    Ok(values) => {
+                        assert!(mine, "{who}: row {row} is of another partition");
+                        assert_eq!(
+                            values,
+                            keep.iter().map(|at| rows[row as usize][*at].clone()).collect::<Vec<_>>(),
+                            "{who} row {row}"
+                        );
+                        read += 1;
+                    }
+                    Err(Error::Key(_)) => assert!(!mine, "{who}: row {row} is refused"),
+                    Err(other) => panic!("{who} row {row}: {other}"),
+                }
+            }
+            assert_eq!(read, expected.len(), "{who}");
+            // Only the owner has the indexes and checks the whole file.
+            assert!(part.indexes().is_empty(), "{who}");
+            assert!(matches!(reader.verify(), Err(Error::Validation(_))), "{who}");
+            if keep.contains(&0) {
+                let found = part.rows(&query(r#"{"id":{"gte":100,"lt":300}}"#)).unwrap().rows;
+                let expected: Vec<Vec<Value>> = expected
+                    .iter()
+                    .filter(|row| matches!(row[0], Value::Int(id) if (100..300).contains(&id)))
+                    .cloned()
+                    .collect();
+                assert_eq!(found, expected, "{who}");
+            } else {
+                // A column the key was not given is no column to it (spec 7.6.6).
+                assert!(matches!(part.rows(&query(r#"{"id":1}"#)), Err(Error::Validation(_))), "{who}");
+            }
+        }
+
+        // Nothing else opens it: each is refused as a key error, never as a damaged file.
+        let other_owner = jazmin::generate_key().unwrap();
+        for (what, options) in [
+            ("no key", OpenOptions::default()),
+            ("a key that was granted nothing", OpenOptions::key(stranger.clone())),
+            ("another owner's key", OpenOptions::key(other_owner.clone())),
+            (
+                "another owner's access key",
+                OpenOptions::key(jazmin::generate_access_key(&other_owner).unwrap()),
+            ),
+            ("a password", OpenOptions::password("jazmin-interop")),
+            ("the owner key as a password", OpenOptions::password(owner.clone())),
+        ] {
+            let error = error_of(opened(&bytes, options), what);
+            assert!(matches!(error, Error::Key(_)), "{what}: {error}");
+        }
+
+        // What a plain file shows is not in it: a column's name, a group's, a label, the metadata, a value, a key.
+        for text in [
+            &b"country"[..],
+            b"balance",
+            b"Person 1",
+            b"interop dataset",
+            b"Bob the holder",
+            &bob.as_bytes()[5..],
+            &owner.as_bytes()[5..],
+        ] {
+            assert!(!has(&bytes, text), "{codec:?}: {:?} is readable", String::from_utf8_lossy(text));
+        }
+    }
+}
+
+trait PartitionName {
+    fn as_str_or_empty(&self) -> &str;
+}
+
+impl PartitionName for Value {
+    fn as_str_or_empty(&self) -> &str {
+        match self {
+            Value::String(text) => text,
+            _ => "",
+        }
+    }
+}
+
+/// A small shared file for the tests that change it: three partitions of several chunks, a restricted column group,
+/// an index of each kind, nulls. Gives the file, its rows, the owner key and the key of partition `b` without the
+/// restricted group.
+fn small_shared_file() -> (Vec<u8>, Vec<Vec<Value>>, String, String) {
+    let columns = [
+        column("id", Type::Int, false),
+        column("part", Type::String, true),
+        column("name", Type::String, true),
+        column("secret", Type::Float, true),
+    ];
+    let rows: Vec<Vec<Value>> = (0..40)
+        .map(|i| {
+            vec![
+                Value::Int(i),
+                if i >= 36 { Value::Null } else { text(["a", "b", "c"][(i / 6 % 3) as usize]) },
+                if i % 7 == 0 { Value::Null } else { text(&format!("name {i}")) },
+                Value::Float(f64::from(i as i32) / 4.0),
+            ]
+        })
+        .collect();
+    let owner = jazmin::generate_key().unwrap();
+    let holder = jazmin::generate_access_key(&owner).unwrap();
+    let options = WriteOptions {
+        chunk_rows: 4,
+        codec: Codec::None,
+        key: Some(owner.clone()),
+        indexes: vec![index("id", "sorted"), index("name", "sorted"), index("name", "trigram")],
+        access: Some(Access {
+            partition_by: Some("part".into()),
+            column_groups: vec![group("hidden", &["secret"])],
+            grants: vec![
+                grant(&holder, named(&["b"]), named(&["*"])),
+                grant(&jazmin::generate_access_key(&owner).unwrap(), Granted::All, Granted::All),
+            ],
+        }),
+        ..WriteOptions::default()
+    };
+    (write(&columns, &rows, &options), rows, owner, holder)
+}
+
+/// Any changed byte of a shared file this writer wrote is found by its owner: every byte is the preamble, a section
+/// the signature covers (the header and the key-slot list), a section a digest covers, or the trailer.
+#[test]
+fn a_changed_byte_of_a_shared_file_that_was_written_is_found_by_its_owner() {
+    let (original, rows, owner, _) = small_shared_file();
+    let read_all = |bytes: &[u8]| -> jazmin::Result<Vec<Vec<Value>>> {
+        let reader = opened(bytes, OpenOptions::key(owner.clone()))?;
+        let rows = reader.table(None)?.rows(&Query::default())?.rows;
+        reader.locks()?;
+        reader.verify()?;
+        Ok(rows)
+    };
+    assert_eq!(read_all(&original).unwrap(), rows);
+    let (mut format, mut key) = (0u32, 0u32);
+    for at in 0..original.len() {
+        let change = [0x01u8, 0x80, 0xff][at % 3];
+        let mut damaged = original.clone();
+        damaged[at] ^= change;
+        match read_all(&damaged) {
+            Ok(_) => panic!("byte {at} of {} ^ {change:#x}: read with no error", original.len()),
+            Err(Error::Format(_)) => format += 1,
+            Err(Error::Key(_)) => key += 1,
+            Err(other) => panic!("byte {at} ^ {change:#x}: a {} error: {other}", other.kind()),
+        }
+    }
+    assert_eq!(format + key, original.len() as u32);
+    assert!(format > key, "{format} format errors, {key} key errors");
+    println!("{} bytes: {format} changes are a format error, {key} a key error, none is read", original.len());
+    // A file cut short, or with bytes after its end, is no file.
+    for cut in [1, 44, 45, 200] {
+        assert!(matches!(read_all(&original[..original.len() - cut]), Err(Error::Format(_))), "{cut}");
+    }
+    assert!(read_all(&[&original[..], &[0]].concat()).is_err());
+}
+
+/// An access key reads its own rows or nothing, whatever is done to the file: with every byte changed in turn, the
+/// key of partition `b` gives an error or exactly its rows, never other rows or other values.
+#[test]
+fn an_access_key_of_a_written_file_gives_its_own_rows_or_an_error() {
+    let (original, rows, _, holder) = small_shared_file();
+    let read = |bytes: &[u8]| -> jazmin::Result<jazmin::Rows> { opened(bytes, OpenOptions::key(holder.clone()))?.table(None)?.rows(&Query::default()) };
+    let expected = read(&original).unwrap();
+    assert_eq!(expected.rows, granted_rows(&rows, 1, &["b"], &[0, 1, 2]));
+    assert_eq!(expected.rows.len(), 12);
+    let (mut refused, mut unread) = (0u32, 0u32);
+    for at in 0..original.len() {
+        let change = [0x01u8, 0x80, 0xff][at % 3];
+        let mut damaged = original.clone();
+        damaged[at] ^= change;
+        match read(&damaged) {
+            Ok(found) => {
+                assert_eq!(found, expected, "byte {at} ^ {change:#x}: other rows");
+                unread += 1;
+            }
+            Err(Error::Format(_) | Error::Key(_)) => refused += 1,
+            Err(other) => panic!("byte {at} ^ {change:#x}: a {} error: {other}", other.kind()),
+        }
+    }
+    // Most of the file is not this key's to read: other partitions, the restricted group, the owner's sections.
+    assert!(refused > 300 && unread > 300, "{refused} refused, {unread} unread");
+    println!(
+        "of {} changes, {refused} are refused, {unread} are in parts this key does not read",
+        refused + unread
+    );
+}
+
+/// The sections a file is made of, as the owner's check counts them.
+fn sections(bytes: &[u8], owner: &str) -> usize {
+    opened(bytes, OpenOptions::key(owner)).unwrap().verify().unwrap().sections
+}
+
+/// Many partitions and many keys: above 64 partitions the table lists them in a section of its own (spec 6.3), and
+/// the key slots fill several pages (spec 7.6.4). The partition column is an `int`, some rows have none, and a
+/// partition's rows come in two runs: each run is chunks of its own, and the partition has them all.
+#[test]
+fn many_partitions_and_many_keys() {
+    let columns = [
+        column("tenant", Type::Int, true),
+        column("n", Type::Int, false),
+        column("note", Type::String, true),
+        column("cost", Type::Decimal, true),
+    ];
+    let rows_of = |partitions: i64| -> Vec<Vec<Value>> {
+        let row = |tenant: Option<i64>, n: i64| {
+            vec![
+                tenant.map_or(Value::Null, Value::Int),
+                Value::Int(n),
+                text(&format!("note {n}")),
+                Value::Decimal(format!("{n}.50")),
+            ]
+        };
+        let mut rows: Vec<Vec<Value>> = (0..partitions * 3).map(|n| row(Some(n / 3 - 2), n)).collect();
+        // Tenant -2 again, then rows of no tenant, then tenant 7 again (when there is one).
+        rows.extend((0..5).map(|n| row(Some(-2), 10_000 + n)));
+        rows.extend((0..4).map(|n| row(None, 20_000 + n)));
+        rows.extend((0..2).map(|n| row(Some(7), 30_000 + n)));
+        rows
+    };
+    let owner = jazmin::generate_key().unwrap();
+    let options = |grants: Vec<Grant>| WriteOptions {
+        chunk_rows: 2,
+        key: Some(owner.clone()),
+        indexes: vec![index("n", "sorted")],
+        access: Some(Access {
+            partition_by: Some("tenant".into()),
+            column_groups: vec![group("money", &["cost"])],
+            grants,
+        }),
+        ..WriteOptions::default()
+    };
+
+    // 300 tenants (and the rows of none): each of 150 keys has two tenants, every second key without the costs.
+    let rows = rows_of(300);
+    let keys: Vec<String> = (0..150).map(|_| jazmin::generate_access_key(&owner).unwrap()).collect();
+    let tenants = |k: usize| [(k as i64 * 2 - 2).to_string(), (k as i64 * 2 - 1).to_string()];
+    let mut grants: Vec<Grant> = keys
+        .iter()
+        .enumerate()
+        .map(|(k, key)| grant(key, Granted::Named(tenants(k).to_vec()), if k % 2 == 0 { Granted::All } else { named(&["*"]) }))
+        .collect();
+    let (no_tenant, everything) = (jazmin::generate_access_key(&owner).unwrap(), jazmin::generate_access_key(&owner).unwrap());
+    grants.push(grant(&no_tenant, named(&[""]), Granted::All));
+    grants.push(grant(&everything, Granted::All, Granted::All));
+    let bytes = write(&columns, &rows, &options(grants));
+    // A key of all 301 partitions has a slot of about 25 KB; the others fill pages of about 16 KiB.
+    let pages = key_slot_pages(&bytes);
+    assert!((4..=10).contains(&pages), "{pages} key-slot pages");
+
+    let reader = opened(&bytes, OpenOptions::key(owner.clone())).unwrap();
+    assert_eq!(reader.verify().unwrap().checked_by, CheckedBy::Signature);
+    let table = reader.table(None).unwrap();
+    assert_eq!(table.rows(&Query::default()).unwrap().rows, rows);
+    assert_eq!(ids(&table, r#"{"n":{"gte":10000}}"#).len(), 11);
+    assert_eq!(table.rows(&query(r#"{"n":451}"#)).unwrap().rows, [rows[451].clone()]);
+    assert_eq!(table.rows(&query(r#"{"tenant":-2}"#)).unwrap().rows.len(), 8);
+    for (k, key) in keys.iter().enumerate() {
+        let reader = opened(&bytes, OpenOptions::key(key.clone())).unwrap_or_else(|error| panic!("key {k}: {error}"));
+        let part = reader.table(None).unwrap();
+        let keep: &[usize] = if k % 2 == 0 { &[0, 1, 2, 3] } else { &[0, 1, 2] };
+        let names = tenants(k);
+        let expected = granted_rows(&rows, 0, &[names[0].as_str(), names[1].as_str()], keep);
+        // Tenant -2 has 8 rows and tenant 7 has 5; the others 3.
+        assert_eq!(expected.len(), [11, 6, 6, 6, 8].get(k).copied().unwrap_or(6), "key {k}");
+        assert_eq!(part.rows(&Query::default()).unwrap().rows, expected, "key {k}");
+        assert_eq!(part.columns().len(), keep.len(), "key {k}");
+    }
+    let part = opened(&bytes, OpenOptions::key(no_tenant)).unwrap().table(None).unwrap();
+    assert_eq!(part.rows(&Query::default()).unwrap().rows, rows[905..909]);
+    let part = opened(&bytes, OpenOptions::key(everything)).unwrap().table(None).unwrap();
+    assert_eq!(part.rows(&Query::default()).unwrap().rows, rows);
+    let stranger = jazmin::generate_access_key(&owner).unwrap();
+    assert!(matches!(opened(&bytes, OpenOptions::key(stranger)), Err(Error::Key(_))));
+
+    // 64 partitions are listed in the header; one more, and they are in a section of their own: a partition is its
+    // directory, a statistics block and a chunk part for each of the two column groups, for each of its two
+    // chunks here, and the 65th brings one section more than that.
+    let counted: Vec<usize> = [61i64, 62, 63, 64]
+        .iter()
+        .map(|partitions| {
+            // With the rows of tenant -2 and 7 again and of none: `partitions` + 1 partitions.
+            let rows = rows_of(*partitions);
+            let bytes = write(&columns, &rows, &options(Vec::new()));
+            let table = opened(&bytes, OpenOptions::key(owner.clone())).unwrap().table(None).unwrap();
+            assert_eq!(table.rows(&Query::default()).unwrap().rows, rows, "{partitions}");
+            sections(&bytes, &owner)
+        })
+        .collect();
+    // A tenant more is 3 rows: two chunks (4 parts), its directory and 2 statistics blocks: 7 sections. (The index
+    // of 3 more numbers stays one page.)
+    assert_eq!(counted[1] - counted[0], 7, "{counted:?}");
+    assert_eq!(counted[2] - counted[1], 7, "{counted:?}");
+    assert_eq!(counted[3] - counted[2], 8, "{counted:?}: the 65th partition brings the partition table");
+}
+
+/// Several tables in a shared file: a partition's name and a column group's name are of every table (spec 7.6.2),
+/// each table has its own partition column and column groups, and the owner has each table's indexes. A table
+/// with no partition column is one partition, `*`; a table that was never started is there, with no rows.
+#[test]
+fn several_tables_share_the_names_of_partitions_and_column_groups() {
+    let (mut tables, rows, metadata) = tables_fixture();
+    // people: by country, balance and blob restricted. countries: by country, its count restricted too.
+    tables[0].partition_by = Some("country".into());
+    tables[0].column_groups = vec![group("pii", &["balance", "blob"])];
+    tables[1].partition_by = Some("country".into());
+    tables[1].column_groups = vec![group("counts", &[tables[1].columns[1].name.as_str()])];
+    let notes = WriteTable {
+        name: "notes".into(),
+        columns: vec![
+            column("at", Type::Int, false),
+            column("note", Type::String, true),
+            column("cost", Type::Float, true),
+        ],
+        indexes: vec![index("note", "trigram")],
+        sorted_by: vec!["at".into()],
+        column_groups: vec![group("pii", &["cost"])],
+        ..WriteTable::default()
+    };
+    let empty = WriteTable {
+        name: "empty".into(),
+        columns: vec![column("x", Type::Float, true), column("y", Type::String, true)],
+        indexes: vec![index("x", "sorted")],
+        partition_by: Some("y".into()),
+        column_groups: vec![group("pii", &["x"])],
+        ..WriteTable::default()
+    };
+    tables.push(notes);
+    tables.push(empty);
+    let note_rows: Vec<Vec<Value>> = (0..300)
+        .map(|i| vec![Value::Int(i), text(&format!("note number {i}")), Value::Float(i as f64)])
+        .collect();
+    let owner = jazmin::generate_key().unwrap();
+    let key = || jazmin::generate_access_key(&owner).unwrap();
+    let (bob, whole, counter) = (key(), key(), key());
+    let options = WriteOptions {
+        chunk_rows: 64,
+        metadata: Some(metadata),
+        key: Some(owner.clone()),
+        access: Some(Access {
+            grants: vec![
+                grant(&bob, named(&["ZA"]), named(&["*", "counts"])),
+                // The partition of a table with no partition column is named `*`.
+                grant(&whole, named(&["*"]), Granted::All),
+                grant(&counter, Granted::All, named(&["counts"])),
+            ],
+            ..Access::default()
+        }),
+        ..WriteOptions::default()
+    };
+    let mut writer = Writer::with_tables(Vec::new(), tables.clone(), &options).unwrap();
+    // The tables in another order than they were declared in.
+    for row in &rows[0] {
+        writer.write_row(row.clone()).unwrap();
+    }
+    writer.start_table("notes").unwrap();
+    for row in &note_rows {
+        writer.write_row(row.clone()).unwrap();
+    }
+    writer.start_table("countries").unwrap();
+    for row in &rows[1] {
+        writer.write_row(row.clone()).unwrap();
+    }
+    let bytes = writer.finish().unwrap();
+
+    let reader = opened(&bytes, OpenOptions::key(owner.clone())).unwrap();
+    assert_eq!(reader.verify().unwrap().checked_by, CheckedBy::Signature);
+    assert_eq!(reader.tables(), ["people", "countries", "notes", "empty"]);
+    for (t, name) in ["people", "countries"].into_iter().enumerate() {
+        let table = reader.table(Some(name)).unwrap();
+        assert_eq!(table.columns(), tables[t].columns, "{name}");
+        // (A sorted index on the first column of the sort order is not written: readers do not use one.)
+        assert_eq!(table.indexes(), if t == 0 { tables[t].indexes.clone() } else { Vec::new() }, "{name}");
+        assert_eq!(table.sorted_by(), tables[t].sorted_by, "{name}");
+        assert_eq!(table.rows(&Query::default()).unwrap().rows, rows[t], "{name}");
+    }
+    let people = reader.table(Some("people")).unwrap();
+    assert_eq!(ids(&people, r#"{"name":{"contains":"son 49"}}"#).len(), 10);
+    assert_eq!(ids(&people, r#"{"id":{"gte":495}}"#).len(), 5);
+    let notes = reader.table(Some("notes")).unwrap();
+    assert_eq!(notes.rows(&Query::default()).unwrap().rows, note_rows);
+    assert_eq!(notes.indexes(), [index("note", "trigram")]);
+    assert_eq!(notes.sorted_by(), ["at"]);
+    assert_eq!(ids(&notes, r#"{"note":{"contains":"number 29"}}"#).len(), 11);
+    let empty = reader.table(Some("empty")).unwrap();
+    assert_eq!(empty.columns(), tables[3].columns);
+    assert_eq!(empty.indexes(), [index("x", "sorted")]);
+    assert!(empty.rows(&Query::default()).unwrap().rows.is_empty());
+
+    // Bob: the rows of ZA in both tables that have it, with the default group and the counts; nothing of notes.
+    let reader = opened(&bytes, OpenOptions::key(bob)).unwrap();
+    assert_eq!(reader.tables(), ["people", "countries", "notes", "empty"]);
+    let table = reader.table(Some("people")).unwrap();
+    assert_eq!(
+        table.rows(&Query::default()).unwrap().rows,
+        granted_rows(&rows[0], 2, &["ZA"], &[0, 1, 2, 3, 5, 6, 8])
+    );
+    let table = reader.table(Some("countries")).unwrap();
+    assert_eq!(table.columns(), tables[1].columns);
+    let za = granted_rows(&rows[1], 0, &["ZA"], &[0, 1, 2]);
+    assert_eq!((za.len(), table.rows(&Query::default()).unwrap().rows), (1, za));
+    let table = reader.table(Some("notes")).unwrap();
+    assert_eq!(table.columns(), &tables[2].columns[..2]);
+    assert!(table.rows(&Query::default()).unwrap().rows.is_empty());
+    assert_eq!(reader.table(Some("empty")).unwrap().columns(), &tables[3].columns[1..]);
+
+    // The key of the partition `*`: the notes whole, and no row of the tables that are divided by country.
+    let reader = opened(&bytes, OpenOptions::key(whole)).unwrap();
+    assert_eq!(reader.table(Some("notes")).unwrap().rows(&Query::default()).unwrap().rows, note_rows);
+    assert!(reader.table(Some("people")).unwrap().rows(&Query::default()).unwrap().rows.is_empty());
+    assert!(reader.table(Some("countries")).unwrap().rows(&Query::default()).unwrap().rows.is_empty());
+
+    // The key of the counts only: that column of every country, and no column of the other tables.
+    let reader = opened(&bytes, OpenOptions::key(counter)).unwrap();
+    let table = reader.table(Some("countries")).unwrap();
+    assert_eq!(table.columns(), &tables[1].columns[1..2]);
+    assert_eq!(
+        table.rows(&Query::default()).unwrap().rows,
+        granted_rows(&rows[1], 0, &["ZA", "NA", "BW", "ZW", "Côte d’Ivoire", ""], &[1])
+    );
+    let table = reader.table(Some("people")).unwrap();
+    assert!(table.columns().is_empty() && table.rows(&Query::default()).unwrap().rows.is_empty());
+}
+
+/// Lists and objects in a restricted column group (spec 5.4, 7.6.5): their definitions are in the group's own
+/// section, and their values in its chunk parts, for the keys that were given the group.
+#[test]
+fn nested_columns_in_a_restricted_column_group() {
+    let columns = [
+        column("id", Type::Int, false),
+        list("tags", column("item", Type::String, true), true),
+        column("team", Type::String, false),
+        object(
+            "home",
+            vec![
+                column("city", Type::String, true),
+                list("floors", column("item", Type::Int, false), true),
+                object("at", vec![column("x", Type::Float, true)], true),
+            ],
+            true,
+        ),
+    ];
+    let rows: Vec<Vec<Value>> = (0..200)
+        .map(|i| {
+            vec![
+                Value::Int(i),
+                if i % 5 == 0 {
+                    Value::Null
+                } else {
+                    Value::List((0..i % 4).map(|t| if t == 2 { Value::Null } else { text(&format!("t{t}")) }).collect())
+                },
+                text(["red", "blue"][(i / 50 % 2) as usize]),
+                if i % 6 == 0 {
+                    Value::Null
+                } else {
+                    Value::Object(vec![
+                        text(&format!("city {}", i % 9)),
+                        Value::List((0..i % 3).map(Value::Int).collect()),
+                        if i % 4 == 0 {
+                            Value::Null
+                        } else {
+                            Value::Object(vec![Value::Float(i as f64 / 8.0)])
+                        },
+                    ])
+                },
+            ]
+        })
+        .collect();
+    let owner = jazmin::generate_key().unwrap();
+    let (with, without) = (jazmin::generate_access_key(&owner).unwrap(), jazmin::generate_access_key(&owner).unwrap());
+    let options = WriteOptions {
+        chunk_rows: 30,
+        key: Some(owner.clone()),
+        access: Some(Access {
+            partition_by: Some("team".into()),
+            column_groups: vec![group("nested", &["home", "tags"])],
+            grants: vec![grant(&with, named(&["blue"]), Granted::All), grant(&without, named(&["red"]), named(&["*"]))],
+        }),
+        ..WriteOptions::default()
+    };
+    let bytes = write(&columns, &rows, &options);
+    let reader = opened(&bytes, OpenOptions::key(owner)).unwrap();
+    assert_eq!(reader.reader_features(), ["nested-columns"]);
+    reader.verify().unwrap();
+    let table = reader.table(None).unwrap();
+    assert_eq!(table.columns(), columns);
+    assert_eq!(table.rows(&Query::default()).unwrap().rows, rows);
+    assert_eq!(table.rows(&query(r#"{"id":{"gte":100,"lt":103}}"#)).unwrap().rows, rows[100..103]);
+
+    let reader = opened(&bytes, OpenOptions::key(with)).unwrap();
+    let table = reader.table(None).unwrap();
+    assert_eq!(table.columns(), columns);
+    assert_eq!(table.rows(&Query::default()).unwrap().rows, granted_rows(&rows, 2, &["blue"], &[0, 1, 2, 3]));
+    let reader = opened(&bytes, OpenOptions::key(without)).unwrap();
+    let table = reader.table(None).unwrap();
+    assert_eq!(table.columns(), [columns[0].clone(), columns[2].clone()]);
+    assert_eq!(table.rows(&Query::default()).unwrap().rows, granted_rows(&rows, 2, &["red"], &[0, 2]));
+}
+
+/// A shared file with no rows, and one with no grants: files that their owner reads.
+#[test]
+fn a_shared_file_with_no_rows_or_no_grants() {
+    let columns = [column("id", Type::Int, false), column("part", Type::String, true)];
+    let owner = jazmin::generate_key().unwrap();
+    let holder = jazmin::generate_access_key(&owner).unwrap();
+    let options = |grants: Vec<Grant>| WriteOptions {
+        key: Some(owner.clone()),
+        indexes: vec![index("id", "sorted")],
+        access: Some(Access {
+            partition_by: Some("part".into()),
+            column_groups: vec![group("all", &["id"])],
+            grants,
+        }),
+        ..WriteOptions::default()
+    };
+    let bytes = write(&columns, &[], &options(vec![grant(&holder, Granted::All, Granted::All)]));
+    for key in [&owner, &holder] {
+        let reader = opened(&bytes, OpenOptions::key(key.clone())).unwrap();
+        let table = reader.table(None).unwrap();
+        assert_eq!(table.columns(), columns);
+        assert_eq!(table.row_count(), 0);
+        assert!(table.rows(&Query::default()).unwrap().rows.is_empty());
+    }
+    let reader = opened(&bytes, OpenOptions::key(owner.clone())).unwrap();
+    reader.verify().unwrap();
+    assert_eq!(reader.table(None).unwrap().indexes(), [index("id", "sorted")]);
+
+    let rows: Vec<Vec<Value>> = (0..10).map(|i| vec![Value::Int(i), text("p")]).collect();
+    let bytes = write(&columns, &rows, &options(Vec::new()));
+    let reader = opened(&bytes, OpenOptions::key(owner.clone())).unwrap();
+    reader.verify().unwrap();
+    assert_eq!(reader.table(None).unwrap().rows(&Query::default()).unwrap().rows, rows);
+    assert!(matches!(opened(&bytes, OpenOptions::key(holder)), Err(Error::Key(_))));
+    assert_eq!(key_slot_pages(&bytes), 1);
+}
+
+/// What cannot be a shared file is refused before anything is written, and says what is wrong.
+#[test]
+fn a_shared_file_that_cannot_be_written_is_refused_and_says_why() {
+    let columns = vec![
+        column("id", Type::Int, false),
+        column("part", Type::String, true),
+        column("score", Type::Float, true),
+        column("note", Type::String, true),
+    ];
+    let owner = test_secret("key");
+    let (bob, sally) = (test_secret("bob"), test_secret("sally"));
+    let base = || Access {
+        partition_by: Some("part".into()),
+        column_groups: vec![group("pii", &["note"])],
+        grants: vec![grant(&bob, named(&["a"]), named(&["*", "pii"])), grant(&sally, Granted::All, Granted::All)],
+    };
+    let options = |access: Access| WriteOptions {
+        key: Some(owner.clone()),
+        access: Some(access),
+        ..WriteOptions::default()
+    };
+    assert!(Writer::new(Vec::new(), columns.clone(), &options(base())).is_ok());
+    let refused = |options: WriteOptions, what: &str| match Writer::new(Vec::new(), columns.clone(), &options) {
+        Ok(_) => panic!("{what}: taken"),
+        Err(Error::Validation(message)) => assert_eq!(message, what),
+        Err(other) => panic!("{what}: a {} error: {other}", other.kind()),
+    };
+    let needs_owner = "An access-controlled file needs the owner's master key (jzk1-...) as `key`";
+
+    // The key: the owner's master key, and never a password.
+    refused(WriteOptions { key: None, ..options(base()) }, needs_owner);
+    let with_password = WriteOptions {
+        key: None,
+        password: Some("jazmin-interop".into()),
+        ..options(base())
+    };
+    refused(with_password, needs_owner);
+    let both = WriteOptions {
+        password: Some("jazmin-interop".into()),
+        ..options(base())
+    };
+    refused(both, "Give a key or a password, not both");
+    refused(
+        WriteOptions {
+            key: Some(bob.clone()),
+            ..options(base())
+        },
+        needs_owner,
+    );
+    for wrong in ["", "jzk1-", "secret", &owner[..owner.len() - 1]] {
+        let error = error_of(
+            Writer::new(
+                Vec::new(),
+                columns.clone(),
+                &WriteOptions {
+                    key: Some(wrong.into()),
+                    ..options(base())
+                },
+            ),
+            wrong,
+        );
+        assert!(matches!(error, Error::Key(_)), "{wrong:?}: {error}");
+    }
+
+    // The partition column.
+    let partition_by = |name: &str| Access {
+        partition_by: Some(name.into()),
+        ..base()
+    };
+    refused(options(partition_by("nope")), "partition_by: unknown column 'nope'");
+    refused(options(partition_by("score")), "partition_by must be a string or int column");
+    refused(
+        options(partition_by("note")),
+        "The partition column 'note' must stay in the default column group",
+    );
+    assert!(Writer::new(Vec::new(), columns.clone(), &options(partition_by("id"))).is_ok());
+
+    // The column groups.
+    let groups = |column_groups: Vec<ColumnGroup>| Access {
+        column_groups,
+        grants: Vec::new(),
+        ..base()
+    };
+    let long = "g".repeat(65);
+    for name in ["*", "", "two words", "a/b", "é", long.as_str()] {
+        refused(options(groups(vec![group(name, &["note"])])), &format!("Invalid column group name '{name}'"));
+    }
+    for name in ["A-z_0.9", &long[..64]] {
+        assert!(
+            Writer::new(Vec::new(), columns.clone(), &options(groups(vec![group(name, &["note"])]))).is_ok(),
+            "{name}"
+        );
+    }
+    refused(options(groups(vec![group("pii", &[])])), "Column group 'pii' needs at least one column");
+    refused(
+        options(groups(vec![group("pii", &["note", "nope"])])),
+        "Column group 'pii': unknown column 'nope'",
+    );
+    refused(
+        options(groups(vec![group("pii", &["note"]), group("more", &["score", "note"])])),
+        "Column 'note' is in two column groups",
+    );
+    refused(options(groups(vec![group("pii", &["note", "note"])])), "Column 'note' is in two column groups");
+    refused(
+        options(groups(vec![group("pii", &["note"]), group("pii", &["score"])])),
+        "Column group 'pii' is there twice",
+    );
+    let sorted = WriteOptions {
+        sorted_by: vec!["id".into(), "score".into()],
+        ..options(groups(vec![group("pii", &["score"])]))
+    };
+    refused(sorted, "The sorted_by column 'score' must stay in the default column group");
+    // Every column in a named group: the table has no default group, and so no partition column.
+    refused(
+        options(groups(vec![group("a", &["id", "part"]), group("b", &["score", "note"])])),
+        "The partition column 'part' must stay in the default column group",
+    );
+    let no_default = Access {
+        partition_by: None,
+        ..groups(vec![group("a", &["id", "part"]), group("b", &["score", "note"])])
+    };
+    assert!(Writer::new(Vec::new(), columns.clone(), &options(no_default.clone())).is_ok());
+
+    // The grants.
+    let grants = |grants: Vec<Grant>| Access { grants, ..base() };
+    refused(
+        options(grants(vec![grant(&bob, Granted::All, named(&["*", "nope"]))])),
+        "grant 0: unknown column group 'nope'",
+    );
+    // A table with no default group has no group `*` to grant.
+    let named_default = Access {
+        grants: vec![grant(&sally, Granted::All, Granted::All), grant(&bob, Granted::All, named(&["*"]))],
+        ..no_default
+    };
+    refused(options(named_default), "grant 1: unknown column group '*'");
+    refused(
+        options(grants(vec![
+            grant(&sally, Granted::All, Granted::All),
+            grant(&owner, Granted::All, Granted::All),
+        ])),
+        "grant 1: key must be an access key (jza1-...)",
+    );
+    let twice = options(grants(vec![
+        grant(&bob, named(&["a"]), Granted::All),
+        grant(&sally, Granted::All, Granted::All),
+        grant(&bob, named(&["b"]), Granted::All),
+    ]));
+    match Writer::new(Vec::new(), columns.clone(), &twice) {
+        Err(Error::Validation(message)) => {
+            assert!(
+                message.starts_with("The same access key is granted twice (") && message.len() == 55,
+                "{message}"
+            );
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    // A key that another owner issued (spec 7.6.7), and text that is no key.
+    let foreign = jazmin::generate_access_key(&jazmin::generate_key().unwrap()).unwrap();
+    match Writer::new(Vec::new(), columns.clone(), &options(grants(vec![grant(&foreign, Granted::All, Granted::All)]))) {
+        Err(Error::Validation(message)) => {
+            assert!(
+                message.starts_with("Access key ") && message.ends_with(" was issued by a different owner key"),
+                "{message}"
+            );
+            assert_eq!(message.len(), 11 + 16 + 36, "{message}");
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    let mistyped = bob.replace("jza1-", "jza1-A");
+    for wrong in [mistyped.as_str(), "jza1-", "", "bob"] {
+        let error = error_of(
+            Writer::new(Vec::new(), columns.clone(), &options(grants(vec![grant(wrong, Granted::All, Granted::All)]))),
+            wrong,
+        );
+        assert!(matches!(&error, Error::Key(message) if message.starts_with("grant 0: ")), "{wrong:?}: {error}");
+    }
+
+    // Several tables: the partition column and the column groups are each table's, and what is wrong names its table.
+    let table = |name: &str, partition_by: Option<&str>, column_groups: Vec<ColumnGroup>| WriteTable {
+        name: name.into(),
+        columns: columns.clone(),
+        partition_by: partition_by.map(str::to_owned),
+        column_groups,
+        ..WriteTable::default()
+    };
+    let with_tables = |tables: Vec<WriteTable>, options: &WriteOptions, what: &str| match Writer::with_tables(Vec::new(), tables, options) {
+        Ok(_) => panic!("{what}: taken"),
+        Err(Error::Validation(message)) => assert_eq!(message, what),
+        Err(other) => panic!("{what}: a {} error: {other}", other.kind()),
+    };
+    let file = options(Access {
+        grants: vec![grant(&bob, named(&["a"]), named(&["*", "pii"]))],
+        ..Access::default()
+    });
+    let good = vec![table("one", Some("part"), vec![group("pii", &["note"])]), table("two", None, Vec::new())];
+    assert!(Writer::with_tables(Vec::new(), good.clone(), &file).is_ok());
+    with_tables(good.clone(), &options(base()), "With tables, give partition_by and column_groups in each table");
+    with_tables(
+        vec![table("one", None, Vec::new()), table("two", Some("score"), Vec::new())],
+        &file,
+        "Table 'two': partition_by must be a string or int column",
+    );
+    with_tables(
+        vec![table("one", None, vec![group("other", &["note"])]), table("two", None, Vec::new())],
+        &file,
+        "grant 0: unknown column group 'pii'",
+    );
+    // Without `access` the file is not shared: a table cannot be divided.
+    let plain = WriteOptions::default();
+    with_tables(
+        good.clone(),
+        &plain,
+        "Table 'one': partition_by and column_groups need an access-controlled file (the access option)",
+    );
+    with_tables(
+        vec![table("one", None, Vec::new()), table("two", Some("part"), Vec::new())],
+        &WriteOptions {
+            key: Some(owner.clone()),
+            ..WriteOptions::default()
+        },
+        "Table 'two': partition_by and column_groups need an access-controlled file (the access option)",
+    );
+
+    // What is printed of the options shows no key.
+    let shown = format!("{:?}", options(base()));
+    assert!(
+        !shown.contains(&owner[5..]) && !shown.contains(&bob[5..]) && !shown.contains(&sally[5..]),
+        "{shown}"
+    );
+    assert!(shown.contains("pii") && shown.contains("(not shown)"), "{shown}");
+}
+
+/// Two files written with one owner key and the same rows and grants share no id, no salt and no secret (spec
+/// 7.6.7): what a key was given in one opens nothing in the other, and no section is the same bytes.
+#[test]
+fn two_shared_files_of_one_owner_share_nothing() {
+    let (one, rows, owner, holder) = small_shared_file();
+    let (two, ..) = small_shared_file();
+    assert_ne!(one[8..24], two[8..24]);
+    assert_ne!(one[24..56], two[24..56]);
+    // The same owner key and access key, written twice: no run of 16 bytes of the one is in the other.
+    let columns = [column("id", Type::Int, false), column("part", Type::String, true)];
+    let small: Vec<Vec<Value>> = (0..8).map(|i| vec![Value::Int(i), text("p")]).collect();
+    let options = WriteOptions {
+        key: Some(owner.clone()),
+        codec: Codec::None,
+        access: Some(Access {
+            partition_by: Some("part".into()),
+            grants: vec![grant(&holder, Granted::All, Granted::All)],
+            ..Access::default()
+        }),
+        ..WriteOptions::default()
+    };
+    let (first, second) = (write(&columns, &small, &options), write(&columns, &small, &options));
+    assert_eq!(first.len(), second.len());
+    // What is encrypted: everything before the key-slot pages, and the header after them. (The key slots are found
+    // by ids that are a key's in every file, and the signature section shows the owner's public key.)
+    let parts = |bytes: &[u8]| {
+        let trailer = &bytes[bytes.len() - 44..];
+        let at = |field: usize| u64::from_le_bytes(trailer[field..field + 8].try_into().unwrap()) as usize;
+        let length = |field: usize| u32::from_le_bytes(trailer[field..field + 4].try_into().unwrap()) as usize;
+        let (list, signature) = (at(12), at(24));
+        let first_page = u64::from_le_bytes(bytes[list + 28..list + 36].try_into().unwrap()) as usize;
+        assert_eq!(at(0), list + length(20), "the header follows the key-slot list");
+        (64..first_page, first_page..list, at(0)..signature, signature + 16..signature + 16 + 65)
+    };
+    let (data, slots, header, public) = parts(&first);
+    assert_eq!(parts(&second), (data.clone(), slots.clone(), header.clone(), public.clone()));
+    assert_eq!(first[public.clone()], second[public]);
+    assert_ne!(first[slots.clone()], second[slots.clone()]);
+    // The sealed bundles differ too: the slots' table, which is the same, is 4 + 2 x 16 bytes.
+    assert!(
+        first[slots.start + 16 + 36..slots.end]
+            .iter()
+            .zip(&second[slots.start + 16 + 36..slots.end])
+            .filter(|(a, b)| a == b)
+            .count()
+            < 16
+    );
+    let mut seen = std::collections::HashSet::new();
+    for region in [data.clone(), header.clone()] {
+        for at in region.start..region.end - 16 {
+            seen.insert(&first[at..at + 16]);
+        }
+    }
+    let shared = [data, header]
+        .into_iter()
+        .flat_map(|region| region.start..region.end - 16)
+        .filter(|at| seen.contains(&second[*at..*at + 16]))
+        .count();
+    assert_eq!(shared, 0);
+    for bytes in [&first, &second] {
+        for key in [&owner, &holder] {
+            let table = opened(bytes, OpenOptions::key(key.clone())).unwrap().table(None).unwrap();
+            assert_eq!(table.rows(&Query::default()).unwrap().rows, small);
+        }
+    }
+    assert_eq!(rows.len(), 40);
+}
+
+/// `spec/fixtures/rust-access.jzm`: the shared dataset as `js-access.jzm` has it (divided by country, with the
+/// balance and the blob in the column group `pii`), written by this writer with the published test keys of
+/// `keys.json` and the grants of that file that neither expire nor need a key service: Bob's and Sally's. The
+/// JavaScript and .NET libraries read it in their own tests. `JAZMIN_WRITE_FIXTURES=1` writes it again.
+#[test]
+fn the_shared_fixture_that_the_other_libraries_read() {
+    let source = Reader::open_path(fixture("js-plain.jzm")).unwrap();
+    let table = source.table(None).unwrap();
+    let rows = table.rows(&Query::default()).unwrap().rows;
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        let options = WriteOptions {
+            chunk_rows: 64,
+            metadata: Some(source.metadata().clone()),
+            indexes: table.indexes(),
+            key: Some(test_secret("key")),
+            access: Some(Access {
+                partition_by: Some("country".into()),
+                column_groups: vec![group("pii", &["balance", "blob"])],
+                grants: vec![
+                    Grant {
+                        label: Some("Bob".into()),
+                        ..grant(&test_secret("bob"), named(&["ZA"]), named(&["*"]))
+                    },
+                    Grant {
+                        label: Some("Sally".into()),
+                        ..grant(&test_secret("sally"), named(&["BW", "NA"]), Granted::All)
+                    },
+                ],
+            }),
+            ..WriteOptions::default()
+        };
+        std::fs::write(fixture("rust-access.jzm"), write(table.columns(), &rows, &options)).unwrap();
+    }
+    let bytes = std::fs::read(fixture("rust-access.jzm")).unwrap();
+    let other = std::fs::read(fixture("js-access.jzm")).unwrap();
+    // Each key reads what it reads of the JavaScript writer's file.
+    for name in ["key", "bob", "sally"] {
+        let reader = opened(&bytes, OpenOptions::key(test_secret(name))).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let expected = opened(&other, OpenOptions::key(test_secret(name))).unwrap();
+        assert_eq!(reader.metadata(), expected.metadata(), "{name}");
+        let (written, theirs) = (reader.table(None).unwrap(), expected.table(None).unwrap());
+        assert_eq!(written.columns(), theirs.columns(), "{name}");
+        assert_eq!(written.indexes(), theirs.indexes(), "{name}");
+        assert_eq!(written.row_count(), theirs.row_count(), "{name}");
+        assert_eq!(written.rows(&Query::default()).unwrap(), theirs.rows(&Query::default()).unwrap(), "{name}");
+        for row in 0..500 {
+            match (written.get(row), theirs.get(row)) {
+                (Ok(mine), Ok(other)) => assert_eq!(mine, other, "{name} row {row}"),
+                (Err(Error::Key(_)), Err(Error::Key(_))) => {}
+                (mine, other) => panic!("{name} row {row}: {:?} and {:?}", mine.map(|_| ()), other.map(|_| ())),
+            }
+        }
+    }
+    let owner = opened(&bytes, OpenOptions::key(test_secret("key"))).unwrap();
+    assert_eq!(owner.verify().unwrap().checked_by, CheckedBy::Signature);
+    assert_eq!(owner.table(None).unwrap().rows(&Query::default()).unwrap().rows, rows);
+    assert_eq!(owner.table(None).unwrap().indexes(), table.indexes());
+    // Carol and Erin have a grant in the JavaScript writer's file (one that expires, one online) and none here.
+    for name in ["carol", "erin"] {
+        assert!(matches!(opened(&bytes, OpenOptions::key(test_secret(name))), Err(Error::Key(_))), "{name}");
     }
 }

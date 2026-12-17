@@ -12,7 +12,9 @@ const KEY_PREFIX: &str = "jzk1-";
 const ACCESS_PREFIX: &str = "jza1-";
 const UNLOCK_PREFIX: &str = "jzu1-";
 const CHECKSUM_SIZE: usize = 4;
-const FINGERPRINT_SIZE: usize = 8;
+pub(crate) const FINGERPRINT_SIZE: usize = 8;
+/// A partition's id is this many bytes (spec 7.6.3), 16 letters as text.
+pub(crate) const PARTITION_ID_SIZE: usize = 12;
 
 fn key_error(message: &str) -> Error {
     Error::Key(message.into())
@@ -50,7 +52,7 @@ pub(crate) fn base64(text: &str) -> Option<Vec<u8>> {
 
 /// A master key from its text, `jzk1-...`: the checksum is checked before anything is tried with the key.
 /// Bytes as base64 in the URL alphabet, with no `=` at the end.
-fn base64_text(bytes: &[u8]) -> String {
+pub(crate) fn base64_text(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -72,6 +74,43 @@ pub fn generate_key() -> Result<String> {
     let text = format!("{KEY_PREFIX}{}", base64_text(&raw));
     raw.fill(0);
     Ok(text)
+}
+
+/// A new access key of an owner key, as text (spec 7.6.1): 32 random bytes, the fingerprint of the key its owner
+/// signs with, and the checksum that shows a mistyped key, `jza1-...`. `owner_key` is the owner's master key,
+/// `jzk1-...`. On its own the key opens nothing: a file gives it rows and columns with a grant
+/// ([`Grant`](crate::Grant)), and only files written with this owner key can.
+pub fn generate_access_key(owner_key: &str) -> Result<String> {
+    if owner_key.starts_with(ACCESS_PREFIX) {
+        return Err(key_error(
+            "An access key is made with the owner's master key (jzk1-...), not with an access key",
+        ));
+    }
+    let owner = parse_key(owner_key)?;
+    let fingerprint = owner_fingerprint(&owner)?;
+    let secret = Secret::new(crypto::random_bytes::<KEY_SIZE>()?);
+    Ok(access_key_text(&secret, &fingerprint))
+}
+
+/// An access key as text in its standard form, from its secret and its owner's fingerprint.
+pub(crate) fn access_key_text(secret: &Secret, fingerprint: &[u8; FINGERPRINT_SIZE]) -> String {
+    let mut raw = [0u8; KEY_SIZE + FINGERPRINT_SIZE + CHECKSUM_SIZE];
+    raw[..KEY_SIZE].copy_from_slice(secret.bytes());
+    raw[KEY_SIZE..KEY_SIZE + FINGERPRINT_SIZE].copy_from_slice(fingerprint);
+    let checksum = crypto::sha256(&[&raw[..KEY_SIZE + FINGERPRINT_SIZE]]);
+    raw[KEY_SIZE + FINGERPRINT_SIZE..].copy_from_slice(&checksum[..CHECKSUM_SIZE]);
+    let text = format!("{ACCESS_PREFIX}{}", base64_text(&raw));
+    raw.fill(0);
+    text
+}
+
+/// The fingerprint of the key an owner key signs with: `SHA-256(Q)[0..7]` (spec 7.6.1). Every access key the owner
+/// issues carries it.
+pub(crate) fn owner_fingerprint(owner: &Secret) -> Result<[u8; FINGERPRINT_SIZE]> {
+    let public = crypto::owner_public_key(owner).ok_or_else(|| key_error("This owner key cannot sign"))?;
+    let mut fingerprint = [0u8; FINGERPRINT_SIZE];
+    fingerprint.copy_from_slice(&crypto::sha256(&[&public])[..FINGERPRINT_SIZE]);
+    Ok(fingerprint)
 }
 
 pub(crate) fn parse_key(text: &str) -> Result<Secret> {
@@ -278,8 +317,18 @@ impl AccessKeys {
         Error::Key(format!("This key was not granted {what} '{name}'"))
     }
 
+    /// The id of the partition `name`, for the owner (spec 7.6.3):
+    /// `HMAC-SHA256(HKDF(O, salt, "JAZMIN/1/partition-id"), name)[0..11]`. Keyed by `O`, so that an id says nothing
+    /// of its name. `None` for an access key, which is given the ids of its partitions and makes none.
+    pub(crate) fn partition_id(&self, name: &str) -> Option<[u8; PARTITION_ID_SIZE]> {
+        let key = self.derived("JAZMIN/1/partition-id".into())?;
+        let mut id = [0u8; PARTITION_ID_SIZE];
+        id.copy_from_slice(&crypto::hmac_sha256(&key, name.as_bytes())[..PARTITION_ID_SIZE]);
+        Some(id)
+    }
+
     /// `P(id)`: from the key's slot, or derived by the owner.
-    fn partition(&self, id: &str) -> Result<Secret> {
+    pub(crate) fn partition(&self, id: &str) -> Result<Secret> {
         if let Some(secret) = self.derived(format!("JAZMIN/1/partition/{id}")) {
             return Ok(secret);
         }
@@ -289,7 +338,7 @@ impl AccessKeys {
     }
 
     /// `C(g)`: from the key's slot, or derived by the owner.
-    fn column_group(&self, name: &str) -> Result<Secret> {
+    pub(crate) fn column_group(&self, name: &str) -> Result<Secret> {
         if let Some(secret) = self.derived(format!("JAZMIN/1/column-group/{name}")) {
             return Ok(secret);
         }
@@ -481,6 +530,78 @@ mod tests {
             assert_eq!(base64_text(bytes), text);
             assert_eq!(base64(text).as_deref(), Some(bytes));
         }
+    }
+
+    /// An access key is read as one, carries its owner's fingerprint, and is new each time (spec 7.6.1).
+    #[test]
+    fn a_new_access_key_is_of_its_owner() {
+        let (owner, other) = (generate_key().unwrap(), generate_key().unwrap());
+        let fingerprint = owner_fingerprint(&parse_key(&owner).unwrap()).unwrap();
+        assert_ne!(fingerprint, owner_fingerprint(&parse_key(&other).unwrap()).unwrap());
+        let (one, two) = (generate_access_key(&owner).unwrap(), generate_access_key(&owner).unwrap());
+        assert_ne!(one, two);
+        let mut secrets = Vec::new();
+        for text in [&one, &two] {
+            // "jza1-" and 44 bytes as 59 letters.
+            assert_eq!(text.len(), 64, "{text}");
+            assert!(text.starts_with("jza1-") && !text.contains('='));
+            let AnyKey::Access { secret, owner } = parse_any_key(text).unwrap() else {
+                panic!("an access key")
+            };
+            assert_eq!(owner, fingerprint);
+            assert_ne!(secret.bytes(), [0u8; 32]);
+            secrets.push(secret.bytes().to_vec());
+            // One letter changed is not a key.
+            let mut wrong = text.clone().into_bytes();
+            wrong[30] = if wrong[30] == b'A' { b'B' } else { b'A' };
+            assert!(matches!(parse_any_key(std::str::from_utf8(&wrong).unwrap()), Err(Error::Key(_))));
+        }
+        assert_ne!(secrets[0], secrets[1]);
+        // Its secret is not the owner's, and it is not made from an access key or from text that is no key.
+        assert_ne!(secrets[0], parse_key(&owner).unwrap().bytes());
+        for wrong in [one.as_str(), "jzk1-", "secret", ""] {
+            assert!(matches!(generate_access_key(wrong), Err(Error::Key(_))), "{wrong}");
+        }
+        // The fingerprint is that of the published test keys (spec/fixtures/keys.json), which another library made.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures/keys.json");
+        let keys = crate::json::Json::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let text = |name: &str| keys.get(name).and_then(crate::json::Json::as_str).unwrap().to_owned();
+        let AnyKey::Access { owner: issued_by, .. } = parse_any_key(&text("bob")).unwrap() else {
+            panic!("an access key")
+        };
+        assert_eq!(owner_fingerprint(&parse_key(&text("key")).unwrap()).unwrap(), issued_by);
+    }
+
+    /// A partition's id is the specification's (7.6.3), worked out here step by step with the library's HKDF and
+    /// HMAC: the owner makes it, an access key cannot.
+    #[test]
+    fn a_partition_id_is_keyed_by_the_owner_secret() {
+        let (salt, o) = ([7u8; 32], [2u8; KEY_SIZE]);
+        let owner = AccessKeys::new(salt, Secret::new([1; KEY_SIZE]), Some(Secret::new(o)), Vec::new(), Vec::new(), Vec::new());
+        let id_key = Derivation::new(&o, &salt).key(b"JAZMIN/1/partition-id");
+        for name in ["", "*", "ZA", "Côte d’Ivoire", "42"] {
+            let id = owner.partition_id(name).unwrap();
+            assert_eq!(id[..], crypto::hmac_sha256(&id_key, name.as_bytes())[..12], "{name}");
+        }
+        assert_ne!(owner.partition_id("ZA"), owner.partition_id("za"));
+        // Another file's owner secret, or another salt, gives other ids.
+        let other = AccessKeys::new(
+            salt,
+            Secret::new([1; KEY_SIZE]),
+            Some(Secret::new([3; KEY_SIZE])),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_ne!(owner.partition_id("ZA"), other.partition_id("ZA"));
+        let other = AccessKeys::new([8; 32], Secret::new([1; KEY_SIZE]), Some(Secret::new(o)), Vec::new(), Vec::new(), Vec::new());
+        assert_ne!(owner.partition_id("ZA"), other.partition_id("ZA"));
+        let access = AccessKeys::new(salt, Secret::new([1; KEY_SIZE]), None, Vec::new(), Vec::new(), Vec::new());
+        assert_eq!(access.partition_id("ZA"), None);
+        // The secrets the owner derives for a partition and a column group (spec 7.6.3).
+        let derived = |info: &str| Derivation::new(&o, &salt).key(info.as_bytes()).bytes().to_vec();
+        assert_eq!(owner.partition("abc").unwrap().bytes(), derived("JAZMIN/1/partition/abc"));
+        assert_eq!(owner.column_group("pii").unwrap().bytes(), derived("JAZMIN/1/column-group/pii"));
     }
 
     #[test]

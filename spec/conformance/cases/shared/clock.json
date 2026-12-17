@@ -6,9 +6,9 @@
     {"id":"shared/clock/erin-a-millisecond-later","spec":["7.7"],"files":["js-access.jzm","dotnet-access.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/erin"},"now":"2099-01-01T00:00:00.001Z"},"do":{"op":"open"},"expect":{"error":"access-expired"}},
     {"id":"shared/clock/erin-long-after","spec":["7.7"],"files":["js-access.jzm","dotnet-access.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/erin"},"now":"2150-06-01T12:00:00.000Z"},"do":{"op":"rows"},"expect":{"error":"access-expired"}},
     {"id":"shared/clock/erin-with-the-clock-set-back","spec":["7.7"],"files":["js-access.jzm","dotnet-access.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/erin"},"now":"2000-01-01T00:00:00.000Z"},"do":{"op":"open"},"expect":{"error":"access-expired"}},
-    {"id":"shared/clock/bob-long-after","spec":["7.7"],"files":["js-access.jzm","dotnet-access.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/bob"},"now":"2150-06-01T12:00:00.000Z"},"do":{"op":"count"},"expect":{"count":80}},
-    {"id":"shared/clock/bob-with-the-clock-set-back","spec":["7.7"],"files":["js-access.jzm","dotnet-access.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/bob"},"now":"2000-01-01T00:00:00.000Z"},"do":{"op":"count"},"expect":{"count":80}},
-    {"id":"shared/clock/owner-long-after","spec":["7.7"],"files":["js-access.jzm","dotnet-access.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/key"},"now":"2150-06-01T12:00:00.000Z"},"do":{"op":"count"},"expect":{"count":500}},
-    {"id":"shared/clock/owner-with-the-clock-set-back","spec":["7.7"],"files":["js-access.jzm","dotnet-access.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/key"},"now":"2000-01-01T00:00:00.000Z"},"do":{"op":"count"},"expect":{"count":500}}
+    {"id":"shared/clock/bob-long-after","spec":["7.7"],"files":["js-access.jzm","dotnet-access.jzm","rust-access.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/bob"},"now":"2150-06-01T12:00:00.000Z"},"do":{"op":"count"},"expect":{"count":80}},
+    {"id":"shared/clock/bob-with-the-clock-set-back","spec":["7.7"],"files":["js-access.jzm","dotnet-access.jzm","rust-access.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/bob"},"now":"2000-01-01T00:00:00.000Z"},"do":{"op":"count"},"expect":{"count":80}},
+    {"id":"shared/clock/owner-long-after","spec":["7.7"],"files":["js-access.jzm","dotnet-access.jzm","rust-access.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/key"},"now":"2150-06-01T12:00:00.000Z"},"do":{"op":"count"},"expect":{"count":500}},
+    {"id":"shared/clock/owner-with-the-clock-set-back","spec":["7.7"],"files":["js-access.jzm","dotnet-access.jzm","rust-access.jzm"],"open":{"key":{"$ref":"fixtures/keys.json#/key"},"now":"2000-01-01T00:00:00.000Z"},"do":{"op":"count"},"expect":{"count":500}}
   ]
 }
