@@ -741,6 +741,10 @@ pub struct Grant {
     /// to whoever may open the file, each time or once, and a file written again with the same token is opened by
     /// the tokens already given out. `None`: the key opens the file on its own.
     pub unlock_token: Option<String>,
+    /// The file groups whose embedded files and saved shapes the key sees (spec 6.8), besides those it sees
+    /// anyway: everyone's, and the groups named as the partitions it was granted (with every partition, those the
+    /// file has). [`Granted::All`]: every file group. `None`: no others.
+    pub files: Option<Granted>,
 }
 
 /// The key and the unlock token are not printed.
@@ -753,6 +757,7 @@ impl std::fmt::Debug for Grant {
             .field("label", &self.label)
             .field("expires", &self.expires)
             .field("unlock_token", &self.unlock_token.as_ref().map(|_| "(not shown)"))
+            .field("files", &self.files)
             .finish()
     }
 }
@@ -842,6 +847,8 @@ struct Granting {
     expires: Option<i64>,
     /// The share of an online grant: what its unlock token carries (spec 7.7).
     share: Option<Secret>,
+    /// The file groups it sees besides everyone's and its partitions' (spec 6.8).
+    files: Option<Granted>,
 }
 
 /// A partition of a shared file: its name, and its id as text and as bytes (spec 7.6.3).
@@ -871,6 +878,8 @@ struct Shared {
     groups: Vec<String>,
     /// Each table's indexes, for the owner catalog (spec 7.6.5).
     indexes: Vec<Vec<Vec<u8>>>,
+    /// The names of the file groups that have a directory (spec 6.8), once the directories are written.
+    file_groups: Vec<String>,
 }
 
 impl Shared {
@@ -985,6 +994,93 @@ fn layout(table: &WriteTable, shared: bool, sort_columns: &[usize]) -> Result<La
 
 /// Checks the grants of a shared file (spec 7.6.4, 7.6.7): each key an access key that this owner issued, granted
 /// once, and each column group one that a table has.
+/// Whether a grant's key sees the file group `name` (spec 6.8): everyone's, one it was granted by name or with
+/// every file group, and one named as a partition it was granted - with every partition, one the file has.
+fn sees_file_group(grant: &Granting, name: &str, partitions: &HashMap<String, u32>) -> bool {
+    let named = |granted: &Granted| matches!(granted, Granted::Named(names) if names.iter().any(|known| known == name));
+    name == "*"
+        || grant.files.as_ref().is_some_and(|files| *files == Granted::All || named(files))
+        || match &grant.rows {
+            Granted::All => partitions.contains_key(name),
+            rows => named(rows),
+        }
+}
+
+/// Every key that sees a saved shape must see every column the shape uses, for the shape's text names them and a
+/// key that cannot run a shape should not be shown it (spec 10.4): the first shape that does not fit a key that
+/// sees it is refused, naming the key by its id and its label. `partitions` are those the file has, by name: with
+/// none, what is certain before any row is written. Keys that see the same column groups are checked once.
+fn shapes_fit_keys(shapes: &[SaveShape], tables: &[WriteTable], grants: &[&Granting], partitions: &HashMap<String, u32>) -> Result<()> {
+    if shapes.is_empty() || grants.is_empty() {
+        return Ok(());
+    }
+    /// The columns that keys with these column groups see of each table, and whether each shape fits them.
+    struct View<'a> {
+        groups: Option<Vec<&'a str>>,
+        tables: Vec<Vec<Column>>,
+        mistakes: Vec<Option<Option<String>>>,
+    }
+    let mut views: Vec<View> = Vec::new();
+    let mut view_of = Vec::with_capacity(grants.len());
+    for grant in grants {
+        let groups = match &grant.columns {
+            Granted::All => None,
+            Granted::Named(names) => {
+                let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
+                names.sort_unstable();
+                names.dedup();
+                Some(names)
+            }
+        };
+        let at = views.iter().position(|view| view.groups == groups).unwrap_or_else(|| {
+            let seen = |table: &WriteTable, column: &Column| {
+                let group = table.column_groups.iter().find(|group| group.columns.contains(&column.name));
+                let group = group.map_or(DEFAULT_GROUP, |group| group.name.as_str());
+                groups.as_ref().is_none_or(|names| names.contains(&group))
+            };
+            let tables = tables
+                .iter()
+                .map(|table| table.columns.iter().filter(|column| seen(table, column)).cloned().collect())
+                .collect();
+            views.push(View {
+                groups: groups.clone(),
+                tables,
+                mistakes: vec![None; shapes.len()],
+            });
+            views.len() - 1
+        });
+        view_of.push(at);
+    }
+    for (n, shape) in shapes.iter().enumerate() {
+        for (grant, at) in grants.iter().zip(&view_of) {
+            let Some(group) = shape.groups.iter().find(|group| sees_file_group(grant, group, partitions)) else {
+                continue;
+            };
+            if views[*at].mistakes[n].is_none() {
+                let view = &views[*at];
+                let columns_of = |name: &str| tables.iter().position(|table| table.name == name).map(|at| view.tables[at].as_slice());
+                let reads = shape.table.as_deref().and_then(columns_of).unwrap_or(&view.tables[0]);
+                let mistake = crate::shape::check(reads, &shape.shape, &columns_of).err().map(|error| error.to_string());
+                views[*at].mistakes[n] = Some(mistake);
+            }
+            if let Some(Some(mistake)) = &views[*at].mistakes[n] {
+                let label = grant.label.as_ref().map_or_else(String::new, |label| format!(" ({label})"));
+                let how = if group == "*" {
+                    "a shape for everyone".to_owned()
+                } else {
+                    format!("file group '{group}'")
+                };
+                return Err(invalid(format!(
+                    "Saved shape '{}' doesn't fit access key {}{label}, which sees it ({how}): {mistake}",
+                    shape.name,
+                    crate::files::hex(&access::slot_id(&grant.secret))
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn grantings(grants: &[Grant], groups: &[String], owner: &Secret) -> Result<Vec<Granting>> {
     let mut checked: Vec<(Granting, [u8; keys::FINGERPRINT_SIZE])> = Vec::with_capacity(grants.len());
     for (n, grant) in grants.iter().enumerate() {
@@ -1022,6 +1118,7 @@ fn grantings(grants: &[Grant], groups: &[String], owner: &Secret) -> Result<Vec<
             label: grant.label.clone(),
             expires: grant.expires,
             share,
+            files: grant.files.clone(),
         };
         checked.push((granting, issued_by));
     }
@@ -1973,12 +2070,6 @@ impl<W: Write> Writer<W> {
         // With a key or a password (spec 7.2, 7.3): a new salt, and a keyring of new secrets for the header to carry.
         // Shared with access keys (spec 7.6): the owner key, never a password; a new salt, and the two secrets every
         // other secret of this file is derived from.
-        if options.access.is_some() && options.package.is_some() {
-            return Err(invalid("Embedded files in a file shared with access keys are not written yet: give no package"));
-        }
-        if options.access.is_some() && !options.shapes.is_empty() {
-            return Err(invalid("Saved shapes in a file shared with access keys are not written yet: give no shapes"));
-        }
         let shapes = saved_shapes(&options.shapes, &tables)?;
         // What of the settings needs no stored file is checked now, before anything is written.
         if let Some(package) = &options.package {
@@ -1994,6 +2085,10 @@ impl<W: Write> Writer<W> {
                     _ => return Err(invalid("An access-controlled file needs the owner's master key (jzk1-...) as `key`")),
                 };
                 let grants = grantings(&access.grants, &groups, &master)?;
+                // A saved shape that a key certainly sees and cannot run is refused now; what depends on the
+                // partitions the file comes to have, and on the time it is written, when it is finished.
+                let certain = |grant: &&Granting| grant.expires.is_none_or(|expires| options.created.is_some_and(|created| expires > created));
+                shapes_fit_keys(&shapes, &tables, &grants.iter().filter(certain).collect::<Vec<_>>(), &HashMap::new())?;
                 let salt = crypto::random_bytes::<32>()?;
                 let (mut header, mut owner) = (crypto::random_bytes::<32>()?, crypto::random_bytes::<32>()?);
                 let keys = AccessKeys::new(salt, Secret::new(header), Some(Secret::new(owner)), Vec::new(), Vec::new(), Vec::new());
@@ -2015,6 +2110,7 @@ impl<W: Write> Writer<W> {
                     known: HashMap::new(),
                     groups,
                     indexes: tables.iter().map(|_| Vec::new()).collect(),
+                    file_groups: Vec::new(),
                 })
             }
         };
@@ -2205,7 +2301,9 @@ impl<W: Write> Writer<W> {
                 let key = match keyed {
                     Keyed::Section(scope) => shared.keys.section_key(scope, id)?,
                     Keyed::Header | Keyed::Open => shared.keys.header_key(),
-                    Keyed::Files | Keyed::Content(_) => return Err(invalid("Embedded files in a file shared with access keys are not written yet")),
+                    // A stored file's block: the key made from its content's own key (spec 6.8).
+                    Keyed::Content(content) => shared.keys.content_key(content.bytes(), id),
+                    Keyed::Files => return Err(invalid("A file directory of a shared file is keyed by its file group")),
                 };
                 let associated = [&shared.file_id[..], &envelope[..8], id.as_bytes()].concat();
                 Some(crypto::seal(&key, body, &associated)?)
@@ -2250,9 +2348,6 @@ impl<W: Write> Writer<W> {
         if self.failed {
             return Err(invalid("Writing failed earlier: nothing more can be written"));
         }
-        if self.shared.is_some() {
-            return Err(invalid("Embedded files in a file shared with access keys are not written yet"));
-        }
         let mut entry = file_entry(file)?;
         if self.stored.entries.iter().any(|other| other.path == entry.path) {
             return Err(invalid(format!("File '{}' is added twice", entry.path)));
@@ -2278,9 +2373,9 @@ impl<W: Write> Writer<W> {
         }
         // Then the blocks: each a section of its own, `file/<id>/<b>`.
         let id = self.stored.contents.len() as u64;
-        let key = match &self.sealing {
-            Some(_) => Some(Secret::new(crypto::random_bytes::<32>()?)),
-            None => None,
+        let key = match self.sealing.is_some() || self.shared.is_some() {
+            true => Some(Secret::new(crypto::random_bytes::<32>()?)),
+            false => None,
         };
         let mut blocks = Vec::with_capacity(size.div_ceil(FILE_BLOCK_SIZE as u64) as usize);
         let mut hash = crypto::Sha256::new();
@@ -2333,18 +2428,81 @@ impl<W: Write> Writer<W> {
             let tables: Vec<&str> = self.tables.iter().map(|table| table.name.as_str()).collect();
             crate::export::json_text(&mut settings, &package_json(package, Some(&paths), &tables)?);
         }
+        let mut member = Message::default();
+        if self.shared.is_some() {
+            // In a shared file, a directory for each file group (spec 6.8), keyed by the group's secret: a key
+            // opens those of the groups it sees. The groups in the order of their names.
+            let of_files = self.stored.entries.iter().flat_map(|file| &file.groups);
+            let mut names: Vec<String> = of_files.chain(self.shapes.iter().flat_map(|shape| &shape.groups)).cloned().collect();
+            names.sort_by(|a, b| crate::files::text_order(a, b));
+            names.dedup();
+            for name in &names {
+                let shared = self.shared.as_ref().expect("a shared file");
+                let id = shared
+                    .access()
+                    .partition_id(name)
+                    .ok_or_else(|| invalid("Only the owner key writes a shared file"))?;
+                let id = keys::base64_text(&id);
+                // It holds the contents' keys: its text is cleared once it is written.
+                let mut directory = self.directory_text(Some(name)).into_bytes();
+                let written = self.section(&directory, self.options.codec, &format!("files/dir/{id}"), Keyed::Section(Scope::Files(&id)));
+                directory.fill(0);
+                std::hint::black_box(&directory);
+                let mut listed = Message::default();
+                listed.bytes(1, id.as_bytes());
+                listed.section(2, written?);
+                member.always(1, &listed.0);
+            }
+            self.shared.as_mut().expect("a shared file").file_groups = names;
+        } else {
+            // The directory is encrypted with the keyring's secret for files, which a file has once it has any (spec 7.3).
+            if let Some(sealing) = &mut self.sealing {
+                if sealing.files.is_none() {
+                    let files = Secret::new(crypto::random_bytes::<32>()?);
+                    sealing.keys.set_keyring(sealing.data.bytes(), sealing.index.bytes(), files.bytes());
+                    sealing.files = Some(files);
+                }
+            }
+            // It holds the contents' keys: its text is cleared once it is written.
+            let mut directory = self.directory_text(None).into_bytes();
+            let written = self.section(&directory, self.options.codec, "files/dir", Keyed::Files);
+            directory.fill(0);
+            std::hint::black_box(&directory);
+            let mut listed = Message::default();
+            listed.bytes(1, b"*");
+            listed.section(2, written?);
+            member.always(1, &listed.0);
+        }
+        member.uint(2, self.stored.contents.len() as u64);
+        member.bytes(3, settings.as_bytes());
+        Ok(Some(member))
+    }
+
+    /// The text of a file directory (spec 6.8). With no `group`, the one directory of a file that is not shared:
+    /// every path with its groups, every content, every saved shape with its groups. With a `group`, that group's
+    /// directory in a shared file: its paths, the contents they refer to and its shapes, and no group's name.
+    fn directory_text(&self, group: Option<&str>) -> String {
+        let listed = |groups: &[String]| group.is_none_or(|name| groups.iter().any(|known| known == name));
+        let mut referred = vec![false; self.stored.contents.len()];
         let mut directory = String::from("{\"files\":[");
-        for (n, file) in self.stored.entries.iter().enumerate() {
+        // In the order of their paths, as the other libraries list them.
+        let mut files: Vec<&FileEntry> = self.stored.entries.iter().filter(|file| listed(&file.groups)).collect();
+        files.sort_by(|a, b| crate::files::text_order(&a.path, &b.path));
+        for (n, file) in files.into_iter().enumerate() {
+            referred[file.content as usize] = true;
             directory.push_str(if n > 0 { ",{\"path\":" } else { "{\"path\":" });
             crate::export::json_string(&mut directory, &file.path);
             directory.push_str(",\"type\":");
             crate::export::json_string(&mut directory, &file.media_type);
-            directory.push_str(&format!(",\"content\":{},\"groups\":[", file.content));
-            for (n, group) in file.groups.iter().enumerate() {
-                directory.push_str(if n > 0 { "," } else { "" });
-                crate::export::json_string(&mut directory, group);
+            directory.push_str(&format!(",\"content\":{}", file.content));
+            if group.is_none() {
+                directory.push_str(",\"groups\":[");
+                for (n, group) in file.groups.iter().enumerate() {
+                    directory.push_str(if n > 0 { "," } else { "" });
+                    crate::export::json_string(&mut directory, group);
+                }
+                directory.push(']');
             }
-            directory.push(']');
             if !file.actions.is_empty() {
                 directory.push_str(",\"actions\":{");
                 for (n, (name, allowed)) in file.actions.iter().enumerate() {
@@ -2358,8 +2516,9 @@ impl<W: Write> Writer<W> {
             directory.push('}');
         }
         directory.push_str("],\"contents\":[");
-        for (id, content) in self.stored.contents.iter().enumerate() {
-            directory.push_str(if id > 0 { "," } else { "" });
+        let contents = self.stored.contents.iter().enumerate().filter(|(id, _)| referred[*id]);
+        for (n, (id, content)) in contents.enumerate() {
+            directory.push_str(if n > 0 { "," } else { "" });
             directory.push_str(&format!(
                 "{{\"id\":{id},\"size\":{},\"sha256\":\"{}\",\"blockSize\":{FILE_BLOCK_SIZE}",
                 content.size, content.sha256
@@ -2372,18 +2531,26 @@ impl<W: Write> Writer<W> {
             directory.push_str(",\"blocks\":[");
             for (n, block) in content.blocks.iter().enumerate() {
                 directory.push_str(&format!(
-                    "{}{{\"offset\":{},\"length\":{}}}",
+                    "{}{{\"offset\":{},\"length\":{}",
                     if n > 0 { "," } else { "" },
                     block.offset,
                     block.length
                 ));
+                // In a shared file, the SHA-256 of the block's whole section, which readers check (spec 6.8).
+                if let Some(digest) = &block.digest {
+                    directory.push_str(",\"digest\":\"");
+                    crate::export::base64(&mut directory, digest);
+                    directory.push('"');
+                }
+                directory.push('}');
             }
             directory.push_str("]}");
         }
         directory.push(']');
-        if !self.shapes.is_empty() {
+        let mut shapes = self.shapes.iter().filter(|shape| listed(&shape.groups)).peekable();
+        if shapes.peek().is_some() {
             directory.push_str(",\"shapes\":[");
-            for (n, shape) in self.shapes.iter().enumerate() {
+            for (n, shape) in shapes.enumerate() {
                 directory.push_str(if n > 0 { ",{\"name\":" } else { "{\"name\":" });
                 crate::export::json_string(&mut directory, &shape.name);
                 if let Some(description) = &shape.description {
@@ -2397,39 +2564,22 @@ impl<W: Write> Writer<W> {
                     directory.push_str(",\"table\":");
                     crate::export::json_string(&mut directory, table);
                 }
-                directory.push_str(",\"groups\":[");
-                for (n, group) in shape.groups.iter().enumerate() {
-                    directory.push_str(if n > 0 { "," } else { "" });
-                    crate::export::json_string(&mut directory, group);
+                if group.is_none() {
+                    directory.push_str(",\"groups\":[");
+                    for (n, group) in shape.groups.iter().enumerate() {
+                        directory.push_str(if n > 0 { "," } else { "" });
+                        crate::export::json_string(&mut directory, group);
+                    }
+                    directory.push(']');
                 }
-                directory.push_str("],\"shape\":");
+                directory.push_str(",\"shape\":");
                 crate::export::json_text(&mut directory, &shape.shape);
                 directory.push('}');
             }
             directory.push(']');
         }
         directory.push('}');
-        // The directory is encrypted with the keyring's secret for files, which a file has once it has any (spec 7.3).
-        if let Some(sealing) = &mut self.sealing {
-            if sealing.files.is_none() {
-                let files = Secret::new(crypto::random_bytes::<32>()?);
-                sealing.keys.set_keyring(sealing.data.bytes(), sealing.index.bytes(), files.bytes());
-                sealing.files = Some(files);
-            }
-        }
-        // It holds the contents' keys: its text is cleared once it is written.
-        let mut directory = directory.into_bytes();
-        let written = self.section(&directory, self.options.codec, "files/dir", Keyed::Files);
-        directory.fill(0);
-        std::hint::black_box(&directory);
-        let mut listed = Message::default();
-        listed.bytes(1, b"*");
-        listed.section(2, written?);
-        let mut member = Message::default();
-        member.always(1, &listed.0);
-        member.uint(2, self.stored.contents.len() as u64);
-        member.bytes(3, settings.as_bytes());
-        Ok(Some(member))
+        directory
     }
 
     /// Appends a row: one value for each column, in the columns' order. A value that is not of its column's type,
@@ -2770,6 +2920,15 @@ impl<W: Write> Writer<W> {
             .iter()
             .map(|partition| keys.partition(&partition.id))
             .collect::<Result<Vec<Secret>>>()?;
+        // The id of each file group that has a directory (spec 6.8): made as a partition's id is.
+        let file_groups = shared
+            .file_groups
+            .iter()
+            .map(|name| {
+                let id = keys.partition_id(name).ok_or_else(|| invalid("Only the owner key writes a shared file"))?;
+                Ok((name.as_str(), keys::base64_text(&id)))
+            })
+            .collect::<Result<Vec<(&str, String)>>>()?;
         for grant in grants {
             // The partitions the file has, in the grant's order, each once; one that was granted and is not in the
             // file gives nothing.
@@ -2805,10 +2964,79 @@ impl<W: Write> Writer<W> {
                 .map(|name| Ok((*name, keys.column_group(name)?)))
                 .collect::<Result<Vec<(&str, Secret)>>>()?;
             let submission = access::submission_key(&shared.master, &access::slot_id(&grant.secret));
-            let bundle = access::access_bundle(&shared.header, &partitions, &columns, &submission, grant.expires, grant.share.is_some());
+            // The secret of each file group the key sees: it opens that group's directory.
+            let files = file_groups
+                .iter()
+                .filter(|(name, _)| sees_file_group(grant, name, &shared.known))
+                .map(|(_, id)| Ok((id.as_str(), keys.file_group(id)?)))
+                .collect::<Result<Vec<(&str, Secret)>>>()?;
+            let bundle = access::access_bundle(&shared.header, &partitions, &columns, &submission, &files, grant.expires, grant.share.is_some());
             slots.push(access::seal_slot(&grant.secret, grant.share.as_ref(), &shared.salt, &shared.file_id, bundle)?);
         }
         Ok(slots)
+    }
+
+    /// The owner directory (spec 7.6.5), as JSON: the partitions' names, the file groups' names and the grants, with
+    /// their keys. Only the owner reads it.
+    fn owner_directory_text(shared: &Shared, grants: &[&Granting]) -> String {
+        let mut directory = String::from("{\"partitions\":[");
+        for (n, partition) in shared.partitions.iter().enumerate() {
+            directory.push_str(if n > 0 { "," } else { "" });
+            crate::export::json_string(&mut directory, &partition.name);
+        }
+        directory.push(']');
+        // The file groups that have a directory, by name: only the owner reads their names (spec 6.8).
+        if !shared.file_groups.is_empty() {
+            directory.push_str(",\"fileGroups\":[");
+            for (n, name) in shared.file_groups.iter().enumerate() {
+                directory.push_str(if n > 0 { "," } else { "" });
+                crate::export::json_string(&mut directory, name);
+            }
+            directory.push(']');
+        }
+        directory.push_str(",\"grants\":[");
+        let granted = |out: &mut String, granted: &Granted| match granted {
+            Granted::All => out.push_str("\"*\""),
+            Granted::Named(names) => {
+                out.push('[');
+                for (n, name) in names.iter().enumerate() {
+                    out.push_str(if n > 0 { "," } else { "" });
+                    crate::export::json_string(out, name);
+                }
+                out.push(']');
+            }
+        };
+        for (n, grant) in grants.iter().enumerate() {
+            directory.push_str(if n > 0 { ",{\"key\":" } else { "{\"key\":" });
+            crate::export::json_string(&mut directory, &grant.text);
+            directory.push_str(",\"rows\":");
+            granted(&mut directory, &grant.rows);
+            directory.push_str(",\"columns\":");
+            granted(&mut directory, &grant.columns);
+            if let Some(label) = &grant.label {
+                directory.push_str(",\"label\":");
+                crate::export::json_string(&mut directory, label);
+            }
+            if let Some(files) = grant.files.as_ref().filter(|files| **files != Granted::Named(Vec::new())) {
+                directory.push_str(",\"files\":");
+                granted(&mut directory, files);
+            }
+            if let Some(expires) = grant.expires {
+                directory.push_str(",\"expires\":");
+                crate::export::json_string(&mut directory, &crate::value::datetime_text(expires));
+            }
+            match &grant.share {
+                // The share is kept here, for the owner alone, and never in the key's slot (spec 7.7).
+                Some(share) => {
+                    directory.push_str(",\"mode\":\"online\",\"share\":\"");
+                    crate::export::base64(&mut directory, share.bytes());
+                    directory.push_str("\"}");
+                }
+                None => directory.push_str(",\"mode\":\"offline\"}"),
+            }
+        }
+        directory.push_str("]}");
+        directory
     }
 
     /// The end of a shared file before its header (spec 7.6.4, 7.6.5): the owner catalog and the owner directory,
@@ -2832,50 +3060,7 @@ impl<W: Write> Writer<W> {
             }
             catalog.always(1, &entry.0);
         }
-        // The owner directory: the partitions' names and the grants, with their keys, as JSON (spec 7.6.5).
-        let mut directory = String::from("{\"partitions\":[");
-        for (n, partition) in shared.partitions.iter().enumerate() {
-            directory.push_str(if n > 0 { "," } else { "" });
-            crate::export::json_string(&mut directory, &partition.name);
-        }
-        directory.push_str("],\"grants\":[");
-        let granted = |out: &mut String, granted: &Granted| match granted {
-            Granted::All => out.push_str("\"*\""),
-            Granted::Named(names) => {
-                out.push('[');
-                for (n, name) in names.iter().enumerate() {
-                    out.push_str(if n > 0 { "," } else { "" });
-                    crate::export::json_string(out, name);
-                }
-                out.push(']');
-            }
-        };
-        for (n, grant) in grants.iter().enumerate() {
-            directory.push_str(if n > 0 { ",{\"key\":" } else { "{\"key\":" });
-            crate::export::json_string(&mut directory, &grant.text);
-            directory.push_str(",\"rows\":");
-            granted(&mut directory, &grant.rows);
-            directory.push_str(",\"columns\":");
-            granted(&mut directory, &grant.columns);
-            if let Some(label) = &grant.label {
-                directory.push_str(",\"label\":");
-                crate::export::json_string(&mut directory, label);
-            }
-            if let Some(expires) = grant.expires {
-                directory.push_str(",\"expires\":");
-                crate::export::json_string(&mut directory, &crate::value::datetime_text(expires));
-            }
-            match &grant.share {
-                // The share is kept here, for the owner alone, and never in the key's slot (spec 7.7).
-                Some(share) => {
-                    directory.push_str(",\"mode\":\"online\",\"share\":\"");
-                    crate::export::base64(&mut directory, share.bytes());
-                    directory.push_str("\"}");
-                }
-                None => directory.push_str(",\"mode\":\"offline\"}"),
-            }
-        }
-        directory.push_str("]}");
+        let directory = Self::owner_directory_text(shared, &grants);
         let slots = Self::key_slots(shared, &grants)?;
 
         let catalog = self.catalog_section(&catalog.0, "owner/catalog", Keyed::Section(Scope::Owner))?;
@@ -2918,6 +3103,15 @@ impl<W: Write> Writer<W> {
             Some(ms) => ms,
             None => SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64),
         };
+        // Now the partitions the file has are known, and its time: every key that sees a saved shape can run it.
+        if let Some(shared) = &self.shared {
+            let grants: Vec<&Granting> = shared
+                .grants
+                .iter()
+                .filter(|grant| grant.expires.is_none_or(|expires| expires > created))
+                .collect();
+            shapes_fit_keys(&self.shapes, &self.tables, &grants, &shared.known)?;
+        }
         let metadata = self.options.metadata.as_ref().map_or_else(|| "{}".to_string(), Json::to_string);
         let mut header = Message::default();
         let nested = |column: &Column| matches!(column.column_type, Type::List | Type::Object);
@@ -3055,6 +3249,86 @@ mod tests {
     /// Saved shapes as they are stored: in the order of their names by UTF-16 unit, an empty description left
     /// out, the first table not named, groups once and in order. A reader puts them in order and drops an empty
     /// description itself, so only this test sees what is stored.
+    /// In a shared file each file group's directory lists its files in the order of their paths, and the contents
+    /// they refer to: no other content's key, and no group's name (spec 6.8). The owner directory names the groups.
+    #[test]
+    fn a_file_groups_directory_holds_its_own_files_only() {
+        let owner = crate::generate_key().unwrap();
+        let holder = crate::generate_access_key(&owner).unwrap();
+        let id = Column {
+            name: "id".into(),
+            column_type: Type::Int,
+            nullable: false,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        };
+        let options = WriteOptions {
+            key: Some(owner),
+            shapes: vec![
+                SaveShape {
+                    groups: vec!["b".into()],
+                    ..SaveShape::new("Of b", Json::parse(r#"{"$rows":"id"}"#).unwrap())
+                },
+                SaveShape::new("Everyone's", Json::parse(r#"{"$rows":"id"}"#).unwrap()),
+            ],
+            access: Some(Access {
+                grants: vec![Grant {
+                    key: holder,
+                    files: Some(Granted::Named(vec!["a".into()])),
+                    ..Grant::default()
+                }],
+                ..Access::default()
+            }),
+            ..WriteOptions::default()
+        };
+        let mut writer = Writer::new(Vec::new(), vec![id], &options).unwrap();
+        let file = |path: &str, groups: &[&str]| StoreFile {
+            path: path.into(),
+            groups: groups.iter().map(|group| (*group).to_owned()).collect(),
+            ..StoreFile::default()
+        };
+        writer.add_file(&file("z.txt", &["a"]), b"one").unwrap();
+        writer.add_file(&file("b.txt", &["b"]), b"two").unwrap();
+        writer.add_file(&file("m.txt", &["a", "b"]), b"three").unwrap();
+        writer.add_file(&file("c.txt", &["a"]), b"two").unwrap();
+        let listed = |group: Option<&str>| {
+            let directory = Json::parse(&writer.directory_text(group)).unwrap();
+            let names = |member: &str, name: &str| -> Vec<String> {
+                let items = directory.get(member).and_then(Json::as_array).unwrap_or_default();
+                items.iter().map(|item| item.get(name).unwrap().to_string()).collect()
+            };
+            let groups = ["files", "shapes"].iter().any(|member| {
+                let items = directory.get(member).and_then(Json::as_array).unwrap_or_default();
+                items.iter().any(|item| item.get("groups").is_some())
+            });
+            (
+                names("files", "path").join(","),
+                names("contents", "id").join(","),
+                names("shapes", "name").join(","),
+                groups,
+            )
+        };
+        let text = |files: &str, contents: &str, shapes: &str, groups: bool| (files.to_owned(), contents.to_owned(), shapes.to_owned(), groups);
+        assert_eq!(listed(Some("a")), text(r#""c.txt","m.txt","z.txt""#, "0,1,2", "", false));
+        assert_eq!(listed(Some("b")), text(r#""b.txt","m.txt""#, "1,2", r#""Of b""#, false));
+        assert_eq!(listed(Some("*")), text("", "", r#""Everyone's""#, false));
+        assert_eq!(
+            listed(None),
+            text(r#""b.txt","c.txt","m.txt","z.txt""#, "0,1,2", r#""Everyone's","Of b""#, true)
+        );
+        // The blocks of a shared file carry their digests; the directory names each group once, the owner's all.
+        assert!(writer.directory_text(Some("a")).contains("\"digest\":\""));
+        writer.files_member().unwrap().unwrap();
+        let shared = writer.shared.as_ref().unwrap();
+        assert_eq!(shared.file_groups, ["*", "a", "b"]);
+        let directory = Json::parse(&Writer::<Vec<u8>>::owner_directory_text(shared, &shared.grants.iter().collect::<Vec<_>>())).unwrap();
+        assert_eq!(directory.get("fileGroups").unwrap().to_string(), r#"["*","a","b"]"#);
+        let grant = &directory.get("grants").and_then(Json::as_array).unwrap()[0];
+        assert_eq!(grant.get("files").unwrap().to_string(), r#"["a"]"#);
+    }
+
     #[test]
     fn saved_shapes_as_they_are_stored() {
         let table = |name: &str| WriteTable {

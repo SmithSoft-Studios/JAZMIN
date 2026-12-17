@@ -121,9 +121,10 @@ test('interop: rust-access.jzm, which the Rust core shared, is signed by its own
   assert.throws(() => open(full, { key: keys.erin, now: late, accessState: false }), { name: 'JazminAccessExpiredError' });
 });
 
-// Embedded files (format 1.3): same files, same per-key visibility, from either writer.
+// Embedded files (format 1.3): same files, same per-key visibility, from any writer (the Rust core's: rust/jazmin,
+// tests/writer.rs).
 const expectedFiles = new Map(fixtureFiles().map((f) => [f.path, Buffer.from(f.content)]));
-for (const writer of ['js', 'dotnet']) {
+for (const writer of ['js', 'dotnet', 'rust']) {
   for (const [file, views] of [[`${writer}-files-key.jzm`, { key: FILES_VIEWS.key }], [`${writer}-files-access.jzm`, FILES_VIEWS]]) {
     for (const [keyName, paths] of Object.entries(views)) {
       test(`interop: ${file} opened with the ${keyName === 'key' ? 'owner' : keyName} key shows exactly its files`, (t) => {
@@ -143,6 +144,35 @@ for (const writer of ['js', 'dotnet']) {
       });
     }
   }
+}
+
+// What only the owner reads of the Rust core's shared files with embedded files and saved shapes: each file's and
+// each shape's groups (from the owner directory's fileGroups), and the grants with their file groups, as in the
+// JavaScript writer's files. Another key is told no group's name.
+for (const name of ['files-access', 'shapes-access']) {
+  test(`interop: rust-${name}.jzm, written by the Rust core, gives its owner the groups and grants of js-${name}.jzm`, () => {
+    const mine = open(path.join(dir, `rust-${name}.jzm`), { key: keys.key });
+    const theirs = open(path.join(dir, `js-${name}.jzm`), { key: keys.key });
+    try {
+      assert.deepEqual(mine.files, theirs.files);
+      assert.deepEqual(mine.shapes, theirs.shapes);
+      assert.ok(mine.files.every((f) => Array.isArray(f.groups)) && mine.shapes.every((s) => Array.isArray(s.groups)));
+      const withoutShare = (list) => list.map(({ share, ...grant }) => grant);
+      assert.deepEqual(withoutShare(mine.access.grants), withoutShare(theirs.access.grants));
+      assert.deepEqual(mine.access.grants.map((g) => g.files), name === 'files-access' ? [['template'], undefined, undefined, undefined] : [undefined, ['finance'], undefined, undefined]);
+    } finally {
+      mine.close();
+      theirs.close();
+    }
+    for (const key of ['bob', 'sally']) {
+      const reader = open(path.join(dir, `rust-${name}.jzm`), { key: keys[key], accessState: false });
+      try {
+        assert.ok(reader.files.every((f) => f.groups === undefined) && reader.shapes.every((s) => s.groups === undefined), key);
+      } finally {
+        reader.close();
+      }
+    }
+  });
 }
 
 test('interop: rust-files-key.jzm, written by the Rust core, has the files and settings of js-files-key.jzm', () => {
@@ -294,9 +324,9 @@ for (const writer of ['js', 'dotnet']) {
 // Saved export shapes (docs/design/saved-shapes.md): each key lists exactly the shapes it can use, and a saved shape gives
 // what the shape itself gives, in files written by either library.
 const savedShapes = JSON.parse(fs.readFileSync(path.join(dir, 'saved-shapes.json'), 'utf8'));
-// The Rust core writes the file with a key (rust-shapes-key.jzm); shapes in a shared file it does not write yet.
+// The Rust core's are rust-shapes-key.jzm and rust-shapes-access.jzm (rust/jazmin, tests/writer.rs).
 for (const writer of ['js', 'dotnet', 'rust']) {
-  for (const [file, keyNames] of [[`${writer}-shapes-key.jzm`, ['key']], ...(writer === 'rust' ? [] : [[`${writer}-shapes-access.jzm`, Object.keys(savedShapes.views)]])]) {
+  for (const [file, keyNames] of [[`${writer}-shapes-key.jzm`, ['key']], [`${writer}-shapes-access.jzm`, Object.keys(savedShapes.views)]]) {
     for (const keyName of keyNames) {
       test(`interop: ${file} opened with the ${keyName === 'key' ? 'owner' : keyName} key lists the saved shapes it can use`, (t) => {
         const full = path.join(dir, file);

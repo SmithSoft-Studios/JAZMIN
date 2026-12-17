@@ -3347,22 +3347,6 @@ fn a_file_that_cannot_be_stored_is_refused() {
         matches!(&error, Error::Validation(message) if message.contains("package.entry 'index.html'")),
         "{error:?}"
     );
-
-    // A shared file takes no files yet.
-    let owner = jazmin::generate_key().unwrap();
-    let shared = WriteOptions {
-        key: Some(owner),
-        access: Some(Access::default()),
-        ..WriteOptions::default()
-    };
-    let mut writer = Writer::new(Vec::new(), columns.clone(), &shared).unwrap();
-    assert!(matches!(writer.add_file(&stored("a.txt"), b"x"), Err(Error::Validation(_))));
-    writer.finish().unwrap();
-    let with_package = WriteOptions {
-        package: Some(Package::default()),
-        ..shared
-    };
-    assert!(matches!(Writer::new(Vec::new(), columns, &with_package).map(|_| ()), Err(Error::Validation(_))));
 }
 
 /// The files of `js-files-key.jzm`, written by this writer with the same key: `rust-files-key.jzm`, which the other
@@ -4039,20 +4023,6 @@ fn saved_shapes_that_cannot_be_kept_are_refused() {
         "{error:?}"
     );
     assert_eq!(Reader::open(file_with_shapes(many(1000), None).unwrap()).unwrap().shapes().unwrap().len(), 1000);
-    // Not yet in a file shared with access keys.
-    let owner = jazmin::generate_key().unwrap();
-    let options = WriteOptions {
-        shapes: vec![save("a", rows)],
-        key: Some(owner),
-        access: Some(Access::default()),
-        ..WriteOptions::default()
-    };
-    let refused = Writer::new(Vec::new(), vec![column("id", Type::Int, false)], &options);
-    assert!(
-        matches!(&refused, Err(Error::Validation(message)) if message.contains("shared")),
-        "{:?}",
-        refused.err()
-    );
 }
 
 /// `rust-shapes-key.jzm`: the tables of `js-tables.jzm` with the saved shapes of `saved-shapes.json`, as
@@ -4106,4 +4076,611 @@ fn the_fixture_with_saved_shapes_that_the_other_libraries_read() {
     assert_eq!(reader.tables(), other.tables());
     assert_eq!(reader.metadata(), other.metadata());
     assert_eq!(reader.verify().unwrap().unused_bytes, 0);
+}
+
+/// The grants of the shared fixtures (js/test/fixture-helpers.js, accessFixture): Bob, Sally, Carol and Erin.
+fn fixture_grants() -> Vec<Grant> {
+    vec![
+        Grant {
+            label: Some("Bob".into()),
+            ..grant(&test_secret("bob"), named(&["ZA"]), named(&["*"]))
+        },
+        Grant {
+            label: Some("Sally".into()),
+            ..grant(&test_secret("sally"), named(&["BW", "NA"]), Granted::All)
+        },
+        Grant {
+            label: Some("Carol".into()),
+            expires: Some(FIXTURE_EXPIRY),
+            unlock_token: Some(CAROL_TOKEN.into()),
+            ..grant(&test_secret("carol"), Granted::All, named(&["*"]))
+        },
+        Grant {
+            label: Some("Erin".into()),
+            expires: Some(FIXTURE_EXPIRY),
+            ..grant(&test_secret("erin"), Granted::All, named(&["*"]))
+        },
+    ]
+}
+
+fn in_groups(path: &str, groups: &[&str]) -> StoreFile {
+    StoreFile {
+        groups: groups.iter().map(|group| (*group).to_owned()).collect(),
+        ..stored(path)
+    }
+}
+
+/// Embedded files in a shared file (spec 6.8): each file group has a directory of its own, which a key opens when
+/// the group is everyone's, is one of the partitions it was granted, or is one of the file groups it was granted.
+#[test]
+fn embedded_files_in_a_shared_file_are_seen_by_their_groups() {
+    let owner = jazmin::generate_key().unwrap();
+    let key = || jazmin::generate_access_key(&owner).unwrap();
+    let (bob, sally, every_row, every_file, nothing, kenya) = (key(), key(), key(), key(), key(), key());
+    let options = WriteOptions {
+        chunk_rows: 4,
+        key: Some(owner.clone()),
+        package: Some(Package {
+            entry: Some("index.html".into()),
+            title: Some("Shared".into()),
+            ..Package::default()
+        }),
+        access: Some(Access {
+            partition_by: Some("country".into()),
+            column_groups: Vec::new(),
+            grants: vec![
+                Grant {
+                    files: Some(named(&["template", "template"])),
+                    ..grant(&bob, named(&["ZA"]), Granted::All)
+                },
+                grant(&sally, named(&["BW", "NA"]), Granted::All),
+                grant(&every_row, Granted::All, Granted::All),
+                Grant {
+                    files: Some(Granted::All),
+                    ..grant(&every_file, named(&[]), Granted::All)
+                },
+                Grant {
+                    files: Some(named(&[])),
+                    ..grant(&nothing, named(&[]), Granted::All)
+                },
+                // A partition the file has not: the key that was granted it sees its files all the same.
+                grant(&kenya, named(&["KE"]), Granted::All),
+            ],
+        }),
+        ..WriteOptions::default()
+    };
+    let columns = vec![column("id", Type::Int, false), column("country", Type::String, false)];
+    let mut out = Vec::new();
+    let mut writer = Writer::new(&mut out, columns, &options).unwrap();
+    let big = pattern();
+    let logo = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+    writer.add_file(&stored("index.html"), b"<h1>Shared</h1>").unwrap();
+    writer.add_file(&in_groups("docs/za.bin", &["ZA"]), &big).unwrap();
+    for i in 0..30 {
+        writer.write_row(vec![Value::Int(i), text(["ZA", "BW"][(i % 2) as usize])]).unwrap();
+    }
+    // The same bytes for other groups are stored once; what viewers may do is kept in each group's directory.
+    let no_save = StoreFile {
+        actions: vec![("save".into(), false)],
+        ..in_groups("docs/shared.bin", &["NA", "BW", "NA"])
+    };
+    writer.add_file(&no_save, &big).unwrap();
+    writer.add_file(&in_groups("img/logo.svg", &["template"]), logo).unwrap();
+    writer.add_file(&in_groups("board/minutes.txt", &["board"]), b"minutes").unwrap();
+    writer.add_file(&in_groups("ke/note.txt", &["KE"]), b"habari").unwrap();
+    writer.add_file(&in_groups("both.txt", &["ZA", "*"]), b"both").unwrap();
+    writer.add_file(&stored("empty.txt"), b"").unwrap();
+    writer.finish().unwrap();
+    let bytes = out;
+
+    let content = |path: &str| -> Vec<u8> {
+        match path {
+            "index.html" => b"<h1>Shared</h1>".to_vec(),
+            "docs/za.bin" | "docs/shared.bin" => big.clone(),
+            "img/logo.svg" => logo.to_vec(),
+            "board/minutes.txt" => b"minutes".to_vec(),
+            "ke/note.txt" => b"habari".to_vec(),
+            "both.txt" => b"both".to_vec(),
+            _ => Vec::new(),
+        }
+    };
+    let everything = [
+        "board/minutes.txt",
+        "both.txt",
+        "docs/shared.bin",
+        "docs/za.bin",
+        "empty.txt",
+        "img/logo.svg",
+        "index.html",
+        "ke/note.txt",
+    ];
+    let views: [(&str, &String, &[&str], u64); 7] = [
+        ("owner", &owner, &everything, 30),
+        ("bob", &bob, &["both.txt", "docs/za.bin", "empty.txt", "img/logo.svg", "index.html"], 15),
+        ("sally", &sally, &["both.txt", "docs/shared.bin", "empty.txt", "index.html"], 15),
+        // Every partition the file has: ZA and BW, and so neither the template nor what is Kenya's.
+        (
+            "every row",
+            &every_row,
+            &["both.txt", "docs/shared.bin", "docs/za.bin", "empty.txt", "index.html"],
+            30,
+        ),
+        ("every file", &every_file, &everything, 0),
+        ("nothing", &nothing, &["both.txt", "empty.txt", "index.html"], 0),
+        ("kenya", &kenya, &["both.txt", "empty.txt", "index.html", "ke/note.txt"], 0),
+    ];
+    for (who, key, paths, rows) in views {
+        let reader = opened(&bytes, OpenOptions::key(key.clone())).unwrap_or_else(|error| panic!("{who}: {error}"));
+        let files = reader.files().unwrap();
+        assert_eq!(files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), paths, "{who}");
+        for file in &files {
+            let expected = content(&file.path);
+            assert_eq!(file.size, expected.len() as u64, "{who} {}", file.path);
+            assert_eq!(file.sha256, sha256_hex(&expected), "{who} {}", file.path);
+            assert_eq!(reader.read_file(&file.path).unwrap(), expected, "{who} {}", file.path);
+            let actions = if file.path == "docs/shared.bin" { r#"{"save":false}"# } else { "{}" };
+            assert_eq!(file.actions.to_string(), actions, "{who} {}", file.path);
+            assert_eq!(file.media_type == "image/svg+xml", file.path == "img/logo.svg");
+        }
+        for hidden in everything.iter().filter(|path| !paths.contains(path)) {
+            let error = error_of(reader.read_file(hidden), who);
+            assert!(matches!(&error, Error::Validation(why) if why.contains("visible")), "{who} {hidden}: {error}");
+        }
+        if paths.contains(&"docs/za.bin") {
+            assert_eq!(reader.read_file_range("docs/za.bin", 262_100, Some(262_200)).unwrap(), big[262_100..262_200]);
+        }
+        assert_eq!(reader.package().unwrap().unwrap().to_string(), r#"{"entry":"index.html","title":"Shared"}"#);
+        assert_eq!(reader.table(None).unwrap().row_count(), rows, "{who}");
+    }
+    let reader = opened(&bytes, OpenOptions::key(owner.clone())).unwrap();
+    let verified = reader.verify().unwrap();
+    assert_eq!(verified.checked_by, CheckedBy::Signature);
+    assert_eq!(verified.unused_bytes, 0);
+    // The 600,000 bytes are in the file once; nothing of a file is in the clear, nor a path, nor a group's name.
+    assert!(bytes.len() < 700_000, "{} bytes", bytes.len());
+    for clear in [&b"<h1>Shared</h1>"[..], b"index.html", b"template", b"board", b"minutes", &big[1000..1040]] {
+        assert!(!has(&bytes, clear));
+    }
+    // A changed byte in a block of a file is found by the key that reads it.
+    let mut changed = bytes.clone();
+    let at = changed.len() / 2;
+    changed[at] ^= 1;
+    let reader = opened(&changed, OpenOptions::key(bob.clone())).unwrap();
+    assert!(reader.read_file("docs/za.bin").is_err());
+}
+
+/// A shared file with settings and no files, with files and no grants, and with files no key was given.
+#[test]
+fn a_shared_file_with_settings_or_files_alone() {
+    let owner = jazmin::generate_key().unwrap();
+    let holder = jazmin::generate_access_key(&owner).unwrap();
+    let options = |package: Option<Package>, grants: Vec<Grant>| WriteOptions {
+        key: Some(owner.clone()),
+        package,
+        access: Some(Access {
+            partition_by: None,
+            column_groups: Vec::new(),
+            grants,
+        }),
+        ..WriteOptions::default()
+    };
+    let columns = || vec![column("id", Type::Int, false)];
+    let title = Package {
+        title: Some("Only a title".into()),
+        ..Package::default()
+    };
+    let bytes = write(
+        &columns(),
+        &[vec![Value::Int(1)]],
+        &options(Some(title), vec![grant(&holder, Granted::All, Granted::All)]),
+    );
+    for key in [&owner, &holder] {
+        let reader = opened(&bytes, OpenOptions::key(key.clone())).unwrap();
+        assert!(reader.files().unwrap().is_empty());
+        assert_eq!(reader.package().unwrap().unwrap().to_string(), r#"{"title":"Only a title"}"#);
+        assert_eq!(all_rows(&reader), [vec![Value::Int(1)]]);
+    }
+    // No grants: the owner reads the files. A group no key was given: only the owner reads its file.
+    for grants in [Vec::new(), vec![grant(&holder, Granted::All, Granted::All)]] {
+        let granted = !grants.is_empty();
+        let mut out = Vec::new();
+        let mut writer = Writer::new(&mut out, columns(), &options(None, grants)).unwrap();
+        writer.add_file(&in_groups("a.txt", &["board"]), b"a").unwrap();
+        writer.finish().unwrap();
+        let reader = opened(&out, OpenOptions::key(owner.clone())).unwrap();
+        assert_eq!(reader.read_file("a.txt").unwrap(), b"a");
+        assert_eq!(reader.package().unwrap(), None);
+        assert_eq!(reader.verify().unwrap().unused_bytes, 0);
+        if granted {
+            let reader = opened(&out, OpenOptions::key(holder.clone())).unwrap();
+            assert!(reader.files().unwrap().is_empty());
+        }
+    }
+    // A settings entry must be stored, in a shared file as in any other.
+    let entry = Package {
+        entry: Some("index.html".into()),
+        ..Package::default()
+    };
+    let mut out = Vec::new();
+    let writer = Writer::new(&mut out, columns(), &options(Some(entry), Vec::new())).unwrap();
+    let error = error_of(writer.finish(), "an entry that is not stored");
+    assert!(matches!(&error, Error::Validation(why) if why.contains("package.entry")), "{error}");
+}
+
+/// `rust-files-access.jzm` is `js-files-access.jzm` as this writer writes it: the files of the fixtures, each in
+/// its groups, and the fixture grants with the file group `template` for Bob. Each key reads of it what it reads
+/// of the JavaScript writer's file. Written again with `JAZMIN_WRITE_FIXTURES=1`; the other libraries read it.
+#[test]
+fn the_shared_fixture_with_embedded_files_that_the_other_libraries_read() {
+    let other = std::fs::read(fixture("js-files-access.jzm")).unwrap();
+    let source = opened(&other, OpenOptions::key(test_secret("key"))).unwrap();
+    let table = source.table(None).unwrap();
+    let rows = table.rows(&Query::default()).unwrap().rows;
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        let mut grants = fixture_grants();
+        grants[0].files = Some(named(&["template"]));
+        let options = WriteOptions {
+            chunk_rows: 64,
+            metadata: Some(source.metadata().clone()),
+            indexes: table.indexes(),
+            key: Some(test_secret("key")),
+            package: Some(Package {
+                entry: Some("index.html".into()),
+                title: Some("Interop".into()),
+                ..Package::default()
+            }),
+            access: Some(Access {
+                partition_by: Some("country".into()),
+                column_groups: vec![group("pii", &["balance", "blob"])],
+                grants,
+            }),
+            ..WriteOptions::default()
+        };
+        let mut out = Vec::new();
+        let mut writer = Writer::new(&mut out, table.columns().to_vec(), &options).unwrap();
+        // The files of the JavaScript fixtures (js/test/fixture-helpers.js, fixtureFiles).
+        writer.add_file(&stored("index.html"), b"<h1>JAZMIN interop</h1>").unwrap();
+        writer.add_file(&in_groups("docs/za.bin", &["ZA"]), &pattern()).unwrap();
+        writer.add_file(&in_groups("docs/shared.bin", &["BW", "NA"]), &pattern()).unwrap();
+        writer
+            .add_file(&in_groups("img/logo.svg", &["template"]), b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+            .unwrap();
+        writer.add_file(&stored("empty.txt"), b"").unwrap();
+        for row in &rows {
+            writer.write_row(row.clone()).unwrap();
+        }
+        writer.finish().unwrap();
+        std::fs::write(fixture("rust-files-access.jzm"), out).unwrap();
+    }
+    let bytes = std::fs::read(fixture("rust-files-access.jzm")).unwrap();
+    let tokens = Json::parse(&std::fs::read_to_string(fixture("../conformance/unlock-tokens.json")).unwrap()).unwrap();
+    let theirs = tokens
+        .get("js-files-access.jzm")
+        .and_then(|file| file.get("carol"))
+        .and_then(Json::as_str)
+        .unwrap();
+    let with = |name: &str, token: &str| OpenOptions {
+        unlock_token: (name == "carol").then(|| token.to_owned()),
+        ..OpenOptions::key(test_secret(name))
+    };
+    let mut seen = Vec::new();
+    for name in ["key", "bob", "sally", "carol", "erin"] {
+        let reader = opened(&bytes, with(name, CAROL_TOKEN)).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let expected = opened(&other, with(name, theirs)).unwrap();
+        assert_eq!(reader.files().unwrap(), expected.files().unwrap(), "{name}");
+        for file in reader.files().unwrap() {
+            assert_eq!(
+                reader.read_file(&file.path).unwrap(),
+                expected.read_file(&file.path).unwrap(),
+                "{name} {}",
+                file.path
+            );
+        }
+        assert_eq!(reader.package().unwrap(), expected.package().unwrap(), "{name}");
+        assert_eq!(all_rows(&reader), all_rows(&expected), "{name}");
+        seen.push(reader.files().unwrap().len());
+    }
+    assert_eq!(seen, [5, 4, 3, 4, 4]);
+    let owner = opened(&bytes, OpenOptions::key(test_secret("key"))).unwrap();
+    let verified = owner.verify().unwrap();
+    assert_eq!((verified.checked_by, verified.unused_bytes), (CheckedBy::Signature, 0));
+    assert_eq!(owner.table(None).unwrap().indexes(), table.indexes());
+    assert_eq!(owner.metadata(), source.metadata());
+}
+
+/// A small shared file of people and countries with saved shapes: `secret` is in the column group `hidden`.
+fn shared_with_shapes(shapes: Vec<SaveShape>, owner: &str, grants: Vec<Grant>, countries: &[&str]) -> jazmin::Result<Vec<u8>> {
+    let table = |name: &str, columns: Vec<Column>, groups: Vec<ColumnGroup>| WriteTable {
+        name: name.into(),
+        columns,
+        partition_by: Some("country".into()),
+        column_groups: groups,
+        ..WriteTable::default()
+    };
+    let people = vec![
+        column("id", Type::Int, false),
+        column("country", Type::String, false),
+        column("secret", Type::Int, true),
+    ];
+    let tables = vec![
+        table("people", people, vec![group("hidden", &["secret"])]),
+        table(
+            "countries",
+            vec![column("country", Type::String, false), column("people", Type::Int, false)],
+            Vec::new(),
+        ),
+    ];
+    let options = WriteOptions {
+        shapes,
+        key: Some(owner.to_owned()),
+        access: Some(Access {
+            partition_by: None,
+            column_groups: Vec::new(),
+            grants,
+        }),
+        ..WriteOptions::default()
+    };
+    let mut writer = Writer::with_tables(Vec::new(), tables, &options)?;
+    for (id, country) in countries.iter().enumerate() {
+        writer.write_row(vec![Value::Int(id as i64 + 1), text(country), Value::Int(id as i64 * 10)])?;
+    }
+    writer.start_table("countries")?;
+    for country in ["BW", "ZA"].iter().filter(|country| countries.contains(country)) {
+        let people = countries.iter().filter(|other| other == &country).count();
+        writer.write_row(vec![text(country), Value::Int(people as i64)])?;
+    }
+    writer.finish()
+}
+
+/// Saved shapes in a shared file (spec 6.8, 10.4): a key lists the shapes of the file groups it sees, and runs
+/// them over the rows it reads.
+#[test]
+fn saved_shapes_in_a_shared_file_are_listed_by_their_groups() {
+    let owner = jazmin::generate_key().unwrap();
+    let key = || jazmin::generate_access_key(&owner).unwrap();
+    let (south, finance, every_row) = (key(), key(), key());
+    let grants = vec![
+        grant(&south, named(&["ZA"]), named(&["*"])),
+        Grant {
+            files: Some(named(&["finance"])),
+            ..grant(&finance, named(&["BW"]), Granted::All)
+        },
+        grant(&every_row, Granted::All, named(&["*", "hidden"])),
+    ];
+    let shapes = vec![
+        SaveShape {
+            default: true,
+            description: Some("Everyone's".into()),
+            ..save("Ids", r#"{"$rows":"id"}"#)
+        },
+        SaveShape {
+            groups: vec!["finance".into()],
+            default: true,
+            ..save("Secrets", r#"{"$rows":{"id":"id","secret":"secret"}}"#)
+        },
+        SaveShape {
+            groups: vec!["ZA".into(), "BW".into()],
+            table: Some("countries".into()),
+            ..save("Countries", r#"{"$rows":{"code":"country","people":"people"}}"#)
+        },
+        SaveShape {
+            groups: vec!["BW".into()],
+            ..save(
+                "With country",
+                r#"{"$rows":{"id":"id","in":{"$from":"countries","$on":{"country":"country"},"$one":"people"}}}"#,
+            )
+        },
+    ];
+    let bytes = shared_with_shapes(shapes, &owner, grants, &["ZA", "BW", "ZA"]).unwrap();
+    // Who, with which key, and each shape it lists with what the shape gives.
+    type View<'a> = (&'a str, &'a String, &'a [(&'a str, &'a str)]);
+    let views: [View; 4] = [
+        (
+            "owner",
+            &owner,
+            &[
+                ("Countries", r#"[{"code":"BW","people":1},{"code":"ZA","people":2}]"#),
+                ("Ids", "[1,2,3]"),
+                ("Secrets", r#"[{"id":1,"secret":0},{"id":2,"secret":10},{"id":3,"secret":20}]"#),
+                ("With country", r#"[{"id":1,"in":2},{"id":2,"in":1},{"id":3,"in":2}]"#),
+            ],
+        ),
+        ("south", &south, &[("Countries", r#"[{"code":"ZA","people":2}]"#), ("Ids", "[1,3]")]),
+        (
+            "finance",
+            &finance,
+            &[
+                ("Countries", r#"[{"code":"BW","people":1}]"#),
+                ("Ids", "[2]"),
+                ("Secrets", r#"[{"id":2,"secret":10}]"#),
+                ("With country", r#"[{"id":2,"in":1}]"#),
+            ],
+        ),
+        (
+            "every row",
+            &every_row,
+            &[
+                ("Countries", r#"[{"code":"BW","people":1},{"code":"ZA","people":2}]"#),
+                ("Ids", "[1,2,3]"),
+                ("With country", r#"[{"id":1,"in":2},{"id":2,"in":1},{"id":3,"in":2}]"#),
+            ],
+        ),
+    ];
+    for (who, key, expected) in views {
+        let reader = opened(&bytes, OpenOptions::key(key.clone())).unwrap_or_else(|error| panic!("{who}: {error}"));
+        let shapes = reader.shapes().unwrap();
+        assert_eq!(
+            shapes.iter().map(|shape| shape.name.as_str()).collect::<Vec<_>>(),
+            expected.iter().map(|e| e.0).collect::<Vec<_>>(),
+            "{who}"
+        );
+        for (name, json) in expected {
+            assert_eq!(reader.saved_shape_json(name, &ShapeOptions::default()).unwrap(), *json, "{who} {name}");
+        }
+        let ids = shapes.iter().find(|shape| shape.name == "Ids").unwrap();
+        assert_eq!((ids.description.as_deref(), ids.default), (Some("Everyone's"), true), "{who}");
+        assert!(reader.files().unwrap().is_empty(), "{who}");
+    }
+    let reader = opened(&bytes, OpenOptions::key(owner.clone())).unwrap();
+    let verified = reader.verify().unwrap();
+    assert_eq!((verified.checked_by, verified.unused_bytes), (CheckedBy::Signature, 0));
+    assert!(!has(&bytes, b"finance") && !has(&bytes, b"Secrets") && !has(&bytes, b"$rows"));
+}
+
+/// Every key that sees a saved shape must see every column the shape uses (its text names them): a shape that
+/// does not fit a key that sees it is refused, and the refusal names the shape, the key and how the key sees it.
+#[test]
+fn a_saved_shape_that_a_key_sees_and_cannot_run_is_refused() {
+    let owner = jazmin::generate_key().unwrap();
+    let holder = jazmin::generate_access_key(&owner).unwrap();
+    let secret = |groups: &[&str]| SaveShape {
+        groups: groups.iter().map(|group| (*group).to_owned()).collect(),
+        ..save("Secrets", r#"{"$rows":{"id":"id","secret":"secret"}}"#)
+    };
+    let narrow = |rows: Granted, files: Option<Granted>| Grant {
+        label: Some("Thandi".into()),
+        files,
+        ..grant(&holder, rows, named(&["*"]))
+    };
+    let refused = |shape: SaveShape, grant: Grant, countries: &[&str], how: &str| {
+        let error = error_of(shared_with_shapes(vec![shape], &owner, vec![grant], countries), how);
+        let Error::Validation(why) = &error else { panic!("{how}: {error}") };
+        assert!(why.starts_with("Saved shape 'Secrets' doesn't fit access key "), "{why}");
+        assert!(why.contains(&format!("(Thandi), which sees it ({how}): ")), "{why}");
+        assert!(why.contains("secret"), "{why}");
+        assert!(!why.contains("jza1-"), "{why}");
+    };
+    // For everyone; for a file group the key was granted, by name and with every file group; for a partition it
+    // was granted, in the file or not; and for a partition the file has, when the key was granted every partition.
+    refused(secret(&[]), narrow(named(&[]), None), &["ZA"], "a shape for everyone");
+    refused(
+        secret(&["finance"]),
+        narrow(named(&[]), Some(named(&["finance"]))),
+        &["ZA"],
+        "file group 'finance'",
+    );
+    refused(secret(&["finance"]), narrow(named(&[]), Some(Granted::All)), &["ZA"], "file group 'finance'");
+    refused(secret(&["audit", "ZA"]), narrow(named(&["ZA"]), None), &["ZA"], "file group 'ZA'");
+    refused(secret(&["KE"]), narrow(named(&["KE"]), None), &["ZA"], "file group 'KE'");
+    refused(secret(&["ZA"]), narrow(Granted::All, None), &["BW", "ZA"], "file group 'ZA'");
+    // What is known before any row is refused before anything is written.
+    let options = WriteOptions {
+        shapes: vec![secret(&[])],
+        key: Some(owner.clone()),
+        access: Some(Access {
+            partition_by: None,
+            column_groups: vec![group("hidden", &["secret"])],
+            grants: vec![narrow(named(&[]), None)],
+        }),
+        ..WriteOptions::default()
+    };
+    let columns = vec![column("id", Type::Int, false), column("secret", Type::Int, true)];
+    let mut out = Vec::new();
+    assert!(Writer::new(&mut out, columns, &options).is_err());
+    assert!(out.is_empty());
+
+    // A key that does not see the shape is no reason to refuse it; nor is one that sees its columns.
+    let fits = |shape: SaveShape, grant: Grant, countries: &[&str], lists: bool| {
+        let bytes = shared_with_shapes(vec![shape], &owner, vec![grant], countries).unwrap();
+        let reader = opened(&bytes, OpenOptions::key(holder.clone())).unwrap();
+        assert_eq!(reader.shapes().unwrap().len(), usize::from(lists));
+    };
+    fits(secret(&["finance"]), narrow(named(&["ZA"]), None), &["ZA"], false);
+    fits(secret(&["finance"]), narrow(named(&["ZA"]), Some(named(&["audit"]))), &["ZA"], false);
+    // Every partition, and the shape is for one the file has not.
+    fits(secret(&["ZA"]), narrow(Granted::All, None), &["BW"], false);
+    let wide = Grant {
+        files: Some(named(&["finance"])),
+        ..grant(&holder, named(&["ZA"]), Granted::All)
+    };
+    fits(secret(&["finance"]), wide, &["ZA"], true);
+    // A grant whose time has passed when the file is written is left out, and so is not looked at.
+    let passed = Grant {
+        expires: Some(1000),
+        ..narrow(named(&[]), None)
+    };
+    assert!(shared_with_shapes(vec![secret(&[])], &owner, vec![passed], &["ZA"]).is_ok());
+}
+
+/// `rust-shapes-access.jzm` is `js-shapes-access.jzm` as this writer writes it: the tables fixture shared with the
+/// fixture grants, Sally's key also seeing the file group `finance`, with the saved shapes of `saved-shapes.json`.
+/// Written again with `JAZMIN_WRITE_FIXTURES=1`; the other libraries read it.
+#[test]
+fn the_shared_fixture_with_saved_shapes_that_the_other_libraries_read() {
+    let other = std::fs::read(fixture("js-shapes-access.jzm")).unwrap();
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        let (mut tables, rows, metadata) = tables_fixture();
+        for table in &mut tables {
+            table.partition_by = Some("country".into());
+        }
+        tables[0].column_groups = vec![group("pii", &["balance", "blob"])];
+        let given = Json::parse(&std::fs::read_to_string(fixture("saved-shapes.json")).unwrap()).unwrap();
+        let text = |shape: &Json, name: &str| shape.get(name).and_then(Json::as_str).map(str::to_owned);
+        let shapes = given.get("shapes").and_then(Json::as_array).unwrap().iter();
+        let shapes = shapes.map(|shape| SaveShape {
+            description: text(shape, "description"),
+            default: shape.get("default").and_then(Json::as_bool).unwrap_or(false),
+            table: text(shape, "table"),
+            groups: shape
+                .get("groups")
+                .and_then(Json::as_array)
+                .unwrap_or_default()
+                .iter()
+                .map(|group| group.as_str().unwrap().to_owned())
+                .collect(),
+            ..SaveShape::new(&text(shape, "name").unwrap(), shape.get("shape").unwrap().clone())
+        });
+        let mut grants = fixture_grants();
+        grants[1].files = Some(named(&["finance"]));
+        let options = WriteOptions {
+            chunk_rows: 64,
+            metadata: Some(metadata),
+            key: Some(test_secret("key")),
+            shapes: shapes.collect(),
+            access: Some(Access {
+                partition_by: None,
+                column_groups: Vec::new(),
+                grants,
+            }),
+            ..WriteOptions::default()
+        };
+        let mut writer = Writer::with_tables(Vec::new(), tables.clone(), &options).unwrap();
+        for (n, table) in rows.iter().enumerate() {
+            if n > 0 {
+                writer.start_table(&tables[n].name).unwrap();
+            }
+            for row in table {
+                writer.write_row(row.clone()).unwrap();
+            }
+        }
+        std::fs::write(fixture("rust-shapes-access.jzm"), writer.finish().unwrap()).unwrap();
+    }
+    let bytes = std::fs::read(fixture("rust-shapes-access.jzm")).unwrap();
+    let tokens = Json::parse(&std::fs::read_to_string(fixture("../conformance/unlock-tokens.json")).unwrap()).unwrap();
+    let theirs = tokens
+        .get("js-shapes-access.jzm")
+        .and_then(|file| file.get("carol"))
+        .and_then(Json::as_str)
+        .unwrap();
+    let with = |name: &str, token: &str| OpenOptions {
+        unlock_token: (name == "carol").then(|| token.to_owned()),
+        ..OpenOptions::key(test_secret(name))
+    };
+    let mut seen = Vec::new();
+    for name in ["key", "bob", "sally", "carol", "erin"] {
+        let reader = opened(&bytes, with(name, CAROL_TOKEN)).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let expected = opened(&other, with(name, theirs)).unwrap();
+        assert_eq!(reader.shapes().unwrap(), expected.shapes().unwrap(), "{name}");
+        for shape in reader.shapes().unwrap() {
+            let run = |reader: &Reader| reader.saved_shape_json(&shape.name, &ShapeOptions::default()).unwrap();
+            assert_eq!(run(&reader), run(&expected), "{name} {}", shape.name);
+        }
+        assert_eq!(reader.tables(), expected.tables(), "{name}");
+        assert_eq!(reader.metadata(), expected.metadata(), "{name}");
+        seen.push(reader.shapes().unwrap().len());
+    }
+    assert_eq!(seen, [5, 4, 4, 4, 4]);
+    let owner = opened(&bytes, OpenOptions::key(test_secret("key"))).unwrap();
+    let verified = owner.verify().unwrap();
+    assert_eq!((verified.checked_by, verified.unused_bytes), (CheckedBy::Signature, 0));
 }
