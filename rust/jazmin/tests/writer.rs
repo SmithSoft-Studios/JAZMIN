@@ -3201,6 +3201,7 @@ fn a_file_is_stored_from_a_source_that_is_read_twice() {
         inner: std::io::Cursor<Vec<u8>>,
         rewinds: u32,
         change_on: u32,
+        change: &'static str,
     }
     impl std::io::Read for Changing {
         fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
@@ -3214,34 +3215,44 @@ fn a_file_is_stored_from_a_source_that_is_read_twice() {
             if to == std::io::SeekFrom::Start(0) {
                 self.rewinds += 1;
                 if self.rewinds == self.change_on {
-                    self.inner.get_mut()[300_000] ^= 1;
+                    match self.change {
+                        "a byte" => self.inner.get_mut()[300_000] ^= 1,
+                        "longer" => self.inner.get_mut().push(1),
+                        "a block longer" => self.inner.get_mut().extend_from_slice(&[1u8; 262_144]),
+                        "shorter" => self.inner.get_mut().truncate(599_999),
+                        "a block shorter" => self.inner.get_mut().truncate(262_144),
+                        _ => self.inner.get_mut().clear(),
+                    }
                 }
             }
             self.inner.seek(to)
         }
     }
     let big = pattern();
-    let source = |change_on| Changing {
+    let source = |change_on, change| Changing {
         inner: std::io::Cursor::new(big.clone()),
         rewinds: 0,
         change_on,
+        change,
     };
     let mut out = Vec::new();
     let mut writer = Writer::new(&mut out, vec![column("id", Type::Int, false)], &WriteOptions::default()).unwrap();
-    writer.add_file_from(&stored("big.bin"), &mut source(0)).unwrap();
+    writer.add_file_from(&stored("big.bin"), &mut source(0, "")).unwrap();
     writer.finish().unwrap();
     let reader = Reader::open(out).unwrap();
     assert_eq!(reader.read_file("big.bin").unwrap(), big);
     assert_eq!(reader.files().unwrap()[0].sha256, sha256_hex(&big));
 
-    let mut out = Vec::new();
-    let mut writer = Writer::new(&mut out, vec![column("id", Type::Int, false)], &WriteOptions::default()).unwrap();
-    let error = error_of(writer.add_file_from(&stored("big.bin"), &mut source(2)), "a source that changed");
-    assert!(
-        matches!(&error, Error::Validation(message) if message.contains("big.bin") && message.contains("changed")),
-        "{error:?}"
-    );
-    assert!(matches!(writer.finish(), Err(Error::Validation(_))));
+    for change in ["a byte", "longer", "a block longer", "shorter", "a block shorter", "empty"] {
+        let mut out = Vec::new();
+        let mut writer = Writer::new(&mut out, vec![column("id", Type::Int, false)], &WriteOptions::default()).unwrap();
+        let error = error_of(writer.add_file_from(&stored("big.bin"), &mut source(2, change)), change);
+        assert!(
+            matches!(&error, Error::Validation(message) if message.contains("big.bin") && message.contains("changed")),
+            "{change}: {error:?}"
+        );
+        assert!(matches!(writer.finish(), Err(Error::Validation(_))), "{change}");
+    }
 }
 
 /// What cannot be stored is refused and says why, and a refusal leaves the writer as it was.

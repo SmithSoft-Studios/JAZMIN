@@ -75,6 +75,19 @@ its releases are under "Python package" headings.
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
   is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
   Python release yet. No file-format change.
+- **Rust core: embedded files are written** (#337; spec 6.8), in files with no key, with a key and with a
+  password. `Writer::add_file` stores bytes under a path, and `Writer::add_file_from` reads a source (a file on
+  disk) twice, for its SHA-256 and then for its blocks, with one block of 256 KiB in memory. `StoreFile` gives
+  the path, the media type (else from the extension), the groups and the actions; `WriteOptions.package`
+  (`Package`) the page that opens first and a title. The same bytes are stored once; with a key each content
+  has a random key of its own, and the files' directory is encrypted with the keyring's secret for files.
+  `spec/fixtures/rust-files-key.jzm` holds the files and settings of `js-files-key.jzm`: the JavaScript, browser
+  and .NET tests read it, and the suite's cases on embedded files in a file with a key include it in all four
+  implementations (710 cases, as before). CI writes it again in each run. Measured: a file of
+  300 MB of random bytes stored from disk in 4.5 to 4.7 s with 5.7 to 6.0 MB of memory at the most, with a key
+  and without; 200,000 rows with no files in 269 to 274 ms and 6.6 to 6.8 MB. Not written yet (TASKS
+  H-47): the other document settings, saved shapes, locks, and embedded files in shared files. Not in the
+  Python package yet. No file-format change.
 - **Python package: keys that expire and online keys are written** (#337; spec 7.7). A grant of `access` takes
   `"expires"` (a datetime with a time zone; microseconds are left off) and `"unlock_token"` (`jzu1-...`, from the
   new `jazmin.generate_unlock_token()`), which the core writes. A file written with the four grants of

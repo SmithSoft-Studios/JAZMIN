@@ -7,7 +7,8 @@ for tables of data. This crate is the shared core for the languages that come af
 **Version 0.1 reads files with no key, files encrypted with a key or a password, and files shared with access
 keys.** It writes files with no key, files encrypted with a key or a password, and files shared with access
 keys, keys that expire and online keys among them: one table or several, lists and objects, indexes and a sort
-order ([Writing](#writing)); masked columns, embedded files, appends and changes are not written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
+order, and embedded files in files that are not shared ([Writing](#writing)); masked columns, embedded files in
+shared files, appends and changes are not written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
 placeholder that holds the name.
 
 ## What it passes
@@ -367,12 +368,46 @@ Not written yet (TASKS H-46): masked columns (7.6.8), what a key
 may change and send back (7.8, 7.9), embedded files and their locks, appends, and the owner's chunk map (7.6.5:
 without it the owner's lookups read every partition's chunk directory, as with any file that has none).
 
-Not yet: text orders that ignore case or read numbers (`sort`), links between tables, embedded files, appends
-and changes.
+**Embedded files** (spec 6.8): a file may store other files, such as a page, its styles, images and documents,
+in a file with no key, with a key or with a password.
+
+```rust
+use jazmin::{Package, StoreFile};
+
+let options = WriteOptions {
+    package: Some(Package { entry: Some("index.html".into()), title: Some("Report".into()) }),
+    ..WriteOptions::default()
+};
+let mut writer = Writer::new(file, columns, &options)?;
+writer.add_file(&StoreFile { path: "index.html".into(), ..StoreFile::default() }, b"<h1>Report</h1>")?;
+// A file on disk is read from, a block at a time: it is never whole in memory.
+let logo = StoreFile { path: "img/logo.png".into(), actions: vec![("save".into(), false)], ..StoreFile::default() };
+writer.add_file_from(&logo, &mut std::fs::File::open("logo.png")?)?;
+```
+
+- `add_file` and `add_file_from` may be called at any time before `finish`, between rows too. A path is 1 to
+  1024 characters, relative, with `/` between its parts and no empty part, `.`, `..` or backslash, and is
+  stored once. The type is the one given, or from the path's extension (`application/octet-stream` when it is
+  not known).
+- **The same bytes are stored once**, under however many paths. For that a source is read twice: once for its
+  SHA-256, once for its blocks of 256 KiB, one in memory at a time. A source that does not give the same bytes
+  both times is refused, and the file being written is then of no use.
+- With a key or a password each content is encrypted with a random key of its own, which is in the files'
+  directory, itself encrypted; nothing of a stored file or of its path is in the clear.
+- `actions` says what viewers may do with a file (`open`, `save`, `print`, `pdf`, `image`, `list`): they steer
+  viewers, and do not stop whoever opens the file from reading it. `groups` names who may see it (everyone
+  when empty). `Package` gives the page that opens first, which must be a stored file (checked by `finish`),
+  and a title.
+- Not yet (TASKS H-47): the other settings of a document (the origins it may contact, WebAssembly, page
+  settings for PDFs, pages, its own files, what it may change), saved export shapes, locks, and embedded files
+  in a file shared with access keys, which is refused.
+
+Not yet: text orders that ignore case or read numbers (`sort`), links between tables, appends and changes.
 The JavaScript and .NET libraries read what it writes, and use its indexes: `spec/fixtures/rust-plain.jzm` (with the
 indexes of `js-plain.jzm`), `rust-tables.jzm` (two tables), `rust-nested.jzm` (lists and objects), `rust-key.jzm`
-and `rust-password.jzm` (the test key and test password of `keys.json`), and `rust-access.jzm` (shared with the
-four test access keys: Carol's an online key that expires, Erin's one that expires) are written by this
+and `rust-password.jzm` (the test key and test password of `keys.json`), `rust-access.jzm` (shared with the
+four test access keys: Carol's an online key that expires, Erin's one that expires) and `rust-files-key.jzm`
+(the embedded files and settings of `js-files-key.jzm`) are written by this
 crate's tests (`JAZMIN_WRITE_FIXTURES=1 cargo test --test writer`) and read by theirs, and by the conformance
 suite in all four.
 

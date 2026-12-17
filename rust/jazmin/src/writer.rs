@@ -2596,6 +2596,86 @@ fn type_id(column_type: Type) -> u64 {
 mod tests {
     use super::*;
 
+    /// What a writer keeps of the files it stores (spec 6.8): each content once, with a random key of its own in a
+    /// file with a key, and none in a file without; the next content id; a file's type and groups in their
+    /// standard form.
+    #[test]
+    fn what_is_kept_of_stored_files() {
+        let columns = vec![Column {
+            name: "id".into(),
+            column_type: Type::Int,
+            nullable: false,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        }];
+        let file = |path: &str| StoreFile {
+            path: path.into(),
+            ..StoreFile::default()
+        };
+        let options = WriteOptions {
+            key: Some(keys::generate_key().unwrap()),
+            ..WriteOptions::default()
+        };
+        let stored = |options: &WriteOptions| {
+            let mut writer = Writer::new(Vec::new(), columns.clone(), options).unwrap();
+            writer.add_file(&file("a.bin"), b"one").unwrap();
+            writer.add_file(&file("b.bin"), b"two").unwrap();
+            writer.add_file(&file("c.bin"), b"one").unwrap();
+            writer
+        };
+        let (mut one, two) = (stored(&options), stored(&options));
+        assert_eq!(one.stored.contents.len(), 2);
+        assert_eq!(one.stored.entries.iter().map(|entry| entry.content).collect::<Vec<_>>(), [0, 1, 0]);
+        let keys_of = |writer: &Writer<Vec<u8>>| -> Vec<Vec<u8>> {
+            let key = |content: &StoredContent| content.key.as_ref().unwrap().bytes().to_vec();
+            writer.stored.contents.iter().map(key).collect()
+        };
+        let all = [keys_of(&one), keys_of(&two)].concat();
+        for (i, a) in all.iter().enumerate() {
+            assert!(a.iter().any(|b| *b != a[0]), "a key of one byte");
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        // No secret for the files until the directory is written; then one, and the next content id is 2.
+        assert!(one.sealing.as_ref().unwrap().files.is_none());
+        let member = one.files_member().unwrap().unwrap();
+        assert!(member.0.ends_with(&[0x10, 2]), "{:?}", &member.0[member.0.len() - 4..]);
+        let files = one.sealing.as_ref().unwrap().files.as_ref().unwrap().bytes().to_vec();
+        assert!(files != one.sealing.as_ref().unwrap().data.bytes() && files != one.sealing.as_ref().unwrap().index.bytes());
+        assert!(files.iter().any(|b| *b != files[0]));
+        // With no key a content has no key.
+        assert!(stored(&WriteOptions::default()).stored.contents.iter().all(|content| content.key.is_none()));
+
+        // The type is from the last part's extension, whatever its case; a name that only starts with a dot has none.
+        for (path, expected) in [
+            ("a.HTML", "text/html"),
+            ("a.b/c.Jpeg", "image/jpeg"),
+            ("a.css/c", "application/octet-stream"),
+            (".html", "application/octet-stream"),
+            ("x/.css", "application/octet-stream"),
+            ("x.", "application/octet-stream"),
+            ("x.tar.zip", "application/zip"),
+            ("x.unknown", "application/octet-stream"),
+        ] {
+            assert_eq!(media_type_of(path), expected, "{path}");
+        }
+        // Groups: each once, in order, and everyone when none is named or `*` is among them.
+        let groups = |given: &[&str]| {
+            let file = StoreFile {
+                groups: given.iter().map(|group| (*group).to_owned()).collect(),
+                ..file("x")
+            };
+            file_entry(&file).unwrap().groups
+        };
+        assert_eq!(groups(&[]), ["*"]);
+        assert_eq!(groups(&["b", "a", "b"]), ["a", "b"]);
+        assert_eq!(groups(&["team", "*", "a"]), ["*"]);
+        assert_eq!(groups(&["Z", "a", "\u{e9}"]), ["Z", "a", "\u{e9}"]);
+    }
+
     /// Each file has its own id and its own keyring (spec 7.3, 7.5): a section's key is made from the master key and
     /// a keyring secret, so with secrets of its own no file shares a section key with another file of the same key.
     #[test]

@@ -1677,6 +1677,7 @@ impl Writer {
                 _ => None,
             },
             created: None,
+            package: None,
             indexes: indexes_of(indexes)?,
             sorted_by: sorted_by_of(sorted_by)?,
             key,
