@@ -326,8 +326,10 @@ public class InteropTests
         Assert.Equal(["id", "country", "active", "extra"], erin.Columns.Select(c => c.Name));
     }
 
-    [Fact]
-    public void ReadsMaskedColumnsWrittenByJavaScript() => AssertMasks(Path.Combine(Dir, "js-masks-access.jzm"));
+    [Theory]
+    [InlineData("js-masks-access.jzm")]
+    [InlineData("rust-masks-access.jzm")] // written by the Rust core (rust/jazmin, tests/writer.rs)
+    public void ReadsMaskedColumnsWrittenByJavaScript(string file) => AssertMasks(Path.Combine(Dir, file));
 
     [Fact]
     public void WritesMaskedColumnsForJavaScript()

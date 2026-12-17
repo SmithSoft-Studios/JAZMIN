@@ -75,6 +75,15 @@ its releases are under "Python package" headings.
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
   is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
   Python release yet. No file-format change.
+- **Rust core: masked columns** (#337; spec 7.6.8). In a file shared with access keys, a column may be masked
+  under a lock: a key granted it is told it is there and reads it once it opens the lock (a password, an
+  unlock token, or both). `Access::masks` and `WriteTable::masks` take `Mask`s: the column, its lock, what a
+  masked value shows (`MaskShow`: the last characters, the first and last, the value's form, or a column the
+  owner fills), and optionally the rows that are masked, a filter (the others' values go to
+  `<column>_unmasked`). Grants name the masked column's group, `mask.<column>`. A file with masked columns
+  names the writer feature `masked-columns`. New fixture `rust-masks-access.jzm` (the masked columns of
+  `js-masks-access.jzm`, with its tokens), which the JavaScript, .NET and Rust readers and the suite's masks
+  cases read. No file-format change.
 - **Rust core: locked stored files** (#337; spec 6.8.1, 6.8.2). In a file shared with access keys, a stored file
   may need a password, an unlock token from the owner's key service, or both, before a key that sees it reads
   it: `WriteOptions::locks` (`FileLock`), `StoreFile::lock`, and `generate_file_unlock_token` for the token

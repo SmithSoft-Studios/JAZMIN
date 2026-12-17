@@ -354,7 +354,7 @@ fn a_masked_column_is_a_column_once_its_lock_is_opened() {
         };
         table.rows(&query).map(|found| found.rows[0][0].clone())
     };
-    for file in ["js-masks-access.jzm", "dotnet-masks-access.jzm"] {
+    for file in ["js-masks-access.jzm", "dotnet-masks-access.jzm", "rust-masks-access.jzm"] {
         let open = |who: &str| Reader::open_path_with(fixture(file), &with_key(test_secret(who))).unwrap();
         // The owner reads every column, and is told which are masked for others.
         let owner = open("key");

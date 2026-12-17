@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { JazminAccessKey, JazminKey, JazminKeyError, applyChanges, issueUnlockToken, listFileUnlockTokens, open, toJSON } from '../src/index.js';
+import { JazminAccessKey, JazminKey, JazminKeyError, append, applyChanges, issueUnlockToken, listFileUnlockTokens, open, toJSON } from '../src/index.js';
 import { APPEND_STATE } from '../src/reader.js';
 import {
   ACCESS_VIEWS, COUNTRY_COLUMNS, COUNTRY_VIEWS, DOCUMENT_FILES, DOCUMENT_PACKAGE, EDIT_AFTER, EDIT_SETTINGS, FILES_VIEWS, FIXTURE_EXPIRY, FIXTURE_PACKAGE, PARTITIONS_SPLIT, PARTITION_VIEWS, appendedLive,
@@ -178,6 +178,71 @@ for (const name of ['files-access', 'shapes-access']) {
 // Locked stored files (spec 6.8.1) written by the Rust core with the files, locks and unlock tokens of js-locks-access.jzm:
 // each key lists the same files and locks, opens them with the same passwords and tokens, and reads the same bytes; the
 // owner reads every lock's token, as a key service would, and they are the JavaScript file's.
+// Masked columns (spec 7.6.8) written by the Rust core with the masks, locks and unlock tokens of js-masks-access.jzm:
+// each key is told of the same masked columns and locks, and reads the same columns and rows, before and after it opens
+// the locks it sees.
+test('interop: rust-masks-access.jzm, written by the Rust core, masks what js-masks-access.jzm masks, with the same tokens', () => {
+  const mine = path.join(dir, 'rust-masks-access.jzm');
+  const theirs = path.join(dir, 'js-masks-access.jzm');
+  const owner = JazminKey.parse(keys.key);
+  const tokens = (file) => Object.fromEntries(listFileUnlockTokens(file, owner).map((t) => [t.lockId, t.token]));
+  assert.deepEqual(tokens(mine), tokens(theirs));
+  const { names, dates } = tokens(theirs);
+  const opens = { scores: { password: 'see-scores' }, names: { unlockToken: names }, dates: { password: 'see-dates', unlockToken: dates } };
+  for (const name of ['key', 'bob', 'sally', 'erin']) {
+    const a = open(mine, { key: keys[name], accessState: false });
+    const b = open(theirs, { key: keys[name], accessState: false });
+    try {
+      assert.deepEqual(a.writerFeatures, ['file-locks', 'masked-columns'], name);
+      const same = (when) => {
+        assert.deepEqual(a.columns, b.columns, `${name} ${when}`);
+        assert.deepEqual(a.masked, b.masked, `${name} ${when}`);
+        assert.deepEqual(a.locks, b.locks, `${name} ${when}`);
+        assert.deepEqual([...a.rows()], [...b.rows()], `${name} ${when}`);
+      };
+      same('before');
+      for (const lock of a.locks.filter((l) => !l.unlocked)) {
+        a.unlock(lock.id, opens[lock.id]);
+        b.unlock(lock.id, opens[lock.id]);
+      }
+      same('after');
+    } finally {
+      a.close();
+      b.close();
+    }
+  }
+});
+
+// The owner directory of the Rust core's file tells a writer that rewrites the key slots which groups are masked (spec
+// 7.6.8: maskedColumns, allColumns): after an append, each key is given the same masked columns as before, still masked.
+test('interop: an append to rust-masks-access.jzm keeps its masked columns for every key', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-rust-masks-'));
+  try {
+    const file = path.join(tmp, 'masks.jzm');
+    fs.copyFileSync(path.join(dir, 'rust-masks-access.jzm'), file);
+    const masked = (name) => {
+      const reader = open(file, { key: keys[name], accessState: false });
+      try {
+        return { masked: reader.masked.map((m) => [m.column, m.lock.id, m.lock.unlocked]), columns: reader.columns.map((c) => c.name) };
+      } finally {
+        reader.close();
+      }
+    };
+    const before = Object.fromEntries(['key', 'bob', 'sally', 'erin'].map((name) => [name, masked(name)]));
+    append(file, { key: keys.key, insert: [{ id: 1000n, name: 'Person 1000 Okafor', country: 'ZA', score: 1.5 }] });
+    for (const name of ['key', 'bob', 'sally', 'erin']) assert.deepEqual(masked(name), before[name], name);
+    const bob = open(file, { key: keys.bob, accessState: false });
+    try {
+      const added = [...bob.rows()].filter((r) => Number(r.id) === 1000);
+      assert.deepEqual(added.map((r) => [r.name_shown, r.name_unmasked]), [['P••••or', null]]);
+    } finally {
+      bob.close();
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('interop: rust-locks-access.jzm, written by the Rust core, locks what js-locks-access.jzm locks, with the same tokens', () => {
   const mine = path.join(dir, 'rust-locks-access.jzm');
   const theirs = path.join(dir, 'js-locks-access.jzm');

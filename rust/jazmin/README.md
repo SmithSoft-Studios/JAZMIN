@@ -7,8 +7,8 @@ for tables of data. This crate is the shared core for the languages that come af
 **Version 0.1 reads files with no key, files encrypted with a key or a password, and files shared with access
 keys.** It writes files with no key, files encrypted with a key or a password, and files shared with access
 keys, keys that expire and online keys among them: one table or several, lists and objects, indexes and a sort
-order, embedded files with their locks and saved export shapes ([Writing](#writing)); masked columns,
-appends and changes are not written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
+order, embedded files with their locks, masked columns and saved export shapes ([Writing](#writing)); appends
+and changes are not written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
 placeholder that holds the name.
 
 ## What it passes
@@ -400,9 +400,37 @@ let options = OpenOptions { unlock_token: Some(token), ..OpenOptions::key(carol)
   tokens already given out still open it; with a new token they do not. What is not an unlock token is refused
   before anything is written (`Error::Key`, naming the grant). The token is not shown when a grant is printed.
 
-Not written yet (TASKS H-46): masked columns (7.6.8), what a key
-may change and send back (7.8, 7.9), embedded files and their locks, appends, and the owner's chunk map (7.6.5:
-without it the owner's lookups read every partition's chunk directory, as with any file that has none).
+**Masked columns** (spec 7.6.8): a column a key reads only once it opens a lock (the locks of
+`WriteOptions::locks`, below), showing until then what you choose.
+
+```rust
+use jazmin::{Mask, MaskShow};
+
+let access = Access {
+    masks: vec![
+        Mask { show: MaskShow::KeepFormat { last: 4 }, ..Mask::new("card", "cards") },   // ••••-••••-••••-4821
+        Mask { rows: Json::parse(r#"{"salary":{"gte":100000}}"#), ..Mask::new("salary", "pay") },
+    ],
+    grants: vec![Grant { columns: Granted::Named(vec!["*".into(), "mask.card".into()]), ..grant }],
+    ..access
+};
+```
+
+- Each masked column goes into a column group of its own, `mask.<column>`: a grant names it to give the
+  column, masked, to its key (a grant of every group gets them all). A key granted it lists it
+  (`table.masked()`) and reads it after `Reader::unlock`; the owner key reads it as any column.
+- `show`: what a masked value shows, in a column the writer adds, `<column>_shown` (`Last`, `FirstLast`,
+  `KeepFormat`), made as the JavaScript and .NET libraries make it; or `MaskShow::Column`, a column you fill.
+- `rows`: a filter of the rows that are masked. The values of the others go to `<column>_unmasked`, which
+  keys granted the column read without the lock.
+- The columns the masks add come at the end of the table, in a group given with the masked one, so a key
+  without it sees nothing of the column. Rows come with the columns you gave (`Writer::columns` has them all).
+- Masked columns need a shared file: a string, int, float, decimal, datetime or bool column that is not the
+  partition column or a `sorted_by` one.
+
+Not written yet (TASKS H-46): what a key may change and send back (7.8, 7.9), appends, and the owner's chunk
+map (7.6.5: without it the owner's lookups read every partition's chunk directory, as with any file that has
+none).
 
 **Embedded files** (spec 6.8): a file may store other files, such as a page, its styles, images and documents,
 in a file with no key, with a key or with a password.
@@ -499,8 +527,9 @@ four test access keys: Carol's an online key that expires, Erin's one that expir
 and the page settings of `js-document-key.jzm`), `rust-shapes-key.jzm` (two tables and the saved shapes of
 `saved-shapes.json`), `rust-files-access.jzm` (the files of `js-files-access.jzm` shared with the test keys,
 Bob's key also given the file group `template`), `rust-shapes-access.jzm` (the shapes shared, Sally's key also
-given the group `finance`) and `rust-locks-access.jzm` (the locked files of `js-locks-access.jzm`, with its
-unlock tokens) are written by this
+given the group `finance`), `rust-locks-access.jzm` (the locked files of `js-locks-access.jzm`, with its
+unlock tokens) and `rust-masks-access.jzm` (the masked columns of `js-masks-access.jzm`, with its unlock
+tokens) are written by this
 crate's tests (`JAZMIN_WRITE_FIXTURES=1 cargo test --test writer`) and read by theirs, and by the conformance
 suite in all four.
 
