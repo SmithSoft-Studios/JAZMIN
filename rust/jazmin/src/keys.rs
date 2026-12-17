@@ -292,7 +292,7 @@ impl AccessKeys {
     }
 
     /// `F(id)`: from the key's slot, or derived by the owner.
-    fn file_group(&self, id: &str) -> Result<Secret> {
+    pub(crate) fn file_group(&self, id: &str) -> Result<Secret> {
         if let Some(secret) = self.derived(format!("JAZMIN/1/file-group/{id}")) {
             return Ok(secret);
         }

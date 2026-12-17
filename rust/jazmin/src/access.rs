@@ -85,12 +85,14 @@ pub(crate) fn owner_bundle(header: &Secret, owner: &Secret) -> String {
 
 /// An access key's bundle (spec 7.6.4): `H`, the secret and the name of each partition it was granted (by id), the
 /// secret of each column group it was granted (by name), and its submission key. Each id and each group once. Then
+/// `files`, when the key sees a file group (spec 6.8): the secret of each one's directory, by the group's id. Then
 /// what limits the key (spec 7.7): when it expires, as a date in UTC with milliseconds, and that it is an online key.
 pub(crate) fn access_bundle(
     header: &Secret,
     partitions: &[(&str, &str, &Secret)],
     columns: &[(&str, Secret)],
     submission: &Secret,
+    files: &[(&str, Secret)],
     expires: Option<i64>,
     online: bool,
 ) -> String {
@@ -115,6 +117,14 @@ pub(crate) fn access_bundle(
     }
     out.push_str("},");
     member(&mut out, "submission", submission);
+    if !files.is_empty() {
+        out.push_str(",\"files\":{");
+        for (n, (id, secret)) in files.iter().enumerate() {
+            out.push_str(if n > 0 { "," } else { "" });
+            member(&mut out, id, secret);
+        }
+        out.push('}');
+    }
     if let Some(expires) = expires {
         out.push_str(",\"expires\":");
         crate::export::json_string(&mut out, &crate::value::datetime_text(expires));
@@ -595,8 +605,15 @@ mod tests {
                     columns.push(("pii", secret(n * 10 + 8)));
                 }
                 // Every third key expires, and every fifth is an online key, sealed with a share as well.
-                let bundle = access_bundle(&h, &partitions, &columns, &secret(n * 10 + 9), expires(n), share(n).is_some());
+                // Every seventh sees two file groups (spec 6.8); a key that sees none has no member for them.
+                let files = if n % 7 == 2 {
+                    vec![("group-a", secret(n * 10 + 4)), ("group \"b\"", secret(n * 10 + 3))]
+                } else {
+                    Vec::new()
+                };
+                let bundle = access_bundle(&h, &partitions, &columns, &secret(n * 10 + 9), &files, expires(n), share(n).is_some());
                 assert!(Json::parse_unique(&bundle).is_some(), "{bundle}");
+                assert_eq!(bundle.contains("\"files\":"), n % 7 == 2, "{bundle}");
                 assert_eq!(bundle.contains("\"expires\":\"2096-10-02T07:06:40.0"), n % 3 == 1, "{bundle}");
                 assert_eq!(bundle.ends_with(",\"online\":true}"), n % 5 == 3, "{bundle}");
                 slots.push(seal_slot(&secret(n), share(n).as_ref(), &salt, &file_id, bundle).unwrap());
@@ -650,7 +667,16 @@ mod tests {
                 assert_eq!(online, share.is_some(), "{n}");
                 let bundle = unseal(sealed, &key, share, &salt, &file_id, &id).unwrap();
                 assert_eq!(bundle.header.bytes(), h.bytes());
-                assert!(bundle.files.is_empty());
+                let files: Vec<(&str, &[u8])> = bundle.files.iter().map(|(id, secret)| (id.as_str(), secret.bytes())).collect();
+                if n % 7 == 2 {
+                    assert_eq!(
+                        files,
+                        [("group-a", secret(n * 10 + 4).bytes()), ("group \"b\"", secret(n * 10 + 3).bytes())],
+                        "{n}"
+                    );
+                } else {
+                    assert!(files.is_empty(), "{n}");
+                }
                 assert_eq!(bundle.expires, if n == 0 { None } else { expires(n) }, "{n}");
                 // An online slot is not opened by the key alone, nor with another share; nor is another with one.
                 let another = secret(n * 10 + 5);

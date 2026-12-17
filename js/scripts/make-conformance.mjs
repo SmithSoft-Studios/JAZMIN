@@ -25,11 +25,11 @@ const both = (name) => [`js-${name}.jzm`, `dotnet-${name}.jzm`];
 
 // The unlock tokens of the fixtures' online grants (spec 7.7), worked out with the owner key: a key service would
 // give them out. Written first, because the cases below read them from the file as any implementation does.
-// Only of the files the JavaScript library wrote, and of the Rust core's, which is written with the same token each
+// Only of the files the JavaScript library wrote, and of the Rust core's, which are written with the same token each
 // time: a token belongs to one writing of a file, and the .NET tests write the dotnet-*.jzm fixtures again on every
 // build, so those files have no token that lasts.
 const tokens = {};
-for (const file of fs.readdirSync(FIXTURES).filter((f) => /^(js-.*|rust-)access\.jzm$/.test(f)).sort()) {
+for (const file of fs.readdirSync(FIXTURES).filter((f) => /^(js|rust)-.*access\.jzm$/.test(f)).sort()) {
   const found = listUnlockTokens(path.join(FIXTURES, file), JazminKey.parse(read('keys.json').key));
   // And of its online locks of stored files (spec 6.8.1), as `lock-<id>`.
   const locks = listFileUnlockTokens(path.join(FIXTURES, file), JazminKey.parse(read('keys.json').key));
@@ -581,7 +581,8 @@ group('shared', 'clock', 'Keys that expire, read at a given time (spec 7.7): a c
 // rust-files-key.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) with the same files and settings.
 const KEY_FILES = [...both('files-key'), 'rust-files-key.jzm'];
 const WITH_FILES = [...KEY_FILES, 'browser-files-key.jzm'];
-const SHARED_FILES = both('files-access');
+// rust-files-access.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) with the same files and grants.
+const SHARED_FILES = [...both('files-access'), 'rust-files-access.jzm'];
 const BLOCK = 256 * 1024; // the reference writers' block size: docs/za.bin (600,000 bytes) is three blocks
 
 group('files', 'embedded', 'Embedded files (spec 6.8) in a file with a key: the list, each file whole (its length and SHA-256 are '
@@ -621,7 +622,7 @@ group('files', 'shared', 'Embedded files in an access-controlled file (spec 6.8,
   }
   add('online-key-without-its-token', ['7.7'], SHARED_FILES, { op: 'files' }, { open: { key: CAROL } });
   // With her token Carol lists and reads the files her grant gives.
-  for (const file of ['js-files-access.jzm']) {
+  for (const file of ['js-files-access.jzm', 'rust-files-access.jzm']) {
     const open = { key: CAROL, unlockToken: TOKEN(file) };
     add(`online-key-${file.replace('.jzm', '')}-list`, ['6.8', '7.7'], [file], { op: 'files' }, { open });
     add(`online-key-${file.replace('.jzm', '')}-read`, ['6.8', '7.7'], [file], { op: 'read-file', path: 'index.html' }, { open });
@@ -723,7 +724,8 @@ group('files', 'shapes', 'Saved export shapes (spec 6.8): the named shapes a fil
   + 'the key cannot see (checked as spec 10.4 checks a shape). The fixtures have two tables; a shape may read the second, or link to it.', (add) => {
   // rust-shapes-key.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) with the same tables and shapes.
   const WITH_KEY = [...both('shapes-key'), 'rust-shapes-key.jzm'];
-  const SHARED_SHAPES = both('shapes-access');
+  // rust-shapes-access.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) with the same shapes and grants.
+  const SHARED_SHAPES = [...both('shapes-access'), 'rust-shapes-access.jzm'];
   add('with-a-key', ['6.8', '10.4'], WITH_KEY, { op: 'shapes' }, { open: { key: KEY } });
   add('the-owner-sees-every-shape', ['6.8', '7.6.5'], SHARED_SHAPES, { op: 'shapes' }, { open: { key: KEY } });
   add('a-key-without-a-column-a-shape-uses', ['6.8', '10.4'], SHARED_SHAPES, { op: 'shapes' }, { open: { key: BOB } });
@@ -801,7 +803,7 @@ group('files', 'shape-json', 'Export shapes run to JSON (spec 10.4): a template 
   add('an-export-filter-that-does-not-fit', ['10.4', '9'], DATA, run({ $rows: 'id' }, { filter: { town: 'x' } }));
   // Saved shapes, by name (spec 6.8).
   const SAVED = [...both('shapes-key'), 'rust-shapes-key.jzm'];
-  const SHARED_SAVED = both('shapes-access');
+  const SHARED_SAVED = [...both('shapes-access'), 'rust-shapes-access.jzm'];
   add('a-saved-shape', ['6.8', '10.4'], SAVED, run('People by country'), key);
   add('a-saved-shape-with-a-limit', ['6.8', '10.4'], SAVED, run('Balances'), key);
   add('a-saved-shape-of-another-table', ['6.8', '10.4'], SAVED, run('Countries'), key);
@@ -883,7 +885,7 @@ group('files', 'shape-xml', 'Export shapes run to XML (spec 10.3, 10.4): the sam
   add('a-linked-list-at-the-top', ['10.4'], TABLES, xml({ $from: 'countries', $on: { country: 'country' }, $rows: { country: 'country', people: 'people' } }, { filter: { id: 7 }, root: 'countries' }));
   add('a-saved-shape', ['6.8', '10.4'], SAVED, xml('People by country'), key);
   add('a-saved-shape-with-a-link', ['6.8', '10.4'], SAVED, xml('People with country', { root: 'people' }), key);
-  add('an-access-key-sees-its-rows', ['10.4', '7.6.6'], both('shapes-access'), xml({ rows: { $count: true }, byCountry: { $groupBy: 'country', $rows: { country: 'country', people: { $count: true } } } }), { open: { key: BOB } });
+  add('an-access-key-sees-its-rows', ['10.4', '7.6.6'], [...both('shapes-access'), 'rust-shapes-access.jzm'], xml({ rows: { $count: true }, byCountry: { $groupBy: 'country', $rows: { country: 'country', people: { $count: true } } } }), { open: { key: BOB } });
   // What cannot be written.
   add('a-root-name-that-is-not-a-name', ['10.4'], DATA, xml({ $rows: 'id', $limit: 1 }, { root: 'two words' }));
   add('a-root-name-that-starts-with-a-digit', ['10.4'], DATA, xml({ $rows: 'id', $limit: 1 }, { root: '1st' }));

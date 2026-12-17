@@ -1504,6 +1504,7 @@ fn access_of(given: &Bound<'_, PyAny>) -> PyResult<Access> {
                         label,
                         expires,
                         unlock_token,
+                        files: None,
                     });
                 }
             }

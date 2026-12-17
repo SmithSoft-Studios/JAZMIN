@@ -7,8 +7,8 @@ for tables of data. This crate is the shared core for the languages that come af
 **Version 0.1 reads files with no key, files encrypted with a key or a password, and files shared with access
 keys.** It writes files with no key, files encrypted with a key or a password, and files shared with access
 keys, keys that expire and online keys among them: one table or several, lists and objects, indexes and a sort
-order, and embedded files in files that are not shared ([Writing](#writing)); masked columns, embedded files in
-shared files, appends and changes are not written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
+order, embedded files and saved export shapes ([Writing](#writing)); masked columns, locks, appends and
+changes are not written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
 placeholder that holds the name.
 
 ## What it passes
@@ -317,6 +317,15 @@ default group `*`. A grant names partitions and column groups, or takes all of e
 and has no rows in the file gives nothing. With `Writer::with_tables` each `WriteTable` has its own
 `partition_by` and `column_groups`, and the names are the file's: a grant of `ZA` is of `ZA` in every table.
 
+**Embedded files and saved shapes in a shared file** (spec 6.8) are seen by file group: a stored file or a shape
+in the group `*` (none named) is for every key; one in a group named as a partition is for the keys granted
+that partition (with `Granted::All`, every partition the file has); and `Grant::files` gives a key other
+groups by name, or all of them with `Granted::All`. A key does not learn that a group it was not given exists.
+Each group's directory is encrypted with a secret only that group's keys are given; a file in several groups is
+stored once. Every key that sees a saved shape must see every column the shape uses: a shape that does not fit
+a key that sees it is refused (`Error::Validation`, with the shape, the key's id and label, and the column),
+when the writer is made for what is certain then, and by `finish` once the partitions the file has are known.
+
 What such a file holds (spec 7.6.3 to 7.6.5): two random secrets of its own, from which the key of every
 partition and of every column group is derived; each chunk in a part for each column group, encrypted with a
 key made from its partition's and its group's; a key slot for the owner and one for each grant, sealed with
@@ -424,8 +433,7 @@ writer.add_file_from(&logo, &mut std::fs::File::open("logo.png")?)?;
   when it is not 443 and nothing after it; `online` needs at least one. What does not need the stored files
   is checked by `Writer::new`, the rest (paths that must be stored) by `finish`.
 - Not yet (TASKS H-47): what a document may change (`edit`), its key service and how masked columns are
-  shown (with locks and masked columns, which are not written either), and embedded files in a file shared
-  with access keys, which is refused.
+  shown (with locks and masked columns, which are not written either), and a page of a file group's own.
 
 **Saved export shapes** (spec 6.8, 10.4): a file may keep export shapes by name, for viewers and tools to offer
 and for `Reader::saved_shape_json` and `saved_shape_xml` to run.
@@ -452,8 +460,7 @@ let options = WriteOptions {
   shape's name and the mistake.
 - The shapes are in the files' directory, compressed, and encrypted in a file with a key or a password. A file
   may have shapes and no stored files.
-- Not yet: shapes in a file shared with access keys (each key then sees the shapes that fit its columns), which
-  is refused.
+- In a file shared with access keys each key lists the shapes of the file groups it sees (see above).
 
 Not yet: text orders that ignore case or read numbers (`sort`), links between tables, appends and changes.
 The JavaScript and .NET libraries read what it writes, and use its indexes: `spec/fixtures/rust-plain.jzm` (with the
@@ -461,8 +468,10 @@ indexes of `js-plain.jzm`), `rust-tables.jzm` (two tables), `rust-nested.jzm` (l
 and `rust-password.jzm` (the test key and test password of `keys.json`), `rust-access.jzm` (shared with the
 four test access keys: Carol's an online key that expires, Erin's one that expires), `rust-files-key.jzm`
 (the embedded files and settings of `js-files-key.jzm`), `rust-document-key.jzm` (the files, their actions
-and the page settings of `js-document-key.jzm`) and `rust-shapes-key.jzm` (two tables and the saved shapes of
-`saved-shapes.json`) are written by this
+and the page settings of `js-document-key.jzm`), `rust-shapes-key.jzm` (two tables and the saved shapes of
+`saved-shapes.json`), `rust-files-access.jzm` (the files of `js-files-access.jzm` shared with the test keys,
+Bob's key also given the file group `template`) and `rust-shapes-access.jzm` (the shapes shared, Sally's key also
+given the group `finance`) are written by this
 crate's tests (`JAZMIN_WRITE_FIXTURES=1 cargo test --test writer`) and read by theirs, and by the conformance
 suite in all four.
 

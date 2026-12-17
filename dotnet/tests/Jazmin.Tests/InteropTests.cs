@@ -679,6 +679,7 @@ public class InteropTests
     [Theory]
     [InlineData("js-files-key.jzm", false)]
     [InlineData("js-files-access.jzm", true)]
+    [InlineData("rust-files-access.jzm", true)] // written by the Rust core (rust/jazmin, tests/writer.rs)
     public void ReadsEmbeddedFilesWrittenByJavaScript(string file, bool accessControlled) => AssertFilesViews(file, null, accessControlled);
 
     /// <summary>Embedded files written by the Rust core (rust/jazmin, tests/writer.rs): the files and the settings of
@@ -1042,6 +1043,7 @@ public class InteropTests
     [InlineData("js-shapes-key.jzm")]
     [InlineData("js-shapes-access.jzm")]
     [InlineData("rust-shapes-key.jzm")] // written by the Rust core (rust/jazmin, tests/writer.rs)
+    [InlineData("rust-shapes-access.jzm")]
     public void ReadsSavedShapesWrittenByJavaScript(string file) => AssertSavedShapes(file, null);
 
     /// <summary>The tables fixtures with the saved shapes; in the shared one, Sally's key also sees the file group 'finance'.</summary>

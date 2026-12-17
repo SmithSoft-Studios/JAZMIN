@@ -31,6 +31,8 @@
 //! cargo run --release --example write_rows -- people.jzm 200000 files video.mp4    # and a file from disk
 //! ```
 //!
+//! With `shared-files` the shared file stores them, for every key (it needs `JAZMIN_KEY`).
+//!
 //! Prints the rows written, the file's size, the time taken and, on Linux, the most memory the process held.
 
 use std::fs::File;
@@ -68,7 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..WriteOptions::default()
         },
         // With `files` the file is a small document: a page that opens first, and an image (spec 6.8).
-        Some("files") => WriteOptions {
+        Some("files" | "shared-files") => WriteOptions {
             package: Some(Package {
                 title: Some("People".into()),
                 // Its pages, shown as tabs: the first opens first. PDFs of the document are A4, on their side.
@@ -89,9 +91,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..WriteOptions::default()
         },
         Some("shared") | None => WriteOptions::default(),
-        Some(other) => return Err(format!("'{other}' is not known: indexed, shared or files").into()),
+        Some(other) => return Err(format!("'{other}' is not known: indexed, shared, files or shared-files").into()),
     };
-    let files = std::env::args().nth(3).as_deref() == Some("files");
+    let files = matches!(std::env::args().nth(3).as_deref(), Some("files" | "shared-files"));
     // A document keeps an export shape by name too (spec 6.8, 10.4), which is run when the file is read back.
     let options = match files {
         true => WriteOptions {
@@ -107,7 +109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         false => options,
     };
-    let shared = std::env::args().nth(3).as_deref() == Some("shared");
+    let shared = matches!(std::env::args().nth(3).as_deref(), Some("shared" | "shared-files"));
     // A key or a password from the environment: the file is encrypted with it, and read back with it.
     let secret = |name: &str| std::env::var(name).ok().filter(|text| !text.is_empty());
     let mut options = WriteOptions {
