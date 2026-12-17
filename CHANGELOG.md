@@ -75,6 +75,14 @@ its releases are under "Python package" headings.
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
   is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
   Python release yet. No file-format change.
+- **Python package: embedded files are written** (#337; spec 6.8). `Writer.add_file(path, content)` stores
+  bytes, a bytearray or text (as UTF-8), and `Writer.add_file(path, file="on-disk.bin")` a file from disk, read
+  a block at a time; `type`, `groups` and `actions` as the other libraries have them. `jazmin.write` takes
+  `files`, a list of dicts, and both take `package` with `entry` and `title`. In files with no key, with a key
+  and with a password; a shared file refuses them (TASKS H-47). Measured, a file of 300 MB of random bytes,
+  five runs: from disk in 4.7 to 6.1 s with 12.6 to 13.3 MB of memory, with a key 4.5 to 5.8 s and 13.2 to
+  13.4 MB, from `bytes` in 5.0 to 6.2 s with the 300 MB the caller holds; 200,000 rows with no files in 596 to
+  616 ms and 15.7 to 15.9 MB (one first run of 2.4 s), as before. No file-format change.
 - **Rust core: embedded files are written** (#337; spec 6.8), in files with no key, with a key and with a
   password. `Writer::add_file` stores bytes under a path, and `Writer::add_file_from` reads a source (a file on
   disk) twice, for its SHA-256 and then for its blocks, with one block of 256 KiB in memory. `StoreFile` gives

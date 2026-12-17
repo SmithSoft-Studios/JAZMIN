@@ -17,8 +17,8 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, 
 
 use ::jazmin as core;
 use core::{
-    Access, AccessState, Codec, Column, ColumnGroup, Cursor, Grant, Granted, Index, Json, OpenOptions, Query, ShapeOptions, Table, Type, Value, WriteOptions,
-    WriteTable,
+    Access, AccessState, Codec, Column, ColumnGroup, Cursor, Grant, Granted, Index, Json, OpenOptions, Package, Query, ShapeOptions, StoreFile, Table, Type,
+    Value, WriteOptions, WriteTable,
 };
 
 pyo3::create_exception!(
@@ -1195,6 +1195,41 @@ fn names_of(given: &Bound<'_, PyAny>, unfit: &dyn Fn() -> PyErr) -> PyResult<Vec
     Ok(names)
 }
 
+/// What viewers may do with an embedded file: a dict of actions, each allowed or not.
+fn actions_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<(String, bool)>> {
+    let unfit = || PyTypeError::new_err("actions is a dict of what viewers may do, each True or False, for example {'save': False}");
+    let mut actions = Vec::new();
+    for (action, allowed) in given.cast::<PyDict>().map_err(|_| unfit())?.iter() {
+        let action = action.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+        actions.push((action, allowed.cast::<PyBool>().map_err(|_| unfit())?.is_true()));
+    }
+    Ok(actions)
+}
+
+/// The settings of a file that is a document: a dict with `entry`, the stored file that opens first, and `title`.
+fn package_of(given: &Bound<'_, PyAny>) -> PyResult<Package> {
+    let unfit = || PyTypeError::new_err("package is a dict, for example {'entry': 'index.html', 'title': 'Report'}");
+    let mut package = Package::default();
+    for (member, value) in given.cast::<PyDict>().map_err(|_| unfit())?.iter() {
+        let member = member.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+        let text = || -> PyResult<Option<String>> {
+            if value.is_none() {
+                return Ok(None);
+            }
+            let text = value
+                .cast::<PyString>()
+                .map_err(|_| PyTypeError::new_err(format!("package: {member} is text")))?;
+            Ok(Some(text.to_cow()?.into_owned()))
+        };
+        match member.as_str() {
+            "entry" => package.entry = text()?,
+            "title" => package.title = text()?,
+            other => return Err(invalid(format!("package: '{other}' is not written by this version: it has entry and title"))),
+        }
+    }
+    Ok(package)
+}
+
 /// Column groups: a dict of each group's columns by its name.
 fn column_groups_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<ColumnGroup>> {
     if given.is_none() {
@@ -1615,7 +1650,7 @@ impl Writer {
 #[pymethods]
 impl Writer {
     #[new]
-    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None))]
+    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, package=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1633,6 +1668,7 @@ impl Writer {
         password: Option<String>,
         kdf_iterations: u32,
         access: Option<&Bound<'_, PyAny>>,
+        package: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Writer> {
         let unfit = || PyTypeError::new_err("A writer takes the path of the file to make (str or os.PathLike)");
         if file.is_instance_of::<PyBytes>() || file.is_instance_of::<PyByteArray>() {
@@ -1677,7 +1713,7 @@ impl Writer {
                 _ => None,
             },
             created: None,
-            package: None,
+            package: package.filter(|given| !given.is_none()).map(package_of).transpose()?,
             indexes: indexes_of(indexes)?,
             sorted_by: sorted_by_of(sorted_by)?,
             key,
@@ -1741,6 +1777,61 @@ impl Writer {
             self.rows.store(0, Ordering::Relaxed);
         }
         Ok(())
+    }
+
+    /// Stores a file in the file being written (an embedded file), under `path`: a relative path with `/` between
+    /// its parts. Its bytes are `content` (bytes, a bytearray, or text, stored as UTF-8), or those of `file`, the
+    /// path of a file on disk, which is read a block at a time. `type` is its media type (else from the path's
+    /// extension), `groups` the file groups that see it, and `actions` what viewers may do with it: a dict such as
+    /// `{"save": False}`. May be called at any time before the file is finished. What is refused is not stored,
+    /// and the writer can go on.
+    #[pyo3(signature = (path, content=None, *, file=None, r#type=None, groups=None, actions=None))]
+    fn add_file(
+        &self,
+        path: &str,
+        content: Option<&Bound<'_, PyAny>>,
+        file: Option<PathBuf>,
+        r#type: Option<String>,
+        groups: Option<&Bound<'_, PyAny>>,
+        actions: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let stored = StoreFile {
+            path: path.to_owned(),
+            media_type: r#type,
+            groups: match groups.filter(|given| !given.is_none()) {
+                Some(groups) => names_of(groups, &|| PyTypeError::new_err("groups is a list of group names"))?,
+                None => Vec::new(),
+            },
+            actions: match actions.filter(|given| !given.is_none()) {
+                Some(actions) => actions_of(actions)?,
+                None => Vec::new(),
+            },
+        };
+        let content = content.filter(|given| !given.is_none());
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let Writing::Open(writer) = &mut *state else {
+            return Err(PyValueError::new_err("The writer is closed"));
+        };
+        match (content, file) {
+            (Some(content), None) => {
+                if let Ok(text) = content.cast::<PyString>() {
+                    writer.add_file(&stored, text.to_cow()?.as_bytes())
+                } else if let Ok(bytes) = content.cast::<PyBytes>() {
+                    writer.add_file(&stored, bytes.as_bytes())
+                } else if let Ok(bytes) = content.cast::<PyByteArray>() {
+                    writer.add_file(&stored, &bytes.to_vec())
+                } else {
+                    return Err(PyTypeError::new_err("content is bytes, a bytearray or text"));
+                }
+            }
+            (None, Some(file)) => writer.add_file_from(&stored, &mut std::fs::File::open(file)?),
+            _ => {
+                return Err(invalid(format!(
+                    "File '{path}': give its content, or file, the path of a file on disk: one of the two"
+                )))
+            }
+        }
+        .map_err(raise)
     }
 
     /// The columns of the table rows go to, in order, each a dict as `Reader.columns` gives it.
@@ -1852,7 +1943,7 @@ impl Writer {
 /// `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
 /// row is refused, or the rows fail, no file is left.
 #[pyfunction]
-#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None))]
+#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, files=None, package=None))]
 #[allow(clippy::too_many_arguments)]
 fn write(
     py: Python<'_>,
@@ -1871,6 +1962,8 @@ fn write(
     password: Option<String>,
     kdf_iterations: u32,
     access: Option<&Bound<'_, PyAny>>,
+    files: Option<&Bound<'_, PyAny>>,
+    package: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<u64> {
     let rows = rows.filter(|rows| !rows.is_none());
     let by_table = match (tables.filter(|tables| !tables.is_none()), rows) {
@@ -1897,9 +1990,55 @@ fn write(
         password,
         kdf_iterations,
         access,
+        package,
     )?;
     let all = || -> PyResult<u64> {
         let mut written = 0;
+        // The files to store: each a dict with its path, its content or file, and what add_file takes by name.
+        if let Some(files) = files.filter(|files| !files.is_none()) {
+            let unfit = || PyTypeError::new_err("files is a list of dicts, for example [{'path': 'index.html', 'content': '<h1>Hello</h1>'}]");
+            if files.is_instance_of::<PyDict>() || files.is_instance_of::<PyString>() || files.is_instance_of::<PyBytes>() {
+                return Err(unfit());
+            }
+            for file in files.try_iter().map_err(|_| unfit())? {
+                let file = file?;
+                let file = file.cast::<PyDict>().map_err(|_| unfit())?;
+                let (mut path, mut content, mut on_disk, mut media_type, mut groups, mut actions) = (None, None, None, None, None, None);
+                for (member, value) in file.iter() {
+                    let name = member.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+                    match name.as_str() {
+                        "path" => path = Some(value),
+                        "content" => content = Some(value),
+                        "file" => on_disk = Some(value),
+                        "type" => media_type = Some(value),
+                        "groups" => groups = Some(value),
+                        "actions" => actions = Some(value),
+                        other => return Err(invalid(format!("files: '{other}' is not known: path, content, file, type, groups, actions"))),
+                    }
+                }
+                let path = path.ok_or_else(|| invalid("files: a file has a path"))?;
+                let path = path.cast::<PyString>().map_err(|_| PyTypeError::new_err("files: path is text"))?.to_cow()?;
+                let on_disk = match on_disk.filter(|given| !given.is_none()) {
+                    Some(given) => Some(
+                        given
+                            .extract::<PathBuf>()
+                            .map_err(|_| PyTypeError::new_err("files: file is the path of a file on disk (str or os.PathLike)"))?,
+                    ),
+                    None => None,
+                };
+                let media_type = match media_type.filter(|given| !given.is_none()) {
+                    Some(given) => Some(
+                        given
+                            .cast::<PyString>()
+                            .map_err(|_| PyTypeError::new_err("files: type is text"))?
+                            .to_cow()?
+                            .into_owned(),
+                    ),
+                    None => None,
+                };
+                writer.add_file(&path, content.as_ref(), on_disk, media_type, groups.as_ref(), actions.as_ref())?;
+            }
+        }
         match (by_table, rows) {
             (Some(by_table), _) => {
                 for name in by_table.keys() {

@@ -3,6 +3,7 @@
     python -m unittest discover -s tests -v        (in python/, with the package installed)
 """
 
+import random
 import json
 import math
 import os
@@ -1061,6 +1062,136 @@ class Limited(Folder):
                     seen.append((reader.columns, list(reader)))
             self.assertEqual(seen[0], seen[1], name)
             self.assertGreater(len(seen[0][1]), 10, name)
+
+
+class Files(Folder):
+    """Embedded files (spec 6.8): a file stores other files, which are read back as they were stored."""
+
+    COLUMNS = [{"name": "id", "type": "int"}]
+    BIG = random.Random(1).randbytes(600_000)  # bytes that do not compress
+
+    def listed(self, reader):
+        return [(f["path"], f["type"], f["size"], f.get("actions")) for f in reader.files]
+
+    def test_files_are_read_back_as_they_were_stored(self):
+        on_disk = self.path.with_name("big.bin")
+        on_disk.write_bytes(self.BIG)
+        for given, opens in [({}, {}), ({"key": jazmin.generate_key()}, None), ({"password": "files", "kdf_iterations": 1000}, None)]:
+            opens = given if opens is None else opens
+            opens = {name: value for name, value in opens.items() if name != "kdf_iterations"}
+            with jazmin.Writer(self.path, self.COLUMNS, codec="none", package={"entry": "index.html", "title": "A page"}, **given) as writer:
+                writer.add_file("index.html", "<h1>Caf\u00e9</h1>")
+                writer.write_row({"id": 1})
+                # A file on disk is read from there, a block at a time; the same bytes again are stored once.
+                writer.add_file("data/big.bin", file=on_disk)
+                writer.add_file("data/copy.bin", bytearray(self.BIG), type="application/x-custom", groups=["b", "a"], actions={"save": False, "print": True})
+                writer.add_file("empty.txt", b"")
+                writer.write_row({"id": 2})
+            with jazmin.open(self.path, **opens) as reader:
+                self.assertEqual(self.listed(reader), [
+                    ("data/big.bin", "application/octet-stream", 600_000, {}),
+                    ("data/copy.bin", "application/x-custom", 600_000, {"save": False, "print": True}),
+                    ("empty.txt", "text/plain", 0, {}),
+                    ("index.html", "text/html", 14, {}),
+                ], list(given))
+                self.assertEqual(reader.read_file("index.html"), "<h1>Caf\u00e9</h1>".encode())
+                self.assertEqual(reader.read_file("data/big.bin"), self.BIG)
+                self.assertEqual(reader.read_file("data/copy.bin"), self.BIG)
+                self.assertEqual(reader.read_file("empty.txt"), b"")
+                self.assertEqual(reader.read_file_range("data/big.bin", 262_100, 262_200), self.BIG[262_100:262_200])
+                self.assertEqual(reader.package, {"entry": "index.html", "title": "A page"})
+                self.assertEqual(list(reader), [{"id": 1}, {"id": 2}])
+                self.assertEqual(reader.verify()["unused_bytes"], 0)
+            self.assertLess(self.path.stat().st_size, 700_000, "the same bytes are stored once")
+            # Nothing of a stored file or of its path is in the clear in a file with a key or a password.
+            written = self.path.read_bytes()
+            self.assertEqual(b"index.html" in written, not given)
+            self.assertEqual(self.BIG[:64] in written, not given)
+
+    def test_write_takes_the_files_and_the_settings(self):
+        files = [
+            {"path": "index.html", "content": "<p>Hello</p>"},
+            {"path": "img/dot.svg", "content": b"<svg/>", "actions": {"save": False}},
+            {"path": "notes.txt", "file": str(self.path.with_name("notes.txt")), "type": "text/x-notes"},
+        ]
+        self.path.with_name("notes.txt").write_text("on disk", encoding="utf-8")
+        written = jazmin.write(self.path, self.COLUMNS, [{"id": 1}], files=files, package={"entry": "index.html"})
+        self.assertEqual(written, 1)
+        with jazmin.open(self.path) as reader:
+            self.assertEqual(self.listed(reader), [
+                ("img/dot.svg", "image/svg+xml", 6, {"save": False}),
+                ("index.html", "text/html", 12, {}),
+                ("notes.txt", "text/x-notes", 7, {}),
+            ])
+            self.assertEqual(reader.read_file("notes.txt"), b"on disk")
+            self.assertEqual(reader.package, {"entry": "index.html"})
+        # A file with no files and no settings says nothing of them.
+        jazmin.write(self.path, self.COLUMNS, [{"id": 1}], files=[], package=None)
+        with jazmin.open(self.path) as reader:
+            self.assertEqual((reader.files, reader.package), ([], None))
+
+    def test_the_files_of_the_fixture_read_as_the_file_javascript_wrote(self):
+        keys = Shared.KEYS
+        with jazmin.open(FIXTURES / "js-files-key.jzm", key=keys["key"]) as theirs:
+            files = [{"path": f["path"], "content": theirs.read_file(f["path"]), "type": f["type"]} for f in theirs.files]
+            jazmin.write(self.path, theirs.columns, list(theirs), key=keys["key"], files=files, package=theirs.package, metadata=theirs.metadata)
+            with jazmin.open(self.path, key=keys["key"]) as mine:
+                self.assertEqual(mine.files, theirs.files)
+                self.assertEqual(len(mine.files), 5)
+                for f in mine.files:
+                    self.assertEqual(mine.read_file(f["path"]), theirs.read_file(f["path"]), f["path"])
+                self.assertEqual(mine.package, theirs.package)
+                self.assertEqual(list(mine), list(theirs))
+
+    def test_what_cannot_be_stored_is_refused(self):
+        writer = jazmin.Writer(self.path, self.COLUMNS)
+        writer.add_file("a.txt", b"one")
+        missing = self.path.with_name("missing.bin")
+        for error, args, given in [
+            (jazmin.JazminValidationError, ("a.txt", b"two"), {}),
+            (jazmin.JazminValidationError, ("", b"two"), {}),
+            (jazmin.JazminValidationError, ("../b.txt", b"two"), {}),
+            (jazmin.JazminValidationError, ("a\\b.txt", b"two"), {}),
+            (jazmin.JazminValidationError, ("b.txt", b"two"), {"actions": {"delete": True}}),
+            (jazmin.JazminValidationError, ("b.txt", b"two"), {"groups": [""]}),
+            (jazmin.JazminValidationError, ("b.txt", b"two"), {"type": ""}),
+            (jazmin.JazminValidationError, ("b.txt",), {}),
+            (jazmin.JazminValidationError, ("b.txt", b"two"), {"file": str(missing)}),
+            (TypeError, ("b.txt", 5), {}),
+            (TypeError, ("b.txt", [1, 2]), {}),
+            (TypeError, (5, b"two"), {}),
+            (TypeError, ("b.txt", b"two"), {"actions": {"save": "no"}}),
+            (TypeError, ("b.txt", b"two"), {"actions": ["save"]}),
+            (TypeError, ("b.txt", b"two"), {"groups": "team"}),
+            (TypeError, ("b.txt", b"two"), {"type": 5}),
+            (OSError, ("b.txt",), {"file": str(missing)}),
+        ]:
+            with self.assertRaises(error, msg=(args, given)):
+                writer.add_file(*args, **given)
+        # A refusal leaves the writer as it was.
+        writer.add_file("b.txt", b"two", groups=["team", "*"])
+        writer.finish()
+        with jazmin.open(self.path) as reader:
+            self.assertEqual([f["path"] for f in reader.files], ["a.txt", "b.txt"])
+        with self.assertRaises(ValueError):
+            writer.add_file("c.txt", b"three")
+        self.path.unlink()
+        # Settings that are not known, an entry that is not stored (the file is then given up), and a shared file.
+        for error, given in [
+            (jazmin.JazminValidationError, {"files": [{"path": "index.html", "content": ""}], "package": {"entry": "index.html", "colour": "red"}}),
+            (TypeError, {"package": "index.html"}),
+            (TypeError, {"package": {"title": 5}}),
+            (TypeError, {"files": {"path": "a.txt"}}),
+            (TypeError, {"files": ["a.txt"]}),
+            (jazmin.JazminValidationError, {"files": [{"path": "a.txt", "content": b"", "colour": "red"}]}),
+            (jazmin.JazminValidationError, {"files": [{"content": b""}]}),
+            (jazmin.JazminValidationError, {"package": {"entry": "index.html"}}),
+            (jazmin.JazminValidationError, {"files": [{"path": "a.txt", "content": b""}], "key": Shared.KEYS["key"], "access": {}}),
+            (jazmin.JazminValidationError, {"package": {"title": "x"}, "key": Shared.KEYS["key"], "access": {}}),
+        ]:
+            with self.assertRaises(error, msg=given):
+                jazmin.write(self.path, self.COLUMNS, [{"id": 1}], **given)
+            self.assertFalse(self.path.exists(), given)
 
 
 if __name__ == "__main__":

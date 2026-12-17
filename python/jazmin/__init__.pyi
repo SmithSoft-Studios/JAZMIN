@@ -176,6 +176,7 @@ class Writer:
         password: Optional[str] = None,
         kdf_iterations: int = 600_000,
         access: Optional[dict[str, Any]] = None,
+        package: Optional[dict[str, Any]] = None,
     ) -> None: ...
     @property
     def table(self) -> str:
@@ -194,6 +195,21 @@ class Writer:
         the order of the columns. A row that is refused (JazminValidationError) is not written."""
     def write_rows(self, rows: Iterable[_RowToWrite]) -> int:
         """Writes every row of an iterable, read a row at a time, and gives their number."""
+    def add_file(
+        self,
+        path: str,
+        content: Union[bytes, bytearray, str, None] = None,
+        *,
+        file: Union[str, "os.PathLike[str]", None] = None,
+        type: Optional[str] = None,
+        groups: Optional[Iterable[str]] = None,
+        actions: Optional[dict[str, bool]] = None,
+    ) -> None:
+        """Stores a file in the file being written (an embedded file) under `path`, a relative path with `/`
+        between its parts. Its bytes are `content` (text is stored as UTF-8), or those of `file`, the path of a
+        file on disk, which is read a block at a time. `type` is its media type (else from the path's extension)
+        and `actions` what viewers may do with it, for example `{"save": False}`. The same bytes under several
+        paths are stored once. What is refused (JazminValidationError) is not stored. Not in a shared file."""
     def finish(self) -> None:
         """Finishes the file. A file that was not finished is not a JAZMIN file."""
     def abort(self) -> None:
@@ -218,8 +234,12 @@ def write(
     password: Optional[str] = None,
     kdf_iterations: int = 600_000,
     access: Optional[dict[str, Any]] = None,
+    files: Optional[Iterable[dict[str, Any]]] = None,
+    package: Optional[dict[str, Any]] = None,
 ) -> int:
-    """Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`. With
+    """Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`, and
+    `files`: the files to store in it, each a dict with its `path`, its `content` or `file`, and when wanted its
+    `type`, `groups` and `actions`, as `Writer.add_file` takes them. With
     `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
     row is refused, or the rows fail, no file is left."""
 

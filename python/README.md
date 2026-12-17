@@ -280,11 +280,34 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
 
   It is the reader that refuses a key past its time, so the limit holds for whoever reads with this software.
   An online key is useless without its token; write the file again with the same token and the tokens you gave
-  out still open it. Not yet for shared files: masked columns, embedded files (TASKS H-46). Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
+  out still open it. Not yet for shared files: masked columns, embedded files (TASKS H-46, H-47). Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
   16.6 MB shared (6 partitions, 2 column groups, 2 access keys), against 597 to 626 ms and 15.4 to 16.0 MB
   with no key and 589 to 618 ms with a key.
+- **Embedded files** (after 0.2.0): a file may store other files, such as a page, its styles, images and
+  documents, with no key, with a key or with a password.
+
+  ```python
+  with jazmin.Writer("report.jzm", columns, package={"entry": "index.html", "title": "Report"}) as writer:
+      writer.write_rows(rows)
+      writer.add_file("index.html", "<h1>Report</h1>")              # text is stored as UTF-8
+      writer.add_file("img/logo.png", logo_bytes, actions={"save": False})
+      writer.add_file("video/intro.mp4", file="intro.mp4")          # read from disk, a block at a time
+
+  jazmin.write("report.jzm", columns, rows, files=[{"path": "index.html", "content": "<h1>Report</h1>"}])
+  ```
+
+  `add_file` may be called at any time before the file is finished. A path is relative, with `/` between its
+  parts, and is stored once; the same bytes under several paths are stored once. `type` is the media type
+  (else from the path's extension), `actions` what viewers may do with the file (`open`, `save`, `print`,
+  `pdf`, `image`, `list`: they steer viewers, and do not stop whoever opens the file from reading it), and
+  `package` names the stored file that opens first (`entry`) and a `title`. With a key or a password nothing
+  of a stored file or of its path is in the clear. A file given as `file=` is read twice, and must not change
+  meanwhile; `content` is held in memory by you, so give large files as `file=`. Not yet (TASKS H-47): the
+  other settings of a document, locks, and embedded files in a file shared with access keys, which is refused.
+  Measured, a file of 300 MB of random bytes, five runs: from disk in 4.7 to 6.1 s with 12.6 to 13.3 MB of
+  memory (with a key 4.5 to 5.8 s and 13.2 to 13.4 MB); from `bytes` in 5.0 to 6.2 s, with the 300 MB you hold.
 - **Not yet:** text orders that ignore case or read numbers,
-  links between tables, embedded files, appends; rows straight from a pandas DataFrame or an Arrow table
+  links between tables, appends; rows straight from a pandas DataFrame or an Arrow table
   (numpy values are not Python values, and are refused). A writer is for one thread at a time.
 
 Measured (in Docker on one machine, five runs, a new process each): 200,000 rows of 9 columns, one of each scalar
