@@ -4896,7 +4896,12 @@ fn locks_that_cannot_be_are_refused() {
         ),
         (vec![lock("a", None, Some("jzu1-AAAA"))], "Lock 'a': A file unlock token starts with 'jzf1-'"),
         (
-            vec![lock("a", None, Some(&format!("{}A", &token[..token.len() - 1])))],
+            // The last character changed, to one it is not, so the checksum no longer fits.
+            vec![lock(
+                "a",
+                None,
+                Some(&format!("{}{}", &token[..token.len() - 1], if token.ends_with('A') { 'B' } else { 'A' })),
+            )],
             "Lock 'a': Unlock token",
         ),
         (
