@@ -62,6 +62,8 @@ pub(crate) fn submission_key(owner: &Secret, id: &[u8; SLOT_ID_SIZE]) -> Secret 
 pub(crate) struct Slot {
     pub id: [u8; SLOT_ID_SIZE],
     pub sealed: Vec<u8>,
+    /// Sealed under the key and a share together (spec 7.7): the page marks it, so that a reader asks for the token.
+    pub online: bool,
 }
 
 fn member(out: &mut String, name: &str, secret: &Secret) {
@@ -82,8 +84,16 @@ pub(crate) fn owner_bundle(header: &Secret, owner: &Secret) -> String {
 }
 
 /// An access key's bundle (spec 7.6.4): `H`, the secret and the name of each partition it was granted (by id), the
-/// secret of each column group it was granted (by name), and its submission key. Each id and each group once.
-pub(crate) fn access_bundle(header: &Secret, partitions: &[(&str, &str, &Secret)], columns: &[(&str, Secret)], submission: &Secret) -> String {
+/// secret of each column group it was granted (by name), and its submission key. Each id and each group once. Then
+/// what limits the key (spec 7.7): when it expires, as a date in UTC with milliseconds, and that it is an online key.
+pub(crate) fn access_bundle(
+    header: &Secret,
+    partitions: &[(&str, &str, &Secret)],
+    columns: &[(&str, Secret)],
+    submission: &Secret,
+    expires: Option<i64>,
+    online: bool,
+) -> String {
     let mut out = String::from("{");
     member(&mut out, "header", header);
     out.push_str(",\"partitions\":{");
@@ -105,16 +115,42 @@ pub(crate) fn access_bundle(header: &Secret, partitions: &[(&str, &str, &Secret)
     }
     out.push_str("},");
     member(&mut out, "submission", submission);
+    if let Some(expires) = expires {
+        out.push_str(",\"expires\":");
+        crate::export::json_string(&mut out, &crate::value::datetime_text(expires));
+    }
+    if online {
+        out.push_str(",\"online\":true");
+    }
     out.push('}');
     out
 }
 
+/// The key that seals a slot (spec 7.6.4, 7.7): `HKDF(secret, salt, "JAZMIN/1/slot")`, or for an online slot
+/// `HKDF(secret || share, salt, "JAZMIN/1/slot")`, where the share is what an unlock token carries.
+fn slot_key(secret: &Secret, share: Option<&Secret>, salt: &[u8; 32]) -> Secret {
+    match share {
+        Some(share) => {
+            let mut both = [0u8; 2 * KEY_SIZE];
+            both[..KEY_SIZE].copy_from_slice(secret.bytes());
+            both[KEY_SIZE..].copy_from_slice(share.bytes());
+            let key = Derivation::new(&both, salt).key(b"JAZMIN/1/slot");
+            // Cleared as a `Secret` is when dropped.
+            both.fill(0);
+            std::hint::black_box(&both);
+            key
+        }
+        None => Derivation::new(secret.bytes(), salt).key(b"JAZMIN/1/slot"),
+    }
+}
+
 /// Seals a bundle for the holder of `secret`, an owner key or an access key's secret (spec 7.6.4): AES-256-GCM
 /// under `HKDF(secret, salt, "JAZMIN/1/slot")`, with the file's id and the slot's id as associated data. The salt
-/// is new for each file, so the key seals this one slot. What [`unseal`] opens. The bundle's text is cleared.
-pub(crate) fn seal_slot(secret: &Secret, salt: &[u8; 32], file_id: &[u8; 16], bundle: String) -> Result<Slot> {
+/// is new for each file, so the key seals this one slot. With a `share` the slot is an online one (spec 7.7),
+/// sealed under the secret and the share together. What [`unseal`] opens. The bundle's text is cleared.
+pub(crate) fn seal_slot(secret: &Secret, share: Option<&Secret>, salt: &[u8; 32], file_id: &[u8; 16], bundle: String) -> Result<Slot> {
     let id = slot_id(secret);
-    let key = Derivation::new(secret.bytes(), salt).key(b"JAZMIN/1/slot");
+    let key = slot_key(secret, share, salt);
     let associated = [&file_id[..], &id[..]].concat();
     let mut plain = bundle.into_bytes();
     let sealed = crypto::seal(&key, &plain, &associated);
@@ -124,7 +160,11 @@ pub(crate) fn seal_slot(secret: &Secret, salt: &[u8; 32], file_id: &[u8; 16], bu
     if sealed.len() >= ONLINE_SLOT as usize {
         return Err(Error::Validation("A key was granted more partitions than its key slot can hold".into()));
     }
-    Ok(Slot { id, sealed })
+    Ok(Slot {
+        id,
+        sealed,
+        online: share.is_some(),
+    })
 }
 
 /// The slots in key-slot pages of about `page_bytes` raw bytes (spec 7.6.4): sorted by slot id and split into
@@ -141,7 +181,7 @@ pub(crate) fn paged_slots(mut slots: Vec<Slot>, page_bytes: usize) -> Result<Vec
         for slot in slots {
             raw.extend_from_slice(&slot.id);
             raw.extend_from_slice(&offset.to_le_bytes());
-            raw.extend_from_slice(&(slot.sealed.len() as u32).to_le_bytes());
+            raw.extend_from_slice(&(slot.sealed.len() as u32 | if slot.online { ONLINE_SLOT } else { 0 }).to_le_bytes());
             offset += slot.sealed.len() as u32;
         }
         for slot in slots {
@@ -322,19 +362,7 @@ fn secrets_of(bundle: &Json, name: &str) -> Result<Vec<(String, Secret)>> {
 /// together, `HKDF(secret || share, ...)` (spec 7.7): the share comes from an unlock token. Members the reader does
 /// not know are ignored.
 pub(crate) fn unseal(sealed: &[u8], secret: &Secret, share: Option<&Secret>, salt: &[u8; 32], file_id: &[u8; 16], id: &[u8; SLOT_ID_SIZE]) -> Result<Bundle> {
-    let key = match share {
-        Some(share) => {
-            let mut both = [0u8; 2 * KEY_SIZE];
-            both[..KEY_SIZE].copy_from_slice(secret.bytes());
-            both[KEY_SIZE..].copy_from_slice(share.bytes());
-            let key = Derivation::new(&both, salt).key(b"JAZMIN/1/slot");
-            // Cleared as a `Secret` is when dropped.
-            both.fill(0);
-            std::hint::black_box(&both);
-            key
-        }
-        None => Derivation::new(secret.bytes(), salt).key(b"JAZMIN/1/slot"),
-    };
+    let key = slot_key(secret, share, salt);
     let associated = [&file_id[..], &id[..]].concat();
     let refused = || match share {
         Some(_) => Error::Key("The unlock token is not valid for this key and file".into()),
@@ -545,6 +573,8 @@ mod tests {
     fn each_key_opens_the_slot_that_was_sealed_for_it() {
         let (salt, file_id) = ([9u8; 32], [3u8; 16]);
         let (h, o) = (secret(1_000_000), secret(2_000_000));
+        let expires = |n: u32| (n % 3 == 1).then_some(4_000_000_000_000 + i64::from(n % 10));
+        let share = |n: u32| (n % 5 == 3).then(|| secret(n * 10 + 6));
         for (count, page_bytes) in [
             (1usize, KEY_SLOT_PAGE_BYTES),
             (2, 300),
@@ -553,7 +583,7 @@ mod tests {
             (500, KEY_SLOT_PAGE_BYTES),
             (3, 1),
         ] {
-            let mut slots = vec![seal_slot(&secret(0), &salt, &file_id, owner_bundle(&h, &o)).unwrap()];
+            let mut slots = vec![seal_slot(&secret(0), None, &salt, &file_id, owner_bundle(&h, &o)).unwrap()];
             for n in 1..count as u32 {
                 // Key `n` is given `n % 4` partitions and one or two column groups.
                 let ids: Vec<String> = (0..n % 4).map(|p| format!("id{p}-of-{n}")).collect();
@@ -564,9 +594,12 @@ mod tests {
                 if n % 2 == 0 {
                     columns.push(("pii", secret(n * 10 + 8)));
                 }
-                let bundle = access_bundle(&h, &partitions, &columns, &secret(n * 10 + 9));
+                // Every third key expires, and every fifth is an online key, sealed with a share as well.
+                let bundle = access_bundle(&h, &partitions, &columns, &secret(n * 10 + 9), expires(n), share(n).is_some());
                 assert!(Json::parse_unique(&bundle).is_some(), "{bundle}");
-                slots.push(seal_slot(&secret(n), &salt, &file_id, bundle).unwrap());
+                assert_eq!(bundle.contains("\"expires\":\"2096-10-02T07:06:40.0"), n % 3 == 1, "{bundle}");
+                assert_eq!(bundle.ends_with(",\"online\":true}"), n % 5 == 3, "{bundle}");
+                slots.push(seal_slot(&secret(n), share(n).as_ref(), &salt, &file_id, bundle).unwrap());
             }
             assert_eq!(slots[0].id, slot_id(&secret(0)));
             let pages = paged_slots(slots, page_bytes).unwrap();
@@ -612,10 +645,19 @@ mod tests {
                 let (at, page) = key_slot_page(&list, &id).unwrap().unwrap();
                 assert_eq!(page, refs[at].1);
                 let (sealed, online) = key_slot(&pages[at].1, &id).unwrap().unwrap();
-                assert!(!online);
-                let bundle = unseal(sealed, &key, None, &salt, &file_id, &id).unwrap();
+                let share = if n == 0 { None } else { share(n) };
+                let share = share.as_ref();
+                assert_eq!(online, share.is_some(), "{n}");
+                let bundle = unseal(sealed, &key, share, &salt, &file_id, &id).unwrap();
                 assert_eq!(bundle.header.bytes(), h.bytes());
-                assert!(bundle.files.is_empty() && bundle.expires.is_none());
+                assert!(bundle.files.is_empty());
+                assert_eq!(bundle.expires, if n == 0 { None } else { expires(n) }, "{n}");
+                // An online slot is not opened by the key alone, nor with another share; nor is another with one.
+                let another = secret(n * 10 + 5);
+                assert!(matches!(unseal(sealed, &key, Some(&another), &salt, &file_id, &id), Err(Error::Key(_))));
+                if online {
+                    assert!(matches!(unseal(sealed, &key, None, &salt, &file_id, &id), Err(Error::Key(_))));
+                }
                 if n == 0 {
                     assert_eq!(bundle.owner.unwrap().bytes(), o.bytes());
                     assert!(bundle.partitions.is_empty() && bundle.columns.is_empty());
@@ -629,10 +671,10 @@ mod tests {
                 }
                 // Not with another key, another file's id or salt, or as another slot.
                 let other = secret(n + 1);
-                assert!(matches!(unseal(sealed, &other, None, &salt, &file_id, &id), Err(Error::Key(_))));
-                assert!(matches!(unseal(sealed, &key, None, &salt, &[4; 16], &id), Err(Error::Key(_))));
-                assert!(matches!(unseal(sealed, &key, None, &[8; 32], &file_id, &id), Err(Error::Key(_))));
-                assert!(matches!(unseal(sealed, &key, None, &salt, &file_id, &slot_id(&other)), Err(Error::Key(_))));
+                assert!(matches!(unseal(sealed, &other, share, &salt, &file_id, &id), Err(Error::Key(_))));
+                assert!(matches!(unseal(sealed, &key, share, &salt, &[4; 16], &id), Err(Error::Key(_))));
+                assert!(matches!(unseal(sealed, &key, share, &[8; 32], &file_id, &id), Err(Error::Key(_))));
+                assert!(matches!(unseal(sealed, &key, share, &salt, &file_id, &slot_id(&other)), Err(Error::Key(_))));
             }
             // A key that was given no slot finds none.
             let stranger = slot_id(&secret(count as u32 + 5));
@@ -642,7 +684,9 @@ mod tests {
             assert!(found.is_none());
         }
         // The same key twice is one slot id twice: refused.
-        let twice = (0..2).map(|_| seal_slot(&secret(1), &salt, &file_id, owner_bundle(&h, &o)).unwrap()).collect();
+        let twice = (0..2)
+            .map(|_| seal_slot(&secret(1), None, &salt, &file_id, owner_bundle(&h, &o)).unwrap())
+            .collect();
         assert!(matches!(paged_slots(twice, 300), Err(Error::Validation(_))));
         assert!(paged_slots(Vec::new(), 300).unwrap().is_empty());
     }

@@ -17,7 +17,8 @@
 //!
 //! With `shared` the file is shared with access keys (it needs `JAZMIN_KEY`, the owner key): its rows come country
 //! by country, each country a partition, `balance` and `blob` are a column group of their own, and two access keys
-//! are made here: one for the rows of ZA without that group, one for every row and column.
+//! are made here: one for the rows of ZA without that group, and one for every row and column, which expires in 90
+//! days and is an online key: it opens the file only with its unlock token (spec 7.7).
 //!
 //! ```text
 //! JAZMIN_KEY=jzk1-... cargo run --release --example write_rows -- people.jzm 200000 shared
@@ -29,7 +30,13 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::time::Instant;
 
-use jazmin::{Access, Column, ColumnGroup, Grant, Granted, Index, Json, OpenOptions, Reader, Type, Value, WriteOptions, Writer};
+use jazmin::{Access, AccessState, Column, ColumnGroup, Grant, Granted, Index, Json, OpenOptions, Reader, Type, Value, WriteOptions, Writer};
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args().nth(1).ok_or("usage: write_rows <file.jzm> [rows] [indexed|shared]")?;
@@ -63,6 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     // Shared with two access keys, made here for the owner key: what each may read is sealed for it in the file.
     let mut access_keys = Vec::new();
+    let unlock_token = jazmin::generate_unlock_token()?;
     if shared {
         let owner = options.key.as_deref().ok_or("shared: give the owner key in JAZMIN_KEY")?;
         access_keys = vec![jazmin::generate_access_key(owner)?, jazmin::generate_access_key(owner)?];
@@ -78,12 +86,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     rows: Granted::Named(vec!["ZA".into()]),
                     columns: Granted::Named(vec!["*".into()]),
                     label: Some("ZA, without pii".into()),
+                    ..Grant::default()
                 },
                 Grant {
                     key: access_keys[1].clone(),
                     rows: Granted::All,
                     columns: Granted::All,
-                    label: None,
+                    expires: Some(now_ms() + 90 * 24 * 60 * 60 * 1000),
+                    unlock_token: Some(unlock_token.clone()),
+                    ..Grant::default()
                 },
             ],
         });
@@ -160,8 +171,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             started.elapsed().as_micros()
         );
     }
-    for key in &access_keys {
-        let reader = Reader::open_path_with(&path, &OpenOptions::key(key.clone()))?;
+    for (n, key) in access_keys.iter().enumerate() {
+        // The second key is the online one. No record of its use is kept here (`access_state`): by default a key
+        // that expires leaves one in the user's own folder, so that a clock set back is noticed.
+        let options = OpenOptions {
+            unlock_token: (n == 1).then(|| unlock_token.clone()),
+            access_state: AccessState::Off,
+            ..OpenOptions::key(key.clone())
+        };
+        let reader = Reader::open_path_with(&path, &options)?;
         let table = reader.table(None)?;
         println!("an access key reads {} rows of {} columns", table.count(None)?, table.columns().len());
     }

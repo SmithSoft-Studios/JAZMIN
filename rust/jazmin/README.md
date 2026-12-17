@@ -6,8 +6,8 @@ for tables of data. This crate is the shared core for the languages that come af
 
 **Version 0.1 reads files with no key, files encrypted with a key or a password, and files shared with access
 keys.** It writes files with no key, files encrypted with a key or a password, and files shared with access
-keys: one table or several, lists and objects, indexes and a sort order ([Writing](#writing)); keys that expire,
-online keys, masked columns, embedded files, appends and changes are not written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
+keys, keys that expire and online keys among them: one table or several, lists and objects, indexes and a sort
+order ([Writing](#writing)); masked columns, embedded files, appends and changes are not written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
 placeholder that holds the name.
 
 ## What it passes
@@ -20,7 +20,7 @@ implementation runs against the shared fixtures.
 | `plain`: files with no key, damaged files included | 69 | **passes all** |
 | `query`: every filter operator | 148 | **passes all** |
 | `encrypted`: a key or a password | 25 | **passes all** |
-| `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire, masked columns, an owner's chunk map that is wrong | 151 | **passes all** |
+| `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire, masked columns, an owner's chunk map that is wrong | 160 | **passes all** |
 | `files` (the first part): embedded files, listed and read whole or in part; package settings, actions and saved shapes; an export shape run to JSON and to XML, with links; files behind locks | 225 | **passes all** |
 | `signed`: publisher signatures (spec 6.9) | 83 | not yet: the core does not verify them |
 
@@ -300,6 +300,7 @@ let options = WriteOptions {
             rows: Granted::Named(vec!["ZA".into()]),    // or Granted::All
             columns: Granted::Named(vec!["*".into()]),  // the columns in no named group; not "pii"
             label: Some("Bob".into()),
+            ..Grant::default()
         }],
     }),
     ..WriteOptions::default()
@@ -333,7 +334,36 @@ column group no table has. The owner key and the access keys are not shown when 
 owner key cannot be made again from the file: without it the file cannot be read whole or written again, and
 whoever holds an access key keeps what it was granted in this file for good.
 
-Not written yet (TASKS H-46): keys that expire and online keys (spec 7.7), masked columns (7.6.8), what a key
+**A grant may be limited** (spec 7.7). `expires` is the time its key stops opening the file, in milliseconds
+since 1970 UTC. `unlock_token` makes it an online grant: the key opens the file only together with that token.
+
+```rust
+let token = jazmin::generate_unlock_token()?;           // "jzu1-...": keep it, and give it out when you choose
+let grant = Grant {
+    key: carol.clone(),
+    expires: Some(1_893_456_000_000),                   // 2030-01-01T00:00:00Z
+    unlock_token: Some(token.clone()),
+    ..Grant::default()
+};
+// Carol opens the file with her key and the token:
+let options = OpenOptions { unlock_token: Some(token), ..OpenOptions::key(carol) };
+```
+
+- **A key that expires** is refused by the readers after its time (`Error::AccessExpired`), and when the clock
+  is more than five minutes behind the time the file was written. It is the reader that refuses: the limit
+  holds for whoever reads with this software, and someone who changes their reader or their clock is not held
+  by it. A grant whose time is not after the time the file is written (`created`, or the clock) is left out of
+  the file, though it is still checked: its key opens nothing. A time outside the years 0 to 9999, which the
+  readers could not read back, is refused.
+- **An online key** is useless without its token (`Error::UnlockRequired`), which only you can give: the key's
+  slot is sealed under the key and the token's 32 random bytes together. Give the token out each time, or once,
+  from a service of your own that decides who may have it and until when; nothing here runs that service. The
+  token is kept in the file for the owner alone (the owner directory), so the JavaScript and .NET libraries
+  issue the same token from the file with the owner key. Write the file again with the same token and the
+  tokens already given out still open it; with a new token they do not. What is not an unlock token is refused
+  before anything is written (`Error::Key`, naming the grant). The token is not shown when a grant is printed.
+
+Not written yet (TASKS H-46): masked columns (7.6.8), what a key
 may change and send back (7.8, 7.9), embedded files and their locks, appends, and the owner's chunk map (7.6.5:
 without it the owner's lookups read every partition's chunk directory, as with any file that has none).
 
@@ -342,7 +372,7 @@ and changes.
 The JavaScript and .NET libraries read what it writes, and use its indexes: `spec/fixtures/rust-plain.jzm` (with the
 indexes of `js-plain.jzm`), `rust-tables.jzm` (two tables), `rust-nested.jzm` (lists and objects), `rust-key.jzm`
 and `rust-password.jzm` (the test key and test password of `keys.json`), and `rust-access.jzm` (shared with the
-test access keys of Bob and Sally) are written by this
+four test access keys: Carol's an online key that expires, Erin's one that expires) are written by this
 crate's tests (`JAZMIN_WRITE_FIXTURES=1 cargo test --test writer`) and read by theirs, and by the conformance
 suite in all four.
 

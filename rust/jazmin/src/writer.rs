@@ -151,9 +151,19 @@ pub struct Grant {
     pub columns: Granted,
     /// A name for the grant, which only the owner reads.
     pub label: Option<String>,
+    /// When the key stops opening the file (spec 7.7), in milliseconds since 1970 UTC. `None`: it does not expire.
+    /// A grant whose time is not after the time the file is written ([`WriteOptions::created`], or the clock) is
+    /// left out of the file: its key then opens nothing, as a key that was never granted. The readers enforce the
+    /// time, so it holds for whoever reads with software that does.
+    pub expires: Option<i64>,
+    /// Makes the grant an online one (spec 7.7): the key opens the file only together with this unlock token,
+    /// `jzu1-...`, from [`generate_unlock_token`](crate::generate_unlock_token). Keep the token: it is given out
+    /// to whoever may open the file, each time or once, and a file written again with the same token is opened by
+    /// the tokens already given out. `None`: the key opens the file on its own.
+    pub unlock_token: Option<String>,
 }
 
-/// The key is not printed.
+/// The key and the unlock token are not printed.
 impl std::fmt::Debug for Grant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Grant")
@@ -161,6 +171,8 @@ impl std::fmt::Debug for Grant {
             .field("rows", &self.rows)
             .field("columns", &self.columns)
             .field("label", &self.label)
+            .field("expires", &self.expires)
+            .field("unlock_token", &self.unlock_token.as_ref().map(|_| "(not shown)"))
             .finish()
     }
 }
@@ -237,6 +249,9 @@ struct Granting {
     rows: Granted,
     columns: Granted,
     label: Option<String>,
+    expires: Option<i64>,
+    /// The share of an online grant: what its unlock token carries (spec 7.7).
+    share: Option<Secret>,
 }
 
 /// A partition of a shared file: its name, and its id as text and as bytes (spec 7.6.3).
@@ -395,6 +410,19 @@ fn grantings(grants: &[Grant], groups: &[String], owner: &Secret) -> Result<Vec<
                 return Err(invalid(format!("grant {n}: unknown column group '{unknown}'")));
             }
         }
+        // A time the readers could not read back would make a key that expires one that cannot open (spec 7.7).
+        if let Some(expires) = grant.expires {
+            if crate::filter::parse_datetime(&crate::value::datetime_text(expires)) != Some(expires) {
+                return Err(invalid(format!("grant {n}: expires is not a date and time ({expires} milliseconds)")));
+            }
+        }
+        let share = match &grant.unlock_token {
+            Some(token) => Some(keys::parse_unlock_token(token).map_err(|error| match error {
+                Error::Key(message) => Error::Key(format!("grant {n}: {message}")),
+                other => other,
+            })?),
+            None => None,
+        };
         let text = keys::access_key_text(&secret, &issued_by);
         let granting = Granting {
             secret,
@@ -402,6 +430,8 @@ fn grantings(grants: &[Grant], groups: &[String], owner: &Secret) -> Result<Vec<
             rows: grant.rows.clone(),
             columns: grant.columns.clone(),
             label: grant.label.clone(),
+            expires: grant.expires,
+            share,
         };
         checked.push((granting, issued_by));
     }
@@ -1905,12 +1935,12 @@ impl<W: Write> Writer<W> {
 
     /// The key slots of a shared file (spec 7.6.4): the owner's, with `H` and `O`, and one for each grant, with
     /// `H` and the secrets of the partitions and the column groups it was granted, and no other secret.
-    fn key_slots(shared: &Shared) -> Result<Vec<access::Slot>> {
+    fn key_slots(shared: &Shared, grants: &[&Granting]) -> Result<Vec<access::Slot>> {
         let keys = shared.access();
-        let mut slots = Vec::with_capacity(1 + shared.grants.len());
+        let mut slots = Vec::with_capacity(1 + grants.len());
         let bundle = access::owner_bundle(&shared.header, &shared.owner);
-        slots.push(access::seal_slot(&shared.master, &shared.salt, &shared.file_id, bundle)?);
-        if shared.grants.is_empty() {
+        slots.push(access::seal_slot(&shared.master, None, &shared.salt, &shared.file_id, bundle)?);
+        if grants.is_empty() {
             return Ok(slots);
         }
         // Each partition's secret, derived once: a grant may have them all.
@@ -1919,7 +1949,7 @@ impl<W: Write> Writer<W> {
             .iter()
             .map(|partition| keys.partition(&partition.id))
             .collect::<Result<Vec<Secret>>>()?;
-        for grant in &shared.grants {
+        for grant in grants {
             // The partitions the file has, in the grant's order, each once; one that was granted and is not in the
             // file gives nothing.
             let mut places: Vec<u32> = Vec::new();
@@ -1954,17 +1984,23 @@ impl<W: Write> Writer<W> {
                 .map(|name| Ok((*name, keys.column_group(name)?)))
                 .collect::<Result<Vec<(&str, Secret)>>>()?;
             let submission = access::submission_key(&shared.master, &access::slot_id(&grant.secret));
-            let bundle = access::access_bundle(&shared.header, &partitions, &columns, &submission);
-            slots.push(access::seal_slot(&grant.secret, &shared.salt, &shared.file_id, bundle)?);
+            let bundle = access::access_bundle(&shared.header, &partitions, &columns, &submission, grant.expires, grant.share.is_some());
+            slots.push(access::seal_slot(&grant.secret, grant.share.as_ref(), &shared.salt, &shared.file_id, bundle)?);
         }
         Ok(slots)
     }
 
     /// The end of a shared file before its header (spec 7.6.4, 7.6.5): the owner catalog and the owner directory,
     /// which the header then names, and the key slots in pages with the list of the pages. Gives the header's
-    /// member that names the first two, and where the key-slot list is.
-    fn shared_end(&mut self) -> Result<Option<(Message, SectionRef)>> {
+    /// member that names the first two, and where the key-slot list is. A grant whose time is not after `created`,
+    /// the time the file is written, is left out of both (spec 7.7).
+    fn shared_end(&mut self, created: i64) -> Result<Option<(Message, SectionRef)>> {
         let Some(shared) = &self.shared else { return Ok(None) };
+        let grants: Vec<&Granting> = shared
+            .grants
+            .iter()
+            .filter(|grant| grant.expires.is_none_or(|expires| expires > created))
+            .collect();
         // The owner catalog: each table's indexes.
         let mut catalog = Message::default();
         for (table, indexes) in shared.indexes.iter().enumerate() {
@@ -1993,7 +2029,7 @@ impl<W: Write> Writer<W> {
                 out.push(']');
             }
         };
-        for (n, grant) in shared.grants.iter().enumerate() {
+        for (n, grant) in grants.iter().enumerate() {
             directory.push_str(if n > 0 { ",{\"key\":" } else { "{\"key\":" });
             crate::export::json_string(&mut directory, &grant.text);
             directory.push_str(",\"rows\":");
@@ -2004,10 +2040,22 @@ impl<W: Write> Writer<W> {
                 directory.push_str(",\"label\":");
                 crate::export::json_string(&mut directory, label);
             }
-            directory.push_str(",\"mode\":\"offline\"}");
+            if let Some(expires) = grant.expires {
+                directory.push_str(",\"expires\":");
+                crate::export::json_string(&mut directory, &crate::value::datetime_text(expires));
+            }
+            match &grant.share {
+                // The share is kept here, for the owner alone, and never in the key's slot (spec 7.7).
+                Some(share) => {
+                    directory.push_str(",\"mode\":\"online\",\"share\":\"");
+                    crate::export::base64(&mut directory, share.bytes());
+                    directory.push_str("\"}");
+                }
+                None => directory.push_str(",\"mode\":\"offline\"}"),
+            }
         }
         directory.push_str("]}");
-        let slots = Self::key_slots(shared)?;
+        let slots = Self::key_slots(shared, &grants)?;
 
         let catalog = self.catalog_section(&catalog.0, "owner/catalog", Keyed::Section(Scope::Owner))?;
         // Not compressed: its size must not hint at the keys and names it holds (spec 7.6.5, 13).
@@ -2066,7 +2114,7 @@ impl<W: Write> Writer<W> {
             keyring.bytes(2, sealing.index.bytes());
             header.always(8, &keyring.0);
         }
-        let shared_end = self.shared_end()?;
+        let shared_end = self.shared_end(created)?;
         if let Some((member, _)) = &shared_end {
             header.always(10, &member.0);
         }
@@ -2306,8 +2354,11 @@ mod tests {
         };
         let owner = keys::generate_key().unwrap();
         let (bob, sally) = (keys::generate_access_key(&owner).unwrap(), keys::generate_access_key(&owner).unwrap());
+        let token = keys::generate_unlock_token().unwrap();
+        let share = keys::parse_unlock_token(&token).unwrap();
         let options = WriteOptions {
-            key: Some(owner),
+            key: Some(owner.clone()),
+            created: Some(1_800_000_000_000),
             access: Some(Access {
                 grants: vec![
                     Grant {
@@ -2315,12 +2366,22 @@ mod tests {
                         rows: Granted::Named(vec!["ZA".into(), "nowhere".into(), "ZA".into()]),
                         columns: Granted::Named(vec!["*".into()]),
                         label: Some("Bob \"B\"".into()),
+                        ..Grant::default()
                     },
+                    // Sally's key expires, and is an online key.
                     Grant {
                         key: sally.clone(),
                         rows: Granted::All,
                         columns: Granted::All,
-                        label: None,
+                        expires: Some(4_070_908_800_000),
+                        unlock_token: Some(token.clone()),
+                        ..Grant::default()
+                    },
+                    // A grant that had expired is in the file nowhere.
+                    Grant {
+                        key: keys::generate_access_key(&owner).unwrap(),
+                        expires: Some(1_799_999_999_999),
+                        ..Grant::default()
                     },
                 ],
                 ..Access::default()
@@ -2408,21 +2469,29 @@ mod tests {
         .unwrap();
         assert_eq!(partition_by, ["country", "id"]);
 
-        // The owner directory: the partitions in the order they were written, and the grants as they were given.
+        let b64 = |secret: &Secret| {
+            let mut text = String::new();
+            crate::export::base64(&mut text, secret.bytes());
+            text
+        };
+        // The owner directory: the partitions in the order they were written, and the grants that had not expired
+        // as they were given; an online grant's share is here and nowhere else.
         let directory = String::from_utf8(open(access.owner_directory.as_ref().unwrap(), "owner", &owner_key)).unwrap();
         // The names are the file's: those of the countries of "few", then those of the ids of "many".
         let numbers: String = (0..70).map(|id| format!(",\"{id}\"")).collect();
         let expected = format!(
             "{{\"partitions\":[\"ZA\",\"BW\",\"\",\"NA\"{}],\"grants\":[{{\"key\":\"{bob}\",\"rows\":[\"ZA\",\"nowhere\",\"ZA\"],\"columns\":[\"*\"],\
-             \"label\":\"Bob \\\"B\\\"\",\"mode\":\"offline\"}},{{\"key\":\"{sally}\",\"rows\":\"*\",\"columns\":\"*\",\"mode\":\"offline\"}}]}}",
+             \"label\":\"Bob \\\"B\\\"\",\"mode\":\"offline\"}},{{\"key\":\"{sally}\",\"rows\":\"*\",\"columns\":\"*\",\
+             \"expires\":\"2099-01-01T00:00:00.000Z\",\"mode\":\"online\",\"share\":\"{}\"}}]}}",
             numbers,
+            b64(&share),
         );
         assert_eq!(directory, expected);
 
         // Bob's slot, found as a reader finds it and opened with Bob's key: the header secret, the one partition
         // of his that the file has, once, with its name, the default column group, and his submission key.
         let list = decode_section(at(&SectionRef::at(u64_at(trailer, 12), u32_at(trailer, 20))), "keyslots", None).unwrap();
-        let bundle_of = |key: &str| {
+        let bundle_of = |key: &str, share: Option<&Secret>| {
             let AnyKey::Access { secret, .. } = keys::parse_any_key(key).unwrap() else {
                 panic!("not an access key")
             };
@@ -2430,17 +2499,14 @@ mod tests {
             let (n, page) = access::key_slot_page(&list, &id).unwrap().unwrap();
             let page = decode_section(at(&page), &format!("keyslots/{n}"), None).unwrap();
             let (sealed, online) = access::key_slot(&page, &id).unwrap().unwrap();
-            assert!(!online);
-            let key = crypto::Derivation::new(secret.bytes(), &salt).key(b"JAZMIN/1/slot");
+            assert_eq!(online, share.is_some());
+            // An online slot is sealed under the key and the share, one after the other (spec 7.7).
+            let both = [secret.bytes(), share.map_or(&[][..], |share| share.bytes())].concat();
+            let key = crypto::Derivation::new(&both, &salt).key(b"JAZMIN/1/slot");
             let text = String::from_utf8(crypto::open(&key, sealed, &[&file_id[..], &id[..]].concat()).unwrap()).unwrap();
             (text, access::submission_key(&master, &id))
         };
-        let b64 = |secret: &Secret| {
-            let mut text = String::new();
-            crate::export::base64(&mut text, secret.bytes());
-            text
-        };
-        let (bundle, submission) = bundle_of(&bob);
+        let (bundle, submission) = bundle_of(&bob, None);
         let expected = format!(
             "{{\"header\":\"{}\",\"partitions\":{{\"{za_id}\":\"{}\"}},\"partitionNames\":{{\"{za_id}\":\"ZA\"}},\"columns\":{{\"*\":\"{}\"}},\"submission\":\"{}\"}}",
             b64(&header_secret),
@@ -2450,7 +2516,9 @@ mod tests {
         );
         assert_eq!(bundle, expected);
         // Sally's has every partition of the file and both column groups; neither has the owner's secret.
-        let (bundle, submission) = bundle_of(&sally);
+        let (bundle, submission) = bundle_of(&sally, Some(&share));
+        assert!(bundle.ends_with(",\"expires\":\"2099-01-01T00:00:00.000Z\",\"online\":true}"), "{bundle}");
+        assert!(!bundle.contains(&b64(&share)) && !bundle.contains("share"));
         let members = Json::parse_unique(&bundle).unwrap();
         for (name, count) in [("partitions", 74), ("partitionNames", 74), ("columns", 2)] {
             assert_eq!(
