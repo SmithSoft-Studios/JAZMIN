@@ -579,6 +579,9 @@ let done = update("people.jzm", &Update { tables: vec![("people".into(), changes
 // [("people", Updated { row_count, inserted, updated, deleted })]
 ```
 
+- `Updating::open` and `Updating::apply` do the same in two steps: between them the tables and their columns are
+  known (a binding turns its own values into rows with them), and the file is opened, and a password's key
+  derived, once. The Python package's `jazmin.update` works this way.
 - For each table: rows inserted after the others; rows upserted by key columns (an upserted row takes the place
   of the first row with its key, later rows with that key go, and a key not in the table is inserted); rows a
   filter matches deleted; and columns set in the rows another filter matches. Keys compare as filters do: -0 is

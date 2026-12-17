@@ -1,0 +1,198 @@
+"""Updates from Python (spec 11.1): a file's rows and metadata changed and written again in its place, as the
+JavaScript library changes them.
+
+    python -m unittest discover -s tests -v        (in python/, with the package installed)
+"""
+
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+
+import jazmin
+
+FIXTURES = Path(__file__).resolve().parents[2] / "spec" / "fixtures"
+KEYS = json.loads((FIXTURES / "keys.json").read_text(encoding="utf-8"))
+UTC = timezone.utc
+
+
+def python_row(columns, given):
+    """A row of update-changes.json (canonical values, as in dataset.json) as Python values for its columns."""
+    out = {}
+    for column in columns:
+        value = given.get(column["name"])
+        if value is not None and column["type"] == "int":
+            value = int(value)
+        elif value is not None and column["type"] == "datetime":
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        out[column["name"]] = value
+    return out
+
+
+def tables_of(path, **options):
+    """Each table of a file: its columns, sort order and rows."""
+    with jazmin.open(path, **options) as first:
+        names = first.tables or [""]
+    out = {}
+    for name in names:
+        with jazmin.open(path, table=name or None, **options) as reader:
+            reader.verify()
+            out[name] = (reader.columns, reader.sorted_by, list(reader))
+    return out
+
+
+class Folder(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="jazmin-update-"))
+        self.addCleanup(shutil.rmtree, self.folder, True)
+
+    def copy(self, name):
+        path = self.folder / name
+        shutil.copyfile(FIXTURES / name, path)
+        return path
+
+    def people(self, rows, sorted_by=None):
+        path = self.folder / "people.jzm"
+        columns = [
+            {"name": "id", "type": "int", "nullable": False},
+            {"name": "name", "type": "string"},
+            {"name": "score", "type": "float"},
+            {"name": "balance", "type": "decimal"},
+            {"name": "joined", "type": "datetime"},
+        ]
+        jazmin.write(path, columns, rows, sorted_by=sorted_by)
+        return path
+
+
+class Fixture(Folder):
+    def test_the_update_fixture_is_the_update_the_core_and_javascript_make(self):
+        given = json.loads((FIXTURES / "update-changes.json").read_text(encoding="utf-8"))
+        path = self.copy(given["source"])
+        columns = {name: table[0] for name, table in tables_of(path).items()}
+        tables = {}
+        for name, changes in given["tables"].items():
+            rows = lambda key: [python_row(columns[name], row) for row in changes.get(key, [])]
+            tables[name] = {
+                "insert": rows("insert"),
+                "upsert": rows("upsert"),
+                "key_columns": changes.get("keyColumns"),
+                "delete": changes.get("delete"),
+                "set": changes.get("set"),
+                "where": changes.get("where"),
+            }
+        done = jazmin.update(path, tables=tables, metadata=given["metadata"])
+        self.assertEqual(
+            done,
+            {
+                "row_count": 404,
+                "inserted": 2,
+                "updated": 11,
+                "deleted": 98,
+                "tables": {
+                    "people": {"row_count": 404, "inserted": 2, "updated": 11, "deleted": 98},
+                    "countries": {"row_count": 8, "inserted": 3, "updated": 2, "deleted": 0},
+                },
+            },
+        )
+        self.assertEqual(os.listdir(self.folder), [given["source"]], "nothing is left beside the file")
+        self.assertEqual(tables_of(path), tables_of(FIXTURES / "rust-update-tables.jzm"))
+        with jazmin.open(path) as ours, jazmin.open(FIXTURES / "rust-update-tables.jzm") as theirs:
+            self.assertEqual(ours.metadata, theirs.metadata)
+            self.assertEqual(ours.metadata["version"], 2)
+
+
+class Changes(Folder):
+    def test_rows_change_where_they_are(self):
+        path = self.people([(i, f"p{i}", i / 2, Decimal(f"{i}.50"), None) for i in range(1, 7)])
+        done = jazmin.update(
+            path,
+            insert=[{"id": 10, "name": "inserted"}],
+            upsert=[(3, "three", None, None, None), {"id": 11, "name": "new"}],
+            key_columns=["id"],
+            delete={"id": {"in": [5]}},
+            set={"score": 0, "joined": datetime(2026, 1, 2, tzinfo=UTC)},
+            where={"id": {"lte": 2}},
+            metadata={"note": "changed"},
+        )
+        self.assertEqual(done, {"row_count": 7, "inserted": 2, "updated": 3, "deleted": 1})
+        with jazmin.open(path) as reader:
+            self.assertEqual([(row["id"], row["name"], row["score"]) for row in reader], [
+                (1, "p1", 0.0), (2, "p2", 0.0), (3, "three", None), (4, "p4", 2.0), (6, "p6", 3.0),
+                (10, "inserted", None), (11, "new", None),
+            ])
+            self.assertEqual(next(reader.find({"id": 1}))["joined"], datetime(2026, 1, 2, tzinfo=UTC))
+            self.assertEqual(next(reader.find({"id": 4}))["balance"], Decimal("4.50"))
+            self.assertEqual(reader.metadata, {"note": "changed"})
+
+    def test_a_sorted_table_takes_rows_at_their_place(self):
+        path = self.people([(i, f"p{i}", None, None, None) for i in (10, 20, 30)], sorted_by=["id"])
+        done = jazmin.update(path, insert=[(25, "a", None, None, None), (5, "b", None, None, None)], set={"id": 35}, where={"id": 10})
+        self.assertEqual(done, {"row_count": 5, "inserted": 2, "updated": 1, "deleted": 0})
+        with jazmin.open(path) as reader:
+            self.assertEqual([row["id"] for row in reader], [5, 20, 25, 30, 35])
+            self.assertEqual(reader.sorted_by, ["id"])
+
+    def test_an_encrypted_file_is_written_again_with_its_password(self):
+        path = self.copy("js-password.jzm")
+        done = jazmin.update(path, delete={"id": {"gte": 10}}, password=KEYS["password"])
+        self.assertEqual(done["row_count"], 10)
+        with self.assertRaises(jazmin.JazminKeyError):
+            jazmin.open(path)
+        with jazmin.open(path, password=KEYS["password"]) as reader:
+            self.assertEqual(len(reader), 10)
+
+    def test_tables_gives_the_counts_of_the_tables_named_there(self):
+        path = self.copy("js-tables.jzm")
+        done = jazmin.update(path, tables={"countries": {"delete": {"country": "ZA"}}})
+        self.assertEqual(done["tables"], {"countries": {"row_count": 4, "inserted": 0, "updated": 0, "deleted": 1}})
+        self.assertEqual(done["row_count"], 500, "the first table, copied as it was")
+        with jazmin.open(path, table="countries") as countries:
+            self.assertEqual(len(countries), 4)
+
+    def test_no_changes_writes_the_same_rows(self):
+        path = self.copy("js-plain.jzm")
+        before = tables_of(path)
+        self.assertEqual(jazmin.update(path)["row_count"], len(before[""][2]))
+        self.assertEqual(tables_of(path), before)
+
+
+class Refused(Folder):
+    def assert_refused(self, error, message, path, **changes):
+        before = path.read_bytes()
+        with self.assertRaises(error) as raised:
+            jazmin.update(path, **changes)
+        self.assertIn(message, str(raised.exception))
+        self.assertEqual(path.read_bytes(), before, "the file is as it was")
+        self.assertEqual(os.listdir(self.folder), [path.name], "nothing is left beside it")
+
+    def test_what_is_wrong_is_named_and_nothing_is_written(self):
+        path = self.people([(1, "one", None, None, None)])
+        V, T = jazmin.JazminValidationError, TypeError
+        self.assert_refused(V, "upsert: Column 'id' is int", path, upsert=[{"id": "1"}], key_columns=["id"])
+        self.assert_refused(V, "insert: The table has no column 'age'", path, insert=[{"id": 2, "age": 3}])
+        self.assert_refused(V, "insert: A row has 2 values and the table 5 columns", path, insert=[(2, "two")])
+        self.assert_refused(V, "upsert needs key_columns", path, upsert=[{"id": 1}])
+        self.assert_refused(V, "set: the table has no column 'age'", path, set={"age": 1}, where={})
+        self.assert_refused(V, "set: Column 'score' is float", path, set={"score": "high"}, where={})
+        self.assert_refused(V, "set and set_where go together", path, set={"score": 1.0})
+        self.assert_refused(V, "unknown column 'age'", path, delete={"age": 1})
+        self.assert_refused(V, "tables: the file has no table 'other'", path, tables={"other": {}})
+        self.assert_refused(V, "'sort' is not a change", path, tables={"": {"sort": 1}})
+        self.assert_refused(V, "either in tables or with the other arguments", path, delete={"id": 1}, tables={"": {}})
+        self.assert_refused(V, "Give the file's key or its password, not both", path, key=KEYS["key"], password="x")
+        self.assert_refused(V, "not a codec", path, codec="zstd")
+        self.assert_refused(T, "delete is a filter", path, delete=[1])
+        self.assert_refused(T, "insert is a list of rows", path, insert={"id": 1})
+        self.assert_refused(T, "metadata is a dict", path, metadata=[1])
+        self.assert_refused(T, "key_columns is a list", path, upsert=[{"id": 1}], key_columns=[1])
+
+    def test_a_file_the_core_cannot_write_again_is_left_as_it_was(self):
+        self.assert_refused(jazmin.JazminUnsupportedError, "shared with access keys", self.copy("js-access.jzm"), key=KEYS["key"], delete={})
+
+
+if __name__ == "__main__":
+    unittest.main()

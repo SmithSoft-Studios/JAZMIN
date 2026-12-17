@@ -84,26 +84,83 @@ pub struct Updated {
 /// tables with other text orders (spec 6.7), and files with writer features the core does not keep (spec 12). Such
 /// files are refused ([`Error::Unsupported`]), not rewritten without what the core cannot write.
 pub fn update(path: impl AsRef<Path>, update: &Update) -> Result<Vec<(String, Updated)>> {
-    let path = path.as_ref();
-    let options = match (&update.key, &update.password) {
-        (Some(_), Some(_)) => return Err(invalid("Give the file's key or its password, not both")),
-        (Some(key), None) => OpenOptions::key(key.as_str()),
-        (None, Some(password)) => OpenOptions::password(password.as_str()),
-        (None, None) => OpenOptions::default(),
-    };
-    let reader = Reader::open_path_with(path, &options)?;
-    refuse_what_is_not_kept(&reader)?;
+    Updating::open(path, update.key.as_deref(), update.password.as_deref())?.apply(update)
+}
 
-    let names: Vec<String> = reader.tables().into_iter().map(str::to_owned).collect();
-    let tables = names.iter().map(|name| reader.table(Some(name))).collect::<Result<Vec<Table>>>()?;
-    for table in &tables {
-        if table.has_text_order() {
-            return Err(unsupported(format!(
-                "{}: its order compares text in other ways (spec 6.7), which the core does not write yet",
-                table_place(table.name())
-            )));
+/// A file opened to be updated, in two steps: [`Updating::open`], then [`Updating::apply`]. Between them its
+/// tables and their columns are known, which a binding needs to turn its own values into rows; the file is opened,
+/// and a password's key derived, once. [`update`] does both.
+pub struct Updating {
+    path: PathBuf,
+    reader: Reader,
+    tables: Vec<Table>,
+    key: Option<String>,
+    password: Option<String>,
+}
+
+impl Updating {
+    /// Opens the file at `path` with its key or its password (or neither), and refuses it if the core cannot write
+    /// it again (see [`update`]).
+    pub fn open(path: impl AsRef<Path>, key: Option<&str>, password: Option<&str>) -> Result<Updating> {
+        let options = match (key, password) {
+            (Some(_), Some(_)) => return Err(invalid("Give the file's key or its password, not both")),
+            (Some(key), None) => OpenOptions::key(key),
+            (None, Some(password)) => OpenOptions::password(password),
+            (None, None) => OpenOptions::default(),
+        };
+        let path = path.as_ref().to_path_buf();
+        let reader = Reader::open_path_with(&path, &options)?;
+        refuse_what_is_not_kept(&reader)?;
+        let names: Vec<String> = reader.tables().into_iter().map(str::to_owned).collect();
+        let tables = names.iter().map(|name| reader.table(Some(name))).collect::<Result<Vec<Table>>>()?;
+        for table in &tables {
+            if table.has_text_order() {
+                return Err(unsupported(format!(
+                    "{}: its order compares text in other ways (spec 6.7), which the core does not write yet",
+                    table_place(table.name())
+                )));
+            }
         }
+        Ok(Updating {
+            path,
+            reader,
+            tables,
+            key: key.map(str::to_owned),
+            password: password.map(str::to_owned),
+        })
     }
+
+    /// The file's tables, in its order: each gives its name (`""` for the single table of a file whose table has
+    /// none) and its columns.
+    pub fn tables(&self) -> &[Table] {
+        &self.tables
+    }
+
+    /// Makes the changes and puts the new version in the file's place, as [`update`] does. It is written with the
+    /// key or the password the file was opened with: `update.key` and `update.password` are not read here.
+    pub fn apply(self, update: &Update) -> Result<Vec<(String, Updated)>> {
+        let Updating {
+            path,
+            reader,
+            tables,
+            key,
+            password,
+        } = self;
+        let path = path.as_path();
+        let names: Vec<String> = tables.iter().map(|table| table.name().to_owned()).collect();
+        apply(path, reader, tables, &names, key, password, update)
+    }
+}
+
+fn apply(
+    path: &Path,
+    reader: Reader,
+    tables: Vec<Table>,
+    names: &[String],
+    key: Option<String>,
+    password: Option<String>,
+    update: &Update,
+) -> Result<Vec<(String, Updated)>> {
     let mut plans: Vec<Option<Plan>> = (0..tables.len()).map(|_| None).collect();
     for (name, changes) in &update.tables {
         let at = names
@@ -118,8 +175,8 @@ pub fn update(path: impl AsRef<Path>, update: &Update) -> Result<Vec<(String, Up
 
     let mut write = WriteOptions {
         metadata: merged_metadata(reader.metadata(), update.metadata.as_ref())?,
-        key: update.key.clone(),
-        password: update.password.clone(),
+        key,
+        password,
         kdf_iterations: reader.password_iterations().unwrap_or(600_000),
         ..WriteOptions::default()
     };

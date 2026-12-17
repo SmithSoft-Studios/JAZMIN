@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use jazmin::{update, Column, Error, Json, OpenOptions, Query, Reader, TableChanges, Type, Update, Updated, Value, WriteOptions, Writer};
+use jazmin::{update, Column, Error, Json, OpenOptions, Query, Reader, TableChanges, Type, Update, Updated, Updating, Value, WriteOptions, Writer};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)
@@ -331,6 +331,45 @@ fn rows_change_where_they_are() {
 }
 
 /// A file with a key, and one with a password, are written again with them: the password with its rounds.
+#[test]
+fn in_two_steps_the_columns_are_known_before_the_changes() {
+    let keys = Json::parse(&std::fs::read_to_string(fixture("keys.json")).unwrap()).unwrap();
+    let Some(Json::String(password)) = member(&keys, "password") else {
+        panic!("password")
+    };
+    let folder = Folder::new();
+    let path = folder.copy("js-password.jzm");
+    let opened = Updating::open(&path, None, Some(password)).unwrap();
+    let table = &opened.tables()[0];
+    assert_eq!(table.name(), "");
+    let at = table.columns().iter().position(|column| column.name == "score").unwrap();
+    assert_eq!(table.columns()[at].column_type, Type::Float);
+    // The key or password is the one it was opened with: those given to apply are not read.
+    let given = Update {
+        tables: vec![(
+            String::new(),
+            TableChanges {
+                delete: Json::parse(r#"{"id": {"gte": 10}}"#),
+                ..TableChanges::default()
+            },
+        )],
+        password: Some("not the password".into()),
+        ..Update::default()
+    };
+    assert_eq!(
+        opened.apply(&given).unwrap()[0].1,
+        Updated {
+            row_count: 10,
+            inserted: 0,
+            updated: 0,
+            deleted: 490
+        }
+    );
+    assert_eq!(rows(&path, "", &OpenOptions::password(password.as_str())).len(), 10);
+    assert_eq!(folder.names(), ["js-password.jzm"]);
+    assert!(matches!(Updating::open(&path, Some("jzk1-x"), Some(password)), Err(Error::Validation(_))));
+}
+
 #[test]
 fn an_encrypted_file_stays_encrypted_with_its_key_or_password() {
     let keys = Json::parse(&std::fs::read_to_string(fixture("keys.json")).unwrap()).unwrap();
