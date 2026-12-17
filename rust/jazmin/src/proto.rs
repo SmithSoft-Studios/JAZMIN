@@ -60,6 +60,55 @@ pub(crate) fn read_message<'a>(buf: &'a [u8], mut on_field: impl FnMut(u64, Fiel
     Ok(())
 }
 
+/// A field of a message as it is stored: its number, its bytes (tag included), and the payload of a length-delimited
+/// field. A message is rewritten from these (an append's header, spec 11.2), with the fields it keeps as they were,
+/// those a reader does not know included.
+pub(crate) struct RawField<'a> {
+    pub(crate) number: u64,
+    pub(crate) stored: &'a [u8],
+    pub(crate) payload: Option<&'a [u8]>,
+}
+
+/// Each field of a message, in order, as it is stored.
+pub(crate) fn raw_fields(buf: &[u8]) -> Result<Vec<RawField<'_>>> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos < buf.len() {
+        let start = pos;
+        let tag = varint(buf, &mut pos)?;
+        let number = tag >> 3;
+        if tag > MAX_SAFE || number == 0 {
+            return Err(bad("Catalog message has an invalid field"));
+        }
+        let mut payload = None;
+        match tag & 7 {
+            0 => {
+                varint(buf, &mut pos)?;
+            }
+            2 => {
+                let n = varint(buf, &mut pos)?;
+                if n > (buf.len() - pos) as u64 {
+                    return Err(bad("Catalog message is truncated"));
+                }
+                payload = Some(&buf[pos..pos + n as usize]);
+                pos += n as usize;
+            }
+            1 => pos += 8,
+            5 => pos += 4,
+            wire => return Err(bad(format!("Catalog message uses an unsupported wire type {wire}"))),
+        }
+        if pos > buf.len() {
+            return Err(bad("Catalog message is truncated"));
+        }
+        out.push(RawField {
+            number,
+            stored: &buf[start..pos],
+            payload,
+        });
+    }
+    Ok(out)
+}
+
 impl<'a> Field<'a> {
     /// A count, offset, length or number: at most 2^53 - 1.
     pub(crate) fn num(&self) -> Result<u64> {
@@ -135,6 +184,22 @@ mod tests {
         })
         .unwrap();
         assert_eq!(seen, ["1=150", "2=hi", "5=[1, 2, 300]"]);
+    }
+
+    #[test]
+    fn raw_fields_are_the_message_as_it_is_stored() {
+        // 1: varint 150; 2: "hi"; 9: fixed64; 3: fixed32; 4: an empty string.
+        let message = [0x08, 0x96, 0x01, 0x12, 2, b'h', b'i', 0x49, 1, 2, 3, 4, 5, 6, 7, 8, 0x1d, 9, 9, 9, 9, 0x22, 0];
+        let fields = raw_fields(&message).unwrap();
+        let numbers: Vec<u64> = fields.iter().map(|field| field.number).collect();
+        assert_eq!(numbers, [1, 2, 9, 3, 4]);
+        assert_eq!(fields.iter().flat_map(|field| field.stored.iter().copied()).collect::<Vec<u8>>(), message);
+        assert_eq!(fields[1].payload, Some(&b"hi"[..]));
+        assert_eq!(fields[4].payload, Some(&[][..]));
+        assert!(fields[0].payload.is_none() && fields[2].payload.is_none());
+        assert!(raw_fields(&[0x12, 5, 1]).is_err());
+        assert!(raw_fields(&[0x00]).is_err());
+        assert!(raw_fields(&[0x49, 1]).is_err());
     }
 
     #[test]

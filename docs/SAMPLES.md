@@ -111,7 +111,9 @@ viewer.
   page and an image stored in it, its pages and page settings for its PDFs),
   read back and checked:
   [`rust/jazmin/examples/write_rows.rs`](../rust/jazmin/examples/write_rows.rs). Updating that file in its place (rows
-  deleted, set, upserted and inserted): [`rust/jazmin/examples/update_rows.rs`](../rust/jazmin/examples/update_rows.rs).
+  deleted, set, upserted and inserted): [`rust/jazmin/examples/update_rows.rs`](../rust/jazmin/examples/update_rows.rs). Appending to
+  it (rows inserted, upserted by id and deleted, after the file's last trailer):
+  [`rust/jazmin/examples/append_rows.rs`](../rust/jazmin/examples/append_rows.rs).
 - **The browser reader in .NET (Blazor):** [`dotnet/samples/Jazmin.Blazor`](../dotnet/samples/Jazmin.Blazor).
 - **A key service with 2FA:** [`dotnet/samples/Jazmin.KeyService`](../dotnet/samples/Jazmin.KeyService).
 - **The command-line tool:** USER-GUIDE section 25.

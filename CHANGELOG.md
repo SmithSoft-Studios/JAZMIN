@@ -7,6 +7,20 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Rust core: appends** (#337; spec 11.2). `jazmin::append(path, &Append)` adds rows to a table of a file after
+  its last trailer, deletes the rows a filter matches, and upserts rows by key columns (the old rows deleted, the
+  new ones added), as the JavaScript library's `append` does; the file before it is not changed but for the
+  preamble's APPENDED flag, so a reader that opened it earlier keeps its version. The new sections are encrypted
+  with the file's own keys (a key or a password). In a sorted table the rows are put in its order and must sort
+  at or after its last row, deleted or not. One writer at a time: `<path>.lock` is held while it works. The
+  sections are flushed to disk before the trailer and after it; an append that did not finish is cut off by the
+  next, and one that fails leaves the file as it was. Gives the counts (`row_count`, `inserted`, `updated`,
+  `deleted`, `append_count`, `deleted_row_count`). New fixture `rust-appended.jzm`, made as
+  `js-appended.jzm` is; the JavaScript and .NET tests read it, and the JavaScript test appends to it again; the
+  core appends to `js-appended.jzm` and `dotnet-appended.jzm`. Not yet (refused): files shared with access keys,
+  tables with other text orders, files with a writer feature the core does not keep, new columns or fields, and
+  stored files added or removed (TASKS H-49). 200,000 rows, 1,000 inserted, 1,000 upserted and 33,167 deleted:
+  59 to 67 ms and 8.5 MB at most (the JavaScript library: 208 to 281 ms, 162 MB). No file-format change.
 - **Python: `jazmin.update`** (#337; spec 11.1). Changes a file's rows and metadata and writes it again in its
   place, as the JavaScript library's `update` does: `insert`, `upsert` with `key_columns`, `delete` (a filter),
   `set` with `where`, and `metadata`, for the first table, and `tables` for others by name. Gives the counts

@@ -479,6 +479,36 @@ for (const writer of ['js', 'dotnet', 'rust']) {
   }
 }
 
+// rust-appended.jzm is appended to by the Rust core (rust/jazmin/tests/append.rs, spec 11.2): this library appends to
+// it again, which reads its header, segments, index segments and deleted rows to continue them.
+test('interop: this library appends to rust-appended.jzm', (t) => {
+  const made = path.join(dir, 'rust-appended.jzm');
+  if (!fs.existsSync(made)) return t.skip('run the Rust core tests with JAZMIN_WRITE_FIXTURES=1 to generate rust-appended.jzm');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-append-'));
+  const copy = path.join(work, 'appended.jzm');
+  fs.copyFileSync(made, copy);
+  try {
+    const columns = open(copy).columns;
+    const added = { ...fromCanonical(columns, dataset.rows[0]), id: 9000, name: 'Appended by JavaScript' };
+    const done = append(copy, { insert: [added], delete: { id: { lt: 20 } }, chunkRows: 64 });
+    assert.deepEqual([done.rowCount, done.inserted, done.deleted, done.appendCount, done.deletedRowCount], [481, 1, 10, 2, 20]);
+    const reader = open(copy);
+    try {
+      assert.deepEqual([...reader.rows()].map((r) => toCanonical(columns, r)), [
+        ...dataset.rows.filter((r) => BigInt(r.id) >= 20n),
+        toCanonical(columns, added),
+      ]);
+      assert.deepEqual([...reader.find({ name: { contains: 'by JavaScript' } })].map((r) => r.id), [9000]);
+      assert.deepEqual([...reader.find({ id: { gte: 395, lt: 405 } })].map((r) => r.id), [395, 396, 397, 398, 399, 400, 401, 402, 403, 404]);
+      reader.verify();
+    } finally {
+      reader.close();
+    }
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
 // rust-update-tables.jzm is js-tables.jzm updated by the Rust core with update-changes.json (rust/jazmin/tests/update.rs,
 // spec 11.1): this library makes the same update of its own copy, and the two files hold the same tables.
 test('interop: rust-update-tables.jzm is the update this library makes of js-tables.jzm', (t) => {

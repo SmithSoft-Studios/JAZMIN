@@ -1091,6 +1091,11 @@ public class InteropTests
     [Fact]
     public void ReadsTheFileWrittenByTheRustCore() => AssertMatchesDataset("rust-plain.jzm");
 
+    /// <summary>Written by the Rust core (rust/jazmin, tests/append.rs): 400 rows, the rest appended and ids &lt; 10
+    /// deleted, as js-appended.jzm was made.</summary>
+    [Fact]
+    public void ReadsTheAppendedFileWrittenByTheRustCore() => AssertMatchesDataset("rust-appended.jzm");
+
     /// <summary>Written by the Rust core with the test key and the test password of keys.json: every section opens
     /// with the key its name gives, the indexes are used, and nothing else opens the file.</summary>
     [Theory]

@@ -22,10 +22,10 @@ use crate::decimal::{compare_text, is_decimal_text};
 use crate::error::{Error, Result};
 use crate::json::Json;
 use crate::keys::{self, AccessKeys, AnyKey, FileKeys, Group, Keys, Scope};
-use crate::reader::Index;
+use crate::reader::{Index, Reader};
 use crate::section::ENVELOPE_SIZE;
 use crate::value::{Column, Type, Value, MAX_DATE_MS};
-use crate::write_index::{sort_order, SortedBuilder, TrigramBuilder, PAGE_BYTES};
+use crate::write_index::{sort_order, Postings, SortedBuilder, TrigramBuilder, PAGE_BYTES};
 
 const MAGIC: &[u8; 4] = b"JZM1";
 const PREAMBLE_SIZE: usize = 64;
@@ -1462,6 +1462,40 @@ pub struct Writer<W: Write> {
     masking: Vec<crate::masks::Masking>,
     /// Set when writing failed: what was written is of no use, and nothing more is.
     failed: bool,
+    /// An append (spec 11.2): the file it continues; `None` for a new file.
+    continued: Option<Continued>,
+    /// What an append's table wrote: its new directory segment, if it has new rows, and its new index entries.
+    appended: Option<(Option<SectionRef>, Vec<Vec<u8>>)>,
+}
+
+/// The file an append continues (spec 11.2), and where in it the new sections go on from: the reader that opened it
+/// holds its keys, and its table's rows, chunks, directory segments and appends so far number what is added.
+pub(crate) struct Continued {
+    pub(crate) reader: Reader,
+    /// The table rows go to: its number in the file.
+    pub(crate) table: usize,
+    /// Rows written to the table so far, deleted ones included: new rows' ids go on from here.
+    pub(crate) rows: u64,
+    /// Chunks the table has: new chunks' ordinals go on from here.
+    pub(crate) chunks: u64,
+    /// The directory segments of its partition: the new one's number (`<k>`, spec 4.4).
+    pub(crate) segments: usize,
+    /// The number of this append (`<s>`): the file's appends so far, and one.
+    pub(crate) append: u64,
+    /// The table's last row, deleted or not: in a sorted table new rows come at or after it.
+    pub(crate) last_row: Option<Vec<Value>>,
+}
+
+/// What an append writes after its rows (spec 11.2), besides its table's new segment and index entries.
+pub(crate) struct AppendEnd {
+    /// The header's message as the file has it: every field the append does not change is kept as it is.
+    pub(crate) header: Vec<u8>,
+    /// The table's deleted rows afterwards, in order, when the append deleted rows.
+    pub(crate) deleted: Option<Vec<u64>>,
+    /// The metadata afterwards, as text, when it changed.
+    pub(crate) metadata: Option<String>,
+    /// The time of the append, in milliseconds since 1970.
+    pub(crate) modified: i64,
 }
 
 /// The preamble's flags (spec 4.1) and a section's (4.3).
@@ -2230,7 +2264,69 @@ impl<W: Write> Writer<W> {
         Writer::begin(out, tables, options)
     }
 
-    fn begin(out: W, mut tables: Vec<WriteTable>, options: &WriteOptions) -> Result<Writer<W>> {
+    fn begin(out: W, tables: Vec<WriteTable>, options: &WriteOptions) -> Result<Writer<W>> {
+        let (mut writer, preamble) = Writer::prepared(out, tables, options)?;
+        writer.put(&preamble)?;
+        Ok(writer)
+    }
+
+    /// An append (spec 11.2): the rows written go to the table `continued` names, after its rows. `out` is where the
+    /// file's version ends: nothing is written before the rows' sections. The file is not shared, and its keys, if it
+    /// has any, are those its reader holds. End it with [`Writer::finish_append`].
+    pub(crate) fn continuing(out: W, table: WriteTable, options: &WriteOptions, continued: Continued) -> Result<Writer<W>> {
+        if continued.reader.is_shared() {
+            return Err(Error::Unsupported("Appending to a file shared with access keys is not in the core yet".into()));
+        }
+        // Only how the rows are written: the keys are the file's, and what else the file has stays as it is.
+        let options = WriteOptions {
+            key: None,
+            password: None,
+            access: None,
+            metadata: None,
+            package: None,
+            shapes: Vec::new(),
+            locks: Vec::new(),
+            ..options.clone()
+        };
+        let (mut writer, _) = Writer::prepared(out, vec![table], &options)?;
+        writer.position = continued.reader.valid_end();
+        writer.rows = continued.rows;
+        if let Some(last) = &continued.last_row {
+            writer.last_sorted = writer.sort_columns.iter().map(|at| last[*at].clone()).collect();
+        }
+        writer.continued = Some(continued);
+        Ok(writer)
+    }
+
+    /// The table's number in the file, as section ids name it (spec 4.4).
+    fn table_number(&self) -> usize {
+        self.continued.as_ref().map_or(self.current, |continued| continued.table)
+    }
+
+    /// The ordinal of the table's first new chunk: 0 in a new file.
+    fn first_ordinal(&self) -> u64 {
+        self.continued.as_ref().map_or(0, |continued| continued.chunks)
+    }
+
+    /// `/<k>` at the end of the ids of an appended directory segment and its statistics (spec 4.4): none for the
+    /// first.
+    fn segment_suffix(&self) -> String {
+        match self.continued.as_ref().map_or(0, |continued| continued.segments) {
+            0 => String::new(),
+            k => format!("/{k}"),
+        }
+    }
+
+    /// `/<s>` in the ids of an append's index sections (spec 4.4): none in a new file.
+    fn index_suffix(&self) -> String {
+        match self.continued.as_ref().map_or(0, |continued| continued.append) {
+            0 => String::new(),
+            s => format!("/{s}"),
+        }
+    }
+
+    /// The writer and the preamble of a new file, which is not written yet.
+    fn prepared(out: W, mut tables: Vec<WriteTable>, options: &WriteOptions) -> Result<(Writer<W>, [u8; PREAMBLE_SIZE])> {
         if options.chunk_rows < 1 || options.chunk_rows > u32::MAX as usize {
             return Err(invalid("chunk_rows must be a positive integer"));
         }
@@ -2433,10 +2529,11 @@ impl<W: Write> Writer<W> {
             shapes,
             masking,
             failed: false,
+            continued: None,
+            appended: None,
         };
         writer.begin_table(0)?;
-        writer.put(&preamble)?;
-        Ok(writer)
+        Ok((writer, preamble))
     }
 
     /// Makes a declared table the one rows go to, with nothing of the table before it left.
@@ -2527,31 +2624,41 @@ impl<W: Write> Writer<W> {
         envelope[4..8].copy_from_slice(&(raw.len() as u32).to_le_bytes());
         // In a file with a key every section is encrypted (spec 7.5), after it is compressed, with a key of its own
         // from its name; the file's id, the start of its envelope and its name are bound to it (spec 7.4).
-        let sealed = match (&self.sealing, &self.shared, keyed) {
+        // The keys of a file with a key or a password: this writer's, or in an append the file's own (spec 11.2).
+        let continued_id;
+        let file_keys = match (&self.sealing, &self.continued) {
+            (Some(sealing), _) => Some((&sealing.keys, &sealing.file_id)),
+            (None, Some(continued)) => {
+                continued_id = continued.reader.file_id();
+                continued.reader.file_keys().map(|keys| (keys, &continued_id))
+            }
+            (None, None) => None,
+        };
+        let sealed = match (file_keys, &self.shared, keyed) {
             (None, None, _) | (_, _, Keyed::Open) => None,
-            (Some(sealing), _, _) => {
+            (Some((keys, file_id)), _, _) => {
                 envelope[1] = SECTION_ENCRYPTED;
                 let derived;
                 let key = match keyed {
                     Keyed::Section(Scope::Index) => {
-                        derived = sealing.keys.section_key(Group::Index, id)?;
+                        derived = keys.section_key(Group::Index, id)?;
                         &derived
                     }
                     Keyed::Files => {
-                        derived = sealing.keys.section_key(Group::Files, id)?;
+                        derived = keys.section_key(Group::Files, id)?;
                         &derived
                     }
                     Keyed::Content(content) => {
-                        derived = sealing.keys.content_key(content.bytes(), id);
+                        derived = keys.content_key(content.bytes(), id);
                         &derived
                     }
                     Keyed::Section(_) => {
-                        derived = sealing.keys.section_key(Group::Data, id)?;
+                        derived = keys.section_key(Group::Data, id)?;
                         &derived
                     }
-                    Keyed::Header | Keyed::Open => sealing.keys.header_key(),
+                    Keyed::Header | Keyed::Open => keys.header_key(),
                 };
-                let associated = [&sealing.file_id[..], &envelope[..8], id.as_bytes()].concat();
+                let associated = [&file_id[..], &envelope[..8], id.as_bytes()].concat();
                 Some(crypto::seal(key, body, &associated)?)
             }
             // In a shared file, the key is derived from the secret of the section's kind (spec 7.6.3) and its name:
@@ -3015,14 +3122,15 @@ impl<W: Write> Writer<W> {
             partition = (at, shared.partitions[at as usize].id.clone());
         }
         // A part for each column group (spec 6.3): in a file that is not shared, the one part of the default group.
-        let ordinal = self.chunks.len();
+        let ordinal = self.first_ordinal() + self.chunks.len() as u64;
+        let table = self.table_number();
         for g in 0..self.groups.len() {
             raw.clear();
             for at in &self.groups[g].1 {
                 self.buffers[*at].encode(&mut raw, &mut body);
             }
             let group = self.groups[g].0.clone();
-            let id = format!("{}/chunk/{ordinal}/{group}", self.current);
+            let id = format!("{table}/chunk/{ordinal}/{group}");
             let keyed = Keyed::Section(Scope::Part(&partition.1, &group));
             let part = self.section(&raw, self.options.codec, &id, keyed)?;
             self.parts.push(part);
@@ -3048,7 +3156,7 @@ impl<W: Write> Writer<W> {
         let mut index_refs = Vec::with_capacity(self.indexes.len());
         for (at, kind, builder) in std::mem::take(&mut self.indexes) {
             // The names of an index's sections (spec 8): they key them in a file with a key.
-            let base = format!("{}/index/{}/{kind}", self.current, self.columns[at].name);
+            let base = format!("{}/index/{}/{kind}{}", self.table_number(), self.columns[at].name, self.index_suffix());
             let section = match builder {
                 IndexBuilder::Trigram(builder) => self.section(&builder.section(), codec, &base, INDEX)?,
                 IndexBuilder::Sorted(mut builder) => {
@@ -3083,6 +3191,8 @@ impl<W: Write> Writer<W> {
             index.bytes(1, self.columns[at].name.as_bytes());
             index.bytes(2, kind.as_bytes());
             index.section(3, section);
+            // An append's index covers its rows: the number of the append that wrote it (spec 8.3).
+            index.uint(4, self.continued.as_ref().map_or(0, |continued| continued.append));
             index_refs.push(index.0);
         }
 
@@ -3098,12 +3208,13 @@ impl<W: Write> Writer<W> {
             for log in std::mem::take(&mut self.log) {
                 let mut statistics = Message::default();
                 statistics.always(1, &column_statistics(&log, 0..self.chunks.len()).0);
-                let id = format!("{}/stats/*/{}", self.current, blocks.len());
+                let id = format!("{}/stats/*/{}{}", self.table_number(), blocks.len(), self.segment_suffix());
                 blocks.push(self.catalog_section(&statistics.0, &id, DATA)?);
             }
             let chunks = &self.chunks;
             let mut message = Message::default();
-            message.packed(1, differences(0..chunks.len() as u64));
+            let first = self.first_ordinal();
+            message.packed(1, differences(first..first + chunks.len() as u64));
             message.packed(2, differences(chunks.iter().map(|c| c.row_start)));
             message.packed(3, chunks.iter().map(|c| c.row_count));
             message.packed(4, differences(self.parts.iter().map(|part| part.offset)));
@@ -3115,7 +3226,13 @@ impl<W: Write> Writer<W> {
                 message.always(7, &statistics.0);
             }
             let scope = Keyed::Section(Scope::Directory(WHOLE_TABLE));
-            directory = Some(self.catalog_section(&message.0, &format!("{}/dir/*", self.current), scope)?);
+            let id = format!("{}/dir/*{}", self.table_number(), self.segment_suffix());
+            directory = Some(self.catalog_section(&message.0, &id, scope)?);
+        }
+        // An append: the header it ends with is made of the file's, with these added (`finish_append`).
+        if self.continued.is_some() {
+            self.appended = Some((directory, index_refs));
+            return Ok(());
         }
 
         // The table (spec 6.2): its name, its columns by column group, and its partitions. In a shared file a
@@ -3658,6 +3775,130 @@ impl<W: Write> Writer<W> {
             return Err(error.into());
         }
         Ok(self.out)
+    }
+
+    /// Ends an append (spec 11.2): the table's last chunk, its new directory segment and index entries, its deleted
+    /// rows, a delta when the file lists its segments that way, and a new header made of the file's. Gives the output
+    /// and the trailer, which is not written: the caller flushes the sections to disk first.
+    pub(crate) fn finish_append(mut self, end: AppendEnd) -> Result<(W, [u8; TRAILER_SIZE])> {
+        if self.failed {
+            return Err(invalid("Writing failed earlier: this append cannot be finished"));
+        }
+        self.end_table()?;
+        let (directory, index_refs) = self.appended.take().unwrap_or_default();
+        let Some(continued) = self.continued.as_ref() else {
+            return Err(invalid("finish_append ends an append"));
+        };
+        let (table, append) = (continued.table, continued.append);
+        let chunk_count = continued.chunks + self.chunks.len() as u64;
+        let rows = self.rows;
+
+        // The deleted rows (spec 11.2): the whole sorted list, a section named by its length.
+        let deletes = match &end.deleted {
+            Some(ids) => {
+                let mut postings = Postings::default();
+                for id in ids {
+                    postings.add(*id);
+                }
+                let id = format!("{table}/deletes/{}", ids.len());
+                Some((ids.len() as u64, self.catalog_section(&postings.section(), &id, DATA)?))
+            }
+            None => None,
+        };
+
+        let header = crate::proto::raw_fields(&end.header)?;
+        let Some(old) = header.iter().filter(|field| field.number == 7).nth(table).and_then(|field| field.payload) else {
+            return Err(invalid(format!("The file's header has no table {table}")));
+        };
+        let old_table = crate::proto::raw_fields(old)?;
+        // The new segment goes in a delta when the file has deltas already, or its table lists its partitions in a
+        // section; otherwise in the header, with the partition's other segments (spec 11.2).
+        let deltas = header.iter().filter(|field| field.number == 11).count();
+        let in_delta = deltas > 0 || old_table.iter().any(|field| field.number == 10);
+        let mut delta = None;
+        if let (Some(directory), true) = (directory, in_delta) {
+            let mut partition = Message::default();
+            partition.section(2, directory);
+            let mut changed = Message::default();
+            changed.uint(1, table as u64);
+            changed.always(2, &partition.0);
+            let mut message = Message::default();
+            message.always(1, &changed.0);
+            delta = Some(self.catalog_section(&message.0, &format!("delta/{deltas}"), DATA)?);
+        }
+
+        // The table: what the append does not change, as the file has it; then its new counts, segment, indexes and
+        // deleted rows.
+        let mut new_table = Message::default();
+        let mut placed = in_delta || directory.is_none();
+        for field in &old_table {
+            match (field.number, field.payload) {
+                (6 | 8, _) => {}
+                (7 | 12, _) if deletes.is_some() => {}
+                // The one partition of a file that is not shared: its segments, and the new one after them.
+                (9, Some(partition)) if !placed => {
+                    let mut grown = Message(partition.to_vec());
+                    grown.section(2, directory.expect("a directory to place"));
+                    new_table.always(9, &grown.0);
+                    placed = true;
+                }
+                _ => new_table.0.extend_from_slice(field.stored),
+            }
+        }
+        if !placed {
+            // A table that had no rows has no partition yet.
+            let mut partition = Message::default();
+            partition.section(2, directory.expect("a directory to place"));
+            new_table.always(9, &partition.0);
+        }
+        for index in &index_refs {
+            new_table.always(11, index);
+        }
+        new_table.uint(6, rows);
+        new_table.uint(8, chunk_count);
+        if let Some((count, section)) = deletes {
+            new_table.uint(7, count);
+            new_table.section(12, section);
+        }
+
+        // The header: the file's, with the table, the time, the count of appends, the metadata and the deltas.
+        let mut new_header = Message::default();
+        let mut tables = 0;
+        for field in &header {
+            match field.number {
+                4 | 5 => {}
+                6 if end.metadata.is_some() => {}
+                7 => {
+                    if tables == table {
+                        new_header.always(7, &new_table.0);
+                    } else {
+                        new_header.0.extend_from_slice(field.stored);
+                    }
+                    tables += 1;
+                }
+                _ => new_header.0.extend_from_slice(field.stored),
+            }
+        }
+        new_header.uint(4, end.modified as u64);
+        new_header.uint(5, append);
+        if let Some(metadata) = &end.metadata {
+            new_header.bytes(6, metadata.as_bytes());
+        }
+        if let Some(delta) = delta {
+            new_header.section(11, delta);
+        }
+        let written = self.section(&new_header.0, self.options.codec, "header", Keyed::Header)?;
+        if let Err(error) = self.out.flush() {
+            self.failed = true;
+            return Err(error.into());
+        }
+        let mut trailer = [0u8; TRAILER_SIZE];
+        trailer[..8].copy_from_slice(&written.offset.to_le_bytes());
+        trailer[8..12].copy_from_slice(&written.length.to_le_bytes());
+        let crc = crc32(&trailer[..36]);
+        trailer[36..40].copy_from_slice(&crc.to_le_bytes());
+        trailer[40..].copy_from_slice(MAGIC);
+        Ok((self.out, trailer))
     }
 }
 
