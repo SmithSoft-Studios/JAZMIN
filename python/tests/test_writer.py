@@ -3,6 +3,7 @@
     python -m unittest discover -s tests -v        (in python/, with the package installed)
 """
 
+import json
 import math
 import os
 import shutil
@@ -677,6 +678,136 @@ class Tables(Folder):
             writer.write_row(("x",))
         with jazmin.open(self.path) as reader:
             self.assertEqual((reader.tables, list(reader)), (["b"], [{"word": "x"}]))
+
+
+class Encrypted(Folder):
+    """Files with a key or a password (spec 7.2 to 7.5). The test key and password are those of
+    spec/fixtures/keys.json: made up, and published on purpose."""
+
+    KEYS = json.loads((FIXTURES / "keys.json").read_text(encoding="utf-8"))
+
+    def refused(self, error, **opening):
+        with self.assertRaises(error):
+            jazmin.open(self.path, access_state=False, **opening)
+
+    def test_a_file_with_a_key_opens_with_that_key_only(self):
+        with jazmin.open(PLAIN) as source:
+            columns, rows, indexes, metadata = source.columns, list(source), source.indexes, source.metadata
+        key = jazmin.generate_key()
+        self.assertRegex(key, r"^jzk1-[A-Za-z0-9_-]{48}$")
+        self.assertNotEqual(key, jazmin.generate_key())
+        written = jazmin.write(self.path, columns, rows, chunk_rows=64, indexes=indexes, metadata=metadata, key=key, codec="none")
+        self.assertEqual(written, len(rows))
+        plain = self.folder / "plain.jzm"
+        jazmin.write(plain, columns, rows, chunk_rows=64, indexes=indexes, metadata=metadata, codec="none")
+        with jazmin.open(self.path, key=key, access_state=False) as copy:
+            self.assertTrue(copy.encrypted)
+            self.assertEqual(copy.verify()["checked_by"], "encryption")
+            self.assertEqual(copy.columns, columns)
+            self.assertEqual(copy.indexes, indexes)
+            self.assertEqual(copy.metadata, metadata)
+            self.assertEqual(list(copy), rows)
+            with jazmin.open(plain) as scanned:
+                self.assertFalse(scanned.encrypted)
+                for filter in [{"id": 250}, {"name": {"contains": "son"}}, {"name": None}, {"country": "ZA"}, {"active": None}]:
+                    self.assertEqual(list(copy.find(filter)), list(scanned.find(filter)), filter)
+        self.refused(jazmin.JazminKeyError)
+        self.refused(jazmin.JazminKeyError, key=jazmin.generate_key())
+        self.refused(jazmin.JazminKeyError, password=key)
+        # What the plain file shows is not in the file with the key.
+        secret, shown = self.path.read_bytes(), plain.read_bytes()
+        self.assertEqual(secret[4], 1)
+        for text in [b"country", b"Person 1", b"interop dataset"]:
+            self.assertIn(text, shown)
+            self.assertNotIn(text, secret)
+
+    def test_a_file_with_a_password_opens_with_that_password_only(self):
+        rows = [row(i) for i in range(200)]
+        for given, rounds in [({"kdf_iterations": 1000}, 1000), ({"kdf_iterations": 2500}, 2500), ({}, 600_000)]:
+            with jazmin.Writer(self.path, COLUMNS, password="correct horse 🐎", indexes=[("id", "sorted")], **given) as writer:
+                writer.write_rows(rows)
+            head = self.path.read_bytes()[:64]
+            self.assertEqual(head[4], 3, "encrypted, with a password")
+            self.assertEqual(int.from_bytes(head[56:60], "little"), rounds)
+            with jazmin.open(self.path, password="correct horse 🐎") as copy:
+                self.assertEqual(copy.verify()["checked_by"], "encryption")
+                self.assertEqual(list(copy), rows)
+                self.assertEqual([found["id"] for found in copy.find({"id": {"gte": 198}})], [198, 199])
+        self.refused(jazmin.JazminKeyError)
+        self.refused(jazmin.JazminKeyError, password="correct horse")
+        self.refused(jazmin.JazminKeyError, key=self.KEYS["key"])
+
+    def test_several_tables_and_nested_columns_with_a_key(self):
+        tables = [
+            {"name": "people", "columns": [{"name": "id", "type": "int"}, {"name": "tags", "type": "list", "item": {"name": "item", "type": "string"}}], "indexes": [("id", "sorted")]},
+            {"name": "codes", "columns": [{"name": "code", "type": "string"}], "sorted_by": ["code"], "indexes": [("code", "trigram")]},
+        ]
+        people = [{"id": i, "tags": ["a", None, f"t{i % 3}"] if i % 4 else None} for i in range(500)]
+        codes = [{"code": f"c{i:03d}"} for i in range(50)]
+        key = self.KEYS["key"]
+        jazmin.write(self.path, rows={"people": people, "codes": codes}, tables=tables, chunk_rows=100, key=key)
+        with jazmin.open(self.path, key=key, access_state=False) as reader:
+            self.assertEqual(reader.verify()["checked_by"], "encryption")
+            self.assertEqual(reader.tables, ["people", "codes"])
+            self.assertEqual(list(reader), people)
+            self.assertEqual(list(reader.table("codes")), codes)
+            self.assertEqual(list(reader.table("codes").find({"code": {"contains": "c04"}})), [{"code": f"c04{i}"} for i in range(10)])
+
+    def test_a_key_or_a_password_that_cannot_be_used_is_refused_before_a_file_is_made(self):
+        key = self.KEYS["key"]
+        mistyped = key[:10] + ("B" if key[10] == "A" else "A") + key[11:]
+        for error, message, given in [
+            (jazmin.JazminValidationError, "Give a key or a password, not both", {"key": key, "password": "secret"}),
+            (jazmin.JazminValidationError, "The password is empty", {"password": ""}),
+            (jazmin.JazminValidationError, "kdf_iterations must be from 1000 to 10000000", {"password": "secret", "kdf_iterations": 999}),
+            (jazmin.JazminValidationError, "kdf_iterations must be from 1000 to 10000000", {"password": "secret", "kdf_iterations": 10_000_001}),
+            (jazmin.JazminKeyError, "checksum", {"key": mistyped}),
+            (jazmin.JazminKeyError, "jzk1-", {"key": ""}),
+            (jazmin.JazminKeyError, "", {"key": self.KEYS["bob"]}),
+        ]:
+            for write in [
+                lambda: jazmin.Writer(self.path, COLUMNS, **given),
+                lambda: jazmin.write(self.path, COLUMNS, [row(1)], **given),
+            ]:
+                with self.assertRaises(error) as raised:
+                    write()
+                self.assertIn(message, str(raised.exception), given)
+                self.assertFalse(self.path.exists(), given)
+        for given in [{"key": 5}, {"password": b"secret"}, {"password": "secret", "kdf_iterations": "many"}, {"password": "secret", "kdf_iterations": -1}]:
+            with self.assertRaises((TypeError, OverflowError), msg=given):
+                jazmin.Writer(self.path, COLUMNS, **given)
+            self.assertFalse(self.path.exists(), given)
+        # A file that was there is not touched by a writer that is refused.
+        jazmin.write(self.path, COLUMNS, [row(1)])
+        before = self.path.read_bytes()
+        with self.assertRaises(jazmin.JazminValidationError):
+            jazmin.Writer(self.path, COLUMNS, password="")
+        self.assertEqual(self.path.read_bytes(), before)
+        # The rounds are not looked at without a password; None is no key and no password.
+        jazmin.write(self.path, COLUMNS, [row(1)], kdf_iterations=1, key=None, password=None)
+        self.assertEqual(self.path.read_bytes()[4], 0)
+        jazmin.write(self.path, COLUMNS, [row(1)], kdf_iterations=1, key=key)
+        self.assertEqual(self.read_with(key=key), [row(1)])
+
+    def read_with(self, **opening):
+        with jazmin.open(self.path, access_state=False, **opening) as reader:
+            reader.verify()
+            return list(reader)
+
+    def test_a_block_that_fails_leaves_no_file_with_a_key(self):
+        with self.assertRaises(ZeroDivisionError):
+            with jazmin.Writer(self.path, COLUMNS, key=self.KEYS["key"]) as writer:
+                writer.write_row(row(1))
+                1 / 0
+        self.assertFalse(self.path.exists())
+
+    def test_the_fixtures_the_core_wrote_with_the_test_key_and_password(self):
+        with jazmin.open(PLAIN) as source:
+            rows = list(source)
+        with jazmin.open(FIXTURES / "rust-key.jzm", key=self.KEYS["key"], access_state=False) as reader:
+            self.assertEqual(list(reader), rows)
+        with jazmin.open(FIXTURES / "rust-password.jzm", password=self.KEYS["password"]) as reader:
+            self.assertEqual(list(reader), rows)
 
 
 if __name__ == "__main__":

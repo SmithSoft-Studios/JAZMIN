@@ -1473,7 +1473,7 @@ impl Writer {
 #[pymethods]
 impl Writer {
     #[new]
-    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None))]
+    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1487,6 +1487,9 @@ impl Writer {
         indexes: Option<&Bound<'_, PyAny>>,
         sorted_by: Option<&Bound<'_, PyAny>>,
         tables: Option<&Bound<'_, PyAny>>,
+        key: Option<String>,
+        password: Option<String>,
+        kdf_iterations: u32,
     ) -> PyResult<Writer> {
         let unfit = || PyTypeError::new_err("A writer takes the path of the file to make (str or os.PathLike)");
         if file.is_instance_of::<PyBytes>() || file.is_instance_of::<PyByteArray>() {
@@ -1533,8 +1536,9 @@ impl Writer {
             created: None,
             indexes: indexes_of(indexes)?,
             sorted_by: sorted_by_of(sorted_by)?,
-            // No key or password yet: the package writes files with no key.
-            ..WriteOptions::default()
+            key,
+            password,
+            kdf_iterations,
         };
         if chunk_rows == 0 {
             return Err(invalid("chunk_rows is at least 1"));
@@ -1703,7 +1707,7 @@ impl Writer {
 /// `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
 /// row is refused, or the rows fail, no file is left.
 #[pyfunction]
-#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None))]
+#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000))]
 #[allow(clippy::too_many_arguments)]
 fn write(
     py: Python<'_>,
@@ -1718,6 +1722,9 @@ fn write(
     indexes: Option<&Bound<'_, PyAny>>,
     sorted_by: Option<&Bound<'_, PyAny>>,
     tables: Option<&Bound<'_, PyAny>>,
+    key: Option<String>,
+    password: Option<String>,
+    kdf_iterations: u32,
 ) -> PyResult<u64> {
     let rows = rows.filter(|rows| !rows.is_none());
     let by_table = match (tables.filter(|tables| !tables.is_none()), rows) {
@@ -1728,7 +1735,22 @@ fn write(
         (None, None) => return Err(PyTypeError::new_err("write takes the rows to write: an iterable of dicts or tuples")),
         (None, Some(_)) => None,
     };
-    let writer = Writer::new(py, file, columns, metadata, chunk_rows, chunk_bytes, codec, level, indexes, sorted_by, tables)?;
+    let writer = Writer::new(
+        py,
+        file,
+        columns,
+        metadata,
+        chunk_rows,
+        chunk_bytes,
+        codec,
+        level,
+        indexes,
+        sorted_by,
+        tables,
+        key,
+        password,
+        kdf_iterations,
+    )?;
     let all = || -> PyResult<u64> {
         let mut written = 0;
         match (by_table, rows) {
@@ -1765,6 +1787,13 @@ fn write(
     written
 }
 
+/// A new key for a file, as text: `jzk1-...` (32 random bytes and a checksum). Whoever has it reads the files
+/// written with it: keep it as a password is kept.
+#[pyfunction]
+fn generate_key() -> PyResult<String> {
+    core::generate_key().map_err(raise)
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
@@ -1782,5 +1811,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Writer>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;
+    m.add_function(wrap_pyfunction!(generate_key, m)?)?;
     Ok(())
 }

@@ -5983,8 +5983,8 @@ Up to 1.8.0, a file without a publisher signature showed no bar at all.
 ## 27. Python guide (reading)
 
 The Python package reads JAZMIN files: every row, the rows a filter selects, a count, one row by its number, and a
-whole-file check. **It writes plain files only** (section 27.7, not in a release yet): for keys, passwords, shared
-files and indexes, write with the JavaScript or .NET library. Since version 0.2.0
+whole-file check. **It writes too** (section 27.7, not in a release yet), with a key or a password when one is given: for shared
+files, write with the JavaScript or .NET library. Since version 0.2.0
 it reads files shared with access keys (section 15), which 0.1.0 refuses with `JazminUnsupportedError`, and lists
 and reads embedded files (section 19); both are below. It has no calls yet
 for locked files (section 19.6), package settings and export shapes, or publisher signatures (section 26).
@@ -6314,8 +6314,8 @@ The `Jazmin...Error` classes are all `jazmin.JazminError`. A key or a password i
 
 ### 27.7 Writing a file
 
-Not in a release yet (after 0.2.0). The package writes a file with no key, of one table; a column may be a list
-or an object (section 4.2).
+Not in a release yet (after 0.2.0). The package writes a file of one table or several, with no key or encrypted
+with a key or a password; a column may be a list or an object (section 4.2).
 
 ```python
 import jazmin
@@ -6373,7 +6373,14 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   out of `rows` is written with no rows. `writer.table` is the name of the table rows go to. What is wrong in a
   table is refused before a file is made, and says which table. Read one with `jazmin.open("both.jzm",
   table="countries")`.
-- Not yet: keys and passwords, access-controlled files, text orders that ignore case or read numbers
+- A key or a password (section 10): `jazmin.write("people.jzm", columns, rows, key=key)`, or `password=...` in
+  its place, encrypts the whole file; `jazmin.generate_key()` gives a new key (`jzk1-...`), and
+  `jazmin.open("people.jzm", key=key)` reads the file. One of the two, not both; an empty password or a mistyped
+  key is refused before a file is made. `kdf_iterations` is the rounds that make a password into the key
+  (600,000 when not given; 1,000 to 10,000,000). A key that is lost cannot be made again. Measured, 200,000 rows of 9 columns from tuples, five runs: 613 to 640 ms and 15.9 to 16.0 MB with a key,
+  against 603 to 645 ms and 15.5 to 15.8 MB with no key; 713 to 736 ms with a password of 600,000 rounds
+  (TASKS H-44: the key is made from the password twice).
+- Not yet: access-controlled files, text orders that ignore case or read numbers
   (`nocase`, `natural`), links between tables, embedded files, appends, and rows straight from pandas or Arrow.
 
 ### 27.8 Good to know

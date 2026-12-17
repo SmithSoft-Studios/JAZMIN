@@ -75,6 +75,14 @@ its releases are under "Python package" headings.
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
   is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
   Python release yet. No file-format change.
+- **Python package: files are written with a key or a password** (#337; spec 7.1 to 7.5). `jazmin.Writer` and
+  `jazmin.write` take `key` (`jzk1-...`) or `password` with `kdf_iterations` (600,000 when not given), and
+  `jazmin.generate_key()` gives a new key. The core does the encryption: every section, after it is compressed.
+  A key and a password together, an empty password, rounds outside 1,000 to 10,000,000 and a mistyped key are
+  refused before a file is made, and a file that was there is left as it was. Measured, 200,000 rows of 9 columns from tuples, five runs: 613 to 640 ms and 15.9 to 16.0 MB with a key,
+  against 603 to 645 ms and 15.5 to 15.8 MB with no key; 713 to 736 ms with a password of 600,000 rounds
+  (TASKS H-44: the key is made from the password twice). Not in a
+  Python release yet. No file-format change.
 - **Rust core: files are written with a key or a password** (#337; spec 7.1 to 7.5). `WriteOptions` takes a
   `key` (`jzk1-...`) or a `password` with `kdf_iterations` (600,000 when not given; 1,000 to 10,000,000), and
   `jazmin::generate_key()` makes a new key. Every section is encrypted after it is compressed (AES-256-GCM from
