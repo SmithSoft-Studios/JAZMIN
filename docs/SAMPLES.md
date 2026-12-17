@@ -106,7 +106,8 @@ viewer.
   a key and a password, several tables, nested values, a file shared with access keys (an online key with its unlock token), embedded files and files behind locks, masked columns, an export shape run to JSON and to XML, pandas, Arrow; and writing a file (step 16: lists and objects, several tables, indexes and a sort order).
 - **Rust (the core, reading):** [`rust/jazmin/examples/read_all.rs`](../rust/jazmin/examples/read_all.rs); an export
   shape run to JSON or XML: [`rust/jazmin/examples/shape_json.rs`](../rust/jazmin/examples/shape_json.rs). Writing a
-  file of rows (no key; with `indexed`, indexes and a sort order), read back and checked:
+  file of rows (with `indexed`, indexes and a sort order; with a key or a password in the environment, encrypted),
+  read back and checked:
   [`rust/jazmin/examples/write_rows.rs`](../rust/jazmin/examples/write_rows.rs).
 - **The browser reader in .NET (Blazor):** [`dotnet/samples/Jazmin.Blazor`](../dotnet/samples/Jazmin.Blazor).
 - **A key service with 2FA:** [`dotnet/samples/Jazmin.KeyService`](../dotnet/samples/Jazmin.KeyService).

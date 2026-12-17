@@ -53,6 +53,7 @@ pub use access::AccessState;
 pub use error::{Error, Result};
 pub use files::{EmbeddedFile, SavedShape};
 pub use json::Json;
+pub use keys::generate_key;
 pub use locks::{LockInfo, LockKind, MaskedColumn};
 pub use reader::{CheckedBy, Cursor, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
 pub use shape::ShapeOptions;

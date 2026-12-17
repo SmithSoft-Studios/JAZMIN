@@ -1533,6 +1533,8 @@ impl Writer {
             created: None,
             indexes: indexes_of(indexes)?,
             sorted_by: sorted_by_of(sorted_by)?,
+            // No key or password yet: the package writes files with no key.
+            ..WriteOptions::default()
         };
         if chunk_rows == 0 {
             return Err(invalid("chunk_rows is at least 1"));

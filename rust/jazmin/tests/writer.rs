@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use jazmin::{Codec, Column, Error, Index, Json, Query, Reader, Type, Value, WriteOptions, WriteTable, Writer};
+use jazmin::{AccessState, CheckedBy, Codec, Column, Error, Index, Json, OpenOptions, Query, Reader, Type, Value, WriteOptions, WriteTable, Writer};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)
@@ -1210,4 +1210,384 @@ fn the_fixture_that_the_other_libraries_read() {
     assert_eq!(written.rows(&Query::default()).unwrap().rows, expected.rows);
     assert_eq!(reader.metadata(), source.metadata());
     reader.verify().unwrap();
+}
+
+fn test_secret(name: &str) -> String {
+    let keys = Json::parse(&std::fs::read_to_string(fixture("keys.json")).unwrap()).unwrap();
+    keys.get(name)
+        .and_then(Json::as_str)
+        .unwrap_or_else(|| panic!("keys.json has no '{name}'"))
+        .to_owned()
+}
+
+/// Opens with a key or a password, and keeps no record of a key's use: the tests leave nothing behind.
+fn opened(bytes: &[u8], options: OpenOptions) -> jazmin::Result<Reader> {
+    let options = OpenOptions {
+        access_state: AccessState::Off,
+        ..options
+    };
+    Reader::open_with(bytes.to_vec(), &options)
+}
+
+fn has(bytes: &[u8], text: &[u8]) -> bool {
+    bytes.windows(text.len()).any(|window| window == text)
+}
+
+/// A file with a key (spec 7.2 to 7.5): the rows and the indexes of the plain file, for who has the key, and
+/// nothing for anyone else.
+#[test]
+fn a_file_with_a_key_holds_the_rows_and_opens_with_that_key_only() {
+    let source = Reader::open_path(fixture("js-plain.jzm")).unwrap();
+    let table = source.table(None).unwrap();
+    let rows = table.rows(&Query::default()).unwrap().rows;
+    let key = jazmin::generate_key().unwrap();
+    for codec in [Codec::Deflate, Codec::None] {
+        let plain = WriteOptions {
+            chunk_rows: 64,
+            codec,
+            metadata: Some(source.metadata().clone()),
+            indexes: table.indexes(),
+            ..WriteOptions::default()
+        };
+        let with_key = WriteOptions {
+            key: Some(key.clone()),
+            ..plain.clone()
+        };
+        let bytes = write(table.columns(), &rows, &with_key);
+        let unlocked = write(table.columns(), &rows, &plain);
+
+        // The preamble (spec 4.1): encrypted, not with a password; a salt; no password rounds.
+        assert_eq!(&bytes[..4], b"JZM1");
+        assert_eq!(bytes[4..8], [1, 0, 0, 0]);
+        assert_ne!(bytes[8..24], [0; 16]);
+        assert_ne!(bytes[24..56], [0; 32]);
+        assert_eq!(bytes[56..64], [0; 8]);
+        assert_eq!(unlocked[4..8], [0; 4]);
+        assert_eq!(unlocked[24..64], [0; 40]);
+
+        let reader = opened(&bytes, OpenOptions::key(key.clone())).unwrap();
+        assert!(reader.is_encrypted());
+        assert_eq!(reader.metadata(), source.metadata());
+        // Every section is opened with the key its name gives, or this fails (spec 7.4, 7.5).
+        assert_eq!(reader.verify().unwrap().checked_by, CheckedBy::Encryption);
+        let written = reader.table(None).unwrap();
+        assert_eq!(written.columns(), table.columns());
+        assert_eq!(written.indexes(), table.indexes());
+        assert_eq!(written.rows(&Query::default()).unwrap().rows, rows);
+        for filter in [
+            r#"{"id":250}"#,
+            r#"{"id":{"gte":490}}"#,
+            r#"{"name":{"contains":"son"}}"#,
+            r#"{"name":{"startsWith":"Person 4"}}"#,
+            r#"{"name":null}"#,
+            r#"{"country":{"in":["NA","BW"]},"active":true}"#,
+            r#"{"joined":{"gte":"2020-01-01T00:00:00Z","lt":"2020-03-01T00:00:00Z"}}"#,
+            r#"{"active":false}"#,
+        ] {
+            assert_eq!(ids(&written, filter), ids(&table, filter), "{filter}");
+        }
+
+        // Nothing opens it but its key: each is refused as a key error, never as a damaged file.
+        let other = jazmin::generate_key().unwrap();
+        for (what, options) in [
+            ("no key", OpenOptions::default()),
+            ("another key", OpenOptions::key(other)),
+            ("a password", OpenOptions::password("jazmin-interop")),
+            ("the key as a password", OpenOptions::password(key.clone())),
+        ] {
+            assert!(matches!(opened(&bytes, options), Err(Error::Key(_))), "{what}");
+        }
+
+        // What a plain file shows is not in it: a column's name, the metadata, a value (stored as it is with no
+        // codec).
+        for text in [&b"country"[..], b"joined", b"Person 1", b"interop dataset"] {
+            if codec == Codec::None {
+                assert!(has(&unlocked, text), "the plain file has {:?}", String::from_utf8_lossy(text));
+            }
+            assert!(!has(&bytes, text), "{codec:?}: {:?} is readable", String::from_utf8_lossy(text));
+        }
+        // Each section is longer by a nonce and a tag (28 bytes) and by no more, and the header by its keyring (two
+        // secrets of 32 bytes, 70 bytes as they are written): sections are compressed, then encrypted.
+        if codec == Codec::None {
+            let sections = (bytes.len() - unlocked.len() - 70) / 28;
+            // (To the byte it is a little more: the sections that follow lie further on, and an offset can take a byte more.)
+            assert!((21..100).contains(&sections), "{sections}");
+        } else {
+            assert!(bytes.len() > unlocked.len() + 70 + 28 * 20 && bytes.len() < unlocked.len() + 4096);
+        }
+    }
+}
+
+/// Each file has an id, a salt and a keyring of its own (spec 7.5), so what one file's sections are encrypted
+/// with is not what another's are, with the same key and the same rows.
+#[test]
+fn two_files_with_one_key_share_no_id_salt_or_bytes() {
+    let columns = [column("id", Type::Int, false), column("name", Type::String, true)];
+    let rows: Vec<Vec<Value>> = (0..200).map(|i| vec![Value::Int(i), text(&format!("name {i}"))]).collect();
+    let options = WriteOptions {
+        key: Some(test_secret("key")),
+        chunk_rows: 50,
+        codec: Codec::None,
+        created: Some(1_700_000_000_000),
+        ..WriteOptions::default()
+    };
+    let (one, two) = (write(&columns, &rows, &options), write(&columns, &rows, &options));
+    assert_eq!(one.len(), two.len());
+    assert_ne!(one[8..24], two[8..24], "the file's id");
+    assert_ne!(one[24..56], two[24..56], "the salt");
+    // After the preamble no run of 16 bytes at the same place is the same: nonces and ciphertext differ everywhere
+    // but in the envelopes' lengths.
+    let same = (64..one.len() - 44 - 16).filter(|&at| one[at..at + 16] == two[at..at + 16]).count();
+    assert_eq!(same, 0);
+    for bytes in [&one, &two] {
+        let reader = opened(bytes, OpenOptions::key(test_secret("key"))).unwrap();
+        assert_eq!(reader.table(None).unwrap().rows(&Query::default()).unwrap().rows, rows);
+    }
+    // A section moved from one file into the other is refused: its file's id is bound to it (spec 7.4).
+    // The first section, a chunk, with its envelope (16 bytes, the payload's length at 8): its checksum is right
+    // where it now is, and it is not what this file's key opens.
+    let length = 16 + u32::from_le_bytes(two[72..76].try_into().unwrap()) as usize;
+    assert_eq!(one[72..76], two[72..76]);
+    let mut mixed = one.clone();
+    mixed[64..64 + length].copy_from_slice(&two[64..64 + length]);
+    let reader = opened(&mixed, OpenOptions::key(test_secret("key"))).unwrap();
+    assert!(reader.verify().is_err());
+    assert!(reader.table(None).unwrap().rows(&Query::default()).is_err());
+}
+
+/// A file with a password (spec 7.2): the key is made from the password, the file's salt and the rounds the
+/// preamble records.
+#[test]
+fn a_file_with_a_password_opens_with_that_password_only() {
+    let columns = [column("id", Type::Int, false), column("name", Type::String, true)];
+    let rows: Vec<Vec<Value>> = (0..300).map(|i| vec![Value::Int(i), text(&format!("name {i}"))]).collect();
+    for (rounds, expected) in [(Some(1000), 1000u32), (Some(4321), 4321), (None, 600_000)] {
+        let mut options = WriteOptions {
+            password: Some("correct horse \u{1F40E}".into()),
+            chunk_rows: 100,
+            indexes: vec![index("id", "sorted"), index("name", "trigram")],
+            ..WriteOptions::default()
+        };
+        if let Some(rounds) = rounds {
+            options.kdf_iterations = rounds;
+        }
+        let bytes = write(&columns, &rows, &options);
+        assert_eq!(bytes[4..8], [3, 0, 0, 0], "encrypted, with a password");
+        assert_ne!(bytes[24..56], [0; 32]);
+        assert_eq!(bytes[56..60], expected.to_le_bytes());
+        assert_eq!(bytes[60..64], [0; 4]);
+        let reader = opened(&bytes, OpenOptions::password("correct horse \u{1F40E}")).unwrap();
+        assert_eq!(reader.verify().unwrap().checked_by, CheckedBy::Encryption);
+        let table = reader.table(None).unwrap();
+        assert_eq!(table.rows(&Query::default()).unwrap().rows, rows);
+        assert_eq!(ids(&table, r#"{"name":{"contains":"me 29"}}"#).len(), 11);
+        if expected == 1000 {
+            for (what, options) in [
+                ("no password", OpenOptions::default()),
+                ("another password", OpenOptions::password("correct horse")),
+                ("a key", OpenOptions::key(test_secret("key"))),
+            ] {
+                assert!(matches!(opened(&bytes, options), Err(Error::Key(_))), "{what}");
+            }
+            // The rounds are part of the key: the same password with another count in the preamble does not open it.
+            let mut changed = bytes.clone();
+            changed[56..60].copy_from_slice(&1001u32.to_le_bytes());
+            assert!(matches!(opened(&changed, OpenOptions::password("correct horse \u{1F40E}")), Err(Error::Key(_))));
+        }
+    }
+    // The rounds are not looked at for a file with a key, or with no key.
+    let unused = WriteOptions {
+        kdf_iterations: 0,
+        key: Some(test_secret("key")),
+        ..WriteOptions::default()
+    };
+    let bytes = write(&columns, &rows, &unused);
+    assert_eq!(bytes[56..60], [0; 4]);
+    opened(&bytes, OpenOptions::key(test_secret("key"))).unwrap();
+    let unused = WriteOptions {
+        kdf_iterations: 0,
+        ..WriteOptions::default()
+    };
+    assert_eq!(write(&columns, &rows, &unused)[4..8], [0; 4]);
+}
+
+#[test]
+fn a_key_or_a_password_that_cannot_be_used_is_refused_and_nothing_is_written() {
+    let columns = vec![column("id", Type::Int, false)];
+    let key = test_secret("key");
+    let refused = |options: WriteOptions| match Writer::new(Vec::new(), columns.clone(), &options) {
+        Ok(_) => panic!("{options:?} was taken"),
+        Err(error) => error,
+    };
+    let with = |key: Option<&str>, password: Option<&str>, kdf_iterations: u32| WriteOptions {
+        key: key.map(str::to_owned),
+        password: password.map(str::to_owned),
+        kdf_iterations,
+        ..WriteOptions::default()
+    };
+    let both = refused(with(Some(&key), Some("secret"), 1000));
+    assert!(matches!(&both, Error::Validation(m) if m == "Give a key or a password, not both"), "{both}");
+    let empty = refused(with(None, Some(""), 1000));
+    assert!(matches!(&empty, Error::Validation(m) if m == "The password is empty"), "{empty}");
+    for rounds in [0, 1, 999, 10_000_001, u32::MAX] {
+        let error = refused(with(None, Some("secret"), rounds));
+        assert!(
+            matches!(&error, Error::Validation(m) if m == "kdf_iterations must be from 1000 to 10000000"),
+            "{rounds}: {error}"
+        );
+    }
+    for rounds in [1000, 10_000] {
+        assert!(
+            Writer::new(Vec::new(), columns.clone(), &with(None, Some("secret"), rounds)).is_ok(),
+            "{rounds}"
+        );
+    }
+    // A key that is not a key: mistyped (its checksum shows it), cut short, empty, or an access key.
+    let mut mistyped = key.clone().into_bytes();
+    mistyped[10] = if mistyped[10] == b'A' { b'B' } else { b'A' };
+    let mistyped = String::from_utf8(mistyped).unwrap();
+    for wrong in [mistyped.as_str(), &key[..key.len() - 1], "", "jzk1-", "secret", &test_secret("bob")] {
+        let error = refused(with(Some(wrong), None, 600_000));
+        assert!(matches!(error, Error::Key(_)), "{wrong:?}: {error}");
+    }
+    // What is printed of the options shows neither.
+    let shown = format!("{:?}{:?}", with(Some(&key), None, 1000), with(None, Some("hunter2-secret"), 1000));
+    assert!(!shown.contains(&key[5..]) && !shown.contains("hunter2"), "{shown}");
+    assert!(shown.contains("kdf_iterations: 1000"));
+}
+
+/// Every kind of section a writer writes, in a file with a key: two tables, nested columns, a trigram index, sorted
+/// indexes of one section and of many pages with null cells, and a table with no rows. `verify` opens each section
+/// with the key that its name and its kind give (spec 7.3, 7.4): one name the writer has wrong and it fails.
+#[test]
+fn every_kind_of_section_is_encrypted_under_its_own_name() {
+    let people = WriteTable {
+        name: "people".into(),
+        columns: vec![
+            column("id", Type::Int, false),
+            column("name", Type::String, true),
+            list("tags", column("item", Type::String, true), true),
+            object("home", vec![column("city", Type::String, true), column("floor", Type::Int, true)], true),
+        ],
+        indexes: vec![index("id", "sorted"), index("name", "sorted"), index("name", "trigram")],
+        sorted_by: Vec::new(),
+    };
+    let codes = WriteTable {
+        name: "codes".into(),
+        columns: vec![column("code", Type::String, false), column("n", Type::Int, true)],
+        indexes: vec![index("n", "sorted")],
+        sorted_by: vec!["code".into()],
+    };
+    let empty = WriteTable {
+        name: "empty".into(),
+        columns: vec![column("x", Type::Float, true)],
+        indexes: vec![index("x", "sorted")],
+        sorted_by: Vec::new(),
+    };
+    let person = |i: i64| {
+        vec![
+            Value::Int(i),
+            if i % 7 == 0 {
+                Value::Null
+            } else {
+                text(&format!("person {i:06} of the long names that fill pages"))
+            },
+            if i % 5 == 0 {
+                Value::Null
+            } else {
+                Value::List(vec![text("a"), Value::Null, text(&format!("t{}", i % 3))])
+            },
+            if i % 4 == 0 {
+                Value::Null
+            } else {
+                Value::Object(vec![text("George"), Value::Int(i % 9)])
+            },
+        ]
+    };
+    let people_rows: Vec<Vec<Value>> = (0..6000).map(person).collect();
+    let code_rows: Vec<Vec<Value>> = (0..500)
+        .map(|i| vec![text(&format!("c{i:04}")), if i % 3 == 0 { Value::Null } else { Value::Int(i % 11) }])
+        .collect();
+    let key = jazmin::generate_key().unwrap();
+    let mut sizes = Vec::new();
+    for key in [Some(key.clone()), None] {
+        let options = WriteOptions {
+            chunk_rows: 500,
+            codec: Codec::None,
+            key: key.clone(),
+            ..WriteOptions::default()
+        };
+        let mut writer = Writer::with_tables(Vec::new(), vec![people.clone(), codes.clone(), empty.clone()], &options).unwrap();
+        for row in &people_rows {
+            writer.write_row(row.clone()).unwrap();
+        }
+        writer.start_table("codes").unwrap();
+        for row in &code_rows {
+            writer.write_row(row.clone()).unwrap();
+        }
+        let bytes = writer.finish().unwrap();
+        sizes.push(bytes.len());
+        let reader = opened(&bytes, key.map_or_else(OpenOptions::default, OpenOptions::key)).unwrap();
+        reader.verify().unwrap();
+        assert_eq!(reader.tables(), ["people", "codes", "empty"]);
+        let table = reader.table(Some("people")).unwrap();
+        assert_eq!(shown(&table.rows(&Query::default()).unwrap().rows), shown(&people_rows));
+        assert_eq!(ids(&table, r#"{"name":{"startsWith":"person 0059"}}"#).len(), 85);
+        assert_eq!(ids(&table, r#"{"name":null}"#).len(), 858);
+        assert_eq!(ids(&table, r#"{"name":{"contains":"005998 of"}}"#), [Value::Int(5998)]);
+        assert_eq!(ids(&table, r#"{"id":{"gte":5990}}"#).len(), 10);
+        let table = reader.table(Some("codes")).unwrap();
+        assert_eq!(shown(&table.rows(&Query::default()).unwrap().rows), shown(&code_rows));
+        let found = table.rows(&query(r#"{"n":null}"#)).unwrap().rows;
+        assert_eq!(found.len(), 167);
+        let found = table.rows(&query(r#"{"n":10}"#)).unwrap().rows;
+        assert_eq!(found.len(), 30);
+        assert!(reader.table(Some("empty")).unwrap().rows(&Query::default()).unwrap().rows.is_empty());
+    }
+    // The file with a key is longer by 28 bytes a section. 31 sections if the index of names were one page: it is several.
+    let sections = (sizes[0] - sizes[1] - 70) / 28;
+    assert!((34..100).contains(&sections), "{sections}");
+}
+
+/// `spec/fixtures/rust-key.jzm` and `rust-password.jzm`: the rows and indexes of the shared dataset, written by this
+/// writer with the published test key and test password of `keys.json`. The JavaScript and .NET libraries read
+/// them in their own tests. `JAZMIN_WRITE_FIXTURES=1` writes them again.
+#[test]
+fn the_fixtures_with_a_key_and_a_password_that_the_other_libraries_read() {
+    let source = Reader::open_path(fixture("js-plain.jzm")).unwrap();
+    let table = source.table(None).unwrap();
+    let expected = table.rows(&Query::default()).unwrap();
+    let rounds = Json::parse(&std::fs::read_to_string(fixture("keys.json")).unwrap()).unwrap();
+    let rounds = rounds.get("kdfIterations").and_then(Json::as_f64).unwrap() as u32;
+    let options = WriteOptions {
+        chunk_rows: 64,
+        metadata: Some(source.metadata().clone()),
+        indexes: table.indexes(),
+        ..WriteOptions::default()
+    };
+    let with_key = WriteOptions {
+        key: Some(test_secret("key")),
+        ..options.clone()
+    };
+    let with_password = WriteOptions {
+        password: Some(test_secret("password")),
+        kdf_iterations: rounds,
+        ..options
+    };
+    for (name, options, open) in [
+        ("rust-key.jzm", with_key, OpenOptions::key(test_secret("key"))),
+        ("rust-password.jzm", with_password, OpenOptions::password(test_secret("password"))),
+    ] {
+        if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+            std::fs::write(fixture(name), write(table.columns(), &expected.rows, &options)).unwrap();
+        }
+        let reader = opened(&std::fs::read(fixture(name)).unwrap(), open).unwrap();
+        assert!(reader.is_encrypted(), "{name}");
+        let written = reader.table(None).unwrap();
+        assert_eq!(written.columns(), table.columns(), "{name}");
+        assert_eq!(written.indexes(), table.indexes(), "{name}");
+        assert_eq!(written.rows(&Query::default()).unwrap().rows, expected.rows, "{name}");
+        assert_eq!(reader.metadata(), source.metadata(), "{name}");
+        assert_eq!(reader.verify().unwrap().checked_by, CheckedBy::Encryption, "{name}");
+    }
 }

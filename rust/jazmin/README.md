@@ -5,8 +5,9 @@ for tables of data. This crate is the shared core for the languages that come af
 [docs/design/more-languages.md](../../docs/design/more-languages.md)).
 
 **Version 0.1 reads files with no key, files encrypted with a key or a password, and files shared with access
-keys.** It writes files with no key, of one table of scalar columns ([Writing](#writing)); nothing else is written
-yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
+keys.** It writes files with no key and files encrypted with a key or a password: one table or several, lists and
+objects, indexes and a sort order ([Writing](#writing)); files shared with access keys, embedded files, appends
+and changes are not written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
 placeholder that holds the name.
 
 ## What it passes
@@ -18,7 +19,7 @@ implementation runs against the shared fixtures.
 |---|---|---|
 | `plain`: files with no key, damaged files included | 69 | **passes all** |
 | `query`: every filter operator | 148 | **passes all** |
-| `encrypted`: a key or a password | 23 | **passes all** |
+| `encrypted`: a key or a password | 25 | **passes all** |
 | `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire, masked columns, an owner's chunk map that is wrong | 151 | **passes all** |
 | `files` (the first part): embedded files, listed and read whole or in part; package settings, actions and saved shapes; an export shape run to JSON and to XML, with links; files behind locks | 225 | **passes all** |
 | `signed`: publisher signatures (spec 6.9) | 83 | not yet: the core does not verify them |
@@ -260,10 +261,32 @@ of the table rows go to, and `columns()` and `row_count()` are that table's. Wha
 before anything is written, and says which: `Table 'countries': sorted_by: unknown column 'nowhere'`. A reader
 opens a table by name (`reader.table(Some("countries"))`), and the first when none is named.
 
-This version writes a file with no key. Not yet: text orders that ignore case or read numbers
-(`sort`), links between tables, keys and passwords, access-controlled files, embedded files, appends and changes.
+A file is encrypted with a key or with a password (spec 7.2 to 7.5):
+
+```rust
+let key = jazmin::generate_key()?;      // "jzk1-...": 32 random bytes and a checksum. Keep it as a password is kept.
+let options = WriteOptions { key: Some(key.clone()), ..WriteOptions::default() };
+// or: WriteOptions { password: Some(password), ..WriteOptions::default() }
+let mut writer = Writer::new(file, columns, &options)?;
+// ...
+let reader = Reader::open_path_with("people.jzm", &jazmin::OpenOptions::key(key))?;
+```
+
+Every section of such a file is encrypted (AES-256-GCM), after it is compressed, with a key of its own, and the
+file's id, the section's name and the start of its envelope are bound to it: a section that is changed, moved
+or taken from another file does not open. Each file has a new id, a new salt and new keyring secrets, so two
+files written with one key share no section key. Without the key nothing of the file is read: not its rows, its
+column names, its metadata or its indexes. A password is turned into the key by PBKDF2-HMAC-SHA256 with the
+file's salt, in `kdf_iterations` rounds: 600,000 when not given, and from 1,000 to 10,000,000 (opening the file
+runs them again). A key and a password together, an empty password, and a key whose text is mistyped (its
+checksum shows it) are refused before anything is written. A key that is lost cannot be made again, and the file
+with it is lost; a password is as strong as it is hard to guess.
+
+Not yet: text orders that ignore case or read numbers (`sort`), links between tables, access-controlled
+files, embedded files, appends and changes.
 The JavaScript and .NET libraries read what it writes, and use its indexes: `spec/fixtures/rust-plain.jzm` (with the
-indexes of `js-plain.jzm`), `rust-tables.jzm` (two tables) and `rust-nested.jzm` (lists and objects) are written by this
+indexes of `js-plain.jzm`), `rust-tables.jzm` (two tables), `rust-nested.jzm` (lists and objects), and `rust-key.jzm`
+and `rust-password.jzm` (the test key and test password of `keys.json`) are written by this
 crate's tests (`JAZMIN_WRITE_FIXTURES=1 cargo test --test writer`) and read by theirs, and by the conformance
 suite in all four.
 
@@ -325,6 +348,12 @@ Three things to know about values in a filter:
 - **A date and time needs `Z` or an offset** (`2015-03-14T22:00:00Z`, `2015-03-14T22:00+02:00`), or is a date alone
   (`2015-03-14`, midnight UTC). One with neither is refused: what it means depends on the computer's time zone.
 - **A whole number is taken as written**, also beyond 2^53 (`{"id": 9007199254740993}`).
+With a key in the environment variable `JAZMIN_KEY` the example encrypts the file. The same 200,000 rows, five runs,
+measured together: 286 to 297 ms and 6.2 to 6.4 MB with no key; 286 to 299 ms and 6.2 to 6.6 MB with a key, a file
+1.8 KB longer (28 bytes a section and the keyring); 328 to 345 ms with a password, of which the 600,000 rounds
+are about 45 ms; with the five indexes 592 to 613 ms and 34.8 to 35.2 MB with no key, 603 to 613 ms and 34.9 to
+35.1 MB with a key. One million rows, one run: 1.39 s and 6.6 MB with no key, 1.40 s and 7.0 MB with a key.
+
 - **`icontains` compares in lower case** by Unicode's rules, as the JavaScript library does.
 
 ## Keys and passwords
@@ -338,7 +367,9 @@ Three things to know about values in a filter:
   anything is derived, as the other libraries do.
 - **Every change to an encrypted file is found:** a section that its key does not open is an error, and `verify`
   opens every section. The tests change every byte of an encrypted fixture in turn; none is read without an error.
-- **Secrets are not printed:** `OpenOptions` and the key types say only whether a secret is set.
+- **Secrets are not printed:** `OpenOptions`, `WriteOptions` and the key types say only whether a secret is set.
+- **Writing:** a nonce is 12 new random bytes for each section, from the library's generator, and a section's key
+  seals that one section; the file's id, salt and keyring secrets are new for each file (spec 7.5).
 - Keep a key out of command lines and source files. The example program takes it from the environment.
 
 ## Untrusted files

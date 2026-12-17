@@ -13,10 +13,11 @@ use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::bytes::crc32;
-use crate::crypto;
+use crate::crypto::{self, Secret};
 use crate::decimal::{compare_text, is_decimal_text};
 use crate::error::{Error, Result};
 use crate::json::Json;
+use crate::keys::{self, FileKeys, Group};
 use crate::reader::Index;
 use crate::section::ENVELOPE_SIZE;
 use crate::value::{Column, Type, Value, MAX_DATE_MS};
@@ -55,7 +56,7 @@ pub enum Codec {
 }
 
 /// How a file is written.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WriteOptions {
     /// The most rows of a chunk. A filter reads whole chunks, and a reader holds one in memory.
     pub chunk_rows: usize,
@@ -68,6 +69,14 @@ pub struct WriteOptions {
     pub metadata: Option<Json>,
     /// When the file was made, in milliseconds since 1970-01-01T00:00Z. `None`: now.
     pub created: Option<i64>,
+    /// The key the file is encrypted with (spec 7), as text: `jzk1-...`, from [`generate_key`](crate::generate_key)
+    /// or the other libraries. Whoever has it reads the file; without it nothing of the file is read.
+    pub key: Option<String>,
+    /// A password to encrypt the file with, in place of a key.
+    pub password: Option<String>,
+    /// How many rounds make the key from the password (PBKDF2, spec 7.2): 1,000 to 10,000,000, and 600,000 when
+    /// not given. More rounds make each guess at the password slower, and opening the file too.
+    pub kdf_iterations: u32,
     /// The table's indexes (spec 8): `sorted` on a column that has an order (bool, int, float, decimal, string,
     /// datetime), `trigram` on a string column, for filters that look for text inside it.
     pub indexes: Vec<Index>,
@@ -85,10 +94,53 @@ impl Default for WriteOptions {
             level: 6,
             metadata: None,
             created: None,
+            key: None,
+            password: None,
+            kdf_iterations: 600_000,
             indexes: Vec::new(),
             sorted_by: Vec::new(),
         }
     }
+}
+
+/// A key and a password are not printed.
+impl std::fmt::Debug for WriteOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let hidden = |secret: &Option<String>| secret.as_ref().map(|_| "(not shown)");
+        f.debug_struct("WriteOptions")
+            .field("chunk_rows", &self.chunk_rows)
+            .field("chunk_bytes", &self.chunk_bytes)
+            .field("codec", &self.codec)
+            .field("level", &self.level)
+            .field("metadata", &self.metadata)
+            .field("created", &self.created)
+            .field("key", &hidden(&self.key))
+            .field("password", &hidden(&self.password))
+            .field("kdf_iterations", &self.kdf_iterations)
+            .field("indexes", &self.indexes)
+            .field("sorted_by", &self.sorted_by)
+            .finish()
+    }
+}
+
+/// The password rounds a writer takes: those a reader accepts (spec 7.2).
+const KDF_ITERATIONS: std::ops::RangeInclusive<u32> = 1000..=10_000_000;
+
+/// What encrypts the sections of a file with a key or a password (spec 7.3, 7.4).
+struct Sealing {
+    keys: FileKeys,
+    file_id: [u8; 16],
+    /// The keyring the header carries: the secrets of the groups `data` and `index`.
+    data: Secret,
+    index: Secret,
+}
+
+/// Which key a section is encrypted with: the header's, or one of a keyring group (spec 7.3).
+#[derive(Clone, Copy)]
+enum Keyed {
+    Header,
+    Data,
+    Index,
 }
 
 /// A table of a file of several tables ([`Writer::with_tables`]).
@@ -201,9 +253,16 @@ pub struct Writer<W: Write> {
     /// The places of the columns of the sort order, and their values in the last row written (empty before one).
     sort_columns: Vec<usize>,
     last_sorted: Vec<Value>,
+    /// The keys of a file with a key or a password; `None` for a file with no key.
+    sealing: Option<Sealing>,
     /// Set when writing failed: what was written is of no use, and nothing more is.
     failed: bool,
 }
+
+/// The preamble's flags (spec 4.1) and a section's (4.3).
+const FLAG_ENCRYPTED: u8 = 1;
+const FLAG_PASSWORD: u8 = 2;
+const SECTION_ENCRYPTED: u8 = 1;
 
 fn invalid(message: impl Into<String>) -> Error {
     Error::Validation(message.into())
@@ -966,6 +1025,39 @@ impl<W: Write> Writer<W> {
                 other => other,
             })?;
         }
+        // The preamble (spec 4.1): the file's id, new for each file; in a file with no key, no flags, salt or rounds.
+        let file_id = crypto::random_bytes::<16>()?;
+        let mut preamble = [0u8; PREAMBLE_SIZE];
+        preamble[..4].copy_from_slice(MAGIC);
+        preamble[8..24].copy_from_slice(&file_id);
+        // With a key or a password (spec 7.2, 7.3): a new salt, and a keyring of new secrets for the header to carry.
+        let sealing = if options.key.is_some() || options.password.is_some() {
+            let salt = crypto::random_bytes::<32>()?;
+            let master = match (&options.key, &options.password) {
+                (Some(_), Some(_)) => return Err(invalid("Give a key or a password, not both")),
+                (Some(key), None) => keys::parse_key(key)?,
+                (None, Some(password)) => {
+                    if password.is_empty() {
+                        return Err(invalid("The password is empty"));
+                    }
+                    let rounds = std::num::NonZeroU32::new(options.kdf_iterations).filter(|_| KDF_ITERATIONS.contains(&options.kdf_iterations));
+                    let rounds =
+                        rounds.ok_or_else(|| invalid(format!("kdf_iterations must be from {} to {}", KDF_ITERATIONS.start(), KDF_ITERATIONS.end())))?;
+                    preamble[4] |= FLAG_PASSWORD;
+                    preamble[56..60].copy_from_slice(&rounds.get().to_le_bytes());
+                    crypto::password_key(password, &salt, rounds)
+                }
+                (None, None) => return Err(invalid("Give a key or a password")),
+            };
+            preamble[4] |= FLAG_ENCRYPTED;
+            preamble[24..56].copy_from_slice(&salt);
+            let (data, index) = (Secret::new(crypto::random_bytes::<32>()?), Secret::new(crypto::random_bytes::<32>()?));
+            let mut keys = FileKeys::new(master, salt);
+            keys.set_keyring(data.bytes(), index.bytes(), &[]);
+            Some(Sealing { keys, file_id, data, index })
+        } else {
+            None
+        };
         let mut writer = Writer {
             out,
             position: 0,
@@ -983,13 +1075,10 @@ impl<W: Write> Writer<W> {
             indexes: Vec::new(),
             sort_columns: Vec::new(),
             last_sorted: Vec::new(),
+            sealing,
             failed: false,
         };
         writer.begin_table(0)?;
-        // The preamble (spec 4.1): no flags, the file's id, and no salt or iterations in a file with no key.
-        let mut preamble = [0u8; PREAMBLE_SIZE];
-        preamble[..4].copy_from_slice(MAGIC);
-        preamble[8..24].copy_from_slice(&crypto::random_bytes::<16>()?);
         writer.put(&preamble)?;
         Ok(writer)
     }
@@ -1063,7 +1152,7 @@ impl<W: Write> Writer<W> {
     }
 
     /// Writes a section (spec 4.3) and gives where it is: its offset and its length.
-    fn section(&mut self, raw: &[u8], codec: Codec) -> Result<(u64, u64)> {
+    fn section(&mut self, raw: &[u8], codec: Codec, id: &str, keyed: Keyed) -> Result<(u64, u64)> {
         if raw.len() > u32::MAX as usize {
             return Err(invalid("A section exceeds 4 GiB: write smaller chunks"));
         }
@@ -1075,18 +1164,44 @@ impl<W: Write> Writer<W> {
         let mut envelope = [0u8; ENVELOPE_SIZE];
         envelope[0] = u8::from(compressed.is_some());
         envelope[4..8].copy_from_slice(&(raw.len() as u32).to_le_bytes());
-        envelope[8..12].copy_from_slice(&(body.len() as u32).to_le_bytes());
-        envelope[12..16].copy_from_slice(&crc32(body).to_le_bytes());
+        // In a file with a key every section is encrypted (spec 7.5), after it is compressed, with a key of its own
+        // from its name; the file's id, the start of its envelope and its name are bound to it (spec 7.4).
+        let sealed = match &self.sealing {
+            None => None,
+            Some(sealing) => {
+                envelope[1] = SECTION_ENCRYPTED;
+                let derived;
+                let key = match keyed {
+                    Keyed::Header => sealing.keys.header_key(),
+                    Keyed::Data => {
+                        derived = sealing.keys.section_key(Group::Data, id)?;
+                        &derived
+                    }
+                    Keyed::Index => {
+                        derived = sealing.keys.section_key(Group::Index, id)?;
+                        &derived
+                    }
+                };
+                let associated = [&sealing.file_id[..], &envelope[..8], id.as_bytes()].concat();
+                Some(crypto::seal(key, body, &associated)?)
+            }
+        };
+        let stored = sealed.as_deref().unwrap_or(body);
+        if stored.len() > u32::MAX as usize {
+            return Err(invalid("A section exceeds 4 GiB: write smaller chunks"));
+        }
+        envelope[8..12].copy_from_slice(&(stored.len() as u32).to_le_bytes());
+        envelope[12..16].copy_from_slice(&crc32(stored).to_le_bytes());
         let at = self.position;
         self.put(&envelope)?;
-        self.put(body)?;
-        Ok((at, (ENVELOPE_SIZE + body.len()) as u64))
+        self.put(stored)?;
+        Ok((at, (ENVELOPE_SIZE + stored.len()) as u64))
     }
 
     /// A catalog section: a tiny one is stored as it is.
-    fn catalog_section(&mut self, raw: &[u8]) -> Result<(u64, u64)> {
+    fn catalog_section(&mut self, raw: &[u8], id: &str, keyed: Keyed) -> Result<(u64, u64)> {
         let codec = if raw.len() < TINY_SECTION { Codec::None } else { self.options.codec };
-        self.section(raw, codec)
+        self.section(raw, codec, id, keyed)
     }
 
     /// Appends a row: one value for each column, in the columns' order. A value that is not of its column's type,
@@ -1159,7 +1274,8 @@ impl<W: Write> Writer<W> {
             }
             buffer.encode(&mut raw, &mut body);
         }
-        let (offset, length) = self.section(&raw, self.options.codec)?;
+        let id = format!("{}/chunk/{}/*", self.current, self.chunks.len());
+        let (offset, length) = self.section(&raw, self.options.codec, &id, Keyed::Data)?;
         self.chunks.push(ChunkEntry {
             row_start: self.rows - rows as u64,
             row_count: rows as u64,
@@ -1181,20 +1297,22 @@ impl<W: Write> Writer<W> {
         let codec = self.options.codec;
         let mut index_refs = Vec::with_capacity(self.indexes.len());
         for (at, kind, builder) in std::mem::take(&mut self.indexes) {
+            // The names of an index's sections (spec 8): they key them in a file with a key.
+            let base = format!("{}/index/{}/{kind}", self.current, self.columns[at].name);
             let section = match builder {
-                IndexBuilder::Trigram(builder) => self.section(&builder.section(), codec)?,
+                IndexBuilder::Trigram(builder) => self.section(&builder.section(), codec, &base, Keyed::Index)?,
                 IndexBuilder::Sorted(mut builder) => {
                     let nulls = std::mem::take(&mut builder.nulls);
                     let mut pages = Vec::new();
                     builder.pages(PAGE_BYTES, |page| {
-                        let (offset, length) = self.section(&page.raw, codec)?;
+                        let (offset, length) = self.section(&page.raw, codec, &format!("{base}/page/{}", pages.len()), Keyed::Index)?;
                         pages.push((page.first, page.count, offset, length));
                         Ok::<(), Error>(())
                     })?;
                     let nulls = if nulls.is_empty() {
                         None
                     } else {
-                        Some(self.section(&nulls.section(), codec)?)
+                        Some(self.section(&nulls.section(), codec, &format!("{base}/nulls"), Keyed::Index)?)
                     };
                     let mut directory = Message::default();
                     for (first, ..) in &pages {
@@ -1206,7 +1324,7 @@ impl<W: Write> Writer<W> {
                     if let Some(nulls) = nulls {
                         directory.section(6, nulls);
                     }
-                    self.catalog_section(&directory.0)?
+                    self.catalog_section(&directory.0, &base, Keyed::Index)?
                 }
             };
             let mut index = Message::default();
@@ -1245,7 +1363,8 @@ impl<W: Write> Writer<W> {
                 }
                 let mut statistics = Message::default();
                 statistics.always(1, &column.0);
-                blocks.push(self.catalog_section(&statistics.0)?);
+                let id = format!("{}/stats/*/{}", self.current, blocks.len());
+                blocks.push(self.catalog_section(&statistics.0, &id, Keyed::Data)?);
             }
             let chunks = &self.chunks;
             let mut message = Message::default();
@@ -1260,7 +1379,7 @@ impl<W: Write> Writer<W> {
                 statistics.section(2, block);
                 message.always(7, &statistics.0);
             }
-            directory = Some(self.catalog_section(&message.0)?);
+            directory = Some(self.catalog_section(&message.0, &format!("{}/dir/*", self.current), Keyed::Data)?);
         }
 
         // The table (spec 6.2): its name, its columns in the default column group, and its one partition.
@@ -1321,7 +1440,13 @@ impl<W: Write> Writer<W> {
         for table in self.written.iter().flatten() {
             header.always(7, table);
         }
-        let (offset, length) = self.section(&header.0, self.options.codec)?;
+        if let Some(sealing) = &self.sealing {
+            let mut keyring = Message::default();
+            keyring.bytes(1, sealing.data.bytes());
+            keyring.bytes(2, sealing.index.bytes());
+            header.always(8, &keyring.0);
+        }
+        let (offset, length) = self.section(&header.0, self.options.codec, "header", Keyed::Header)?;
 
         // The trailer (spec 4.2): where the header is, nothing for key slots and a signature, a CRC-32, the magic.
         let mut trailer = [0u8; TRAILER_SIZE];
@@ -1370,5 +1495,48 @@ fn type_id(column_type: Type) -> u64 {
         Type::Json => 8,
         Type::List => 9,
         Type::Object => 10,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each file has its own id and its own keyring (spec 7.3, 7.5): a section's key is made from the master key and
+    /// a keyring secret, so with secrets of its own no file shares a section key with another file of the same key.
+    #[test]
+    fn each_file_has_an_id_and_keyring_secrets_of_its_own() {
+        let columns = vec![Column {
+            name: "id".into(),
+            column_type: Type::Int,
+            nullable: false,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        }];
+        let options = WriteOptions {
+            key: Some(keys::generate_key().unwrap()),
+            ..WriteOptions::default()
+        };
+        let one = Writer::new(Vec::new(), columns.clone(), &options).unwrap();
+        let two = Writer::new(Vec::new(), columns.clone(), &options).unwrap();
+        let (one, two) = (one.sealing.as_ref().unwrap(), two.sealing.as_ref().unwrap());
+        let secrets = [one.data.bytes(), one.index.bytes(), two.data.bytes(), two.index.bytes()];
+        for (i, a) in secrets.iter().enumerate() {
+            assert_ne!(*a, [0u8; 32]);
+            for b in &secrets[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        assert_ne!(one.file_id, two.file_id);
+        // The key of a section is of its file, of its group and of its name.
+        let key = |sealing: &Sealing, group, id: &str| sealing.keys.section_key(group, id).unwrap().bytes().to_vec();
+        assert_ne!(key(one, Group::Data, "0/chunk/0/*"), key(two, Group::Data, "0/chunk/0/*"));
+        assert_ne!(key(one, Group::Data, "0/chunk/0/*"), key(one, Group::Index, "0/chunk/0/*"));
+        assert_ne!(key(one, Group::Data, "0/chunk/0/*"), key(one, Group::Data, "0/chunk/1/*"));
+        assert_ne!(one.keys.header_key().bytes(), two.keys.header_key().bytes());
+        // A file with no key has none of it.
+        assert!(Writer::new(Vec::new(), columns, &WriteOptions::default()).unwrap().sealing.is_none());
     }
 }

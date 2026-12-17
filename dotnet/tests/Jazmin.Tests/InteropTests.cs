@@ -1062,6 +1062,30 @@ public class InteropTests
     [Fact]
     public void ReadsTheFileWrittenByTheRustCore() => AssertMatchesDataset("rust-plain.jzm");
 
+    /// <summary>Written by the Rust core with the test key and the test password of keys.json: every section opens
+    /// with the key its name gives, the indexes are used, and nothing else opens the file.</summary>
+    [Theory]
+    [InlineData("rust-key.jzm")]
+    [InlineData("rust-password.jzm")]
+    public void ReadsFilesTheRustCoreEncrypted(string file)
+    {
+        AssertMatchesDataset(file);
+        var bytes = File.ReadAllBytes(Path.Combine(Dir, file));
+        using (var reader = JazminReader.Open(bytes, OptionsFor(file)))
+        {
+            Assert.True(reader.IsEncrypted);
+            Assert.Equal(file.Contains("password") ? (int?)(int)Keys["kdfIterations"]! : null, reader.KdfIterations);
+            var verified = reader.Verify();
+            Assert.Equal("encryption", verified.CheckedBy);
+            Assert.Equal(0, verified.UnusedBytes);
+            Assert.Equal("index", reader.Explain(JazminFilter.Eq("id", 250)).Strategy);
+            Assert.Equal(1, reader.Count(JazminFilter.Eq("id", 250)));
+        }
+        Assert.Throws<JazminKeyException>(() => JazminReader.Open(bytes));
+        Assert.Throws<JazminKeyException>(() => JazminReader.Open(bytes, new JazminReadOptions { Key = JazminKey.Generate() }));
+        Assert.Throws<JazminKeyException>(() => JazminReader.Open(bytes, new JazminReadOptions { Password = (string)Keys["password"]! + "!" }));
+    }
+
     /// <summary>The indexes the Rust core wrote are used, and give the rows the JavaScript writer's file gives.</summary>
     [Fact]
     public void UsesTheIndexesWrittenByTheRustCore()

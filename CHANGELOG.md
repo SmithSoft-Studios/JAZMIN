@@ -7,7 +7,7 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 699 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 701 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (151
@@ -75,6 +75,21 @@ its releases are under "Python package" headings.
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
   is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
   Python release yet. No file-format change.
+- **Rust core: files are written with a key or a password** (#337; spec 7.1 to 7.5). `WriteOptions` takes a
+  `key` (`jzk1-...`) or a `password` with `kdf_iterations` (600,000 when not given; 1,000 to 10,000,000), and
+  `jazmin::generate_key()` makes a new key. Every section is encrypted after it is compressed (AES-256-GCM from
+  aws-lc-rs, a new random nonce each), with the key its name and its keyring group give, bound to the file's id
+  and its envelope; each file has a new id, salt and keyring. A key and a password together, an empty password,
+  rounds outside the range and a key that is mistyped are refused before anything is written, and neither is
+  shown when the options are printed. `spec/fixtures/rust-key.jzm` and `rust-password.jzm` hold the shared
+  dataset with its indexes, written by the core with the test key and test password: the JavaScript and .NET
+  tests open them, use their indexes and check every section, and the suite's cases on files with a key or a
+  password include them in all four implementations (two more `describe` cases, 701). CI writes them again in each
+  run before the other libraries read them. Measured, 200,000 rows of 9 columns, five runs: 286 to 299 ms and 6.2 to
+  6.6 MB with a key, against 286 to 297 ms and 6.2 to 6.4 MB with no key; 328 to 345 ms with a password (600,000
+  rounds); with five indexes 603 to 613 ms with a key and 592 to 613 ms without. Not yet in the Python package's
+  `Writer`. No file-format change, no new dependency. This adds `seal` to `rust/jazmin/src/crypto.rs` and
+  `generate_key` to `keys.rs`, which need a second reviewer (CONTRIBUTING rule 5).
 - **Rust core: several tables are written** (#337; spec 6.2). `Writer::with_tables` takes the file's tables
   (`WriteTable`: a name, the columns, and the table's own indexes and sort order); rows go to the first table
   until `start_table` starts another. Tables are written in any order, each once; the file lists them as they

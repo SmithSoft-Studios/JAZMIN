@@ -288,8 +288,9 @@ group('query', 'nested', 'Filters on lists and objects (spec 9.2: any, all, matc
 
 // ---- encrypted: files with a key or a password (spec 7.1-7.5) ----
 
-const WITH_KEY = [...both('key'), 'browser-key.jzm', ...both('paged-key')];
-const WITH_PASSWORD = [...both('password'), 'browser-password.jzm'];
+// rust-key.jzm and rust-password.jzm are written by the Rust core (rust/jazmin, tests/writer.rs).
+const WITH_KEY = [...both('key'), 'browser-key.jzm', 'rust-key.jzm', ...both('paged-key')];
+const WITH_PASSWORD = [...both('password'), 'browser-password.jzm', 'rust-password.jzm'];
 
 group('encrypted', 'key', 'Files encrypted with a master key (spec 7.2, 7.3): the same rows and answers as the plain files.', (add) => {
   const open = { key: KEY };
@@ -297,6 +298,7 @@ group('encrypted', 'key', 'Files encrypted with a master key (spec 7.2, 7.3): th
   add('describe', ['7.3'], both('key'), { op: 'describe' }, { open });
   add('describe-paged', ['7.3', '8.3'], both('paged-key'), { op: 'describe' }, { open });
   add('describe-browser', ['7.3'], ['browser-key.jzm'], { op: 'describe' }, { open });
+  add('describe-rust', ['7.3'], ['rust-key.jzm'], { op: 'describe' }, { open });
   add('verify', ['7.5'], WITH_KEY, { op: 'verify' }, { open });
   add('find', ['7.3', '9.2'], WITH_KEY, ids({ country: 'ZA', score: { gte: 50 } }), { open });
   add('find-through-paged-indexes', ['8.3'], WITH_KEY, ids({ name: { startsWith: 'Person 1' } }), { open });
@@ -309,6 +311,7 @@ group('encrypted', 'password', 'Files encrypted with a password (spec 7.2: PBKDF
   add('rows', ['7.2', '7.3'], WITH_PASSWORD, { op: 'rows' }, { open, rows: 'dataset' });
   add('describe', ['7.2'], both('password'), { op: 'describe' }, { open });
   add('describe-browser', ['7.2'], ['browser-password.jzm'], { op: 'describe' }, { open });
+  add('describe-rust', ['7.2'], ['rust-password.jzm'], { op: 'describe' }, { open });
   add('verify', ['7.5'], WITH_PASSWORD, { op: 'verify' }, { open });
   add('find', ['7.2', '9.2'], WITH_PASSWORD, ids({ country: 'ZA', score: { gte: 50 } }), { open });
 });

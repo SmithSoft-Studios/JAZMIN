@@ -195,6 +195,23 @@ pub(crate) fn password_key(password: &str, salt: &[u8], iterations: NonZeroU32) 
     Secret(out)
 }
 
+/// Seals with AES-256-GCM (spec 7.1) under a nonce of 12 new random bytes, with associated data: gives
+/// `nonce (12) || ciphertext || tag (16)`, what [`open`] takes. A key seals one section, so a random nonce is not
+/// used twice with it (spec 7.5).
+pub(crate) fn seal(key: &Secret, plain: &[u8], associated: &[u8]) -> crate::error::Result<Vec<u8>> {
+    let failed = || crate::error::Error::Io(std::io::Error::other("A section could not be encrypted"));
+    let nonce = random_bytes::<NONCE_SIZE>()?;
+    let key = aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, key.bytes()).map_err(|_| failed())?);
+    let mut out = Vec::with_capacity(NONCE_SIZE + plain.len() + TAG_SIZE);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(plain);
+    let tag = key
+        .seal_in_place_separate_tag(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(associated), &mut out[NONCE_SIZE..])
+        .map_err(|_| failed())?;
+    out.extend_from_slice(tag.as_ref());
+    Ok(out)
+}
+
 /// Opens an AES-256-GCM payload, `nonce (12) || ciphertext || tag (16)`, with its associated data. `None` when the
 /// key is not the one it was sealed with, or the payload or the associated data was changed.
 pub(crate) fn open(key: &Secret, payload: &[u8], associated: &[u8]) -> Option<Vec<u8>> {
@@ -213,6 +230,49 @@ pub(crate) fn open(key: &Secret, payload: &[u8], associated: &[u8]) -> Option<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_sealed_opens_with_its_key_and_associated_data_only() {
+        let (key, other) = (Secret::new([7; KEY_SIZE]), Secret::new([8; KEY_SIZE]));
+        for plain in [&b""[..], b"a", &[0x5a; 1000]] {
+            let sealed = seal(&key, plain, b"about").unwrap();
+            assert_eq!(sealed.len(), NONCE_SIZE + plain.len() + TAG_SIZE);
+            assert_eq!(open(&key, &sealed, b"about").as_deref(), Some(plain));
+            assert_eq!(open(&other, &sealed, b"about"), None);
+            assert_eq!(open(&key, &sealed, b"About"), None);
+            assert_eq!(open(&key, &sealed, b""), None);
+            // Any byte changed, in the nonce, the ciphertext or the tag, and it does not open.
+            for at in [0, NONCE_SIZE - 1, NONCE_SIZE, sealed.len() - TAG_SIZE, sealed.len() - 1] {
+                let mut changed = sealed.clone();
+                changed[at.min(sealed.len() - 1)] ^= 1;
+                assert_eq!(open(&key, &changed, b"about"), None, "{at}");
+            }
+            assert_eq!(open(&key, &sealed[..sealed.len() - 1], b"about"), None);
+            // A new nonce each time: the same bytes sealed twice are not the same bytes, and the plain text is not in them.
+            let again = seal(&key, plain, b"about").unwrap();
+            assert_ne!(again[..NONCE_SIZE], sealed[..NONCE_SIZE]);
+            assert_ne!(again, sealed);
+            if plain.len() > 16 {
+                assert!(!sealed.windows(16).any(|window| window == &plain[..16]));
+            }
+        }
+    }
+
+    /// AES-256-GCM as its standard has it (NIST SP 800-38D; test case 14 of the GCM specification: a key and a nonce
+    /// of zeros, one block of zeros): what [`open`] takes is what another implementation sealed.
+    #[test]
+    fn open_takes_what_the_standard_seals() {
+        let key = Secret::new([0; KEY_SIZE]);
+        let hex = |text: &str| {
+            (0..text.len() / 2)
+                .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+                .collect::<Vec<u8>>()
+        };
+        let mut payload = vec![0u8; NONCE_SIZE];
+        payload.extend(hex("cea7403d4d606b6e074ec5d3baf39d18"));
+        payload.extend(hex("d0d1c8a799996bf0265b98b5d48ab919"));
+        assert_eq!(open(&key, &payload, b"").as_deref(), Some(&[0u8; 16][..]));
+    }
 
     fn hex(text: &str) -> Vec<u8> {
         (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
