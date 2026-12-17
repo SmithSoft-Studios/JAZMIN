@@ -322,8 +322,8 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   (`"columns": "*"`) has it, and a list of groups has it when it names it. A string, int, float, decimal,
   datetime or bool column can be masked, not the partition column. With `tables`, each table's columns have
   their own masks. Measured, 200,000 rows of 9 columns from tuples in a shared file, five runs: with two masked
-  columns (one showing its form, one its first and last letters in half the rows) 612 to 625 ms and 18.8 to
-  19.1 MB, against 472 to 491 ms and 17.6 to 18.1 MB with none; with 20 stored files of 256 kB, half of them
+  columns (one showing its form, one its first and last letters in half the rows) 570 to 586 ms and 18.4 to
+  18.7 MB, against 472 to 491 ms and 17.6 to 18.1 MB with none; with 20 stored files of 256 kB, half of them
   locked, 550 to 564 ms and 18.0 to 18.4 MB.
 - **Embedded files** (after 0.2.0): a file may store other files, such as a page, its styles, images and
   documents, with no key, with a key or with a password.

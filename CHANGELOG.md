@@ -560,7 +560,8 @@ its releases are under "Python package" headings.
   6.2 ms; the first and last letters 19.9 to 22.5 -> 2.0 to 2.1; an email 30.8 to 32.0 -> 4.2 to 4.5; text of
   letters above ASCII by its form 35.5 to 36.1 -> 13.3 to 13.6; an int's last digits 18.1 to 18.5 -> 3.7 to
   3.8. A shared file of 200,000 rows with one masked column: 299 to 313 ms -> 281 to 294 ms (seven runs
-  each, alternating), with the same memory (7.8 to 8.2 MB).
+  each, alternating), with the same memory (7.8 to 8.2 MB). In the Python package, 200,000 rows with two masked
+  columns: 608 to 627 ms and 18.8 to 19.5 MB -> 570 to 586 ms and 18.4 to 18.7 MB.
 - **Rust core: a candidate row in no chunk is a format error** (TASKS H-40 (2)). The cursor of a lookup took it that
   the chunk it had been given for a candidate row held the row: for an owner of an access-controlled file that
   rests on the check of the chunk directories against the chunk map (spec 7.6.5). With that check made wrong on
