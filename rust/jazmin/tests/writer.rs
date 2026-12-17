@@ -3,8 +3,9 @@
 use std::path::PathBuf;
 
 use jazmin::{
-    Access, AccessState, CheckedBy, Codec, Column, ColumnGroup, Error, FileLock, Grant, Granted, Index, Json, Mask, MaskShow, Online, OpenOptions, Package,
-    Page, PdfMargin, PdfSettings, Query, Reader, SaveShape, SavedShape, ShapeOptions, StoreFile, Type, Value, WriteOptions, WriteTable, Writer,
+    Access, AccessState, CheckedBy, Codec, Column, ColumnGroup, EditSettings, Error, FileLock, Grant, Granted, Index, Json, Mask, MaskSettings, MaskShow,
+    Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reader, Reveal, SaveShape, SavedShape, ShapeOptions, StoreFile, Type, Value,
+    WriteOptions, WriteTable, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -3800,6 +3801,212 @@ fn the_fixture_of_a_document_that_the_other_libraries_read() {
     assert_eq!(reader.package().unwrap(), other.package().unwrap());
     assert_eq!(all_rows(&reader), rows);
     assert_eq!(reader.verify().unwrap().unused_bytes, 0);
+}
+
+/// What `rust-edit-key.jzm` lets its document change (EDIT_SETTINGS in js/test/fixture-helpers.js), and how its
+/// viewers show the note column's revealed values.
+fn edit_package() -> Package {
+    Package {
+        entry: Some("index.html".into()),
+        edit: Some(EditSettings {
+            key: vec!["claim".into()],
+            columns: ["region", "status", "amount", "due", "note"].map(String::from).to_vec(),
+            add: Some(true),
+            delete: Some(true),
+            ..EditSettings::default()
+        }),
+        masks: vec![(
+            "note".into(),
+            MaskSettings {
+                reveal: Some(Reveal::Column),
+                seconds: Some(30),
+                when_hidden: Some(true),
+                idle_seconds: Some(120),
+                export: Some(false),
+            },
+        )],
+        ..Package::default()
+    }
+}
+
+/// `rust-edit-key.jzm`: the rows and edit settings of `js-edit-key.jzm` (spec 7.9), with mask settings for viewers
+/// (spec 7.6.8). The JavaScript and .NET tests apply their change files to it.
+#[test]
+fn the_fixture_of_a_document_that_changes_its_rows() {
+    let other = opened(&std::fs::read(fixture("js-edit-key.jzm")).unwrap(), OpenOptions::key(test_secret("key"))).unwrap();
+    let table = other.table(None).unwrap();
+    let rows = table.rows(&Query::default()).unwrap().rows;
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        let options = WriteOptions {
+            key: Some(test_secret("key")),
+            package: Some(edit_package()),
+            ..WriteOptions::default()
+        };
+        let mut out = Vec::new();
+        let mut writer = Writer::new(&mut out, table.columns().to_vec(), &options).unwrap();
+        writer.add_file(&stored("index.html"), b"<h1>Claims</h1>").unwrap();
+        for row in &rows {
+            writer.write_row(row.clone()).unwrap();
+        }
+        writer.finish().unwrap();
+        std::fs::write(fixture("rust-edit-key.jzm"), out).unwrap();
+    }
+    let reader = opened(&std::fs::read(fixture("rust-edit-key.jzm")).unwrap(), OpenOptions::key(test_secret("key"))).unwrap();
+    let package = reader.package().unwrap().unwrap();
+    let theirs = other.package().unwrap().unwrap();
+    assert_eq!(package.get("edit"), theirs.get("edit"));
+    assert_eq!(package.get("entry"), theirs.get("entry"));
+    assert_eq!(
+        package.get("masks"),
+        Some(&Json::parse(r#"{"note": {"reveal": "column", "seconds": 30, "whenHidden": true, "idleSeconds": 120, "export": false}}"#).unwrap())
+    );
+    assert_eq!(all_rows(&reader), rows);
+    reader.verify().unwrap();
+}
+
+#[test]
+fn edit_settings_that_do_not_fit_are_refused() {
+    let columns = vec![
+        column("claim", Type::String, false),
+        column("region", Type::String, false),
+        column("note", Type::String, true),
+        column("blob", Type::Binary, true),
+    ];
+    let refused = |change: &dyn Fn(&mut Package)| {
+        let mut package = edit_package();
+        let edit = package.edit.as_mut().unwrap();
+        edit.columns = vec!["region".into(), "note".into()];
+        change(&mut package);
+        let options = WriteOptions {
+            package: Some(package),
+            ..WriteOptions::default()
+        };
+        match Writer::new(Vec::new(), columns.clone(), &options) {
+            Err(Error::Validation(message)) => message,
+            Ok(_) => panic!("written"),
+            Err(other) => panic!("{other:?}"),
+        }
+    };
+    let edit = |change: fn(&mut EditSettings)| move |package: &mut Package| change(package.edit.as_mut().unwrap());
+    assert_eq!(
+        refused(&edit(|e| e.key.clear())),
+        "package.edit.key: give the column (or columns) that identify a row"
+    );
+    assert_eq!(
+        refused(&edit(|e| e.key = vec!["claim".into(), "claim".into()])),
+        "package.edit.key names a column twice"
+    );
+    assert_eq!(
+        refused(&edit(|e| e.columns.push(String::new()))),
+        "package.edit.columns must be a list of column names"
+    );
+    assert_eq!(
+        refused(&edit(|e| e.columns.push("claim".into()))),
+        "package.edit.columns: 'claim' is a key column, which changes can't alter"
+    );
+    assert_eq!(
+        refused(&edit(|e| {
+            e.columns.clear();
+            e.add = Some(false);
+            e.delete = None;
+        })),
+        "package.edit allows nothing: give columns, add or delete"
+    );
+    assert_eq!(
+        refused(&edit(|e| e.table = Some("other".into()))),
+        "package.edit.table: the file has no table 'other'"
+    );
+    assert_eq!(refused(&edit(|e| e.key = vec!["id".into()])), "package.edit.key: no column 'id'");
+    assert_eq!(
+        refused(&edit(|e| e.key = vec!["blob".into()])),
+        "package.edit.key: 'blob' is a binary column; keys are string, int, decimal, datetime or bool columns"
+    );
+    assert_eq!(refused(&edit(|e| e.columns.push("age".into()))), "package.edit.columns: no column 'age'");
+    assert_eq!(
+        refused(&edit(|e| e.columns = vec!["note".into()])),
+        "package.edit.add: column 'region' can't be empty, so added rows must set it: list it in columns"
+    );
+    assert_eq!(
+        refused(&|p: &mut Package| p.masks[0].1.seconds = Some(86_401)),
+        "package.masks.note.seconds: a whole number of seconds from 0 to 86400"
+    );
+    assert_eq!(
+        refused(&|p: &mut Package| p.masks[0].1.idle_seconds = Some(90_000)),
+        "package.masks.note.idleSeconds: a whole number of seconds from 0 to 86400"
+    );
+    assert_eq!(
+        refused(&|p: &mut Package| p.masks.push(p.masks[0].clone())),
+        "package.masks: 'note' is there twice"
+    );
+    // A document that only deletes rows allows something.
+    let only_delete = |package: &mut Package| {
+        let edit = package.edit.as_mut().unwrap();
+        edit.columns.clear();
+        edit.add = None;
+        edit.delete = Some(true);
+    };
+    let mut package = edit_package();
+    only_delete(&mut package);
+    let options = WriteOptions {
+        package: Some(package),
+        ..WriteOptions::default()
+    };
+    assert!(Writer::new(Vec::new(), columns.clone(), &options).is_ok());
+    // Added rows need not set the partition column: the sender's partition is theirs.
+    let owner = jazmin::generate_key().unwrap();
+    let mut package = edit_package();
+    package.edit.as_mut().unwrap().columns = vec!["note".into()];
+    let shared = |package: Package| WriteOptions {
+        key: Some(owner.clone()),
+        access: Some(Access {
+            masks: Vec::new(),
+            partition_by: Some("region".into()),
+            column_groups: Vec::new(),
+            grants: vec![grant(&jazmin::generate_access_key(&owner).unwrap(), Granted::All, Granted::All)],
+        }),
+        package: Some(package),
+        ..WriteOptions::default()
+    };
+    assert!(Writer::new(Vec::new(), columns.clone(), &shared(package)).is_ok());
+    // Without a table named, the first table's columns.
+    let tables = |first: Vec<Column>, second: Vec<Column>| {
+        vec![
+            WriteTable {
+                name: "first".into(),
+                columns: first,
+                ..WriteTable::default()
+            },
+            WriteTable {
+                name: "second".into(),
+                columns: second,
+                ..WriteTable::default()
+            },
+        ]
+    };
+    let other = vec![column("id", Type::Int, false)];
+    let mut package = edit_package();
+    package.edit.as_mut().unwrap().columns = vec!["region".into(), "note".into()];
+    let options = WriteOptions {
+        package: Some(package),
+        ..WriteOptions::default()
+    };
+    assert!(Writer::with_tables(Vec::new(), tables(columns.clone(), other.clone()), &options).is_ok());
+    assert!(matches!(
+        Writer::with_tables(Vec::new(), tables(other, columns.clone()), &options),
+        Err(Error::Validation(m)) if m == "package.edit.key: no column 'claim'"
+    ));
+    // Without add, a column that can't be empty needs no setting; and the limits are inclusive.
+    let mut package = edit_package();
+    let edit = package.edit.as_mut().unwrap();
+    edit.columns = vec!["note".into()];
+    edit.add = None;
+    package.masks[0].1.seconds = Some(86_400);
+    package.masks[0].1.idle_seconds = Some(0);
+    let options = WriteOptions {
+        package: Some(package),
+        ..WriteOptions::default()
+    };
+    assert!(Writer::new(Vec::new(), columns, &options).is_ok());
 }
 
 fn save(name: &str, shape: &str) -> SaveShape {

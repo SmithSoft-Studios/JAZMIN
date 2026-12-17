@@ -7,6 +7,14 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Rust core and Python: what a document may change, and how masked values show** (#337; spec 7.9, 7.6.8). The
+  core writes the package's `edit` (`Package::edit`, `EditSettings`: the table, its key columns, the columns a
+  change may set, whether rows may be added or deleted) and `masks` (`Package::masks`, `MaskSettings`, `Reveal`:
+  how viewers show a masked column's revealed values), checked as the JavaScript writer checks them: key columns
+  that identify a row, columns that exist, and added rows that can set every column that can't be empty. The
+  Python package takes them in `package=`, as `Reader.package` gives them. New fixture `rust-edit-key.jzm`, with
+  the settings of `js-edit-key.jzm`: the JavaScript and .NET tests apply their change files to it. Change files
+  themselves are not written or applied by the core yet (TASKS H-47). No file-format change.
 - **Python: `jazmin.append`** (#337; spec 11.2). Adds to a table of a file without writing the file again, as the
   JavaScript library's `append` does: `insert`, `upsert` with `key_columns`, `delete` (a filter), `table` and
   `metadata`. Gives the counts (`row_count`, `inserted`, `updated`, `deleted`, `append_count`,

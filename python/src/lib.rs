@@ -17,8 +17,8 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, 
 
 use ::jazmin as core;
 use core::{
-    Access, AccessState, Codec, Column, ColumnGroup, Cursor, FileLock, Grant, Granted, Index, Json, Mask, MaskShow, Online, OpenOptions, Package, Page,
-    PdfMargin, PdfSettings, Query, SaveShape, ShapeOptions, StoreFile, Table, Type, Value, WriteOptions, WriteTable,
+    Access, AccessState, Codec, Column, ColumnGroup, Cursor, EditSettings, FileLock, Grant, Granted, Index, Json, Mask, MaskSettings, MaskShow, Online,
+    OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reveal, SaveShape, ShapeOptions, StoreFile, Table, Type, Value, WriteOptions, WriteTable,
 };
 
 pyo3::create_exception!(
@@ -1340,8 +1340,75 @@ fn online_of(value: &Bound<'_, PyAny>, place: &str) -> PyResult<Online> {
     }
 }
 
+/// What a document may change (spec 7.9): `{'key': [...], 'columns': [...], 'add': True, 'delete': False}`, and
+/// `table` when it is not the first.
+fn edit_of(given: &Bound<'_, PyAny>) -> PyResult<EditSettings> {
+    let mut edit = EditSettings::default();
+    let example = "{'key': ['claim'], 'columns': ['status'], 'add': True}";
+    let names = |value: &Bound<'_, PyAny>, place: &str| -> PyResult<Vec<String>> {
+        setting_items(value, place, "column names")?
+            .iter()
+            .map(|name| setting_text(name, &format!("{place}: a column")))
+            .collect()
+    };
+    for (name, value) in setting_members(given, "package.edit", example)? {
+        let place = format!("package.edit.{name}");
+        match name.as_str() {
+            "table" => edit.table = Some(setting_text(&value, &place)?),
+            "key" => edit.key = names(&value, &place)?,
+            "columns" => edit.columns = names(&value, &place)?,
+            "add" => edit.add = Some(setting_bool(&value, &place)?),
+            "delete" => edit.delete = Some(setting_bool(&value, &place)?),
+            _ => return Err(invalid(format!("package.edit: unknown setting '{name}' (table, key, columns, add, delete)"))),
+        }
+    }
+    Ok(edit)
+}
+
+/// How viewers show masked columns' revealed values (spec 7.6.8): a dict of each column's settings by its name.
+fn masks_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<(String, MaskSettings)>> {
+    let example = "{'card': {'reveal': 'value', 'seconds': 30}}";
+    let mut masks = Vec::new();
+    for (column, settings) in setting_members(given, "package.masks", example)? {
+        let mut kept = MaskSettings::default();
+        let seconds = |value: &Bound<'_, PyAny>, place: &str| -> PyResult<u32> {
+            if value.is_instance_of::<PyBool>() || !value.is_instance_of::<PyInt>() {
+                return Err(PyTypeError::new_err(format!("{place} is a whole number of seconds")));
+            }
+            value
+                .extract::<u32>()
+                .ok()
+                .filter(|seconds| *seconds <= 86_400)
+                .ok_or_else(|| invalid(format!("{place}: a whole number of seconds from 0 to 86400")))
+        };
+        for (name, value) in setting_members(&settings, &format!("package.masks.{column}"), "{'reveal': 'value'}")? {
+            let place = format!("package.masks.{column}.{name}");
+            match name.as_str() {
+                "reveal" => {
+                    kept.reveal = Some(match setting_text(&value, &place)?.as_str() {
+                        "value" => Reveal::Value,
+                        "column" => Reveal::Column,
+                        _ => return Err(invalid(format!("{place}: 'value' or 'column'"))),
+                    })
+                }
+                "seconds" => kept.seconds = Some(seconds(&value, &place)?),
+                "whenHidden" => kept.when_hidden = Some(setting_bool(&value, &place)?),
+                "idleSeconds" => kept.idle_seconds = Some(seconds(&value, &place)?),
+                "export" => kept.export = Some(setting_bool(&value, &place)?),
+                _ => {
+                    return Err(invalid(format!(
+                        "package.masks.{column}: unknown setting '{name}' (reveal, seconds, whenHidden, idleSeconds, export)"
+                    )))
+                }
+            }
+        }
+        masks.push((column, kept));
+    }
+    Ok(masks)
+}
+
 /// The settings of a file that is a document (spec 6.8): a dict as `Reader.package` gives it, with `entry`,
-/// `title`, `allowedOrigins`, `allowWasm`, `online`, `pdf`, `pages`, `files` and `keyService`.
+/// `title`, `allowedOrigins`, `allowWasm`, `online`, `pdf`, `pages`, `files`, `keyService`, `edit` and `masks`.
 fn package_of(given: &Bound<'_, PyAny>) -> PyResult<Package> {
     let mut package = Package::default();
     for (name, value) in setting_members(given, "package", "{'entry': 'index.html', 'title': 'Report'}")? {
@@ -1353,6 +1420,8 @@ fn package_of(given: &Bound<'_, PyAny>) -> PyResult<Package> {
             "keyService" => package.key_service = Some(setting_text(&value, &place)?),
             "online" => package.online = Some(online_of(&value, &place)?),
             "pdf" => package.pdf = Some(pdf_of(&value, &place)?),
+            "edit" => package.edit = Some(edit_of(&value)?),
+            "masks" => package.masks = masks_of(&value)?,
             "allowedOrigins" => {
                 for origin in setting_items(&value, &place, "https origins, for example ['https://api.example.com']")? {
                     package.allowed_origins.push(setting_text(&origin, &format!("{place}: an origin"))?);
@@ -1388,7 +1457,7 @@ fn package_of(given: &Bound<'_, PyAny>) -> PyResult<Package> {
                 }
             }
             _ => {
-                let known = "entry, title, allowedOrigins, allowWasm, online, pdf, pages, files, keyService";
+                let known = "entry, title, allowedOrigins, allowWasm, online, pdf, pages, files, keyService, edit, masks";
                 return Err(invalid(format!("{place} is not written by this version ({known})")));
             }
         }

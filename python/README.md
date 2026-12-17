@@ -364,8 +364,13 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   ```
 
   `entry` is the stored file that opens first; with `pages` it is one of them, the first when not given. A
-  setting that is not known, or one this version does not write (`edit`, `masks`), is refused; `keyService` is
-  the owner's key service for the file's online locks. With a key or a password nothing
+  setting that is not known is refused; `keyService` is the owner's key service for the file's online locks.
+  `edit` is what the document may change (spec 7.9): `{"key": ["claim"], "columns": ["status"], "add": True,
+  "delete": False}`, and `table` when it is not the first; the key's columns are string, int, decimal, datetime or
+  bool columns, and with `add` every column that can't be empty is set by a change. `masks` is how viewers show
+  masked columns' revealed values, by column: `{"card": {"reveal": "value", "seconds": 30, "whenHidden": True,
+  "idleSeconds": 120, "export": False}}` (seconds from 0 to 86400). Change files themselves are not written or
+  applied by this version yet. With a key or a password nothing
   of a stored file or of its path is in the clear. A file given as `file=` is read twice, and must not change
   meanwhile; `content` is held in memory by you, so give large files as `file=`. Not yet (TASKS H-47):
   what a document may change (`edit`). In a file shared with access keys a stored file or a saved shape in

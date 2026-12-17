@@ -458,6 +458,158 @@ pub struct Package {
     /// The owner's key service, where viewers get the unlock tokens of the file's online locks (spec 6.8.2):
     /// an https address with no user name, password or `#` part (or http on `localhost`, for tests).
     pub key_service: Option<String>,
+    /// What the document may change in the rows of one table (spec 7.9): changes come back as change files.
+    pub edit: Option<EditSettings>,
+    /// How viewers show the revealed values of masked columns (spec 7.6.8), by column name.
+    pub masks: Vec<(String, MaskSettings)>,
+}
+
+/// What a document may change in the rows of one table (spec 7.9), stored as the package's `edit`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditSettings {
+    /// The table: the first when `None`.
+    pub table: Option<String>,
+    /// The columns that identify a row: string, int, decimal, datetime or bool columns.
+    pub key: Vec<String>,
+    /// The columns a change may set, not the key's.
+    pub columns: Vec<String>,
+    /// Whether rows may be added: every column that can't be empty is then a key column, an editable column or the
+    /// partition column.
+    pub add: Option<bool>,
+    /// Whether rows may be deleted.
+    pub delete: Option<bool>,
+}
+
+/// How viewers show a masked column's revealed values (spec 7.6.8). Members left out are the viewers' defaults.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MaskSettings {
+    /// Where a revealed value shows: in place of the masked value, or in a column of its own.
+    pub reveal: Option<Reveal>,
+    /// For how long a value shows once revealed: 0 to 86,400 seconds, 0 for no limit.
+    pub seconds: Option<u32>,
+    /// Whether a revealed value is hidden again when the page is hidden.
+    pub when_hidden: Option<bool>,
+    /// After how many idle seconds revealed values are hidden again: 0 to 86,400, 0 for never.
+    pub idle_seconds: Option<u32>,
+    /// Whether exports may give revealed values.
+    pub export: Option<bool>,
+}
+
+/// Where a masked column's revealed value shows (spec 7.6.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reveal {
+    /// In place of the masked value.
+    Value,
+    /// In a column of its own, beside the masked one.
+    Column,
+}
+
+/// The types of columns that identify a row in a document's changes (spec 7.9).
+const KEY_TYPES: [Type; 5] = [Type::String, Type::Int, Type::Decimal, Type::DateTime, Type::Bool];
+
+/// The edit settings as they are stored, checked on their own: names given once and not empty, a key, columns that
+/// are not the key's, and something allowed.
+fn edit_json(edit: &EditSettings) -> Result<Json> {
+    let names = |list: &[String], what: &str| -> Result<Json> {
+        for (n, name) in list.iter().enumerate() {
+            if name.is_empty() {
+                return Err(invalid(format!("package.edit.{what} must be a list of column names")));
+            }
+            if list[..n].contains(name) {
+                return Err(invalid(format!("package.edit.{what} names a column twice")));
+            }
+        }
+        Ok(Json::Array(list.iter().map(|name| text_json(name)).collect()))
+    };
+    let mut out = Vec::new();
+    if let Some(table) = &edit.table {
+        out.push(("table".to_owned(), text_json(table)));
+    }
+    if edit.key.is_empty() {
+        return Err(invalid("package.edit.key: give the column (or columns) that identify a row"));
+    }
+    out.push(("key".to_owned(), names(&edit.key, "key")?));
+    out.push(("columns".to_owned(), names(&edit.columns, "columns")?));
+    if let Some(column) = edit.columns.iter().find(|column| edit.key.contains(column)) {
+        return Err(invalid(format!("package.edit.columns: '{column}' is a key column, which changes can't alter")));
+    }
+    for (name, flag) in [("add", edit.add), ("delete", edit.delete)] {
+        if let Some(flag) = flag {
+            out.push((name.to_owned(), Json::Bool(flag)));
+        }
+    }
+    if edit.columns.is_empty() && edit.add != Some(true) && edit.delete != Some(true) {
+        return Err(invalid("package.edit allows nothing: give columns, add or delete"));
+    }
+    Ok(Json::Object(out))
+}
+
+/// The edit settings against the file's tables (spec 7.9): the table and columns exist, the key's columns are of a
+/// type that identifies a row, and added rows can set every column that can't be empty.
+fn check_edit(edit: &EditSettings, tables: &[WriteTable]) -> Result<()> {
+    let table = match &edit.table {
+        None => tables.first(),
+        Some(name) => tables.iter().find(|table| table.name == *name),
+    }
+    .ok_or_else(|| {
+        invalid(format!(
+            "package.edit.table: the file has no table '{}'",
+            edit.table.as_deref().unwrap_or_default()
+        ))
+    })?;
+    let column = |name: &str| table.columns.iter().find(|column| column.name == name);
+    for key in &edit.key {
+        let found = column(key).ok_or_else(|| invalid(format!("package.edit.key: no column '{key}'")))?;
+        if !KEY_TYPES.contains(&found.column_type) {
+            return Err(invalid(format!(
+                "package.edit.key: '{key}' is a {} column; keys are string, int, decimal, datetime or bool columns",
+                found.column_type.name()
+            )));
+        }
+    }
+    if let Some(name) = edit.columns.iter().find(|name| column(name).is_none()) {
+        return Err(invalid(format!("package.edit.columns: no column '{name}'")));
+    }
+    if edit.add == Some(true) {
+        let set = |name: &String| edit.key.contains(name) || edit.columns.contains(name) || table.partition_by.as_ref() == Some(name);
+        if let Some(column) = table.columns.iter().find(|column| !column.nullable && !set(&column.name)) {
+            return Err(invalid(format!(
+                "package.edit.add: column '{}' can't be empty, so added rows must set it: list it in columns",
+                column.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// How viewers show masked columns' revealed values, as stored: by column, each setting in its range.
+fn masks_json(masks: &[(String, MaskSettings)]) -> Result<Json> {
+    let mut out = Vec::new();
+    for (n, (column, settings)) in masks.iter().enumerate() {
+        if masks[..n].iter().any(|(other, _)| other == column) {
+            return Err(invalid(format!("package.masks: '{column}' is there twice")));
+        }
+        let place = format!("package.masks.{column}");
+        let mut members = Vec::new();
+        if let Some(reveal) = settings.reveal {
+            members.push(("reveal".to_owned(), text_json(if reveal == Reveal::Value { "value" } else { "column" })));
+        }
+        let seconds = |name: &str, seconds: Option<u32>| -> Result<Option<(String, Json)>> {
+            match seconds {
+                Some(seconds) if seconds > 86_400 => Err(invalid(format!("{place}.{name}: a whole number of seconds from 0 to 86400"))),
+                Some(seconds) => Ok(Some((name.to_owned(), Json::Number(seconds.to_string())))),
+                None => Ok(None),
+            }
+        };
+        let flag = |name: &str, flag: Option<bool>| flag.map(|flag| (name.to_owned(), Json::Bool(flag)));
+        // In the order the other libraries document them.
+        members.extend(seconds("seconds", settings.seconds)?);
+        members.extend(flag("whenHidden", settings.when_hidden));
+        members.extend(seconds("idleSeconds", settings.idle_seconds)?);
+        members.extend(flag("export", settings.export));
+        out.push((column.clone(), Json::Object(members)));
+    }
+    Ok(Json::Object(out))
 }
 
 const PDF_FORMATS: [&str; 11] = ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "Letter", "Legal", "Tabloid", "Ledger"];
@@ -664,8 +816,14 @@ fn package_json(package: &Package, stored: Option<&[&str]>, tables: &[&str]) -> 
     if let Some(pdf) = &package.pdf {
         out.push(("pdf".to_owned(), pdf_json(pdf, "package.pdf")?));
     }
+    if let Some(edit) = &package.edit {
+        out.push(("edit".to_owned(), edit_json(edit)?));
+    }
     if let Some(address) = &package.key_service {
         out.push(("keyService".to_owned(), text_json(&key_service(address, "package.keyService")?)));
+    }
+    if !package.masks.is_empty() {
+        out.push(("masks".to_owned(), masks_json(&package.masks)?));
     }
     if let Some(online) = package.online {
         out.push(("online".to_owned(), online_json(online)));
@@ -2394,6 +2552,9 @@ impl<W: Write> Writer<W> {
         if let Some(package) = &options.package {
             let names: Vec<&str> = tables.iter().map(|table| table.name.as_str()).collect();
             package_json(package, None, &names)?;
+            if let Some(edit) = &package.edit {
+                check_edit(edit, &tables)?;
+            }
         }
         // Locks only in a shared file: with one key or password, that key would open every lock.
         if options.access.is_none() {
