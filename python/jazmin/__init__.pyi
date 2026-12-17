@@ -142,8 +142,12 @@ class Writer:
     and `columns`, and when wanted its own `indexes` and `sorted_by`. Rows go to the first table until
     `start_table` starts another.
 
-    Use it in a `with` block: the file is finished when the block ends, and removed if the block fails. This
-    version writes files with no key."""
+    With `key` (`jzk1-...`, from `generate_key` or the other libraries) or `password` the file is encrypted:
+    every part of it, so that nothing is read without the key or the password. One of the two, not both. A password
+    is made into the key in `kdf_iterations` rounds (1,000 to 10,000,000): more rounds make each guess slower, and
+    opening the file too. A key that is lost cannot be made again.
+
+    Use it in a `with` block: the file is finished when the block ends, and removed if the block fails."""
 
     def __init__(
         self,
@@ -158,6 +162,9 @@ class Writer:
         indexes: Optional[Iterable[Union[dict[str, str], tuple[str, str]]]] = None,
         sorted_by: Optional[Iterable[str]] = None,
         tables: Optional[Iterable[dict[str, Any]]] = None,
+        key: Optional[str] = None,
+        password: Optional[str] = None,
+        kdf_iterations: int = 600_000,
     ) -> None: ...
     @property
     def table(self) -> str:
@@ -196,10 +203,17 @@ def write(
     indexes: Optional[Iterable[Union[dict[str, str], tuple[str, str]]]] = None,
     sorted_by: Optional[Iterable[str]] = None,
     tables: Optional[Iterable[dict[str, Any]]] = None,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    kdf_iterations: int = 600_000,
 ) -> int:
     """Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`. With
     `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
     row is refused, or the rows fail, no file is left."""
+
+def generate_key() -> str:
+    """A new key for a file, as text: `jzk1-...`. Whoever has it reads the files written with it: keep it as a
+    password is kept, and out of source files and command lines."""
 
 def open(
     file: Union[str, "os.PathLike[str]", bytes, bytearray],

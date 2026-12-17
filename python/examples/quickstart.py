@@ -178,6 +178,15 @@ with tempfile.TemporaryDirectory() as folder:
     written = jazmin.write(Path(folder) / "both.jzm", rows={"payments": payments, "people": [("Sipho", "Paarl"), ("Thandi", "George")]}, tables=tables)
     with jazmin.open(Path(folder) / "both.jzm", table="people") as people:
         print("   tables:", people.tables, "rows in all:", written, "; Thandi lives in", next(iter(people.find({"name": "Thandi"})))["town"])
+    # A file with a key: every part of it is encrypted, and it opens with that key only.
+    key = jazmin.generate_key()  # "jzk1-...": in real use, keep it in a secrets store, never in a source file
+    jazmin.write(Path(folder) / "secret.jzm", columns[:4], payments, key=key)
+    with jazmin.open(Path(folder) / "secret.jzm", key=key) as secret:
+        print("   with a key:", secret.encrypted, secret.verify()["checked_by"], [row["name"] for row in secret])
+    try:
+        jazmin.open(Path(folder) / "secret.jzm")
+    except jazmin.JazminKeyError as error:
+        print("   without the key:", error)
     # Indexes, and the order the rows come in: a filter then reads only the rows it is after.
     with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
         jazmin.write(Path(folder) / "indexed.jzm", reader.columns, reader, indexes=[("country", "sorted"), ("name", "trigram")], sorted_by=["id"])

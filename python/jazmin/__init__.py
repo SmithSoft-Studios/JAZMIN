@@ -26,6 +26,7 @@ from ._core import (
     Rows,
     Writer,
     __version__,
+    generate_key,
     open,
     write,
 )
@@ -43,6 +44,7 @@ __all__ = [
     "Rows",
     "Writer",
     "__version__",
+    "generate_key",
     "open",
     "write",
 ]

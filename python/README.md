@@ -15,9 +15,10 @@ with jazmin.open("customers.jzm") as reader:
 shared with access keys and embedded files. A filter reads only the parts of the table that the
 file's statistics and indexes say may hold its rows.
 
-**It writes plain files** (not in a release yet): a file with no key, of one table or several, lists and objects included, from rows that
-are dicts or tuples, with indexes and a sort order when asked ([Writing](#writing)). Keys and passwords are not
-written yet: use the JavaScript or .NET library for those.
+**It writes** (not in a release yet): a file of one table or several, lists and objects included, from rows that
+are dicts or tuples, with indexes and a sort order when asked, and encrypted with a key or a password when one
+is given ([Writing](#writing)). Files shared with access keys are not written yet: use the JavaScript or .NET
+library for those.
 
 ## Install
 
@@ -226,7 +227,25 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   `writer.table` is the name of the table rows go to, and `writer.columns` and `writer.row_count` are that
   table's. What is wrong in a table is refused before a file is made and says which: `Table 'countries':
   sorted_by: unknown column 'nowhere'`. Read a table with `jazmin.open("both.jzm", table="countries")`.
-- **Not yet:** keys and passwords, access-controlled files, text orders that ignore case or read numbers,
+- **A key or a password:** with `key` or `password` the whole file is encrypted (AES-256-GCM), and nothing of it
+  is read without it: not its rows, its column names, its metadata or its indexes.
+
+  ```python
+  key = jazmin.generate_key()                      # "jzk1-...": keep it as a password is kept
+  jazmin.write("people.jzm", columns, rows, key=key)
+  with jazmin.open("people.jzm", key=key) as reader:
+      ...
+  jazmin.write("people.jzm", columns, rows, password=password)        # or a password, in place of a key
+  ```
+
+  One of the two, not both; an empty password, and a key whose text is mistyped, are refused before a file is
+  made (`JazminValidationError`, `JazminKeyError`). A password is made into the key in `kdf_iterations` rounds
+  (600,000 when not given; 1,000 to 10,000,000): more rounds make each guess slower, and opening the file too. A
+  key that is lost cannot be made again, and a password is as strong as it is hard to guess. Take a key from
+  the environment or a secrets store, not from a source file or a command line. Measured, 200,000 rows of 9 columns from tuples, five runs: 613 to 640 ms and 15.9 to 16.0 MB with a key,
+  against 603 to 645 ms and 15.5 to 15.8 MB with no key; 713 to 736 ms with a password of 600,000 rounds
+  (TASKS H-44: the key is made from the password twice).
+- **Not yet:** access-controlled files, text orders that ignore case or read numbers,
   links between tables, embedded files, appends; rows straight from a pandas DataFrame or an Arrow table
   (numpy values are not Python values, and are refused). A writer is for one thread at a time.
 
