@@ -2827,8 +2827,8 @@ fn a_grant_that_has_expired_when_the_file_is_written_is_left_out() {
         "another owner's key",
     );
     assert!(matches!(error, Error::Validation(_)), "{error:?}");
-    // A time that is no date (spec 10.1) is refused, and the grant is named.
-    for wrong in [i64::MIN, i64::MAX, 8_640_000_000_000_001, -8_640_000_000_000_001] {
+    // A time the readers could not read back, one outside the years 0 to 9999, is refused, and the grant is named.
+    for wrong in [i64::MIN, i64::MAX, 8_640_000_000_000_001, 253_402_300_800_000, -62_167_219_200_001] {
         let error = error_of(
             limited_file(created, |owner| {
                 vec![Grant {
@@ -2843,6 +2843,17 @@ fn a_grant_that_has_expired_when_the_file_is_written_is_left_out() {
             "{wrong}: {error:?}"
         );
     }
+    // The last millisecond of the year 9999 is a time a key may expire at.
+    let mut key = String::new();
+    let (bytes, rows, _) = limited_file(created, |owner| {
+        key = jazmin::generate_access_key(owner).unwrap();
+        vec![Grant {
+            expires: Some(253_402_300_799_999),
+            ..grant(&key, Granted::All, Granted::All)
+        }]
+    })
+    .unwrap();
+    assert_eq!(all_rows(&opened_at(&bytes, &key, 253_402_300_799_999, None).unwrap()), rows);
     // With no grant left the file is its owner's alone.
     let mut key = String::new();
     let (bytes, rows, owner) = limited_file(created, |owner| {
