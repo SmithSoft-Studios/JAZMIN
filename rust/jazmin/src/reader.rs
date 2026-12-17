@@ -600,6 +600,44 @@ impl Reader {
         self.inner.shared.is_some()
     }
 
+    /// The keys of a file encrypted with a key or a password: an append seals its sections with them (spec 11.2).
+    pub(crate) fn file_keys(&self) -> Option<&FileKeys> {
+        self.inner.keys.as_ref().and_then(Keys::file)
+    }
+
+    /// The preamble's file id (spec 4.1), which an append keeps.
+    pub(crate) fn file_id(&self) -> [u8; 16] {
+        self.inner.file_id
+    }
+
+    /// The preamble's flags (spec 4.1).
+    pub(crate) fn flags(&self) -> u16 {
+        self.inner.flags
+    }
+
+    /// Where the version that was opened ends: the end of the file, or of its last valid trailer when an append did
+    /// not finish (spec 11.2).
+    pub(crate) fn valid_end(&self) -> u64 {
+        self.inner.valid_end
+    }
+
+    /// The header as it was decoded (spec 6.1).
+    pub(crate) fn header(&self) -> &Header {
+        &self.inner.header
+    }
+
+    /// The header's message as it is stored, decrypted: an append keeps every field of it that it does not change,
+    /// those this reader does not know included. Not for a shared file, whose header the key slots open.
+    pub(crate) fn header_message(&self) -> Result<Vec<u8>> {
+        let inner = &self.inner;
+        if inner.shared.is_some() {
+            return Err(Error::Unsupported("The header of a shared file is opened with its key slots".into()));
+        }
+        let key = inner.keys.as_ref().map(Keys::header_key);
+        let seal = key.as_ref().map(|key| Seal { key, file_id: &inner.file_id });
+        decode_section(&inner.stored(inner.header_ref, "header")?, "header", seal)
+    }
+
     /// The embedded files the key sees (spec 6.8), in the order of their paths as text. A file with none gives an
     /// empty list. With an access key: the files with no group, and those of the groups the key was granted.
     pub fn files(&self) -> Result<Vec<EmbeddedFile>> {
@@ -2223,6 +2261,63 @@ impl Table {
         self.def().text_order
     }
 
+    /// The table's number in the file (0 for the first), as section ids name it (spec 4.4).
+    pub(crate) fn number(&self) -> usize {
+        self.index
+    }
+
+    /// The ids of the table's deleted rows, in order (spec 11.2).
+    pub(crate) fn deleted_ids(&self) -> &[u64] {
+        &self.deleted
+    }
+
+    /// The table as the header describes it.
+    pub(crate) fn definition(&self) -> &TableDef {
+        self.def()
+    }
+
+    /// The directory segments of a table of a file that is not shared: those of its one partition, which a table with
+    /// no rows does not have yet.
+    pub(crate) fn segment_count(&self) -> usize {
+        self.partitions.first().map_or(0, |(_, segments)| segments.len())
+    }
+
+    /// The last row written to the table, deleted or not: rows appended to a sorted table come at or after it
+    /// (spec 11.2). `None` for a table with no rows. Every column, for a key that reads every column.
+    pub(crate) fn last_written_row(&self) -> Result<Option<Vec<Value>>> {
+        let chunks = self.chunks()?;
+        let Some(o) = chunks.row_count.len().checked_sub(1) else {
+            return Ok(None);
+        };
+        let rows = chunks.row_count[o] as usize;
+        let Some(last) = rows.checked_sub(1) else {
+            return Ok(None);
+        };
+        let all = vec![true; self.columns.len()];
+        let parts = self.chunk_parts(chunks, o, &all)?;
+        let mut keep = vec![false; rows];
+        keep[last] = true;
+        let mut columns: Vec<Option<Vec<Value>>> = vec![None; self.columns.len()];
+        self.decode_parts(&parts, rows, chunks.ordinal[o], &all, Some(&keep), &mut columns)?;
+        Ok(Some(
+            columns
+                .into_iter()
+                .map(|values| values.map_or(Value::Null, |mut values| std::mem::replace(&mut values[last], Value::Null)))
+                .collect(),
+        ))
+    }
+
+    /// Calls `each` with the id and the values of each row a query selects, in file order: the rows an append deletes
+    /// are named by their ids (spec 11.2). The query must select at least one column.
+    pub(crate) fn for_each_row_with_id(&self, query: &Query, mut each: impl FnMut(u64, Vec<Value>)) -> Result<()> {
+        if query.select.as_ref().is_some_and(Vec::is_empty) {
+            return Err(Error::Validation("Rows with their ids need a column".into()));
+        }
+        let mut cursor = self.start(query, false)?;
+        while self.step(&mut cursor, &mut each)? {}
+        Ok(())
+    }
+
     /// The table's indexes (spec 8), each once.
     pub fn indexes(&self) -> Vec<Index> {
         let mut out: Vec<Index> = Vec::new();
@@ -2422,11 +2517,12 @@ impl Table {
     /// A row holds the columns `select` names, in that order.
     pub fn next_rows(&self, cursor: &mut Cursor) -> Result<Option<Vec<Vec<Value>>>> {
         let mut rows = Vec::new();
-        Ok(self.step(cursor, &mut |row| rows.push(row))?.then_some(rows))
+        Ok(self.step(cursor, &mut |_, row| rows.push(row))?.then_some(rows))
     }
 
-    /// Gives `each` the rows of the next chunk that has any to give. `false` after the last.
-    fn step(&self, cursor: &mut Cursor, each: &mut impl FnMut(Vec<Value>)) -> Result<bool> {
+    /// Gives `each` the rows of the next chunk that has any to give, each with its id; a count, which selects no
+    /// column, gives no ids. `false` after the last.
+    fn step(&self, cursor: &mut Cursor, each: &mut impl FnMut(u64, Vec<Value>)) -> Result<bool> {
         let Cursor {
             selected,
             filter,
@@ -2501,7 +2597,7 @@ impl Table {
                     *left -= given;
                     *skip = 0;
                     for _ in 0..given {
-                        each(Vec::new());
+                        each(u64::MAX, Vec::new());
                     }
                     return Ok(true);
                 }
@@ -2563,7 +2659,7 @@ impl Table {
                         std::mem::replace(&mut values[r], Value::Null)
                     });
                 }
-                each(row);
+                each(start + r as u64, row);
             }
             return Ok(true);
         }
@@ -2573,7 +2669,7 @@ impl Table {
     /// Calls `each` with the rows a query selects, one chunk in memory at a time.
     fn scan(&self, query: &Query, only_count: bool, mut each: impl FnMut(Vec<Value>)) -> Result<()> {
         let mut cursor = self.start(query, only_count)?;
-        while self.step(&mut cursor, &mut each)? {}
+        while self.step(&mut cursor, &mut |_, row| each(row))? {}
         Ok(())
     }
 
@@ -2661,7 +2757,7 @@ impl Table {
             }
         }
         let mut count = 0;
-        while self.step(&mut cursor, &mut |_| count += 1)? {}
+        while self.step(&mut cursor, &mut |_, _| count += 1)? {}
         Ok(count)
     }
 

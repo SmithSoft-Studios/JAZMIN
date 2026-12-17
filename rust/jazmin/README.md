@@ -8,7 +8,8 @@ for tables of data. This crate is the shared core for the languages that come af
 keys.** It writes files with no key, files encrypted with a key or a password, and files shared with access
 keys, keys that expire and online keys among them: one table or several, lists and objects, indexes and a sort
 order, embedded files with their locks, masked columns and saved export shapes ([Writing](#writing)). It updates
-files that are not shared ([Updating](#updating)); appends and change files are not written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
+files that are not shared ([Updating](#updating)) and appends to them ([Appending](#appending)); change files are not
+written yet. It is not published yet; `jazmin` 0.0.0 on crates.io is an empty
 placeholder that holds the name.
 
 ## What it passes
@@ -607,6 +608,50 @@ machine, five runs: 390 to 604 ms (the machine was busy; the runs vary), with 12
 JavaScript library, the same update of the same file: 1.3 to 1.9 s, 188 to 190 MB. The changes cost little: the
 same file rewritten with no changes took 420 to 476 ms in the same runs. The time is reading every row, writing it
 again and flushing the file; chunks no change touches are decoded and encoded again (TASKS H-48).
+
+## Appending
+
+`jazmin::append` adds to one table of a file without writing the file again (spec 11.2), as the JavaScript
+library's `append` does:
+
+```rust
+use jazmin::{append, Append, Json};
+
+let done = append("people.jzm", &Append {
+    insert: new_rows,
+    upsert: changed_rows,
+    key_columns: vec!["id".into()],
+    delete: Json::parse(r#"{"country": "NA"}"#),
+    ..Append::default()
+})?;
+// Appended { row_count, inserted, updated, deleted, append_count, deleted_row_count }
+```
+
+- The new chunks, a directory segment, a segment of each index, the deleted rows and a new header go after the
+  file's last trailer, then a new trailer. Nothing before it changes but the preamble's APPENDED flag: a reader
+  that opened the file earlier keeps reading its version.
+- `insert`'s rows, then `upsert`'s, are added. An upserted row deletes the rows with its key; of several with one
+  key, the last is kept. `delete` is a filter; its rows are deleted. A deleted row stays in the file, left out by
+  every reader, until the file is written again whole (`update`). `metadata` is merged into the file's.
+- In a sorted table, the rows are put in its order and must sort at or after its last row, deleted or not; rows
+  for the middle need `update`.
+- A file with a key or a password is opened with it; the new sections are encrypted with the file's own keys.
+- One writer at a time: the file `<path>.lock` is created while the append works and removed afterwards; an append
+  that finds it stops. The sections are flushed to disk before the trailer that names them, and the trailer after.
+  An append that did not finish leaves bytes that readers pass over and the next append cuts off; one that fails
+  cuts the file back to the version before it.
+
+Refused, and the file left as it was: files shared with access keys, tables with a text order that ignores case or
+reads numbers, files with a writer feature the core does not keep, and new columns or fields (TASKS H-49).
+`spec/fixtures/rust-appended.jzm` is 400 rows of the dataset with the other 100 appended and the ids under 10
+deleted, as `js-appended.jzm` is made (`JAZMIN_WRITE_FIXTURES=1 cargo test --test append`).
+
+`cargo run --release --example append_rows -- people.jzm` appends to a file `write_rows` wrote: 1,000 rows
+inserted, 1,000 upserted by id and the rows of NA deleted. On 200,000 rows, in Docker on one machine, the core and
+the JavaScript library taking turns on fresh copies of the same file: 59 to 67 ms in five runs of six (one took
+193 ms) with 7.9 to 8.5 MB of memory; the JavaScript library 208 to 281 ms with 156 to 162 MB. Only the new rows
+are written; the existing rows are read for the delete filter and again for the upserted keys (one pass would do:
+TASKS H-49).
 
 ## Arrow
 

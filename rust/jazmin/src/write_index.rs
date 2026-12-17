@@ -28,7 +28,7 @@ pub(crate) struct Postings {
 
 impl Postings {
     /// Adds a row, at or after the last one added; the same row again is passed over.
-    fn add(&mut self, row: u64) {
+    pub(crate) fn add(&mut self, row: u64) {
         if self.count > 0 && row == self.last {
             return;
         }

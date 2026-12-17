@@ -285,12 +285,12 @@ fn refuse_what_is_not_kept(reader: &Reader) -> Result<()> {
 }
 
 /// The first of a file's writer features that the core does not keep (spec 12: it must not modify such a file).
-fn not_kept(features: &[String]) -> Option<&str> {
+pub(crate) fn not_kept(features: &[String]) -> Option<&str> {
     features.iter().map(String::as_str).find(|feature| !KEPT_FEATURES.contains(feature))
 }
 
 /// The metadata afterwards: the file's, with the members given replacing or added to its own.
-fn merged_metadata(file: &Json, given: Option<&Json>) -> Result<Option<Json>> {
+pub(crate) fn merged_metadata(file: &Json, given: Option<&Json>) -> Result<Option<Json>> {
     let Some(given) = given else {
         return Ok(match file {
             Json::Object(members) if members.is_empty() => None,
