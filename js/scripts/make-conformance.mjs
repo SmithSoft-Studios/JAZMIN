@@ -482,9 +482,11 @@ group('shared', 'masks', 'Masked columns (spec 7.6.8): a key granted one is told
   + '(6.8.1) is opened. "score" is behind a password, "name" behind an unlock token and masked only in the rows with an id '
   + 'of 100 or more (the others are in "name_unmasked", and "name_shown" has what a masked name shows), "joined" behind '
   + 'both. Bob was granted two of them, Sally all three, Erin none. The tokens are those of the file the JavaScript '
-  + 'library wrote.', (add) => {
-  const files = both('masks-access');
+  + 'library wrote, which the Rust core\'s file was written with too.', (add) => {
+  // rust-masks-access.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) with the same masks and tokens.
+  const files = [...both('masks-access'), 'rust-masks-access.jzm'];
   const JS = 'js-masks-access.jzm';
+  const SAME_TOKENS = [JS, 'rust-masks-access.jzm'];
   const LOCK_TOKEN = (lock) => ({ $ref: `conformance/unlock-tokens.json#/${JS}/lock-${lock}` });
   const ERIN = { $ref: 'fixtures/keys.json#/erin' };
   const scores = { lock: 'scores', password: 'see-scores' };
@@ -522,17 +524,17 @@ group('shared', 'masks', 'Masked columns (spec 7.6.8): a key granted one is told
   add('token-missing', ['7.6.8'], files, { op: 'describe' }, { open: { key: BOB, unlock: [{ lock: 'names', password: 'see-scores' }] } });
   add('token-that-is-not-one', ['7.6.8'], files, { op: 'describe' }, { open: { key: BOB, unlock: [{ lock: 'names', unlockToken: 'jzf1-AAAA' }] } });
   // An unlock token, and both: the tokens of the file the JavaScript library wrote.
-  add('token-masked', ['7.6.8'], [JS], { op: 'masked' }, { open: { key: BOB, unlock: [names] } });
-  add('token-describe', ['7.6.8'], [JS], { op: 'describe' }, { open: { key: BOB, unlock: [names] } });
-  add('token-rows', ['7.6.8'], [JS], some, { open: { key: BOB, unlock: [names] } });
-  add('token-filter', ['7.6.8', '9.2'], [JS], ids({ name: { contains: 'Smith' } }), { open: { key: SALLY, unlock: [names] } });
-  add('token-of-another-lock', ['7.6.8'], [JS], { op: 'describe' }, { open: { key: BOB, unlock: [{ lock: 'names', unlockToken: LOCK_TOKEN('dates') }] } });
+  add('token-masked', ['7.6.8'], SAME_TOKENS, { op: 'masked' }, { open: { key: BOB, unlock: [names] } });
+  add('token-describe', ['7.6.8'], SAME_TOKENS, { op: 'describe' }, { open: { key: BOB, unlock: [names] } });
+  add('token-rows', ['7.6.8'], SAME_TOKENS, some, { open: { key: BOB, unlock: [names] } });
+  add('token-filter', ['7.6.8', '9.2'], SAME_TOKENS, ids({ name: { contains: 'Smith' } }), { open: { key: SALLY, unlock: [names] } });
+  add('token-of-another-lock', ['7.6.8'], SAME_TOKENS, { op: 'describe' }, { open: { key: BOB, unlock: [{ lock: 'names', unlockToken: LOCK_TOKEN('dates') }] } });
   add('token-of-another-file', ['7.6.8'], ['dotnet-masks-access.jzm'], { op: 'describe' }, { open: { key: BOB, unlock: [names] } });
-  add('both', ['7.6.8'], [JS], some, { open: { key: SALLY, unlock: [dates] } });
-  add('both-with-a-wrong-password', ['7.6.8'], [JS], { op: 'describe' }, { open: { key: SALLY, unlock: [{ ...dates, password: 'see-scores' }] } });
-  add('every-lock-opened-masked', ['7.6.8'], [JS], { op: 'masked' }, { open: { key: SALLY, unlock: [dates, scores, names] } });
-  add('every-lock-opened-describe', ['7.6.8'], [JS], { op: 'describe' }, { open: { key: SALLY, unlock: [dates, scores, names] } });
-  add('every-lock-opened-rows', ['7.6.8'], [JS], some, { open: { key: SALLY, unlock: [dates, scores, names] } });
+  add('both', ['7.6.8'], SAME_TOKENS, some, { open: { key: SALLY, unlock: [dates] } });
+  add('both-with-a-wrong-password', ['7.6.8'], SAME_TOKENS, { op: 'describe' }, { open: { key: SALLY, unlock: [{ ...dates, password: 'see-scores' }] } });
+  add('every-lock-opened-masked', ['7.6.8'], SAME_TOKENS, { op: 'masked' }, { open: { key: SALLY, unlock: [dates, scores, names] } });
+  add('every-lock-opened-describe', ['7.6.8'], SAME_TOKENS, { op: 'describe' }, { open: { key: SALLY, unlock: [dates, scores, names] } });
+  add('every-lock-opened-rows', ['7.6.8'], SAME_TOKENS, some, { open: { key: SALLY, unlock: [dates, scores, names] } });
   add('verify', ['7.6.8', '7.6.5'], files, { op: 'verify' }, { open: { key: KEY } });
 });
 

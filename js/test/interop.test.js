@@ -178,6 +178,41 @@ for (const name of ['files-access', 'shapes-access']) {
 // Locked stored files (spec 6.8.1) written by the Rust core with the files, locks and unlock tokens of js-locks-access.jzm:
 // each key lists the same files and locks, opens them with the same passwords and tokens, and reads the same bytes; the
 // owner reads every lock's token, as a key service would, and they are the JavaScript file's.
+// Masked columns (spec 7.6.8) written by the Rust core with the masks, locks and unlock tokens of js-masks-access.jzm:
+// each key is told of the same masked columns and locks, and reads the same columns and rows, before and after it opens
+// the locks it sees.
+test('interop: rust-masks-access.jzm, written by the Rust core, masks what js-masks-access.jzm masks, with the same tokens', () => {
+  const mine = path.join(dir, 'rust-masks-access.jzm');
+  const theirs = path.join(dir, 'js-masks-access.jzm');
+  const owner = JazminKey.parse(keys.key);
+  const tokens = (file) => Object.fromEntries(listFileUnlockTokens(file, owner).map((t) => [t.lockId, t.token]));
+  assert.deepEqual(tokens(mine), tokens(theirs));
+  const { names, dates } = tokens(theirs);
+  const opens = { scores: { password: 'see-scores' }, names: { unlockToken: names }, dates: { password: 'see-dates', unlockToken: dates } };
+  for (const name of ['key', 'bob', 'sally', 'erin']) {
+    const a = open(mine, { key: keys[name], accessState: false });
+    const b = open(theirs, { key: keys[name], accessState: false });
+    try {
+      assert.deepEqual(a.writerFeatures, ['file-locks', 'masked-columns'], name);
+      const same = (when) => {
+        assert.deepEqual(a.columns, b.columns, `${name} ${when}`);
+        assert.deepEqual(a.masked, b.masked, `${name} ${when}`);
+        assert.deepEqual(a.locks, b.locks, `${name} ${when}`);
+        assert.deepEqual([...a.rows()], [...b.rows()], `${name} ${when}`);
+      };
+      same('before');
+      for (const lock of a.locks.filter((l) => !l.unlocked)) {
+        a.unlock(lock.id, opens[lock.id]);
+        b.unlock(lock.id, opens[lock.id]);
+      }
+      same('after');
+    } finally {
+      a.close();
+      b.close();
+    }
+  }
+});
+
 test('interop: rust-locks-access.jzm, written by the Rust core, locks what js-locks-access.jzm locks, with the same tokens', () => {
   const mine = path.join(dir, 'rust-locks-access.jzm');
   const theirs = path.join(dir, 'js-locks-access.jzm');
