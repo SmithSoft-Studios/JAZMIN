@@ -265,8 +265,22 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   partition at a time: a chunk holds rows of one partition, so each change of partition starts a chunk. With
   `tables`, each table has its own `partition_by` and `column_groups`, and `access` has the grants. A key of
   another owner, a column in two groups, a group a grant names that no table has, and `access` with a password
-  or without a key are refused before a file is made. Not yet for shared files: keys that expire, online keys,
-  masked columns, embedded files (TASKS H-46). Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
+  or without a key are refused before a file is made.
+
+  A grant may be limited: `"expires"` is a datetime with a time zone, after which the readers refuse its key
+  (`JazminAccessExpiredError`; a grant whose time has passed when the file is written is left out), and
+  `"unlock_token"` makes it an online grant, whose key opens the file only together with the token:
+
+  ```python
+  token = jazmin.generate_unlock_token()           # "jzu1-...": keep it, and give it out when you choose
+  grant = {"key": thandi, "expires": datetime(2030, 1, 1, tzinfo=timezone.utc), "unlock_token": token}
+  ...
+  jazmin.open("pay.jzm", key=thandi, unlock_token=token)   # without the token: JazminUnlockRequiredError
+  ```
+
+  It is the reader that refuses a key past its time, so the limit holds for whoever reads with this software.
+  An online key is useless without its token; write the file again with the same token and the tokens you gave
+  out still open it. Not yet for shared files: masked columns, embedded files (TASKS H-46). Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
   16.6 MB shared (6 partitions, 2 column groups, 2 access keys), against 597 to 626 ms and 15.4 to 16.0 MB
   with no key and 589 to 618 ms with a key.
 - **Not yet:** text orders that ignore case or read numbers,

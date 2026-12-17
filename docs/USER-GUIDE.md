@@ -6385,8 +6385,10 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   "columns": ["*"]}]})`. The file's `key` is then its owner key, which reads everything;
   `jazmin.generate_access_key(owner)` makes an access key (`jza1-...`), and each grant says which partitions
   (`rows`) and which column groups (`columns`) its key reads: `"*"`, or left out, is all of them. Give the rows a
-  partition at a time. With `tables`, each table has its own `partition_by` and `column_groups`. Not yet for
-  shared files: keys that expire, online keys, masked columns and embedded files; write those with the
+  partition at a time. With `tables`, each table has its own `partition_by` and `column_groups`. A grant may
+  have `"expires"` (a datetime with a time zone: the key opens the file until then) and `"unlock_token"`
+  (from `jazmin.generate_unlock_token()`: an online grant, whose key opens the file only together with the
+  token, section 18). Not yet for shared files: masked columns and embedded files; write those with the
   JavaScript or .NET library. Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
   16.6 MB shared (6 partitions, 2 column groups, 2 access keys), against 597 to 626 ms and 15.4 to 16.0 MB
   with no key and 589 to 618 ms with a key.

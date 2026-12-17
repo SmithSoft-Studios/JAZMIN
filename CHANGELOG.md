@@ -75,6 +75,13 @@ its releases are under "Python package" headings.
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
   is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
   Python release yet. No file-format change.
+- **Python package: keys that expire and online keys are written** (#337; spec 7.7). A grant of `access` takes
+  `"expires"` (a datetime with a time zone; microseconds are left off) and `"unlock_token"` (`jzu1-...`, from the
+  new `jazmin.generate_unlock_token()`), which the core writes. A file written with the four grants of
+  `js-access.jzm` gives each key the rows and columns that file gives it. A datetime with no time zone, and
+  what is not an unlock token, are refused before a file is made. Measured, 200,000 rows shared with two plain keys, five runs:
+  594 to 659 ms and 16.6 to 16.9 MB (605 to 648 ms and 16.3 to 16.6 MB before, measured earlier the same day). Not in a Python release yet. No
+  file-format change.
 - **Rust core: keys that expire and online keys are written** (#337; spec 7.7). A `Grant` takes `expires`
   (milliseconds since 1970 UTC) and `unlock_token` (`jzu1-...`, from the new `jazmin::generate_unlock_token()`),
   which makes it an online grant: its key slot is sealed under the key and the token's share together and marked
@@ -88,8 +95,7 @@ its releases are under "Python package" headings.
   its unlock token (710 cases; 160 at the level `shared`). Measured: 200,000 rows shared with two keys, one of them
   online and expiring, five runs: 271 to 286 ms and 6.9 to 7.1 MB, against 268 to 271 ms and 6.9 to 7.1 MB before
   (both keys plain); the file is about 140 bytes larger. Not written yet (TASKS H-46):
-  masked columns, what a key may change and send back, embedded files and locks, appends. Not in the Python
-  package yet. No file-format change.
+  masked columns, what a key may change and send back, embedded files and locks, appends. No file-format change.
 - **Python package: files shared with access keys are written** (#337; spec 7.6). `jazmin.Writer` and
   `jazmin.write` take `access`: a dict with `partition_by`, `column_groups` (lists of column names by group
   name) and `grants` (each an access key with the partitions and the column groups it reads). The file's `key`
