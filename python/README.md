@@ -280,7 +280,8 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
 
   It is the reader that refuses a key past its time, so the limit holds for whoever reads with this software.
   An online key is useless without its token; write the file again with the same token and the tokens you gave
-  out still open it. Not yet for shared files: masked columns, embedded files (TASKS H-46, H-47). Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
+  out still open it. A grant's `"files"` (`"*"` or a list of file groups) gives its key the stored files and
+  saved shapes of those groups ([embedded files](#writing)). Not yet for shared files: masked columns (TASKS H-46). Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
   16.6 MB shared (6 partitions, 2 column groups, 2 access keys), against 597 to 626 ms and 15.4 to 16.0 MB
   with no key and 589 to 618 ms with a key.
 - **Embedded files** (after 0.2.0): a file may store other files, such as a page, its styles, images and
@@ -324,8 +325,9 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   setting that is not known, or one this version does not write (`edit`, `keyService`, `masks`), is refused. With a key or a password nothing
   of a stored file or of its path is in the clear. A file given as `file=` is read twice, and must not change
   meanwhile; `content` is held in memory by you, so give large files as `file=`. Not yet (TASKS H-47):
-  what a document may change, and locks. In a file shared with access keys, files, settings and saved shapes
-  are written for every key or for groups named as partitions; a grant's `files` is not taken yet.
+  what a document may change, and locks. In a file shared with access keys a stored file or a saved shape in
+  the group `"*"` (none given) is for every key, one in a group named as a partition for the keys granted it,
+  and a grant's `"files"` gives its key other groups (`"*"` for all).
   Measured, a file of 300 MB of random bytes, five runs: from disk in 4.7 to 6.1 s with 12.6 to 13.3 MB of
   memory (with a key 4.5 to 5.8 s and 13.2 to 13.4 MB); from `bytes` in 5.0 to 6.2 s, with the 300 MB you hold.
 - **Saved export shapes** (after 0.2.0): a file may keep export shapes by name, for viewers to offer and for

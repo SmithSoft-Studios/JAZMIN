@@ -152,7 +152,8 @@ class Writer:
     (the string or int column whose value says which partition a row is in), `column_groups` (a dict of lists of
     column names by group name) and `grants`: a list of dicts with `key` (`jza1-...`, from `generate_access_key`),
     `rows` ("*" or a list of partitions), `columns` ("*" or a list of column groups, "*" being the columns in no
-    group), `label`, `expires` (a datetime with a time zone: the key opens the file until then; a grant
+    group), `files` ("*" or a list of file groups whose stored files and saved shapes the key sees, besides the
+    group "*" and those named as its partitions), `label`, `expires` (a datetime with a time zone: the key opens the file until then; a grant
     whose time has passed is left out) and `unlock_token` (`jzu1-...`, from `generate_unlock_token`: the key then
     opens the file only together with the token). With `tables`, each table has its own `partition_by` and `column_groups`. Give the rows a
     partition at a time: each change of partition starts a chunk.

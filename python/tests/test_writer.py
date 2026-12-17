@@ -1412,5 +1412,83 @@ class SavedShapes(Folder):
             self.assertEqual(reader.to_json("a"), "[1,2,3]")
 
 
+class SharedFiles(Folder):
+    """Embedded files and saved shapes in a file shared with access keys (spec 6.8): a key sees the group "*", the
+    groups named as the partitions it was granted, and those its grant's `files` names ("*" for every group)."""
+
+    KEYS = Shared.KEYS
+    COLUMNS = [{"name": "id", "type": "int"}, {"name": "country", "type": "string"}, {"name": "pay", "type": "int"}]
+    ROWS = [(1, "ZA", 10), (2, "ZA", 20), (3, "BW", 30)]
+
+    def write(self, grants, files=(), shapes=None, package=None):
+        access = {"partition_by": "country", "column_groups": {"secret": ["pay"]}, "grants": grants}
+        with jazmin.Writer(self.path, self.COLUMNS, key=self.KEYS["key"], access=access, shapes=shapes, package=package) as writer:
+            for path, content, groups in files:
+                writer.add_file(path, content, groups=groups)
+            writer.write_rows(self.ROWS)
+
+    def seen(self, key):
+        with jazmin.open(self.path, key=self.KEYS[key], access_state=False) as reader:
+            return [f["path"] for f in reader.files], [s["name"] for s in reader.shapes], {f["path"]: reader.read_file(f["path"]) for f in reader.files}
+
+    def test_each_key_sees_the_files_and_shapes_of_its_groups(self):
+        files = [
+            ("index.html", "<h1>Pay</h1>", None),
+            ("za.txt", b"ZA", ["ZA"]),
+            ("logo.svg", b"<svg/>", ["template"]),
+            ("board.txt", b"board", ["board"]),
+        ]
+        shapes = [
+            {"name": "Ids", "shape": {"$rows": "id"}},
+            {"name": "Pay", "shape": {"$rows": {"id": "id", "pay": "pay"}}, "groups": ["finance"]},
+        ]
+        grants = [
+            {"key": self.KEYS["bob"], "rows": ["ZA"], "columns": ["*"], "files": ["template", "template"]},
+            {"key": self.KEYS["sally"], "rows": ["BW"], "files": ("finance",)},
+            {"key": self.KEYS["erin"], "rows": [], "columns": ["*"], "files": None},
+        ]
+        self.write(grants, files, shapes, {"entry": "index.html", "title": "Pay"})
+        everyone = (["index.html"], ["Ids"])
+        for key, (paths, names) in {
+            "key": (["board.txt", "index.html", "logo.svg", "za.txt"], ["Ids", "Pay"]),
+            "bob": (["index.html", "logo.svg", "za.txt"], ["Ids"]),
+            "sally": (["index.html"], ["Ids", "Pay"]),
+            "erin": everyone,
+        }.items():
+            listed, shown, contents = self.seen(key)
+            self.assertEqual((sorted(listed), shown), (paths, names), key)
+            for path, content, _ in files:
+                if path in paths:
+                    self.assertEqual(contents[path], content.encode() if isinstance(content, str) else content, (key, path))
+        with jazmin.open(self.path, key=self.KEYS["bob"]) as reader:
+            self.assertEqual(reader.package["entry"], "index.html")
+            with self.assertRaises(jazmin.JazminValidationError):
+                reader.read_file("board.txt")
+        # "*": every file group.
+        self.write([{"key": self.KEYS["bob"], "rows": [], "files": "*"}], files)
+        self.assertEqual(sorted(self.seen("bob")[0]), ["board.txt", "index.html", "logo.svg", "za.txt"])
+
+    def test_a_shape_a_key_sees_and_cannot_run_is_refused(self):
+        pay = [{"name": "Pay", "shape": {"$rows": {"id": "id", "pay": "pay"}}, "groups": ["finance"]}]
+        for grant in [
+            {"key": self.KEYS["bob"], "columns": ["*"], "files": ["finance"], "label": "Bob"},
+            {"key": self.KEYS["bob"], "columns": ["*"], "files": "*", "label": "Bob"},
+        ]:
+            with self.assertRaises(jazmin.JazminValidationError, msg=grant) as raised:
+                self.write([grant], shapes=pay)
+            self.assertIn("Saved shape 'Pay' doesn't fit access key", str(raised.exception))
+            self.assertIn("(Bob)", str(raised.exception))
+            self.assertFalse(self.path.exists())
+        # A key that does not see the shape, or sees its columns, is no reason to refuse it.
+        self.write([{"key": self.KEYS["bob"], "columns": ["*"]}, {"key": self.KEYS["sally"], "files": ["finance"]}], shapes=pay)
+        self.assertEqual(self.seen("sally")[1], ["Pay"])
+
+    def test_files_that_are_not_names_are_refused(self):
+        for files in ["template", 5, b"template", [5], {"template": True}]:
+            with self.assertRaises(TypeError, msg=files):
+                self.write([{"key": self.KEYS["bob"], "files": files}])
+            self.assertFalse(self.path.exists(), files)
+
+
 if __name__ == "__main__":
     unittest.main()
