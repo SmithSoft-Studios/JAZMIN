@@ -75,6 +75,11 @@ its releases are under "Python package" headings.
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
   is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
   Python release yet. No file-format change.
+- **Python package: saved export shapes are written** (#337; spec 6.8, 10.4). `shapes` of `Writer` and `write`
+  takes a list of dicts as `Reader.shapes` gives them back (`name`, `shape`, and when wanted `description`,
+  `default`, `table`, `groups`), so the shapes of one file can be given to another. Each is checked against
+  the tables before anything is written; a value of the wrong type is a `TypeError`, and what cannot be kept a
+  `JazminValidationError`. No file-format change.
 - **Rust core: saved export shapes are written** (#337; spec 6.8, 10.4). `WriteOptions.shapes` takes
   `SaveShape`s: a name, the shape, and when wanted a description, `default`, the table it reads and the file
   groups that see it. The rules are those of the JavaScript and .NET writers: a name of 1 to 200 characters
@@ -85,8 +90,7 @@ its releases are under "Python package" headings.
   `js-tables.jzm` and the five shapes of `saved-shapes.json`: the JavaScript and .NET tests read it, the suite's
   cases on saved shapes in a file with a key include it in all four implementations (710 cases, as before), and
   CI writes it again in each run. Measured, 200,000 rows, five runs: 266 to 275 ms and 6.7 to 6.9 MB with
-  no shapes, 270 to 277 ms and 6.5 to 6.9 MB as a document with a saved shape. Not written yet: shapes in a shared file. Not in the Python
-  package yet. No file-format change.
+  no shapes, 270 to 277 ms and 6.5 to 6.9 MB as a document with a saved shape. Not written yet: shapes in a shared file. No file-format change.
 - **Python package: the settings of a document are written** (#337; spec 6.8). `package` of `Writer` and
   `write` takes `allowedOrigins`, `allowWasm`, `online`, `pdf`, `pages` and `files` besides `entry` and `title`,
   under the names `Reader.package` gives them back with, so what is read from one file can be written to

@@ -177,6 +177,7 @@ class Writer:
         kdf_iterations: int = 600_000,
         access: Optional[dict[str, Any]] = None,
         package: Optional[dict[str, Any]] = None,
+        shapes: Optional[Iterable[dict[str, Any]]] = None,
     ) -> None: ...
     @property
     def table(self) -> str:
@@ -237,10 +238,13 @@ def write(
     access: Optional[dict[str, Any]] = None,
     files: Optional[Iterable[dict[str, Any]]] = None,
     package: Optional[dict[str, Any]] = None,
+    shapes: Optional[Iterable[dict[str, Any]]] = None,
 ) -> int:
     """Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`, and
     `files`: the files to store in it, each a dict with its `path`, its `content` or `file`, and when wanted its
-    `type`, `groups` and `actions`, as `Writer.add_file` takes them. With
+    `type`, `groups` and `actions`, as `Writer.add_file` takes them. `shapes` are export shapes
+    the file keeps by name, each a dict as `Reader.shapes` gives it (`name`, `shape`, and when wanted `description`,
+    `default`, `table`, `groups`), checked against the tables before anything is written. With
     `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
     row is refused, or the rows fail, no file is left."""
 

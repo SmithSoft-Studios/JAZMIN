@@ -18,7 +18,7 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, 
 use ::jazmin as core;
 use core::{
     Access, AccessState, Codec, Column, ColumnGroup, Cursor, Grant, Granted, Index, Json, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query,
-    ShapeOptions, StoreFile, Table, Type, Value, WriteOptions, WriteTable,
+    SaveShape, ShapeOptions, StoreFile, Table, Type, Value, WriteOptions, WriteTable,
 };
 
 pyo3::create_exception!(
@@ -1292,6 +1292,46 @@ fn actions_of(given: &Bound<'_, PyAny>) -> PyResult<FileActions> {
     Ok((actions, pdf))
 }
 
+/// Export shapes for the file to keep by name (spec 6.8): a list of dicts as `Reader.shapes` gives them, each with
+/// its `name` and `shape`, and when wanted `description`, `default`, `table` and `groups`.
+fn shapes_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<SaveShape>> {
+    let example = "{'name': 'By country', 'shape': {'$groupBy': 'country', '$rows': {...}}}";
+    let mut shapes = Vec::new();
+    for (n, given) in setting_items(given, "shapes", &format!("saved shapes, each a dict such as {example}"))?
+        .iter()
+        .enumerate()
+    {
+        let place = format!("shapes[{n}]");
+        let (mut name, mut shape) = (None, None);
+        let mut kept = SaveShape::new("", Json::Null);
+        for (member, value) in setting_members(given, &place, example)? {
+            let place = format!("{place}.{member}");
+            match member.as_str() {
+                "name" => name = Some(setting_text(&value, &place)?),
+                "shape" => {
+                    if !value.is_instance_of::<PyDict>() {
+                        return Err(PyTypeError::new_err(format!("{place} is a dict: an export shape")));
+                    }
+                    shape = Some(json_of(&value, 0).map_err(|why| invalid(format!("{place}: {why}")))?);
+                }
+                "description" => kept.description = Some(setting_text(&value, &place)?),
+                "default" => kept.default = setting_bool(&value, &place)?,
+                "table" => kept.table = Some(setting_text(&value, &place)?),
+                "groups" => {
+                    for group in setting_items(&value, &place, "the names of file groups")? {
+                        kept.groups.push(setting_text(&group, &format!("{place}: a group"))?);
+                    }
+                }
+                _ => return Err(invalid(format!("{place}: unknown member (name, shape, description, default, table, groups)"))),
+            }
+        }
+        kept.name = name.ok_or_else(|| invalid(format!("{place}: a saved shape has a name")))?;
+        kept.shape = shape.ok_or_else(|| invalid(format!("{place}: a saved shape has a shape")))?;
+        shapes.push(kept);
+    }
+    Ok(shapes)
+}
+
 fn online_of(value: &Bound<'_, PyAny>, place: &str) -> PyResult<Online> {
     match setting_text(value, place)?.as_str() {
         "required" => Ok(Online::Required),
@@ -1775,7 +1815,7 @@ impl Writer {
 #[pymethods]
 impl Writer {
     #[new]
-    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, package=None))]
+    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, package=None, shapes=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1794,6 +1834,7 @@ impl Writer {
         kdf_iterations: u32,
         access: Option<&Bound<'_, PyAny>>,
         package: Option<&Bound<'_, PyAny>>,
+        shapes: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Writer> {
         let unfit = || PyTypeError::new_err("A writer takes the path of the file to make (str or os.PathLike)");
         if file.is_instance_of::<PyBytes>() || file.is_instance_of::<PyByteArray>() {
@@ -1839,7 +1880,7 @@ impl Writer {
             },
             created: None,
             package: package.filter(|given| !given.is_none()).map(package_of).transpose()?,
-            shapes: Vec::new(),
+            shapes: shapes.filter(|given| !given.is_none()).map(shapes_of).transpose()?.unwrap_or_default(),
             indexes: indexes_of(indexes)?,
             sorted_by: sorted_by_of(sorted_by)?,
             key,
@@ -2071,7 +2112,7 @@ impl Writer {
 /// `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
 /// row is refused, or the rows fail, no file is left.
 #[pyfunction]
-#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, files=None, package=None))]
+#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, files=None, package=None, shapes=None))]
 #[allow(clippy::too_many_arguments)]
 fn write(
     py: Python<'_>,
@@ -2092,6 +2133,7 @@ fn write(
     access: Option<&Bound<'_, PyAny>>,
     files: Option<&Bound<'_, PyAny>>,
     package: Option<&Bound<'_, PyAny>>,
+    shapes: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<u64> {
     let rows = rows.filter(|rows| !rows.is_none());
     let by_table = match (tables.filter(|tables| !tables.is_none()), rows) {
@@ -2119,6 +2161,7 @@ fn write(
         kdf_iterations,
         access,
         package,
+        shapes,
     )?;
     let all = || -> PyResult<u64> {
         let mut written = 0;

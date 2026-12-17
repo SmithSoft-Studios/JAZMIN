@@ -6405,6 +6405,10 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   what a document may change (`edit`) or locks: write those with the JavaScript or .NET library. Measured, a file of 300 MB
   of random bytes, five runs: from disk in 4.7 to 6.1 s with 12.6 to 13.3 MB of memory; from `bytes` in 5.0 to
   6.2 s, with the 300 MB you hold.
+- Saved export shapes (section 21): `jazmin.write(..., shapes=[{"name": "People by country", "shape": {...},
+  "default": True}])` keeps shapes in the file by name, each a dict as `reader.shapes` gives it back (`name`,
+  `shape`, and when wanted `description`, `default`, `table` and `groups`); `reader.to_json("People by country")`
+  runs one. Each is checked against the tables before anything is written. Not yet in a shared file.
 - Not yet: text orders that ignore case or read numbers
   (`nocase`, `natural`), links between tables, appends, and rows straight from pandas or Arrow.
 
