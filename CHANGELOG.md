@@ -75,6 +75,32 @@ its releases are under "Python package" headings.
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
   is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
   Python release yet. No file-format change.
+- **Rust core: files shared with access keys are written** (#337; spec 7.6). `WriteOptions` takes `access` with
+  the owner key in `key`: the column a table is partitioned by (`partition_by`), named column groups
+  (`column_groups`) and grants, each an access key (`jza1-...`) with the partitions and the column groups it may
+  read, or all of either, and a label. `jazmin::generate_access_key(owner_key)` makes an access key of an owner
+  key. With several tables each `WriteTable` has its own partition column and groups, and the grants are the
+  file's. A chunk holds rows of one partition and is written in a part for each column group, each encrypted
+  with a key made from its partition's secret and its group's; every file has two new random secrets, from
+  which those are derived, a key slot for the owner and for each grant with only what that key was granted, the
+  SHA-256 of every section, and the owner's signature (ECDSA P-256, from aws-lc-rs) over the key slots and the
+  header. The columns of a restricted group are named in a section that group's key opens, and the indexes are
+  the owner's. What cannot be written is refused before anything is written and says why (no owner key, a
+  password, a partition or sort column in a named group, a column in two groups, a key of another owner, a key
+  granted twice, a column group no table has), and no key is shown when the options are printed.
+  `spec/fixtures/rust-access.jzm` holds the shared dataset written by the core for the test keys of Bob and
+  Sally: the JavaScript and .NET tests open it with the owner key and with each key and get the rows of
+  `js-access.jzm`, and 37 of the suite's cases on shared files include it in all four implementations (701
+  cases, as before). CI writes it again in each run before the other libraries read it. Not written yet (TASKS
+  H-46): keys that expire and online keys, masked columns, what a key may change and send back, embedded files
+  and locks, appends, and the owner's chunk map, which is optional. Measured, 200,000 rows of 9 columns, five
+  runs: 265 to 273 ms and 6.9 to 7.2 MB shared (six partitions, two column groups, two access keys), against
+  282 to 299 ms and 6.0 to 6.5 MB with a key and 280 to 309 ms and 6.1 to 6.6 MB with no key, which are what they
+  were (the code before this change, in the same runs: 284 to 312 ms with a key and 285 to 298 ms with none). Not yet in the Python package's `Writer`. No file-format change, no
+  new dependency. The specification now says that a table whose columns are all in named groups has no default
+  group, and that the secrets in a key slot are base64 with padding. This adds signing to
+  `rust/jazmin/src/crypto.rs`, `generate_access_key` and the partition id to `keys.rs`, and the key slots, the
+  key-slot list and the signature section to `access.rs`, which need a second reviewer (CONTRIBUTING rule 5).
 - **Python package: files are written with a key or a password** (#337; spec 7.1 to 7.5). `jazmin.Writer` and
   `jazmin.write` take `key` (`jzk1-...`) or `password` with `kdf_iterations` (600,000 when not given), and
   `jazmin.generate_key()` gives a new key. The core does the encryption: every section, after it is compressed.

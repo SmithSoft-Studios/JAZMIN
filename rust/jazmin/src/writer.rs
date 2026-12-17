@@ -2271,4 +2271,195 @@ mod tests {
         assert_ne!(part(one, "*"), key(one, Scope::Directory(&one.partitions[0].id), "0/chunk/0/*"));
         assert_ne!(key(one, Scope::Owner, "owner"), key(one, Scope::Catalog, "owner"));
     }
+
+    /// What a shared file holds, opened section by section with the keys the writer had (spec 6.2, 6.3, 7.6.4,
+    /// 7.6.5): the header names no column of a restricted group and no index, and lists a table's partitions by
+    /// their ids, in the header or above 64 in a section; the owner directory is what the grants were; and a key's
+    /// slot holds the secrets it was granted and its submission key, and nothing of the owner's.
+    #[test]
+    fn what_a_shared_file_tells_each_key() {
+        use crate::bytes::{u32_at, u64_at};
+        use crate::section::{decode_section, Seal};
+
+        let column = |name: &str, column_type| Column {
+            name: name.into(),
+            column_type,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        };
+        let table = |name: &str, partition_by: &str| WriteTable {
+            name: name.into(),
+            columns: vec![column("id", Type::Int), column("country", Type::String), column("balance", Type::Decimal)],
+            indexes: vec![Index {
+                column: "balance".into(),
+                kind: "sorted".into(),
+            }],
+            partition_by: Some(partition_by.into()),
+            column_groups: vec![ColumnGroup {
+                name: "pii".into(),
+                columns: vec!["balance".into()],
+            }],
+            ..WriteTable::default()
+        };
+        let owner = keys::generate_key().unwrap();
+        let (bob, sally) = (keys::generate_access_key(&owner).unwrap(), keys::generate_access_key(&owner).unwrap());
+        let options = WriteOptions {
+            key: Some(owner),
+            access: Some(Access {
+                grants: vec![
+                    Grant {
+                        key: bob.clone(),
+                        rows: Granted::Named(vec!["ZA".into(), "nowhere".into(), "ZA".into()]),
+                        columns: Granted::Named(vec!["*".into()]),
+                        label: Some("Bob \"B\"".into()),
+                    },
+                    Grant {
+                        key: sally.clone(),
+                        rows: Granted::All,
+                        columns: Granted::All,
+                        label: None,
+                    },
+                ],
+                ..Access::default()
+            }),
+            ..WriteOptions::default()
+        };
+        let mut writer = Writer::with_tables(Vec::new(), vec![table("few", "country"), table("many", "id")], &options).unwrap();
+        let row = |id: i64, country: Option<&str>| {
+            vec![
+                Value::Int(id),
+                country.map_or(Value::Null, |c| Value::String(c.into())),
+                Value::Decimal(format!("{id}.50")),
+            ]
+        };
+        for (id, country) in [(1, Some("ZA")), (2, Some("ZA")), (3, Some("BW")), (4, None), (5, Some("NA"))] {
+            writer.write_row(row(id, country)).unwrap();
+        }
+        writer.start_table("many").unwrap();
+        for id in 0..70 {
+            writer.write_row(row(id, Some("ZA"))).unwrap();
+        }
+        // The keys the writer has, and the file's secrets, before the file is finished.
+        let shared = writer.shared.as_ref().unwrap();
+        let (file_id, salt) = (shared.file_id, shared.salt);
+        let secret = |secret: &Secret| Secret::new(secret.bytes().try_into().unwrap());
+        let (header_key, master, owner_secret, header_secret) =
+            (shared.keys.header_key(), secret(&shared.master), secret(&shared.owner), secret(&shared.header));
+        let table_key = shared.keys.section_key(Scope::Catalog, "1/partitions").unwrap();
+        let owner_key = shared.keys.section_key(Scope::Owner, "owner").unwrap();
+        let za = shared.partitions.iter().find(|partition| partition.name == "ZA").unwrap();
+        let (za_id, za_secret) = (za.id.clone(), shared.access().partition(&za.id).unwrap());
+        let group_secrets = [shared.access().column_group("*").unwrap(), shared.access().column_group("pii").unwrap()];
+        let bytes = writer.finish().unwrap();
+
+        let trailer = &bytes[bytes.len() - TRAILER_SIZE..];
+        let at = |section: &SectionRef| &bytes[section.offset as usize..section.offset as usize + section.length as usize];
+        let open = |section: &SectionRef, id: &str, key: &Secret| decode_section(at(section), id, Some(Seal { key, file_id: &file_id })).unwrap();
+        let raw_header = open(&SectionRef::at(u64_at(trailer, 0), u32_at(trailer, 8)), "header", &header_key);
+        let holds = |raw: &[u8], text: &str| raw.windows(text.len()).any(|window| window == text.as_bytes());
+        assert!(holds(&raw_header, "country") && !holds(&raw_header, "balance"));
+        let header = crate::catalog::decode_header(&raw_header).unwrap();
+        assert!(header.keyring.data.is_empty() && header.keyring.index.is_empty());
+        let access = header.access.as_ref().unwrap();
+        let sorted = |partitions: &[crate::catalog::Partition]| {
+            partitions.windows(2).all(|pair| pair[0].id < pair[1].id)
+                && partitions
+                    .iter()
+                    .all(|p| p.id.len() == keys::PARTITION_ID_SIZE && p.segments.len() == 1 && p.segments[0].digest.is_some())
+        };
+        for (t, table) in header.tables.iter().enumerate() {
+            let groups: Vec<(&str, Vec<&str>, u64, bool)> = table
+                .column_groups
+                .iter()
+                .map(|g| {
+                    (
+                        g.name.as_str(),
+                        g.columns.iter().map(|c| c.name.as_str()).collect(),
+                        g.column_count,
+                        g.definitions.is_some(),
+                    )
+                })
+                .collect();
+            assert_eq!(groups, [("*", vec!["id", "country"], 0, false), ("pii", vec![], 1, true)], "{t}");
+            assert!(table.indexes.is_empty(), "{t}");
+        }
+        // Four partitions in the header, in the order of their ids; 70 in a section, in that order too.
+        let (few, many) = (&header.tables[0], &header.tables[1]);
+        assert!(few.partitions.len() == 4 && few.partition_table.is_none() && sorted(&few.partitions));
+        assert!(many.partitions.is_empty());
+        let listed = crate::catalog::decode_partition_table(&open(many.partition_table.as_ref().unwrap(), "1/partitions", &table_key)).unwrap();
+        assert!(listed.len() == 70 && sorted(&listed));
+        // Each table names its partition column (field 5 of the table, which is field 7 of the header).
+        let mut partition_by = Vec::new();
+        crate::proto::read_message(&raw_header, |field, value| {
+            if field == 7 {
+                crate::proto::read_message(value.bytes()?, |field, value| {
+                    if field == 5 {
+                        partition_by.push(value.text()?);
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(partition_by, ["country", "id"]);
+
+        // The owner directory: the partitions in the order they were written, and the grants as they were given.
+        let directory = String::from_utf8(open(access.owner_directory.as_ref().unwrap(), "owner", &owner_key)).unwrap();
+        // The names are the file's: those of the countries of "few", then those of the ids of "many".
+        let numbers: String = (0..70).map(|id| format!(",\"{id}\"")).collect();
+        let expected = format!(
+            "{{\"partitions\":[\"ZA\",\"BW\",\"\",\"NA\"{}],\"grants\":[{{\"key\":\"{bob}\",\"rows\":[\"ZA\",\"nowhere\",\"ZA\"],\"columns\":[\"*\"],\
+             \"label\":\"Bob \\\"B\\\"\",\"mode\":\"offline\"}},{{\"key\":\"{sally}\",\"rows\":\"*\",\"columns\":\"*\",\"mode\":\"offline\"}}]}}",
+            numbers,
+        );
+        assert_eq!(directory, expected);
+
+        // Bob's slot, found as a reader finds it and opened with Bob's key: the header secret, the one partition
+        // of his that the file has, once, with its name, the default column group, and his submission key.
+        let list = decode_section(at(&SectionRef::at(u64_at(trailer, 12), u32_at(trailer, 20))), "keyslots", None).unwrap();
+        let bundle_of = |key: &str| {
+            let AnyKey::Access { secret, .. } = keys::parse_any_key(key).unwrap() else {
+                panic!("not an access key")
+            };
+            let id = access::slot_id(&secret);
+            let (n, page) = access::key_slot_page(&list, &id).unwrap().unwrap();
+            let page = decode_section(at(&page), &format!("keyslots/{n}"), None).unwrap();
+            let (sealed, online) = access::key_slot(&page, &id).unwrap().unwrap();
+            assert!(!online);
+            let key = crypto::Derivation::new(secret.bytes(), &salt).key(b"JAZMIN/1/slot");
+            let text = String::from_utf8(crypto::open(&key, sealed, &[&file_id[..], &id[..]].concat()).unwrap()).unwrap();
+            (text, access::submission_key(&master, &id))
+        };
+        let b64 = |secret: &Secret| {
+            let mut text = String::new();
+            crate::export::base64(&mut text, secret.bytes());
+            text
+        };
+        let (bundle, submission) = bundle_of(&bob);
+        let expected = format!(
+            "{{\"header\":\"{}\",\"partitions\":{{\"{za_id}\":\"{}\"}},\"partitionNames\":{{\"{za_id}\":\"ZA\"}},\"columns\":{{\"*\":\"{}\"}},\"submission\":\"{}\"}}",
+            b64(&header_secret),
+            b64(&za_secret),
+            b64(&group_secrets[0]),
+            b64(&submission)
+        );
+        assert_eq!(bundle, expected);
+        // Sally's has every partition of the file and both column groups; neither has the owner's secret.
+        let (bundle, submission) = bundle_of(&sally);
+        let members = Json::parse_unique(&bundle).unwrap();
+        for (name, count) in [("partitions", 74), ("partitionNames", 74), ("columns", 2)] {
+            assert_eq!(
+                members.get(name).and_then(|member| member.as_object()).map(|object| object.len()),
+                Some(count),
+                "{name}"
+            );
+        }
+        assert!(bundle.contains(&b64(&group_secrets[1])) && bundle.contains(&b64(&submission)) && bundle.contains(&b64(&za_secret)));
+        assert!(!bundle.contains(&b64(&owner_secret)) && !bundle.contains("owner"));
+    }
 }
