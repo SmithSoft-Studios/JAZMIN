@@ -721,7 +721,8 @@ group('files', 'settings', 'What a file says to viewers (spec 6.8): its package 
 group('files', 'shapes', 'Saved export shapes (spec 6.8): the named shapes a file keeps, in the order of their names as text. A '
   + 'reader lists the shapes its key can use: those of the file groups the key sees, less any that names a column '
   + 'the key cannot see (checked as spec 10.4 checks a shape). The fixtures have two tables; a shape may read the second, or link to it.', (add) => {
-  const WITH_KEY = both('shapes-key');
+  // rust-shapes-key.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) with the same tables and shapes.
+  const WITH_KEY = [...both('shapes-key'), 'rust-shapes-key.jzm'];
   const SHARED_SHAPES = both('shapes-access');
   add('with-a-key', ['6.8', '10.4'], WITH_KEY, { op: 'shapes' }, { open: { key: KEY } });
   add('the-owner-sees-every-shape', ['6.8', '7.6.5'], SHARED_SHAPES, { op: 'shapes' }, { open: { key: KEY } });
@@ -799,7 +800,7 @@ group('files', 'shape-json', 'Export shapes run to JSON (spec 10.4): a template 
   add('a-shape-that-is-not-an-object', ['10.4'], DATA, run([{ $rows: 'id' }]));
   add('an-export-filter-that-does-not-fit', ['10.4', '9'], DATA, run({ $rows: 'id' }, { filter: { town: 'x' } }));
   // Saved shapes, by name (spec 6.8).
-  const SAVED = both('shapes-key');
+  const SAVED = [...both('shapes-key'), 'rust-shapes-key.jzm'];
   const SHARED_SAVED = both('shapes-access');
   add('a-saved-shape', ['6.8', '10.4'], SAVED, run('People by country'), key);
   add('a-saved-shape-with-a-limit', ['6.8', '10.4'], SAVED, run('Balances'), key);
@@ -849,7 +850,7 @@ group('files', 'shape-xml', 'Export shapes run to XML (spec 10.3, 10.4): the sam
   + 'spaces for each element that is open. Null values are left out.', (add) => {
   const DATA = [...both('plain'), 'browser-plain.jzm', 'rust-plain.jzm', ...both('paged-compact')];
   const TABLES = both('tables');
-  const SAVED = both('shapes-key');
+  const SAVED = [...both('shapes-key'), 'rust-shapes-key.jzm'];
   const xml = (shape, more = {}) => ({ op: 'shape', format: 'xml', shape, ...more });
   const key = { open: { key: KEY } };
   const countries = { table: 'countries' };

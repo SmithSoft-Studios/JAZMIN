@@ -424,16 +424,45 @@ writer.add_file_from(&logo, &mut std::fs::File::open("logo.png")?)?;
   when it is not 443 and nothing after it; `online` needs at least one. What does not need the stored files
   is checked by `Writer::new`, the rest (paths that must be stored) by `finish`.
 - Not yet (TASKS H-47): what a document may change (`edit`), its key service and how masked columns are
-  shown (with locks and masked columns, which are not written either), saved export shapes, and embedded
-  files in a file shared with access keys, which is refused.
+  shown (with locks and masked columns, which are not written either), and embedded files in a file shared
+  with access keys, which is refused.
+
+**Saved export shapes** (spec 6.8, 10.4): a file may keep export shapes by name, for viewers and tools to offer
+and for `Reader::saved_shape_json` and `saved_shape_xml` to run.
+
+```rust
+use jazmin::{Json, SaveShape};
+
+let by_country = Json::parse(r#"{"$groupBy":"country","$rows":{"country":"country","people":{"$count":true}}}"#).unwrap();
+let options = WriteOptions {
+    shapes: vec![SaveShape {
+        description: Some("How many people live in each country".into()),
+        default: true,
+        ..SaveShape::new("People by country", by_country)
+    }],
+    ..WriteOptions::default()
+};
+```
+
+- A shape has a name of 1 to 200 characters that no other shape of the file has, and may have a description (at
+  most 2000 characters), the table it reads (the first when not given) and the file groups that see it (everyone
+  when empty). At most one is the default for each group, and a file keeps at most 1000.
+- **Each shape is checked when the writer is made**, as a reader checks a shape before it runs it: against the
+  columns of the table it reads and of every table it links to. A shape that would not run is refused, with the
+  shape's name and the mistake.
+- The shapes are in the files' directory, compressed, and encrypted in a file with a key or a password. A file
+  may have shapes and no stored files.
+- Not yet: shapes in a file shared with access keys (each key then sees the shapes that fit its columns), which
+  is refused.
 
 Not yet: text orders that ignore case or read numbers (`sort`), links between tables, appends and changes.
 The JavaScript and .NET libraries read what it writes, and use its indexes: `spec/fixtures/rust-plain.jzm` (with the
 indexes of `js-plain.jzm`), `rust-tables.jzm` (two tables), `rust-nested.jzm` (lists and objects), `rust-key.jzm`
 and `rust-password.jzm` (the test key and test password of `keys.json`), `rust-access.jzm` (shared with the
 four test access keys: Carol's an online key that expires, Erin's one that expires), `rust-files-key.jzm`
-(the embedded files and settings of `js-files-key.jzm`) and `rust-document-key.jzm` (the files, their actions
-and the page settings of `js-document-key.jzm`) are written by this
+(the embedded files and settings of `js-files-key.jzm`), `rust-document-key.jzm` (the files, their actions
+and the page settings of `js-document-key.jzm`) and `rust-shapes-key.jzm` (two tables and the saved shapes of
+`saved-shapes.json`) are written by this
 crate's tests (`JAZMIN_WRITE_FIXTURES=1 cargo test --test writer`) and read by theirs, and by the conformance
 suite in all four.
 
