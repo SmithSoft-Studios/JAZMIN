@@ -194,9 +194,12 @@ with tempfile.TemporaryDirectory() as folder:
     # A second key that expires and is an online key: it opens the file only together with its unlock token.
     sipho, token = jazmin.generate_access_key(owner), jazmin.generate_unlock_token()
     access["grants"].append({"key": sipho, "rows": ["Sipho"], "expires": datetime(2099, 1, 1, tzinfo=timezone.utc), "unlock_token": token})
-    jazmin.write(Path(folder) / "shared.jzm", columns[:4], payments, key=owner, access=access)
+    # A stored file for everyone, and one for Thandi's partition only: each key sees the files of its groups.
+    files = [{"path": "readme.txt", "content": "Payments"}, {"path": "thandi.txt", "content": "Hers", "groups": ["Thandi"]}]
+    jazmin.write(Path(folder) / "shared.jzm", columns[:4], payments, key=owner, access=access, files=files)
     with jazmin.open(Path(folder) / "shared.jzm", key=owner) as all_of_it, jazmin.open(Path(folder) / "shared.jzm", key=thandi) as hers:
         print("   shared: the owner reads", len(list(all_of_it)), "rows; Thandi's key reads", list(hers))
+        print("   shared files: the owner sees", [f["path"] for f in all_of_it.files], "and Thandi's key", [f["path"] for f in hers.files])
     # access_state=False keeps no record of the key's use: by default a key that expires leaves one in your own folder.
     with jazmin.open(Path(folder) / "shared.jzm", key=sipho, unlock_token=token, access_state=False) as his:
         print("   shared: Sipho's online key, with its token, reads", len(list(his)), "row")
