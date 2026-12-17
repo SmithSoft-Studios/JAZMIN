@@ -33,6 +33,11 @@
   "rust-files-access.jzm": {
     "carol": "jzu1-OM_mTEK-T4K7sleSKAlfMWdve9iPzyVqsbgkA7oWNL5MPGvZ"
   },
+  "rust-locks-access.jzm": {
+    "carol": "jzu1-OM_mTEK-T4K7sleSKAlfMWdve9iPzyVqsbgkA7oWNL5MPGvZ",
+    "lock-board": "jzf1-P7308-6HS3hM9wA--m2XwWXicCcuJ37c-_fuGKfiAVigm0gG",
+    "lock-payroll": "jzf1-zDugBB404JmwdonV80OjJja7jiAhttlC7auRpuM8SEQFFxxY"
+  },
   "rust-shapes-access.jzm": {
     "carol": "jzu1-OM_mTEK-T4K7sleSKAlfMWdve9iPzyVqsbgkA7oWNL5MPGvZ"
   }

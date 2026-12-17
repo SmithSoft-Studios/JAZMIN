@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { JazminAccessKey, JazminKey, JazminKeyError, applyChanges, issueUnlockToken, open, toJSON } from '../src/index.js';
+import { JazminAccessKey, JazminKey, JazminKeyError, applyChanges, issueUnlockToken, listFileUnlockTokens, open, toJSON } from '../src/index.js';
 import { APPEND_STATE } from '../src/reader.js';
 import {
   ACCESS_VIEWS, COUNTRY_COLUMNS, COUNTRY_VIEWS, DOCUMENT_FILES, DOCUMENT_PACKAGE, EDIT_AFTER, EDIT_SETTINGS, FILES_VIEWS, FIXTURE_EXPIRY, FIXTURE_PACKAGE, PARTITIONS_SPLIT, PARTITION_VIEWS, appendedLive,
@@ -174,6 +174,37 @@ for (const name of ['files-access', 'shapes-access']) {
     }
   });
 }
+
+// Locked stored files (spec 6.8.1) written by the Rust core with the files, locks and unlock tokens of js-locks-access.jzm:
+// each key lists the same files and locks, opens them with the same passwords and tokens, and reads the same bytes; the
+// owner reads every lock's token, as a key service would, and they are the JavaScript file's.
+test('interop: rust-locks-access.jzm, written by the Rust core, locks what js-locks-access.jzm locks, with the same tokens', () => {
+  const mine = path.join(dir, 'rust-locks-access.jzm');
+  const theirs = path.join(dir, 'js-locks-access.jzm');
+  const owner = JazminKey.parse(keys.key);
+  const tokens = (file) => Object.fromEntries(listFileUnlockTokens(file, owner).map((t) => [t.lockId, t.token]));
+  assert.deepEqual(tokens(mine), tokens(theirs));
+  const { payroll, board } = tokens(theirs);
+  const opens = { contracts: { password: 'open-contracts' }, payroll: { unlockToken: payroll }, board: { password: 'board-password', unlockToken: board } };
+  for (const name of ['key', 'bob', 'sally', 'erin']) {
+    const a = open(mine, { key: keys[name], accessState: false });
+    const b = open(theirs, { key: keys[name], accessState: false });
+    try {
+      assert.deepEqual(a.files, b.files, name);
+      assert.deepEqual(a.locks, b.locks, name);
+      assert.deepEqual(a.package, b.package, name);
+      assert.deepEqual(a.writerFeatures, ['file-locks'], name);
+      for (const lock of a.locks.filter((l) => !l.unlocked)) {
+        a.unlock(lock.id, opens[lock.id]);
+        b.unlock(lock.id, opens[lock.id]);
+      }
+      for (const f of a.files) assert.ok(a.readFile(f.path).equals(b.readFile(f.path)), `${name} ${f.path}`);
+    } finally {
+      a.close();
+      b.close();
+    }
+  }
+});
 
 test('interop: rust-files-key.jzm, written by the Rust core, has the files and settings of js-files-key.jzm', () => {
   const reader = open(path.join(dir, 'rust-files-key.jzm'), { key: keys.key });

@@ -165,7 +165,7 @@ pub(crate) fn slot_masks(value: Option<&Json>) -> Result<Masks> {
 
 /// A lock as the file directories list it: the keys of its contents, each sealed under the lock key. A lock of a
 /// key slot's masked columns has no contents.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Lock {
     pub id: String,
     pub kind: LockKind,
@@ -276,8 +276,45 @@ pub(crate) fn owner_directory(raw: &[u8]) -> Result<OwnerDirectory> {
     })
 }
 
+/// A new unlock token of an online lock of stored files (spec 6.8.1), as text: 32 random bytes, the lock's secret
+/// `S`, and the checksum that shows a mistyped token, `jzf1-...`. Give it to a [`FileLock`](crate::FileLock) when
+/// the file is written, keep it, and give it out (from your key service, spec 6.8.2) to whoever may open what the
+/// lock holds: a file written again with the same token is opened by the tokens already given out.
+pub fn generate_file_unlock_token() -> Result<String> {
+    let secret = Secret::new(crypto::random_bytes::<KEY_SIZE>()?);
+    let mut raw = [0u8; KEY_SIZE + CHECKSUM_SIZE];
+    raw[..KEY_SIZE].copy_from_slice(secret.bytes());
+    raw[KEY_SIZE..].copy_from_slice(&crypto::sha256(&[secret.bytes()])[..CHECKSUM_SIZE]);
+    let text = format!("{TOKEN_PREFIX}{}", keys::base64_text(&raw));
+    raw.fill(0);
+    Ok(text)
+}
+
+/// The lock key `L` (spec 6.8.1): from the password's PBKDF2 output alone; `HKDF(S, salt, "JAZMIN/1/lock/" || id)`
+/// from the secret alone; `HKDF(P || S, salt, ...)` from both.
+pub(crate) fn lock_key(id: &str, salt: &[u8], from_password: Option<Secret>, secret: Option<&[u8]>) -> Secret {
+    let info = format!("JAZMIN/1/lock/{id}");
+    match (from_password, secret) {
+        (Some(from_password), None) => from_password,
+        (None, Some(secret)) => Derivation::new(secret, salt).key(info.as_bytes()),
+        (Some(from_password), Some(secret)) => {
+            let mut both = [from_password.bytes(), secret].concat();
+            let key = Derivation::new(&both, salt).key(info.as_bytes());
+            both.fill(0);
+            key
+        }
+        (None, None) => unreachable!("a lock needs a password, a token or both"),
+    }
+}
+
+/// A content's key `K` sealed under a lock key, as a file directory keeps it (spec 6.8.1): `nonce || AES-256-GCM(K)
+/// || tag`, with `"JAZMIN/1/lock/" || id || "/" || content id` as additional data.
+pub(crate) fn seal_content_key(key: &Secret, id: &str, content: u64, content_key: &[u8]) -> Result<Vec<u8>> {
+    crypto::seal(key, content_key, format!("JAZMIN/1/lock/{id}/{content}").as_bytes())
+}
+
 /// The secret `S` of an online lock from its unlock token, `"jzf1-" || base64url(S || SHA-256(S)[0..3])`.
-fn token_secret(text: &str) -> Result<Vec<u8>> {
+pub(crate) fn token_secret(text: &str) -> Result<Vec<u8>> {
     let body = text
         .strip_prefix(TOKEN_PREFIX)
         .ok_or_else(|| Error::Key(format!("A file unlock token starts with '{TOKEN_PREFIX}'")))?;
@@ -317,13 +354,7 @@ impl Lock {
             }
         };
         let secret = unlock_token.map(token_secret).transpose()?;
-        let info = format!("JAZMIN/1/lock/{id}");
-        let key = match (from_password, secret) {
-            (Some(from_password), None) => from_password,
-            (None, Some(secret)) => Derivation::new(&secret, &self.salt).key(info.as_bytes()),
-            (Some(from_password), Some(secret)) => Derivation::new(&[from_password.bytes(), &secret].concat(), &self.salt).key(info.as_bytes()),
-            (None, None) => unreachable!("a lock needs a password, a token or both"),
-        };
+        let key = lock_key(id, &self.salt, from_password, secret.as_deref());
         let content = self.sealed.keys().next();
         if content.is_none() && masked.is_empty() {
             return Err(bad(format!("Lock '{id}' has no sealed keys")));
@@ -391,6 +422,49 @@ mod tests {
         }
         assert_eq!(key_service_address(Some(&Json::Bool(true))), None);
         assert_eq!(key_service_address(None), None);
+    }
+
+    /// A content key sealed under a lock key made by the writer is opened by the reader's `Lock::open` with the same
+    /// password and token, of each kind; a token from `generate_file_unlock_token` reads back as its secret.
+    #[test]
+    fn what_a_writer_seals_a_reader_opens() {
+        let token = generate_file_unlock_token().unwrap();
+        assert!(token.starts_with("jzf1-"));
+        let secret = token_secret(&token).unwrap();
+        assert_ne!(token_secret(&generate_file_unlock_token().unwrap()).unwrap(), secret);
+        let salt = [5u8; 16];
+        let content_key = [9u8; KEY_SIZE];
+        let rounds = NonZeroU32::new(1000).unwrap();
+        for (kind, password, unlock_token) in [
+            (LockKind::Password, Some("pw"), None),
+            (LockKind::Online, None, Some(token.as_str())),
+            (LockKind::Both, Some("pw"), Some(token.as_str())),
+        ] {
+            let from_password = password.map(|password| crypto::password_key(password, &salt, rounds));
+            let key = lock_key("a", &salt, from_password, unlock_token.map(|_| secret.as_slice()));
+            let sealed = seal_content_key(&key, "a", 7, &content_key).unwrap();
+            assert_eq!(sealed.len(), 12 + KEY_SIZE + 16);
+            let lock = Lock {
+                id: "a".into(),
+                kind,
+                salt: salt.to_vec(),
+                iterations: password.map(|_| 1000),
+                key_service: None,
+                sealed: BTreeMap::from([(7, sealed)]),
+            };
+            let (opened, _) = lock.open(password, unlock_token, &[]).unwrap();
+            assert_eq!(lock.content_key(&opened, 7).unwrap(), content_key, "{kind:?}");
+            // Sealed for another content, or under another lock id, it does not open.
+            assert!(lock.content_key(&opened, 8).is_none());
+            let other = Lock {
+                id: "b".into(),
+                ..lock.clone()
+            };
+            assert!(other.open(password, unlock_token, &[]).is_err(), "{kind:?}");
+            if password.is_some() {
+                assert!(matches!(lock.open(Some("other"), unlock_token, &[]), Err(Error::Key(_))), "{kind:?}");
+            }
+        }
     }
 
     #[test]

@@ -85,6 +85,10 @@ pub struct WriteOptions {
     /// Export shapes the file keeps by name (spec 6.8), for viewers and tools to offer. Each is checked against
     /// the tables when the writer is made.
     pub shapes: Vec<SaveShape>,
+    /// Locks on stored files (spec 6.8.1), in a file shared with access keys: a file names its lock with
+    /// [`StoreFile::lock`], and a key that sees it reads it only once the lock is opened. The owner key opens every
+    /// lock.
+    pub locks: Vec<FileLock>,
     /// The key the file is encrypted with (spec 7), as text: `jzk1-...`, from [`generate_key`](crate::generate_key)
     /// or the other libraries. Whoever has it reads the file; without it nothing of the file is read.
     pub key: Option<String>,
@@ -123,6 +127,154 @@ pub struct StoreFile {
     /// The page settings for PDFs made of this file. They are stored as its `pdf` action, which is then allowed:
     /// `actions` must not name `pdf` as well.
     pub pdf: Option<PdfSettings>,
+    /// The id of the lock (one of [`WriteOptions::locks`]) that must be opened before the file is read (spec
+    /// 6.8.1). `None`: none. The same bytes under another lock, or none, are stored again.
+    pub lock: Option<String>,
+}
+
+/// A lock on stored files (spec 6.8.1): what opens it is a password, an unlock token from the owner's key
+/// service, or both. One lock may lock several files: one password or token opens them all.
+#[derive(Clone)]
+pub struct FileLock {
+    /// Its id: 1 to 64 characters, once among the file's locks. Viewers show it.
+    pub id: String,
+    /// The password that opens it. Whoever has the file and a key that sees a locked file can try passwords
+    /// against it as fast as PBKDF2 allows: give a long one.
+    pub password: Option<String>,
+    /// The unlock token (`jzf1-...`, from [`generate_file_unlock_token`](crate::generate_file_unlock_token)) that
+    /// opens it: the lock is then an online one, whose secret is not in the file. Keep it: a file written again
+    /// with the same token is opened by the tokens already given out.
+    pub unlock_token: Option<String>,
+    /// The PBKDF2 rounds for the password: 1000 to 10,000,000.
+    pub iterations: u32,
+    /// The key service where viewers get the unlock token (spec 6.8.2), when it is not the file's
+    /// ([`Package::key_service`]): an https address. Only for a lock that takes an unlock token.
+    pub key_service: Option<String>,
+}
+
+impl FileLock {
+    /// A lock with this id, and nothing yet to open it: give it a password, an unlock token or both.
+    pub fn new(id: &str) -> FileLock {
+        FileLock {
+            id: id.to_owned(),
+            password: None,
+            unlock_token: None,
+            iterations: 600_000,
+            key_service: None,
+        }
+    }
+}
+
+/// The password and the token are not printed.
+impl std::fmt::Debug for FileLock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let hidden = |secret: &Option<String>| secret.as_ref().map(|_| "(not shown)");
+        f.debug_struct("FileLock")
+            .field("id", &self.id)
+            .field("password", &hidden(&self.password))
+            .field("unlock_token", &hidden(&self.unlock_token))
+            .field("iterations", &self.iterations)
+            .field("key_service", &self.key_service)
+            .finish()
+    }
+}
+
+/// A lock as the writer keeps it: its key `L`, and for an online lock its secret `S`, which only the owner
+/// directory holds (spec 6.8.1).
+struct WriterLock {
+    id: String,
+    kind: crate::locks::LockKind,
+    salt: [u8; 16],
+    iterations: Option<u32>,
+    key: Secret,
+    secret: Option<Secret>,
+    key_service: Option<String>,
+}
+
+/// An address a viewer may contact for unlock tokens (spec 6.8.2): https, or http on a loopback host.
+fn key_service(text: &str, place: &str) -> Result<String> {
+    crate::locks::key_service_address(Some(&Json::String(text.to_owned()))).ok_or_else(|| {
+        invalid(format!(
+            "{place} must be an https address without a user name, password or #fragment, such as https://keys.example.com/unlock"
+        ))
+    })
+}
+
+/// Checks the locks given, and makes each one's key with a new salt: in the order of their ids.
+fn writer_locks(given: &[FileLock], shared: bool) -> Result<Vec<WriterLock>> {
+    use crate::locks::LockKind;
+    if given.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !shared {
+        return Err(invalid(
+            "Locks need a file shared with access keys (spec 6.8.1): with one key or password, that key would open every lock",
+        ));
+    }
+    let mut locks: Vec<WriterLock> = Vec::with_capacity(given.len());
+    for lock in given {
+        let id = &lock.id;
+        let units = id.encode_utf16().count();
+        if units == 0 || units > 64 {
+            return Err(invalid("A lock id is 1 to 64 characters"));
+        }
+        if locks.iter().any(|other| other.id == *id) {
+            return Err(invalid(format!("Lock '{id}' is given twice")));
+        }
+        let place = format!("Lock '{id}'");
+        let kind = match (&lock.password, &lock.unlock_token) {
+            (Some(password), _) if password.is_empty() => return Err(invalid(format!("{place}: the password is empty"))),
+            (Some(_), None) => LockKind::Password,
+            (None, Some(_)) => LockKind::Online,
+            (Some(_), Some(_)) => LockKind::Both,
+            (None, None) => return Err(invalid(format!("{place}: give a password, an unlock token, or both"))),
+        };
+        let iterations = match &lock.password {
+            Some(_) if !KDF_ITERATIONS.contains(&lock.iterations) => {
+                return Err(invalid(format!(
+                    "{place}: iterations must be from {} to {}",
+                    KDF_ITERATIONS.start(),
+                    KDF_ITERATIONS.end()
+                )))
+            }
+            Some(_) => Some(lock.iterations),
+            None => None,
+        };
+        let secret = match &lock.unlock_token {
+            Some(token) => {
+                let mut raw = crate::locks::token_secret(token).map_err(|error| match error {
+                    Error::Key(message) => Error::Key(format!("{place}: {message}")),
+                    other => other,
+                })?;
+                let secret: [u8; 32] = raw.as_slice().try_into().expect("a lock's secret is 32 bytes");
+                raw.fill(0);
+                Some(Secret::new(secret))
+            }
+            None => None,
+        };
+        let key_service = match &lock.key_service {
+            Some(_) if secret.is_none() => return Err(invalid(format!("{place}: keyService is for locks that take an unlock token"))),
+            Some(address) => Some(key_service(address, &format!("{place}: keyService"))?),
+            None => None,
+        };
+        let salt = crypto::random_bytes::<16>()?;
+        let from_password = match (&lock.password, iterations) {
+            (Some(password), Some(n)) => Some(crypto::password_key(password, &salt, std::num::NonZeroU32::new(n).expect("checked above"))),
+            _ => None,
+        };
+        let key = crate::locks::lock_key(id, &salt, from_password, secret.as_ref().map(Secret::bytes));
+        locks.push(WriterLock {
+            id: id.clone(),
+            kind,
+            salt,
+            iterations,
+            key,
+            secret,
+            key_service,
+        });
+    }
+    locks.sort_by(|a, b| crate::files::text_order(&a.id, &b.id));
+    Ok(locks)
 }
 
 /// An export shape for a file to keep by name (spec 6.8, 10.4), for [`WriteOptions::shapes`].
@@ -303,6 +455,9 @@ pub struct Package {
     /// The document's own files, which viewers keep out of their lists of files: stored paths, and folders as a
     /// path that ends in `/`.
     pub files: Vec<String>,
+    /// The owner's key service, where viewers get the unlock tokens of the file's online locks (spec 6.8.2):
+    /// an https address with no user name, password or `#` part (or http on `localhost`, for tests).
+    pub key_service: Option<String>,
 }
 
 const PDF_FORMATS: [&str; 11] = ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "Letter", "Legal", "Tabloid", "Ledger"];
@@ -509,6 +664,9 @@ fn package_json(package: &Package, stored: Option<&[&str]>, tables: &[&str]) -> 
     if let Some(pdf) = &package.pdf {
         out.push(("pdf".to_owned(), pdf_json(pdf, "package.pdf")?));
     }
+    if let Some(address) = &package.key_service {
+        out.push(("keyService".to_owned(), text_json(&key_service(address, "package.keyService")?)));
+    }
     if let Some(online) = package.online {
         out.push(("online".to_owned(), online_json(online)));
     }
@@ -595,6 +753,8 @@ struct StoredContent {
     sha256: String,
     /// Its key `K`, in a file with a key or a password.
     key: Option<Secret>,
+    /// The lock its key is sealed under (spec 6.8.1).
+    lock: Option<String>,
     blocks: Vec<SectionRef>,
 }
 
@@ -773,6 +933,7 @@ impl Default for WriteOptions {
             created: None,
             package: None,
             shapes: Vec::new(),
+            locks: Vec::new(),
             key: None,
             password: None,
             kdf_iterations: 600_000,
@@ -796,6 +957,7 @@ impl std::fmt::Debug for WriteOptions {
             .field("created", &self.created)
             .field("package", &self.package)
             .field("shapes", &self.shapes)
+            .field("locks", &self.locks)
             .field("key", &hidden(&self.key))
             .field("password", &hidden(&self.password))
             .field("kdf_iterations", &self.kdf_iterations)
@@ -880,6 +1042,8 @@ struct Shared {
     indexes: Vec<Vec<Vec<u8>>>,
     /// The names of the file groups that have a directory (spec 6.8), once the directories are written.
     file_groups: Vec<String>,
+    /// The locks of stored files (spec 6.8.1), in the order of their ids.
+    locks: Vec<WriterLock>,
 }
 
 impl Shared {
@@ -2076,6 +2240,10 @@ impl<W: Write> Writer<W> {
             let names: Vec<&str> = tables.iter().map(|table| table.name.as_str()).collect();
             package_json(package, None, &names)?;
         }
+        // Locks only in a shared file: with one key or password, that key would open every lock.
+        if options.access.is_none() {
+            writer_locks(&options.locks, false)?;
+        }
         let shared = match &options.access {
             None => None,
             Some(access) => {
@@ -2085,6 +2253,7 @@ impl<W: Write> Writer<W> {
                     _ => return Err(invalid("An access-controlled file needs the owner's master key (jzk1-...) as `key`")),
                 };
                 let grants = grantings(&access.grants, &groups, &master)?;
+                let locks = writer_locks(&options.locks, true)?;
                 // A saved shape that a key certainly sees and cannot run is refused now; what depends on the
                 // partitions the file comes to have, and on the time it is written, when it is finished.
                 let certain = |grant: &&Granting| grant.expires.is_none_or(|expires| options.created.is_some_and(|created| expires > created));
@@ -2111,6 +2280,7 @@ impl<W: Write> Writer<W> {
                     groups,
                     indexes: tables.iter().map(|_| Vec::new()).collect(),
                     file_groups: Vec::new(),
+                    locks,
                 })
             }
         };
@@ -2349,6 +2519,14 @@ impl<W: Write> Writer<W> {
             return Err(invalid("Writing failed earlier: nothing more can be written"));
         }
         let mut entry = file_entry(file)?;
+        if let Some(lock) = &file.lock {
+            let locks = self.shared.as_ref().map_or(&[][..], |shared| &shared.locks);
+            if !locks.iter().any(|known| known.id == *lock) {
+                let known: Vec<&str> = locks.iter().map(|known| known.id.as_str()).collect();
+                let known = if known.is_empty() { "the file has none".to_owned() } else { known.join(", ") };
+                return Err(invalid(format!("File '{}': no lock '{lock}' ({known})", entry.path)));
+            }
+        }
         if self.stored.entries.iter().any(|other| other.path == entry.path) {
             return Err(invalid(format!("File '{}' is added twice", entry.path)));
         }
@@ -2366,7 +2544,12 @@ impl<W: Write> Writer<W> {
             }
         }
         let sha256 = crate::files::hex(&hash.finish());
-        if let Some(id) = self.stored.by_hash.get(&sha256) {
+        // A content is stored once for its bytes and its lock: the same bytes under another lock are another.
+        let slot = match &file.lock {
+            Some(lock) => format!("{sha256}/{lock}"),
+            None => sha256.clone(),
+        };
+        if let Some(id) = self.stored.by_hash.get(&slot) {
             entry.content = *id;
             self.stored.entries.push(entry);
             return Ok(());
@@ -2408,8 +2591,15 @@ impl<W: Write> Writer<W> {
             self.failed = true;
             return Err(changed(&entry.path));
         }
-        self.stored.by_hash.insert(sha256.clone(), id);
-        self.stored.contents.push(StoredContent { size, sha256, key, blocks });
+        self.stored.by_hash.insert(slot, id);
+        let lock = file.lock.clone();
+        self.stored.contents.push(StoredContent {
+            size,
+            sha256,
+            key,
+            lock,
+            blocks,
+        });
         entry.content = id;
         self.stored.entries.push(entry);
         Ok(())
@@ -2428,6 +2618,20 @@ impl<W: Write> Writer<W> {
             let tables: Vec<&str> = self.tables.iter().map(|table| table.name.as_str()).collect();
             crate::export::json_text(&mut settings, &package_json(package, Some(&paths), &tables)?);
         }
+        // Each locked content's key sealed under its lock's key, once for every directory that lists it.
+        let mut sealed: Vec<Option<String>> = Vec::with_capacity(self.stored.contents.len());
+        let locks = self.shared.as_ref().map_or(&[][..], |shared| &shared.locks);
+        for (id, content) in self.stored.contents.iter().enumerate() {
+            let Some(lock) = &content.lock else {
+                sealed.push(None);
+                continue;
+            };
+            let lock = locks.iter().find(|known| known.id == *lock).expect("a content's lock is one of the file's");
+            let key = content.key.as_ref().expect("a content of a shared file has a key");
+            let mut text = String::new();
+            crate::export::base64(&mut text, &crate::locks::seal_content_key(&lock.key, &lock.id, id as u64, key.bytes())?);
+            sealed.push(Some(text));
+        }
         let mut member = Message::default();
         if self.shared.is_some() {
             // In a shared file, a directory for each file group (spec 6.8), keyed by the group's secret: a key
@@ -2444,7 +2648,7 @@ impl<W: Write> Writer<W> {
                     .ok_or_else(|| invalid("Only the owner key writes a shared file"))?;
                 let id = keys::base64_text(&id);
                 // It holds the contents' keys: its text is cleared once it is written.
-                let mut directory = self.directory_text(Some(name)).into_bytes();
+                let mut directory = self.directory_text(Some(name), &sealed).into_bytes();
                 let written = self.section(&directory, self.options.codec, &format!("files/dir/{id}"), Keyed::Section(Scope::Files(&id)));
                 directory.fill(0);
                 std::hint::black_box(&directory);
@@ -2464,7 +2668,7 @@ impl<W: Write> Writer<W> {
                 }
             }
             // It holds the contents' keys: its text is cleared once it is written.
-            let mut directory = self.directory_text(None).into_bytes();
+            let mut directory = self.directory_text(None, &sealed).into_bytes();
             let written = self.section(&directory, self.options.codec, "files/dir", Keyed::Files);
             directory.fill(0);
             std::hint::black_box(&directory);
@@ -2481,7 +2685,7 @@ impl<W: Write> Writer<W> {
     /// The text of a file directory (spec 6.8). With no `group`, the one directory of a file that is not shared:
     /// every path with its groups, every content, every saved shape with its groups. With a `group`, that group's
     /// directory in a shared file: its paths, the contents they refer to and its shapes, and no group's name.
-    fn directory_text(&self, group: Option<&str>) -> String {
+    fn directory_text(&self, group: Option<&str>, sealed: &[Option<String>]) -> String {
         let listed = |groups: &[String]| group.is_none_or(|name| groups.iter().any(|known| known == name));
         let mut referred = vec![false; self.stored.contents.len()];
         let mut directory = String::from("{\"files\":[");
@@ -2523,10 +2727,18 @@ impl<W: Write> Writer<W> {
                 "{{\"id\":{id},\"size\":{},\"sha256\":\"{}\",\"blockSize\":{FILE_BLOCK_SIZE}",
                 content.size, content.sha256
             ));
-            if let Some(key) = &content.key {
-                directory.push_str(",\"key\":\"");
-                crate::export::base64(&mut directory, key.bytes());
-                directory.push('"');
+            match (&content.lock, &content.key) {
+                // A locked content's key is in `locks`, sealed under its lock's key (spec 6.8.1).
+                (Some(lock), _) => {
+                    directory.push_str(",\"lock\":");
+                    crate::export::json_string(&mut directory, lock);
+                }
+                (None, Some(key)) => {
+                    directory.push_str(",\"key\":\"");
+                    crate::export::base64(&mut directory, key.bytes());
+                    directory.push('"');
+                }
+                (None, None) => {}
             }
             directory.push_str(",\"blocks\":[");
             for (n, block) in content.blocks.iter().enumerate() {
@@ -2547,6 +2759,39 @@ impl<W: Write> Writer<W> {
             directory.push_str("]}");
         }
         directory.push(']');
+        // The locks of this directory's contents, each with the keys it seals of them.
+        let locks = self.shared.as_ref().map_or(&[][..], |shared| &shared.locks);
+        let mut first = true;
+        for lock in locks {
+            let of_lock = |id: &usize| referred[*id] && self.stored.contents[*id].lock.as_deref() == Some(lock.id.as_str());
+            let mut contents = (0..self.stored.contents.len()).filter(of_lock).peekable();
+            if contents.peek().is_none() {
+                continue;
+            }
+            directory.push_str(if first { ",\"locks\":[{\"id\":" } else { ",{\"id\":" });
+            first = false;
+            crate::export::json_string(&mut directory, &lock.id);
+            directory.push_str(&format!(",\"kind\":\"{}\",\"salt\":\"", lock.kind.name()));
+            crate::export::base64(&mut directory, &lock.salt);
+            directory.push('"');
+            if let Some(iterations) = lock.iterations {
+                directory.push_str(&format!(",\"iterations\":{iterations}"));
+            }
+            directory.push_str(",\"keys\":{");
+            for (n, id) in contents.enumerate() {
+                let key = sealed.get(id).and_then(Option::as_deref).expect("a locked content's key is sealed");
+                directory.push_str(&format!("{}\"{id}\":\"{key}\"", if n > 0 { "," } else { "" }));
+            }
+            directory.push('}');
+            if let Some(address) = &lock.key_service {
+                directory.push_str(",\"keyService\":");
+                crate::export::json_string(&mut directory, address);
+            }
+            directory.push('}');
+        }
+        if !first {
+            directory.push(']');
+        }
         let mut shapes = self.shapes.iter().filter(|shape| listed(&shape.groups)).peekable();
         if shapes.peek().is_some() {
             directory.push_str(",\"shapes\":[");
@@ -3035,7 +3280,33 @@ impl<W: Write> Writer<W> {
                 None => directory.push_str(",\"mode\":\"offline\"}"),
             }
         }
-        directory.push_str("]}");
+        directory.push(']');
+        // Every lock with its key and, for an online one, its secret: the owner opens every lock, and writers that
+        // rewrite the file keep them (spec 6.8.1).
+        for (n, lock) in shared.locks.iter().enumerate() {
+            directory.push_str(if n > 0 { ",{\"id\":" } else { ",\"locks\":[{\"id\":" });
+            crate::export::json_string(&mut directory, &lock.id);
+            directory.push_str(&format!(",\"kind\":\"{}\",\"salt\":\"", lock.kind.name()));
+            crate::export::base64(&mut directory, &lock.salt);
+            directory.push('"');
+            if let Some(iterations) = lock.iterations {
+                directory.push_str(&format!(",\"iterations\":{iterations}"));
+            }
+            directory.push_str(",\"key\":\"");
+            crate::export::base64(&mut directory, lock.key.bytes());
+            directory.push('"');
+            if let Some(secret) = &lock.secret {
+                directory.push_str(",\"secret\":\"");
+                crate::export::base64(&mut directory, secret.bytes());
+                directory.push('"');
+            }
+            if let Some(address) = &lock.key_service {
+                directory.push_str(",\"keyService\":");
+                crate::export::json_string(&mut directory, address);
+            }
+            directory.push_str(if n + 1 == shared.locks.len() { "}]" } else { "}" });
+        }
+        directory.push('}');
         directory
     }
 
@@ -3117,6 +3388,10 @@ impl<W: Write> Writer<W> {
         let nested = |column: &Column| matches!(column.column_type, Type::List | Type::Object);
         if self.tables.iter().any(|table| table.columns.iter().any(nested)) {
             header.bytes(1, NESTED_COLUMNS.as_bytes());
+        }
+        // A file with locks: a writer that rewrote it without them would lose the locked contents' keys (spec 12).
+        if self.shared.as_ref().is_some_and(|shared| !shared.locks.is_empty()) {
+            header.bytes(2, b"file-locks");
         }
         header.uint(3, created as u64);
         header.bytes(6, metadata.as_bytes());
@@ -3294,7 +3569,7 @@ mod tests {
         writer.add_file(&file("m.txt", &["a", "b"]), b"three").unwrap();
         writer.add_file(&file("c.txt", &["a"]), b"two").unwrap();
         let listed = |group: Option<&str>| {
-            let directory = Json::parse(&writer.directory_text(group)).unwrap();
+            let directory = Json::parse(&writer.directory_text(group, &[])).unwrap();
             let names = |member: &str, name: &str| -> Vec<String> {
                 let items = directory.get(member).and_then(Json::as_array).unwrap_or_default();
                 items.iter().map(|item| item.get(name).unwrap().to_string()).collect()
@@ -3319,7 +3594,7 @@ mod tests {
             text(r#""b.txt","c.txt","m.txt","z.txt""#, "0,1,2", r#""Everyone's","Of b""#, true)
         );
         // The blocks of a shared file carry their digests; the directory names each group once, the owner's all.
-        assert!(writer.directory_text(Some("a")).contains("\"digest\":\""));
+        assert!(writer.directory_text(Some("a"), &[]).contains("\"digest\":\""));
         writer.files_member().unwrap().unwrap();
         let shared = writer.shared.as_ref().unwrap();
         assert_eq!(shared.file_groups, ["*", "a", "b"]);

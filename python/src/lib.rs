@@ -1888,6 +1888,7 @@ impl Writer {
             created: None,
             package: package.filter(|given| !given.is_none()).map(package_of).transpose()?,
             shapes: shapes.filter(|given| !given.is_none()).map(shapes_of).transpose()?.unwrap_or_default(),
+            locks: Vec::new(),
             indexes: indexes_of(indexes)?,
             sorted_by: sorted_by_of(sorted_by)?,
             key,
@@ -1982,6 +1983,7 @@ impl Writer {
             },
             actions: listed,
             pdf,
+            lock: None,
         };
         let content = content.filter(|given| !given.is_none());
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
