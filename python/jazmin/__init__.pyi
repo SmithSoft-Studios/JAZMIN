@@ -203,12 +203,13 @@ class Writer:
         file: Union[str, "os.PathLike[str]", None] = None,
         type: Optional[str] = None,
         groups: Optional[Iterable[str]] = None,
-        actions: Optional[dict[str, bool]] = None,
+        actions: Optional[dict[str, Union[bool, dict[str, Any]]]] = None,
     ) -> None:
         """Stores a file in the file being written (an embedded file) under `path`, a relative path with `/`
         between its parts. Its bytes are `content` (text is stored as UTF-8), or those of `file`, the path of a
         file on disk, which is read a block at a time. `type` is its media type (else from the path's extension)
-        and `actions` what viewers may do with it, for example `{"save": False}`. The same bytes under several
+        and `actions` what viewers may do with it, for example `{"save": False}`; its `"pdf"` may be page settings
+        for the file's PDFs, such as `{"format": "A4", "landscape": True}`. The same bytes under several
         paths are stored once. What is refused (JazminValidationError) is not stored. Not in a shared file."""
     def finish(self) -> None:
         """Finishes the file. A file that was not finished is not a JAZMIN file."""

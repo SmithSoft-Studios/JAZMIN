@@ -17,8 +17,8 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, 
 
 use ::jazmin as core;
 use core::{
-    Access, AccessState, Codec, Column, ColumnGroup, Cursor, Grant, Granted, Index, Json, OpenOptions, Package, Query, ShapeOptions, StoreFile, Table, Type,
-    Value, WriteOptions, WriteTable,
+    Access, AccessState, Codec, Column, ColumnGroup, Cursor, Grant, Granted, Index, Json, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query,
+    ShapeOptions, StoreFile, Table, Type, Value, WriteOptions, WriteTable,
 };
 
 pyo3::create_exception!(
@@ -1195,36 +1195,161 @@ fn names_of(given: &Bound<'_, PyAny>, unfit: &dyn Fn() -> PyErr) -> PyResult<Vec
     Ok(names)
 }
 
-/// What viewers may do with an embedded file: a dict of actions, each allowed or not.
-fn actions_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<(String, bool)>> {
-    let unfit = || PyTypeError::new_err("actions is a dict of what viewers may do, each True or False, for example {'save': False}");
-    let mut actions = Vec::new();
-    for (action, allowed) in given.cast::<PyDict>().map_err(|_| unfit())?.iter() {
-        let action = action.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
-        actions.push((action, allowed.cast::<PyBool>().map_err(|_| unfit())?.is_true()));
-    }
-    Ok(actions)
+/// A member of the settings that is text. `place` names it in an error.
+fn setting_text(value: &Bound<'_, PyAny>, place: &str) -> PyResult<String> {
+    let text = value.cast::<PyString>().map_err(|_| PyTypeError::new_err(format!("{place} is text")))?;
+    Ok(text.to_cow()?.into_owned())
 }
 
-/// The settings of a file that is a document: a dict with `entry`, the stored file that opens first, and `title`.
-fn package_of(given: &Bound<'_, PyAny>) -> PyResult<Package> {
-    let unfit = || PyTypeError::new_err("package is a dict, for example {'entry': 'index.html', 'title': 'Report'}");
-    let mut package = Package::default();
-    for (member, value) in given.cast::<PyDict>().map_err(|_| unfit())?.iter() {
-        let member = member.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
-        let text = || -> PyResult<Option<String>> {
-            if value.is_none() {
-                return Ok(None);
+/// A member of the settings that is True or False.
+fn setting_bool(value: &Bound<'_, PyAny>, place: &str) -> PyResult<bool> {
+    Ok(value
+        .cast::<PyBool>()
+        .map_err(|_| PyTypeError::new_err(format!("{place} is True or False")))?
+        .is_true())
+}
+
+/// A member of the settings that is a dict: its members by name, those that are None left out.
+fn setting_members<'py>(value: &Bound<'py, PyAny>, place: &str, example: &str) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
+    let unfit = || PyTypeError::new_err(format!("{place} is a dict, for example {example}"));
+    let mut members = Vec::new();
+    for (name, value) in value.cast::<PyDict>().map_err(|_| unfit())?.iter() {
+        let name = name.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+        if !value.is_none() {
+            members.push((name, value));
+        }
+    }
+    Ok(members)
+}
+
+/// A member of the settings that is a list or a tuple, not text.
+fn setting_items<'py>(value: &Bound<'py, PyAny>, place: &str, of: &str) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let unfit = || PyTypeError::new_err(format!("{place} is a list of {of}"));
+    if !(value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>()) {
+        return Err(unfit());
+    }
+    value.try_iter().map_err(|_| unfit())?.collect()
+}
+
+/// Page settings for PDFs (spec 6.8), as they are stored: `format`, `landscape`, `margin`, `scale`,
+/// `printBackground` and `preferCSSPageSize`.
+fn pdf_of(given: &Bound<'_, PyAny>, place: &str) -> PyResult<PdfSettings> {
+    let mut pdf = PdfSettings::default();
+    for (name, value) in setting_members(given, place, "{'format': 'A4', 'landscape': True}")? {
+        let place = format!("{place}.{name}");
+        match name.as_str() {
+            "format" => pdf.format = Some(setting_text(&value, &place)?),
+            "landscape" => pdf.landscape = Some(setting_bool(&value, &place)?),
+            "printBackground" => pdf.print_background = Some(setting_bool(&value, &place)?),
+            "preferCSSPageSize" => pdf.prefer_css_page_size = Some(setting_bool(&value, &place)?),
+            "scale" => {
+                // True is a number to Python: it is not a scale.
+                let number = || PyTypeError::new_err(format!("{place} is a number from 0.1 to 2"));
+                if value.is_instance_of::<PyBool>() || !(value.is_instance_of::<PyFloat>() || value.is_instance_of::<PyInt>()) {
+                    return Err(number());
+                }
+                pdf.scale = Some(value.extract::<f64>().map_err(|_| number())?);
             }
-            let text = value
-                .cast::<PyString>()
-                .map_err(|_| PyTypeError::new_err(format!("package: {member} is text")))?;
-            Ok(Some(text.to_cow()?.into_owned()))
-        };
-        match member.as_str() {
-            "entry" => package.entry = text()?,
-            "title" => package.title = text()?,
-            other => return Err(invalid(format!("package: '{other}' is not written by this version: it has entry and title"))),
+            "margin" => {
+                let mut margin = PdfMargin::default();
+                for (side, length) in setting_members(&value, &place, "{'top': '12mm'}")? {
+                    let length = Some(setting_text(&length, &format!("{place}.{side}"))?);
+                    match side.as_str() {
+                        "top" => margin.top = length,
+                        "right" => margin.right = length,
+                        "bottom" => margin.bottom = length,
+                        "left" => margin.left = length,
+                        other => return Err(invalid(format!("{place}: unknown side '{other}' (top, right, bottom, left)"))),
+                    }
+                }
+                pdf.margin = Some(margin);
+            }
+            _ => {
+                let known = "format, landscape, margin, scale, printBackground, preferCSSPageSize";
+                return Err(invalid(format!("{place}: unknown setting ({known})")));
+            }
+        }
+    }
+    Ok(pdf)
+}
+
+/// The actions of a file that are allowed or not, and the page settings given as its `pdf` action.
+type FileActions = (Vec<(String, bool)>, Option<PdfSettings>);
+
+/// What viewers may do with an embedded file: a dict of actions, each allowed or not; `pdf` may be page settings
+/// for the file's PDFs instead.
+fn actions_of(given: &Bound<'_, PyAny>) -> PyResult<FileActions> {
+    let unfit = || PyTypeError::new_err("actions is a dict of what viewers may do, each True or False, for example {'save': False}");
+    let (mut actions, mut pdf) = (Vec::new(), None);
+    for (action, allowed) in given.cast::<PyDict>().map_err(|_| unfit())?.iter() {
+        let action = action.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+        if action == "pdf" && allowed.is_instance_of::<PyDict>() {
+            pdf = Some(pdf_of(&allowed, "actions.pdf")?);
+            continue;
+        }
+        actions.push((action, allowed.cast::<PyBool>().map_err(|_| unfit())?.is_true()));
+    }
+    Ok((actions, pdf))
+}
+
+fn online_of(value: &Bound<'_, PyAny>, place: &str) -> PyResult<Online> {
+    match setting_text(value, place)?.as_str() {
+        "required" => Ok(Online::Required),
+        "optional" => Ok(Online::Optional),
+        _ => Err(invalid(format!("{place} is 'required' or 'optional'"))),
+    }
+}
+
+/// The settings of a file that is a document (spec 6.8): a dict as `Reader.package` gives it, with `entry`,
+/// `title`, `allowedOrigins`, `allowWasm`, `online`, `pdf`, `pages` and `files`.
+fn package_of(given: &Bound<'_, PyAny>) -> PyResult<Package> {
+    let mut package = Package::default();
+    for (name, value) in setting_members(given, "package", "{'entry': 'index.html', 'title': 'Report'}")? {
+        let place = format!("package.{name}");
+        match name.as_str() {
+            "entry" => package.entry = Some(setting_text(&value, &place)?),
+            "title" => package.title = Some(setting_text(&value, &place)?),
+            "allowWasm" => package.allow_wasm = Some(setting_bool(&value, &place)?),
+            "online" => package.online = Some(online_of(&value, &place)?),
+            "pdf" => package.pdf = Some(pdf_of(&value, &place)?),
+            "allowedOrigins" => {
+                for origin in setting_items(&value, &place, "https origins, for example ['https://api.example.com']")? {
+                    package.allowed_origins.push(setting_text(&origin, &format!("{place}: an origin"))?);
+                }
+            }
+            "files" => {
+                for own in setting_items(&value, &place, "stored paths, and folders that end in /")? {
+                    package.files.push(setting_text(&own, &format!("{place}: a path"))?);
+                }
+            }
+            "pages" => {
+                for (n, given) in setting_items(&value, &place, "pages, each a dict with its path and title")?.iter().enumerate() {
+                    let place = format!("package.pages[{n}]");
+                    let mut page = Page::default();
+                    for (name, value) in setting_members(given, &place, "{'path': 'index.html', 'title': 'Summary'}")? {
+                        let place = format!("{place}.{name}");
+                        match name.as_str() {
+                            "path" => page.path = setting_text(&value, &place)?,
+                            "title" => page.title = setting_text(&value, &place)?,
+                            "online" => page.online = Some(online_of(&value, &place)?),
+                            "table" => page.table = Some(setting_text(&value, &place)?),
+                            "pdf" => page.pdf = Some(pdf_of(&value, &place)?),
+                            "actions" => {
+                                for (action, allowed) in setting_members(&value, &place, "{'print': False}")? {
+                                    let allowed = setting_bool(&allowed, &format!("{place}.{action}"))?;
+                                    page.actions.push((action, allowed));
+                                }
+                            }
+                            _ => return Err(invalid(format!("{place}: unknown setting (path, title, online, table, pdf, actions)"))),
+                        }
+                    }
+                    package.pages.push(page);
+                }
+            }
+            _ => {
+                let known = "entry, title, allowedOrigins, allowWasm, online, pdf, pages, files";
+                return Err(invalid(format!("{place} is not written by this version ({known})")));
+            }
         }
     }
     Ok(package)
@@ -1795,6 +1920,10 @@ impl Writer {
         groups: Option<&Bound<'_, PyAny>>,
         actions: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
+        let (listed, pdf) = match actions.filter(|given| !given.is_none()) {
+            Some(actions) => actions_of(actions)?,
+            None => (Vec::new(), None),
+        };
         let stored = StoreFile {
             path: path.to_owned(),
             media_type: r#type,
@@ -1802,11 +1931,8 @@ impl Writer {
                 Some(groups) => names_of(groups, &|| PyTypeError::new_err("groups is a list of group names"))?,
                 None => Vec::new(),
             },
-            actions: match actions.filter(|given| !given.is_none()) {
-                Some(actions) => actions_of(actions)?,
-                None => Vec::new(),
-            },
-            pdf: None,
+            actions: listed,
+            pdf,
         };
         let content = content.filter(|given| !given.is_none());
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);

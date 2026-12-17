@@ -75,6 +75,12 @@ its releases are under "Python package" headings.
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
   is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
   Python release yet. No file-format change.
+- **Python package: the settings of a document are written** (#337; spec 6.8). `package` of `Writer` and
+  `write` takes `allowedOrigins`, `allowWasm`, `online`, `pdf`, `pages` and `files` besides `entry` and `title`,
+  under the names `Reader.package` gives them back with, so what is read from one file can be written to
+  another; the `"pdf"` action of a stored file may be page settings for its PDFs. A value of the wrong type is
+  a `TypeError`, a setting that is not known or not written yet (`edit`, `keyService`, `masks`) a
+  `JazminValidationError`, and nothing is left of a file that is refused. No file-format change.
 - **Rust core: the settings of a document are written** (#337; spec 6.8). `Package` has, besides `entry` and
   `title`: `allowed_origins`, `allow_wasm`, `online` (`Online::Required` or `Optional`), `pdf` (`PdfSettings`:
   format, landscape, margin, scale, print_background, prefer_css_page_size), `pages` (`Page`: path, title,
@@ -88,7 +94,7 @@ its releases are under "Python package" headings.
   suite's cases on a document include it in all four implementations (710 cases, as before), and CI writes it
   again in each run. Measured, 200,000 rows, five runs: 264 to 273 ms and 6.7 to 6.9 MB
   with no files, 269 to 279 ms and 6.7 to 6.9 MB as a document (269 to 274 ms and 271 to 276 ms before). Not written yet: `edit`, `keyService`, `masks`, saved shapes, locks, embedded
-  files in shared files. Not in the Python package yet. No file-format change.
+  files in shared files. No file-format change.
 - **Python package: embedded files are written** (#337; spec 6.8). `Writer.add_file(path, content)` stores
   bytes, a bytearray or text (as UTF-8), and `Writer.add_file(path, file="on-disk.bin")` a file from disk, read
   a block at a time; `type`, `groups` and `actions` as the other libraries have them. `jazmin.write` takes

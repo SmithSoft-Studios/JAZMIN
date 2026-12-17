@@ -6396,10 +6396,13 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   bytes under a path, and `writer.add_file("video/intro.mp4", file="intro.mp4")` stores a file from disk, read
   a block at a time, at any time before the file is finished. `jazmin.write(..., files=[{"path": "index.html",
   "content": "..."}])` takes them as a list. `type=` gives the media type (else from the path's extension),
-  `actions={"save": False}` what viewers may do with the file, and `package={"entry": "index.html", "title":
-  "Report"}` the stored file that opens first and a title. The same bytes under several paths are stored once.
-  In a file with no key, with a key or with a password; not yet in a shared file, and not yet the other
-  settings of a document or locks: write those with the JavaScript or .NET library. Measured, a file of 300 MB
+  `actions={"save": False}` what viewers may do with the file (its `"pdf"` may be page settings for the file's
+  PDFs, such as `{"format": "A4"}`). `package` is the document's settings, under the names `reader.package`
+  gives them back with: `entry`, `title`, `allowedOrigins`, `allowWasm`, `online`, `pdf`, `pages` and `files`,
+  as section 19 describes them, for example `package={"title": "Report", "pages": [{"path": "index.html",
+  "title": "Summary"}], "pdf": {"format": "A4", "landscape": True}}`. The same bytes under several paths are
+  stored once. In a file with no key, with a key or with a password; not yet in a shared file, and not yet
+  what a document may change (`edit`) or locks: write those with the JavaScript or .NET library. Measured, a file of 300 MB
   of random bytes, five runs: from disk in 4.7 to 6.1 s with 12.6 to 13.3 MB of memory; from `bytes` in 5.0 to
   6.2 s, with the 300 MB you hold.
 - Not yet: text orders that ignore case or read numbers

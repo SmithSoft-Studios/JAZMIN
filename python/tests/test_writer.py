@@ -1194,5 +1194,130 @@ class Files(Folder):
             self.assertFalse(self.path.exists(), given)
 
 
+class Documents(Folder):
+    """The settings of a document (spec 6.8), given as the readers give them back (`Reader.package`)."""
+
+    TABLES = [{"name": "people", "columns": [{"name": "id", "type": "int"}]}, {"name": "countries", "columns": [{"name": "id", "type": "int"}]}]
+    FILES = [{"path": path, "content": path} for path in ["index.html", "pages/people.html", "lib/app.js", "style.css", "data.csv"]]
+    PACKAGE = {
+        "entry": "index.html",
+        "title": "Report",
+        "allowedOrigins": ["https://api.example.com", "https://cdn.example.com:8443"],
+        "allowWasm": True,
+        "pdf": {"format": "Letter", "landscape": True, "margin": {"top": "12mm", "right": "1cm", "bottom": "0.5in", "left": "0"}, "scale": 0.9, "printBackground": False, "preferCSSPageSize": True},
+        "online": "optional",
+        "pages": [
+            {"path": "index.html", "title": "Summary"},
+            {"path": "pages/people.html", "title": "People", "online": "required", "table": "people", "pdf": {"format": "A5", "scale": 2}, "actions": {"print": False, "image": True}},
+        ],
+        "files": ["lib/", "style.css"],
+    }
+
+    def written(self, package):
+        jazmin.write(self.path, None, {"people": [{"id": 1}]}, tables=self.TABLES, files=self.FILES, package=package)
+        with jazmin.open(self.path) as reader:
+            return reader.package
+
+    def test_every_setting_is_read_back_as_it_was_given(self):
+        self.assertEqual(self.written(self.PACKAGE), self.PACKAGE)
+        # What a reader gives can be given to a writer: tuples for lists, and None for what is not there.
+        given = {**self.PACKAGE, "allowedOrigins": tuple(self.PACKAGE["allowedOrigins"]), "files": None, "allowWasm": None}
+        expected = {name: value for name, value in self.PACKAGE.items() if name not in ("files", "allowWasm")}
+        self.assertEqual(self.written(given), expected)
+        # With pages the first is the entry when none is given.
+        self.assertEqual(self.written({"pages": [{"path": "style.css", "title": "Styles"}]}), {"entry": "style.css", "pages": [{"path": "style.css", "title": "Styles"}]})
+        self.assertEqual(self.written({"allowWasm": False, "pdf": {"scale": 1}}), {"allowWasm": False, "pdf": {"scale": 1}})
+        self.assertEqual(self.written({}), {})
+
+    def test_page_settings_for_the_pdfs_of_a_file(self):
+        with jazmin.Writer(self.path, [{"name": "id", "type": "int"}]) as writer:
+            writer.add_file("index.html", "<h1>Page</h1>", actions={"print": False, "pdf": {"format": "A5", "margin": {"top": "12mm", "bottom": "0.5in"}}})
+            writer.add_file("no.html", "", actions={"pdf": False})
+            with self.assertRaises(jazmin.JazminValidationError):
+                writer.add_file("bad.html", "", actions={"pdf": {"format": "A7"}})
+            with self.assertRaises(jazmin.JazminValidationError):
+                writer.add_file("bad.html", "", actions={"pdf": {"colour": True}})
+            with self.assertRaises(TypeError):
+                writer.add_file("bad.html", "", actions={"pdf": "A4"})
+            with self.assertRaises(TypeError):
+                writer.add_file("bad.html", "", actions={"save": {"format": "A4"}})
+        with jazmin.open(self.path) as reader:
+            self.assertEqual({f["path"]: f["actions"] for f in reader.files}, {
+                "index.html": {"print": False, "pdf": {"format": "A5", "margin": {"top": "12mm", "bottom": "0.5in"}}},
+                "no.html": {"pdf": False},
+            })
+
+    def test_the_document_of_the_fixture_is_written_again(self):
+        key = Shared.KEYS["key"]
+        with jazmin.open(FIXTURES / "js-document-key.jzm", key=key) as theirs:
+            files = [{"path": f["path"], "content": theirs.read_file(f["path"]), "type": f["type"], "actions": f["actions"]} for f in theirs.files]
+            jazmin.write(self.path, theirs.columns, list(theirs), key=key, files=files, package=theirs.package)
+            with jazmin.open(self.path, key=key) as mine:
+                self.assertEqual(mine.files, theirs.files)
+                self.assertEqual(mine.package, theirs.package)
+                self.assertEqual(mine.package["pdf"], {"format": "Letter", "landscape": True, "scale": 0.9})
+                self.assertEqual([f["actions"] for f in mine.files if f["path"] == "index.html"], [{"print": False, "pdf": {"format": "A5", "margin": {"top": "12mm"}}}])
+
+    def test_settings_that_cannot_be_are_refused(self):
+        def changed(**members):
+            return {**self.PACKAGE, **members}
+
+        def page(**members):
+            return changed(pages=[self.PACKAGE["pages"][0], {**self.PACKAGE["pages"][1], **members}])
+
+        def pdf(**members):
+            return changed(pdf={**self.PACKAGE["pdf"], **members})
+
+        for error, package in [
+            (jazmin.JazminValidationError, changed(allowedOrigins=["https://api.example.com/"])),
+            (jazmin.JazminValidationError, changed(allowedOrigins=["http://api.example.com"])),
+            (jazmin.JazminValidationError, changed(allowedOrigins=[])),
+            (jazmin.JazminValidationError, changed(online="always")),
+            (jazmin.JazminValidationError, changed(colour="red")),
+            (jazmin.JazminValidationError, changed(edit={"tables": ["people"]})),
+            (jazmin.JazminValidationError, pdf(format="B5")),
+            (jazmin.JazminValidationError, pdf(scale=3)),
+            (jazmin.JazminValidationError, pdf(margin={"top": "12"})),
+            (jazmin.JazminValidationError, pdf(margin={"middle": "12mm"})),
+            (jazmin.JazminValidationError, pdf(colour=True)),
+            (jazmin.JazminValidationError, page(path="nothing.html")),
+            (jazmin.JazminValidationError, page(path="index.html")),
+            (jazmin.JazminValidationError, page(title="")),
+            (jazmin.JazminValidationError, page(table="cities")),
+            (jazmin.JazminValidationError, page(online="sometimes")),
+            (jazmin.JazminValidationError, page(actions={"save": False})),
+            (jazmin.JazminValidationError, page(order=1)),
+            (jazmin.JazminValidationError, changed(pages=[{"title": "No path"}])),
+            (jazmin.JazminValidationError, changed(pages=[{"path": "index.html"}])),
+            (jazmin.JazminValidationError, changed(entry="data.csv")),
+            (jazmin.JazminValidationError, changed(files=["nothing.js"])),
+            (jazmin.JazminValidationError, changed(files=["img/"])),
+            (jazmin.JazminValidationError, changed(files=["style.css", "style.css"])),
+            (TypeError, changed(allowedOrigins="https://api.example.com")),
+            (TypeError, changed(allowedOrigins=[5])),
+            (TypeError, changed(allowWasm="yes")),
+            (TypeError, changed(allowWasm=1)),
+            (TypeError, changed(online=True)),
+            (TypeError, changed(pdf="A4")),
+            (TypeError, pdf(format=4)),
+            (TypeError, pdf(landscape="yes")),
+            (TypeError, pdf(scale="1")),
+            (TypeError, pdf(scale=True)),
+            (TypeError, pdf(margin="12mm")),
+            (TypeError, pdf(margin={"top": 12})),
+            (TypeError, changed(pages={"path": "index.html", "title": "x"})),
+            (TypeError, changed(pages=["index.html"])),
+            (TypeError, page(title=5)),
+            (TypeError, page(table=5)),
+            (TypeError, page(actions=["print"])),
+            (TypeError, page(actions={"print": "no"})),
+            (TypeError, changed(files="lib/")),
+            (TypeError, changed(files=[5])),
+        ]:
+            with self.assertRaises(error, msg=package):
+                self.written(package)
+            self.assertFalse(self.path.exists(), package)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -299,11 +299,32 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   `add_file` may be called at any time before the file is finished. A path is relative, with `/` between its
   parts, and is stored once; the same bytes under several paths are stored once. `type` is the media type
   (else from the path's extension), `actions` what viewers may do with the file (`open`, `save`, `print`,
-  `pdf`, `image`, `list`: they steer viewers, and do not stop whoever opens the file from reading it), and
-  `package` names the stored file that opens first (`entry`) and a `title`. With a key or a password nothing
+  `pdf`, `image`, `list`: they steer viewers, and do not stop whoever opens the file from reading it; `"pdf"`
+  may be page settings for the file's PDFs instead, such as `{"format": "A4", "landscape": True}`).
+
+  `package` is the document's settings, with the names `Reader.package` gives them back under, so the settings
+  of one file can be given to another:
+
+  ```python
+  package = {
+      "title": "Report",
+      "allowedOrigins": ["https://api.example.com"],     # what the document may load from and send to
+      "online": "optional",                              # or "required": only with an origin
+      "allowWasm": True,
+      "pdf": {"format": "A4", "landscape": True, "margin": {"top": "12mm"}, "scale": 0.9},
+      "pages": [                                         # shown as tabs; the first opens first
+          {"path": "index.html", "title": "Summary"},
+          {"path": "people.html", "title": "People", "table": "people", "actions": {"print": False}},
+      ],
+      "files": ["lib/", "style.css"],                    # the document's own files, kept out of viewers' lists
+  }
+  ```
+
+  `entry` is the stored file that opens first; with `pages` it is one of them, the first when not given. A
+  setting that is not known, or one this version does not write (`edit`, `keyService`, `masks`), is refused. With a key or a password nothing
   of a stored file or of its path is in the clear. A file given as `file=` is read twice, and must not change
-  meanwhile; `content` is held in memory by you, so give large files as `file=`. Not yet (TASKS H-47): the
-  other settings of a document, locks, and embedded files in a file shared with access keys, which is refused.
+  meanwhile; `content` is held in memory by you, so give large files as `file=`. Not yet (TASKS H-47):
+  what a document may change, locks, and embedded files in a file shared with access keys, which is refused.
   Measured, a file of 300 MB of random bytes, five runs: from disk in 4.7 to 6.1 s with 12.6 to 13.3 MB of
   memory (with a key 4.5 to 5.8 s and 13.2 to 13.4 MB); from `bytes` in 5.0 to 6.2 s, with the 300 MB you hold.
 - **Not yet:** text orders that ignore case or read numbers,
