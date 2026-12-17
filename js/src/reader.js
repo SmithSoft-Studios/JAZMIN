@@ -781,7 +781,8 @@ export class JazminReader {
         const master = reuse ? derived.master : password ? deriveFromPassword(password, this.#salt, iterations) : parsedKey.bytes;
         if (password && this.#path !== null) this.#derived = { salt: this.#salt, iterations, master };
         this.#keys = new KeySchedule(master, this.#salt);
-      } else if (key || password) {
+      } else if (key || password || key === '' || password === '') {
+        // An empty key or password was still given: the caller believes the file is protected (spec 7.5).
         throw new JazminKeyError('A key was supplied but the file is not encrypted');
       }
       this.#refuseBrotli(headerSection, 'header');
