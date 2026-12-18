@@ -696,8 +696,9 @@ its releases are under "Python package" headings.
   and the time from 159–224 ms to 131–170 ms. `to_arrow_ipc` still gives `bytes`, a copy.
 - **Python: `decimal` and `datetime` are imported when a value needs them** (#337; TASKS H-38). A query imported
   both whatever its columns were; now `decimal` is imported for the first decimal value and `datetime` for the first
-  time, so a program that reads neither does not load them. They took 7.0 ms and 1.3 ms in a fresh process
-  (`python -X importtime`, in Docker). Writing still imports both.
+  time, so a program that reads or writes neither does not load them: about 1.4 ms of the first query or writer in a
+  process with Python's files in the disk cache (the first `Writer()`: 14.3–14.9 ms before, 12.9–13.0 ms after), and
+  up to 8 ms when they are not. The writer imports them the same way.
 - **Rust core and Python: an upsert reads only the rows that may have its keys** (#337; TASKS H-49). To find the rows
   an upserted row replaces, `append` read every row's key; it now reads with a filter of the keys' values, so an index
   or the chunks' statistics skip the rest, and checks each row found by its whole key as before. Upserting 10 rows
