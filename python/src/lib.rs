@@ -1209,7 +1209,7 @@ impl std::fmt::Display for Place<'_> {
 
 /// A file being written, or what became of it.
 enum Writing {
-    Open(Box<core::Writer<BufWriter<std::fs::File>>>),
+    Open(Box<core::Writer<BufWriter<Output>>>),
     Finished,
     Aborted,
 }
@@ -1868,6 +1868,41 @@ fn locks_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<FileLock>> {
     Ok(locks)
 }
 
+/// The file a writer writes to, opened before the core is asked (so that a folder that is not there is the system's
+/// error at once) but emptied only when the core first writes: a writer the core refuses leaves a file that was there
+/// as it was, and the core checks the options, and makes the key from a password, once.
+struct Output {
+    file: std::fs::File,
+    /// Still to be emptied: nothing was written to it yet.
+    fresh: bool,
+}
+
+impl Output {
+    /// The file, and whether it was made now (and so is removed if the writer is refused).
+    fn open(path: &std::path::Path) -> std::io::Result<(Output, bool)> {
+        let (file, made) = match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(file) => (file, true),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (std::fs::OpenOptions::new().write(true).open(path)?, false),
+            Err(error) => return Err(error),
+        };
+        Ok((Output { file, fresh: !made }, made))
+    }
+}
+
+impl std::io::Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.fresh {
+            self.file.set_len(0)?;
+            self.fresh = false;
+        }
+        self.file.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
 /// The core's writer of a file of one table with no name, or of the tables that were given.
 fn core_writer<W: std::io::Write>(out: W, named: bool, tables: &[WriteTable], options: &WriteOptions) -> core::Result<core::Writer<W>> {
     if named {
@@ -2357,13 +2392,15 @@ impl Writer {
         if level > 10 {
             return Err(invalid("level is 0 (fastest) to 10 (smallest)"));
         }
-        // What the core refuses, it refuses before a file is made: nothing is written to check it.
-        core_writer(std::io::sink(), named, &tables, &options).map_err(raise)?;
-        let out = BufWriter::new(std::fs::File::create(&path)?);
-        let writer = match core_writer(out, named, &tables, &options) {
+        // What the core refuses, it refuses before it writes: a file that was there is left as it was, and one made
+        // now is removed.
+        let (out, made) = Output::open(&path)?;
+        let writer = match core_writer(BufWriter::new(out), named, &tables, &options) {
             Ok(writer) => writer,
             Err(error) => {
-                let _ = std::fs::remove_file(&path);
+                if made {
+                    let _ = std::fs::remove_file(&path);
+                }
                 return Err(raise(error));
             }
         };
