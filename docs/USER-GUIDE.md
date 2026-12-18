@@ -3737,6 +3737,18 @@ JazminFile.GrantAccess("acks.jzm", owner, new JazminGrant(ipc) { Rows = ["W1", "
 JazminFile.GrantAccess("acks.jzm", owner, new JazminGrant(ipc) { Edit = JazminEditLimit.None }); // removed
 ```
 
+```python
+# Python (and the Rust core, Grant::edit with EditLimit): a limit given when the file is written.
+jazmin.write("acks.jzm", columns, rows, key=owner, files=files,
+             package={"entry": "index.html", "edit": {"key": ["ack"], "columns": ["ackAction", "ackNote"], "add": True}},
+             access={"partition_by": "ward", "grants": [
+                 {"key": doctor, "rows": ["W1", "W2"]},
+                 {"key": ipc, "rows": ["W1", "W2"], "edit": {"columns": ["ackNote"], "add": False, "delete": False}}]})
+```
+
+The Python package and the Rust core write limits and apply change files against them; they do not grant access
+to a file that is already written, nor read a key's limit back yet.
+
 - **`columns`** the key may set (some of `package.edit.columns`), **`add:
   false`** and **`delete: false`**. A member left out narrows nothing. A limit
   that names a column the document doesn't allow, or one outside the key's

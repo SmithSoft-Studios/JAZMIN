@@ -731,7 +731,8 @@ fn online_json(online: Online) -> Json {
 /// The settings of a document as they are stored (spec 6.8), checked. `stored` is the paths of the stored files,
 /// and `tables` the names of the file's tables: with `None`, before any file is stored, what needs them is not
 /// checked yet.
-fn package_json(package: &Package, stored: Option<&[&str]>, tables: &[&str]) -> Result<Json> {
+/// `by_key`: the grants limit what their keys send back (spec 7.9.1), so `edit` is stored as `editByKey`.
+fn package_json(package: &Package, stored: Option<&[&str]>, tables: &[&str], by_key: bool) -> Result<Json> {
     let is_stored = |path: &str| stored.is_none_or(|paths| paths.contains(&path));
     let mut out = Vec::new();
     if let Some(entry) = &package.entry {
@@ -826,7 +827,7 @@ fn package_json(package: &Package, stored: Option<&[&str]>, tables: &[&str]) -> 
         out.push(("pdf".to_owned(), pdf_json(pdf, "package.pdf")?));
     }
     if let Some(edit) = &package.edit {
-        out.push(("edit".to_owned(), edit_json(edit)?));
+        out.push((if by_key { "editByKey" } else { "edit" }.to_owned(), edit_json(edit)?));
     }
     if let Some(address) = &package.key_service {
         out.push(("keyService".to_owned(), text_json(&key_service(address, "package.keyService")?)));
@@ -1076,6 +1077,59 @@ pub struct Grant {
     /// anyway: everyone's, and the groups named as the partitions it was granted (with every partition, those the
     /// file has). [`Granted::All`]: every file group. `None`: no others.
     pub files: Option<Granted>,
+    /// What the key may send back (spec 7.9.1): a limit that narrows the document's [`Package::edit`]. `None`: what
+    /// the document allows.
+    pub edit: Option<EditLimit>,
+}
+
+/// A grant's limit on what its key may send back (spec 7.9.1). Each member narrows the document's
+/// [`EditSettings`]; one left out narrows nothing. A limit may only narrow: it is refused when it names a column the
+/// document doesn't let change, or one outside the grant's column groups, or allows adding or deleting rows where the
+/// document doesn't.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditLimit {
+    /// The columns the key may set. `None`: every column the document lets change.
+    pub columns: Option<Vec<String>>,
+    /// Whether the key may add rows. `None`: as the document allows.
+    pub add: Option<bool>,
+    /// Whether the key may delete rows. `None`: as the document allows.
+    pub delete: Option<bool>,
+}
+
+impl EditLimit {
+    /// The limit as JSON text (spec 7.9.1): `columns`, `add` and `delete`, those given, in that order.
+    fn json_text(&self) -> String {
+        let mut out = String::from("{");
+        if let Some(columns) = &self.columns {
+            out.push_str("\"columns\":[");
+            for (n, column) in columns.iter().enumerate() {
+                out.push_str(if n > 0 { "," } else { "" });
+                crate::export::json_string(&mut out, column);
+            }
+            out.push(']');
+        }
+        for (name, flag) in [("add", self.add), ("delete", self.delete)] {
+            if let Some(flag) = flag {
+                out.push_str(if out.len() > 1 { "," } else { "" });
+                out.push_str(&format!("\"{name}\":{flag}"));
+            }
+        }
+        out.push('}');
+        out
+    }
+
+    /// Whether it narrows what the document allows (spec 7.9.1). With no document settings, any limit that says
+    /// something does: it is kept until the document allows changes again.
+    fn narrows(&self, edit: Option<&EditSettings>) -> bool {
+        let Some(edit) = edit else {
+            return self.columns.is_some() || self.add.is_some() || self.delete.is_some();
+        };
+        self.columns
+            .as_ref()
+            .is_some_and(|columns| edit.columns.iter().any(|column| !columns.contains(column)))
+            || (self.add == Some(false) && edit.add == Some(true))
+            || (self.delete == Some(false) && edit.delete == Some(true))
+    }
 }
 
 /// The key and the unlock token are not printed.
@@ -1089,6 +1143,7 @@ impl std::fmt::Debug for Grant {
             .field("expires", &self.expires)
             .field("unlock_token", &self.unlock_token.as_ref().map(|_| "(not shown)"))
             .field("files", &self.files)
+            .field("edit", &self.edit)
             .finish()
     }
 }
@@ -1186,6 +1241,8 @@ struct Granting {
     share: Option<Secret>,
     /// The file groups it sees besides everyone's and its partitions' (spec 6.8).
     files: Option<Granted>,
+    /// What its key may send back (spec 7.9.1).
+    edit: Option<EditLimit>,
 }
 
 /// A partition of a shared file: its name, and its id as text and as bytes (spec 7.6.3).
@@ -1221,6 +1278,9 @@ struct Shared {
     locks: Vec<WriterLock>,
     /// The masked columns of every table (spec 7.6.8), in the order of the tables and of their columns.
     masks: Vec<OwnerMask>,
+    /// Whether a grant limits what its key sends back (spec 7.9.1): the document's settings are then `editByKey`,
+    /// every grant has its limit (`{}` for none), and the file names the writer feature `edit-limits`.
+    edit_limits: bool,
 }
 
 /// A masked column as the owner directory and the key slots tell of it (spec 7.6.8).
@@ -1436,6 +1496,48 @@ fn shapes_fit_keys(shapes: &[SaveShape], tables: &[WriteTable], grants: &[&Grant
     Ok(())
 }
 
+/// Whether the grants limit what their keys send back (spec 7.9.1): a limit that narrows the document's settings, or
+/// any limit when the document has none. A limit may only narrow: checked here against the document's settings and the
+/// columns of its table each grant sees.
+fn edit_limits(grants: &[Granting], edit: Option<&EditSettings>, tables: &[WriteTable]) -> Result<bool> {
+    if let Some(edit) = edit {
+        let table = match &edit.table {
+            None => tables.first(),
+            Some(name) => tables.iter().find(|table| table.name == *name),
+        };
+        for (n, grant) in grants.iter().enumerate() {
+            let Some(limit) = &grant.edit else { continue };
+            for column in limit.columns.iter().flatten() {
+                if !edit.columns.contains(column) {
+                    return Err(invalid(format!(
+                        "grant {n}: edit can only narrow the document's: '{column}' isn't an editable column"
+                    )));
+                }
+                // The column's group, or the columns in no group ("*"), must be one the grant sees.
+                let group = table
+                    .and_then(|table| table.column_groups.iter().find(|group| group.columns.contains(column)))
+                    .map_or(DEFAULT_GROUP, |group| group.name.as_str());
+                if let Granted::Named(names) = &grant.columns {
+                    if !names.iter().any(|name| name == group) {
+                        return Err(invalid(format!("grant {n}: edit.columns: '{column}' isn't in a column group this key sees")));
+                    }
+                }
+            }
+            if limit.add == Some(true) && edit.add != Some(true) {
+                return Err(invalid(format!(
+                    "grant {n}: edit can only narrow the document's: the document doesn't allow adding rows"
+                )));
+            }
+            if limit.delete == Some(true) && edit.delete != Some(true) {
+                return Err(invalid(format!(
+                    "grant {n}: edit can only narrow the document's: the document doesn't allow deleting rows"
+                )));
+            }
+        }
+    }
+    Ok(grants.iter().any(|grant| grant.edit.as_ref().is_some_and(|limit| limit.narrows(edit))))
+}
+
 fn grantings(grants: &[Grant], groups: &[String], owner: &Secret) -> Result<Vec<Granting>> {
     let mut checked: Vec<(Granting, [u8; keys::FINGERPRINT_SIZE])> = Vec::with_capacity(grants.len());
     for (n, grant) in grants.iter().enumerate() {
@@ -1464,6 +1566,16 @@ fn grantings(grants: &[Grant], groups: &[String], owner: &Secret) -> Result<Vec<
             })?),
             None => None,
         };
+        if let Some(columns) = grant.edit.as_ref().and_then(|limit| limit.columns.as_ref()) {
+            for (at, column) in columns.iter().enumerate() {
+                if column.is_empty() {
+                    return Err(invalid(format!("grant {n}: edit.columns must be a list of column names")));
+                }
+                if columns[..at].contains(column) {
+                    return Err(invalid(format!("grant {n}: edit.columns names a column twice")));
+                }
+            }
+        }
         let text = keys::access_key_text(&secret, &issued_by);
         let granting = Granting {
             secret,
@@ -1474,6 +1586,7 @@ fn grantings(grants: &[Grant], groups: &[String], owner: &Secret) -> Result<Vec<
             expires: grant.expires,
             share,
             files: grant.files.clone(),
+            edit: grant.edit.clone(),
         };
         checked.push((granting, issued_by));
     }
@@ -2527,6 +2640,8 @@ impl<W: Write> Writer<W> {
                 file_groups: Vec::new(),
                 locks: Vec::new(),
                 masks: Vec::new(),
+                // An append keeps the grants, their limits and the key slots as they are (spec 7.9.1, 11.2).
+                edit_limits: false,
             });
             writer.tables[0] = table;
             writer.begin_table(0)?;
@@ -2644,7 +2759,7 @@ impl<W: Write> Writer<W> {
         // What of the settings needs no stored file is checked now, before anything is written.
         if let Some(package) = &options.package {
             let names: Vec<&str> = tables.iter().map(|table| table.name.as_str()).collect();
-            package_json(package, None, &names)?;
+            package_json(package, None, &names, false)?;
             if let Some(edit) = &package.edit {
                 check_edit(edit, &tables)?;
             }
@@ -2673,6 +2788,7 @@ impl<W: Write> Writer<W> {
                         }
                     }
                 }
+                let edit_limits = edit_limits(&grants, options.package.as_ref().and_then(|package| package.edit.as_ref()), &tables)?;
                 let locks = writer_locks(&options.locks, true)?;
                 let masks = masking
                     .iter()
@@ -2720,6 +2836,7 @@ impl<W: Write> Writer<W> {
                     file_groups: Vec::new(),
                     locks,
                     masks,
+                    edit_limits,
                 })
             }
         };
@@ -3068,7 +3185,8 @@ impl<W: Write> Writer<W> {
         if let Some(package) = &package {
             let paths: Vec<&str> = self.stored.entries.iter().map(|file| file.path.as_str()).collect();
             let tables: Vec<&str> = self.tables.iter().map(|table| table.name.as_str()).collect();
-            crate::export::json_text(&mut settings, &package_json(package, Some(&paths), &tables)?);
+            let by_key = self.shared.as_ref().is_some_and(|shared| shared.edit_limits);
+            crate::export::json_text(&mut settings, &package_json(package, Some(&paths), &tables, by_key)?);
         }
         // Each locked content's key sealed under its lock's key, once for every directory that lists it.
         let mut sealed: Vec<Option<String>> = Vec::with_capacity(self.stored.contents.len());
@@ -3771,6 +3889,10 @@ impl<W: Write> Writer<W> {
                 masks.as_deref(),
                 grant.expires,
                 grant.share.is_some(),
+                shared
+                    .edit_limits
+                    .then(|| grant.edit.as_ref().map_or_else(|| "{}".to_owned(), EditLimit::json_text))
+                    .as_deref(),
             );
             slots.push(access::seal_slot(&grant.secret, grant.share.as_ref(), &shared.salt, &shared.file_id, bundle)?);
         }
@@ -3851,10 +3973,16 @@ impl<W: Write> Writer<W> {
                 Some(share) => {
                     directory.push_str(",\"mode\":\"online\",\"share\":\"");
                     crate::export::base64(&mut directory, share.bytes());
-                    directory.push_str("\"}");
+                    directory.push('"');
                 }
-                None => directory.push_str(",\"mode\":\"offline\"}"),
+                None => directory.push_str(",\"mode\":\"offline\""),
             }
+            // What the key may send back (spec 7.9.1): with limits, on every grant, `{}` for none.
+            if shared.edit_limits {
+                directory.push_str(",\"edit\":");
+                directory.push_str(&grant.edit.as_ref().map_or_else(|| "{}".to_owned(), EditLimit::json_text));
+            }
+            directory.push('}');
         }
         directory.push(']');
         // Every lock with its key and, for an online one, its secret: the owner opens every lock, and writers that
@@ -4006,6 +4134,11 @@ impl<W: Write> Writer<W> {
         // columns (spec 7.6.8).
         if self.shared.as_ref().is_some_and(|shared| !shared.masks.is_empty()) {
             header.bytes(2, b"masked-columns");
+        }
+        // Grants that limit what keys send back (spec 7.9.1): a writer that rewrote the key slots without the limits
+        // would let those keys send more.
+        if self.shared.as_ref().is_some_and(|shared| shared.edit_limits) {
+            header.bytes(2, b"edit-limits");
         }
         header.uint(3, created as u64);
         header.bytes(6, metadata.as_bytes());
@@ -4420,6 +4553,36 @@ fn type_id(column_type: Type) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With limits per key the document's settings are stored as `editByKey`, else as `edit` (spec 7.9.1); a limit is
+    /// JSON with the members it gives, in their order.
+    #[test]
+    fn limits_per_key_are_stored_as_the_spec_says() {
+        let package = Package {
+            edit: Some(EditSettings {
+                key: vec!["id".into()],
+                columns: vec!["note".into()],
+                ..EditSettings::default()
+            }),
+            ..Package::default()
+        };
+        let names = |json: Json| match json {
+            Json::Object(members) => members.into_iter().map(|(name, _)| name).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(names(package_json(&package, None, &[""], false).unwrap()), ["edit"]);
+        assert_eq!(names(package_json(&package, None, &[""], true).unwrap()), ["editByKey"]);
+        let limit = |columns: Option<&[&str]>, add, delete| EditLimit {
+            columns: columns.map(|names| names.iter().map(|name| (*name).to_owned()).collect()),
+            add,
+            delete,
+        };
+        assert_eq!(limit(None, None, None).json_text(), "{}");
+        assert_eq!(limit(None, None, Some(false)).json_text(), r#"{"delete":false}"#);
+        assert_eq!(limit(None, Some(true), Some(false)).json_text(), r#"{"add":true,"delete":false}"#);
+        assert_eq!(limit(Some(&[]), Some(false), None).json_text(), r#"{"columns":[],"add":false}"#);
+        assert_eq!(limit(Some(&["a", "b\""]), None, None).json_text(), r#"{"columns":["a","b\""]}"#);
+    }
 
     /// What a writer keeps of the files it stores (spec 6.8): each content once, with a random key of its own in a
     /// file with a key, and none in a file without; the next content id; a file's type and groups in their

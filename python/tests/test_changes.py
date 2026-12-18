@@ -258,5 +258,58 @@ class Shared(Folder):
         self.assertEqual(done["updated"], limits["applied"]["updated"])
 
 
+class Limits(Folder):
+    """Limits per key written through this package (spec 7.9.1): edit-limits.json's file, as the other libraries write it."""
+
+    def write(self, grants=None, edit=True):
+        limits = json.loads((FIXTURES / "edit-limits" / "edit-limits.json").read_text(encoding="utf-8"))
+        path = self.folder / "acks.jzm"
+        given = [{"key": KEYS[g["key"]], "rows": g["rows"], "label": g["label"], "edit": g.get("edit")} for g in limits["grants"]]
+        package = {"entry": "index.html", **({"edit": limits["package"]["edit"]} if edit else {})}
+        access = {"partition_by": limits["partitionBy"], "grants": grants(given) if grants else given}
+        files = [{"path": f["path"], "content": f["content"]} for f in limits["files"]]
+        jazmin.write(path, limits["columns"], limits["rows"], key=KEY, access=access, package=package, files=files)
+        return path, limits
+
+    def test_limits_are_written_and_narrow_what_keys_send(self):
+        path, limits = self.write()
+        with jazmin.open(path, key=KEY) as owner:
+            self.assertEqual(owner.writer_features, limits["writerFeatures"])
+            self.assertEqual(owner.package["edit"], limits["package"]["edit"])
+        with jazmin.open(path, key=KEYS["sally"], access_state=False) as sally:
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "^Column 'ackAction' can't be changed with this key$"):
+                jazmin.write_changes(sally, {"update": [{"ack": "A-1", "ackAction": "x"}]})
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "^This key can't delete rows$"):
+                jazmin.write_changes(sally, {"delete": [{"ack": "A-2"}]})
+        with jazmin.open(path, key=KEYS["bob"], access_state=False) as bob:
+            self.assertIsInstance(jazmin.write_changes(bob, {"delete": [{"ack": "A-2"}]}), bytes)
+        # The JavaScript library's change file for sally (the same keys) applies as the fixture says.
+        done = jazmin.apply_changes(path, (FIXTURES / "edit-limits" / "js-edit-limits-changes.jzm").read_bytes(), key=KEY)
+        self.assertEqual([r["reason"] for r in done["refused"]], [r["reason"] for r in limits["applied"]["refused"]])
+        self.assertEqual((done["updated"], done["added"], done["deleted"]), tuple(limits["applied"][n] for n in ("updated", "added", "deleted")))
+
+    def test_limits_that_narrow_nothing_are_not_written(self):
+        wide = {"columns": ["ward", "ackAction", "ackNote"], "add": True}
+        path, _ = self.write(lambda grants: [{**g, "edit": wide} for g in grants])
+        with jazmin.open(path, key=KEY) as owner:
+            self.assertEqual(owner.writer_features, [])
+        path, _ = self.write(edit=False)
+        with jazmin.open(path, key=KEY) as owner:
+            self.assertEqual(owner.writer_features, ["edit-limits"])
+
+    def test_a_limit_is_checked(self):
+        sally = lambda limit: lambda grants: [{**g, "edit": limit} if g["label"] == "Infection control" else g for g in grants]  # noqa: E731
+        for limit, error, message in [
+            ({"columns": ["result"]}, jazmin.JazminValidationError, "^grant 1: edit can only narrow the document's: 'result' isn't an editable column$"),
+            ({"columns": ["ackNote", "ackNote"]}, jazmin.JazminValidationError, "^grant 1: edit.columns names a column twice$"),
+            ({"rows": []}, jazmin.JazminValidationError, r"^grant 1: edit: unknown setting 'rows' \(columns, add, delete\)$"),
+            ({"add": "no"}, TypeError, "^grant 1: edit.add is True or False$"),
+            ("ackNote", TypeError, "^grant 1: edit is a dict"),
+        ]:
+            with self.subTest(limit=limit):
+                with self.assertRaisesRegex(error, message):
+                    self.write(sally(limit))
+
+
 if __name__ == "__main__":
     unittest.main()

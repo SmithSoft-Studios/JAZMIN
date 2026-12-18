@@ -706,7 +706,7 @@ group('files', 'settings', 'What a file says to viewers (spec 6.8): its package 
   add('package-with-the-owner-key', ['6.8', '7.6.5'], SHARED_FILES, { op: 'package' }, { open });
   add('package-with-an-access-key', ['6.8', '7.6.5'], SHARED_FILES, { op: 'package' }, { open: { key: BOB } });
   // A file whose grants limit what keys send back stores its edit settings as editByKey: a reader gives them as edit.
-  const LIMITS = ['edit-limits/js-edit-limits.jzm', 'edit-limits/dotnet-edit-limits.jzm'];
+  const LIMITS = ['edit-limits/js-edit-limits.jzm', 'edit-limits/dotnet-edit-limits.jzm', 'edit-limits/rust-edit-limits.jzm'];
   add('package-with-limits-per-key', ['6.8', '7.9.1'], LIMITS, { op: 'package' }, { open: { key: BOB } });
   add('package-with-limits-per-key-for-the-owner', ['6.8', '7.9.1'], LIMITS, { op: 'package' }, { open });
   add('no-package-with-a-key', ['6.8'], both('key'), { op: 'package' }, { open });

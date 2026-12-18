@@ -522,6 +522,12 @@ done = jazmin.apply_changes("claims.jzm", change)
   (`key_id=` names it when you know it; `sender` in the result is its key id), and its changes are refused
   outside its partitions, column groups and limit. A grant that expires takes a change file written and received
   (`received_at=`, a `datetime` with a time zone; now when not given) at or before it expires.
+- **Limits per key** (spec 7.9.1): a grant's `edit` narrows what its key may send back, as in the JavaScript
+  library: `{"key": ipc, "rows": "*", "edit": {"columns": ["ackNote"], "add": False, "delete": False}}`. A limit
+  can only narrow: one that names a column the document doesn't let change, or one outside the grant's column
+  groups, or allows adding or deleting where the document doesn't, is refused (`JazminValidationError`). The file
+  then keeps the document's settings as `editByKey` (`Reader.package` gives them as `edit`) and names the writer
+  feature `edit-limits`.
 - Not yet: in a sorted table, changes to rows that do not sort at its end (refused, with nothing written: TASKS
   H-50).
 
