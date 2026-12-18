@@ -610,6 +610,10 @@ its releases are under "Python package" headings.
   document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
   whole-file check. No file or library changes.
 ### Fixed
+- **Rust core: a cursor given to a table that did not make it is refused** (#337; TASKS H-24). `Table::next_rows`
+  with another table's cursor, or one of the same table taken again (which may differ, before and after an unlock),
+  panicked on a column past the table's; it now gives a validation error. The Python package always reads a cursor
+  with its own table, so it was not affected.
 - **JavaScript: an empty key or password given for a file with no key is refused when the file is opened.**
   `open` and `openAsync` given `password: ''` (or `key: ''`) read a file with no key, where a password that is
   not empty was refused (spec 7.5): the caller believes the file is protected. It is now `JazminKeyError` ("A key
