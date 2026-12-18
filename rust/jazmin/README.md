@@ -734,8 +734,15 @@ it send (spec 7.9.1: columns, adding and deleting rows); a key whose limit was l
 changes the file directly. `edit-limits/rust-edit-limits-sent.jzm` is one the core made with bob's key; the
 JavaScript and .NET tests apply it with the owner key.
 
-Not yet (TASKS H-50): applying change files to a file shared with access keys (the core appends to one as its
-owner; the sender is not yet found by its submission key and checked against its grant), and, in a sorted table, changes to rows that do not sort at its end: they take
+The owner applies them with `apply_changes` and the owner key (spec 7.9): the sender is the grant whose submission
+key opens the change file, tried on its header alone (`ApplyOptions::key_id` names it when the service that
+received the file knows it), and `Applied::sender` gives its key id. A grant that expires takes a change file
+written and received (`received_at`, now when not given) at or before it expires. Each change is refused outside the
+grant's partitions (a row's partition as it is now, and the one an update or add names), its column groups and its
+limit; a key whose limit was lost has each change refused. An added row without its partition column goes into the
+grant's partition when it has one and the column is text. The changes are appended as the owner (spec 11.2).
+
+Not yet (TASKS H-50): in a sorted table, changes to rows that do not sort at its end: they take
 writing the file again, which the core's update does not do yet for a file with document settings (H-48); they are
 refused, and nothing is written. `spec/fixtures/rust-edit-changes.jzm` is the core's change file for
 `rust-edit-key.jzm` (`JAZMIN_WRITE_FIXTURES=1 cargo test --test changes`); the JavaScript and .NET tests apply it.

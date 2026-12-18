@@ -7,6 +7,13 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Rust core and Python: applying change files to a file shared with access keys** (#337; spec 7.8, 7.9,
+  7.9.1). With the owner key, `apply_changes` finds the sender among the grants by the submission key that opens
+  the change file (`key_id` names it when known), checks the grant's expiry against when the change file was
+  written and when it arrived (`received_at`), and refuses each change outside the grant's partitions, column
+  groups and limit, as the JavaScript and .NET libraries do; the rest is appended as the owner. Spec 7.9 now says
+  these checks in detail: a null partition value is the partition named by the empty text, which the JavaScript
+  and .NET libraries don't follow yet (TASKS H-51).
 - **Rust core and Python: text orders** (#337; spec 6.7). `WriteOptions::sort` takes a table's order when it
   compares text ignoring case and accents (`SortKey::new("name").nocase()`), with the numbers inside it by value
   (`.natural()`), or both; Python takes such keys in `sorted_by` (`{"column": "name", "nocase": True}`), as the

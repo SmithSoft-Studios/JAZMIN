@@ -517,8 +517,12 @@ done = jazmin.apply_changes("claims.jzm", change)
   allow is `refused` (`{"op", "key", "reason"}`). `dry_run=True` writes nothing. The changed rows are appended.
 - In a file shared with access keys, `write_changes` takes the file opened with the sender's access key: the
   change file is sealed with its submission key and holds only what its limit lets it send.
-- Not yet: applying change files to a file shared with access keys, and, in a sorted table, changes to rows that
-  do not sort at its end (both refused, with nothing written: TASKS H-50).
+- The owner applies them with the owner key: the sender is the grant whose submission key opens the change file
+  (`key_id=` names it when you know it; `sender` in the result is its key id), and its changes are refused
+  outside its partitions, column groups and limit. A grant that expires takes a change file written and received
+  (`received_at=`, a `datetime` with a time zone; now when not given) at or before it expires.
+- Not yet: in a sorted table, changes to rows that do not sort at its end (refused, with nothing written: TASKS
+  H-50).
 
 Measured (in Docker on one machine, the package copied into the container, a new process each, five runs): a
 document of 200,000 rows with a sorted index on its key, 1,000 rows updated, 100 added and 100 deleted. The change

@@ -368,13 +368,20 @@ def apply_changes(
     password: Optional[str] = None,
     overwrite: bool = False,
     dry_run: bool = False,
+    key_id: Optional[str] = None,
+    received_at: Optional[datetime] = None,
 ) -> _Applied:
     """Applies a change file (its bytes) to `file`, as its document lets its rows change now (spec 7.9), and
     gives what was done. Changes to rows that changed since the sender's copy, added keys that are there and rows
     that are gone are held as `conflicts`; `overwrite` applies them too. Changes the document does not allow are
     `refused`. `dry_run` writes nothing. The changed rows are appended (spec 11.2). The file's key or password
-    opens the change file too. Not yet: files shared with access keys (applying), and, in a sorted table, changes to rows that
-    do not sort at its end (refused: nothing is written)."""
+    opens the change file too.
+
+    A file shared with access keys takes its change files with its owner key: the sender is the grant whose
+    submission key opens the change file (`key_id`, its access key id, names it when known), and its changes are
+    refused outside its partitions, column groups and limit. A grant that expires takes a change file written and
+    received (`received_at`, a `datetime` with a time zone; now when not given) at or before it expires. Not yet:
+    in a sorted table, changes to rows that do not sort at its end (refused: nothing is written)."""
 
 class _Updated(TypedDict):
     row_count: int

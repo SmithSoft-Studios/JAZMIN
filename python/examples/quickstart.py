@@ -273,3 +273,15 @@ with tempfile.TemporaryDirectory() as folder:
     print("   change file of", len(change), "bytes; applied:", jazmin.apply_changes(claims, change))
     with jazmin.open(claims) as changed:
         print("   rows now:", sorted((row["claim"], row["status"]) for row in changed))
+    # A document shared with access keys: Thandi's key sends changes to the rows of her ward, sealed so that only the
+    # owner opens them, and the owner applies them; the sender is the key whose grant opens the change file.
+    ward_claims = Path(folder) / "ward-claims.jzm"
+    jazmin.write(ward_claims, [{"name": "claim", "type": "string", "nullable": False},
+                               {"name": "ward", "type": "string", "nullable": False}, {"name": "status", "type": "string"}],
+                 [("C-1", "W1", "open"), ("C-2", "W2", "open")], key=owner,
+                 access={"partition_by": "ward", "grants": [{"key": thandi, "rows": ["W1"]}]},
+                 package={"edit": {"key": ["claim"], "columns": ["status"]}})
+    with jazmin.open(ward_claims, key=thandi) as hers:
+        change = jazmin.write_changes(hers, {"update": [{"claim": "C-1", "status": "paid"}]})
+    done = jazmin.apply_changes(ward_claims, change, key=owner)
+    print("   shared: applied", done["updated"], "change sent by key", done["sender"], "; refused:", done["refused"])

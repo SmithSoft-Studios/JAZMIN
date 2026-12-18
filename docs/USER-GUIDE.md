@@ -6531,8 +6531,12 @@ done = jazmin.apply_changes("claims.jzm", change)
 - A file with a key or a password gives it, to `write_changes` and to `apply_changes`.
 - In a file shared with access keys, open it with the sender's access key: `write_changes` seals the change file
   with that key's submission key and keeps to its limit (section 19.5).
-- Not yet: applying change files to a file shared with access keys, and, in a sorted table, changes to rows that
-  do not sort at its end. Use the JavaScript or .NET library for those.
+- The owner applies them with the owner key: the sender is the grant whose submission key opens the change file
+  (`key_id=` names it when the service that received the file knows it), and its changes are refused outside its
+  partitions, column groups and limit, as section 19.5 says. A grant that expires takes a change file written and
+  received (`received_at=`, a `datetime` with a time zone; now when not given) at or before it expires.
+- Not yet: in a sorted table, changes to rows that do not sort at its end. Use the JavaScript or .NET library for
+  those.
 
 ### 27.11 Good to know
 
