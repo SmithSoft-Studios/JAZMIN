@@ -610,6 +610,11 @@ its releases are under "Python package" headings.
   document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
   whole-file check. No file or library changes.
 ### Fixed
+- **All libraries: a table whose columns repeat a name is refused as damaged** (spec 6.1; TASKS H-5). Found by the
+  long fuzz run: a damaged catalog with two columns of one name was read by the JavaScript, browser, .NET and core
+  readers, each giving one column's values as the other's, and a JavaScript shape stopped with a `TypeError`. Each
+  reader now gives a format error ("Catalog: two columns are named '...'"). Writers already refuse such a table, so
+  no file a library wrote is affected. Spec 6.1 now says readers refuse it; two damaged fixtures show it.
 - **Python: a writer with a password makes its key once** (#337; TASKS H-44). `jazmin.Writer` and `jazmin.write`
   asked the core to check their options on a writer to nowhere, then made the real one, so a password was made into a
   key twice. The file is now opened first without being emptied, and emptied when the core first writes: the core is

@@ -1078,6 +1078,14 @@ export class JazminReader {
       }
       return { name: g.name, cols: visible ? defs.map((c) => c.position).sort((a, b) => a - b) : [], visible };
     });
+    // Spec 6.1: column names are unique. A damaged catalog that repeats one would give one column's values as the
+    // other's.
+    const names = new Set();
+    for (const c of this.#columns) {
+      if (c.hidden) continue;
+      if (names.has(c.name)) throw new JazminFormatError(`Catalog: two columns are named '${c.name}'`);
+      names.add(c.name);
+    }
     this.#types = this.#columns.map((c) => c.type);
     // What the chunk decoder needs per column: the type, or a list's or object's definition.
     this.#streamTypes = this.#columns.map((c) => (c.type === 'list' || c.type === 'object' ? c : c.type));
