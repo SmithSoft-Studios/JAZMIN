@@ -2687,6 +2687,207 @@ fn append<'py>(
     Ok(out)
 }
 
+/// The columns of the table a document's changes are to (its package's `edit`), when it has one.
+fn edit_columns(reader: &core::Reader) -> PyResult<Vec<Column>> {
+    let package = reader.package().map_err(raise)?;
+    let Some(edit) = package.as_ref().and_then(|package| package.get("edit")) else {
+        return Ok(Vec::new());
+    };
+    let table = edit.get("table").and_then(Json::as_str);
+    Ok(reader.table(table).map_err(raise)?.columns().to_vec())
+}
+
+/// Changes from Python, `{"update": [...], "add": [...], "delete": [...]}`, each a list of dicts by the columns'
+/// names, as values of the table's columns. A name the table has not is given as null, for the core to refuse.
+fn changes_from(py: Python<'_>, columns: &[Column], given: &Bound<'_, PyAny>) -> PyResult<core::Changes> {
+    let shape = || PyTypeError::new_err("Changes are {'update': [...], 'add': [...], 'delete': [...]}: lists of rows, each a dict by the columns' names");
+    let given = given.cast::<PyDict>().map_err(|_| shape())?;
+    let values = Values::new(py)?;
+    let mut changes = core::Changes::default();
+    for (op, list) in given.iter() {
+        let op: String = op.extract().map_err(|_| shape())?;
+        let into = match op.as_str() {
+            "update" => &mut changes.update,
+            "add" => &mut changes.add,
+            "delete" => &mut changes.delete,
+            _ => return Err(invalid(format!("Changes are 'update', 'add' and 'delete', not '{op}'"))),
+        };
+        if list.is_none() {
+            continue;
+        }
+        if list.is_instance_of::<PyDict>() || list.is_instance_of::<PyString>() {
+            return Err(shape());
+        }
+        for row in list.try_iter().map_err(|_| shape())? {
+            let row = row?;
+            let row = row.cast::<PyDict>().map_err(|_| shape())?;
+            let mut named = Vec::with_capacity(row.len());
+            for (name, value) in row.iter() {
+                let name: String = name.extract().map_err(|_| PyTypeError::new_err("Changes: a row's columns are named by str"))?;
+                let value = match columns.iter().find(|column| column.name == name) {
+                    Some(column) => values
+                        .value(py, column, &value, &Place::Column(&column.name))
+                        .map_err(|error| prefixed(py, error, &format!("Changes: a row to {op}")))?,
+                    None => Value::Null,
+                };
+                named.push((name, value));
+            }
+            into.push(named);
+        }
+    }
+    Ok(changes)
+}
+
+/// A change file (its bytes) for changes to `source`, an open file whose document lets its rows change (the
+/// package's `edit`), as its viewer makes one (spec 7.9). `changes` is `{"update": [...], "add": [...],
+/// "delete": [...]}`: rows to update give the key and the columns that change, rows to add the key and the columns
+/// they set, rows to delete the key alone. They are checked as far as the sender can, and the values the sender
+/// saw are taken from `source`. A file with a key or a password gives it, and the change file is sealed with it.
+/// Not yet: files shared with access keys.
+#[pyfunction]
+#[pyo3(signature = (source, changes, *, key=None, password=None))]
+fn write_changes<'py>(
+    py: Python<'py>,
+    source: PyRef<'py, Reader>,
+    changes: &Bound<'py, PyAny>,
+    key: Option<String>,
+    password: Option<String>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let file = source.shared.file()?;
+    let columns = edit_columns(&file.reader)?;
+    let changes = changes_from(py, &columns, changes)?;
+    let made = py
+        .detach(|| core::write_changes(&file.reader, &changes, key.as_deref(), password.as_deref()))
+        .map_err(raise)?;
+    Ok(PyBytes::new(py, &made))
+}
+
+/// A key, by its columns' names, as a dict.
+fn key_dict<'py>(py: Python<'py>, convert: &Convert, plain: &Column, key: Vec<(String, Value)>) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    for (name, value) in key {
+        out.set_item(name, convert.value(py, plain, value)?)?;
+    }
+    Ok(out)
+}
+
+/// Applies a change file (its bytes) to the file at `file`, as its document lets its rows change now (spec 7.9),
+/// and gives what was done: `sender` (None: the file is not shared), `file_changed` (the change file was made on
+/// another file: informative), `updated`, `added`, `deleted`, `conflicts` and `refused`.
+///
+/// Changes to rows that changed since the sender's copy, added keys that are there and rows that are gone are held,
+/// as `conflicts` (`{"op", "key", "kind": "changed" | "exists" | "missing"}`, and for `changed` the `columns`,
+/// each `{"name", "before", "wanted", "now"}`); `overwrite` applies them too. Changes the document does not allow
+/// are `refused` (`{"op", "key", "reason"}`). `dry_run` writes nothing. The changed rows are appended (spec 11.2).
+/// The file's key or password opens the change file too. Not yet: files shared with access keys, and, in a sorted
+/// table, changes to rows that do not sort at its end (refused: nothing is written).
+#[pyfunction]
+#[pyo3(signature = (file, change, *, key=None, password=None, overwrite=false, dry_run=false))]
+#[allow(clippy::too_many_arguments)]
+fn apply_changes<'py>(
+    py: Python<'py>,
+    file: &Bound<'py, PyAny>,
+    change: &Bound<'py, PyAny>,
+    key: Option<String>,
+    password: Option<String>,
+    overwrite: bool,
+    dry_run: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let path: PathBuf = file
+        .extract()
+        .map_err(|_| PyTypeError::new_err("apply_changes takes the path of a file (str or os.PathLike)"))?;
+    let change: Vec<u8> = if let Ok(bytes) = change.cast::<PyBytes>() {
+        bytes.as_bytes().to_vec()
+    } else if let Ok(bytes) = change.cast::<PyByteArray>() {
+        bytes.to_vec()
+    } else {
+        return Err(PyTypeError::new_err("apply_changes takes the change file's bytes (bytes or bytearray)"));
+    };
+    let options = core::ApplyOptions {
+        key: key.clone(),
+        password: password.clone(),
+        overwrite,
+        dry_run,
+    };
+    let done = py.detach(|| core::apply_changes(&path, &change, &options)).map_err(raise)?;
+    // Values of columns that hold lists or objects need their columns to be read: the file's, when a conflict has one.
+    let nested = done.conflicts.iter().flat_map(|conflict| &conflict.columns).any(|column| {
+        [Some(&column.before), column.wanted.as_ref(), Some(&column.now)]
+            .into_iter()
+            .flatten()
+            .any(|value| matches!(value, Value::List(_) | Value::Object(_)))
+    });
+    let columns = if nested {
+        let open = OpenOptions {
+            key: key.clone(),
+            password: password.clone(),
+            ..OpenOptions::default()
+        };
+        let reader = py.detach(|| core::Reader::open_path_with(&path, &open)).map_err(raise)?;
+        edit_columns(&reader)?
+    } else {
+        Vec::new()
+    };
+    let plain = Column {
+        name: String::new(),
+        column_type: Type::String,
+        nullable: true,
+        description: None,
+        attributes: None,
+        item: None,
+        fields: Vec::new(),
+    };
+    let convert = Convert::new(py)?;
+    let out = PyDict::new(py);
+    out.set_item("sender", done.sender)?;
+    out.set_item("file_changed", done.file_changed)?;
+    out.set_item("updated", done.updated)?;
+    out.set_item("added", done.added)?;
+    out.set_item("deleted", done.deleted)?;
+    let conflicts = PyList::empty(py);
+    for conflict in done.conflicts {
+        let item = PyDict::new(py);
+        item.set_item("op", &conflict.op)?;
+        item.set_item("key", key_dict(py, &convert, &plain, conflict.key)?)?;
+        item.set_item(
+            "kind",
+            match conflict.kind {
+                core::ConflictKind::Changed => "changed",
+                core::ConflictKind::Exists => "exists",
+                core::ConflictKind::Missing => "missing",
+            },
+        )?;
+        if conflict.kind == core::ConflictKind::Changed {
+            let changed = PyList::empty(py);
+            for column in conflict.columns {
+                let of = columns.iter().find(|known| known.name == column.name).unwrap_or(&plain);
+                let entry = PyDict::new(py);
+                entry.set_item("name", &column.name)?;
+                entry.set_item("before", convert.value(py, of, column.before)?)?;
+                match column.wanted {
+                    Some(wanted) => entry.set_item("wanted", convert.value(py, of, wanted)?)?,
+                    None => entry.set_item("wanted", py.None())?,
+                }
+                entry.set_item("now", convert.value(py, of, column.now)?)?;
+                changed.append(entry)?;
+            }
+            item.set_item("columns", changed)?;
+        }
+        conflicts.append(item)?;
+    }
+    out.set_item("conflicts", conflicts)?;
+    let refused = PyList::empty(py);
+    for refusal in done.refused {
+        let item = PyDict::new(py);
+        item.set_item("op", &refusal.op)?;
+        item.set_item("key", key_dict(py, &convert, &plain, refusal.key)?)?;
+        item.set_item("reason", &refusal.reason)?;
+        refused.append(item)?;
+    }
+    out.set_item("refused", refused)?;
+    Ok(out)
+}
+
 /// Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`. With
 /// `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
 /// row is refused, or the rows fail, no file is left.
@@ -2884,6 +3085,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;
     m.add_function(wrap_pyfunction!(append, m)?)?;
+    m.add_function(wrap_pyfunction!(write_changes, m)?)?;
+    m.add_function(wrap_pyfunction!(apply_changes, m)?)?;
     m.add_function(wrap_pyfunction!(update, m)?)?;
     m.add_function(wrap_pyfunction!(generate_key, m)?)?;
     m.add_function(wrap_pyfunction!(generate_access_key, m)?)?;

@@ -295,6 +295,66 @@ def append(
     `<file>.lock` is held while it works: another writer at work makes it fail. If anything fails, the file is
     as it was. Not yet: files shared with access keys, and new columns."""
 
+class _Changes(TypedDict, total=False):
+    update: Iterable[dict[str, Any]]
+    add: Iterable[dict[str, Any]]
+    delete: Iterable[dict[str, Any]]
+
+def write_changes(
+    source: Reader,
+    changes: _Changes,
+    *,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+) -> bytes:
+    """A change file (its bytes) for changes to `source`, an open file whose document lets its rows change (the
+    package's `edit`), as its viewer makes one (spec 7.9). Rows to update give the key and the columns that
+    change, rows to add the key and the columns they set, rows to delete the key alone. They are checked as far as
+    the sender can, and the values the sender saw are taken from `source`. A file with a key or a password gives
+    it, and the change file is sealed with it. Not yet: files shared with access keys."""
+
+class _ChangedColumn(TypedDict):
+    name: str
+    before: Any
+    wanted: Any
+    now: Any
+
+class _Conflict(TypedDict, total=False):
+    op: str
+    key: dict[str, Any]
+    kind: Literal["changed", "exists", "missing"]
+    columns: list[_ChangedColumn]
+
+class _Refusal(TypedDict):
+    op: str
+    key: dict[str, Any]
+    reason: str
+
+class _Applied(TypedDict):
+    sender: Optional[str]
+    file_changed: bool
+    updated: int
+    added: int
+    deleted: int
+    conflicts: list[_Conflict]
+    refused: list[_Refusal]
+
+def apply_changes(
+    file: Union[str, "os.PathLike[str]"],
+    change: Union[bytes, bytearray],
+    *,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    overwrite: bool = False,
+    dry_run: bool = False,
+) -> _Applied:
+    """Applies a change file (its bytes) to `file`, as its document lets its rows change now (spec 7.9), and
+    gives what was done. Changes to rows that changed since the sender's copy, added keys that are there and rows
+    that are gone are held as `conflicts`; `overwrite` applies them too. Changes the document does not allow are
+    `refused`. `dry_run` writes nothing. The changed rows are appended (spec 11.2). The file's key or password
+    opens the change file too. Not yet: files shared with access keys, and, in a sorted table, changes to rows that
+    do not sort at its end (refused: nothing is written)."""
+
 class _Updated(TypedDict):
     row_count: int
     inserted: int
