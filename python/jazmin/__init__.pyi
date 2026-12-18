@@ -73,6 +73,14 @@ class Reader:
     @property
     def metadata(self) -> dict[str, Any]: ...
     @property
+    def links(self) -> list[dict[str, Any]]:
+        """The links the file declares between its tables (spec 6.6): `{"name", "from": {"table", "columns"},
+        "to": {"table", "columns"}}` each. Empty when it has none."""
+    def check_links(self, limit: int = 10) -> list[dict[str, Any]]:
+        """Each declared link checked against the rows this key sees: `name`, `from`, `to`, `rows`, `empty`,
+        `missing`, `examples` (the first `limit` missing link values), `duplicate_targets`, `duplicate_examples` and
+        `method` (`"merge"` or `"hash"`). Reads only the link columns."""
+    @property
     def encrypted(self) -> bool: ...
     @property
     def sorted_by(self) -> list[str]: ...
@@ -186,6 +194,7 @@ class Writer:
         package: Optional[dict[str, Any]] = None,
         shapes: Optional[Iterable[dict[str, Any]]] = None,
         locks: Optional[Iterable[dict[str, Any]]] = None,
+        links: Optional[Iterable[dict[str, Any]]] = None,
     ) -> None: ...
     @property
     def table(self) -> str:
@@ -250,12 +259,15 @@ def write(
     package: Optional[dict[str, Any]] = None,
     shapes: Optional[Iterable[dict[str, Any]]] = None,
     locks: Optional[Iterable[dict[str, Any]]] = None,
+    links: Optional[Iterable[dict[str, Any]]] = None,
 ) -> int:
     """Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`, and
     `files`: the files to store in it, each a dict with its `path`, its `content` or `file`, and when wanted its
     `type`, `groups`, `actions` and `lock`, as `Writer.add_file` takes them. `shapes` are export shapes
     the file keeps by name, each a dict as `Reader.shapes` gives it (`name`, `shape`, and when wanted `description`,
-    `default`, `table`, `groups`), checked against the tables before anything is written. With
+    `default`, `table`, `groups`), checked against the tables before anything is written. `links` declares links
+    between the tables (spec 6.6), each `{"name", "from": {"table", "columns"}, "to": {"table", "columns"}}`,
+    checked against them; kept in the metadata as `jazmin.links` (`[]` removes the metadata's). With
     `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
     row is refused, or the rows fail, no file is left."""
 

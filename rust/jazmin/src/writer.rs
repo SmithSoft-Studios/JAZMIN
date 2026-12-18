@@ -78,6 +78,9 @@ pub struct WriteOptions {
     pub level: u8,
     /// The file's metadata, a JSON object. `None`: an empty object.
     pub metadata: Option<Json>,
+    /// Links between the file's tables (spec 6.6), kept in its metadata as `jazmin.links`: checked against the tables
+    /// (each table and column there, and the columns it pairs of the same type). `None`: the metadata as given.
+    pub links: Option<Vec<crate::links::Link>>,
     /// When the file was made, in milliseconds since 1970-01-01T00:00Z. `None`: now.
     pub created: Option<i64>,
     /// The settings of the document the file's embedded files make (spec 6.8). `None`: none.
@@ -1092,6 +1095,7 @@ impl Default for WriteOptions {
             codec: Codec::Deflate,
             level: 6,
             metadata: None,
+            links: None,
             created: None,
             package: None,
             shapes: Vec::new(),
@@ -1116,6 +1120,7 @@ impl std::fmt::Debug for WriteOptions {
             .field("codec", &self.codec)
             .field("level", &self.level)
             .field("metadata", &self.metadata)
+            .field("links", &self.links)
             .field("created", &self.created)
             .field("package", &self.package)
             .field("shapes", &self.shapes)
@@ -2441,6 +2446,7 @@ impl<W: Write> Writer<W> {
             password: None,
             access: None,
             metadata: None,
+            links: None,
             package: None,
             shapes: Vec::new(),
             locks: Vec::new(),
@@ -2548,6 +2554,15 @@ impl<W: Write> Writer<W> {
         // Shared with access keys (spec 7.6): the owner key, never a password; a new salt, and the two secrets every
         // other secret of this file is derived from.
         let shapes = saved_shapes(&options.shapes, &tables)?;
+        // Links between the tables: checked now, and kept in the metadata.
+        let metadata = match &options.links {
+            Some(links) => {
+                let columns: Vec<(&str, &[Column])> = tables.iter().map(|table| (table.name.as_str(), table.columns.as_slice())).collect();
+                crate::links::check_definitions(links, &columns)?;
+                Some(crate::links::metadata_with(options.metadata.as_ref(), links))
+            }
+            None => options.metadata.clone(),
+        };
         // What of the settings needs no stored file is checked now, before anything is written.
         if let Some(package) = &options.package {
             let names: Vec<&str> = tables.iter().map(|table| table.name.as_str()).collect();
@@ -2670,7 +2685,7 @@ impl<W: Write> Writer<W> {
             tables,
             current: 0,
             columns: Vec::new(),
-            options: options.clone(),
+            options: WriteOptions { metadata, ..options.clone() },
             buffers: Vec::new(),
             chunk_rows: 0,
             chunk_bytes: 0,
