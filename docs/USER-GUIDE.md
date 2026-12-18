@@ -13,7 +13,7 @@ in a JSON array, a CSV file or a database export. A JAZMIN file is:
 - **Convertible:** it turns into JSON, CSV or XML and back, with one call.
 
 Libraries are available for **JavaScript/TypeScript (Node.js)** and **.NET**.
-They read and write exactly the same files. A **Python** package reads them ([section 27](#27-python-guide-reading)).
+They read and write exactly the same files. A **Python** package reads and writes them ([section 27](#27-python-guide)).
 
 > Every example in this guide is taken from code that runs:
 > [js/examples/quickstart.mjs](../js/examples/quickstart.mjs),
@@ -49,7 +49,7 @@ They read and write exactly the same files. A **Python** package reads them ([se
 24. [The viewer: open .jzm files in a browser](#24-the-viewer-open-jzm-files-in-a-browser)
 25. [The command-line tool](#25-the-command-line-tool)
 26. [Publisher signatures: who published a file](#26-publisher-signatures-who-published-a-file)
-27. [Python guide (reading)](#27-python-guide-reading)
+27. [Python guide](#27-python-guide)
 
 ---
 
@@ -98,7 +98,7 @@ reach that decoder; deflate and uncompressed files are unaffected. Update the de
 dotnet add package Jazmin
 ```
 
-**Python** (3.9 or later; reads files, see [section 27](#27-python-guide-reading)). Ready-built for Linux, Windows
+**Python** (3.9 or later; reads and writes files, see [section 27](#27-python-guide)). Ready-built for Linux, Windows
 and macOS, so nothing is compiled on install:
 
 ```bash
@@ -2225,7 +2225,7 @@ compilation.
   ```
 
   ```python
-  # Python (not in a release yet); in the Rust core, WriteOptions { regroup: true, .. }
+  # Python (since 0.3.0); in the Rust core, WriteOptions { regroup: true, .. }
   jazmin.write("sales.jzm", columns, rows, key=owner, access={"partition_by": "city", "grants": grants}, regroup=True)
   ```
 
@@ -5873,7 +5873,7 @@ if (result.Status == JazminPublisherStatus.Certified)
 ```
 
 ```python
-# Python (not in a release yet), and the Rust core's jazmin::verify_publisher: the same checks and results.
+# Python (since 0.3.0), and the Rust core's jazmin::verify_publisher: the same checks and results.
 result = jazmin.verify_publisher("payslip.jzm", password=password)  # a path, or the file's bytes
 if result["status"] == "certified":
     print(result["name"], result["registration"], result["document_kind"], result["code"], result["facts"])
@@ -6064,15 +6064,17 @@ Up to 1.8.0, a file without a publisher signature showed no bar at all.
 
 ---
 
-## 27. Python guide (reading)
+## 27. Python guide
+
+<a id="27-python-guide-reading"></a>
 
 The Python package reads JAZMIN files: every row, the rows a filter selects, a count, one row by its number, and a
-whole-file check. **It writes too** (section 27.7, not in a release yet), with a key or a password when one is given, or shared
-with access keys. Since version 0.2.0
-it reads files shared with access keys (section 15), which 0.1.0 refuses with `JazminUnsupportedError`, and lists
-and reads embedded files (section 19); both are below. It has no calls yet
-for locked files (section 19.6), or package settings and export shapes. Publisher signatures (section 26) are
-checked by `jazmin.verify_publisher` (not in a release yet), with the same results as the other libraries.
+whole-file check. Since version 0.2.0 it reads files shared with access keys (section 15), which 0.1.0 refuses with
+`JazminUnsupportedError`, and lists and reads embedded files (section 19). Since version 0.3.0 it also **writes
+files** (section 27.7), with a key or a password when one is given, or shared with access keys; changes them in
+place (sections 27.8 to 27.10); reads files behind locks, masked columns, package settings and export shapes (all
+below); and checks publisher signatures (section 26) with `jazmin.verify_publisher`, with the same results as the
+other libraries.
 
 The reading is done by a Rust core in this repository, behind a Python module, so no JavaScript or .NET is needed.
 A runnable tour of the same calls is [python/examples/quickstart.py](../python/examples/quickstart.py).
@@ -6082,7 +6084,7 @@ A runnable tour of the same calls is [python/examples/quickstart.py](../python/e
 ```bash
 pip install jazmin            # Python 3.9 or later
 pip install jazmin[pandas]    # with pandas, for to_pandas()
-pip install jazmin[arrow]     # with pyarrow, for to_arrow() (from the release after 0.2.0)
+pip install jazmin[arrow]     # with pyarrow, for to_arrow() (since version 0.3.0)
 ```
 
 There is a ready-built wheel for Linux (x86-64 and arm64; glibc 2.28 or later, or musl as on Alpine), Windows
@@ -6141,7 +6143,7 @@ the owner key. A key that has expired raises `JazminAccessExpiredError`. A maske
 read once its lock is opened: see "Masked columns" in 27.5.
 
 An online key (one that needs an unlock token from the owner's key service, section 18) raises
-`JazminUnlockRequiredError` when it is given alone. From the release after 0.2.0 it opens the file with its token
+`JazminUnlockRequiredError` when it is given alone. Since version 0.3.0 it opens the file with its token
 for that file:
 
 ```python
@@ -6153,7 +6155,7 @@ A token that is mistyped, or is another file's, raises `JazminKeyError`. To chec
 now, for example in a test of a key that expires, give `now`, a `datetime` with a time zone:
 `jazmin.open(path, key=key, now=datetime(2030, 1, 1, tzinfo=timezone.utc))`.
 
-**A key that expires keeps a record of its last use** (section 18; from the release after 0.2.0), as in JavaScript
+**A key that expires keeps a record of its last use** (section 18; since version 0.3.0), as in JavaScript
 and .NET: one small file for the file and the key, in a folder of the user's own
 (`%LOCALAPPDATA%\Jazmin\access-state` on Windows, `~/.jazmin/access-state` elsewhere). The three libraries share
 the folder and the form of the record. When the computer's clock is more than five minutes behind the key's last
@@ -6209,7 +6211,7 @@ lists = reader.to_columns(select=["id", "score"])    # {'id': [...], 'score': [.
 Both take the same filter, `select`, `offset`, `limit` and `reverse` as `find`. They hold every selected value in
 memory at once; for a file larger than memory, loop over `find` or `rows`.
 
-**Arrow** (from the release after 0.2.0). For a large table, Arrow is about three times as fast as `to_pandas` and
+**Arrow** (since version 0.3.0). For a large table, Arrow is about three times as fast as `to_pandas` and
 takes about a third of the memory, because no Python value is made for a cell:
 
 ```python
@@ -6248,7 +6250,7 @@ for a part of a large one. With an access key, `files` lists the files that key 
 raises `JazminValidationError`, as a path the file does not have. A locked file (section 19.6) raises
 `JazminUnsupportedError`: Python cannot unlock one yet.
 
-**Package settings and actions** (section 19; from the release after 0.2.0). `reader.package` is the file's
+**Package settings and actions** (section 19; since version 0.3.0). `reader.package` is the file's
 package settings as a dict (`entry`, `title`, `pages` and so on), or `None` for a file with none; every key reads
 them. Each entry of `reader.files` also has `actions`, what viewers may do with the file:
 
@@ -6262,7 +6264,7 @@ with jazmin.open("report.jzm", key=key_text) as reader:
 An action that is not in the dict is allowed. Actions steer viewers; they do not stop the library:
 `read_file` reads any file the key sees.
 
-**Saved shapes** (section 21.7; from the release after 0.2.0). `reader.shapes` lists the export shapes saved in
+**Saved shapes** (section 21.7; since version 0.3.0). `reader.shapes` lists the export shapes saved in
 the file that this key can use, in the order of their names:
 
 ```python
@@ -6276,7 +6278,7 @@ with jazmin.open("clients.jzm", key=key_text) as reader:
 
 With an access key, a shape that uses a column the key cannot see is left out.
 
-**Running an export shape** (section 21; from the release after 0.2.0). `reader.to_json(shape)` gives the JSON
+**Running an export shape** (section 21; since version 0.3.0). `reader.to_json(shape)` gives the JSON
 text of an export shape: a template that turns the table's rows into nested JSON, with lists, groups, sorts,
 limits and totals. The shape is a dict, or the name of a shape saved in the file:
 
@@ -6341,7 +6343,7 @@ A list's items are named `item`, or what the list's `$xmlItem` says. A name that
 `<field name="first name">`. A value with a character XML 1.0 cannot hold (a control character other than tab
 and line breaks) is a `JazminValidationError`: nothing is changed silently.
 
-**Files behind locks** (section 19.6; from the release after 0.2.0). In a shared file the owner can put embedded files behind a lock: a key that
+**Files behind locks** (section 19.6; since version 0.3.0). In a shared file the owner can put embedded files behind a lock: a key that
 sees such a file reads it only once the lock is opened, with a password, with an unlock token from the owner's
 key service, or with both.
 
@@ -6360,7 +6362,7 @@ wrong password or token raises `JazminKeyError`; a lock the key does not see rai
 owner key opens every lock. For an online lock, `key_service` is the address the owner chose for getting its
 token: this package does not contact it.
 
-**Masked columns** (section 15.7; from the release after 0.2.0). The owner can mask a column: a key that was granted it sees that it is there,
+**Masked columns** (section 15.7; since version 0.3.0). The owner can mask a column: a key that was granted it sees that it is there,
 and what the owner chose to show of each value (`••••4821`), and reads the values only once the column's lock
 is opened. The locks are the same as for files.
 
@@ -6399,7 +6401,7 @@ The `Jazmin...Error` classes are all `jazmin.JazminError`. A key or a password i
 
 ### 27.7 Writing a file
 
-Not in a release yet (after 0.2.0). The package writes a file of one table or several, with no key or encrypted
+Since version 0.3.0. The package writes a file of one table or several, with no key or encrypted
 with a key or a password; a column may be a list or an object (section 4.2).
 
 ```python
@@ -6509,7 +6511,7 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
 
 ### 27.8 Updating a file
 
-Not in a release yet. `jazmin.update` changes a file's rows and metadata and writes it again in its place, as
+Since version 0.3.0. `jazmin.update` changes a file's rows and metadata and writes it again in its place, as
 `update()` does in JavaScript (section 11), with the same results:
 
 ```python
@@ -6533,7 +6535,7 @@ done = jazmin.update("people.jzm",
 
 ### 27.9 Appending to a file
 
-Not in a release yet. `jazmin.append` adds to a table of a file without writing the file again, as `append()` does
+Since version 0.3.0. `jazmin.append` adds to a table of a file without writing the file again, as `append()` does
 in JavaScript (section 11), with the same results:
 
 ```python
@@ -6557,7 +6559,7 @@ done = jazmin.append("people.jzm",
 
 ### 27.10 Change files
 
-Not in a release yet. A document whose package has `edit` (section 27.7) takes changes to its rows as change
+Since version 0.3.0. A document whose package has `edit` (section 27.7) takes changes to its rows as change
 files, as `writeChanges` and `applyChanges` make and apply them in JavaScript (section 19.5), and a change file
 one library makes, another applies:
 

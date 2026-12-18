@@ -15,7 +15,7 @@ with jazmin.open("customers.jzm") as reader:
 shared with access keys and embedded files. A filter reads only the parts of the table that the
 file's statistics and indexes say may hold its rows.
 
-**It writes** (not in a release yet): a file of one table or several, lists and objects included, from rows that
+**It writes** (since version 0.3.0): a file of one table or several, lists and objects included, from rows that
 are dicts or tuples, with indexes and a sort order when asked, and encrypted with a key or a password when one
 is given, or shared with access keys that each open some of its rows and columns ([Writing](#writing)). It
 updates a file in its place: rows inserted, upserted, deleted and set ([Updating](#updating)).
@@ -25,7 +25,7 @@ updates a file in its place: rows inserted, upserted, deleted and set ([Updating
 ```bash
 pip install jazmin
 pip install jazmin[pandas]    # with pandas, for to_pandas()
-pip install jazmin[arrow]     # with pyarrow, for to_arrow() (after 0.2.0)
+pip install jazmin[arrow]     # with pyarrow, for to_arrow() (since 0.3.0)
 ```
 
 (Version 0.0.0 on PyPI was an empty placeholder that held the name.)
@@ -86,22 +86,22 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
     reader.files                                    # embedded files: [{'path': ..., 'type': ..., 'size': ..., 'sha256': ...}]
     reader.read_file("docs/terms.pdf")              # one of them, as bytes (since 0.2.0)
     reader.locks                                    # locks of files and masked columns: [{'id': 'contracts', 'kind': 'password', ...}]
-    reader.unlock("contracts", password="...")      # opens a lock while the file is open (after 0.2.0)
+    reader.unlock("contracts", password="...")      # opens a lock while the file is open (since 0.3.0)
     reader.masked                                   # masked columns: [{'column': 'salary', 'lock': {...}, 'shown': 'salary_shown', ...}]
-    reader.unlock("pay", password="...")            # a masked column's lock: 'salary' is now in reader.columns (after 0.2.0)
+    reader.unlock("pay", password="...")            # a masked column's lock: 'salary' is now in reader.columns (since 0.3.0)
     reader.read_file_range("video.mp4", 0, 65536)   # a part of one: only that part is read
-    reader.package                                  # the package settings, a dict, or None (after 0.2.0)
-    reader.shapes                                   # the saved export shapes this key can use (after 0.2.0)
-    reader.to_json({"$groupBy": "country",          # an export shape run to JSON text (after 0.2.0)
+    reader.package                                  # the package settings, a dict, or None (since 0.3.0)
+    reader.shapes                                   # the saved export shapes this key can use (since 0.3.0)
+    reader.to_json({"$groupBy": "country",          # an export shape run to JSON text (since 0.3.0)
                     "$rows": {"country": "country", "people": {"$count": True}}})
     reader.to_json("People by country")             # a saved shape, by its name
-    reader.to_xml("People by country", root="people")   # the same shapes as XML (after 0.2.0)
+    reader.to_xml("People by country", root="people")   # the same shapes as XML (since 0.3.0)
     reader.to_json({"$rows": {"name": "name",       # with rows of another table of the file ($from)
                               "orders": {"$from": "orders", "$on": {"client_id": "id"}, "$rows": "amount", "$limit": 3}}})
 
     frame = reader.to_pandas({"country": "ZA"})     # needs pandas: pip install jazmin[pandas]
     lists = reader.to_columns(select=["id", "score"])   # {'id': [...], 'score': [...]}, no pandas needed
-    table = reader.to_arrow({"country": "ZA"})      # a pyarrow Table: pip install jazmin[arrow] (after 0.2.0)
+    table = reader.to_arrow({"country": "ZA"})      # a pyarrow Table: pip install jazmin[arrow] (since 0.3.0)
     stream = reader.to_arrow_ipc()                  # the same as an Arrow IPC stream, in bytes: no other package
 
 # A file with a key ("jzk1-...") or a password.
@@ -110,11 +110,11 @@ reader = jazmin.open("locked.jzm", password="correct horse")
 
 # A file shared with access keys ("jza1-..."): the rows and columns this key was granted. Since 0.2.0.
 reader = jazmin.open("shared.jzm", key=access_key_text)
-# An online key also needs its unlock token ("jzu1-...") from the owner's key service. After 0.2.0.
+# An online key also needs its unlock token ("jzu1-...") from the owner's key service. Since 0.3.0.
 reader = jazmin.open("shared.jzm", key=access_key_text, unlock_token=token_text)
 # A key that expires records when it last opened the file, in ~/.jazmin/access-state (on Windows:
 # %LOCALAPPDATA%\Jazmin\access-state), as the JavaScript and .NET libraries do: a clock set back is refused.
-# access_state="folder" keeps the records elsewhere; access_state=False keeps none. After 0.2.0.
+# access_state="folder" keeps the records elsewhere; access_state=False keeps none. Since 0.3.0.
 
 # A file with several tables.
 with jazmin.open("shop.jzm", table="orders") as orders:
@@ -151,7 +151,7 @@ such a value raises `OverflowError`, which names the column and the value.
 
 ### Writing
 
-Not in a release yet (after 0.2.0).
+Since version 0.3.0.
 
 ```python
 import jazmin
@@ -291,7 +291,7 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   saved shapes of those groups ([embedded files](#writing)). Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
   16.6 MB shared (6 partitions, 2 column groups, 2 access keys), against 597 to 626 ms and 15.4 to 16.0 MB
   with no key and 589 to 618 ms with a key.
-- **Locks and masked columns** (after 0.2.0): in a shared file, a stored file can be behind a lock, and a
+- **Locks and masked columns** (since 0.3.0): in a shared file, a stored file can be behind a lock, and a
   column can be masked under one. A key that sees the file, or was granted the column, reads it once
   `reader.unlock` opens the lock; until then a masked column shows what its mask says.
 
@@ -332,7 +332,7 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   columns (one showing its form, one its first and last letters in half the rows) 570 to 586 ms and 18.4 to
   18.7 MB, against 472 to 491 ms and 17.6 to 18.1 MB with none; with 20 stored files of 256 kB, half of them
   locked, 550 to 564 ms and 18.0 to 18.4 MB.
-- **Embedded files** (after 0.2.0): a file may store other files, such as a page, its styles, images and
+- **Embedded files** (since 0.3.0): a file may store other files, such as a page, its styles, images and
   documents, with no key, with a key or with a password.
 
   ```python
@@ -383,7 +383,7 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   and a grant's `"files"` gives its key other groups (`"*"` for all).
   Measured, a file of 300 MB of random bytes, five runs: from disk in 4.7 to 6.1 s with 12.6 to 13.3 MB of
   memory (with a key 4.5 to 5.8 s and 13.2 to 13.4 MB); from `bytes` in 5.0 to 6.2 s, with the 300 MB you hold.
-- **Saved export shapes** (after 0.2.0): a file may keep export shapes by name, for viewers to offer and for
+- **Saved export shapes** (since 0.3.0): a file may keep export shapes by name, for viewers to offer and for
   `reader.to_json("name")` and `to_xml` to run.
 
   ```python
@@ -428,7 +428,7 @@ indexes grows with the rows (TASKS H-42).
 ### Updating
 
 `jazmin.update` changes a file's rows and metadata and writes it again in its place (spec 11.1), as the
-JavaScript library's `update` does (not in a release yet):
+JavaScript library's `update` does (since 0.3.0):
 
 ```python
 done = jazmin.update(
@@ -467,7 +467,7 @@ deleted, a column set in 20,000 rows, 1,000 rows upserted and 1,000 inserted, al
 ### Appending
 
 `jazmin.append` adds to a table of a file without writing the file again (spec 11.2), as the JavaScript library's
-`append` does (not in a release yet):
+`append` does (since 0.3.0):
 
 ```python
 done = jazmin.append(
@@ -500,7 +500,7 @@ Measured (in Docker on one machine, the package copied into the container, a new
 ### Change files
 
 A document whose package has `edit` takes changes to its rows as change files (spec 7.9), as the JavaScript
-library's `writeChanges` and `applyChanges` make and apply them (not in a release yet):
+library's `writeChanges` and `applyChanges` make and apply them (since 0.3.0):
 
 ```python
 with jazmin.open("claims.jzm") as document:
@@ -570,7 +570,7 @@ if result["status"] == "certified":
 | `jazmin.JazminFormatError` | The file is not a JAZMIN file, or is damaged |
 | `jazmin.JazminKeyError` | No key, the wrong key or password, a key for a file that has none, or a row that this access key cannot see |
 | `jazmin.JazminAccessExpiredError` | The access key has expired, or the clock is behind the time the file was written (a `JazminKeyError`) |
-| `jazmin.JazminFileLockedError` | The embedded file is behind a lock that `reader.unlock` has not opened (a `JazminKeyError`). After 0.2.0 |
+| `jazmin.JazminFileLockedError` | The embedded file is behind a lock that `reader.unlock` has not opened (a `JazminKeyError`). Since 0.3.0 |
 | `jazmin.JazminUnlockRequiredError` | The access key is an online key and no unlock token was given (a `JazminKeyError`). In 0.2.0: every online key |
 | `jazmin.JazminValidationError` | The request is wrong: an unknown column or table (or a column this access key cannot see), a bad filter, a row number out of range |
 | `jazmin.JazminUnsupportedError` | A part of a file this version does not read yet |
@@ -611,7 +611,7 @@ machine (Linux x86-64, Python 3.13); the peak is the process's own. Five runs ea
 | `to_columns()`: all 1,800,000 values kept | 385 to 403 ms | 187 to 188 MB |
 | `to_pandas()` (pandas alone holds 67 MB) | 800 to 842 ms | 266 to 268 MB |
 
-As Arrow (after 0.2.0), measured the same way on the same file, with Python 3.13, pyarrow 26.0.1 and pandas 3.1.2
+As Arrow (since 0.3.0), measured the same way on the same file, with Python 3.13, pyarrow 26.0.1 and pandas 3.1.2
 installed together (pandas then uses pyarrow, and holds 100 MB alone; pyarrow alone holds 52 MB):
 
 | What | Time | Peak memory |
