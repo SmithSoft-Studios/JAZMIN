@@ -394,8 +394,12 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   when not given) and `groups`. Each is checked against the tables before anything is written: one that would
   not run is a `JazminValidationError` that names the shape and the mistake; in a file shared with access
   keys, also against every key that sees it.
+- **Links between tables** (spec 6.6): `links=[{"name": "client", "from": {"table": "transactions", "columns":
+  ["clientId"]}, "to": {"table": "clients", "columns": ["clientId"]}}]`, checked against the tables before anything
+  is written and kept in the metadata. `Reader.links` reads them back, and `Reader.check_links(limit=10)` checks
+  each against the rows the key sees: `missing`, `empty`, `duplicate_targets` and their `examples`.
 - **Not yet:** text orders that ignore case or read numbers,
-  links between tables, appends; rows straight from a pandas DataFrame or an Arrow table
+  appends; rows straight from a pandas DataFrame or an Arrow table
   (numpy values are not Python values, and are refused). A writer is for one thread at a time.
 
 Measured (in Docker on one machine, five runs, a new process each): 200,000 rows of 9 columns, one of each scalar

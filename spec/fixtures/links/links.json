@@ -1,0 +1,327 @@
+{
+  "description": "Links between tables (spec 6.6, metadata jazmin.links): the tables, the links, and what checking each gives with a limit of 10. Each library writes links/<library>-links.jzm from this and checks the others' files against it. client and place link tables sorted by the link columns, read side by side (merge): a key repeated three times counts once, and so do repeats after the last linked row (C6); place compares two columns. manager links a table to itself, not sorted by the link, so the target's keys are held (hash).",
+  "tables": [
+    {
+      "name": "clients",
+      "columns": [
+        {
+          "name": "clientId",
+          "type": "string"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ],
+      "sortedBy": [
+        "clientId"
+      ],
+      "rows": [
+        [
+          "C1",
+          "Ann"
+        ],
+        [
+          "C2",
+          "Ben"
+        ],
+        [
+          "C2",
+          "Ben again"
+        ],
+        [
+          "C2",
+          "Ben third"
+        ],
+        [
+          "C4",
+          "Dee"
+        ],
+        [
+          "C6",
+          "Fay"
+        ],
+        [
+          "C6",
+          "Fay again"
+        ]
+      ]
+    },
+    {
+      "name": "transactions",
+      "columns": [
+        {
+          "name": "clientId",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "decimal"
+        }
+      ],
+      "sortedBy": [
+        "clientId"
+      ],
+      "rows": [
+        [
+          null,
+          "5"
+        ],
+        [
+          "C1",
+          "1"
+        ],
+        [
+          "C1",
+          "2"
+        ],
+        [
+          "C2",
+          "3"
+        ],
+        [
+          "C3",
+          "4"
+        ],
+        [
+          "C5",
+          "6"
+        ],
+        [
+          "C5",
+          "7"
+        ]
+      ]
+    },
+    {
+      "name": "places",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "code",
+          "type": "int"
+        }
+      ],
+      "rows": [
+        [
+          "A",
+          1
+        ],
+        [
+          "A",
+          2
+        ],
+        [
+          "B",
+          1
+        ],
+        [
+          "B",
+          1
+        ]
+      ],
+      "sortedBy": [
+        "region",
+        "code"
+      ]
+    },
+    {
+      "name": "visits",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "code",
+          "type": "int"
+        }
+      ],
+      "rows": [
+        [
+          "A",
+          1
+        ],
+        [
+          "A",
+          3
+        ],
+        [
+          "B",
+          null
+        ],
+        [
+          "B",
+          1
+        ]
+      ],
+      "sortedBy": [
+        "region",
+        "code"
+      ]
+    },
+    {
+      "name": "employees",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "managerId",
+          "type": "int"
+        }
+      ],
+      "sortedBy": [
+        "id"
+      ],
+      "rows": [
+        [
+          1,
+          null
+        ],
+        [
+          2,
+          1
+        ],
+        [
+          3,
+          9
+        ],
+        [
+          3,
+          2
+        ],
+        [
+          3,
+          4
+        ]
+      ]
+    }
+  ],
+  "links": [
+    {
+      "name": "client",
+      "from": {
+        "table": "transactions",
+        "columns": [
+          "clientId"
+        ]
+      },
+      "to": {
+        "table": "clients",
+        "columns": [
+          "clientId"
+        ]
+      }
+    },
+    {
+      "name": "place",
+      "from": {
+        "table": "visits",
+        "columns": [
+          "region",
+          "code"
+        ]
+      },
+      "to": {
+        "table": "places",
+        "columns": [
+          "region",
+          "code"
+        ]
+      }
+    },
+    {
+      "name": "manager",
+      "from": {
+        "table": "employees",
+        "columns": [
+          "managerId"
+        ]
+      },
+      "to": {
+        "table": "employees",
+        "columns": [
+          "id"
+        ]
+      }
+    }
+  ],
+  "metadata": {
+    "title": "Statements"
+  },
+  "checks": [
+    {
+      "name": "client",
+      "rows": 7,
+      "empty": 1,
+      "missing": 3,
+      "examples": [
+        [
+          "C3"
+        ],
+        [
+          "C5"
+        ],
+        [
+          "C5"
+        ]
+      ],
+      "duplicateTargets": 2,
+      "duplicateExamples": [
+        [
+          "C2"
+        ],
+        [
+          "C6"
+        ]
+      ],
+      "method": "merge"
+    },
+    {
+      "name": "place",
+      "rows": 4,
+      "empty": 1,
+      "missing": 1,
+      "examples": [
+        [
+          "A",
+          3
+        ]
+      ],
+      "duplicateTargets": 1,
+      "duplicateExamples": [
+        [
+          "B",
+          1
+        ]
+      ],
+      "method": "merge"
+    },
+    {
+      "name": "manager",
+      "rows": 5,
+      "empty": 1,
+      "missing": 2,
+      "examples": [
+        [
+          9
+        ],
+        [
+          4
+        ]
+      ],
+      "duplicateTargets": 1,
+      "duplicateExamples": [
+        [
+          3
+        ]
+      ],
+      "method": "hash"
+    }
+  ]
+}

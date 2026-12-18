@@ -5086,6 +5086,22 @@ var options = new JazminWriteOptions { Tables = tables, Links = [new JazminLink(
 var checks = reader.CheckLinks();   // Rows, Empty, Missing, Examples, DuplicateTargets, Method
 ```
 
+```python
+jazmin.write("statements.jzm", tables=tables, rows=rows, links=[
+    {"name": "client", "from": {"table": "transactions", "columns": ["clientId"]}, "to": {"table": "clients", "columns": ["clientId"]}},
+])
+with jazmin.open("statements.jzm") as r:
+    r.links                                         # the declared links
+    r.check_links(limit=10)                         # [{"name": "client", "rows": ..., "missing": ..., "method": "merge", ...}]
+```
+
+```rust
+let options = WriteOptions { links: Some(vec![Link { name: "client".into(),
+    from: LinkSide { table: "transactions".into(), columns: vec!["clientId".into()] },
+    to: LinkSide { table: "clients".into(), columns: vec!["clientId".into()] } }]), ..WriteOptions::default() };
+let checks = Reader::open_path("statements.jzm")?.check_links(10)?;   // rows, empty, missing, examples, method
+```
+
 - **Kept in the file's metadata** (`jazmin.links`): names, tables and columns only, never values. Every key can read
   them. No format change: older readers ignore them.
 - **Checked when written:** the tables and columns exist and their types are equal. Whether a target value repeats (a
@@ -5094,6 +5110,12 @@ var checks = reader.CheckLinks();   // Rows, Empty, Missing, Examples, Duplicate
 - **`checkLinks`** reads only the link columns. `missing` counts rows whose link finds nothing, `empty` rows with no
   value to link by, `duplicateTargets` target values that repeat; `examples` shows the first few. A key sees only its own
   rows, so a shared file is checked as that key sees it.
+- **Python and the Rust core** (`check_links`): the same answers (`spec/fixtures/links/links.json` holds the
+  checks every library's file gives). Tables in a file shared with access keys, read a partition at a time, and tables
+  with a text order of their own are checked with the target's keys held (`"hash"`), where the JavaScript and .NET
+  libraries may walk them side by side. The same 1,000,000 orders: side by side 112–124 ms and 4 MB, held 183–199 ms
+  and 7 MB (Python, each run in its own process, five runs; the JavaScript library on the same files 97–106 ms and
+  27–30 MB, 188–198 ms and 30–31 MB).
 - **Speed:** when both tables are sorted by the link columns they are walked side by side (`method: 'merge'`), holding
   almost nothing; otherwise the target table's values are held (`'hash'`). For 1,000,000 orders linked to 50,000
   customers (`npm run bench:links`, three runs each, each in its own process): side by side 0.13–0.14 s and 16 MB in

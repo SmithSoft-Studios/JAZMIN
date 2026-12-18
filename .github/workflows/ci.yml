@@ -157,7 +157,7 @@ jobs:
         run: cargo test --locked --test conformance -- --ignored --nocapture
 
   # What the Rust core writes, read by the other libraries in the same run: the core writes its fixtures again
-  # (rust-plain.jzm with indexes, rust-nested.jzm, rust-tables.jzm, rust-key.jzm, rust-password.jzm, rust-access.jzm, rust-files-key.jzm, rust-document-key.jzm, rust-shapes-key.jzm, rust-files-access.jzm, rust-shapes-access.jzm, rust-locks-access.jzm, rust-masks-access.jzm, rust-edit-key.jzm, rust-edit-changes.jzm, a change file for it; edit-limits/rust-edit-limits-sent.jzm, one sent with an access key; rust-appended.jzm, appended to; and rust-appended-access.jzm, a shared file appended to by its owner), and the JavaScript and .NET tests that read
+  # (rust-plain.jzm with indexes, rust-nested.jzm, rust-tables.jzm, rust-key.jzm, rust-password.jzm, rust-access.jzm, rust-files-key.jzm, rust-document-key.jzm, rust-shapes-key.jzm, rust-files-access.jzm, rust-shapes-access.jzm, rust-locks-access.jzm, rust-masks-access.jzm, rust-edit-key.jzm, rust-edit-changes.jzm, a change file for it; edit-limits/rust-edit-limits-sent.jzm, one sent with an access key; rust-appended.jzm, appended to; rust-appended-access.jzm, a shared file appended to by its owner; and links/rust-links.jzm, with links between its tables), and the JavaScript and .NET tests that read
   # them, the conformance suite among them, then run on the new files. A mistake in the writer that only another
   # library's reader notices (the statistics of nested columns, an index) fails here, not when a developer next
   # writes the fixtures.
@@ -184,20 +184,20 @@ jobs:
           JAZMIN_WRITE_FIXTURES: "1"
         # The change file is made on rust-edit-key.jzm as the writer tests wrote it in this run: after them.
         run: |
-          cargo test --locked --test writer --test append
+          cargo test --locked --test writer --test append --test links
           cargo test --locked --test changes
       - name: Each of them was written in this run
         run: |
           git status --porcelain -- spec/fixtures
-          test "$(git status --porcelain -- spec/fixtures/rust-plain.jzm spec/fixtures/rust-nested.jzm spec/fixtures/rust-tables.jzm spec/fixtures/rust-key.jzm spec/fixtures/rust-password.jzm spec/fixtures/rust-access.jzm spec/fixtures/rust-files-key.jzm spec/fixtures/rust-document-key.jzm spec/fixtures/rust-shapes-key.jzm spec/fixtures/rust-files-access.jzm spec/fixtures/rust-shapes-access.jzm spec/fixtures/rust-locks-access.jzm spec/fixtures/rust-masks-access.jzm spec/fixtures/rust-edit-key.jzm spec/fixtures/rust-edit-changes.jzm spec/fixtures/edit-limits/rust-edit-limits-sent.jzm spec/fixtures/rust-appended.jzm spec/fixtures/rust-appended-access.jzm | wc -l)" -eq 18
+          test "$(git status --porcelain -- spec/fixtures/rust-plain.jzm spec/fixtures/rust-nested.jzm spec/fixtures/rust-tables.jzm spec/fixtures/rust-key.jzm spec/fixtures/rust-password.jzm spec/fixtures/rust-access.jzm spec/fixtures/rust-files-key.jzm spec/fixtures/rust-document-key.jzm spec/fixtures/rust-shapes-key.jzm spec/fixtures/rust-files-access.jzm spec/fixtures/rust-shapes-access.jzm spec/fixtures/rust-locks-access.jzm spec/fixtures/rust-masks-access.jzm spec/fixtures/rust-edit-key.jzm spec/fixtures/rust-edit-changes.jzm spec/fixtures/edit-limits/rust-edit-limits-sent.jzm spec/fixtures/rust-appended.jzm spec/fixtures/rust-appended-access.jzm spec/fixtures/links/rust-links.jzm | wc -l)" -eq 19
       - name: The JavaScript library reads them (interop tests and the conformance suite)
         working-directory: js
         run: |
           npm ci
-          node --test test/interop.test.js test/conformance.test.js
+          node --test test/interop.test.js test/conformance.test.js test/links.test.js
       - name: The .NET library reads them (interop tests and the conformance suite)
         working-directory: dotnet
-        run: dotnet test --configuration Release --filter "FullyQualifiedName~InteropTests|FullyQualifiedName~Conformance"
+        run: dotnet test --configuration Release --filter "FullyQualifiedName~InteropTests|FullyQualifiedName~Conformance|FullyQualifiedName~LinksTests"
 
   # The Rust core's dependencies (rust/Cargo.lock) against the RustSec advisory database: a known vulnerability in
   # one of them, the cryptography library above all, fails the build.

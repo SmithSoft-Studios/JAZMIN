@@ -1769,5 +1769,51 @@ class Masks(Folder):
         with self.opened("bob") as bob:
             self.assertEqual(bob.masked, [])
 
+class Links(Folder):
+    """Links between tables (spec 6.6): spec/fixtures/links/links.json written, read back and checked, and each
+    library's file of it checked the same."""
+
+    FIXTURE = json.loads((FIXTURES / "links" / "links.json").read_text(encoding="utf-8"))
+
+    def write_fixture(self, **options):
+        tables = [{"name": t["name"], "columns": t["columns"], **({"sorted_by": t["sortedBy"]} if "sortedBy" in t else {})} for t in self.FIXTURE["tables"]]
+        rows = {t["name"]: [[Decimal(v) if c["type"] == "decimal" and v is not None else v for v, c in zip(row, t["columns"])] for row in t["rows"]] for t in self.FIXTURE["tables"]}
+        jazmin.write(self.path, tables=tables, rows=rows, **options)
+        return self.path
+
+    def assert_as_the_fixture_says(self, path):
+        with jazmin.open(path) as reader:
+            self.assertEqual(reader.links, self.FIXTURE["links"])
+            self.assertEqual(reader.metadata["title"], self.FIXTURE["metadata"]["title"])
+            checks = [
+                {"name": c["name"], "rows": c["rows"], "empty": c["empty"], "missing": c["missing"], "examples": c["examples"],
+                 "duplicateTargets": c["duplicate_targets"], "duplicateExamples": c["duplicate_examples"], "method": c["method"]}
+                for c in reader.check_links()
+            ]
+            self.assertEqual(checks, self.FIXTURE["checks"])
+            self.assertEqual(reader.check_links(limit=1)[0]["examples"], [["C3"]])
+            self.assertEqual(reader.check_links(1)[0]["from"], {"table": "transactions", "columns": ["clientId"]})
+
+    def test_links_are_written_read_and_checked_as_the_fixture_says(self):
+        self.assert_as_the_fixture_says(self.write_fixture(links=self.FIXTURE["links"], metadata=self.FIXTURE["metadata"]))
+        for name in ("js-links.jzm", "dotnet-links.jzm", "rust-links.jzm"):
+            self.assert_as_the_fixture_says(FIXTURES / "links" / name)
+
+    def test_links_are_checked_when_written(self):
+        client = self.FIXTURE["links"][0]
+        for links, message in [
+            ([{**client, "to": {"table": "nope", "columns": ["clientId"]}}], "Link 'client': to table 'nope' isn't in the file"),
+            ([client, client], "Link 'client' is declared twice"),
+            ([{**client, "from": {"table": "transactions", "columns": ["amount"]}}], "Link 'client': transactions.amount is decimal but clients.clientId is string"),
+            ([{"name": "x"}], "Link 'x': from needs { table, columns }"),
+            (5, "links must be an array of { name, from: { table, columns }, to: { table, columns } }"),
+        ]:
+            with self.assertRaises(jazmin.JazminValidationError) as refused:
+                self.write_fixture(links=links)
+            self.assertEqual(str(refused.exception), message)
+        self.assertFalse(self.path.exists(), "no file is left")
+        with jazmin.open(self.write_fixture(links=[], metadata={"jazmin.links": [client], "title": "T"})) as reader:
+            self.assertEqual((reader.links, reader.metadata), ([], {"title": "T"}))
+
 if __name__ == "__main__":
     unittest.main()

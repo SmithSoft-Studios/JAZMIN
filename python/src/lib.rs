@@ -503,6 +503,61 @@ impl Reader {
         json_value(py, self.shared.file()?.reader.metadata())
     }
 
+    /// The links the file declares between its tables (spec 6.6): a list of dicts `{"name", "from": {"table",
+    /// "columns"}, "to": {"table", "columns"}}`, `table` `""` for a file's one unnamed table. Empty when it has none.
+    #[getter]
+    fn links<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        json_value(py, &core::Link::list_json(&self.shared.file()?.reader.links()))
+    }
+
+    /// Each declared link checked against the rows this key sees: a list of dicts with `name`, `from`, `to`,
+    /// `rows` (the rows of `from`), `empty` (rows with no value to link by), `missing` (rows whose link finds no
+    /// row), `examples` (the link values of the first `limit` of them, each a list), `duplicate_targets` (target
+    /// keys more than one row has), `duplicate_examples` and `method`: `"merge"` when both tables are sorted by
+    /// the link and were read side by side, else `"hash"`. Only the link columns are read, a chunk at a time.
+    #[pyo3(signature = (limit=10))]
+    fn check_links<'py>(&self, py: Python<'py>, limit: usize) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let file = self.shared.file()?;
+        let reader = &file.reader;
+        let checks = py.detach(|| reader.check_links(limit)).map_err(raise)?;
+        let convert = Convert::new(py)?;
+        checks
+            .into_iter()
+            .map(|check| {
+                let out = PyDict::new(py);
+                let side = |side: &core::LinkSide| -> PyResult<Bound<'py, PyDict>> {
+                    let out = PyDict::new(py);
+                    out.set_item("table", &side.table)?;
+                    out.set_item("columns", &side.columns)?;
+                    Ok(out)
+                };
+                // Values as the rows give them, by the columns of the side they are of.
+                let values = |side: &core::LinkSide, rows: Vec<Vec<Value>>| -> PyResult<Vec<Vec<Bound<'py, PyAny>>>> {
+                    let table = reader.table(Some(&side.table)).map_err(raise)?;
+                    let columns: Vec<Column> = side
+                        .columns
+                        .iter()
+                        .map(|name| table.columns().iter().find(|column| column.name == *name).cloned().expect("a link's column"))
+                        .collect();
+                    rows.into_iter()
+                        .map(|row| row.into_iter().zip(&columns).map(|(value, column)| convert.value(py, column, value)).collect())
+                        .collect()
+                };
+                out.set_item("name", &check.link.name)?;
+                out.set_item("from", side(&check.link.from)?)?;
+                out.set_item("to", side(&check.link.to)?)?;
+                out.set_item("rows", check.rows)?;
+                out.set_item("empty", check.empty)?;
+                out.set_item("missing", check.missing)?;
+                out.set_item("examples", values(&check.link.from, check.examples)?)?;
+                out.set_item("duplicate_targets", check.duplicate_targets)?;
+                out.set_item("duplicate_examples", values(&check.link.to, check.duplicate_examples)?)?;
+                out.set_item("method", check.method.name())?;
+                Ok(out)
+            })
+            .collect()
+    }
+
     /// Whether the file needs a key or a password.
     #[getter]
     fn encrypted(&self) -> PyResult<bool> {
@@ -2107,7 +2162,7 @@ impl Writer {
 #[pymethods]
 impl Writer {
     #[new]
-    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, package=None, shapes=None, locks=None))]
+    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, package=None, shapes=None, locks=None, links=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -2128,6 +2183,7 @@ impl Writer {
         package: Option<&Bound<'_, PyAny>>,
         shapes: Option<&Bound<'_, PyAny>>,
         locks: Option<&Bound<'_, PyAny>>,
+        links: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Writer> {
         let unfit = || PyTypeError::new_err("A writer takes the path of the file to make (str or os.PathLike)");
         if file.is_instance_of::<PyBytes>() || file.is_instance_of::<PyByteArray>() {
@@ -2171,6 +2227,13 @@ impl Writer {
             level,
             metadata: match metadata {
                 Some(metadata) if !metadata.is_none() => Some(json_of(metadata, 0).map_err(|why| invalid(format!("The metadata: {why}")))?),
+                _ => None,
+            },
+            links: match links {
+                Some(links) if !links.is_none() => {
+                    let json = json_of(links, 0).map_err(|why| invalid(format!("The links: {why}")))?;
+                    Some(core::Link::list_from_json(&json).map_err(raise)?)
+                }
                 _ => None,
             },
             created: None,
@@ -2894,7 +2957,7 @@ fn apply_changes<'py>(
 /// `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
 /// row is refused, or the rows fail, no file is left.
 #[pyfunction]
-#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, files=None, package=None, shapes=None, locks=None))]
+#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, files=None, package=None, shapes=None, locks=None, links=None))]
 #[allow(clippy::too_many_arguments)]
 fn write(
     py: Python<'_>,
@@ -2917,6 +2980,7 @@ fn write(
     package: Option<&Bound<'_, PyAny>>,
     shapes: Option<&Bound<'_, PyAny>>,
     locks: Option<&Bound<'_, PyAny>>,
+    links: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<u64> {
     let rows = rows.filter(|rows| !rows.is_none());
     let by_table = match (tables.filter(|tables| !tables.is_none()), rows) {
@@ -2946,6 +3010,7 @@ fn write(
         package,
         shapes,
         locks,
+        links,
     )?;
     let all = || -> PyResult<u64> {
         let mut written = 0;
