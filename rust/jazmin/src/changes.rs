@@ -4,15 +4,17 @@
 //! file one makes, another applies.
 //!
 //! In a file shared with access keys, an access key's holder makes change files sealed with its submission key, and
-//! narrowed by its limit (spec 7.8, 7.9.1). Not yet in the core: applying them to a shared file.
+//! narrowed by its limit (spec 7.8, 7.9.1); the owner applies them, the sender found by the submission key that
+//! opens the change file, and each change checked against the sender's grant and limit.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use crate::access;
 use crate::append::{append, Append};
 use crate::error::{Error, Result};
 use crate::json::Json;
-use crate::reader::{OpenOptions, Query, Reader, Table};
+use crate::reader::{find_key, OpenOptions, Query, Reader, Table};
 use crate::shape::KeyPart;
 use crate::update::{update, TableChanges, Update};
 use crate::value::{datetime_text, Column, Type, Value};
@@ -45,6 +47,12 @@ pub struct ApplyOptions {
     pub overwrite: bool,
     /// Work out what would be done, and write nothing.
     pub dry_run: bool,
+    /// In a shared file: the access key id (16 hexadecimal digits) of the grant the change file came from, when the
+    /// service that received it knows it. Otherwise each grant's submission key is tried.
+    pub key_id: Option<String>,
+    /// In a shared file: when the change file arrived, in milliseconds since 1970 (now when not given). A grant that
+    /// expires takes only change files written and received at or before it expires.
+    pub received_at: Option<i64>,
 }
 
 /// What applying a change file did.
@@ -148,8 +156,10 @@ struct Allowed {
 
 /// A key's limit (spec 7.9.1), read from what its slot holds: `Ok(None)` narrows nothing. A limit that is not well
 /// formed, and in a file with limits a key without one, allow nothing: `Err(())`.
-#[allow(clippy::type_complexity)]
-fn read_limit(value: Option<&Json>, limits_file: bool) -> std::result::Result<Option<(Option<Vec<String>>, Option<bool>, Option<bool>)>, ()> {
+/// What a limit narrows (spec 7.9.1): the columns, adding, deleting; `None` for each it leaves as the document has it.
+type Narrowing = (Option<Vec<String>>, Option<bool>, Option<bool>);
+
+fn read_limit(value: Option<&Json>, limits_file: bool) -> std::result::Result<Option<Narrowing>, ()> {
     let Some(value) = value else {
         return if limits_file { Err(()) } else { Ok(None) };
     };
@@ -500,6 +510,11 @@ pub fn write_changes(source: &Reader, changes: &Changes, key: Option<&str>, pass
 /// that are gone; `overwrite` applies them too. Changes the document does not allow are refused. The rest is
 /// appended to the file (spec 11.2), or, in a sorted table whose changed rows do not sort at its end, written by
 /// rewriting the file (spec 11.1), which the core does not do yet for a file with stored files.
+///
+/// A file shared with access keys takes change files with its owner key (spec 7.8, 7.9): the sender is the grant
+/// whose submission key opens the change file (`key_id` names it, else each grant's is tried on the change file's
+/// header), its expiry is checked against when the change file was written and when it arrived (`received_at`),
+/// and each change is refused outside the grant's partitions, its column groups and its limit (7.9.1).
 pub fn apply_changes(path: impl AsRef<Path>, change: &[u8], options: &ApplyOptions) -> Result<Applied> {
     let path = path.as_ref();
     let open = match (&options.key, &options.password) {
@@ -510,19 +525,22 @@ pub fn apply_changes(path: impl AsRef<Path>, change: &[u8], options: &ApplyOptio
     };
     let (plan, edit, table_name, several) = {
         let target = Reader::open_path_with(path, &open)?;
-        if target.is_shared() {
-            return Err(Error::Unsupported(
-                "The file is shared with access keys: applying its change files (with each key's submission key and grant) is not in the core yet".into(),
-            ));
+        if target.is_shared() && target.owner_append()?.is_none() {
+            return Err(invalid("A shared file's changes are applied with its owner key"));
         }
         let edit = edit_of(&target)?.ok_or_else(|| invalid("The file doesn't take changes: its document has no package.edit"))?;
         let table = target.table(edit.table.as_deref())?;
-        let changes = match Reader::open_with(change.to_vec(), &open) {
-            Ok(changes) => changes,
-            Err(Error::Key(_)) => return Err(invalid("The change file doesn't open with this file's key: it was made for another file")),
-            Err(error) => return Err(error),
+        let (changes, sender) = if target.is_shared() {
+            let (changes, sender) = shared_change_file(&target, &table, change, options)?;
+            (changes, Some(sender))
+        } else {
+            match Reader::open_with(change.to_vec(), &open) {
+                Ok(changes) => (changes, None),
+                Err(Error::Key(_)) => return Err(invalid("The change file doesn't open with this file's key: it was made for another file")),
+                Err(error) => return Err(error),
+            }
         };
-        let plan = plan_changes(&target, &table, &changes, &edit, options.overwrite)?;
+        let plan = plan_changes(&target, &table, &changes, &edit, sender.as_ref(), options.overwrite)?;
         (plan, edit, table.name().to_owned(), target.tables().len() > 1)
     };
     let Plan { upsert, remove, result } = plan;
@@ -576,6 +594,143 @@ pub fn apply_changes(path: impl AsRef<Path>, change: &[u8], options: &ApplyOptio
     Ok(result)
 }
 
+/// The sender of a shared file's change file (spec 7.9): its grant as the owner directory has it, read for the table
+/// the document edits.
+struct SenderGrant {
+    key_id: String,
+    /// The partition column's place in the table, when it has one.
+    partition_by: Option<usize>,
+    /// The partitions granted, by name; `None` for every one.
+    own: Option<HashSet<String>>,
+    /// The columns of the column groups granted; `None` for every one.
+    covered: Option<HashSet<String>>,
+    limit: Limit,
+}
+
+/// A grant's limit (spec 7.9.1), as the owner directory has it.
+enum Limit {
+    /// What it narrows: the columns, adding, deleting (`None` for each it leaves as the document has it).
+    Read(Option<Narrowing>),
+    /// In a file with limits, a grant without one: it allows nothing.
+    Lost,
+    /// A limit that is not well formed: it allows nothing.
+    Unreadable,
+}
+
+/// The name of the partition a partition column's value puts a row in (spec 7.6.2): the text, the digits of an
+/// int, the empty text for null.
+fn partition_name(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Int(n) => n.to_string(),
+        Value::Null => String::new(),
+        other => text(other),
+    }
+}
+
+/// Opens a shared file's change file (spec 7.8, 7.9): with the submission key of the grant it names (`key_id`), or
+/// of each grant in turn, tried on the change file's header alone. The grant must not have expired when the change
+/// file was written, nor when it arrived. Gives the change file, opened, and its sender's grant.
+fn shared_change_file(target: &Reader, table: &Table, change: &[u8], options: &ApplyOptions) -> Result<(Reader, SenderGrant)> {
+    let owner_key = options
+        .key
+        .as_deref()
+        .ok_or_else(|| invalid("A shared file's changes are applied with its owner key"))?;
+    let master = crate::keys::parse_key(owner_key)?;
+    let owner = target
+        .owner_append()?
+        .ok_or_else(|| invalid("A shared file's changes are applied with its owner key"))?;
+    let directory = owner.directory.ok_or_else(|| invalid("The shared file has no owner directory"))?;
+    let grants: &[Json] = directory.get("grants").and_then(Json::as_array).unwrap_or_default();
+    let mut candidates = Vec::with_capacity(grants.len());
+    for grant in grants {
+        let text = grant
+            .get("key")
+            .and_then(Json::as_str)
+            .ok_or_else(|| invalid("A grant of the owner directory has no key"))?;
+        let id = access::slot_id(crate::keys::parse_any_key(text)?.secret());
+        let id_text = crate::files::hex(&id);
+        if options.key_id.as_ref().is_none_or(|wanted| wanted.eq_ignore_ascii_case(&id_text)) {
+            candidates.push((grant, id, id_text));
+        }
+    }
+    if let (Some(wanted), true) = (&options.key_id, candidates.is_empty()) {
+        return Err(invalid(format!("Key {wanted} has no grant in this file: unknown or revoked")));
+    }
+    let submission: Vec<crate::crypto::Secret> = candidates.iter().map(|(_, id, _)| access::submission_key(&master, id)).collect();
+    let Some(found) = find_key(change, &submission) else {
+        return Err(invalid(
+            "The change file doesn't open with the submission key of any key granted this file: it was made by a revoked key, for another file, or changed",
+        ));
+    };
+    let (grant, _, key_id) = &candidates[found];
+    let changes = Reader::open_with(change.to_vec(), &OpenOptions::key(crate::keys::key_text(&submission[found])))?;
+    // A grant that expires: the change file must have been written, and have arrived, at or before it expires.
+    if let Some(expires) = grant.get("expires").and_then(Json::as_str) {
+        let received = options.received_at.unwrap_or_else(crate::reader::now_ms);
+        let written = if changes.modified() != 0 { changes.modified() } else { changes.created() };
+        let problem = match crate::filter::parse_datetime(expires) {
+            None => Some(format!("its expiry '{expires}' isn't a date")),
+            Some(at) if received > at => Some(format!(
+                "it arrived at {}, after the key's access expired at {expires}",
+                datetime_text(received)
+            )),
+            Some(at) if written > at => Some(format!(
+                "it was written at {}, after the key's access expired at {expires}",
+                datetime_text(written)
+            )),
+            Some(_) => None,
+        };
+        if let Some(problem) = problem {
+            return Err(invalid(format!("Key {key_id}'s change file can't be applied: {problem}")));
+        }
+    }
+    let sender = sender_grant(grant, key_id.clone(), table, target.has_edit_limits()?);
+    Ok((changes, sender))
+}
+
+/// A grant of the owner directory (spec 7.6.5), read for the table the document edits: its partitions, the columns of
+/// its column groups, and its limit (7.9.1).
+fn sender_grant(grant: &Json, key_id: String, table: &Table, has_limits: bool) -> SenderGrant {
+    let names = |value: Option<&Json>| -> Option<HashSet<String>> {
+        match value {
+            Some(Json::Array(names)) => Some(names.iter().filter_map(Json::as_str).map(str::to_owned).collect()),
+            _ => None,
+        }
+    };
+    let columns = table.columns();
+    let covered = if grant.get("allColumns").and_then(Json::as_bool) == Some(true) || grant.get("columns").and_then(Json::as_str) == Some("*") {
+        None
+    } else {
+        let mut groups = names(grant.get("columns")).unwrap_or_default();
+        groups.extend(names(grant.get("maskedColumns")).unwrap_or_default());
+        let mut covered = HashSet::new();
+        for (group, places) in table.column_groups() {
+            if groups.contains(&group) {
+                covered.extend(places.iter().map(|at| columns[*at].name.clone()));
+            }
+        }
+        Some(covered)
+    };
+    let partition_by = table
+        .definition()
+        .partition_by
+        .as_ref()
+        .and_then(|name| columns.iter().position(|column| column.name == *name));
+    let limit = match (grant.get("edit"), read_limit(grant.get("edit"), has_limits)) {
+        (_, Ok(limit)) => Limit::Read(limit),
+        (Some(_), Err(())) => Limit::Unreadable,
+        (None, Err(())) => Limit::Lost,
+    };
+    SenderGrant {
+        key_id,
+        partition_by,
+        own: names(grant.get("rows")),
+        covered,
+        limit,
+    }
+}
+
 /// What applying a change file does: the rows to write (whole) and the keys of the rows to delete, and the result.
 struct Plan {
     upsert: Vec<Vec<Value>>,
@@ -583,7 +738,7 @@ struct Plan {
     result: Applied,
 }
 
-fn plan_changes(target: &Reader, table: &Table, changes: &Reader, edit: &Edit, overwrite: bool) -> Result<Plan> {
+fn plan_changes(target: &Reader, table: &Table, changes: &Reader, edit: &Edit, sender: Option<&SenderGrant>, overwrite: bool) -> Result<Plan> {
     let meta = changes.metadata().get(META);
     if meta.and_then(|meta| meta.get("version")).and_then(Json::as_f64) != Some(VERSION as f64) {
         return Err(invalid("This is not a change file (version 1)"));
@@ -621,7 +776,22 @@ fn plan_changes(target: &Reader, table: &Table, changes: &Reader, edit: &Edit, o
     }
     let in_change = |name: &str| change_columns.iter().position(|column| column.name == name);
     let in_table = |name: &str| columns.iter().position(|column| column.name == name);
-    let may_write = |name: &str| edit.columns.iter().any(|column| column == name) && in_change(name).is_some();
+    // What the sender may touch (spec 7.9, 7.9.1): the document's columns, of the grant's column groups, and of its
+    // limit; the rows of the grant's partitions.
+    let limit = match sender.map(|sender| &sender.limit) {
+        Some(Limit::Read(Some(limit))) => Some(limit),
+        _ => None,
+    };
+    let may_write = |name: &str| {
+        edit.columns.iter().any(|column| column == name)
+            && in_change(name).is_some()
+            && sender.and_then(|sender| sender.covered.as_ref()).is_none_or(|covered| covered.contains(name))
+            && limit
+                .and_then(|limit| limit.0.as_ref())
+                .is_none_or(|columns| columns.iter().any(|column| column == name))
+    };
+    let partition = sender.and_then(|sender| Some((sender.partition_by?, sender.own.as_ref()?)));
+    let owns = |row: &[Value]| partition.is_none_or(|(at, own)| own.contains(&partition_name(&row[at])));
     let null = Value::Null;
     let get = |row: &'_ [Value], name: &str| -> Value { in_change(name).map_or(Value::Null, |at| row[at].clone()) };
 
@@ -637,6 +807,7 @@ fn plan_changes(target: &Reader, table: &Table, changes: &Reader, edit: &Edit, o
     let mut touched: Vec<Vec<KeyPart>> = Vec::new();
     let file = meta.get("file").and_then(Json::as_str).unwrap_or_default();
     let mut result = Applied {
+        sender: sender.map(|sender| sender.key_id.clone()),
         file_changed: file != hex(&target.file_id()),
         ..Applied::default()
     };
@@ -671,6 +842,25 @@ fn plan_changes(target: &Reader, table: &Table, changes: &Reader, edit: &Edit, o
             refuse("the document doesn't allow deleting rows".into());
             continue;
         }
+        match sender.map(|sender| &sender.limit) {
+            Some(Limit::Unreadable) => {
+                refuse("this sender's grant has a limit this library can't read".into());
+                continue;
+            }
+            Some(Limit::Lost) => {
+                refuse("this sender's limits were lost when an older release rewrote the file: grant the key again".into());
+                continue;
+            }
+            _ => {}
+        }
+        if op == "add" && limit.and_then(|limit| limit.1) == Some(false) {
+            refuse("this sender's grant doesn't allow adding rows".into());
+            continue;
+        }
+        if op == "delete" && limit.and_then(|limit| limit.2) == Some(false) {
+            refuse("this sender's grant doesn't allow deleting rows".into());
+            continue;
+        }
         let set: Vec<String> = if op == "delete" {
             Vec::new()
         } else {
@@ -690,6 +880,23 @@ fn plan_changes(target: &Reader, table: &Table, changes: &Reader, edit: &Edit, o
         }
         let text = key_of(&values);
         let now = state.get(&text).cloned().flatten();
+        // A row of a partition the grant doesn't cover, and a row moved to one (spec 7.9).
+        if let (Some(now), Some((at, _))) = (&now, partition) {
+            if !owns(now) {
+                refuse(format!(
+                    "the row is in partition '{}', which this sender isn't granted",
+                    partition_name(&now[at])
+                ));
+                continue;
+            }
+        }
+        if let Some((at, own)) = partition {
+            let name = &columns[at].name;
+            if set.contains(name) && !own.contains(&partition_name(&get(row, name))) {
+                refuse(format!("partition '{}' isn't granted to this sender", partition_name(&get(row, name))));
+                continue;
+            }
+        }
         let changed_since = |names: &[String], now: &[Value]| -> Vec<ChangedColumn> {
             names
                 .iter()
@@ -748,6 +955,24 @@ fn plan_changes(target: &Reader, table: &Table, changes: &Reader, edit: &Edit, o
                 if let Some(at) = in_table(name) {
                     next[at] = get(row, name);
                 }
+            }
+            // An added row without the partition column goes into the grant's partition when it has exactly one.
+            if let Some(at) = sender.and_then(|sender| sender.partition_by) {
+                if !set.contains(&columns[at].name) {
+                    let only = sender.and_then(|sender| sender.own.as_ref()).filter(|own| own.len() == 1);
+                    match only.and_then(|own| own.iter().next()) {
+                        Some(name) if columns[at].column_type == Type::String => next[at] = Value::String(name.clone()),
+                        _ => {
+                            refuse(format!("an added row must name its partition ({})", columns[at].name));
+                            continue;
+                        }
+                    }
+                }
+            }
+            if !owns(&next) {
+                let at = partition.map_or(0, |(at, _)| at);
+                refuse(format!("partition '{}' isn't granted to this sender", partition_name(&next[at])));
+                continue;
             }
             if let Some(empty) = columns.iter().zip(&next).find(|(column, value)| !column.nullable && **value == Value::Null) {
                 refuse(format!("column '{}' can't be empty", empty.0.name));
@@ -853,6 +1078,429 @@ mod tests {
         let table = opened.table(None).unwrap();
         let names: Vec<&str> = table.columns().iter().map(|column| column.name.as_str()).collect();
         assert_eq!(names, ["jazmin.op", "jazmin.set", "ack", "ackNote", "jazmin.before.ackNote"]);
+    }
+
+    fn column(name: &str, nullable: bool, column_type: Type) -> Column {
+        Column {
+            name: name.into(),
+            column_type,
+            nullable,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        }
+    }
+
+    fn text(value: &str) -> Value {
+        Value::String(value.into())
+    }
+
+    /// When Erin's grant expires in `shared_acks`.
+    const EXPIRES: i64 = 4_000_000_000_000;
+
+    /// A shared file of acknowledgements by ward, its notes in the column group `notes`, whose document takes
+    /// changes: Bob is granted ward W1 and the default group only, Sally everything, Erin everything until
+    /// `EXPIRES`.
+    fn shared_acks(path: &Path) {
+        let grant = |name: &str, rows: crate::writer::Granted, columns: crate::writer::Granted, expires: Option<i64>| crate::writer::Grant {
+            key: test_key(name),
+            rows,
+            columns,
+            expires,
+            ..crate::writer::Grant::default()
+        };
+        let named = |names: &[&str]| crate::writer::Granted::Named(names.iter().map(|name| (*name).to_owned()).collect());
+        let options = WriteOptions {
+            key: Some(test_key("key")),
+            package: Some(crate::writer::Package {
+                edit: Some(crate::writer::EditSettings {
+                    key: vec!["ack".into()],
+                    columns: vec!["ward".into(), "ackAction".into(), "ackNote".into()],
+                    add: Some(true),
+                    delete: Some(true),
+                    ..crate::writer::EditSettings::default()
+                }),
+                ..crate::writer::Package::default()
+            }),
+            access: Some(crate::writer::Access {
+                partition_by: Some("ward".into()),
+                column_groups: vec![crate::writer::ColumnGroup {
+                    name: "notes".into(),
+                    columns: vec!["ackNote".into()],
+                }],
+                grants: vec![
+                    grant("bob", named(&["W1"]), named(&["*"]), None),
+                    grant("sally", crate::writer::Granted::All, crate::writer::Granted::All, None),
+                    grant("erin", crate::writer::Granted::All, crate::writer::Granted::All, Some(EXPIRES)),
+                ],
+                masks: Vec::new(),
+            }),
+            ..WriteOptions::default()
+        };
+        let columns = vec![
+            column("ack", false, Type::String),
+            column("ward", false, Type::String),
+            column("ackAction", true, Type::String),
+            column("ackNote", true, Type::String),
+        ];
+        let mut writer = Writer::new(std::fs::File::create(path).unwrap(), columns, &options).unwrap();
+        for (ack, ward) in [("A-1", "W1"), ("A-2", "W1"), ("A-3", "W2")] {
+            writer.write_row(vec![text(ack), text(ward), Value::Null, Value::Null]).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    /// A row of a hand-made change file: the operation, the columns it sets, the key, then ward, ackAction, ackNote.
+    type Sent<'a> = (&'a str, &'a [&'a str], &'a str, [Option<&'a str>; 3]);
+
+    /// A change file for `shared_acks` made by hand, as a sender that does not keep to its grant could make one:
+    /// sealed with `name`'s submission key, written at `created`. Each row: the operation, the columns it sets,
+    /// the key, then ward, ackAction and ackNote.
+    fn sent(path: &Path, name: &str, created: Option<i64>, rows: &[Sent]) -> Vec<u8> {
+        let target = Reader::open_path_with(path, &OpenOptions::key(test_key("key"))).unwrap();
+        let owner = keys::parse_key(&test_key("key")).unwrap();
+        let id = access::slot_id(keys::parse_any_key(&test_key(name)).unwrap().secret());
+        let editable = ["ward", "ackAction", "ackNote"];
+        let meta = format!(
+            r#"{{"jazmin.changes": {{"version": 1, "file": "{}", "table": "{}", "key": ["ack"], "columns": ["ward", "ackAction", "ackNote"], "sender": "{}", "based": {{"writtenAt": 0, "appendCount": 0}}}}}}"#,
+            hex(&target.file_id()),
+            target.table(None).unwrap().name(),
+            hex(&id)
+        );
+        let mut columns = vec![
+            column(OP, false, Type::String),
+            column(SET, true, Type::Json),
+            column("ack", false, Type::String),
+        ];
+        let target_columns = target.table(None).unwrap().columns().to_vec();
+        let type_of = |name: &str| target_columns.iter().find(|column| column.name == name).unwrap().column_type;
+        columns.extend(editable.iter().map(|name| column(name, true, type_of(name))));
+        columns.extend(editable.iter().map(|name| column(&format!("{BEFORE}{name}"), true, type_of(name))));
+        let options = WriteOptions {
+            key: Some(keys::key_text(&access::submission_key(&owner, &id))),
+            metadata: Some(Json::parse(&meta).unwrap()),
+            created,
+            ..WriteOptions::default()
+        };
+        let mut writer = Writer::new(Vec::new(), columns, &options).unwrap();
+        for (op, set, ack, values) in rows {
+            let set = Json::Array(set.iter().map(|name| Json::String((*name).into())).collect());
+            let mut row = vec![text(op), Value::Json(set), text(ack)];
+            row.extend(values.iter().map(|value| value.map_or(Value::Null, text)));
+            // What the sender saw: the row as `shared_acks` writes it.
+            let ward = match *ack {
+                "A-1" | "A-2" => text("W1"),
+                "A-3" => text("W2"),
+                _ => Value::Null,
+            };
+            row.extend([ward, Value::Null, Value::Null]);
+            writer.write_row(row).unwrap();
+        }
+        writer.finish().unwrap()
+    }
+
+    fn owner_options() -> ApplyOptions {
+        ApplyOptions {
+            key: Some(test_key("key")),
+            ..ApplyOptions::default()
+        }
+    }
+
+    fn refusal(op: &str, ack: &str, reason: &str) -> Refusal {
+        Refusal {
+            op: op.into(),
+            key: vec![("ack".into(), text(ack))],
+            reason: reason.into(),
+        }
+    }
+
+    /// The sender is the grant whose submission key opens the change file (spec 7.8), and may change only the rows
+    /// of its partitions and the columns of its column groups (7.9). An added row without its partition goes into
+    /// the grant's one partition.
+    #[test]
+    fn a_shared_files_changes_keep_to_the_senders_grant() {
+        let path = std::env::temp_dir().join(format!("jazmin-shared-changes-{}.jzm", std::process::id()));
+        shared_acks(&path);
+        let change = sent(
+            &path,
+            "bob",
+            None,
+            &[
+                ("update", &["ackAction"], "A-1", [None, Some("seen"), None]),
+                ("update", &["ackNote"], "A-1", [None, None, Some("a note")]),
+                ("update", &["ackAction"], "A-3", [None, Some("seen"), None]),
+                ("update", &["ward"], "A-2", [Some("W2"), None, None]),
+                ("add", &["ackAction"], "A-8", [None, Some("new"), None]),
+                ("add", &["ward"], "A-9", [Some("W2"), None, None]),
+                ("delete", &[], "A-2", [None, None, None]),
+            ],
+        );
+        let bob = access::slot_id(keys::parse_any_key(&test_key("bob")).unwrap().secret());
+        let done = apply_changes(&path, &change, &owner_options()).unwrap();
+        assert_eq!(done.sender, Some(hex(&bob)));
+        assert_eq!((done.updated, done.added, done.deleted), (1, 1, 1));
+        assert_eq!(
+            done.refused,
+            [
+                refusal("update", "A-1", "column 'ackNote' can't be changed by this sender"),
+                refusal("update", "A-3", "the row is in partition 'W2', which this sender isn't granted"),
+                refusal("update", "A-2", "partition 'W2' isn't granted to this sender"),
+                refusal("add", "A-9", "partition 'W2' isn't granted to this sender"),
+            ]
+        );
+        let owner = Reader::open_path_with(&path, &OpenOptions::key(test_key("key"))).unwrap();
+        owner.verify().unwrap();
+        let mut rows = owner.table(None).unwrap().rows(&Query::default()).unwrap().rows;
+        rows.sort_by_key(|row| text_of(&row[0]));
+        assert_eq!(
+            rows,
+            [
+                vec![text("A-1"), text("W1"), text("seen"), Value::Null],
+                vec![text("A-3"), text("W2"), Value::Null, Value::Null],
+                vec![text("A-8"), text("W1"), text("new"), Value::Null],
+            ]
+        );
+        // A key with every partition names the partition of a row it adds.
+        let change = sent(&path, "sally", None, &[("add", &["ackAction"], "A-7", [None, Some("x"), None])]);
+        let done = apply_changes(&path, &change, &owner_options()).unwrap();
+        assert_eq!(done.refused, [refusal("add", "A-7", "an added row must name its partition (ward)")]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Who may apply, and which change files are taken (spec 7.8, 7.9): the owner key; a change file that opens with
+    /// a grant's submission key, the one named when `key_id` names it; written and received at or before the grant
+    /// expires.
+    #[test]
+    fn a_shared_files_change_file_is_taken_from_a_granted_key_only() {
+        let path = std::env::temp_dir().join(format!("jazmin-shared-senders-{}.jzm", std::process::id()));
+        shared_acks(&path);
+        let before = std::fs::read(&path).unwrap();
+        let rows: &[Sent] = &[("update", &["ackAction"], "A-3", [None, Some("seen"), None])];
+        let refused = |change: &[u8], options: &ApplyOptions| match apply_changes(&path, change, options) {
+            Err(Error::Validation(message)) => message,
+            other => panic!("{other:?}"),
+        };
+        let change = sent(&path, "erin", None, rows);
+        let with_bob = ApplyOptions {
+            key: Some(test_key("bob")),
+            ..ApplyOptions::default()
+        };
+        assert_eq!(refused(&change, &with_bob), "A shared file's changes are applied with its owner key");
+        let erin = hex(&access::slot_id(keys::parse_any_key(&test_key("erin")).unwrap().secret()));
+        let sally = hex(&access::slot_id(keys::parse_any_key(&test_key("sally")).unwrap().secret()));
+        let named = |key_id: &str| ApplyOptions {
+            key_id: Some(key_id.into()),
+            ..owner_options()
+        };
+        assert_eq!(
+            refused(&change, &named("0000000000000000")),
+            "Key 0000000000000000 has no grant in this file: unknown or revoked"
+        );
+        let not_opened =
+            "The change file doesn't open with the submission key of any key granted this file: it was made by a revoked key, for another file, or changed";
+        assert_eq!(refused(&change, &named(&sally)), not_opened, "Sally's key does not open Erin's change file");
+        // Carol has no grant in this file: her submission key is not tried.
+        assert_eq!(refused(&sent(&path, "carol", None, rows), &owner_options()), not_opened);
+        // Erin's grant expires: a change file received, or written, after that is refused.
+        let late = ApplyOptions {
+            received_at: Some(EXPIRES + 1),
+            ..owner_options()
+        };
+        assert_eq!(
+            refused(&change, &late),
+            format!(
+                "Key {erin}'s change file can't be applied: it arrived at {}, after the key's access expired at {}",
+                datetime_text(EXPIRES + 1),
+                datetime_text(EXPIRES)
+            )
+        );
+        let written_late = sent(&path, "erin", Some(EXPIRES + 1), rows);
+        let on_time = ApplyOptions {
+            received_at: Some(EXPIRES),
+            ..owner_options()
+        };
+        assert_eq!(
+            refused(&written_late, &on_time),
+            format!(
+                "Key {erin}'s change file can't be applied: it was written at {}, after the key's access expired at {}",
+                datetime_text(EXPIRES + 1),
+                datetime_text(EXPIRES)
+            )
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before, "nothing was written");
+        // At the moment it expires, and named by its key id, it is taken.
+        let done = apply_changes(
+            &path,
+            &change,
+            &ApplyOptions {
+                key_id: Some(erin.to_uppercase()),
+                ..on_time
+            },
+        )
+        .unwrap();
+        assert_eq!((done.sender, done.updated), (Some(erin), 1));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A row whose partition column is null is in the partition named by the empty text (spec 7.6.2, 7.9): a grant
+    /// of that partition covers it, and a grant of another does not.
+    #[test]
+    fn a_null_partition_value_is_the_partition_named_by_the_empty_text() {
+        let path = std::env::temp_dir().join(format!("jazmin-shared-null-{}.jzm", std::process::id()));
+        let grant = |name: &str, rows: &[&str]| crate::writer::Grant {
+            key: test_key(name),
+            rows: crate::writer::Granted::Named(rows.iter().map(|row| (*row).to_owned()).collect()),
+            columns: crate::writer::Granted::All,
+            ..crate::writer::Grant::default()
+        };
+        let options = WriteOptions {
+            key: Some(test_key("key")),
+            package: Some(crate::writer::Package {
+                edit: Some(crate::writer::EditSettings {
+                    key: vec!["ack".into()],
+                    columns: vec!["ackAction".into()],
+                    ..crate::writer::EditSettings::default()
+                }),
+                ..crate::writer::Package::default()
+            }),
+            access: Some(crate::writer::Access {
+                partition_by: Some("ward".into()),
+                grants: vec![grant("bob", &[""]), grant("sally", &["W1"])],
+                ..crate::writer::Access::default()
+            }),
+            ..WriteOptions::default()
+        };
+        let columns = vec![
+            column("ack", false, Type::String),
+            column("ward", true, Type::String),
+            column("ackAction", true, Type::String),
+            column("ackNote", true, Type::String),
+        ];
+        let mut writer = Writer::new(std::fs::File::create(&path).unwrap(), columns, &options).unwrap();
+        writer.write_row(vec![text("A-1"), Value::Null, Value::Null, Value::Null]).unwrap();
+        writer.write_row(vec![text("A-2"), text("W1"), Value::Null, Value::Null]).unwrap();
+        writer.finish().unwrap();
+        // `sent` gives what the sender saw of ward as `shared_acks` has it: A-1 in W1, which this file does not
+        // have, so the change sets ackAction alone, which is checked against what was seen of it.
+        let update = |name: &str| sent(&path, name, None, &[("update", &["ackAction"], "A-1", [None, Some("seen"), None])]);
+        let done = apply_changes(&path, &update("sally"), &owner_options()).unwrap();
+        assert_eq!(
+            done.refused,
+            [refusal("update", "A-1", "the row is in partition '', which this sender isn't granted")]
+        );
+        let done = apply_changes(&path, &update("bob"), &owner_options()).unwrap();
+        assert_eq!((done.updated, done.refused.len()), (1, 0));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// What a grant covers (spec 7.6.5, 7.6.8, 7.9.1): the columns of the groups in `columns` and `maskedColumns`,
+    /// every column with `"*"` or `allColumns`; a limit that can't be read, or is missing in a file with limits,
+    /// allows nothing.
+    #[test]
+    fn a_grant_is_read_for_the_table_the_document_edits() {
+        let path = std::env::temp_dir().join(format!("jazmin-shared-grant-{}.jzm", std::process::id()));
+        shared_acks(&path);
+        let owner = Reader::open_path_with(&path, &OpenOptions::key(test_key("key"))).unwrap();
+        let table = owner.table(None).unwrap();
+        let read = |grant: &str, limits: bool| sender_grant(&Json::parse(grant).unwrap(), "id".into(), &table, limits);
+        let covered = |grant: &str| -> Option<Vec<String>> {
+            read(grant, false).covered.map(|covered| {
+                let mut names: Vec<String> = covered.into_iter().collect();
+                names.sort();
+                names
+            })
+        };
+        let all = ["ack", "ackAction", "ackNote", "ward"].map(String::from).to_vec();
+        assert_eq!(covered(r#"{"columns": ["*"]}"#), Some(all[..2].iter().chain(&all[3..]).cloned().collect()));
+        assert_eq!(covered(r#"{"columns": ["notes"]}"#), Some(vec!["ackNote".to_owned()]));
+        assert_eq!(covered(r#"{"columns": ["*"], "maskedColumns": ["notes"]}"#), Some(all.clone()));
+        assert_eq!(covered(r#"{"columns": ["*"], "allColumns": true}"#), None);
+        assert_eq!(covered(r#"{"columns": "*"}"#), None);
+        let grant = read(r#"{"rows": ["W1", "W2"]}"#, false);
+        assert_eq!((grant.partition_by, grant.own.map(|own| own.len())), (Some(1), Some(2)));
+        assert_eq!(read(r#"{"rows": "*"}"#, false).own, None);
+        assert!(matches!(read("{}", false).limit, Limit::Read(None)));
+        assert!(matches!(read("{}", true).limit, Limit::Lost));
+        assert!(matches!(read(r#"{"edit": 5}"#, true).limit, Limit::Unreadable));
+        assert!(matches!(read(r#"{"edit": {"columns": [1]}}"#, false).limit, Limit::Unreadable));
+        assert!(matches!(
+            read(r#"{"edit": {"add": false}}"#, true).limit,
+            Limit::Read(Some((None, Some(false), None)))
+        ));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// An added row without its partition column goes into the grant's partition only when the grant has one and the
+    /// column is text (spec 7.9): with two partitions, or an int column, it is refused.
+    #[test]
+    fn an_added_row_takes_the_grants_partition_only_when_there_is_one_to_take() {
+        let path = std::env::temp_dir().join(format!("jazmin-shared-add-{}.jzm", std::process::id()));
+        for ward_type in [Type::String, Type::Int] {
+            let grant = |name: &str, rows: &[&str]| crate::writer::Grant {
+                key: test_key(name),
+                rows: crate::writer::Granted::Named(rows.iter().map(|row| (*row).to_owned()).collect()),
+                columns: crate::writer::Granted::All,
+                ..crate::writer::Grant::default()
+            };
+            let options = WriteOptions {
+                key: Some(test_key("key")),
+                package: Some(crate::writer::Package {
+                    edit: Some(crate::writer::EditSettings {
+                        key: vec!["ack".into()],
+                        columns: vec!["ackAction".into()],
+                        add: Some(true),
+                        ..crate::writer::EditSettings::default()
+                    }),
+                    ..crate::writer::Package::default()
+                }),
+                access: Some(crate::writer::Access {
+                    partition_by: Some("ward".into()),
+                    grants: vec![grant("bob", &["1"]), grant("sally", &["1", "2"])],
+                    ..crate::writer::Access::default()
+                }),
+                ..WriteOptions::default()
+            };
+            let columns = vec![
+                column("ack", false, Type::String),
+                column("ward", false, ward_type),
+                column("ackAction", true, Type::String),
+                column("ackNote", true, Type::String),
+            ];
+            let ward = |n: i64| if ward_type == Type::Int { Value::Int(n) } else { text(&n.to_string()) };
+            let mut writer = Writer::new(std::fs::File::create(&path).unwrap(), columns, &options).unwrap();
+            writer.write_row(vec![text("A-1"), ward(1), Value::Null, Value::Null]).unwrap();
+            writer.write_row(vec![text("A-2"), ward(2), Value::Null, Value::Null]).unwrap();
+            writer.finish().unwrap();
+            let add = |name: &str| sent(&path, name, None, &[("add", &["ackAction"], "A-5", [None, Some("new"), None])]);
+            let done = apply_changes(&path, &add("sally"), &owner_options()).unwrap();
+            assert_eq!(
+                done.refused,
+                [refusal("add", "A-5", "an added row must name its partition (ward)")],
+                "{ward_type:?}"
+            );
+            let done = apply_changes(&path, &add("bob"), &owner_options()).unwrap();
+            if ward_type == Type::String {
+                assert_eq!((done.added, done.refused.len()), (1, 0));
+                let owner = Reader::open_path_with(&path, &OpenOptions::key(test_key("key"))).unwrap();
+                let rows = owner.table(None).unwrap().rows(&Query::default()).unwrap().rows;
+                assert!(rows.contains(&vec![text("A-5"), text("1"), text("new"), Value::Null]));
+            } else {
+                assert_eq!(
+                    done.refused,
+                    [refusal("add", "A-5", "an added row must name its partition (ward)")],
+                    "{ward_type:?}"
+                );
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    fn text_of(value: &Value) -> String {
+        match value {
+            Value::String(text) => text.clone(),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

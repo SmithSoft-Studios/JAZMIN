@@ -1836,7 +1836,33 @@ Applying a change file:
   cover. The partitions and column groups are those of the table `edit`
   names, which may differ from another table's in the same file. An added row
   without the partition column goes into the grant's partition when the grant
-  has exactly one, and is refused otherwise.
+  has exactly one, and is refused otherwise. In detail:
+  - **The sender:** a grant in the owner directory (7.6.5); a key without
+    one there is revoked. Software MAY be told the sender's key id by the
+    service that received the file, and then tries only that grant's
+    submission key; otherwise it tries each grant's.
+  - **Expiry:** a grant with `expires` takes a change file only if the file
+    was received at or before that moment, and written at or before it. The
+    time written is the change file's `modified`, or its `created` when it
+    has none (6.1); the time received is the receiving software's, as it
+    knew it when the file arrived. An `expires` that isn't a date allows
+    nothing.
+  - **A row's partition** is named as 7.6.2 says, by the partition column's
+    value: its text, the decimal digits of an `int`, and the empty string
+    for null. A grant's `rows` (7.6.5) are such names, or `"*"` for every
+    partition.
+  - **Partitions checked:** a change to a row that exists is refused when the
+    row's partition, as the file has it now, isn't granted. An update or add
+    that sets the partition column is refused when the partition it names
+    isn't granted, so a row can't be moved out of the grant's partitions, nor
+    into another's.
+  - **An added row without the partition column:** with a grant of exactly
+    one partition and a `string` partition column, the column takes that
+    partition's name. Otherwise, a grant of every partition included, the
+    row is refused: a partition name is not turned into an `int`.
+  - **Columns covered:** those of the column groups the grant names in
+    `columns` and `maskedColumns`, or every column when `columns` is
+    `"*"` or `allColumns` is true (7.6.8).
 - MUST refuse changes `edit` doesn't allow (an operation, a column), or that
   the sender's limit doesn't allow (7.9.1), and added rows that would leave a
   column that can't be empty empty.
@@ -2683,6 +2709,18 @@ indexes, embedded files) written by both reference implementations.
   the settings, or, when appending, without the limits, which later releases
   then treat as keys that may send nothing. Files without limits are
   unchanged.
+- **Since format 1.0, a clarification (7.9), found by building the Rust
+  core's applier:** how a shared file's change file is checked: the sender
+  among the owner directory's grants, optionally named by its key id; expiry
+  against the change file's `modified` (or `created`) and the time it
+  arrived, both at or before `expires`; a row's partition named as 7.6.2
+  says (the empty string for null); the partition of a row that exists and
+  the one an update or add names, both checked; an added row without its
+  partition column filled only for a grant of one partition and a `string`
+  column; the columns of `maskedColumns` and `allColumns` covered. The
+  JavaScript and .NET libraries name a null partition value `"null"` and
+  `"\u0000"` when they apply change files, so a grant of that partition
+  does not cover its rows there yet. No file changes.
 - **Since format 1.0, a clarification (6.7):** the Unicode version of the
   `nocase` order is the implementation's, and an order of text holding code
   points assigned since an older version is the order of the version that

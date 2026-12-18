@@ -2906,10 +2906,16 @@ fn key_dict<'py>(py: Python<'py>, convert: &Convert, plain: &Column, key: Vec<(S
 /// as `conflicts` (`{"op", "key", "kind": "changed" | "exists" | "missing"}`, and for `changed` the `columns`,
 /// each `{"name", "before", "wanted", "now"}`); `overwrite` applies them too. Changes the document does not allow
 /// are `refused` (`{"op", "key", "reason"}`). `dry_run` writes nothing. The changed rows are appended (spec 11.2).
-/// The file's key or password opens the change file too. Not yet: files shared with access keys, and, in a sorted
-/// table, changes to rows that do not sort at its end (refused: nothing is written).
+/// The file's key or password opens the change file too.
+///
+/// A file shared with access keys takes its change files with its owner key (spec 7.8, 7.9): the sender is the grant
+/// whose submission key opens the change file (`key_id`, its access key id in hexadecimal, names it when the
+/// service that received the file knows it), and its changes are refused outside its partitions, its column groups
+/// and its limit. A grant that expires takes a change file written and received (`received_at`, a `datetime` with
+/// a time zone: now when not given) at or before it expires. Not yet: in a sorted table, changes to rows that do not
+/// sort at its end (refused: nothing is written).
 #[pyfunction]
-#[pyo3(signature = (file, change, *, key=None, password=None, overwrite=false, dry_run=false))]
+#[pyo3(signature = (file, change, *, key=None, password=None, overwrite=false, dry_run=false, key_id=None, received_at=None))]
 #[allow(clippy::too_many_arguments)]
 fn apply_changes<'py>(
     py: Python<'py>,
@@ -2919,10 +2925,13 @@ fn apply_changes<'py>(
     password: Option<String>,
     overwrite: bool,
     dry_run: bool,
+    key_id: Option<String>,
+    received_at: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let path: PathBuf = file
         .extract()
         .map_err(|_| PyTypeError::new_err("apply_changes takes the path of a file (str or os.PathLike)"))?;
+    let received_at = received_at.map(|moment| moment_of(&moment, "received_at")).transpose()?;
     let change: Vec<u8> = if let Ok(bytes) = change.cast::<PyBytes>() {
         bytes.as_bytes().to_vec()
     } else if let Ok(bytes) = change.cast::<PyByteArray>() {
@@ -2935,6 +2944,8 @@ fn apply_changes<'py>(
         password: password.clone(),
         overwrite,
         dry_run,
+        key_id,
+        received_at,
     };
     let done = py.detach(|| core::apply_changes(&path, &change, &options)).map_err(raise)?;
     // Values of columns that hold lists or objects need their columns to be read: the file's, when a conflict has one.
