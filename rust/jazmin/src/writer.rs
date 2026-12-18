@@ -72,7 +72,9 @@ pub enum Codec {
 pub struct WriteOptions {
     /// The most rows of a chunk. A filter reads whole chunks, and a reader holds one in memory.
     pub chunk_rows: usize,
-    /// A chunk is also ended when its values are about this many bytes.
+    /// A chunk is also ended when its values are about this many bytes, text counted by its UTF-16 units and the rest
+    /// by about what it takes, as the JavaScript and .NET writers count them, so that the three end chunks at the same
+    /// rows.
     pub chunk_bytes: usize,
     pub codec: Codec,
     /// The effort of compression, 0 to 10.
@@ -1803,9 +1805,19 @@ fn partition_name(value: &Value) -> String {
     }
 }
 
-/// About the bytes a value takes, as the JavaScript and .NET writers count them for `regroup`: text by its UTF-16
-/// units, as their strings have them, so that all three hold back and write out the same rows. (`Buffer::add` counts
-/// text by its UTF-8 bytes for `chunk_bytes`: the same for ASCII.)
+/// The length of text in UTF-16 units, as the JavaScript and .NET writers count it for `chunk_bytes` and `regroup`
+/// (their strings are of UTF-16 units), so that the three end chunks at the same rows: its bytes when it is ASCII.
+fn utf16_units(text: &str) -> usize {
+    // A character is one unit, and one of four UTF-8 bytes two: the characters (the standard library counts them many
+    // bytes at a time), and once more each lead byte of four (0xF0 and above, which ASCII text never has).
+    if text.is_ascii() {
+        return text.len();
+    }
+    text.chars().count() + text.bytes().filter(|byte| *byte >= 0xf0).count()
+}
+
+/// About the bytes a value takes, as `Buffer::add` counts them for `chunk_bytes`, and the JavaScript and .NET writers
+/// for `regroup`.
 fn estimate(value: &Value) -> usize {
     match value {
         Value::Null => 0,
@@ -1814,8 +1826,8 @@ fn estimate(value: &Value) -> usize {
         Value::Bool(_) => 1,
         Value::Int(_) | Value::DateTime(_) => 5,
         Value::Float(_) => 8,
-        Value::String(text) | Value::Decimal(text) => text.encode_utf16().count() + 1,
-        Value::Json(json) => json.to_string().encode_utf16().count() + 1,
+        Value::String(text) | Value::Decimal(text) => utf16_units(text) + 1,
+        Value::Json(json) => utf16_units(&json.to_string()) + 1,
         Value::Binary(bytes) => bytes.len() + 2,
     }
 }
@@ -2140,7 +2152,7 @@ impl Buffer {
                     }
                     bounds => *bounds = Bounds::Text(v.clone(), v.clone()),
                 }
-                let size = v.len() + 1;
+                let size = utf16_units(&v) + 1;
                 values.push(v);
                 size
             }
@@ -2161,7 +2173,7 @@ impl Buffer {
             }
             (Value::Json(v), Values::Text(values)) => {
                 let text = v.to_string();
-                let size = text.len() + 1;
+                let size = utf16_units(&text) + 1;
                 values.push(text);
                 size
             }
@@ -4742,6 +4754,43 @@ fn type_id(column_type: Type) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `chunk_bytes` counts text by its UTF-16 units, as the JavaScript and .NET writers count it, so that the three
+    /// end chunks at the same rows: these 100 rows make 9 chunks in the JavaScript writer (`chunkBytes: 1000`), where
+    /// counting UTF-8 bytes made more.
+    #[test]
+    fn chunk_bytes_counts_text_as_the_other_writers_do() {
+        let column = |name: &str, column_type: Type| Column {
+            name: name.into(),
+            column_type,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        };
+        let columns = vec![column("id", Type::Int), column("text", Type::String), column("extra", Type::Json)];
+        let options = WriteOptions {
+            chunk_bytes: 1000,
+            codec: Codec::None,
+            ..WriteOptions::default()
+        };
+        let mut writer = Writer::new(Vec::new(), columns, &options).unwrap();
+        for i in 0..100 {
+            let text = match i % 3 {
+                0 => "é".repeat(100),
+                1 => "漢".repeat(50) + "😀",
+                _ => "plain text".to_owned(),
+            };
+            let extra = Json::parse(&format!(r#"{{"note":"{}"}}"#, "ü".repeat(20))).unwrap();
+            writer.write_row(vec![Value::Int(i), Value::String(text), Value::Json(extra)]).unwrap();
+        }
+        let chunks = writer.chunks.len() + usize::from(writer.chunk_rows > 0);
+        assert_eq!(chunks, 9);
+        for text in ["", "plain", "é", "漢字", "😀", "a😀é漢\u{10ffff}\u{7f}\u{80}\u{7ff}\u{800}\u{ffff}\u{10000}"] {
+            assert_eq!(utf16_units(text), text.encode_utf16().count(), "{text}");
+        }
+    }
 
     /// `regroup`'s order, as js/src/writer.js makes it: rows held by partition, a partition written once it holds
     /// `chunk_rows` rows or `chunk_bytes`; at a limit, the partitions holding the most (the first held first of
