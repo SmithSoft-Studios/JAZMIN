@@ -247,3 +247,15 @@ with tempfile.TemporaryDirectory() as folder:
     print("   ", done)
     with jazmin.open(Path(folder) / "payments.jzm") as appended:
         print("   rows now:", [(row["id"], row["name"], row["paid"]) for row in appended])
+
+    print("19. Change a document's rows through a change file: made as its viewer makes one, then applied")
+    claims = Path(folder) / "claims.jzm"
+    jazmin.write(claims, [{"name": "claim", "type": "string", "nullable": False}, {"name": "status", "type": "string"}],
+                 [("C-1", "open"), ("C-2", "open")],
+                 package={"edit": {"key": ["claim"], "columns": ["status"], "add": True, "delete": True}})
+    with jazmin.open(claims) as document:
+        change = jazmin.write_changes(document, {"update": [{"claim": "C-1", "status": "paid"}],
+                                                 "add": [{"claim": "C-3", "status": "new"}]})
+    print("   change file of", len(change), "bytes; applied:", jazmin.apply_changes(claims, change))
+    with jazmin.open(claims) as changed:
+        print("   rows now:", sorted((row["claim"], row["status"]) for row in changed))

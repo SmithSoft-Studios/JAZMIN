@@ -369,11 +369,10 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   "delete": False}`, and `table` when it is not the first; the key's columns are string, int, decimal, datetime or
   bool columns, and with `add` every column that can't be empty is set by a change. `masks` is how viewers show
   masked columns' revealed values, by column: `{"card": {"reveal": "value", "seconds": 30, "whenHidden": True,
-  "idleSeconds": 120, "export": False}}` (seconds from 0 to 86400). Change files themselves are not written or
-  applied by this version yet. With a key or a password nothing
+  "idleSeconds": 120, "export": False}}` (seconds from 0 to 86400). Changes come back as change files
+  ([Change files](#change-files)). With a key or a password nothing
   of a stored file or of its path is in the clear. A file given as `file=` is read twice, and must not change
-  meanwhile; `content` is held in memory by you, so give large files as `file=`. Not yet (TASKS H-47):
-  what a document may change (`edit`). In a file shared with access keys a stored file or a saved shape in
+  meanwhile; `content` is held in memory by you, so give large files as `file=`. In a file shared with access keys a stored file or a saved shape in
   the group `"*"` (none given) is for every key, one in a group named as a partition for the keys granted it,
   and a grant's `"files"` gives its key other groups (`"*"` for all).
   Measured, a file of 300 MB of random bytes, five runs: from disk in 4.7 to 6.1 s with 12.6 to 13.3 MB of
@@ -481,6 +480,38 @@ done = jazmin.append(
 Measured (in Docker on one machine, the package copied into the container, a new process each): 200,000 rows of
 9 columns, 1,000 rows inserted, 1,000 upserted by id and the 33,167 rows of NA deleted, all made in Python: 73 to
 78 ms, with 20.0 to 20.2 MB of memory. The same append from Rust in the same session: 59 to 64 ms.
+
+### Change files
+
+A document whose package has `edit` takes changes to its rows as change files (spec 7.9), as the JavaScript
+library's `writeChanges` and `applyChanges` make and apply them (not in a release yet):
+
+```python
+with jazmin.open("claims.jzm") as document:
+    change = jazmin.write_changes(document, {
+        "update": [{"claim": "C-1", "status": "paid"}],   # the key and the columns that change
+        "add": [{"claim": "C-9", "status": "new"}],       # the key and the columns it sets
+        "delete": [{"claim": "C-2"}],                     # the key alone
+    })                                                    # bytes, to send
+done = jazmin.apply_changes("claims.jzm", change)
+# {'sender': None, 'file_changed': False, 'updated': 1, 'added': 1, 'deleted': 1, 'conflicts': [], 'refused': []}
+```
+
+- `write_changes` checks what the sender can (the columns the document lets change, one change per row, rows
+  that are there or, to add, are not, the values' types), and records the values the sender saw. A file with a
+  key or a password gives it (`key=`, `password=`), and the change file is sealed with it.
+- `apply_changes` checks every change again against the document's settings as they are now. A change to a row
+  that changed since the sender's copy, an added key that is there and a row that is gone are held as
+  `conflicts` (`{"op", "key", "kind": "changed" | "exists" | "missing"}`, and for `changed` the `columns` with
+  the values `before`, `wanted` and `now`); `overwrite=True` applies them too. A change the document does not
+  allow is `refused` (`{"op", "key", "reason"}`). `dry_run=True` writes nothing. The changed rows are appended.
+- Not yet: files shared with access keys, and, in a sorted table, changes to rows that do not sort at its end
+  (both refused, with nothing written: TASKS H-50).
+
+Measured (in Docker on one machine, the package copied into the container, a new process each, five runs): a
+document of 200,000 rows with a sorted index on its key, 1,000 rows updated, 100 added and 100 deleted. The change
+file is made in 60 to 63 ms and applied in 86 to 97 ms (one first run took 571 ms), with 19.7 to 20.0 MB of memory.
+From Rust in the same session: made in 31 to 33 ms, applied in 73 to 102 ms.
 
 ### Errors
 

@@ -30,6 +30,7 @@ from ._core import (
     Writer,
     __version__,
     append,
+    apply_changes,
     generate_access_key,
     generate_file_unlock_token,
     generate_key,
@@ -37,6 +38,7 @@ from ._core import (
     open,
     update,
     write,
+    write_changes,
 )
 
 __all__ = [
@@ -53,6 +55,7 @@ __all__ = [
     "Writer",
     "__version__",
     "append",
+    "apply_changes",
     "generate_access_key",
     "generate_file_unlock_token",
     "generate_key",
@@ -60,4 +63,5 @@ __all__ = [
     "open",
     "update",
     "write",
+    "write_changes",
 ]

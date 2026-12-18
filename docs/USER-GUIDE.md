@@ -6466,7 +6466,27 @@ done = jazmin.append("people.jzm",
   is held while it works. If anything fails, the file is as it was.
 - Not yet: files shared with access keys, and new columns. Use the JavaScript or .NET library for those.
 
-### 27.10 Good to know
+### 27.10 Change files
+
+Not in a release yet. A document whose package has `edit` (section 27.7) takes changes to its rows as change
+files, as `writeChanges` and `applyChanges` make and apply them in JavaScript (section 19.5), and a change file
+one library makes, another applies:
+
+```python
+with jazmin.open("claims.jzm") as document:
+    change = jazmin.write_changes(document, {"update": [{"claim": "C-1", "status": "paid"}],
+                                             "delete": [{"claim": "C-2"}]})
+done = jazmin.apply_changes("claims.jzm", change)
+# {'sender': None, 'file_changed': False, 'updated': 1, 'added': 0, 'deleted': 1, 'conflicts': [], 'refused': []}
+```
+
+- The names are JavaScript's in Python's spelling: `file_changed`, `dry_run`. Conflicts and refusals are dicts,
+  with the key as a dict by column.
+- A file with a key or a password gives it, to `write_changes` and to `apply_changes`.
+- Not yet: files shared with access keys, and, in a sorted table, changes to rows that do not sort at its end.
+  Use the JavaScript or .NET library for those.
+
+### 27.11 Good to know
 
 - **Threads:** one reader can be used from several threads; reading does not hold Python's lock. A writer is for
   one thread at a time.

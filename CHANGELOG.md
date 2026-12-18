@@ -7,6 +7,12 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Python package: change files** (#337; spec 7.9). `jazmin.write_changes(reader, {"update": [...], "add": [...],
+  "delete": [...]})` makes a change file (bytes) for a document whose package has `edit`, and
+  `jazmin.apply_changes(path, change, overwrite=, dry_run=)` applies one, giving `file_changed`, the counts, the
+  conflicts held and the changes refused, as the JavaScript library's `writeChanges` and `applyChanges` do. The
+  tests apply the JavaScript, .NET and Rust change files. Not yet: files shared with access keys (TASKS H-50).
+  Quickstart step 19.
 - **Rust core: change files** (#337; spec 7.9). `write_changes` makes a change file for a document whose package has
   `edit` (rows updated, added and deleted, each with the values the sender saw), sealed with the file's key or
   password; `apply_changes` applies one, checking every change again against the document's settings as they are
