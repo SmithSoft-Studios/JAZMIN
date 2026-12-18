@@ -66,13 +66,17 @@ pub(crate) fn base64_text(bytes: &[u8]) -> String {
 /// A new master key as text (spec 7.2): 32 random bytes and the checksum that shows a mistyped key, `jzk1-...`.
 /// Whoever has this text reads the files written with it: keep it as a password is kept.
 pub fn generate_key() -> Result<String> {
-    let key = Secret::new(crypto::random_bytes::<KEY_SIZE>()?);
+    Ok(key_text(&Secret::new(crypto::random_bytes::<KEY_SIZE>()?)))
+}
+
+/// A master key as text, `jzk1-...`: the key and its checksum.
+pub(crate) fn key_text(key: &Secret) -> String {
     let mut raw = [0u8; KEY_SIZE + CHECKSUM_SIZE];
     raw[..KEY_SIZE].copy_from_slice(key.bytes());
     raw[KEY_SIZE..].copy_from_slice(&crypto::sha256(&[key.bytes()])[..CHECKSUM_SIZE]);
     let text = format!("{KEY_PREFIX}{}", base64_text(&raw));
     raw.fill(0);
-    Ok(text)
+    text
 }
 
 /// A new unlock token as text (spec 7.7): 32 random bytes, the share of an online grant, and the checksum that

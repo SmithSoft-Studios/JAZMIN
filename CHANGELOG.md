@@ -7,6 +7,12 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Rust core and Python: change files sent with an access key** (#337; spec 7.8, 7.9.1). In a file shared with
+  access keys, `write_changes` on the file opened with an access key seals the change file with that key's
+  submission key, names the key as its sender, and refuses what the key's limit doesn't allow (columns, adding,
+  deleting); a key whose limit was lost sends nothing, and the owner is told to change the file directly. New
+  fixture `edit-limits/rust-edit-limits-sent.jzm`, which the JavaScript and .NET tests apply. Applying change files
+  to a shared file is not in the core yet (TASKS H-50).
 - **Python package: change files** (#337; spec 7.9). `jazmin.write_changes(reader, {"update": [...], "add": [...],
   "delete": [...]})` makes a change file (bytes) for a document whose package has `edit`, and
   `jazmin.apply_changes(path, change, overwrite=, dry_run=)` applies one, giving `file_changed`, the counts, the

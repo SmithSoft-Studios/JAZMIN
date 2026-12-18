@@ -404,6 +404,22 @@ for (const writer of ['js', 'dotnet']) {
   });
 }
 
+// A change file the Rust core made with bob's access key, sealed with his submission key (spec 7.8): applied by the owner.
+test('interop: rust-edit-limits-sent.jzm, bob\'s changes made by the Rust core, applies to js-edit-limits.jzm', () => {
+  const copy = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-edit-limits-')), 'acks.jzm');
+  fs.copyFileSync(path.join(limitsDir, 'js-edit-limits.jzm'), copy);
+  const bob = open(copy, { key: keys.bob, accessState: false });
+  const bobId = bob.access.keyId;
+  bob.close();
+  const change = fs.readFileSync(path.join(limitsDir, 'rust-edit-limits-sent.jzm'));
+  const result = applyChanges(copy, change, { key: keys.key });
+  assert.deepEqual(result, { sender: bobId, fileChanged: false, updated: 1, added: 1, deleted: 1, conflicts: [], refused: [] });
+  const r = open(copy, { key: keys.key });
+  const rows = Object.fromEntries([...r.rows()].map((row) => [row.ack, [row.ward, row.ackAction, row.ackNote]]));
+  r.close();
+  assert.deepEqual(rows, { 'A-1': ['W1', 'acknowledged', 'seen'], 'A-3': ['W2', null, null], 'A-9': ['W2', null, 'from the ward'] });
+});
+
 // Embedded files written by the browser writer: the same files; browsers write no package settings.
 test('interop: browser-files-key.jzm opened with the owner key shows its files', () => {
   const reader = open(path.join(dir, 'browser-files-key.jzm'), { key: keys.key });
