@@ -522,8 +522,8 @@ public class InteropTests
 
     private static JazminEditSettings EditSettingsFrom(JsonNode? node) => Changes.EditFrom(node)!;
 
-    /// <summary>Reads each key's limit, applies the limited key's change file, and the lost file's refusals.</summary>
-    private static void AssertLimits(string file, string changeFile, string lostFile)
+    /// <summary>Reads each key's limit, applies the limited key's change file, and the lost file's refusals (when there is one).</summary>
+    private static void AssertLimits(string file, string changeFile, string? lostFile)
     {
         var owner = JazminKey.Parse((string)Keys["key"]!);
         using (var asOwner = JazminReader.Open(file, new JazminReadOptions { Key = owner }))
@@ -554,6 +554,7 @@ public class InteropTests
             foreach (var (ack, expected) in applied["after"]!.AsObject())
                 Assert.Equal(((string?)expected!["ackAction"], (string?)expected["ackNote"]), ((string?)rows[ack]["ackAction"], (string?)rows[ack]["ackNote"]));
         }
+        if (lostFile is null) return;
         var lost = Path.Combine(Path.GetDirectoryName(copy)!, "lost.jzm");
         File.Copy(lostFile, lost);
         var lostKey = (string)Limits["lost"]!["key"]!;
@@ -582,6 +583,14 @@ public class InteropTests
         var rows = after.Rows().ToDictionary(row => (string)row["ack"]!, row => $"{row["ward"]}|{row["ackAction"]}|{row["ackNote"]}");
         Assert.Equal(new Dictionary<string, string> { ["A-1"] = "W1|acknowledged|seen", ["A-3"] = "W2||", ["A-9"] = "W2||from the ward" }, rows);
     }
+
+    /// <summary>
+    /// The limits the Rust core wrote (rust-edit-limits.jzm), with the JavaScript library's change file for sally, which
+    /// the same keys open. The core writes no file whose limits were lost: that is what older releases' appends leave.
+    /// </summary>
+    [Fact]
+    public void ReadsLimitsPerKeyWrittenByTheRustCore() => AssertLimits(
+        Path.Combine(LimitsDir, "rust-edit-limits.jzm"), Path.Combine(LimitsDir, "js-edit-limits-changes.jzm"), null);
 
     [Fact]
     public void ReadsLimitsPerKeyWrittenByJavaScript() => AssertLimits(

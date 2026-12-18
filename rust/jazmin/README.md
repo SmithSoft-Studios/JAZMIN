@@ -511,7 +511,9 @@ writer.add_file_from(&logo, &mut std::fs::File::open("logo.png")?)?;
 
   They are checked as the JavaScript writer checks them. Changes come back as change files ([Change
   files](#change-files)).
-- Not yet (TASKS H-47): limits per key (`editByKey`, spec 7.9.1), and a page of a file group's own.
+- In a file shared with access keys, a grant's `edit` limits what its key may send back ([Change
+  files](#change-files), "Limits per key").
+- Not yet (TASKS H-47): a page of a file group's own.
 
 **Saved export shapes** (spec 6.8, 10.4): a file may keep export shapes by name, for viewers and tools to offer
 and for `Reader::saved_shape_json` and `saved_shape_xml` to run.
@@ -734,6 +736,30 @@ file is sealed with that key's submission key (spec 7.8), names it as the sender
 it send (spec 7.9.1: columns, adding and deleting rows); a key whose limit was lost sends nothing, and the owner
 changes the file directly. `edit-limits/rust-edit-limits-sent.jzm` is one the core made with bob's key; the
 JavaScript and .NET tests apply it with the owner key.
+
+**Limits per key** (spec 7.9.1). A grant's `edit` narrows what its key may send back: the columns it may set, and
+whether it may add or delete rows. A limit can only narrow: one that names a column the document doesn't let change,
+or one outside the grant's column groups, or allows adding or deleting where the document doesn't, is refused.
+
+```rust
+use jazmin::{EditLimit, Grant, Granted};
+
+let notes_only = Grant {
+    key: ipc_key,
+    rows: Granted::All,
+    edit: Some(EditLimit { columns: Some(vec!["ackNote".into()]), add: Some(false), delete: Some(false) }),
+    ..Grant::default()
+};
+```
+
+When a limit narrows something, the writer stores the document's settings as `package.editByKey` (a reader gives
+them as `edit`), writes every grant's limit in the owner directory and in its key's slot (`{}` for a grant without
+one), and names the writer feature `edit-limits`, so that releases that don't know limits apply no change file.
+Limits that narrow nothing are not written. With no `package.edit`, a limit that says anything is kept.
+`edit-limits/rust-edit-limits.jzm` is `edit-limits/edit-limits.json`'s file written by the core
+(`JAZMIN_WRITE_FIXTURES=1 cargo test --test changes`); the JavaScript and .NET tests read it and apply the
+JavaScript library's change file to it. An append keeps the limits as they are; `update` refuses a file with them
+(writer feature `edit-limits`), as it does other features it does not keep (TASKS H-48).
 
 The owner applies them with `apply_changes` and the owner key (spec 7.9): the sender is the grant whose submission
 key opens the change file, tried on its header alone (`ApplyOptions::key_id` names it when the service that

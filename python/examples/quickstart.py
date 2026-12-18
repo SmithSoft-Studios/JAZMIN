@@ -285,3 +285,18 @@ with tempfile.TemporaryDirectory() as folder:
         change = jazmin.write_changes(hers, {"update": [{"claim": "C-1", "status": "paid"}]})
     done = jazmin.apply_changes(ward_claims, change, key=owner)
     print("   shared: applied", done["updated"], "change sent by key", done["sender"], "; refused:", done["refused"])
+    # Limits per key (spec 7.9.1): the document lets keys set status and note; Sipho's grant narrows that to note.
+    limited = Path(folder) / "limited-claims.jzm"
+    jazmin.write(limited, [{"name": "claim", "type": "string", "nullable": False}, {"name": "ward", "type": "string", "nullable": False},
+                           {"name": "status", "type": "string"}, {"name": "note", "type": "string"}],
+                 [("C-1", "W1", "open", None)], key=owner,
+                 access={"partition_by": "ward", "grants": [{"key": thandi, "rows": "*"},
+                                                            {"key": sipho, "rows": "*", "edit": {"columns": ["note"], "add": False}}]},
+                 package={"edit": {"key": ["claim"], "columns": ["status", "note"]}})
+    with jazmin.open(limited, key=sipho) as his:
+        try:
+            jazmin.write_changes(his, {"update": [{"claim": "C-1", "status": "paid"}]})
+        except jazmin.JazminValidationError as refused:
+            print("   limited: Sipho's key may not set status:", refused)
+        change = jazmin.write_changes(his, {"update": [{"claim": "C-1", "note": "called the clinic"}]})
+    print("   limited: his note applied:", jazmin.apply_changes(limited, change, key=owner)["updated"])

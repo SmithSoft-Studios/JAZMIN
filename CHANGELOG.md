@@ -7,6 +7,13 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Rust core and Python: writing limits per key** (#337; spec 7.9.1). A grant's `edit` (`Grant::edit` with
+  `EditLimit`; Python `{"edit": {"columns": [...], "add": False, "delete": False}}`) narrows what its key may send
+  back. A limit that would widen the document's settings is refused. When a limit narrows something, the file keeps
+  the settings as `editByKey`, every grant's limit in the owner directory and its key slot, and the writer feature
+  `edit-limits`, as the JavaScript and .NET libraries write them. New fixture `edit-limits/rust-edit-limits.jzm`,
+  which the JavaScript and .NET tests read and apply the JavaScript library's change file to, and the conformance
+  suite's `package` cases read.
 - **Conformance suite: the `write` level** (#337; TASKS H-37). Fifteen cases that prove a writer: each gives the
   columns, rows and options to write (every type, nested columns, small chunks, no rows, metadata, indexes, several
   tables, a declared order with text that ignores case and reads numbers), then the reads that check the file, or
