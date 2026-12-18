@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::access::{self, AccessState, LastSeen};
@@ -1603,6 +1603,8 @@ pub struct Rows {
 /// A place in the rows a query selects: see [`Table::cursor`].
 #[derive(Debug)]
 pub struct Cursor {
+    /// The table that made it: its positions are that table's (`Table::id`).
+    table: u64,
     columns: Vec<Column>,
     /// The positions of the columns of a row, in the order asked for.
     selected: Vec<usize>,
@@ -1634,6 +1636,9 @@ impl Cursor {
 
 /// One table of an open file.
 pub struct Table {
+    /// This table's own number, given to its cursors: another table, even of the same name taken again (perhaps
+    /// before an unlock), has other columns in other places, and refuses them.
+    id: u64,
     inner: Arc<Inner>,
     index: usize,
     /// The columns the key can read, in the table's order, as the catalog holds them and as callers see them. A
@@ -1865,7 +1870,9 @@ impl Table {
             (true, owned) => owned.map(|t| t.indexes).unwrap_or_default(),
         };
         let sees_everything = inner.sees_everything();
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let mut table = Table {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
             inner,
             index,
             defs,
@@ -2675,6 +2682,7 @@ impl Table {
             }
         };
         Ok(Cursor {
+            table: self.id,
             columns: selected.iter().map(|p| self.columns[*p].clone()).collect(),
             selected,
             filter,
@@ -2702,6 +2710,11 @@ impl Table {
     /// Gives `each` the rows of the next chunk that has any to give, each with its id; a count, which selects no
     /// column, gives no ids. `false` after the last.
     fn step(&self, cursor: &mut Cursor, each: &mut impl FnMut(u64, Vec<Value>)) -> Result<bool> {
+        if cursor.table != self.id {
+            return Err(Error::Validation(
+                "This cursor was made by another table (or this table taken again): give it to the table that made it".into(),
+            ));
+        }
         let Cursor {
             selected,
             filter,

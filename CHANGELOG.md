@@ -610,11 +610,18 @@ its releases are under "Python package" headings.
   document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
   whole-file check. No file or library changes.
 ### Fixed
+<<<<<<< HEAD
 - **Python: a writer with a password makes its key once** (#337; TASKS H-44). `jazmin.Writer` and `jazmin.write`
   asked the core to check their options on a writer to nowhere, then made the real one, so a password was made into a
   key twice. The file is now opened first without being emptied, and emptied when the core first writes: the core is
   asked once, and a writer it refuses still leaves a file that was there as it was. `Writer()` with a password of
   600,000 rounds took 87–95 ms and takes 44–50 ms; with a key or none, about 0.9 ms and now under 0.1 ms.
+=======
+- **Rust core: a cursor given to a table that did not make it is refused** (#337; TASKS H-24). `Table::next_rows`
+  with another table's cursor, or one of the same table taken again (which may differ, before and after an unlock),
+  panicked on a column past the table's; it now gives a validation error. The Python package always reads a cursor
+  with its own table, so it was not affected.
+>>>>>>> origin/main
 - **JavaScript: an empty key or password given for a file with no key is refused when the file is opened.**
   `open` and `openAsync` given `password: ''` (or `key: ''`) read a file with no key, where a password that is
   not empty was refused (spec 7.5): the caller believes the file is protected. It is now `JazminKeyError` ("A key

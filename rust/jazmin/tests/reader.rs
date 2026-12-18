@@ -1867,3 +1867,25 @@ fn the_owner_finds_rows_through_the_chunk_map() {
         );
     }
 }
+
+/// A cursor goes with the table that made it (TASKS H-24): another table, or the same table taken again (which may
+/// differ, before and after an unlock), gives an error, not a panic.
+#[test]
+fn a_cursor_is_refused_by_a_table_that_did_not_make_it() {
+    let reader = Reader::open_path(fixture("js-tables.jzm")).unwrap();
+    let names: Vec<String> = reader.tables().iter().map(|name| (*name).to_owned()).collect();
+    assert!(names.len() >= 2, "{names:?}");
+    let first = reader.table(Some(&names[0])).unwrap();
+    let second = reader.table(Some(&names[1])).unwrap();
+    let again = reader.table(Some(&names[0])).unwrap();
+    for (made_by, used_with) in [(&first, &second), (&second, &first), (&first, &again)] {
+        let mut cursor = made_by.cursor(&Query::default()).unwrap();
+        assert!(
+            matches!(used_with.next_rows(&mut cursor), Err(Error::Validation(m)) if m.contains("another table")),
+            "a cursor of one table used with another"
+        );
+        // Its own table still reads it from the start.
+        let rows = made_by.next_rows(&mut cursor).unwrap().unwrap();
+        assert!(!rows.is_empty());
+    }
+}
