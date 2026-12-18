@@ -7,6 +7,171 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Conformance suite: the `write` level** (#337; TASKS H-37). Fifteen cases that prove a writer: each gives the
+  columns, rows and options to write (every type, nested columns, small chunks, no rows, metadata, indexes, several
+  tables, a declared order with text that ignores case and reads numbers), then the reads that check the file, or
+  the error a writer must refuse it with. The JavaScript, .NET, Rust core and Python tests each write every case
+  and read it back; with `JAZMIN_WRITTEN` set, they keep their files, and the JavaScript and .NET tests read every
+  other writer's. CI has the core write them and the JavaScript and .NET libraries read them. A `describe` now
+  also gives `sort`, the whole order, when a key compares text another way. See `spec/conformance/README.md`,
+  "Writing".
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 712 cases that any
+  implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
+  to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
+  operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (160
+  cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
+  expires, read at a given time, an online key with its unlock token, masked columns and their locks, and what does not open such a file) and the first part of `files` (225 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
+  sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
+  change.
+- **Files whose chunk map is wrong, and conformance cases for them** (TASKS H-31; spec 7.6.5). The owner's chunk
+  map of an access-controlled file says which partition holds each chunk, so that a lookup reads only those
+  partitions. Seven new fixtures, `spec/fixtures/chunk-map/*.jzm`, hold the rows of `js-many-partitions-access.jzm`
+  and a map that is wrong, one way each: chunks named in another partition, rows counted in another chunk, chunks
+  with their true rows and a wrong first row, a chunk too few, a chunk too many, a partition the table does not have, and a partition the map's section does
+  not list. They are signed and open as any file does (`js/scripts/make-chunk-map-fixtures.mjs` writes them
+  through an internal option of the JavaScript writer; `npm test` checks that each committed file still holds
+  its wrong map). 26 new cases at the level `shared` (698 in the suite, 151 at the level) read them with the
+  owner key, by another indexed column, by row number and whole, and with access keys, and expect what the file
+  with the right map gives. The JavaScript and .NET libraries, the Rust core and the Python package pass them
+  unchanged: all read every partition's chunk directory when the map is wrong. The spec now also says that a
+  partition the table does not have, or one the map's section does not list, counts as such a difference, and
+  that a wrong map is never an error and never changes what a query returns. No reader or file-format change.
+- **The conformance suite's level `signed`: publisher signatures** (#337; spec 6.9). 83 cases with a new operation,
+  `verify-publisher`, which gives a reader everything it holds (the roots it trusts, the time, a revocation list, an
+  online status answer, the file's key or password) and expects what it must conclude: the status and its reason, the
+  publisher, the document's code, the times, the co-signers, the facts. Every file of `spec/fixtures/publisher` gives
+  the answer of its `expected.json`, with no key and with each of its keys (35 cases); 11 cases give keys that do not
+  read the facts, 18 a revocation list, an online status answer or neither, and 19 other roots than the test root, or
+  none. The JavaScript and .NET libraries pass all 83 and agree on each; the Rust core and the Python package do not
+  verify publisher signatures yet and do not claim the level. No library or file-format change.
+- **CI: what the Rust core writes is read by the JavaScript and .NET libraries in the same run** (#337; TASKS
+  H-37). A new job has the core write its fixtures again (`rust-plain.jzm`, `rust-nested.jzm`,
+  `rust-tables.jzm`), checks that they were written, and runs the JavaScript and .NET interop tests and
+  conformance suite on the new files. Until now those libraries read the committed files only, so a mistake in
+  the writer that the core's own reader does not notice (the statistics of nested columns) showed when a
+  developer next wrote the fixtures. No change to any library.
+- **Shared vectors for the check of an export shape** ([spec/conformance/shape-check.json](spec/conformance/shape-check.json),
+  spec 10.4): 72 shapes, each accepted or refused at a named place. The JavaScript library, the browser reader, the
+  .NET library and the Rust core run them on every build (`shape-check.test.js`, `ShapeCheckTests`, the core's
+  unit test); they agree on every one, and their messages are the same word for word (a filter's wording apart, which is not compared).
+- **Spec: clarifications for export shapes** (10.4): a `$limit` is a whole number however it is written (`5`, `5.0`,
+  `0.5e1`), and `$filter` or `$xmlItem` given as `null` is as if not given. No file changes; .NET changed (see Fixed).
+- **Spec: a clarification for the XML of an export shape** (10.4): two exports of the same shape and rows have the
+  same elements, attributes and text; the whitespace between elements, the form of an empty element (`<a></a>` or
+  `<a/>`) and the way a character is escaped are not significant. The JavaScript and .NET libraries differ in all
+  three and always did. No file or library changes.
+- **Spec: a clarification for groups in export shapes** (10.4): in a `$groupBy` key a float that is not a number
+  (NaN) is a key of its own, as null is, and −0 and 0 are the same key. It is what the JavaScript and .NET
+  libraries and the Rust core do. No file or library changes.
+- **Spec: a clarification for saved export shapes** (6.8): a shape whose `table` the file does not have, or that
+  links to a table it does not have, is not listed, as a shape that uses a column the key cannot see. It is what
+  the JavaScript and .NET libraries do. No file or library changes.
+- **Spec: package settings that are not a JSON object are damage** (6.8), found by writing the Rust reader from the
+  document. The spec said the settings are "a JSON object as text" but not what a reader does with other valid
+  JSON (an array, a number, `null`). Now: asking for the settings is a format error and the whole-file check
+  fails, as for settings that repeat a name (#339); the file's rows still read. See "Fixed" for the libraries.
+- **Spec: clarifications for time-limited access** (7.7), found the same way: the record of a key's last use (its
+  name, its MAC, a record that cannot be read, when it is written, where it is kept), with a test vector; and what
+  a reader does with an unlock token that is not one, is another file's, or comes with a key that needs none. No
+  file or library changes.
+- **Spec: clarifications for access-controlled files** (7.6.6, 7.7), found by writing the Rust reader from the
+  document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
+  whole-file check. No file or library changes.
+
+### Fixed
+- **All libraries: a table whose columns repeat a name is refused as damaged** (spec 6.1; TASKS H-5). Found by the
+  long fuzz run: a damaged catalog with two columns of one name was read by the JavaScript, browser, .NET and core
+  readers, each giving one column's values as the other's, and a JavaScript shape stopped with a `TypeError`. Each
+  reader now gives a format error ("Catalog: two columns are named '...'"). Writers already refuse such a table, so
+  no file a library wrote is affected. Spec 6.1 now says readers refuse it; two damaged fixtures show it.
+- **JavaScript: an empty key or password given for a file with no key is refused when the file is opened.**
+  `open` and `openAsync` given `password: ''` (or `key: ''`) read a file with no key, where a password that is
+  not empty was refused (spec 7.5): the caller believes the file is protected. It is now `JazminKeyError` ("A key
+  was supplied but the file is not encrypted"), as .NET, the Rust core and the Python package already did.
+  `undefined` and `null` still mean that nothing was given. Compatibility: a call that passes an empty string
+  for a file with no key now fails; leave the option out.
+- **JavaScript: an empty password is refused when a file is written.** `write` and `JazminWriter` given
+  `password: ''` wrote a file with no key and gave no error, so a caller who passed an empty password believed
+  the file was protected. It is now `JazminValidationError` ("password must be a non-empty string"), as the browser
+  writer already said; .NET, the Rust core and the Python package refused it already. A password that is not
+  text (`0`, `false`) is refused the same way; `undefined` and `null` still mean no password. Compatibility: a
+  call that passed an empty password and relied on getting a file with no key now fails; leave the option out.
+- **JavaScript: the times of a publisher result keep their milliseconds** (spec 6.9.5, 6.9.6; H-32).
+  `verifyPublisher` (the library, the browser reader and `jazmin verify`) gave `signedAt`, `timestamp`,
+  `checkedAt` and `statusAnswer.from` cut to the whole second: a status answer timed `2026-10-17T11:59:00.250Z`
+  gave `checkedAt` `2026-10-17T11:59:00Z`, where .NET gives the milliseconds. All four can have a fraction:
+  `signed_at` is in milliseconds, and a timestamp's time and a statement's `time` and `from` may carry one. Every
+  one of these times is now written with its milliseconds, three digits, **a whole second too**
+  (`2026-10-17T11:59:00.250Z`, `2026-10-17T11:59:00.000Z`): text of one length, which sorts by time, and the form
+  the libraries write a time in elsewhere. **This changes the text of every such time** (it was
+  `2026-10-17T11:59:00Z`): a caller that compares one with stored text must compare instants or store the new
+  form, and `jazmin verify` prints the longer text. These times are only given for a certified, withdrawn or
+  superseded result, which needs a trusted root, and no release has one built in yet.
+  Nothing about what is verified changes, and .NET does not change. Two new vectors in `spec/fixtures/publisher`
+  have such times (`signed-milliseconds.jzm`, `superseded-milliseconds.jzm`, and an online status answer), with
+  5 more conformance cases in the level `signed` (83; the suite has 672), which the JavaScript library failed
+  before the fix. The vectors' generator has a new `--add`, which writes a new vector and changes no signed
+  file that exists. The spec now says that a reader keeps the milliseconds (6.9.5). No file-format change.
+- **The owner key and a lock that only masked columns use** (spec 7.6.8; H-23). `reader.locks` listed such a lock
+  to the owner as open, yet `reader.unlock` of it with the owner key was refused: "No lock ... is visible with
+  this key". It now does nothing, as for a lock of embedded files: every lock is open to the owner key. The
+  JavaScript and .NET libraries and the Rust core (and so the Python package). A lock the file does not have is
+  still refused, and so is one given less than its kind needs. Two more conformance cases. No file-format change.
+- **.NET: an export shape's XML with a character XML 1.0 cannot hold is a `JazminValidationException`** (spec
+  10.3, 10.4), as in the JavaScript library, with the same message. A value or a member's name with such a
+  character (a control character other than tab, line feed and carriage return; U+FFFE; U+FFFF) gave the XML
+  writer's own `ArgumentException`. Found by the conformance suite's new XML cases. Nothing that was written
+  before changes.
+- **An export shape's groups hold equal decimals together, however each was written** (spec 10.4; JavaScript
+  library, browser reader and .NET). `$groupBy` on a decimal column made a group for each way a value was written:
+  `1`, `1.0` and `1.00` were three groups, each with a part of the count and the totals. They are one group now, as
+  the spec says ("key parts are equal as in filters: decimals by value"), as the Rust core and the Python package
+  already did, and as filters, sorts, `$min`, `$max` and the keys of a link always compared them. The group's own
+  columns show the value as its first row wrote it. **What changes for you:** only the output of a shape that
+  groups by a decimal column holding one value at more than one scale: fewer groups, with their counts and totals
+  combined. A file whose decimal column is written at one scale gives the output it gave. No file changes.
+  Measured on a file of 2,000,000 rows, each shape five times before and after, in turn: 200,000 groups by a
+  decimal column take 324 to 357 ms in JavaScript (293 to 317 ms before) and 438 to 490 ms in .NET (415 to 430 ms
+  before), with the memory they took (JavaScript 255 to 315 MB, before 250 to 314 MB; .NET 159 to 164 MB, before
+  154 to 159 MB); groups by a string column, and the output of every shape measured, are unchanged. New test
+  files `js-decimals.jzm` and `dotnet-decimals.jzm` (from `spec/fixtures/decimals.json`: equal decimals written in
+  several ways) and 20 conformance cases for them: rows as written, filters by value, groups, totals and sorts.
+- **.NET: an export shape's `$limit` written as `5.0` or `1e2`, and a null `$xmlItem`, are accepted** (spec 10.4),
+  as the JavaScript library, the browser reader and the Rust core accept them. .NET refused them ("must be a
+  non-negative integer", "must be a valid XML element name"), so a shape written by hand, or saved in a file by the
+  JavaScript library, could run in one library and be refused, or left out of the list of saved shapes, in the
+  other. A limit too large for .NET to count is no limit. Found by the shared vectors below. `ShapeTests`.
+- **JavaScript, .NET and the browser reader: package settings that are not a JSON object are damage** (#337; spec
+  6.8). For a file whose settings are valid JSON of another kind (an array, a number, `null`), `reader.package`
+  gave the value as it was in JavaScript and no settings in .NET, and the whole-file check passed in both. Now
+  both fail with a format error ("Package settings are not a JSON object"), in `package` / `Package` and in
+  `verify()` / `Verify()`, and the browser reader, which reads the settings when it opens a file, refuses the
+  file. The file's rows still read in JavaScript and .NET. No writer writes such settings, so no conforming file
+  is affected. New fixture `spec/fixtures/damaged/package-not-an-object.jzm`. No file-format change.
+- **.NET: `Verify()` passed a file whose package settings cannot be read (#339).** A file whose package settings repeat
+  a name in one object read its rows and passed `Verify()`, and failed only when the settings were asked for. The
+  whole-file check now reads the settings and fails with a `JazminFormatException`, as `verify()` in JavaScript
+  already did. Found by the conformance suite. No file-format change.
+
+### Changed
+- **Where to find JAZMIN:** the READMEs (the repository's, npm's and both NuGet packages') link to the website, the
+  browser playground, the demos and JAZMIN Scout; the packages' home page is https://jazmin.smithsoft.co.za/
+  (the repository link stays), and they carry more search keywords. No code or file-format change.
+
+## Python package 0.3.0 - 2026-12-19 (file format 1.0)
+
+`pip install --upgrade jazmin`. **The package writes files now**, as well as reading them: a file of one table or
+several, with no key, encrypted with a key or a password, or shared with access keys, with indexes, sort orders,
+links, embedded files, document settings and saved export shapes, as the JavaScript and .NET libraries write them
+(CI reads what the core writes with both, in the same run). It changes files in place (`jazmin.update`,
+`jazmin.append`, change files), reads what 0.2.0 had no calls for (online keys, locked files, masked columns, package
+settings, export shapes to JSON and XML, Arrow), and checks publisher signatures (`jazmin.verify_publisher`). All of
+it is in the Rust core ([rust/jazmin](rust/jazmin/README.md)) that the package is built on. Through its Python API
+the package passes every level of the conformance suite: `plain`, `query`, `encrypted`, `shared`, `files`,
+`signed` and `write`. Section 27 of the [user guide](docs/USER-GUIDE.md#27-python-guide) shows each call. The
+file format is 1.0, as before.
+
+### Added
 - **Rust core and Python: `regroup`** (#337; TASKS H-46). In a file shared with access keys whose rows come with
   their partitions mixed, `WriteOptions::regroup` (Python `regroup=True`) stores each partition's rows together, in
   the order the JavaScript and .NET libraries' `regroup` keeps: rows held back by partition, at most 65,536 rows or
@@ -27,14 +192,6 @@ its releases are under "Python package" headings.
   `edit-limits`, as the JavaScript and .NET libraries write them. New fixture `edit-limits/rust-edit-limits.jzm`,
   which the JavaScript and .NET tests read and apply the JavaScript library's change file to, and the conformance
   suite's `package` cases read.
-- **Conformance suite: the `write` level** (#337; TASKS H-37). Fifteen cases that prove a writer: each gives the
-  columns, rows and options to write (every type, nested columns, small chunks, no rows, metadata, indexes, several
-  tables, a declared order with text that ignores case and reads numbers), then the reads that check the file, or
-  the error a writer must refuse it with. The JavaScript, .NET, Rust core and Python tests each write every case
-  and read it back; with `JAZMIN_WRITTEN` set, they keep their files, and the JavaScript and .NET tests read every
-  other writer's. CI has the core write them and the JavaScript and .NET libraries read them. A `describe` now
-  also gives `sort`, the whole order, when a key compares text another way. See `spec/conformance/README.md`,
-  "Writing".
 - **Rust core and Python: applying change files to a file shared with access keys** (#337; spec 7.8, 7.9,
   7.9.1). With the owner key, `apply_changes` finds the sender among the grants by the submission key that opens
   the change file (`key_id` names it when known), checks the grant's expiry against when the change file was
@@ -135,35 +292,6 @@ its releases are under "Python package" headings.
   files shared with access keys, files with stored files, document settings or saved shapes, tables with other text
   orders, changes to tables, indexes or the sort order, and moving more than 25,000 rows whose sort columns change
   (TASKS H-48). No file-format change.
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 712 cases that any
-  implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
-  to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
-  operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (160
-  cases: an access-controlled file with its owner key and with access keys that see some rows and columns, a key that
-  expires, read at a given time, an online key with its unlock token, masked columns and their locks, and what does not open such a file) and the first part of `files` (225 cases: the package settings, what viewers may do with a file, the saved export shapes a key can use, an export shape run to JSON, the embedded files a key
-  sees, a file whole and in parts, and the files each access key was granted). Both libraries run every case on every build. No code or file-format
-  change.
-- **Files whose chunk map is wrong, and conformance cases for them** (TASKS H-31; spec 7.6.5). The owner's chunk
-  map of an access-controlled file says which partition holds each chunk, so that a lookup reads only those
-  partitions. Seven new fixtures, `spec/fixtures/chunk-map/*.jzm`, hold the rows of `js-many-partitions-access.jzm`
-  and a map that is wrong, one way each: chunks named in another partition, rows counted in another chunk, chunks
-  with their true rows and a wrong first row, a chunk too few, a chunk too many, a partition the table does not have, and a partition the map's section does
-  not list. They are signed and open as any file does (`js/scripts/make-chunk-map-fixtures.mjs` writes them
-  through an internal option of the JavaScript writer; `npm test` checks that each committed file still holds
-  its wrong map). 26 new cases at the level `shared` (698 in the suite, 151 at the level) read them with the
-  owner key, by another indexed column, by row number and whole, and with access keys, and expect what the file
-  with the right map gives. The JavaScript and .NET libraries, the Rust core and the Python package pass them
-  unchanged: all read every partition's chunk directory when the map is wrong. The spec now also says that a
-  partition the table does not have, or one the map's section does not list, counts as such a difference, and
-  that a wrong map is never an error and never changes what a query returns. No reader or file-format change.
-- **The conformance suite's level `signed`: publisher signatures** (#337; spec 6.9). 83 cases with a new operation,
-  `verify-publisher`, which gives a reader everything it holds (the roots it trusts, the time, a revocation list, an
-  online status answer, the file's key or password) and expects what it must conclude: the status and its reason, the
-  publisher, the document's code, the times, the co-signers, the facts. Every file of `spec/fixtures/publisher` gives
-  the answer of its `expected.json`, with no key and with each of its keys (35 cases); 11 cases give keys that do not
-  read the facts, 18 a revocation list, an online status answer or neither, and 19 other roots than the test root, or
-  none. The JavaScript and .NET libraries pass all 83 and agree on each; the Rust core and the Python package do not
-  verify publisher signatures yet and do not claim the level. No library or file-format change.
 - **A Rust core, for more languages** ([rust/jazmin](rust/jazmin/README.md), #337): a third implementation of the
   format, which the Python package and later languages will be built on. It reads
   files with no key and files encrypted with a key or a password, and passes the conformance suite's levels `plain`
@@ -178,7 +306,7 @@ its releases are under "Python package" headings.
   clock (`OpenOptions::now`; in Python `now=`, a `datetime` with a time zone). The conformance suite gains 22
   cases for both, with the unlock tokens of the JavaScript-written fixtures in `spec/conformance/unlock-tokens.json`; the JavaScript and .NET
   libraries pass them unchanged. Not yet in the core: masked columns. No
-  file-format change. Not in a Python release yet.
+  file-format change.
 - **Python package: a file is written** (#337). `jazmin.Writer` and `jazmin.write` write a file with no key, of one
   table of scalar columns, through the core's writer: rows are dicts by the columns' names or tuples in their
   order, a column is a dict as `Reader.columns` gives it (so a table that was read can be written again), and
@@ -188,21 +316,14 @@ its releases are under "Python package" headings.
   file is finished at the end and removed if the block fails. 200,000 rows of 9 columns, five runs: 671 to 1,135
   ms from dicts (four runs 671 to 693 ms) and 611 to 650 ms from tuples, 14.5 to 14.8 MB; making the rows alone,
   199 to 204 ms and 11.4 to 11.5 MB. Not written yet: keys and passwords, lists and objects, indexes, rows
-  straight from pandas or Arrow. Not in a Python release yet. No file-format change, no new dependency.
-- **CI: what the Rust core writes is read by the JavaScript and .NET libraries in the same run** (#337; TASKS
-  H-37). A new job has the core write its fixtures again (`rust-plain.jzm`, `rust-nested.jzm`,
-  `rust-tables.jzm`), checks that they were written, and runs the JavaScript and .NET interop tests and
-  conformance suite on the new files. Until now those libraries read the committed files only, so a mistake in
-  the writer that the core's own reader does not notice (the statistics of nested columns) showed when a
-  developer next wrote the fixtures. No change to any library.
+  straight from pandas or Arrow. No file-format change, no new dependency.
 - **Python package: several tables are written** (#337; spec 6.2). `jazmin.Writer` takes `tables` in place of
   `columns` (each a dict with the table's `name` and `columns`, and when wanted its own `indexes` and
   `sorted_by`), with `start_table(name)` and the property `table`; `jazmin.write` takes `rows` as a dict of
   each table's rows by its name, where a table left out is written with no rows. Tables are written in any
   order, each once, and the file lists them as they were given. What is wrong in a table is
   `JazminValidationError` before a file is made and says which table; `jazmin.write` leaves no file when a row
-  is refused or `rows` names a table that was not given. A file of one table is written as before. Not in a
-  Python release yet. No file-format change.
+  is refused or `rows` names a table that was not given. A file of one table is written as before. No file-format change.
 - **Python package: locks and masked columns** (#337; spec 6.8.1, 7.6.8). In a file shared with access keys,
   `locks=` of `Writer` and `write` takes the file's locks (each a dict with `id`, `password`, `unlock_token`,
   `iterations`, `key_service`); `add_file(..., lock=)`, and `lock` in `files=`, put a stored file behind one;
@@ -303,7 +424,7 @@ its releases are under "Python package" headings.
   new `jazmin.generate_unlock_token()`), which the core writes. A file written with the four grants of
   `js-access.jzm` gives each key the rows and columns that file gives it. A datetime with no time zone, and
   what is not an unlock token, are refused before a file is made. Measured, 200,000 rows shared with two plain keys, five runs:
-  594 to 659 ms and 16.6 to 16.9 MB (605 to 648 ms and 16.3 to 16.6 MB before, measured earlier the same day). Not in a Python release yet. No
+  594 to 659 ms and 16.6 to 16.9 MB (605 to 648 ms and 16.3 to 16.6 MB before, measured earlier the same day). No
   file-format change.
 - **Rust core: keys that expire and online keys are written** (#337; spec 7.7). A `Grant` takes `expires`
   (milliseconds since 1970 UTC) and `unlock_token` (`jzu1-...`, from the new `jazmin::generate_unlock_token()`),
@@ -328,7 +449,7 @@ its releases are under "Python package" headings.
   JavaScript library wrote with the same grants. Measured, 200,000 rows of 9 columns from tuples, a country at a time, five runs: 605 to 648 ms and 16.3 to
   16.6 MB shared (6 partitions, 2 column groups, 2 access keys), against 597 to 626 ms and 15.4 to 16.0 MB
   with no key and 589 to 618 ms with a key. Not yet: keys that expire,
-  online keys, masked columns, embedded files (TASKS H-46). Not in a Python release yet. No file-format change.
+  online keys, masked columns, embedded files (TASKS H-46). No file-format change.
 - **Rust core: files shared with access keys are written** (#337; spec 7.6). `WriteOptions` takes `access` with
   the owner key in `key`: the column a table is partitioned by (`partition_by`), named column groups
   (`column_groups`) and grants, each an access key (`jza1-...`) with the partitions and the column groups it may
@@ -361,8 +482,7 @@ its releases are under "Python package" headings.
   A key and a password together, an empty password, rounds outside 1,000 to 10,000,000 and a mistyped key are
   refused before a file is made, and a file that was there is left as it was. Measured, 200,000 rows of 9 columns from tuples, five runs: 613 to 640 ms and 15.9 to 16.0 MB with a key,
   against 603 to 645 ms and 15.5 to 15.8 MB with no key; 713 to 736 ms with a password of 600,000 rounds
-  (TASKS H-44: the key is made from the password twice). Not in a
-  Python release yet. No file-format change.
+  (TASKS H-44: the key is made from the password twice). No file-format change.
 - **Rust core: files are written with a key or a password** (#337; spec 7.1 to 7.5). `WriteOptions` takes a
   `key` (`jzk1-...`) or a `password` with `kdf_iterations` (600,000 when not given; 1,000 to 10,000,000), and
   `jazmin::generate_key()` makes a new key. Every section is encrypted after it is compressed (AES-256-GCM from
@@ -398,7 +518,7 @@ its releases are under "Python package" headings.
   a file is made; text where a list is meant is `TypeError`. 200,000 rows of 9 columns with five indexes and a
   sort order, five runs: 946 to 992 ms from tuples and 1,035 to 1,062 ms from dicts, 42.9 to 43.3 MB (without
   them, in the same runs, 618 to 639 ms, 674 to 719 ms, 14.7 to 14.8 MB); the file is the size of the one the
-  core writes from Rust. Not in a Python release yet. No file-format change.
+  core writes from Rust. No file-format change.
 - **Rust core: indexes and a sort order are written** (#337; spec 8, 6.7). `WriteOptions` has `indexes`
   (a column and `sorted` or `trigram`, as a reader lists them) and `sorted_by` (the columns the rows come sorted
   by). A sorted index is on a column that has an order (bool, int, float, decimal, string, datetime), in pages of
@@ -423,7 +543,7 @@ its releases are under "Python package" headings.
   14.2 to 14.5 MB, of which making the rows is 135 to 141 ms; the file holds the same rows as the core's from
   Rust (1.73 MB; the JavaScript library read both, 0 rows differ). The same rows in a `json` column: 584 to
   605 ms, 2.16 MB. Rows of scalar columns take what they did (tuples 607 to 631 ms, dicts 672 to 703 ms; 611 to
-  650 and 671 to 693 ms when the writer was added). Not in a Python release yet. No file-format change.
+  650 and 671 to 693 ms when the writer was added). No file-format change.
 - **Rust core: lists and objects are written** (#337; spec 5.4). A column of a `Writer` may be a list (with its
   item) or an object (with its fields), to 64 levels below the column; their values are `Value::List` and
   `Value::Object`. Each part is kept in a stream of its own, encoded as a column of its type is, and the
@@ -458,7 +578,7 @@ its releases are under "Python package" headings.
   1.8 to 2.4 ms and 5.9 to 6.1 MB -> 4.6 to 4.9 MB; 100 partitions, 3.5 to 5.3 ms -> 0.56 to 0.65 ms. The
   directories read are checked against the map, and every partition is read when they differ, when the file
   has no map, and once reading a part at a time has cost half of reading them all. Results do not change.
-  No file-format change. Not in a Python release yet.
+  No file-format change.
 - **Rust core and Python package: a table as Arrow** (#337). The core writes the rows of a query as an Arrow IPC
   stream (the Apache Arrow columnar format), which any Arrow library reads: `Table::write_arrow` and
   `Table::arrow`. Python: `reader.to_arrow()` gives a pyarrow `Table` (`pip install jazmin[arrow]`), and
@@ -469,7 +589,7 @@ its releases are under "Python package" headings.
   201 MB. Types: `int` is int64, `float` double, `datetime` a timestamp in milliseconds (UTC), `list` a list and
   `object` a struct; a `decimal` is its text (`12.50`), because each value has its own number of digits after
   the point, and a `json` value is its JSON text (the extension type `arrow.json`). The core writes the format
-  itself: no new dependency. `to_pandas` is unchanged. Not in a Python release yet.
+  itself: no new dependency. `to_pandas` is unchanged.
 - **Rust core and Python package: masked columns are read** (#337; spec 7.6.8). In an access-controlled file a
   column can be masked: a key that was granted it is told it is there and sees what the owner chose to show, and
   reads its values only once its lock is opened, with a password, an unlock token, or both. Python:
@@ -483,8 +603,7 @@ its releases are under "Python package" headings.
   one behind each kind of lock, and 47 conformance cases (operation `masked`), which the JavaScript and .NET
   libraries pass unchanged. The merged view of the JavaScript and .NET libraries, one column that shows each
   row's value or what it shows, is not in the core. The spec (7.6.8) now lists `table` among the members of a
-  masked column in a key slot, as its own text and both writers already had it. No file-format change. Not in a
-  Python release yet.
+  masked column in a key slot, as its own text and both writers already had it. No file-format change.
 - **Rust core and Python package: embedded files behind locks are read** (#337; spec 6.8.1). In an
   access-controlled file a stored file can be behind a lock: a key that sees it reads it only once the lock is
   opened, with a password, with an unlock token from the owner's key service, or with both. Python:
@@ -498,8 +617,7 @@ its releases are under "Python package" headings.
   `js-locks-access.jzm` and `dotnet-locks-access.jzm`, written by the two libraries with a lock of each kind,
   and 43 conformance cases (operation `locks`, `lock` in the list of files, `unlock` when opening), which the
   JavaScript and .NET libraries pass unchanged. The key derivations are the platform's (PBKDF2, HKDF and
-  AES-256-GCM from aws-lc-rs, through the functions the core already had). No file-format change. Not in a
-  Python release yet. For code that uses the core from Rust: `Error` has a new kind and `EmbeddedFile` a new
+  AES-256-GCM from aws-lc-rs, through the functions the core already had). No file-format change. For code that uses the core from Rust: `Error` has a new kind and `EmbeddedFile` a new
   field.
 - **Rust core and Python package: an export shape is run to XML** (#337; spec 10.3, 10.4).
   `reader.to_xml(shape, filter=None, root="export")` in Python gives the XML of an export shape, for the same
@@ -519,7 +637,7 @@ its releases are under "Python package" headings.
   which is about 3% slower (five runs each, in turn: 947 to 975 ms before, 973 to 1,014 ms now). The conformance
   suite gains 28 cases (operation `shape` with `"format": "xml"`), compared by their elements, attributes and
   text, not their layout; the JavaScript library passes them unchanged and .NET after the fix under "Fixed". No
-  file-format change. Not in a Python release yet.
+  file-format change.
 - **Rust core and Python package: an export shape can link to the file's other tables** (#337; spec 10.4,
   "Links"). A shape run by the core (`reader.to_json` in Python) now runs `$from` with `$on`: the rows of another
   table that match a row, as a list (`$rows`, with its own filter, groups, sort and limit) or as one set (`$one`,
@@ -536,8 +654,7 @@ its releases are under "Python package" headings.
   their last three orders in 0.62 to 0.68 s, 93 MB (JavaScript 0.65 to 0.66 s, 271 to 278 MB; .NET 0.72 to
   0.78 s, 154 to 155 MB). The conformance suite gains 27 cases, which the JavaScript and .NET libraries pass
   unchanged. Writing a shape's rows is also a little faster (every row of 2,000,000, seven columns: 1.31 to
-  1.33 s, was 1.44 to 1.46 s). Not yet in the core: XML output. No file-format change. Not in a Python release
-  yet.
+  1.33 s, was 1.44 to 1.46 s). Not yet in the core: XML output. No file-format change.
 - **Rust core and Python package: an export shape is run, to JSON** (#337; spec 10.1, 10.4).
   `reader.to_json(shape, filter=None, pretty=False)` in Python gives the JSON text of an export shape: a dict, or
   the name of a shape saved in the file, which reads the table it was saved for. In the core:
@@ -554,7 +671,7 @@ its releases are under "Python package" headings.
   423 to 432 MB; .NET 0.51 to 0.57 s, 276 to 282 MB). The conformance suite gains 48 cases (operation `shape`),
   which the JavaScript and .NET libraries pass unchanged. Not yet in the core: links to other tables (`$from`),
   which are checked and then refused as not supported, and XML output. A new example:
-  `rust/jazmin/examples/shape_json.rs`. No file-format change. Not in a Python release yet.
+  `rust/jazmin/examples/shape_json.rs`. No file-format change.
 - **Rust core and Python package: the saved export shapes a key can use are listed** (#337; spec 6.8, 10.4).
   `reader.shapes` in Python (`Reader::shapes()` in the core) gives a file's saved shapes in the order of their
   names: each `name`, `description`, `default`, `table` and `shape`. With an access key: the shapes of the file
@@ -563,7 +680,7 @@ its releases are under "Python package" headings.
   message). Entries that are not well formed are ignored. Running a shape is not in the core yet. The core now
   lists embedded files and shapes in the order every library gives (by UTF-16 code unit; it differed for a few
   rare characters). The conformance suite gains 9 cases (operation `shapes`), which the JavaScript and .NET
-  libraries pass unchanged. No file-format change. Not in a Python release yet.
+  libraries pass unchanged. No file-format change.
 - **Rust core and Python package: package settings, and what viewers may do with a file** (#337; spec 6.8).
   `reader.package` in Python (`Reader::package()` in the core) gives a file's package settings as the file holds
   them, or `None`; every key reads them. Each entry of `reader.files` has `actions`: what viewers may do with the
@@ -571,7 +688,7 @@ its releases are under "Python package" headings.
   allowed; page settings a reader does not know count as allowed; a file seen through two file groups may do what
   either allows. They steer viewers: the library reads a file whatever they say. The conformance suite gains 19
   cases for both (operations `package` and `actions`), which the JavaScript and .NET libraries pass (two of them after the fix under "Fixed").
-  Not yet in the core: locked files and saved export shapes. No file-format change. Not in a Python release yet.
+  Not yet in the core: locked files and saved export shapes. No file-format change.
 - **Rust core and Python package: a key that expires records when it was last used** (#337; spec 7.7, check 3).
   The core checked a key's expiry against the clock, but kept no record, so a clock set back after the key was used
   went unnoticed. It now keeps the record the JavaScript and .NET libraries keep, in the same folder
@@ -581,34 +698,8 @@ its releases are under "Python package" headings.
   (`JazminAccessExpiredError`). Only a key that expires keeps a record. `OpenOptions::access_state` in the core and
   `access_state=` in Python choose another folder, or keep none. **Changed behaviour:** opening a file with a key
   that expires now writes one small file in that folder, and fails if it cannot be written. No file-format change;
-  the JavaScript and .NET libraries are unchanged. Not in a Python release yet.
-- **Shared vectors for the check of an export shape** ([spec/conformance/shape-check.json](spec/conformance/shape-check.json),
-  spec 10.4): 72 shapes, each accepted or refused at a named place. The JavaScript library, the browser reader, the
-  .NET library and the Rust core run them on every build (`shape-check.test.js`, `ShapeCheckTests`, the core's
-  unit test); they agree on every one, and their messages are the same word for word (a filter's wording apart, which is not compared).
-- **Spec: clarifications for export shapes** (10.4): a `$limit` is a whole number however it is written (`5`, `5.0`,
-  `0.5e1`), and `$filter` or `$xmlItem` given as `null` is as if not given. No file changes; .NET changed (see Fixed).
-- **Spec: a clarification for the XML of an export shape** (10.4): two exports of the same shape and rows have the
-  same elements, attributes and text; the whitespace between elements, the form of an empty element (`<a></a>` or
-  `<a/>`) and the way a character is escaped are not significant. The JavaScript and .NET libraries differ in all
-  three and always did. No file or library changes.
-- **Spec: a clarification for groups in export shapes** (10.4): in a `$groupBy` key a float that is not a number
-  (NaN) is a key of its own, as null is, and −0 and 0 are the same key. It is what the JavaScript and .NET
-  libraries and the Rust core do. No file or library changes.
-- **Spec: a clarification for saved export shapes** (6.8): a shape whose `table` the file does not have, or that
-  links to a table it does not have, is not listed, as a shape that uses a column the key cannot see. It is what
-  the JavaScript and .NET libraries do. No file or library changes.
-- **Spec: package settings that are not a JSON object are damage** (6.8), found by writing the Rust reader from the
-  document. The spec said the settings are "a JSON object as text" but not what a reader does with other valid
-  JSON (an array, a number, `null`). Now: asking for the settings is a format error and the whole-file check
-  fails, as for settings that repeat a name (#339); the file's rows still read. See "Fixed" for the libraries.
-- **Spec: clarifications for time-limited access** (7.7), found the same way: the record of a key's last use (its
-  name, its MAC, a record that cannot be read, when it is written, where it is kept), with a test vector; and what
-  a reader does with an unlock token that is not one, is another file's, or comes with a key that needs none. No
-  file or library changes.
-- **Spec: clarifications for access-controlled files** (7.6.6, 7.7), found by writing the Rust reader from the
-  document: the form of a key's expiry date, the default column group, online slots, one row by its id, and the
-  whole-file check. No file or library changes.
+  the JavaScript and .NET libraries are unchanged.
+
 ### Fixed
 - **All libraries: a table whose columns repeat a name is refused as damaged** (spec 6.1; TASKS H-5). Found by the
   long fuzz run: a damaged catalog with two columns of one name was read by the JavaScript, browser, .NET and core
@@ -624,74 +715,6 @@ its releases are under "Python package" headings.
   with another table's cursor, or one of the same table taken again (which may differ, before and after an unlock),
   panicked on a column past the table's; it now gives a validation error. The Python package always reads a cursor
   with its own table, so it was not affected.
-- **JavaScript: an empty key or password given for a file with no key is refused when the file is opened.**
-  `open` and `openAsync` given `password: ''` (or `key: ''`) read a file with no key, where a password that is
-  not empty was refused (spec 7.5): the caller believes the file is protected. It is now `JazminKeyError` ("A key
-  was supplied but the file is not encrypted"), as .NET, the Rust core and the Python package already did.
-  `undefined` and `null` still mean that nothing was given. Compatibility: a call that passes an empty string
-  for a file with no key now fails; leave the option out.
-- **JavaScript: an empty password is refused when a file is written.** `write` and `JazminWriter` given
-  `password: ''` wrote a file with no key and gave no error, so a caller who passed an empty password believed
-  the file was protected. It is now `JazminValidationError` ("password must be a non-empty string"), as the browser
-  writer already said; .NET, the Rust core and the Python package refused it already. A password that is not
-  text (`0`, `false`) is refused the same way; `undefined` and `null` still mean no password. Compatibility: a
-  call that passed an empty password and relied on getting a file with no key now fails; leave the option out.
-- **JavaScript: the times of a publisher result keep their milliseconds** (spec 6.9.5, 6.9.6; H-32).
-  `verifyPublisher` (the library, the browser reader and `jazmin verify`) gave `signedAt`, `timestamp`,
-  `checkedAt` and `statusAnswer.from` cut to the whole second: a status answer timed `2026-10-17T11:59:00.250Z`
-  gave `checkedAt` `2026-10-17T11:59:00Z`, where .NET gives the milliseconds. All four can have a fraction:
-  `signed_at` is in milliseconds, and a timestamp's time and a statement's `time` and `from` may carry one. Every
-  one of these times is now written with its milliseconds, three digits, **a whole second too**
-  (`2026-10-17T11:59:00.250Z`, `2026-10-17T11:59:00.000Z`): text of one length, which sorts by time, and the form
-  the libraries write a time in elsewhere. **This changes the text of every such time** (it was
-  `2026-10-17T11:59:00Z`): a caller that compares one with stored text must compare instants or store the new
-  form, and `jazmin verify` prints the longer text. These times are only given for a certified, withdrawn or
-  superseded result, which needs a trusted root, and no release has one built in yet.
-  Nothing about what is verified changes, and .NET does not change. Two new vectors in `spec/fixtures/publisher`
-  have such times (`signed-milliseconds.jzm`, `superseded-milliseconds.jzm`, and an online status answer), with
-  5 more conformance cases in the level `signed` (83; the suite has 672), which the JavaScript library failed
-  before the fix. The vectors' generator has a new `--add`, which writes a new vector and changes no signed
-  file that exists. The spec now says that a reader keeps the milliseconds (6.9.5). No file-format change.
-- **The owner key and a lock that only masked columns use** (spec 7.6.8; H-23). `reader.locks` listed such a lock
-  to the owner as open, yet `reader.unlock` of it with the owner key was refused: "No lock ... is visible with
-  this key". It now does nothing, as for a lock of embedded files: every lock is open to the owner key. The
-  JavaScript and .NET libraries and the Rust core (and so the Python package). A lock the file does not have is
-  still refused, and so is one given less than its kind needs. Two more conformance cases. No file-format change.
-- **.NET: an export shape's XML with a character XML 1.0 cannot hold is a `JazminValidationException`** (spec
-  10.3, 10.4), as in the JavaScript library, with the same message. A value or a member's name with such a
-  character (a control character other than tab, line feed and carriage return; U+FFFE; U+FFFF) gave the XML
-  writer's own `ArgumentException`. Found by the conformance suite's new XML cases. Nothing that was written
-  before changes.
-- **An export shape's groups hold equal decimals together, however each was written** (spec 10.4; JavaScript
-  library, browser reader and .NET). `$groupBy` on a decimal column made a group for each way a value was written:
-  `1`, `1.0` and `1.00` were three groups, each with a part of the count and the totals. They are one group now, as
-  the spec says ("key parts are equal as in filters: decimals by value"), as the Rust core and the Python package
-  already did, and as filters, sorts, `$min`, `$max` and the keys of a link always compared them. The group's own
-  columns show the value as its first row wrote it. **What changes for you:** only the output of a shape that
-  groups by a decimal column holding one value at more than one scale: fewer groups, with their counts and totals
-  combined. A file whose decimal column is written at one scale gives the output it gave. No file changes.
-  Measured on a file of 2,000,000 rows, each shape five times before and after, in turn: 200,000 groups by a
-  decimal column take 324 to 357 ms in JavaScript (293 to 317 ms before) and 438 to 490 ms in .NET (415 to 430 ms
-  before), with the memory they took (JavaScript 255 to 315 MB, before 250 to 314 MB; .NET 159 to 164 MB, before
-  154 to 159 MB); groups by a string column, and the output of every shape measured, are unchanged. New test
-  files `js-decimals.jzm` and `dotnet-decimals.jzm` (from `spec/fixtures/decimals.json`: equal decimals written in
-  several ways) and 20 conformance cases for them: rows as written, filters by value, groups, totals and sorts.
-- **.NET: an export shape's `$limit` written as `5.0` or `1e2`, and a null `$xmlItem`, are accepted** (spec 10.4),
-  as the JavaScript library, the browser reader and the Rust core accept them. .NET refused them ("must be a
-  non-negative integer", "must be a valid XML element name"), so a shape written by hand, or saved in a file by the
-  JavaScript library, could run in one library and be refused, or left out of the list of saved shapes, in the
-  other. A limit too large for .NET to count is no limit. Found by the shared vectors below. `ShapeTests`.
-- **JavaScript, .NET and the browser reader: package settings that are not a JSON object are damage** (#337; spec
-  6.8). For a file whose settings are valid JSON of another kind (an array, a number, `null`), `reader.package`
-  gave the value as it was in JavaScript and no settings in .NET, and the whole-file check passed in both. Now
-  both fail with a format error ("Package settings are not a JSON object"), in `package` / `Package` and in
-  `verify()` / `Verify()`, and the browser reader, which reads the settings when it opens a file, refuses the
-  file. The file's rows still read in JavaScript and .NET. No writer writes such settings, so no conforming file
-  is affected. New fixture `spec/fixtures/damaged/package-not-an-object.jzm`. No file-format change.
-- **.NET: `Verify()` passed a file whose package settings cannot be read (#339).** A file whose package settings repeat
-  a name in one object read its rows and passed `Verify()`, and failed only when the settings were asked for. The
-  whole-file check now reads the settings and fails with a `JazminFormatException`, as `verify()` in JavaScript
-  already did. Found by the conformance suite. No file-format change.
 
 ### Changed
 - **Python: `to_arrow` gives pyarrow the core's buffer, not a copy** (#337; TASKS H-28). The Arrow stream the core
@@ -754,11 +777,7 @@ its releases are under "Python package" headings.
   11.4 to 11.6 MB). Results do not change: a file whose key slot repeats a name is refused as before. Also
   measured, and not changed: the slow first use in a new Python process is the extension module being read
   from a mounted folder (first `open` 27 to 36 ms there, 0.22 to 0.48 ms from the container's own disk), not
-  the library or its cryptography (docs/TASKS.md, H-30, H-35, H-38, H-39). No file-format change. Not in a Python
-  release yet.
-- **Where to find JAZMIN:** the READMEs (the repository's, npm's and both NuGet packages') link to the website, the
-  browser playground, the demos and JAZMIN Scout; the packages' home page is https://jazmin.smithsoft.co.za/
-  (the repository link stays), and they carry more search keywords. No code or file-format change.
+  the library or its cryptography (docs/TASKS.md, H-30, H-35, H-38, H-39). No file-format change.
 
 ## Python package 0.2.0 - 2026-12-15 (file format 1.0)
 
