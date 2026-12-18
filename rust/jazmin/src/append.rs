@@ -70,9 +70,13 @@ pub struct Appended {
 /// held while it works, and an append finds it there if another writer is at work. If anything fails, the file is as
 /// it was.
 ///
-/// Not yet in the core: files shared with access keys, tables with other text orders (spec 6.7), files with writer
-/// features the core does not keep (spec 12), new columns or fields, and stored files added or removed. Such
-/// appends are refused ([`Error::Unsupported`]).
+/// A file shared with access keys is appended to with its owner key: the new rows are sealed with the file's own
+/// secrets, its key slots and owner directory stay as they are, and the owner signs the new version (spec 7.6.4).
+///
+/// Not yet in the core: in a shared file, rows of a partition the table does not have yet and files with grants that
+/// have expired (both change the key slots); tables with other text orders (spec 6.7), files with writer features the
+/// core does not keep (spec 12), new columns or fields, and stored files added or removed. Such appends are refused
+/// ([`Error::Unsupported`]).
 pub fn append(path: impl AsRef<Path>, append: &Append) -> Result<Appended> {
     Appending::open(path, append.key.as_deref(), append.password.as_deref())?.apply(append)
 }
@@ -84,19 +88,27 @@ pub fn append(path: impl AsRef<Path>, append: &Append) -> Result<Appended> {
 pub struct Appending {
     path: PathBuf,
     reader: Reader,
+    /// The owner key of a shared file: it signs the new version.
+    master: Option<crate::crypto::Secret>,
     _lock: WriterLock,
 }
 
 impl Appending {
-    /// Takes `<path>.lock` and opens the file with its key or its password. Refuses what the core does not append to
-    /// yet: files shared with access keys, and files with writer features the core does not keep.
+    /// Takes `<path>.lock` and opens the file with its key or its password (a shared file with its owner key).
+    /// Refuses what the core does not append to yet: in a shared file, one with grants that have expired; files with
+    /// writer features the core does not keep.
     pub fn open(path: impl AsRef<Path>, key: Option<&str>, password: Option<&str>) -> Result<Appending> {
         let path = path.as_ref();
         let lock = WriterLock::take(path)?;
         let reader = opened(path, key, password)?;
+        let master = match key.filter(|_| reader.is_shared()) {
+            Some(key) => Some(crate::keys::parse_key(key)?),
+            None => None,
+        };
         Ok(Appending {
             path: path.to_owned(),
             reader,
+            master,
             _lock: lock,
         })
     }
@@ -108,7 +120,7 @@ impl Appending {
 
     /// Appends (the key and password of `append` are not used: the file is open), and gives the lock back.
     pub fn apply(self, append: &Append) -> Result<Appended> {
-        appended(&self.path, &self.reader, append)
+        appended(&self.path, &self.reader, self.master.as_ref(), append)
     }
 }
 
@@ -120,12 +132,27 @@ fn opened(path: &Path, key: Option<&str>, password: Option<&str>) -> Result<Read
         (None, None) => OpenOptions::default(),
     };
     let reader = Reader::open_path_with(path, &options)?;
+    // A shared file: its owner appends, and keeps every grant's limit (spec 7.9.1), as its owner directory and key
+    // slots stay as they are.
+    let mut features: Vec<String> = reader.writer_features().to_vec();
     if reader.is_shared() {
-        return Err(Error::Unsupported(
-            "The file is shared with access keys: appending to such a file is not in the core yet (the JavaScript and .NET libraries do it)".into(),
-        ));
+        let Some(owner) = reader.owner_append()? else {
+            return Err(Error::Key("Only the file owner's master key can modify this file".into()));
+        };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        let grants = owner.directory.as_ref().and_then(|directory| directory.get("grants")).and_then(Json::as_array);
+        for grant in grants.into_iter().flatten() {
+            let Some(expires) = grant.get("expires") else { continue };
+            let when = expires.as_str().and_then(crate::filter::parse_datetime);
+            if when.is_none_or(|when| when <= now) {
+                return Err(Error::Unsupported(
+                    "A grant of the file has expired: an append drops it from the key slots (spec 11.2), which the core does not write yet (the JavaScript and .NET libraries do it, and so does a rewrite)".into(),
+                ));
+            }
+        }
+        features.retain(|feature| feature != "edit-limits");
     }
-    if let Some(feature) = not_kept(reader.writer_features()) {
+    if let Some(feature) = not_kept(&features) {
         return Err(Error::Unsupported(format!(
             "The file has the writer feature '{feature}' (spec 12), which the core does not keep when it appends"
         )));
@@ -133,7 +160,7 @@ fn opened(path: &Path, key: Option<&str>, password: Option<&str>) -> Result<Read
     Ok(reader)
 }
 
-fn appended(path: &Path, reader: &Reader, append: &Append) -> Result<Appended> {
+fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>, append: &Append) -> Result<Appended> {
     let table = reader.table(append.table.as_deref())?;
     let plan = Plan::new(&table, append)?;
     let metadata = match &append.metadata {
@@ -203,14 +230,36 @@ fn appended(path: &Path, reader: &Reader, append: &Append) -> Result<Appended> {
         write.chunk_bytes = bytes;
     }
     let (sorted_by, sort) = table.declared_order();
+    // A shared file's table: its partition column and column groups as the file has them (spec 7.6.2).
+    let owner = match (reader.owner_append()?, master) {
+        (Some(owner), Some(master)) => {
+            let mut bytes = [0u8; crate::crypto::KEY_SIZE];
+            bytes.copy_from_slice(master.bytes());
+            Some((owner, crate::crypto::Secret::new(bytes)))
+        }
+        _ => None,
+    };
+    let columns = table.columns();
+    let column_groups = table
+        .column_groups()
+        .into_iter()
+        .filter(|(name, _)| name != "*")
+        .map(|(name, places)| crate::writer::ColumnGroup {
+            name,
+            columns: places.iter().map(|at| columns[*at].name.clone()).collect(),
+        })
+        .collect();
     let definition = WriteTable {
         name: table.name().to_owned(),
-        columns: table.columns().to_vec(),
+        columns: columns.to_vec(),
         indexes: table.indexes(),
         sorted_by,
         sort,
+        partition_by: table.definition().partition_by.clone().filter(|_| owner.is_some()),
+        column_groups: if owner.is_some() { column_groups } else { Vec::new() },
         ..WriteTable::default()
     };
+    let partition_segments = table.partition_segments().iter().map(|(id, segments)| (id.clone(), segments.len())).collect();
     let continued = Continued {
         table: table.number(),
         rows: table.definition().row_count,
@@ -219,6 +268,9 @@ fn appended(path: &Path, reader: &Reader, append: &Append) -> Result<Appended> {
         append: done.append_count,
         last_row: if table.order().is_empty() { None } else { table.last_written_row()? },
         reader: reader.clone(),
+        chunk_map: if owner.is_some() { table.appended_chunk_map()? } else { None },
+        owner,
+        partition_segments,
     };
     let end = AppendEnd {
         header: reader.header_message()?,
@@ -457,5 +509,67 @@ mod tests {
         assert_eq!(ids, [0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
         drop(reader);
         let _ = fs::remove_file(&path);
+    }
+
+    /// The owner's chunk map of a shared file (spec 7.6.5) covers the table after the core's appends, as it did
+    /// before: the full section kept, the chunks appended since in a section of the last append.
+    #[test]
+    fn a_shared_files_chunk_map_goes_on_covering_the_table() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures");
+        let keys = Json::parse(&fs::read_to_string(fixtures.join("keys.json")).unwrap()).unwrap();
+        let key = keys.get("key").and_then(Json::as_str).unwrap().to_owned();
+        for name in ["js-appended-access.jzm", "dotnet-appended-access.jzm", "js-access.jzm"] {
+            let path = std::env::temp_dir().join(format!("jazmin-append-map-{}-{name}", std::process::id()));
+            fs::copy(fixtures.join(name), &path).unwrap();
+            let options = OpenOptions {
+                access_state: crate::AccessState::Off,
+                ..OpenOptions::key(key.clone())
+            };
+            let chunks = |path: &Path| {
+                let reader = Reader::open_path_with(path, &options).unwrap();
+                let table = reader.table(None).unwrap();
+                let covered = table.chunk_map().unwrap().is_some();
+                (
+                    covered,
+                    table.definition().chunk_count,
+                    table.appended_chunk_map().unwrap().map(|map| map.row_counts.len()),
+                )
+            };
+            let (covered, before, appended) = chunks(&path);
+            assert!(covered, "{name}");
+            // What an access key reads of the header: the indexes are the owner's, in the owner catalog.
+            let bob = OpenOptions {
+                access_state: crate::AccessState::Off,
+                ..OpenOptions::key(keys.get("bob").and_then(Json::as_str).unwrap().to_owned())
+            };
+            let row = Reader::open_path_with(&path, &options).unwrap().table(None).unwrap().get(100).unwrap();
+            for round in 1..=2 {
+                append(
+                    &path,
+                    &Append {
+                        insert: vec![row.clone(); 70],
+                        chunk_rows: Some(64),
+                        key: Some(key.clone()),
+                        ..Append::default()
+                    },
+                )
+                .unwrap();
+                let (covered, after, now) = chunks(&path);
+                assert!(covered, "{name} {round}");
+                assert_eq!(after, before + 2 * round, "{name} {round}");
+                assert_eq!(now, Some(appended.unwrap() + 2 * round as usize), "{name} {round}");
+                // The table's entry in the new owner catalog gives each of its map's sections once.
+                let owner = Reader::open_path_with(&path, &options).unwrap().owner_append().unwrap().unwrap();
+                let entries = crate::proto::raw_fields(owner.catalog.as_deref().unwrap()).unwrap();
+                let entry = entries.iter().find(|field| field.number == 1).and_then(|field| field.payload).unwrap();
+                for number in [3, 4, 5] {
+                    let count = crate::proto::raw_fields(entry).unwrap().iter().filter(|field| field.number == number).count();
+                    assert_eq!(count, 1, "{name} {round}: field {number}");
+                }
+                let reader = Reader::open_path_with(&path, &bob).unwrap();
+                assert!(reader.header().tables.iter().all(|table| table.indexes.is_empty()), "{name} {round}");
+            }
+            let _ = fs::remove_file(&path);
+        }
     }
 }

@@ -595,7 +595,7 @@ class TextOrders(Folder):
         refused(TypeError, "sorted_by is a list of column names or of {column, nocase, natural}", [{"nocase": True}])
 
     def test_the_core_files_tables_read_their_orders(self):
-        with jazmin.open(FIXTURES / "rust-text-orders.jzm", table="files") as reader:
+        with jazmin.open(FIXTURES / "text-orders" / "rust-text-orders.jzm", table="files") as reader:
             self.assertEqual(reader.sort, [{"column": "region"}, {"column": "name", "nocase": True, "natural": True}])
             self.assertEqual([row["name"] for row in reader], ["file1", "File2", "file10", "item 3", "Item 20", "ítem 100"])
 

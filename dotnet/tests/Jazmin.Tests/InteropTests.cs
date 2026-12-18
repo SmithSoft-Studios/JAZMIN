@@ -1174,6 +1174,26 @@ public class InteropTests
         Assert.Throws<JazminUnlockRequiredException>(() => JazminReader.Open(bytes, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys["carol"]!) }));
     }
 
+    /// <summary>Written by the Rust core with the grants of rust-access.jzm: 400 rows, then the rest appended by the
+    /// owner and the ids under 10 deleted. Each key sees its grant, the new signature holds, and the indexes find
+    /// the appended rows.</summary>
+    [Fact]
+    public void ReadsTheSharedFileTheRustCoreAppendedTo()
+    {
+        const string file = "rust-appended-access.jzm";
+        AssertAccessViews(file);
+        var owner = JazminKey.Parse((string)Keys["key"]!);
+        using var reader = JazminReader.Open(Path.Combine(Dir, file), new JazminReadOptions { Key = owner });
+        using var ours = JazminReader.Open(Path.Combine(Dir, "dotnet-appended-access.jzm"), new JazminReadOptions { Key = owner });
+        Assert.Equal("signature", reader.Verify().CheckedBy);
+        foreach (var filter in new[] { JazminFilter.Eq("id", 450), JazminFilter.Eq("id", 5), JazminFilter.Eq("country", "ZA"), JazminFilter.Eq("active", true) })
+        {
+            Assert.Equal("index", reader.Explain(filter).Strategy);
+            Assert.Equal(ours.Count(filter), reader.Count(filter));
+        }
+        Assert.Equal(1, reader.Count(JazminFilter.Eq("id", 450)));
+    }
+
     /// <summary>The indexes the Rust core wrote are used, and give the rows the JavaScript writer's file gives.</summary>
     [Fact]
     public void UsesTheIndexesWrittenByTheRustCore()

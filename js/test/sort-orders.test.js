@@ -101,7 +101,7 @@ test('appends, updates, compaction and re-sorts keep the order', () => {
 // library writes them, and kept when it appends.
 test('the Rust core\'s file: its orders, its rows in them, and an append that keeps them', () => {
   const file = path.join(tmpDir(), 'rust-text-orders.jzm');
-  fs.copyFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../spec/fixtures/rust-text-orders.jzm'), file);
+  fs.copyFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../spec/fixtures/text-orders/rust-text-orders.jzm'), file);
   let r = open(file);
   assert.deepEqual(r.tables, ['people', 'files']);
   assert.equal(r.sortedBy, undefined);

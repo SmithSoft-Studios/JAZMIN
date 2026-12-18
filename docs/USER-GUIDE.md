@@ -6506,7 +6506,11 @@ done = jazmin.append("people.jzm",
 - In a sorted table, the rows must sort at or after its last row; use `jazmin.update` for rows in the middle.
 - A file with a key or a password needs it; the new rows are encrypted with the file's own keys. `<file>.lock`
   is held while it works. If anything fails, the file is as it was.
-- Not yet: files shared with access keys, and new columns. Use the JavaScript or .NET library for those.
+- A file shared with access keys (section 15) takes appends from its owner key: the new rows go to their
+  partitions, each access key sees what its grant opens of them, and every grant, with its limits, stays as it
+  was. An access key is refused with `JazminKeyError`.
+- Not yet: in a shared file, rows of a partition the table does not have yet and files with a grant that has
+  expired (both give out or take back keys); new columns. Use the JavaScript or .NET library for those.
 
 ### 27.10 Change files
 

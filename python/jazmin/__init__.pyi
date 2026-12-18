@@ -311,8 +311,9 @@ def append(
     `table` names the table (the first when not given). `metadata` is merged into the file's. A file with a key
     or a password needs it; the new rows are encrypted with the file's own keys.
 
-    `<file>.lock` is held while it works: another writer at work makes it fail. If anything fails, the file is
-    as it was. Not yet: files shared with access keys, and new columns."""
+    `<file>.lock` is held while it works: another writer at work makes it fail. If anything fails, the file is as
+    it was. A file shared with access keys takes appends from its owner key only. Not yet: in a shared file, rows
+    of a partition the table does not have and files with a grant that has expired; new columns."""
 
 class _Changes(TypedDict, total=False):
     update: Iterable[dict[str, Any]]

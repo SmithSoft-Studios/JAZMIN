@@ -4,7 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use jazmin::{append, Append, Appended, Appending, Column, Error, Json, OpenOptions, Query, Reader, Type, Value, WriteOptions, Writer};
+use jazmin::{
+    append, write_changes, Access, AccessState, Append, Appended, Appending, Changes, Column, ColumnGroup, Error, Grant, Granted, Json, OpenOptions, Query,
+    Reader, Type, Value, WriteOptions, Writer,
+};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)
@@ -507,15 +510,15 @@ fn what_cannot_be_appended_is_refused_and_the_file_stays() {
     std::fs::remove_file(&lock).unwrap();
     assert_eq!(folder.names(), ["sorted.jzm"]);
 
-    let keys = Json::parse(&std::fs::read_to_string(fixture("keys.json")).unwrap()).unwrap();
+    // A shared file takes appends from its owner only.
     let shared = folder.copy("js-access.jzm");
     let bytes = std::fs::read(&shared).unwrap();
     let given = Append {
-        key: keys.get("key").and_then(Json::as_str).map(str::to_owned),
+        key: Some(test_key("bob")),
         insert: Vec::new(),
         ..Append::default()
     };
-    assert!(matches!(append(&shared, &given), Err(Error::Unsupported(m)) if m.contains("shared")));
+    assert!(matches!(append(&shared, &given), Err(Error::Key(m)) if m == "Only the file owner's master key can modify this file"));
     assert_eq!(std::fs::read(&shared).unwrap(), bytes);
 }
 
@@ -578,4 +581,330 @@ fn in_two_steps_the_file_is_held_between() {
         .unwrap();
     assert_eq!((done.row_count, done.inserted), (4, 1));
     assert_eq!(folder.names(), ["sorted.jzm"]);
+}
+
+fn test_key(name: &str) -> String {
+    let keys = Json::parse(&std::fs::read_to_string(fixture("keys.json")).unwrap()).unwrap();
+    keys.get(name).and_then(Json::as_str).unwrap().to_owned()
+}
+
+/// Opened with a key, keeping no record of a key's use.
+fn keyed(name: &str) -> OpenOptions {
+    OpenOptions {
+        access_state: AccessState::Off,
+        ..OpenOptions::key(test_key(name))
+    }
+}
+
+/// What a key reads of a shared file: every row it sees, in order.
+fn seen(path: &Path, name: &str, filter: Option<Json>) -> Vec<Vec<Value>> {
+    let reader = Reader::open_path_with(path, &keyed(name)).unwrap();
+    let table = reader.table(None).unwrap();
+    table.rows(&Query { filter, ..Query::default() }).unwrap().rows
+}
+
+/// The shared dataset's settings and grants, as `js-access.jzm` has them: Bob's, Sally's, Carol's (an online key, with
+/// the made-up unlock token of `rust-access.jzm`) and Erin's, which expires when the test says.
+fn shared_options(options: &WriteOptions, erin_expires: i64) -> WriteOptions {
+    let grant = |name: &str, label: &str, rows: Granted, columns: Granted| Grant {
+        key: test_key(name),
+        rows,
+        columns,
+        label: Some(label.into()),
+        ..Grant::default()
+    };
+    let named = |names: &[&str]| Granted::Named(names.iter().map(|name| (*name).to_owned()).collect());
+    WriteOptions {
+        key: Some(test_key("key")),
+        access: Some(Access {
+            partition_by: Some("country".into()),
+            column_groups: vec![ColumnGroup {
+                name: "pii".into(),
+                columns: vec!["balance".into(), "blob".into()],
+            }],
+            grants: vec![
+                grant("bob", "Bob", named(&["ZA"]), named(&["*"])),
+                grant("sally", "Sally", named(&["BW", "NA"]), Granted::All),
+                Grant {
+                    expires: Some(FIXTURE_EXPIRY),
+                    unlock_token: Some(CAROL_TOKEN.into()),
+                    ..grant("carol", "Carol", Granted::All, named(&["*"]))
+                },
+                Grant {
+                    expires: Some(erin_expires),
+                    ..grant("erin", "Erin", Granted::All, named(&["*"]))
+                },
+            ],
+            masks: Vec::new(),
+        }),
+        ..options.clone()
+    }
+}
+
+/// When the keys of Carol and Erin expire in the fixtures: 2099-01-01T00:00:00.000Z.
+const FIXTURE_EXPIRY: i64 = 4_070_908_800_000;
+
+/// The unlock token of Carol's key in `rust-access.jzm` (tests/writer.rs): made up and published on purpose.
+const CAROL_TOKEN: &str = "jzu1-OM_mTEK-T4K7sleSKAlfMWdve9iPzyVqsbgkA7oWNL5MPGvZ";
+
+/// `spec/fixtures/rust-appended-access.jzm`: the shared dataset's first 400 rows written, the last 100 appended by
+/// the owner and the rows with an id under 10 deleted, as `js-appended-access.jzm` was made. Each key reads of it what
+/// it reads of the JavaScript library's; the JavaScript and .NET libraries read it in their own tests.
+#[test]
+fn the_owner_appends_to_a_shared_file() {
+    let (columns, all, options) = dataset();
+    let folder = Folder::new();
+    let path = folder.0.join("appended-access.jzm");
+    write(&path, &columns, &all[..400], &shared_options(&options, FIXTURE_EXPIRY));
+    let before = std::fs::read(&path).unwrap();
+    let done = append(
+        &path,
+        &Append {
+            insert: all[400..].to_vec(),
+            delete: filter(r#"{"id": {"lt": 10}}"#),
+            chunk_rows: Some(64),
+            key: Some(test_key("key")),
+            ..Append::default()
+        },
+    )
+    .unwrap();
+    assert_eq!((done.row_count, done.inserted, done.deleted, done.append_count), (490, 100, 10, 1));
+    assert_eq!(folder.names(), ["appended-access.jzm"], "no lock file is left");
+    let after = std::fs::read(&path).unwrap();
+    assert_eq!(after[..4], before[..4]);
+    assert_eq!(after[5..before.len()], before[5..], "the file before it is unchanged but for its flags");
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::copy(&path, fixture("rust-appended-access.jzm")).unwrap();
+    }
+    let theirs = fixture("js-appended-access.jzm");
+    let owner = Reader::open_path_with(&path, &keyed("key")).unwrap();
+    owner.verify().unwrap();
+    assert_eq!(owner.table(None).unwrap().indexes(), options.indexes);
+    for name in ["key", "bob", "sally", "erin"] {
+        assert_eq!(seen(&path, name, None), seen(&theirs, name, None), "{name}");
+        for text in FILTERS {
+            assert_eq!(ids(&seen(&path, name, filter(text))), ids(&seen(&theirs, name, filter(text))), "{name}: {text}");
+        }
+    }
+    assert_eq!(sorted_ids(&seen(&path, "key", None)), sorted_ids(&all[10..]));
+    // A second append goes on from the first: its segments are numbered after them.
+    append(
+        &path,
+        &Append {
+            insert: vec![all[499].clone()],
+            delete: filter(r#"{"id": {"in": [10, 450]}}"#),
+            key: Some(test_key("key")),
+            ..Append::default()
+        },
+    )
+    .unwrap();
+    let owner = Reader::open_path_with(&path, &keyed("key")).unwrap();
+    owner.verify().unwrap();
+    let mut expected: Vec<i64> = ids(&all[11..]).into_iter().filter(|id| *id != 450).collect();
+    expected.push(int(&all[499][0]));
+    expected.sort_unstable();
+    assert_eq!(sorted_ids(&seen(&path, "key", None)), expected);
+    let last = Json::parse(&format!(r#"{{"id": {}}}"#, int(&all[499][0]))).unwrap();
+    assert_eq!(seen(&path, "key", Some(last)).len(), 2, "the index finds both rows");
+}
+
+/// Sorted ids: the owner of a shared file reads rows partition by partition.
+fn sorted_ids(rows: &[Vec<Value>]) -> Vec<i64> {
+    let mut ids = ids(rows);
+    ids.sort_unstable();
+    ids
+}
+
+/// The other libraries' shared appends go on: their segments, deltas and owner catalogs. A copy of row 105 (in
+/// partition ZA of one, in its own partition in the other) is added and row 420 deleted; each key sees what it saw,
+/// but row 420, and the copy if it saw row 105.
+#[test]
+fn the_owner_appends_to_shared_files_the_other_libraries_appended_to() {
+    let folder = Folder::new();
+    for name in [
+        "js-appended-access.jzm",
+        "dotnet-appended-access.jzm",
+        "js-many-partitions-access.jzm",
+        "dotnet-many-partitions-access.jzm",
+    ] {
+        let path = folder.copy(name);
+        let keys = ["key", "bob", "sally"];
+        let before: Vec<Vec<Vec<Value>>> = keys.iter().map(|key| seen(&path, key, None)).collect();
+        let copy = before[0].iter().find(|row| int(&row[0]) == 105).unwrap().clone();
+        append(
+            &path,
+            &Append {
+                insert: vec![copy.clone()],
+                delete: filter(r#"{"id": 420}"#),
+                key: Some(test_key("key")),
+                ..Append::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        Reader::open_path_with(&path, &keyed("key"))
+            .unwrap()
+            .verify()
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        for (key, saw) in keys.iter().zip(&before) {
+            let mut expected: Vec<i64> = ids(saw).into_iter().filter(|id| *id != 420).collect();
+            if expected.contains(&105) {
+                expected.push(105);
+            }
+            expected.sort_unstable();
+            assert_eq!(sorted_ids(&seen(&path, key, None)), expected, "{name}: {key}");
+        }
+        assert_eq!(
+            seen(&path, "key", filter(r#"{"id": 105}"#)),
+            [copy.clone(), copy.clone()],
+            "{name}: the index finds both"
+        );
+        assert!(seen(&path, "key", filter(r#"{"id": 420}"#)).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn what_an_append_to_a_shared_file_does_not_do_yet_is_refused() {
+    let (columns, all, options) = dataset();
+    let folder = Folder::new();
+    let path = folder.0.join("shared.jzm");
+    write(&path, &columns, &all[..400], &shared_options(&options, FIXTURE_EXPIRY));
+    let before = std::fs::read(&path).unwrap();
+    let mut row = all[0].clone();
+    row[0] = Value::Int(1000);
+    let refused = |key: &str, row: Vec<Value>| {
+        append(
+            &path,
+            &Append {
+                insert: vec![row],
+                key: Some(test_key(key)),
+                ..Append::default()
+            },
+        )
+    };
+    assert!(matches!(refused("bob", row.clone()), Err(Error::Key(message)) if message == "Only the file owner's master key can modify this file"));
+    let country = columns.iter().position(|column| column.name == "country").unwrap();
+    let mut elsewhere = row.clone();
+    elsewhere[country] = Value::String("XX".into());
+    match refused("key", elsewhere) {
+        Err(Error::Unsupported(message)) => assert!(message.starts_with("The rows go into a partition the table does not have yet"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before, "nothing was written");
+    assert_eq!(folder.names(), ["shared.jzm"]);
+
+    // A grant that has expired since the file was written: an append drops it, which takes new key slots.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let expired = folder.0.join("expired.jzm");
+    let written = WriteOptions {
+        created: Some(now - 2 * 86_400_000),
+        ..shared_options(&options, now - 86_400_000)
+    };
+    write(&expired, &columns, &all[..400], &written);
+    let result = append(
+        &expired,
+        &Append {
+            insert: vec![row],
+            key: Some(test_key("key")),
+            ..Append::default()
+        },
+    );
+    match result {
+        Err(Error::Unsupported(message)) => assert!(message.starts_with("A grant of the file has expired"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Each table of a shared file of several takes the owner's appends, and the other keeps its rows and indexes.
+#[test]
+fn the_owner_appends_to_each_table_of_a_shared_file() {
+    let folder = Folder::new();
+    for name in ["js-tables-access.jzm", "dotnet-tables-access.jzm", "rust-shapes-access.jzm"] {
+        let path = folder.copy(name);
+        for (table, other) in [("countries", "people"), ("people", "countries")] {
+            let read = |table: &str, filter: Option<Json>| {
+                let reader = Reader::open_path_with(&path, &keyed("key")).unwrap();
+                reader.table(Some(table)).unwrap().rows(&Query { filter, ..Query::default() }).unwrap().rows
+            };
+            let (before, kept) = (read(table, None), read(other, None));
+            // The row that sorts last, so that a sorted table takes it.
+            let first = before
+                .iter()
+                .max_by(|a, b| match (&a[0], &b[0]) {
+                    (Value::String(a), Value::String(b)) => a.cmp(b),
+                    (a, b) => int(a).cmp(&int(b)),
+                })
+                .unwrap()
+                .clone();
+            let key = Reader::open_path_with(&path, &keyed("key")).unwrap().table(Some(table)).unwrap().columns()[0]
+                .name
+                .clone();
+            append(
+                &path,
+                &Append {
+                    table: Some(table.into()),
+                    insert: vec![first.clone()],
+                    key: Some(test_key("key")),
+                    ..Append::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{name} {table}: {error}"));
+            Reader::open_path_with(&path, &keyed("key")).unwrap().verify().unwrap();
+            assert_eq!(read(table, None).len(), before.len() + 1, "{name} {table}");
+            assert_eq!(read(other, None), kept, "{name} {other}");
+            let value = match &first[0] {
+                Value::String(text) => Json::String(text.clone()),
+                Value::Int(n) => Json::parse(&n.to_string()).unwrap(),
+                other => panic!("{other:?}"),
+            };
+            let found = read(table, Some(Json::Object(vec![(key, value)])));
+            assert_eq!(found.len(), 2, "{name} {table}: the index finds both");
+        }
+    }
+}
+
+/// What each key may send back (spec 7.9.1) stays as it was: an append keeps the owner directory, and with it the
+/// limits of the grants, and the writer feature `edit-limits`.
+#[test]
+fn an_append_keeps_what_each_key_may_send_back() {
+    let folder = Folder::new();
+    std::fs::create_dir_all(folder.0.join("edit-limits")).unwrap();
+    for name in ["edit-limits/js-edit-limits.jzm", "edit-limits/dotnet-edit-limits.jzm"] {
+        let path = folder.copy(name);
+        let text = |value: &str| Value::String(value.into());
+        append(
+            &path,
+            &Append {
+                insert: vec![vec![text("A-4"), text("W2"), text("Ca 1.9"), Value::Null, Value::Null]],
+                key: Some(test_key("key")),
+                ..Append::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let owner = Reader::open_path_with(&path, &keyed("key")).unwrap();
+        owner.verify().unwrap();
+        assert!(owner.writer_features().iter().any(|feature| feature == "edit-limits"), "{name}");
+        let acks = |key: &str| ids_of(&seen(&path, key, None));
+        assert_eq!(acks("bob"), ["A-1", "A-2", "A-3", "A-4"], "{name}");
+        assert_eq!(acks("carol"), ["A-1", "A-2"], "{name}: W1 only");
+        let sally = Reader::open_path_with(&path, &keyed("sally")).unwrap();
+        let update = |column: &str| Changes {
+            update: vec![vec![("ack".to_owned(), text("A-4")), (column.to_owned(), text("x"))]],
+            ..Changes::default()
+        };
+        match write_changes(&sally, &update("ackAction"), None, None) {
+            Err(Error::Validation(message)) => assert_eq!(message, "Column 'ackAction' can't be changed with this key", "{name}"),
+            other => panic!("{name}: {other:?}"),
+        }
+        write_changes(&sally, &update("ackNote"), None, None).unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+}
+
+/// The first column's values, as text.
+fn ids_of(rows: &[Vec<Value>]) -> Vec<String> {
+    rows.iter()
+        .map(|row| match &row[0] {
+            Value::String(text) => text.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect()
 }

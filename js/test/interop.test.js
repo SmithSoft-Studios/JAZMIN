@@ -64,6 +64,28 @@ for (const file of accessFiles) {
   }
 }
 
+// rust-appended-access.jzm: the Rust core wrote 400 rows of rust-access.jzm's dataset and grants, then appended the
+// rest as their owner and deleted ids < 10 (rust/jazmin, tests/append.rs). Each key's view is checked above.
+test('interop: rust-appended-access.jzm, which the Rust core appended to as the owner, is signed and found by its indexes', () => {
+  const reader = open(path.join(dir, 'rust-appended-access.jzm'), { key: keys.key });
+  const ours = open(path.join(dir, 'js-appended-access.jzm'), { key: keys.key });
+  try {
+    const verified = reader.verify();
+    assert.equal(verified.checkedBy, 'signature');
+    assert.equal(reader.appendCount, 1);
+    assert.deepEqual(reader.indexes, ours.indexes);
+    for (const filter of [{ id: 450 }, { id: 5 }, { name: { startsWith: 'Person 49' } }, { country: 'ZA' }, { active: true }]) {
+      assert.equal(reader.explain(filter).strategy, 'index', JSON.stringify(filter));
+      const found = [...reader.find(filter)];
+      assert.ok(found.length > 0 || filter.id === 5, JSON.stringify(filter));
+      assert.deepEqual(found, [...ours.find(filter)], JSON.stringify(filter));
+    }
+  } finally {
+    reader.close();
+    ours.close();
+  }
+});
+
 test('interop: rust-access.jzm, which the Rust core shared, is signed by its owner and opens with its keys only', () => {
   const full = path.join(dir, 'rust-access.jzm');
   const reader = open(full, { key: keys.key });

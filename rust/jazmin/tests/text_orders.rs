@@ -321,9 +321,9 @@ fn the_fixture_has_both_orders() {
     }
     let bytes = writer.finish().unwrap();
     if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
-        std::fs::write(fixture("rust-text-orders.jzm"), &bytes).unwrap();
+        std::fs::write(fixture("text-orders/rust-text-orders.jzm"), &bytes).unwrap();
     }
-    let reader = Reader::open_path(fixture("rust-text-orders.jzm")).unwrap();
+    let reader = Reader::open_path(fixture("text-orders/rust-text-orders.jzm")).unwrap();
     reader.verify().unwrap();
     let people = reader.table(Some("people")).unwrap();
     assert_eq!((people.sorted_by(), people.sort()), (&[][..], &[SortKey::new("name").nocase()][..]));

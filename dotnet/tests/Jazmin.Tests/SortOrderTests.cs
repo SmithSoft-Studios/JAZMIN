@@ -116,7 +116,7 @@ public class SortOrderTests
     public void TheRustCoresFile_ReadsItsOrders_AndAnAppendKeepsThem()
     {
         var path = Path.Combine(Directory.CreateTempSubdirectory("jazmin-sort-orders-").FullName, "rust-text-orders.jzm");
-        File.Copy(Path.Combine(Fuzzing.Fixtures, "rust-text-orders.jzm"), path);
+        File.Copy(Path.Combine(Fuzzing.Fixtures, "text-orders", "rust-text-orders.jzm"), path);
         var people = new[] { "apple", "Banana", "café", "Cafe2", "Émile", "zebra", "Zoë" };
         using (var r = JazminReader.Open(path))
         {

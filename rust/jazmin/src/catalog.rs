@@ -195,6 +195,8 @@ pub(crate) struct TableDef {
     pub partition_table: Option<SectionRef>,
     pub indexes: Vec<IndexRef>,
     pub deletes: Option<SectionRef>,
+    /// The partition column of a table of an access-controlled file (spec 7.6.2).
+    pub partition_by: Option<String>,
     /// The table's order with other text comparisons (`sort`, spec 6.7): all its keys. Empty when its order is
     /// `sorted_by`'s.
     pub sort: Vec<crate::SortKey>,
@@ -221,9 +223,7 @@ fn read_table(buf: &[u8]) -> Result<TableDef> {
                 t.column_groups.push(g);
             }
             4 => t.sorted_by.push(v.text()?),
-            5 => {
-                v.text()?; // partition_by: access-controlled files
-            }
+            5 => t.partition_by = Some(v.text()?),
             6 => t.row_count = v.num()?,
             7 => t.deleted_count = v.num()?,
             8 => t.chunk_count = v.num()?,

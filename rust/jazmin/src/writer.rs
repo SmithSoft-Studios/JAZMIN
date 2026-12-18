@@ -1640,6 +1640,8 @@ pub struct Writer<W: Write> {
     continued: Option<Continued>,
     /// What an append's table wrote: its new directory segment, if it has new rows, and its new index entries.
     appended: Option<(Option<SectionRef>, Vec<Vec<u8>>)>,
+    /// What an append to a shared file wrote of each partition: its id and its new directory segment.
+    appended_partitions: Vec<([u8; keys::PARTITION_ID_SIZE], SectionRef)>,
 }
 
 /// The file an append continues (spec 11.2), and where in it the new sections go on from: the reader that opened it
@@ -1658,6 +1660,13 @@ pub(crate) struct Continued {
     pub(crate) append: u64,
     /// The table's last row, deleted or not: in a sorted table new rows come at or after it.
     pub(crate) last_row: Option<Vec<Value>>,
+    /// In a shared file (spec 11.2): what the owner's append keeps and needs, the owner key, which signs the new
+    /// version, and the directory segments each partition of the table has, by its id as text.
+    pub(crate) owner: Option<(crate::reader::OwnerAppend, Secret)>,
+    pub(crate) partition_segments: HashMap<String, usize>,
+    /// The owner's chunk map, when the file has one that covers the table (spec 7.6.5): the chunks appended since
+    /// its full write, which the append's section of the map goes on from.
+    pub(crate) chunk_map: Option<crate::catalog::ChunkMap>,
 }
 
 /// What an append writes after its rows (spec 11.2), besides its table's new segment and index entries.
@@ -2472,8 +2481,8 @@ impl<W: Write> Writer<W> {
     /// file's version ends: nothing is written before the rows' sections. The file is not shared, and its keys, if it
     /// has any, are those its reader holds. End it with [`Writer::finish_append`].
     pub(crate) fn continuing(out: W, table: WriteTable, options: &WriteOptions, continued: Continued) -> Result<Writer<W>> {
-        if continued.reader.is_shared() {
-            return Err(Error::Unsupported("Appending to a file shared with access keys is not in the core yet".into()));
+        if continued.reader.is_shared() && continued.owner.is_none() {
+            return Err(Error::Key("Only the file owner's master key can modify this file".into()));
         }
         // Only how the rows are written: the keys are the file's, and what else the file has stays as it is.
         let options = WriteOptions {
@@ -2487,7 +2496,41 @@ impl<W: Write> Writer<W> {
             locks: Vec::new(),
             ..options.clone()
         };
-        let (mut writer, _) = Writer::prepared(out, vec![table], &options)?;
+        // A shared file's partition column and column groups are laid out once its secrets are the writer's.
+        let plain = WriteTable {
+            partition_by: None,
+            column_groups: Vec::new(),
+            ..table.clone()
+        };
+        let (mut writer, _) = Writer::prepared(out, vec![plain], &options)?;
+        if let Some((owner, master)) = &continued.owner {
+            let keys = AccessKeys::new(
+                owner.salt,
+                copied(&owner.header),
+                Some(copied(&owner.owner)),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            );
+            writer.shared = Some(Shared {
+                keys: Keys::Access(keys),
+                file_id: continued.reader.file_id(),
+                salt: owner.salt,
+                master: copied(master),
+                header: copied(&owner.header),
+                owner: copied(&owner.owner),
+                grants: Vec::new(),
+                partitions: Vec::new(),
+                known: HashMap::new(),
+                groups: Vec::new(),
+                indexes: vec![Vec::new()],
+                file_groups: Vec::new(),
+                locks: Vec::new(),
+                masks: Vec::new(),
+            });
+            writer.tables[0] = table;
+            writer.begin_table(0)?;
+        }
         writer.position = continued.reader.valid_end();
         writer.rows = continued.rows;
         if let Some(last) = &continued.last_row {
@@ -2742,6 +2785,7 @@ impl<W: Write> Writer<W> {
             failed: false,
             continued: None,
             appended: None,
+            appended_partitions: Vec::new(),
         };
         writer.begin_table(0)?;
         Ok((writer, preamble))
@@ -3332,6 +3376,17 @@ impl<W: Write> Writer<W> {
             };
             partition = (at, shared.partitions[at as usize].id.clone());
         }
+        // An owner's append to a shared file takes rows of the partitions the table has: a new one gives keys its
+        // secret, which takes writing the key slots again (spec 11.2).
+        let new_partition = self
+            .continued
+            .as_ref()
+            .is_some_and(|continued| continued.owner.is_some() && !continued.partition_segments.contains_key(&partition.1));
+        if new_partition {
+            return Err(Error::Unsupported(
+                "The rows go into a partition the table does not have yet: adding a partition gives keys its secret, which takes writing the key slots again, not in the core yet (the JavaScript and .NET libraries do it)".into(),
+            ));
+        }
         // A part for each column group (spec 6.3): in a file that is not shared, the one part of the default group.
         let ordinal = self.first_ordinal() + self.chunks.len() as u64;
         let table = self.table_number();
@@ -3443,6 +3498,7 @@ impl<W: Write> Writer<W> {
         // An append: the header it ends with is made of the file's, with these added (`finish_append`).
         if self.continued.is_some() {
             self.appended = Some((directory, index_refs));
+            self.appended_partitions = partitions;
             return Ok(());
         }
 
@@ -3547,11 +3603,17 @@ impl<W: Write> Writer<W> {
             order[at].1.push(ordinal);
         }
         let g = self.groups.len();
+        let (table, first) = (self.table_number(), self.first_ordinal());
         let mut written = Vec::with_capacity(order.len());
         for (partition, chunks) in order {
             let (id, bytes) = match &self.shared {
                 Some(shared) => (shared.partitions[partition as usize].id.clone(), shared.partitions[partition as usize].bytes),
                 None => return Err(invalid("Only a shared file has partitions")),
+            };
+            // An append's segment of a partition is numbered after the partition's own (`/<k>`, spec 4.4).
+            let suffix = match self.continued.as_ref().and_then(|continued| continued.partition_segments.get(&id)) {
+                Some(k) if *k > 0 => format!("/{k}"),
+                _ => String::new(),
             };
             let mut blocks = Vec::with_capacity(g);
             for b in 0..g {
@@ -3560,12 +3622,12 @@ impl<W: Write> Writer<W> {
                     statistics.always(1, &column_statistics(&self.log[*position], chunks.iter().copied()).0);
                 }
                 let group = self.groups[b].0.clone();
-                let section_id = format!("{}/stats/{id}/{b}", self.current);
+                let section_id = format!("{table}/stats/{id}/{b}{suffix}");
                 blocks.push(self.catalog_section(&statistics.0, &section_id, Keyed::Section(Scope::Part(&id, &group)))?);
             }
             let parts = || chunks.iter().flat_map(|ordinal| &self.parts[ordinal * g..(ordinal + 1) * g]);
             let mut message = Message::default();
-            message.packed(1, differences(chunks.iter().map(|ordinal| *ordinal as u64)));
+            message.packed(1, differences(chunks.iter().map(|ordinal| first + *ordinal as u64)));
             message.packed(2, differences(chunks.iter().map(|ordinal| self.chunks[*ordinal].row_start)));
             message.packed(3, chunks.iter().map(|ordinal| self.chunks[*ordinal].row_count));
             message.packed(4, differences(parts().map(|part| part.offset)));
@@ -3577,7 +3639,7 @@ impl<W: Write> Writer<W> {
                 statistics.section(2, block);
                 message.always(7, &statistics.0);
             }
-            let section_id = format!("{}/dir/{id}", self.current);
+            let section_id = format!("{table}/dir/{id}{suffix}");
             let directory = self.catalog_section(&message.0, &section_id, Keyed::Section(Scope::Directory(&id)))?;
             written.push((bytes, directory));
         }
@@ -4015,6 +4077,15 @@ impl<W: Write> Writer<W> {
         let (table, append) = (continued.table, continued.append);
         let chunk_count = continued.chunks + self.chunks.len() as u64;
         let rows = self.rows;
+        // A shared file: sections are keyed as its catalog is; only partitions the table has took rows (`end_chunk`).
+        let shared = continued
+            .owner
+            .as_ref()
+            .map(|(owner, _)| (owner.key_slots, owner.key_slots_digest, owner.catalog.clone()));
+        let chunk_map = continued.chunk_map.clone().filter(|_| shared.is_some());
+        let keep_map = chunk_map.is_some();
+        let catalog_scope = if shared.is_some() { Keyed::Section(Scope::Catalog) } else { DATA };
+        let partitions = std::mem::take(&mut self.appended_partitions);
 
         // The deleted rows (spec 11.2): the whole sorted list, a section named by its length.
         let deletes = match &end.deleted {
@@ -4024,7 +4095,7 @@ impl<W: Write> Writer<W> {
                     postings.add(*id);
                 }
                 let id = format!("{table}/deletes/{}", ids.len());
-                Some((ids.len() as u64, self.catalog_section(&postings.section(), &id, DATA)?))
+                Some((ids.len() as u64, self.catalog_section(&postings.section(), &id, catalog_scope)?))
             }
             None => None,
         };
@@ -4049,6 +4120,20 @@ impl<W: Write> Writer<W> {
             message.always(1, &changed.0);
             delta = Some(self.catalog_section(&message.0, &format!("delta/{deltas}"), DATA)?);
         }
+        // A shared file's partitions: each new segment with its partition's id, in a delta or after its segments.
+        if !partitions.is_empty() && in_delta {
+            let mut changed = Message::default();
+            changed.uint(1, table as u64);
+            for (id, segment) in &partitions {
+                let mut partition = Message::default();
+                partition.bytes(1, id);
+                partition.section(2, *segment);
+                changed.always(2, &partition.0);
+            }
+            let mut message = Message::default();
+            message.always(1, &changed.0);
+            delta = Some(self.catalog_section(&message.0, &format!("delta/{deltas}"), catalog_scope)?);
+        }
 
         // The table: what the append does not change, as the file has it; then its new counts, segment, indexes and
         // deleted rows.
@@ -4058,6 +4143,23 @@ impl<W: Write> Writer<W> {
             match (field.number, field.payload) {
                 (6 | 8, _) => {}
                 (7 | 12, _) if deletes.is_some() => {}
+                // A partition of a shared file that took rows: its segments, and its new one after them.
+                (9, Some(partition)) if shared.is_some() && !in_delta => {
+                    let id = crate::proto::raw_fields(partition)?
+                        .iter()
+                        .find(|field| field.number == 1)
+                        .and_then(|field| field.payload)
+                        .map(<[u8]>::to_vec)
+                        .unwrap_or_default();
+                    match partitions.iter().find(|(written, _)| written[..] == id[..]) {
+                        Some((_, segment)) => {
+                            let mut grown = Message(partition.to_vec());
+                            grown.section(2, *segment);
+                            new_table.always(9, &grown.0);
+                        }
+                        None => new_table.0.extend_from_slice(field.stored),
+                    }
+                }
                 // The one partition of a file that is not shared: its segments, and the new one after them.
                 (9, Some(partition)) if !placed => {
                     let mut grown = Message(partition.to_vec());
@@ -4074,14 +4176,95 @@ impl<W: Write> Writer<W> {
             partition.section(2, directory.expect("a directory to place"));
             new_table.always(9, &partition.0);
         }
-        for index in &index_refs {
-            new_table.always(11, index);
+        // The indexes: in the table, or in a shared file in the owner catalog (spec 7.6.5).
+        if shared.is_none() {
+            for index in &index_refs {
+                new_table.always(11, index);
+            }
         }
         new_table.uint(6, rows);
         new_table.uint(8, chunk_count);
         if let Some((count, section)) = deletes {
             new_table.uint(7, count);
             new_table.section(12, section);
+        }
+
+        // The owner's chunk map (spec 7.6.5): kept, with the chunks appended since its full write, those of earlier
+        // appends and these, in a section of this append. A file with none, or with one that does not cover the
+        // table, has none afterwards: the owner reads every partition's directory.
+        let mut appended_map = None;
+        if let (Some(mut map), false) = (chunk_map, self.chunks.is_empty()) {
+            for chunk in &self.chunks {
+                let id = match &self.shared {
+                    Some(writing) => writing.partitions[chunk.partition as usize].bytes,
+                    None => return Err(invalid("Only a shared file has partitions")),
+                };
+                let at = match map.partitions.iter().position(|known| known[..] == id[..]) {
+                    Some(at) => at,
+                    None => {
+                        map.partitions.push(id.to_vec());
+                        map.partitions.len() - 1
+                    }
+                };
+                map.partition_of.push(at as u64);
+                map.row_counts.push(chunk.row_count);
+            }
+            let mut message = Message::default();
+            message.packed(1, map.row_counts.iter().copied());
+            for id in &map.partitions {
+                message.always(2, id);
+            }
+            message.packed(3, map.partition_of.iter().copied());
+            let id = format!("{table}/chunkmap/{append}");
+            appended_map = Some(self.catalog_section(&message.0, &id, Keyed::Section(Scope::Owner))?);
+        }
+
+        // A shared file's owner catalog: the table's indexes and the new ones, and its chunk map.
+        let mut access = None;
+        if let Some((_, _, catalog)) = &shared {
+            let mut entries = Message::default();
+            let mut found = false;
+            for field in crate::proto::raw_fields(catalog.as_deref().unwrap_or_default())? {
+                let Some(entry) = field.payload.filter(|_| field.number == 1) else {
+                    entries.0.extend_from_slice(field.stored);
+                    continue;
+                };
+                let fields = crate::proto::raw_fields(entry)?;
+                // The entry's table number: field 1, a varint after its one-byte tag; left out for table 0.
+                let number = fields.iter().find(|field| field.number == 1).map(|field| &field.stored[1..]);
+                let is_table = number.map_or(table == 0, |number| number == varint_bytes(table as u64));
+                if !is_table {
+                    entries.0.extend_from_slice(field.stored);
+                    continue;
+                }
+                found = true;
+                let mut grown = Message::default();
+                // The map's full section is kept when it covers the table; the appended one is this append's.
+                for field in fields.iter().filter(|field| match field.number {
+                    3 => keep_map,
+                    4 | 5 => keep_map && appended_map.is_none(),
+                    _ => true,
+                }) {
+                    grown.0.extend_from_slice(field.stored);
+                }
+                for index in &index_refs {
+                    grown.always(2, index);
+                }
+                if let (true, Some(r)) = (keep_map, appended_map) {
+                    grown.section(4, r);
+                    grown.uint(5, append);
+                }
+                entries.always(1, &grown.0);
+            }
+            if !found {
+                let mut entry = Message::default();
+                entry.uint(1, table as u64);
+                for index in &index_refs {
+                    entry.always(2, index);
+                }
+                entries.always(1, &entry.0);
+            }
+            access = Some(self.catalog_section(&entries.0, "owner/catalog", Keyed::Section(Scope::Owner))?);
         }
 
         // The header: the file's, with the table, the time, the count of appends, the metadata and the deltas.
@@ -4098,6 +4281,17 @@ impl<W: Write> Writer<W> {
                         new_header.0.extend_from_slice(field.stored);
                     }
                     tables += 1;
+                }
+                // The owner's sections: the owner directory as it is, and the new owner catalog.
+                10 if access.is_some() => {
+                    let mut member = Message::default();
+                    for kept in crate::proto::raw_fields(field.payload.unwrap_or_default())? {
+                        if kept.number != 2 {
+                            member.0.extend_from_slice(kept.stored);
+                        }
+                    }
+                    member.section(2, access.expect("checked"));
+                    new_header.always(10, &member.0);
                 }
                 _ => new_header.0.extend_from_slice(field.stored),
             }
@@ -4118,11 +4312,44 @@ impl<W: Write> Writer<W> {
         let mut trailer = [0u8; TRAILER_SIZE];
         trailer[..8].copy_from_slice(&written.offset.to_le_bytes());
         trailer[8..12].copy_from_slice(&written.length.to_le_bytes());
+        // A shared file: the key slots stay as they are, and the owner signs them with the new header (spec 7.6.4).
+        if let Some((key_slots, digest, _)) = &shared {
+            let (file_id, master) = match (&self.shared, self.continued.as_ref().and_then(|continued| continued.owner.as_ref())) {
+                (Some(writing), Some((_, master))) => (writing.file_id, copied(master)),
+                _ => return Err(invalid("An append to a shared file has the owner's keys")),
+            };
+            let header_digest = written.digest.ok_or_else(|| invalid("A section of a shared file has no digest"))?;
+            let message = access::signed_message_of(&file_id, digest, &header_digest);
+            let signature = access::signature(&master, &message)?;
+            let signature = self.section(&signature, Codec::None, "signature", Keyed::Open)?;
+            trailer[12..20].copy_from_slice(&key_slots.offset.to_le_bytes());
+            trailer[20..24].copy_from_slice(&key_slots.length.to_le_bytes());
+            trailer[24..32].copy_from_slice(&signature.offset.to_le_bytes());
+            trailer[32..36].copy_from_slice(&signature.length.to_le_bytes());
+            if let Err(error) = self.out.flush() {
+                self.failed = true;
+                return Err(error.into());
+            }
+        }
         let crc = crc32(&trailer[..36]);
         trailer[36..40].copy_from_slice(&crc.to_le_bytes());
         trailer[40..].copy_from_slice(MAGIC);
         Ok((self.out, trailer))
     }
+}
+
+/// A copy of a secret: the writer of an append keeps its own.
+fn copied(secret: &Secret) -> Secret {
+    let mut bytes = [0u8; crypto::KEY_SIZE];
+    bytes.copy_from_slice(secret.bytes());
+    Secret::new(bytes)
+}
+
+/// A number as a varint's bytes.
+fn varint_bytes(value: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_var_uint(&mut out, value);
+    out
 }
 
 /// An index's sections: its pages, its null postings and its directory, or a trigram index (spec 8).
