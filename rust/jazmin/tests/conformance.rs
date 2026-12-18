@@ -650,7 +650,8 @@ fn progress_on_the_other_levels() {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     levels.sort();
-    for level in levels.iter().filter(|level| !LEVELS.contains(&level.as_str())) {
+    // The write level has a test of its own: `the_write_level`.
+    for level in levels.iter().filter(|level| !LEVELS.contains(&level.as_str()) && *level != "write") {
         let (cases, failures) = run_level(level);
         println!(
             "level {level}: {} of {cases} cases pass",
