@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io::BufWriter;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use pyo3::exceptions::{PyImportError, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -126,22 +126,41 @@ impl Shared {
     }
 }
 
-/// What turning values into Python values needs of Python's own library, looked up once for each query.
+/// What turning values into Python values needs of Python's own library, looked up for each query when the first
+/// value that needs it is made: a program that reads no decimal or time does not import `decimal` or `datetime`.
 struct Convert {
-    decimal: Py<PyAny>,
-    timedelta: Py<PyAny>,
-    epoch: Py<PyAny>,
+    decimal: OnceLock<Py<PyAny>>,
+    /// `datetime.timedelta`, and the start of 1970 in UTC.
+    time: OnceLock<(Py<PyAny>, Py<PyAny>)>,
 }
 
 impl Convert {
-    fn new(py: Python<'_>) -> PyResult<Convert> {
+    fn new(_py: Python<'_>) -> PyResult<Convert> {
+        Ok(Convert {
+            decimal: OnceLock::new(),
+            time: OnceLock::new(),
+        })
+    }
+
+    fn decimal<'a>(&'a self, py: Python<'_>) -> PyResult<&'a Py<PyAny>> {
+        if let Some(decimal) = self.decimal.get() {
+            return Ok(decimal);
+        }
+        let decimal = py.import("decimal")?.getattr("Decimal")?.unbind();
+        Ok(self.decimal.get_or_init(|| decimal))
+    }
+
+    fn time<'a>(&'a self, py: Python<'_>) -> PyResult<&'a (Py<PyAny>, Py<PyAny>)> {
+        if let Some(time) = self.time.get() {
+            return Ok(time);
+        }
         let datetime = py.import("datetime")?;
         let utc = datetime.getattr("timezone")?.getattr("utc")?;
-        Ok(Convert {
-            decimal: py.import("decimal")?.getattr("Decimal")?.unbind(),
-            timedelta: datetime.getattr("timedelta")?.unbind(),
-            epoch: datetime.getattr("datetime")?.call1((1970, 1, 1, 0, 0, 0, 0, utc))?.unbind(),
-        })
+        let time = (
+            datetime.getattr("timedelta")?.unbind(),
+            datetime.getattr("datetime")?.call1((1970, 1, 1, 0, 0, 0, 0, utc))?.unbind(),
+        );
+        Ok(self.time.get_or_init(|| time))
     }
 
     /// A value of a file as a Python value: `int`, `float`, `bool`, `str`, `bytes`, `decimal.Decimal`, a `datetime`
@@ -152,14 +171,15 @@ impl Convert {
             Value::Bool(b) => PyBool::new(py, b).to_owned().into_any(),
             Value::Int(i) => i.into_pyobject(py)?.into_any(),
             Value::Float(f) => PyFloat::new(py, f).into_any(),
-            Value::Decimal(text) => self.decimal.bind(py).call1((text,))?,
+            Value::Decimal(text) => self.decimal(py)?.bind(py).call1((text,))?,
             Value::String(text) => PyString::new(py, &text).into_any(),
             Value::DateTime(ms) => {
                 // Whole numbers only, so that no millisecond is lost to rounding.
                 let days = ms.div_euclid(86_400_000);
                 let of_day = ms.rem_euclid(86_400_000);
-                let since = self.timedelta.bind(py).call1((days, of_day / 1000, of_day % 1000 * 1000))?;
-                self.epoch.bind(py).add(since).map_err(|_| {
+                let (timedelta, epoch) = self.time(py)?;
+                let since = timedelta.bind(py).call1((days, of_day / 1000, of_day % 1000 * 1000))?;
+                epoch.bind(py).add(since).map_err(|_| {
                     PyOverflowError::new_err(format!(
                         "Column '{}' holds {}: Python's datetime holds the years 1 to 9999 only",
                         column.name,
@@ -3289,8 +3309,9 @@ fn publisher_dict<'py>(py: Python<'py>, r: core::PublisherResult) -> PyResult<Bo
     let time = |ms: Option<i64>| -> PyResult<Bound<'py, PyAny>> {
         let Some(ms) = ms else { return Ok(py.None().into_bound(py)) };
         let (days, of_day) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
-        let since = convert.timedelta.bind(py).call1((days, of_day / 1000, of_day % 1000 * 1000))?;
-        convert.epoch.bind(py).add(since).map_err(|_| {
+        let (timedelta, epoch) = convert.time(py)?;
+        let since = timedelta.bind(py).call1((days, of_day / 1000, of_day % 1000 * 1000))?;
+        epoch.bind(py).add(since).map_err(|_| {
             PyOverflowError::new_err(format!(
                 "The publisher gives {}: Python's datetime holds the years 1 to 9999 only",
                 core::datetime_text(ms)

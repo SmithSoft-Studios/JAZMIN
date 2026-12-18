@@ -6,6 +6,8 @@
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -544,6 +546,24 @@ class Closing(unittest.TestCase):
             self.assertFalse(copy.exists())
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+class Imports(unittest.TestCase):
+    def test_decimal_and_datetime_are_imported_when_a_value_needs_them(self):
+        # In a fresh process: these tests import both themselves.
+        script = (
+            "import sys, jazmin\n"
+            "r = jazmin.open(sys.argv[1])\n"
+            "def seen(): return [m for m in ('decimal', 'datetime') if m in sys.modules]\n"
+            "list(r.find({'id': {'lt': 5}}, select=['id', 'name', 'score']))\n"
+            "print(seen())\n"
+            "list(r.find({'id': {'lt': 5}}, select=['balance']))\n"
+            "print(seen())\n"
+            "list(r.find({'id': {'lt': 5}}, select=['joined']))\n"
+            "print(seen())\n"
+        )
+        out = subprocess.run([sys.executable, "-c", script, str(PLAIN)], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out.split("\n")[:3], ["[]", "['decimal']", "['decimal', 'datetime']"])
 
 
 class Queries(unittest.TestCase):
