@@ -908,3 +908,128 @@ fn ids_of(rows: &[Vec<Value>]) -> Vec<String> {
         })
         .collect()
 }
+
+/// An upsert finds the rows it replaces by their keys compared by value, as before: through a filter of the keys'
+/// values, which an index or the chunks' statistics narrow, then each row found checked by its whole key; a key with a
+/// null, or of a float column, is looked for in every row.
+#[test]
+fn upserts_find_the_rows_they_replace_by_value() {
+    let folder = Folder::new();
+    let column = |name: &str, column_type: Type| Column {
+        name: name.into(),
+        column_type,
+        nullable: true,
+        description: None,
+        attributes: None,
+        item: None,
+        fields: Vec::new(),
+    };
+    let columns = vec![
+        column("id", Type::Int),
+        column("code", Type::String),
+        column("price", Type::Decimal),
+        column("at", Type::DateTime),
+        column("open", Type::Bool),
+        column("score", Type::Float),
+    ];
+    let stored = |i: i64| {
+        vec![
+            Value::Int(i),
+            if i % 50 == 7 { Value::Null } else { Value::String(format!("C{}", i % 40)) },
+            Value::Decimal(format!("{}.50", i % 30)),
+            Value::DateTime(1_700_000_000_000 + (i % 25) * 60_000),
+            Value::Bool(i % 2 == 0),
+            Value::Float(if i == 13 { f64::NAN } else { i as f64 / 4.0 }),
+        ]
+    };
+    let rows: Vec<Vec<Value>> = (0..2000).map(stored).collect();
+    let options = WriteOptions {
+        chunk_rows: 100,
+        indexes: vec![jazmin::Index {
+            column: "id".into(),
+            kind: "sorted".into(),
+        }],
+        ..WriteOptions::default()
+    };
+    let path = folder.0.join("upserted.jzm");
+    // Each case: the key columns, the rows upserted, and how many keys the file has (rows replaced: each row whose
+    // key is one of them).
+    let with = |id: i64, code: Value, price: &str| {
+        let mut row = stored(id);
+        row[1] = code;
+        row[2] = Value::Decimal(price.into());
+        row
+    };
+    // The key columns, the rows upserted, and how many of their keys the file has.
+    type Case<'a> = (&'a [&'a str], Vec<Vec<Value>>, u64, usize);
+    let cases: Vec<Case> = vec![
+        // By the indexed id: 3 of 4 ids are there.
+        (&["id"], vec![stored(5), stored(1500), stored(1999), stored(5000)], 3, 3),
+        // A decimal by its value: 12.5 is the 12.50 of rows 12, 42, 72, ...
+        (&["price"], vec![with(9000, Value::String("x".into()), "12.5")], 1, 2000 / 30 + 1),
+        // Two columns: each value is there, but not together (C3 has price 3.50, 33.50 is no price).
+        (
+            &["code", "price"],
+            vec![with(9001, Value::String("C3".into()), "3.5"), with(9002, Value::String("C3".into()), "33.50")],
+            1,
+            0,
+        ),
+        // A null code: every row is read, and those with a null code and that price are replaced.
+        (&["code", "price"], vec![with(9003, Value::Null, "7.50")], 1, 0),
+        // A NaN key is the NaN of row 13: no filter finds it, so every row is read.
+        (&["score"], vec![stored(13)], 1, 1),
+        // A float key: every row is read.
+        (
+            &["score"],
+            vec![{
+                let mut r = stored(9004);
+                r[5] = Value::Float(10.25);
+                r
+            }],
+            1,
+            1,
+        ),
+        // A time and a flag.
+        (&["at", "open"], vec![stored(4)], 1, 0),
+    ];
+    for (keys, upsert, updated, _) in &cases {
+        write(&path, &columns, &rows, &options);
+        let key_columns: Vec<String> = keys.iter().map(|k| (*k).to_owned()).collect();
+        let at: Vec<usize> = key_columns.iter().map(|k| columns.iter().position(|c| c.name == *k).unwrap()).collect();
+        let done = append(
+            &path,
+            &Append {
+                upsert: upsert.clone(),
+                key_columns: key_columns.clone(),
+                ..Append::default()
+            },
+        )
+        .unwrap();
+        // What a reading of every row says: the rows whose key, compared by value, is an upserted one's are gone.
+        let same = |a: &Value, b: &Value| match (a, b) {
+            (Value::Float(a), Value::Float(b)) if a.is_nan() => b.is_nan(),
+            (Value::Decimal(a), Value::Decimal(b)) => a.trim_end_matches('0').trim_end_matches('.') == b.trim_end_matches('0').trim_end_matches('.'),
+            _ => a == b,
+        };
+        let replaced = rows
+            .iter()
+            .filter(|row| upsert.iter().any(|u| at.iter().all(|i| same(&row[*i], &u[*i]))))
+            .count() as u64;
+        let matched_keys = upsert
+            .iter()
+            .filter(|u| rows.iter().any(|row| at.iter().all(|i| same(&row[*i], &u[*i]))))
+            .count() as u64;
+        assert_eq!(done.updated, matched_keys, "{keys:?}");
+        assert_eq!(done.updated, *updated, "{keys:?}");
+        assert_eq!(done.row_count, rows.len() as u64 - replaced + upsert.len() as u64, "{keys:?}");
+        let after = self::rows(&path, None, &OpenOptions::default(), None);
+        assert_eq!(after.len() as u64, done.row_count, "{keys:?}");
+        for u in upsert {
+            assert_eq!(
+                after.iter().filter(|row| at.iter().all(|i| same(&row[*i], &u[*i]))).count(),
+                1,
+                "{keys:?}: {u:?}"
+            );
+        }
+    }
+}
