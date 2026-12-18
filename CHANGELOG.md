@@ -680,6 +680,12 @@ its releases are under "Python package" headings.
   already did. Found by the conformance suite. No file-format change.
 
 ### Changed
+- **Rust core and Python: `chunk_bytes` counts text as the other writers do** (#337; TASKS H-46). Text is counted by
+  its UTF-16 units, as the JavaScript and .NET writers count it, where the core counted its UTF-8 bytes: with text
+  beyond ASCII the three now end chunks at the same rows (100 rows of accented, Chinese and emoji text with
+  `chunk_bytes` 1,000: 9 chunks, as the JavaScript writer makes, where the core made 17). The same files are read the
+  same way; only where a chunk ends can change. ASCII text is counted as before. Counting costs about 7 ms for 600,000
+  strings of text beyond ASCII (20 MB).
 - **Rust core and Python: a long `in` filter is quick** (#337). A list of 16 values or more is kept in order, so each
   chunk's statistics are checked against it with a binary search instead of against every value. On a 200,000-row
   shared file, a list of 500 ids took 175–183 ms and takes 9–11 ms; 100 ids no row has, 64–69 ms and now 5 ms; 500
