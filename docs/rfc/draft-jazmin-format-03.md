@@ -637,6 +637,14 @@ columns. Nulls come first, as in `sorted_by`.
   `A2` sorts before `A10`.
 - Values that compare equal (`apple` and `Apple` under `nocase`) MAY be in
   any order among themselves.
+- **Unicode version:** the decompositions, the nonspacing marks and the
+  lowercase mappings are those of the Unicode version an implementation has
+  (its runtime's, or tables it carries), which the format does not name. Code
+  points assigned since an older version may fold differently there, so an
+  order of text holding them is the order of the version that wrote it.
+  Readers do not check the order of the rows; a writer that appends to or
+  rewrites the table checks the new rows against the order as it folds them,
+  and MAY refuse rows that another version would accept.
 - **`sorted_by` with `sort`:** writers write in `sorted_by` the leading keys
   of `sort` that use neither `nocase` nor `natural` (all of them for a plain
   order, which then needs no `sort`), so readers that don't know `sort`
@@ -2675,6 +2683,13 @@ indexes, embedded files) written by both reference implementations.
   the settings, or, when appending, without the limits, which later releases
   then treat as keys that may send nothing. Files without limits are
   unchanged.
+- **Since format 1.0, a clarification (6.7):** the Unicode version of the
+  `nocase` order is the implementation's, and an order of text holding code
+  points assigned since an older version is the order of the version that
+  wrote it. The JavaScript library folds by its runtime's version (Node 24:
+  Unicode 17.0), .NET by its runtime's, and the Rust core by Unicode 18.0
+  (its toolchain's lowercasing, and tables made from `UnicodeData.txt`);
+  they fold every code point of Unicode 17.0 alike. No file changes.
 
 ## Appendix C. Design Notes (informative)
 

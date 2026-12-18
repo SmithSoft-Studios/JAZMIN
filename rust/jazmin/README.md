@@ -551,7 +551,16 @@ a file shared with access keys, whose tables are read a partition at a time, and
 `spec/fixtures/links/links.json` gives the tables, links and checks that `rust-links.jzm`, `js-links.jzm` and
 `dotnet-links.jzm` each give, in every library's tests.
 
-Not yet: text orders that ignore case or read numbers (`sort`).
+### Text orders
+
+`WriteOptions::sort` (and `WriteTable::sort`) is the order, in place of `sorted_by`, when it compares text in other
+ways (spec 6.7): `SortKey::new("name").nocase()` ignores case and accents, `.natural()` reads the numbers inside the
+text by value (`A2` before `A10`), and both may be given. A row out of that order is refused. The file keeps the
+plain keys before the first other one as its `sorted_by` too, for readers that don't know these orders; a leading
+key that is not plain keeps its sorted index. `Table::sort` reads the order back, and appends and updates keep it.
+Folding is by Unicode 18.0: Rust's lowercasing, and `src/unicode_tables.rs`, made by `scripts/unicode-tables.mjs`
+from `UnicodeData.txt` (a test checks the two are of the same version). `spec/fixtures/text-orders/rust-text-orders.jzm` is read,
+and appended to, by the JavaScript and .NET tests.
 The JavaScript and .NET libraries read what it writes, and use its indexes: `spec/fixtures/rust-plain.jzm` (with the
 indexes of `js-plain.jzm`), `rust-tables.jzm` (two tables), `rust-nested.jzm` (lists and objects), `rust-key.jzm`
 and `rust-password.jzm` (the test key and test password of `keys.json`), `rust-access.jzm` (shared with the
@@ -628,8 +637,7 @@ let done = update("people.jzm", &Update { tables: vec![("people".into(), changes
   beside it.
 
 Refused, and the file left as it was: files shared with access keys, files with stored files, document settings
-or saved shapes, tables with a text order that ignores case or reads numbers, and files with a writer feature
-the core does not keep (spec 12). Tables, indexes and the sort order are not changed yet (TASKS H-48).
+or saved shapes, and files with a writer feature the core does not keep (spec 12). Tables, indexes and the sort order are not changed yet (TASKS H-48).
 `spec/fixtures/rust-update-tables.jzm` is `js-tables.jzm` updated with the changes of
 `spec/fixtures/update-changes.json` (`JAZMIN_WRITE_FIXTURES=1 cargo test --test update`); the JavaScript tests
 make the same update of their own copy and compare the two, table by table.
@@ -679,9 +687,8 @@ let done = append("people.jzm", &Append {
   cuts the file back to the version before it.
 
 Refused, and the file left as it was: in a shared file, rows of a partition the table does not have yet and files
-with a grant that has expired (both change the key slots, which the core does not write again yet); tables with a
-text order that ignores case or reads numbers, files with a writer feature the core does not keep, and new columns
-or fields (TASKS H-49). `spec/fixtures/rust-appended.jzm` is 400 rows of the dataset with the other 100 appended
+with a grant that has expired (both change the key slots, which the core does not write again yet); files with a writer feature the core does
+not keep, and new columns or fields (TASKS H-49). `spec/fixtures/rust-appended.jzm` is 400 rows of the dataset with the other 100 appended
 and the ids under 10 deleted, as `js-appended.jzm` is made, and `rust-appended-access.jzm` the same, shared as
 `rust-access.jzm` is (`JAZMIN_WRITE_FIXTURES=1 cargo test --test append`).
 

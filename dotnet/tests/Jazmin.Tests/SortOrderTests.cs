@@ -110,4 +110,34 @@ public class SortOrderTests
             Assert.Equal(order, r.Sort);
         }
     }
+
+    /// <summary>rust-text-orders.jzm, written by the Rust core (rust/jazmin, tests/text_orders.rs): its orders read as this library writes them, and kept when it appends.</summary>
+    [Fact]
+    public void TheRustCoresFile_ReadsItsOrders_AndAnAppendKeepsThem()
+    {
+        var path = Path.Combine(Directory.CreateTempSubdirectory("jazmin-sort-orders-").FullName, "rust-text-orders.jzm");
+        File.Copy(Path.Combine(Fuzzing.Fixtures, "text-orders", "rust-text-orders.jzm"), path);
+        var people = new[] { "apple", "Banana", "café", "Cafe2", "Émile", "zebra", "Zoë" };
+        using (var r = JazminReader.Open(path))
+        {
+            Assert.Equal(["people", "files"], r.Tables);
+            Assert.Null(r.SortedBy);
+            Assert.Equal([new JazminSortKey("name") { NoCase = true }], r.Sort);
+            Assert.Contains(r.Indexes, ix => ix.Column == "name" && ix.Kind == JazminIndexKind.Sorted);
+            Assert.Equal(people, NamesOf(r));
+            using var files = r.OpenTable("files");
+            Assert.Equal(["region"], files.SortedBy);
+            Assert.Equal([new JazminSortKey("region"), new JazminSortKey("name") { NoCase = true, Natural = true }], files.Sort);
+            Assert.Equal(["file1", "File2", "file10", "item 3", "Item 20", "ítem 100"], NamesOf(files));
+        }
+        Dictionary<string, object?> Person(string name, long n) => new() { ["name"] = name, ["n"] = n };
+        JazminFile.Append(path, new JazminAppend { Insert = [Person("ZOO", 7)] });
+        Assert.Contains("Appended rows must sort after the existing rows", Assert.Throws<JazminValidationException>(() =>
+            JazminFile.Append(path, new JazminAppend { Insert = [Person("Adam", 8)] })).Message);
+        using (var r = JazminReader.Open(path))
+        {
+            Assert.Equal([.. people, "ZOO"], NamesOf(r));
+            Assert.Equal([new JazminSortKey("name") { NoCase = true }], r.Sort);
+        }
+    }
 }

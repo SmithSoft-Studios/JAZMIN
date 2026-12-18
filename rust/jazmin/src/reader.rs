@@ -2352,9 +2352,9 @@ impl Table {
         Ok(list)
     }
 
-    /// The table declares other text orders (spec 6.7), which the core does not write.
+    /// The table's order compares text in other ways (spec 6.7).
     pub(crate) fn has_text_order(&self) -> bool {
-        self.def().text_order
+        !self.def().sort.is_empty()
     }
 
     /// The table's number in the file (0 for the first), as section ids name it (spec 4.4).
@@ -2443,9 +2443,49 @@ impl Table {
         out
     }
 
-    /// The columns the table's rows are sorted by (spec 6.7); empty when it declares no order.
+    /// The columns the table's rows are sorted by (spec 6.7); empty when it declares no order. With another text
+    /// order, the keys before the first that compares text in another way: those every reader relies on.
     pub fn sorted_by(&self) -> &[String] {
         &self.def().sorted_by
+    }
+
+    /// The table's order: its `sort`, or its `sorted_by` as plain keys; empty when it declares none.
+    pub(crate) fn order(&self) -> Vec<crate::SortKey> {
+        if self.sort().is_empty() {
+            self.sorted_by().iter().map(crate::SortKey::new).collect()
+        } else {
+            self.sort().to_vec()
+        }
+    }
+
+    /// The columns of the table's order, each with how it compares.
+    pub(crate) fn order_columns(&self) -> Result<Vec<(usize, crate::order::Comparison)>> {
+        let columns = self.columns();
+        self.order()
+            .iter()
+            .map(|key| {
+                let at = columns
+                    .iter()
+                    .position(|column| column.name == key.column)
+                    .ok_or_else(|| Error::Format(format!("The table's order names a column it has not: '{}'", key.column)))?;
+                Ok((at, key.comparison()))
+            })
+            .collect()
+    }
+
+    /// The table's order as a writer declares it again: its `sorted_by` and its `sort`, one of them empty.
+    pub(crate) fn declared_order(&self) -> (Vec<String>, Vec<crate::SortKey>) {
+        if self.sort().is_empty() {
+            (self.sorted_by().to_vec(), Vec::new())
+        } else {
+            (Vec::new(), self.sort().to_vec())
+        }
+    }
+
+    /// The table's order when it compares text in other ways (spec 6.7): all its keys, `nocase` or `natural` or
+    /// neither. Empty when the order is [`Table::sorted_by`]'s.
+    pub fn sort(&self) -> &[crate::SortKey] {
+        &self.def().sort
     }
 
     /// The table's rows that the key can read, deleted rows left out.

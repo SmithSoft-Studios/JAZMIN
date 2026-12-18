@@ -85,6 +85,11 @@ class Reader:
     @property
     def sorted_by(self) -> list[str]: ...
     @property
+    def sort(self) -> list[dict[str, Any]]:
+        """The order when it compares text in other ways (spec 6.7): each key `{column, nocase, natural}`, with the
+        flags that are true. Empty when the order is `sorted_by`'s, which then holds the keys before the first that is
+        not plain."""
+    @property
     def indexes(self) -> list[dict[str, str]]: ...
     @property
     def reader_features(self) -> list[str]: ...
@@ -145,6 +150,8 @@ class Writer:
     ("sorted" or "trigram"), or the pair `(column, kind)`. They are built in memory while the rows are written.
     `sorted_by` is a list of the names of the columns the rows come sorted by, nulls first: a row that is out of
     that order is refused.
+    A key may be a dict `{column, nocase, natural}` instead (spec 6.7): a string column sorted ignoring case and
+    accents (`nocase`), with the numbers inside it by value (`natural`), or both.
 
     For a file of several tables give `tables` in place of `columns`: a list of dicts, each with the table's `name`
     and `columns`, and when wanted its own `indexes` and `sorted_by`. Rows go to the first table until
@@ -185,7 +192,7 @@ class Writer:
         codec: Literal["deflate", "none"] = "deflate",
         level: int = 6,
         indexes: Optional[Iterable[Union[dict[str, str], tuple[str, str]]]] = None,
-        sorted_by: Optional[Iterable[str]] = None,
+        sorted_by: Optional[Iterable[Union[str, dict[str, Any]]]] = None,
         tables: Optional[Iterable[dict[str, Any]]] = None,
         key: Optional[str] = None,
         password: Optional[str] = None,
@@ -249,7 +256,7 @@ def write(
     codec: Literal["deflate", "none"] = "deflate",
     level: int = 6,
     indexes: Optional[Iterable[Union[dict[str, str], tuple[str, str]]]] = None,
-    sorted_by: Optional[Iterable[str]] = None,
+    sorted_by: Optional[Iterable[Union[str, dict[str, Any]]]] = None,
     tables: Optional[Iterable[dict[str, Any]]] = None,
     key: Optional[str] = None,
     password: Optional[str] = None,

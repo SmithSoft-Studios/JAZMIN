@@ -22,10 +22,11 @@ use crate::decimal::{compare_text, is_decimal_text};
 use crate::error::{Error, Result};
 use crate::json::Json;
 use crate::keys::{self, AccessKeys, AnyKey, FileKeys, Group, Keys, Scope};
+use crate::order::{describe, Comparison, SortKey};
 use crate::reader::{Index, Reader};
 use crate::section::ENVELOPE_SIZE;
 use crate::value::{Column, Type, Value, MAX_DATE_MS};
-use crate::write_index::{sort_order, Postings, SortedBuilder, TrigramBuilder, PAGE_BYTES};
+use crate::write_index::{Postings, SortedBuilder, TrigramBuilder, PAGE_BYTES};
 
 const MAGIC: &[u8; 4] = b"JZM1";
 const PREAMBLE_SIZE: usize = 64;
@@ -106,6 +107,11 @@ pub struct WriteOptions {
     /// The columns the rows come sorted by (spec 6.7), nulls first: a row that breaks the order is refused. A
     /// reader finds the first column's values from the chunks' statistics, so a sorted index on it is not written.
     pub sorted_by: Vec<String>,
+    /// The order, in place of `sorted_by`, when it compares text in other ways (spec 6.7): string columns ignoring
+    /// case and accents, with the numbers inside them by value, or both ([`SortKey`](crate::SortKey)). A row that
+    /// breaks it is refused. The file keeps the keys before the first that is not plain as its `sorted_by` as well,
+    /// for readers that don't know these orders.
+    pub sort: Vec<crate::SortKey>,
     /// Makes the file access-controlled (spec 7.6): `key` is then its owner key, and each access key that is
     /// granted here opens the partitions and the column groups of its grant, and nothing else. `None`: a file that
     /// whoever has its key or password reads whole.
@@ -1105,6 +1111,7 @@ impl Default for WriteOptions {
             kdf_iterations: 600_000,
             indexes: Vec::new(),
             sorted_by: Vec::new(),
+            sort: Vec::new(),
             access: None,
         }
     }
@@ -1130,6 +1137,7 @@ impl std::fmt::Debug for WriteOptions {
             .field("kdf_iterations", &self.kdf_iterations)
             .field("indexes", &self.indexes)
             .field("sorted_by", &self.sorted_by)
+            .field("sort", &self.sort)
             .field("access", &self.access)
             .finish()
     }
@@ -1263,9 +1271,9 @@ struct Layout {
     groups: Vec<(String, Vec<usize>)>,
 }
 
-/// Checks how a table is divided: its partition column and its column groups. `sort_columns` are the places of the
-/// columns of its sort order.
-fn layout(table: &WriteTable, shared: bool, sort_columns: &[usize]) -> Result<Layout> {
+/// Checks how a table is divided: its partition column and its column groups. `sort_columns` are the columns of its
+/// sort order.
+fn layout(table: &WriteTable, shared: bool, sort_columns: &[(usize, Comparison)]) -> Result<Layout> {
     let columns = &table.columns;
     if !shared {
         if table.partition_by.is_some() || !table.column_groups.is_empty() {
@@ -1324,7 +1332,7 @@ fn layout(table: &WriteTable, shared: bool, sort_columns: &[usize]) -> Result<La
             columns[at].name
         )));
     }
-    if let Some(at) = sort_columns.iter().find(|at| group_of[**at].is_some()) {
+    if let Some((at, _)) = sort_columns.iter().find(|(at, _)| group_of[*at].is_some()) {
         return Err(invalid(format!(
             "The sorted_by column '{}' must stay in the default column group",
             columns[*at].name
@@ -1500,6 +1508,8 @@ pub struct WriteTable {
     pub indexes: Vec<Index>,
     /// The columns its rows come sorted by, as [`WriteOptions::sorted_by`].
     pub sorted_by: Vec<String>,
+    /// Its order when it compares text in other ways, as [`WriteOptions::sort`].
+    pub sort: Vec<crate::SortKey>,
     /// In an access-controlled file, the column that says which partition a row is in, as [`Access::partition_by`].
     pub partition_by: Option<String>,
     /// In an access-controlled file, its column groups, as [`Access::column_groups`].
@@ -1610,8 +1620,9 @@ pub struct Writer<W: Write> {
     log: Vec<ColumnLog>,
     /// The indexes: each one's column (its place) and kind.
     indexes: Vec<(usize, &'static str, IndexBuilder)>,
-    /// The places of the columns of the sort order, and their values in the last row written (empty before one).
-    sort_columns: Vec<usize>,
+    /// The columns of the sort order, each with how it compares, and their values in the last row written (empty
+    /// before one).
+    sort_columns: Vec<(usize, Comparison)>,
     last_sorted: Vec<Value>,
     /// The keys of a file with a key or a password; `None` for a file with no key.
     sealing: Option<Sealing>,
@@ -2325,10 +2336,19 @@ fn differences(values: impl Iterator<Item = u64>) -> impl Iterator<Item = u64> {
     })
 }
 
-/// Checks a table as it was declared, and gives the places of the columns of its sort order and its indexes, ready
-/// to be built.
+/// A table's order: its `sort`, or its `sorted_by` as plain keys.
+pub(crate) fn order_of(table: &WriteTable) -> Vec<SortKey> {
+    if table.sort.is_empty() {
+        table.sorted_by.iter().map(SortKey::new).collect()
+    } else {
+        table.sort.clone()
+    }
+}
+
+/// Checks a table as it was declared, and gives the columns of its sort order, each with how it compares, and its
+/// indexes, ready to be built.
 #[allow(clippy::type_complexity)]
-fn prepare(table: &WriteTable) -> Result<(Vec<usize>, Vec<(usize, &'static str, IndexBuilder)>)> {
+fn prepare(table: &WriteTable) -> Result<(Vec<(usize, Comparison)>, Vec<(usize, &'static str, IndexBuilder)>)> {
     let columns = &table.columns;
     if columns.is_empty() {
         return Err(invalid("At least one column is required"));
@@ -2348,22 +2368,34 @@ fn prepare(table: &WriteTable) -> Result<(Vec<usize>, Vec<(usize, &'static str, 
             Type::Bool | Type::Int | Type::Float | Type::Decimal | Type::String | Type::DateTime
         )
     };
-    let mut sort_columns = Vec::with_capacity(table.sorted_by.len());
-    for name in &table.sorted_by {
+    if !table.sort.is_empty() && !table.sorted_by.is_empty() {
+        return Err(invalid("Give sorted_by or sort, not both"));
+    }
+    let place = if table.sort.is_empty() { "sorted_by" } else { "sort" };
+    let order = order_of(table);
+    let mut sort_columns: Vec<(usize, Comparison)> = Vec::with_capacity(order.len());
+    for key in &order {
+        let name = &key.column;
         let at = columns
             .iter()
             .position(|column| column.name == *name)
-            .ok_or_else(|| invalid(format!("sorted_by: unknown column '{name}'")))?;
+            .ok_or_else(|| invalid(format!("{place}: unknown column '{name}'")))?;
         if !ordered(&columns[at]) {
             return Err(invalid(format!(
-                "sorted_by: a {} column cannot be sorted ('{name}')",
+                "{place}: a {} column cannot be sorted ('{name}')",
                 columns[at].column_type.name()
             )));
         }
-        if sort_columns.contains(&at) {
-            return Err(invalid(format!("sorted_by: column '{name}' is there twice")));
+        if !key.is_plain() && columns[at].column_type != Type::String {
+            return Err(invalid(format!(
+                "{place}: nocase and natural are for string columns ('{name}' is {})",
+                columns[at].column_type.name()
+            )));
         }
-        sort_columns.push(at);
+        if sort_columns.iter().any(|(other, _)| *other == at) {
+            return Err(invalid(format!("{place}: column '{name}' is there twice")));
+        }
+        sort_columns.push((at, key.comparison()));
     }
     let mut indexes: Vec<(usize, &'static str, IndexBuilder)> = Vec::new();
     for index in &table.indexes {
@@ -2380,9 +2412,11 @@ fn prepare(table: &WriteTable) -> Result<(Vec<usize>, Vec<(usize, &'static str, 
             kind => return Err(invalid(format!("Column '{name}': unknown index kind '{kind}'"))),
         };
         // An index named twice is one index. A reader finds the first column of the sort order from the
-        // chunks' statistics and does not use a sorted index on it (spec 6.7): it is not written.
+        // chunks' statistics and does not use a sorted index on it (spec 6.7): it is not written. A first key that
+        // compares text in another way is not searched so: its index is written.
         let twice = indexes.iter().any(|(other, other_kind, _)| *other == at && *other_kind == kind);
-        if !twice && !(kind == "sorted" && sort_columns.first() == Some(&at)) {
+        let searched = sort_columns.first().is_some_and(|(first, comparison)| *first == at && comparison.is_plain());
+        if !twice && !(kind == "sorted" && searched) {
             indexes.push((at, kind, builder));
         }
     }
@@ -2398,6 +2432,7 @@ impl<W: Write> Writer<W> {
             columns,
             indexes: options.indexes.clone(),
             sorted_by: options.sorted_by.clone(),
+            sort: options.sort.clone(),
             partition_by: options.access.as_ref().and_then(|access| access.partition_by.clone()),
             column_groups: options.access.as_ref().map_or_else(Vec::new, |access| access.column_groups.clone()),
             masks: options.access.as_ref().map_or_else(Vec::new, |access| access.masks.clone()),
@@ -2412,7 +2447,7 @@ impl<W: Write> Writer<W> {
         if tables.is_empty() {
             return Err(invalid("At least one table is required"));
         }
-        if !options.indexes.is_empty() || !options.sorted_by.is_empty() {
+        if !options.indexes.is_empty() || !options.sorted_by.is_empty() || !options.sort.is_empty() {
             return Err(invalid("With tables, give indexes and sorted_by in each table"));
         }
         if options
@@ -2499,7 +2534,7 @@ impl<W: Write> Writer<W> {
         writer.position = continued.reader.valid_end();
         writer.rows = continued.rows;
         if let Some(last) = &continued.last_row {
-            writer.last_sorted = writer.sort_columns.iter().map(|at| last[*at].clone()).collect();
+            writer.last_sorted = writer.sort_columns.iter().map(|(at, _)| last[*at].clone()).collect();
         }
         writer.continued = Some(continued);
         Ok(writer)
@@ -3267,17 +3302,17 @@ impl<W: Write> Writer<W> {
                 .last_sorted
                 .iter()
                 .zip(&self.sort_columns)
-                .map(|(last, at)| sort_order(last, &row[*at]))
+                .map(|(last, (at, comparison))| comparison.compare(last, &row[*at]))
                 .find(|order| order.is_ne());
             if order == Some(Ordering::Greater) {
                 return Err(invalid(format!(
                     "Row {} is out of order for sorted_by [{}]",
                     self.rows,
-                    self.tables[self.current].sorted_by.join(", ")
+                    describe(&order_of(&self.tables[self.current]))
                 )));
             }
             self.last_sorted.clear();
-            self.last_sorted.extend(self.sort_columns.iter().map(|at| row[*at].clone()));
+            self.last_sorted.extend(self.sort_columns.iter().map(|(at, _)| row[*at].clone()));
         }
         if self.shared.is_some() {
             // A chunk holds rows of one partition only (spec 7.6.2), so that a key is given whole chunks: a row of
@@ -3493,8 +3528,11 @@ impl<W: Write> Writer<W> {
             }
             table.always(3, &group.0);
         }
-        for name in &self.tables[self.current].sorted_by {
-            table.bytes(4, name.as_bytes());
+        // The order: its plain leading keys, which every reader relies on; and all its keys when one of them compares
+        // text in another way (spec 6.7).
+        let order = order_of(&self.tables[self.current]);
+        for key in order.iter().take_while(|key| key.is_plain()) {
+            table.bytes(4, key.column.as_bytes());
         }
         if let Some(at) = self.partition_column {
             table.bytes(5, self.columns[at].name.as_bytes());
@@ -3535,6 +3573,15 @@ impl<W: Write> Writer<W> {
                 for index in &index_refs {
                     table.always(11, index);
                 }
+            }
+        }
+        if !order.iter().all(SortKey::is_plain) {
+            for key in &order {
+                let mut sort = Message::default();
+                sort.bytes(1, key.column.as_bytes());
+                sort.uint(2, u64::from(key.nocase));
+                sort.uint(3, u64::from(key.natural));
+                table.always(13, &sort.0);
             }
         }
         self.written[self.current] = Some(table.0);

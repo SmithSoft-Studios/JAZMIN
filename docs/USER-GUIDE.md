@@ -2693,6 +2693,26 @@ JazminFile.Update("orders.jzm", new JazminUpdate
   JazminFile.Update("people.jzm", new JazminUpdate { Sort = [new JazminSortKey("name") { NoCase = true }] });
   ```
 
+  ```python
+  jazmin.write("people.jzm", columns, rows, sorted_by=["region", {"column": "name", "nocase": True, "natural": True}])
+  ```
+
+  ```rust
+  let options = WriteOptions { sort: vec![SortKey::new("region"), SortKey::new("name").nocase().natural()], ..Default::default() };
+  ```
+
+  Python and the Rust core write such orders, and keep them when they append or update (`reader.sort`,
+  `Table::sort`); they don't change a table's order yet. Each library folds by the Unicode version it has (spec 6.7):
+  JavaScript and .NET by their runtime's, the core by Unicode 18.0; all agree on every character of Unicode 17.0.
+  Writing 1,000,000 rows sorted by a name (each run in its own process, three runs):
+
+  | Order | JavaScript | Rust core |
+  |---|---:|---:|
+  | plain | 324–353 ms, +84–86 MB | 234–235 ms, +2 MB |
+  | `nocase`, ASCII names | 524–532 ms, +120–121 MB | 244–268 ms, +2 MB |
+  | `nocase`, accented names | 639–710 ms, +120–121 MB | 385–401 ms, +2 MB |
+  | `nocase` and `natural` | 642–741 ms, +119–120 MB | 251–265 ms, +2 MB |
+
 Measured on 1,000,000 rows (9.2 MB, sorted by id, two sorted indexes), each run in its own process
 (`npm run bench:layout`; Node 24 and .NET 10 on a 12th-gen Intel i7; the range of three runs):
 

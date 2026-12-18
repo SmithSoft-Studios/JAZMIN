@@ -7,6 +7,13 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Rust core and Python: text orders** (#337; spec 6.7). `WriteOptions::sort` takes a table's order when it
+  compares text ignoring case and accents (`SortKey::new("name").nocase()`), with the numbers inside it by value
+  (`.natural()`), or both; Python takes such keys in `sorted_by` (`{"column": "name", "nocase": True}`), as the
+  JavaScript library does. Rows out of the order are refused; `Table::sort` (Python `Reader.sort`) reads it back;
+  appends and updates keep it, where the core refused such tables before. Folding is by Unicode 18.0, from tables
+  made by `rust/jazmin/scripts/unicode-tables.mjs`. New fixture `text-orders/rust-text-orders.jzm`, which the JavaScript and
+  .NET tests read and append to. Spec 6.7 now says each implementation folds by the Unicode version it has.
 - **Rust core and Python: appending to a file shared with access keys** (#337; spec 11.2, 7.6). The file's owner
   appends with the owner key (`jazmin::append`, `jazmin.append(..., key=owner)`): the new rows are sealed with
   the file's own secrets in their partitions, each access key sees what its grant opens of them, the key slots

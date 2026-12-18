@@ -564,10 +564,31 @@ impl Reader {
         Ok(self.shared.file()?.reader.is_encrypted())
     }
 
-    /// The columns the table is sorted by; empty when it has none.
+    /// The columns the table is sorted by; empty when it has none. With another text order, the keys before the
+    /// first that compares text in another way.
     #[getter]
     fn sorted_by(&self) -> PyResult<Vec<String>> {
         Ok(self.open_table()?.1.sorted_by().to_vec())
+    }
+
+    /// The table's order when it compares text in other ways (spec 6.7): each key a dict with its `column`, and
+    /// `nocase` and `natural` when they are true. Empty when the order is `sorted_by`'s.
+    #[getter]
+    fn sort<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let (_, table) = self.open_table()?;
+        let out = PyList::empty(py);
+        for key in table.sort() {
+            let entry = PyDict::new(py);
+            entry.set_item("column", &key.column)?;
+            if key.nocase {
+                entry.set_item("nocase", true)?;
+            }
+            if key.natural {
+                entry.set_item("natural", true)?;
+            }
+            out.append(entry)?;
+        }
+        Ok(out)
     }
 
     /// The table's indexes: each a dict with `column` and `kind` (`sorted` or `trigram`).
@@ -1210,7 +1231,7 @@ fn table_of(given: &Bound<'_, PyAny>) -> PyResult<WriteTable> {
                 columns = true;
             }
             "indexes" => table.indexes = indexes_of(Some(&value))?,
-            "sorted_by" => table.sorted_by = sorted_by_of(Some(&value))?,
+            "sorted_by" => (table.sorted_by, table.sort) = sorted_by_of(Some(&value))?,
             "partition_by" => table.partition_by = partition_by_of(&value)?,
             "column_groups" => table.column_groups = column_groups_of(&value)?,
             other => {
@@ -1878,20 +1899,58 @@ fn indexes_of(given: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<Index>> {
     Ok(indexes)
 }
 
-/// The names of the columns a writer was told its rows come sorted by.
-fn sorted_by_of(given: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<String>> {
+/// The order a writer was told its rows come in: a list of column names, or of keys `{column, nocase, natural}`
+/// (spec 6.7). Gives the core's `sorted_by` when every key is plain, else its `sort`.
+fn sorted_by_of(given: Option<&Bound<'_, PyAny>>) -> PyResult<(Vec<String>, Vec<core::SortKey>)> {
     let Some(given) = given.filter(|given| !given.is_none()) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
-    let unfit = || PyTypeError::new_err("sorted_by is a list of column names, for example ['country', 'name']");
+    let unfit = || {
+        PyTypeError::new_err("sorted_by is a list of column names or of {column, nocase, natural}, for example ['country', {'column': 'name', 'nocase': True}]")
+    };
     if given.is_instance_of::<PyString>() || given.is_instance_of::<PyBytes>() {
         return Err(unfit());
     }
-    let mut names = Vec::new();
-    for name in given.try_iter().map_err(|_| unfit())? {
-        names.push(name?.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned());
+    let mut keys = Vec::new();
+    for entry in given.try_iter().map_err(|_| unfit())? {
+        let entry = entry?;
+        if let Ok(name) = entry.cast::<PyString>() {
+            keys.push(core::SortKey::new(name.to_cow()?.into_owned()));
+            continue;
+        }
+        let entry = entry.cast::<PyDict>().map_err(|_| unfit())?;
+        let mut key = core::SortKey::new(String::new());
+        let mut column = false;
+        for (name, value) in entry.iter() {
+            match name.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.as_ref() {
+                "column" => {
+                    key.column = value.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+                    column = true;
+                }
+                flag @ ("nocase" | "natural") => {
+                    let on = value
+                        .cast::<PyBool>()
+                        .map_err(|_| PyTypeError::new_err(format!("sorted_by: {flag} must be True or False")))?
+                        .is_true();
+                    if flag == "nocase" {
+                        key.nocase = on;
+                    } else {
+                        key.natural = on;
+                    }
+                }
+                other => return Err(invalid(format!("sorted_by: unknown option '{other}' (column, nocase, natural)"))),
+            }
+        }
+        if !column {
+            return Err(unfit());
+        }
+        keys.push(key);
     }
-    Ok(names)
+    Ok(if keys.iter().all(|key| !key.nocase && !key.natural) {
+        (keys.into_iter().map(|key| key.column).collect(), Vec::new())
+    } else {
+        (Vec::new(), keys)
+    })
 }
 
 /// Writes a file of one table, a row at a time.
@@ -1905,7 +1964,8 @@ fn sorted_by_of(given: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<String>> {
 /// `indexes` is a list of the table's indexes, as `Reader.indexes` gives them: each a dict with `column` and
 /// `kind` ("sorted" or "trigram"), or the pair `(column, kind)`. They are built in memory while the rows are
 /// written. `sorted_by` is a list of the names of the columns the rows come sorted by, nulls first: a row that
-/// is out of that order is refused.
+/// is out of that order is refused. A key may be a dict `{column, nocase, natural}` instead (spec 6.7): a string
+/// column sorted ignoring case and accents (`nocase`), with the numbers inside it by value (`natural`), or both.
 ///
 /// Use it in a `with` block: the file is finished when the block ends, and removed if the block fails. Without
 /// one, call `finish()`: a file that was not finished is not a JAZMIN file.
@@ -2216,6 +2276,7 @@ impl Writer {
             }
             _ => return Err(PyTypeError::new_err("A writer takes the columns of its one table, or tables: one of the two")),
         };
+        let order = sorted_by_of(sorted_by)?;
         let mut options = WriteOptions {
             chunk_rows,
             chunk_bytes,
@@ -2241,7 +2302,8 @@ impl Writer {
             shapes: shapes.filter(|given| !given.is_none()).map(shapes_of).transpose()?.unwrap_or_default(),
             locks: locks.filter(|given| !given.is_none()).map(locks_of).transpose()?.unwrap_or_default(),
             indexes: indexes_of(indexes)?,
-            sorted_by: sorted_by_of(sorted_by)?,
+            sorted_by: order.0,
+            sort: order.1,
             key,
             password,
             kdf_iterations,
