@@ -794,14 +794,143 @@ fn a_keys_limit_narrows_what_it_sends() {
         Err(Error::Validation(message)) => assert_eq!(message, "A shared file's owner changes it directly (update, append), not with a change file"),
         other => panic!("{other:?}"),
     }
-    // Applying to a shared file is not in the core yet.
-    let folder = Folder::new();
-    let path = folder.0.join("acks.jzm");
-    std::fs::copy(&file, &path).unwrap();
-    let change = write_changes(&sally, &update("ackNote"), None, None).unwrap();
-    let options = ApplyOptions {
+}
+
+/// The rows of an edit-limits file, by ack: ward, ackAction, ackNote.
+fn acks_of(path: &Path) -> Vec<(String, Vec<Value>)> {
+    let reader = Reader::open_path_with(path, &OpenOptions::key(access_key("key"))).unwrap();
+    reader.verify().unwrap();
+    let mut rows: Vec<(String, Vec<Value>)> = reader
+        .table(None)
+        .unwrap()
+        .rows(&Query::default())
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|row| match &row[0] {
+            Value::String(ack) => (ack.clone(), vec![row[1].clone(), row[3].clone(), row[4].clone()]),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows
+}
+
+fn owner_applies() -> ApplyOptions {
+    ApplyOptions {
         key: Some(access_key("key")),
         ..ApplyOptions::default()
-    };
-    assert!(matches!(apply_changes(&path, &change, &options), Err(Error::Unsupported(_))));
+    }
+}
+
+/// `edit-limits/<writer>-edit-limits-changes.jzm`, sally's change file outside her limit, made by hand by the
+/// JavaScript and .NET fixtures: applied by the owner as `edit-limits.json` says (spec 7.9.1). On the file whose
+/// limits were lost, each change is refused.
+#[test]
+fn the_other_libraries_limited_change_files_apply_as_the_fixture_says() {
+    let limits = Json::parse(&std::fs::read_to_string(fixture("edit-limits/edit-limits.json")).unwrap()).unwrap();
+    let applied = limits.get("applied").unwrap();
+    let count = |name: &str| applied.get(name).and_then(Json::as_f64).unwrap() as u64;
+    let folder = Folder::new();
+    for writer in ["js", "dotnet"] {
+        let path = folder.0.join(format!("{writer}.jzm"));
+        std::fs::copy(fixture(&format!("edit-limits/{writer}-edit-limits.jzm")), &path).unwrap();
+        let change = std::fs::read(fixture(&format!("edit-limits/{writer}-edit-limits-changes.jzm"))).unwrap();
+        let done = apply_changes(&path, &change, &owner_applies()).unwrap();
+        assert_eq!(
+            (done.updated, done.added, done.deleted),
+            (count("updated"), count("added"), count("deleted")),
+            "{writer}"
+        );
+        assert!(done.conflicts.is_empty(), "{writer}");
+        let refused: Vec<(String, String, String)> = done
+            .refused
+            .iter()
+            .map(|refusal| (refusal.op.clone(), format!("{:?}", refusal.key[0].1), refusal.reason.clone()))
+            .collect();
+        let expected: Vec<(String, String, String)> = applied
+            .get("refused")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .map(|refusal| {
+                let ack = refusal.get("key").and_then(|key| key.get("ack")).and_then(Json::as_str).unwrap();
+                (
+                    refusal.get("op").and_then(Json::as_str).unwrap().to_owned(),
+                    format!("{:?}", text(ack)),
+                    refusal.get("reason").and_then(Json::as_str).unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(refused, expected, "{writer}");
+        let after = applied.get("after").unwrap();
+        for (ack, values) in acks_of(&path) {
+            let wanted = after.get(&ack).unwrap();
+            let value = |name: &str| wanted.get(name).and_then(Json::as_str).map_or(Value::Null, text);
+            assert_eq!(values[1..], [value("ackAction"), value("ackNote")], "{writer} {ack}");
+        }
+        // The same change file on the file whose limit for sally was lost: every change refused, nothing written.
+        let lost = folder.0.join(format!("{writer}-lost.jzm"));
+        std::fs::copy(fixture(&format!("edit-limits/{writer}-edit-limits-lost.jzm")), &lost).unwrap();
+        let before = std::fs::read(&lost).unwrap();
+        let done = apply_changes(&lost, &change, &owner_applies()).unwrap();
+        let reason = limits.get("lost").and_then(|lost| lost.get("refused")).and_then(Json::as_str).unwrap();
+        assert_eq!((done.updated, done.added, done.deleted), (0, 0, 0), "{writer}");
+        assert_eq!(done.refused.len(), 4, "{writer}");
+        assert!(done.refused.iter().all(|refusal| refusal.reason == reason), "{writer}: {:?}", done.refused);
+        assert_eq!(std::fs::read(&lost).unwrap(), before, "{writer}: nothing was written");
+    }
+}
+
+/// `edit-limits/rust-edit-limits-sent.jzm`, bob's changes made by the core, applied by the core to the JavaScript
+/// and .NET files as their own libraries apply it; and a change file the core makes with sally's key, within her
+/// limit, applied too.
+#[test]
+fn the_owner_applies_change_files_sent_with_an_access_key() {
+    let folder = Folder::new();
+    let change = std::fs::read(fixture("edit-limits/rust-edit-limits-sent.jzm")).unwrap();
+    for writer in ["js", "dotnet"] {
+        let path = folder.0.join(format!("{writer}.jzm"));
+        std::fs::copy(fixture(&format!("edit-limits/{writer}-edit-limits.jzm")), &path).unwrap();
+        let done = apply_changes(&path, &change, &owner_applies()).unwrap();
+        assert_eq!((done.updated, done.added, done.deleted), (1, 1, 1), "{writer}");
+        assert!(done.conflicts.is_empty() && done.refused.is_empty(), "{writer}: {done:?}");
+        assert_eq!(done.file_changed, writer != "js", "{writer}: the change file was made on js-edit-limits.jzm");
+        assert_eq!(done.sender.as_ref().map(String::len), Some(16), "{writer}");
+        let rows = acks_of(&path);
+        let v = |value: Option<&str>| value.map_or(Value::Null, text);
+        assert_eq!(
+            rows,
+            [
+                ("A-1".to_owned(), vec![v(Some("W1")), v(Some("acknowledged")), v(Some("seen"))]),
+                ("A-3".to_owned(), vec![v(Some("W2")), v(None), v(None)]),
+                ("A-9".to_owned(), vec![v(Some("W2")), v(None), v(Some("from the ward"))]),
+            ],
+            "{writer}"
+        );
+        // Sally may set ackNote: her change file, made by the core, is applied, and names her as its sender.
+        let sally = Reader::open_path_with(&path, &OpenOptions::key(access_key("sally"))).unwrap();
+        let note = Changes {
+            update: vec![acks(&[("ack", "A-3"), ("ackNote", "isolation started")])],
+            ..Changes::default()
+        };
+        let made = write_changes(&sally, &note, None, None).unwrap();
+        drop(sally);
+        let done = apply_changes(&path, &made, &owner_applies()).unwrap();
+        assert_eq!((done.updated, done.file_changed), (1, false), "{writer}");
+        assert_ne!(
+            done.sender,
+            apply_changes(
+                &path,
+                &change,
+                &ApplyOptions {
+                    dry_run: true,
+                    ..owner_applies()
+                }
+            )
+            .unwrap()
+            .sender
+        );
+        assert_eq!(acks_of(&path)[1].1[2], text("isolation started"), "{writer}");
+    }
 }

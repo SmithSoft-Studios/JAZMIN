@@ -143,7 +143,7 @@ fn plain(section: &[u8], id: &str) -> Result<Vec<u8>> {
 }
 
 /// The time now, in milliseconds since 1970.
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     since.map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
@@ -1338,6 +1338,34 @@ fn open_shared(inner: &mut Inner, preamble: &[u8], trailer: &Trailer, options: &
     });
     let expires = bundle.expires.map(|expires| (expires, LastSeen::new(key.secret(), &inner.file_id, &id)));
     Ok((header, expires))
+}
+
+/// Which of `keys` opens the file `bytes`, a file encrypted with a key (spec 7.3): each key's header key is tried on
+/// the header alone, which is far cheaper than opening the file with each. `None` when none does, and for bytes that
+/// are not such a file. A change file is found this way among the submission keys of a shared file's grants (7.8).
+pub(crate) fn find_key(bytes: &[u8], keys: &[crypto::Secret]) -> Option<usize> {
+    let size = bytes.len() as u64;
+    if size < PREAMBLE_SIZE + TRAILER_SIZE || &bytes[..4] != MAGIC {
+        return None;
+    }
+    let flags = u16_at(bytes, 4);
+    if flags & FLAG_ENCRYPTED == 0 || flags & (FLAG_PASSWORD | FLAG_ACCESS) != 0 {
+        return None;
+    }
+    let trailer = valid_trailer(&bytes[(size - TRAILER_SIZE) as usize..], size - TRAILER_SIZE)?;
+    let start = usize::try_from(trailer.header.offset).ok()?;
+    let header = bytes.get(start..start.checked_add(trailer.header.length as usize)?)?;
+    let mut file_id = [0u8; 16];
+    file_id.copy_from_slice(&bytes[8..24]);
+    let salt = &bytes[24..56];
+    keys.iter().position(|key| {
+        let header_key = crypto::Derivation::new(key.bytes(), salt).key(b"JAZMIN/1/header");
+        let seal = Seal {
+            key: &header_key,
+            file_id: &file_id,
+        };
+        decode_section(header, "header", Some(seal)).is_ok()
+    })
 }
 
 /// Finds the trailer of the latest complete version: normally the last 44 bytes. In a file that was appended to, an

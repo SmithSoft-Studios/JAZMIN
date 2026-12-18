@@ -234,6 +234,29 @@ class Shared(Folder):
             with self.assertRaisesRegex(jazmin.JazminValidationError, "owner changes it directly"):
                 jazmin.write_changes(owner, {"update": [{"ack": "A-1", "ackNote": "x"}]})
 
+    def test_the_owner_applies_a_change_file_sent_with_an_access_key(self):
+        path = self.folder / "acks.jzm"
+        shutil.copyfile(FIXTURES / "edit-limits" / "js-edit-limits.jzm", path)
+        with jazmin.open(path, key=KEYS["sally"], access_state=False) as sally:
+            made = jazmin.write_changes(sally, {"update": [{"ack": "A-3", "ackNote": "isolation started"}]})
+        with self.assertRaisesRegex(jazmin.JazminValidationError, "applied with its owner key"):
+            jazmin.apply_changes(path, made, key=KEYS["bob"])
+        with self.assertRaisesRegex(jazmin.JazminValidationError, "^Key 0000000000000000 has no grant in this file"):
+            jazmin.apply_changes(path, made, key=KEY, key_id="0000000000000000")
+        with self.assertRaisesRegex(TypeError, "received_at"):
+            jazmin.apply_changes(path, made, key=KEY, received_at=datetime(2026, 1, 1))
+        done = jazmin.apply_changes(path, made, key=KEY, received_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+        self.assertEqual((done["updated"], done["refused"], done["file_changed"]), (1, [], False))
+        self.assertEqual(len(done["sender"]), 16)
+        with jazmin.open(path, key=KEY) as owner:
+            self.assertEqual({row["ack"]: row["ackNote"] for row in owner}["A-3"], "isolation started")
+        # Sally's change file outside her limit, made by hand by the JavaScript fixtures: refused as edit-limits.json says.
+        limits = json.loads((FIXTURES / "edit-limits" / "edit-limits.json").read_text(encoding="utf-8"))
+        shutil.copyfile(FIXTURES / "edit-limits" / "js-edit-limits.jzm", path)
+        done = jazmin.apply_changes(path, (FIXTURES / "edit-limits" / "js-edit-limits-changes.jzm").read_bytes(), key=KEY)
+        self.assertEqual([r["reason"] for r in done["refused"]], [r["reason"] for r in limits["applied"]["refused"]])
+        self.assertEqual(done["updated"], limits["applied"]["updated"])
+
 
 if __name__ == "__main__":
     unittest.main()

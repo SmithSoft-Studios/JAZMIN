@@ -7,6 +7,13 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Rust core and Python: applying change files to a file shared with access keys** (#337; spec 7.8, 7.9,
+  7.9.1). With the owner key, `apply_changes` finds the sender among the grants by the submission key that opens
+  the change file (`key_id` names it when known), checks the grant's expiry against when the change file was
+  written and when it arrived (`received_at`), and refuses each change outside the grant's partitions, column
+  groups and limit, as the JavaScript and .NET libraries do; the rest is appended as the owner. Spec 7.9 now says
+  these checks in detail: a null partition value is the partition named by the empty text, which the JavaScript
+  and .NET libraries don't follow yet (TASKS H-51).
 - **Rust core and Python: appending to a file shared with access keys** (#337; spec 11.2, 7.6). The file's owner
   appends with the owner key (`jazmin::append`, `jazmin.append(..., key=owner)`): the new rows are sealed with
   the file's own secrets in their partitions, each access key sees what its grant opens of them, the key slots
