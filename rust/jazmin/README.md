@@ -23,8 +23,8 @@ implementation runs against the shared fixtures.
 | `query`: every filter operator | 148 | **passes all** |
 | `encrypted`: a key or a password | 25 | **passes all** |
 | `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire, masked columns, an owner's chunk map that is wrong | 160 | **passes all** |
-| `files` (the first part): embedded files, listed and read whole or in part; package settings, actions and saved shapes; an export shape run to JSON and to XML, with links; files behind locks | 225 | **passes all** |
-| `signed`: publisher signatures (spec 6.9) | 83 | not yet: the core does not verify them |
+| `files` (the first part): embedded files, listed and read whole or in part; package settings, actions and saved shapes; an export shape run to JSON and to XML, with links; files behind locks | 227 | **passes all** |
+| `signed`: publisher signatures (spec 6.9), with the test PKI's roots, revocation lists and status answers | 83 | **passes all** |
 | `write`: files with no key written from each case's rows and options, read back, and read by the JavaScript and .NET libraries in CI | 15 | **passes all** |
 
 What this version does not handle is refused with an error that says so (`Error::Unsupported`), never answered
@@ -752,6 +752,41 @@ refused, and nothing is written. `spec/fixtures/rust-edit-changes.jzm` is the co
 document whose rows change, makes a change file (1,000 rows updated, 100 added, 100 deleted) and applies it.
 On a file of 200,000 rows (three runs, Docker on Windows): the change file is made in 30–36 ms and applied in
 71–73 ms, with the process at 14 MB at most; the JavaScript library takes 61–82 ms and 179–196 ms, at 258–280 MB.
+
+## Publisher signatures
+
+`verify_publisher` checks a file's publisher signature (spec 6.9.8): who published it, that not one byte changed since,
+and the facts and document code they signed. It gives the same results as the JavaScript and .NET libraries' `verifyPublisher`
+(the suite's level `signed`).
+
+```rust
+use jazmin::{verify_publisher, PublisherOptions, PublisherStatus};
+
+let result = verify_publisher("payslip.jzm", &PublisherOptions { password: Some(password), ..PublisherOptions::default() })?;
+match result.status {
+    PublisherStatus::Certified => println!("{:?} {:?} {:?}", result.publisher.name, result.code, result.facts),
+    PublisherStatus::Signed => println!("signed by a key that isn't a verified publisher"),
+    other => println!("{} ({:?})", other.name(), result.reason),
+}
+```
+
+- **It trusts only the built-in roots, and there are none yet.** They are added when SmithSoft's certification
+  service launches, so until then a signed file is `Signed`, never `Certified`; that it hasn't changed is checked now.
+  The suite's test roots are given only through `verify_publisher_trusting`, which the documentation leaves out: it is
+  for this repository's tests.
+- `key` or `password` only read the facts of an encrypted file: one that doesn't open it leaves them unread (`facts`
+  `None`) and is no error. A key whose text is not a key is an error (`Error::Key`).
+- `revocation_list` is a list the app holds, and `status_answer` an online answer for the app's own nonce (spec 6.9.5).
+- `verify_publisher_source` takes any [`Source`]: bytes in memory too.
+
+**What it reads.** The trailer, the block before the header, the header and the signature section; the bytes before
+the block go through SHA-256 a megabyte at a time, into one buffer, so a large file is never held whole. Certificates
+are read by a strict DER reader of the crate's own (`src/der.rs`: minimal lengths, no BER), as spec 6.9.4 asks; every
+signature (ECDSA P-256 and P-384) is checked by aws-lc-rs through `src/crypto.rs`.
+
+**Times.** A statement's time must be one the calendar has (RFC 3339): 30 February or the hour 24 makes the statement
+unusable, as in the .NET library. Times finer than a millisecond are cut to the millisecond, as in the JavaScript
+library (TASKS H-45).
 
 ## Arrow
 

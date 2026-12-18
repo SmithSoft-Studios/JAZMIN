@@ -21,9 +21,9 @@ import jazmin
 SPEC = Path(__file__).resolve().parents[2] / "spec"
 
 # The levels of the suite this package passes.
-LEVELS = ["plain", "query", "encrypted", "shared", "files"]
-# The levels it does not pass yet. `signed` (publisher signatures, spec 6.9): the core does not verify them yet.
-NOT_YET = ["signed"]
+LEVELS = ["plain", "query", "encrypted", "shared", "files", "signed"]
+# The levels it does not pass yet.
+NOT_YET = []
 
 KINDS = {
     jazmin.JazminFormatError: "format",
@@ -160,9 +160,46 @@ def comparable_xml(text):
     return "".join(out)
 
 
+def text_of(moment):
+    """A datetime as the suite writes it: to the millisecond, in UTC."""
+    return None if moment is None else moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
+
+
+def verify_publisher(case, file):
+    """`verify-publisher` (README, "Publisher signatures"): the file is not opened as a reader. The case gives all that a
+    reader holds: the roots it trusts, the arc of the certifier's identifiers, the time, a revocation list, an online
+    status answer, and in `open` the file's key or password, which only reads the facts."""
+    action = case["do"]
+    options = resolve(case.get("open", {}))
+    given = {name: options[name] for name in ("key", "password") if name in options}
+    if "revocationList" in action:
+        given["revocation_list"] = (SPEC / action["revocationList"]).read_text(encoding="utf-8").strip()
+    if "statusAnswer" in action:
+        answer = (SPEC / action["statusAnswer"]["file"]).read_text(encoding="utf-8").strip()
+        given["status_answer"] = {"answer": answer, "nonce": action["statusAnswer"]["nonce"]}
+    roots = [(SPEC / root).read_bytes() for root in action["roots"]]
+    at = datetime.strptime(action["at"], "%Y-%m-%dT%H:%M:%S.%f%z")
+    r = jazmin._core._verify_publisher_trusting(SPEC / "fixtures" / file, roots, action["arc"], at, **given)
+    names = ("name", "organization", "registration", "country", "domain", "kind")
+
+    def who(p):
+        return {name: p[name] for name in names}
+
+    stored = r["status_answer"]
+    return {"publisher": {
+        "status": r["status"], "reason": r["reason"], **who(r), "code": r["code"], "documentKind": r["document_kind"],
+        "credential": r["credential"], "signedAt": text_of(r["signed_at"]), "timestamp": text_of(r["timestamp"]),
+        "cosigners": [who(c) for c in r["cosigners"]], "facts": r["facts"], "factsNeedKey": r["facts_need_key"],
+        "statusAnswer": stored and {"status": stored["status"], "from": text_of(stored["from"])},
+        "checkedAt": text_of(r["checked_at"]),
+    }}
+
+
 def perform(case, file):
     """Opens the file and does the case's one operation: the result as the suite writes it."""
     action = case["do"]
+    if action["op"] == "verify-publisher":
+        return verify_publisher(case, file)
     paging = {name: action[name] for name in ("select", "offset", "limit", "reverse") if name in action}
     options = resolve(case.get("open", {}))
     unlocks = options.pop("unlock", [])

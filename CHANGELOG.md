@@ -7,6 +7,13 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Rust core and Python: publisher signatures are verified** (#337; spec 6.9). `verify_publisher` (Rust:
+  `jazmin::verify_publisher`, `verify_publisher_source`; Python: `jazmin.verify_publisher`, from a path or bytes)
+  checks a file's publisher signature as the JavaScript and .NET libraries' `verifyPublisher` do, and gives the same
+  results: the core and the Python package now pass the conformance suite's level `signed` (83 cases). Certificates
+  are read by a strict DER reader of the core's own (spec 6.9.4); signatures are checked by aws-lc-rs. Like the other
+  libraries it trusts only the built-in roots, and there are none yet, so a signed file is `signed`, never
+  `certified`, until SmithSoft's certification service launches.
 - **Conformance suite: the `write` level** (#337; TASKS H-37). Fifteen cases that prove a writer: each gives the
   columns, rows and options to write (every type, nested columns, small chunks, no rows, metadata, indexes, several
   tables, a declared order with text that ignores case and reads numbers), then the reads that check the file, or

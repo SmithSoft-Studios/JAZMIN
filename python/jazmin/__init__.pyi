@@ -425,6 +425,47 @@ def update(
     file is as it was. Not yet: files shared with access keys, files with stored files, document settings or
     saved shapes, and changes to tables, indexes or the sort order."""
 
+class _PublisherIdentity(TypedDict):
+    name: Optional[str]
+    organization: Optional[str]
+    registration: Optional[str]
+    country: Optional[str]
+    domain: Optional[str]
+    kind: Optional[str]
+
+class _StatusAnswer(TypedDict):
+    answer: str
+    nonce: str
+
+class _PublisherResult(_PublisherIdentity):
+    status: Literal["certified", "withdrawn", "superseded", "signed", "none", "invalid", "changed", "not-verified"]
+    reason: Optional[str]
+    code: Optional[str]
+    document_kind: Optional[str]
+    credential: Optional[str]
+    signed_at: Optional[datetime]
+    timestamp: Optional[datetime]
+    cosigners: list[_PublisherIdentity]
+    facts: Optional[dict[str, str]]
+    facts_need_key: bool
+    # The stored status answer: {"status": ..., "from": datetime or None} ("from" is a keyword, so no TypedDict).
+    status_answer: Optional[dict[str, Any]]
+    checked_at: Optional[datetime]
+
+def verify_publisher(
+    file: Union[str, "os.PathLike[str]", bytes, bytearray],
+    *,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    revocation_list: Optional[str] = None,
+    status_answer: Optional[_StatusAnswer] = None,
+) -> _PublisherResult:
+    """Verifies a file's publisher signature (spec 6.9.8): who published it, that it hasn't changed since, and the
+    facts and code they signed. Trusts only the built-in roots; there are none yet, so until SmithSoft's
+    certification service launches a signed file is `"signed"`, never `"certified"`. `key` or `password` only
+    read the facts of an encrypted file. `revocation_list` is a list you hold; `status_answer` an online answer
+    for your own nonce. Times are datetimes in UTC."""
+
 def generate_key() -> str:
     """A new key for a file, as text: `jzk1-...`. Whoever has it reads the files written with it: keep it as a
     password is kept, and out of source files and command lines."""

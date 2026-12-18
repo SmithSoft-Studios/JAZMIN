@@ -34,6 +34,7 @@ mod changes;
 mod columnar;
 mod crypto;
 mod decimal;
+mod der;
 mod error;
 mod export;
 mod files;
@@ -46,6 +47,7 @@ mod locks;
 mod masks;
 mod order;
 mod proto;
+mod publisher;
 mod reader;
 mod section;
 mod shape;
@@ -67,6 +69,10 @@ pub use links::{Link, LinkCheck, LinkMethod, LinkSide};
 pub use locks::{generate_file_unlock_token, LockInfo, LockKind, MaskedColumn};
 pub use masks::{Mask, MaskShow};
 pub use order::SortKey;
+pub use publisher::{
+    verify_publisher, verify_publisher_source, verify_publisher_trusting, PublisherIdentity, PublisherOptions, PublisherResult, PublisherStatus, StatusAnswer,
+    StoredStatus,
+};
 pub use reader::{CheckedBy, Cursor, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
 pub use shape::ShapeOptions;
 pub use source::{FileSource, Source};
