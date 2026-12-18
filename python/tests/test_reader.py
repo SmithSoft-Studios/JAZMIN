@@ -578,6 +578,23 @@ class Imports(unittest.TestCase):
         out = subprocess.run([sys.executable, "-c", script, str(PLAIN)], capture_output=True, text=True, check=True).stdout
         self.assertEqual(out.split("\n")[:3], ["[]", "['decimal']", "['decimal', 'datetime']"])
 
+    def test_a_writer_of_neither_imports_neither(self):
+        script = (
+            "import sys, jazmin\n"
+            "def seen(): return [m for m in ('decimal', 'datetime') if m in sys.modules]\n"
+            "jazmin.write(sys.argv[1], [{'name': 'id', 'type': 'int'}, {'name': 'n', 'type': 'string'}], [(1, 'a')])\n"
+            "print(seen())\n"
+            "jazmin.write(sys.argv[1], [{'name': 'd', 'type': 'decimal'}], [('1.50',), (2,)])\n"
+            "print(seen())\n"
+            "jazmin.write(sys.argv[1], [{'name': 't', 'type': 'datetime'}], [(None,)])\n"
+            "print(seen())\n"
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "w.jzm")
+            out = subprocess.run([sys.executable, "-c", script, path], capture_output=True, text=True, check=True).stdout
+        # Text and ints in a decimal column, and nulls in a time column, need neither module.
+        self.assertEqual(out.split("\n")[:3], ["[]", "[]", "[]"])
+
 
 class Queries(unittest.TestCase):
     def setUp(self):

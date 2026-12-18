@@ -2080,20 +2080,38 @@ struct Writer {
 
 /// What turns Python values into a table's values, for a writer and an update.
 struct Values {
-    decimal: Py<PyAny>,
-    datetime: Py<PyAny>,
-    epoch: Py<PyAny>,
+    /// `decimal.Decimal`, looked up for the first value of a decimal column that is not text or an `int`.
+    decimal: OnceLock<Py<PyAny>>,
+    /// `datetime.datetime` and the start of 1970 in UTC, looked up for the first value of a time column: a writer of
+    /// neither imports neither module.
+    time: OnceLock<(Py<PyAny>, Py<PyAny>)>,
 }
 
 impl Values {
-    fn new(py: Python<'_>) -> PyResult<Values> {
+    fn new(_py: Python<'_>) -> PyResult<Values> {
+        Ok(Values {
+            decimal: OnceLock::new(),
+            time: OnceLock::new(),
+        })
+    }
+
+    fn decimal<'a>(&'a self, py: Python<'_>) -> PyResult<&'a Py<PyAny>> {
+        if let Some(decimal) = self.decimal.get() {
+            return Ok(decimal);
+        }
+        let decimal = py.import("decimal")?.getattr("Decimal")?.unbind();
+        Ok(self.decimal.get_or_init(|| decimal))
+    }
+
+    fn time<'a>(&'a self, py: Python<'_>) -> PyResult<&'a (Py<PyAny>, Py<PyAny>)> {
+        if let Some(time) = self.time.get() {
+            return Ok(time);
+        }
         let datetime = py.import("datetime")?;
         let utc = datetime.getattr("timezone")?.getattr("utc")?;
-        Ok(Values {
-            decimal: py.import("decimal")?.getattr("Decimal")?.unbind(),
-            epoch: datetime.getattr("datetime")?.call1((1970, 1, 1, 0, 0, 0, 0, utc))?.unbind(),
-            datetime: datetime.getattr("datetime")?.unbind(),
-        })
+        let class = datetime.getattr("datetime")?;
+        let time = (class.clone().unbind(), class.call1((1970, 1, 1, 0, 0, 0, 0, utc))?.unbind());
+        Ok(self.time.get_or_init(|| time))
     }
 
     /// A Python value as the value of a column, of a list's item or of an object's field: only the Python type of
@@ -2133,7 +2151,7 @@ impl Values {
                     Value::Decimal(text.to_cow()?.into_owned())
                 } else if value.is_instance_of::<PyInt>() {
                     Value::Decimal(value.str()?.to_string())
-                } else if value.is_instance(self.decimal.bind(py))? {
+                } else if value.is_instance(self.decimal(py)?.bind(py))? {
                     // Its digits with no exponent: as str() gives them, which is quicker, unless that has one. What is
                     // not a number (NaN, Infinity) is refused by the core.
                     let text = value.str()?;
@@ -2149,7 +2167,8 @@ impl Values {
             }
             Type::String => Value::String(value.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned()),
             Type::DateTime => {
-                if !value.is_instance(self.datetime.bind(py))? {
+                let (datetime, epoch) = self.time(py)?;
+                if !value.is_instance(datetime.bind(py))? {
                     return Err(unfit());
                 }
                 if value.call_method0("utcoffset")?.is_none() {
@@ -2158,7 +2177,7 @@ impl Values {
                     )));
                 }
                 // Whole numbers only: the milliseconds since 1970, and what is less than one is cut off.
-                let since = value.sub(self.epoch.bind(py))?;
+                let since = value.sub(epoch.bind(py))?;
                 let part = |name: &str| since.getattr(name)?.extract::<i64>();
                 Value::DateTime(part("days")? * 86_400_000 + part("seconds")? * 1000 + part("microseconds")? / 1000)
             }
