@@ -164,12 +164,12 @@ jobs:
   core-writes:
     name: Core writes, JavaScript and .NET read
     runs-on: ubuntu-latest
-    env:
-      # The conformance suite's write level: each library writes the cases into its own folder here, and the
-      # JavaScript and .NET libraries read every folder (spec/conformance/README.md, "Writing").
-      JAZMIN_WRITTEN: ${{ runner.temp }}/written
     steps:
       - uses: actions/checkout@v4
+      # The conformance suite's write level: each library writes the cases into its own folder here, and the
+      # JavaScript and .NET libraries read every folder (spec/conformance/README.md, "Writing").
+      - name: A folder for the files the write level's cases are written to
+        run: echo "JAZMIN_WRITTEN=$RUNNER_TEMP/written" >> "$GITHUB_ENV"
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
