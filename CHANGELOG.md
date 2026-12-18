@@ -7,6 +7,13 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Rust core and Python: appending to a file shared with access keys** (#337; spec 11.2, 7.6). The file's owner
+  appends with the owner key (`jazmin::append`, `jazmin.append(..., key=owner)`): the new rows are sealed with
+  the file's own secrets in their partitions, each access key sees what its grant opens of them, the key slots
+  and owner directory (grants and their limits) stay as they are, a new owner catalog holds the indexes and the
+  chunk map, and the owner signs the new version. An access key is refused. Rows of a partition the table does
+  not have yet, and files with a grant that has expired, are refused: both take new key slots (TASKS H-49). New
+  fixture `rust-appended-access.jzm`, which the JavaScript and .NET tests read.
 - **Rust core and Python: links between tables** (#337; spec 6.6). `WriteOptions::links` (Python `links=`) declares
   them, checked against the tables when written and kept in the metadata as `jazmin.links`; `Reader::links` reads
   them, and `Reader::check_links` checks each against the rows a reader sees (missing, empty, repeated targets), as

@@ -252,6 +252,10 @@ with tempfile.TemporaryDirectory() as folder:
     print("   ", done)
     with jazmin.open(Path(folder) / "payments.jzm") as appended:
         print("   rows now:", [(row["id"], row["name"], row["paid"]) for row in appended])
+    # A file shared with access keys takes appends from its owner key: each key sees what its grant opens of them.
+    jazmin.append(Path(folder) / "shared.jzm", key=owner, insert=[{"id": 5, "name": "Thandi", "paid": Decimal("15.00")}])
+    with jazmin.open(Path(folder) / "shared.jzm", key=thandi) as hers:
+        print("   shared, appended by its owner: Thandi's key reads", [(row["id"], row["name"]) for row in hers], "(not paid: her grant leaves out its group)")
 
     print("19. Change a document's rows through a change file: made as its viewer makes one, then applied")
     claims = Path(folder) / "claims.jzm"

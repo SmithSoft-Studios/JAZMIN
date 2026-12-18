@@ -309,6 +309,18 @@ impl AccessKeys {
         self.owner.is_some()
     }
 
+    /// The file's salt and the owner's `H` and `O`, as copies: an append by the owner seals its sections with the
+    /// file's own secrets (spec 11.2). `None` for an access key.
+    pub(crate) fn owner_secrets(&self) -> Option<([u8; 32], Secret, Secret)> {
+        let owner = self.owner.as_ref()?;
+        let copy = |secret: &Secret| {
+            let mut bytes = [0u8; crate::crypto::KEY_SIZE];
+            bytes.copy_from_slice(secret.bytes());
+            Secret::new(bytes)
+        };
+        Some((self.salt, copy(&self.header), copy(owner)))
+    }
+
     /// Whether the key opens this partition (its id as text).
     pub(crate) fn has_partition(&self, id: &str) -> bool {
         self.is_owner() || self.held_partition(id).is_some()

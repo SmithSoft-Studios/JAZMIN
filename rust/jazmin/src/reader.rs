@@ -111,6 +111,21 @@ struct Shared {
     sender: Option<Sender>,
 }
 
+/// What an append by the owner of a shared file keeps and needs (spec 11.2).
+pub(crate) struct OwnerAppend {
+    pub(crate) salt: [u8; 32],
+    /// `H` and `O`: the new sections are sealed with the file's own secrets.
+    pub(crate) header: crypto::Secret,
+    pub(crate) owner: crypto::Secret,
+    /// The key-slot list, kept as it is, and its SHA-256, which the new signature covers.
+    pub(crate) key_slots: SectionRef,
+    pub(crate) key_slots_digest: [u8; 32],
+    /// The owner catalog's message, decrypted.
+    pub(crate) catalog: Option<Vec<u8>>,
+    /// The owner directory (spec 7.6.5).
+    pub(crate) directory: Option<Json>,
+}
+
 /// An access key as the sender of change files: its slot id, its submission key and its limit, as its slot has them.
 pub(crate) struct Sender {
     pub(crate) key_id: [u8; 8],
@@ -609,6 +624,43 @@ impl Reader {
         self.inner.shared.is_some()
     }
 
+    /// In a shared file opened with the owner key, what an append needs of it (spec 11.2): the file's secrets, the
+    /// key-slot list it keeps and that list's digest, the owner catalog and the owner directory. `None` with any
+    /// other key and in a file that is not shared.
+    pub(crate) fn owner_append(&self) -> Result<Option<OwnerAppend>> {
+        let (Some(shared), Some(keys)) = (&self.inner.shared, self.inner.access_keys()) else {
+            return Ok(None);
+        };
+        let Some((salt, header, owner)) = keys.owner_secrets() else { return Ok(None) };
+        let list = self.inner.stored(shared.key_slots, "keyslots")?;
+        let access = self.inner.header.access.as_ref();
+        let catalog = match access.and_then(|access| access.owner_catalog) {
+            Some(r) => Some(self.inner.section(r, "owner/catalog", Scope::Owner)?),
+            None => None,
+        };
+        let directory = match access.and_then(|access| access.owner_directory) {
+            Some(r) => {
+                let text = self.inner.section(r, "owner", Scope::Owner)?;
+                Some(
+                    std::str::from_utf8(&text)
+                        .ok()
+                        .and_then(Json::parse)
+                        .ok_or_else(|| bad("The owner directory is not valid JSON"))?,
+                )
+            }
+            None => None,
+        };
+        Ok(Some(OwnerAppend {
+            salt,
+            header,
+            owner,
+            key_slots: shared.key_slots,
+            key_slots_digest: crypto::sha256(&[&list]),
+            catalog,
+            directory,
+        }))
+    }
+
     /// In a shared file opened with an access key, what it sends back with (spec 7.8, 7.9.1); `None` with the
     /// owner key and in a file that is not shared.
     pub(crate) fn sender(&self) -> Option<&Sender> {
@@ -652,10 +704,10 @@ impl Reader {
     }
 
     /// The header's message as it is stored, decrypted: an append keeps every field of it that it does not change,
-    /// those this reader does not know included. Not for a shared file, whose header the key slots open.
+    /// those this reader does not know included. In a shared file, for its owner only (`H` seals the header).
     pub(crate) fn header_message(&self) -> Result<Vec<u8>> {
         let inner = &self.inner;
-        if inner.shared.is_some() {
+        if inner.shared.is_some() && !inner.sees_everything() {
             return Err(Error::Unsupported("The header of a shared file is opened with its key slots".into()));
         }
         let key = inner.keys.as_ref().map(Keys::header_key);
@@ -1427,7 +1479,7 @@ impl Chunks {
 /// Where the owner's chunk map says each chunk of a table is (spec 7.6.5), by ordinal, once it was found to cover
 /// the table.
 #[derive(Debug, PartialEq, Eq)]
-struct Placed {
+pub(crate) struct Placed {
     row_start: Vec<u64>,
     row_count: Vec<u64>,
     /// Each chunk's partition: its place in the table's list.
@@ -1829,9 +1881,22 @@ impl Table {
         Ok(self.chunks.get_or_init(|| chunks))
     }
 
+    /// For an append by the owner (spec 7.6.5): the chunks appended since the chunk map's full write, which the
+    /// append's section of the map goes on from (none, when no append wrote one yet). `None` when the table has no
+    /// map, or one that does not cover it: an append then writes none.
+    pub(crate) fn appended_chunk_map(&self) -> Result<Option<ChunkMap>> {
+        if self.chunk_map()?.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(match self.map_sections.and_then(|(_, appended)| appended) {
+            Some((r, segment)) => decode_chunk_map(&self.inner.section(r, &format!("{}/chunkmap/{segment}", self.index), Scope::Owner)?)?,
+            None => ChunkMap::default(),
+        }))
+    }
+
     /// The owner's chunk map (spec 7.6.5), read the first time it is asked for. `None` when the file has none, and
     /// when it does not cover the table: every partition's chunk directory is then read, as before there were maps.
-    fn chunk_map(&self) -> Result<Option<&Placed>> {
+    pub(crate) fn chunk_map(&self) -> Result<Option<&Placed>> {
         if let Some(map) = self.map.get() {
             return Ok(map.as_ref());
         }
@@ -2305,6 +2370,21 @@ impl Table {
     /// The table as the header describes it.
     pub(crate) fn definition(&self) -> &TableDef {
         self.def()
+    }
+
+    /// Each partition's id as text and its directory segments, oldest first.
+    pub(crate) fn partition_segments(&self) -> &[(String, Vec<SectionRef>)] {
+        &self.partitions
+    }
+
+    /// The table's column groups by name, each with the places of its columns, in the header's order (spec 7.6.2).
+    pub(crate) fn column_groups(&self) -> Vec<(String, Vec<usize>)> {
+        self.def()
+            .column_groups
+            .iter()
+            .zip(&self.groups)
+            .map(|(group, places)| (group.name.clone(), places.clone()))
+            .collect()
     }
 
     /// The directory segments of a table of a file that is not shared: those of its one partition, which a table with

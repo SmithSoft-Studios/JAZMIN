@@ -668,15 +668,22 @@ let done = append("people.jzm", &Append {
 - In a sorted table, the rows are put in its order and must sort at or after its last row, deleted or not; rows
   for the middle need `update`.
 - A file with a key or a password is opened with it; the new sections are encrypted with the file's own keys.
+- A file shared with access keys (spec 7.6) is appended to by its owner, with the owner key: the new rows go to
+  their partitions, sealed with the file's own secrets, and each access key sees what its grant opens of them. The
+  key slots and the owner directory, with every grant and its limits (spec 7.9.1), stay as they are; a new owner
+  catalog holds the indexes and, in a file that has one, the chunk map; the owner signs the new version. An
+  access key is refused (`Error::Key`).
 - One writer at a time: the file `<path>.lock` is created while the append works and removed afterwards; an append
   that finds it stops. The sections are flushed to disk before the trailer that names them, and the trailer after.
   An append that did not finish leaves bytes that readers pass over and the next append cuts off; one that fails
   cuts the file back to the version before it.
 
-Refused, and the file left as it was: files shared with access keys, tables with a text order that ignores case or
-reads numbers, files with a writer feature the core does not keep, and new columns or fields (TASKS H-49).
-`spec/fixtures/rust-appended.jzm` is 400 rows of the dataset with the other 100 appended and the ids under 10
-deleted, as `js-appended.jzm` is made (`JAZMIN_WRITE_FIXTURES=1 cargo test --test append`).
+Refused, and the file left as it was: in a shared file, rows of a partition the table does not have yet and files
+with a grant that has expired (both change the key slots, which the core does not write again yet); tables with a
+text order that ignores case or reads numbers, files with a writer feature the core does not keep, and new columns
+or fields (TASKS H-49). `spec/fixtures/rust-appended.jzm` is 400 rows of the dataset with the other 100 appended
+and the ids under 10 deleted, as `js-appended.jzm` is made, and `rust-appended-access.jzm` the same, shared as
+`rust-access.jzm` is (`JAZMIN_WRITE_FIXTURES=1 cargo test --test append`).
 
 `cargo run --release --example append_rows -- people.jzm` appends to a file `write_rows` wrote: 1,000 rows
 inserted, 1,000 upserted by id and the rows of NA deleted. On 200,000 rows, in Docker on one machine, the core and
@@ -720,8 +727,8 @@ it send (spec 7.9.1: columns, adding and deleting rows); a key whose limit was l
 changes the file directly. `edit-limits/rust-edit-limits-sent.jzm` is one the core made with bob's key; the
 JavaScript and .NET tests apply it with the owner key.
 
-Not yet (TASKS H-50): applying change files to a file shared with access keys (the core does not append to one
-yet), and, in a sorted table, changes to rows that do not sort at its end: they take
+Not yet (TASKS H-50): applying change files to a file shared with access keys (the core appends to one as its
+owner; the sender is not yet found by its submission key and checked against its grant), and, in a sorted table, changes to rows that do not sort at its end: they take
 writing the file again, which the core's update does not do yet for a file with document settings (H-48); they are
 refused, and nothing is written. `spec/fixtures/rust-edit-changes.jzm` is the core's change file for
 `rust-edit-key.jzm` (`JAZMIN_WRITE_FIXTURES=1 cargo test --test changes`); the JavaScript and .NET tests apply it.

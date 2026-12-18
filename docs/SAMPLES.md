@@ -103,7 +103,7 @@ viewer.
 - **Python (writing):** the last step of the same quickstart writes a file of rows and reads it back
   (`jazmin.Writer`, `jazmin.write`).
 - **Python (reading):** [`python/examples/quickstart.py`](../python/examples/quickstart.py): opening, rows, filters,
-  a key and a password, several tables, nested values, a file shared with access keys (an online key with its unlock token), embedded files and files behind locks, masked columns, an export shape run to JSON and to XML, pandas, Arrow; and writing a file (step 16: lists and objects, several tables with a link between them, indexes and a sort order, a file with a key, a file shared with an access key, a stored file behind a lock and a masked column, a file that stores a page and an image); updating a file in its place (step 17: rows inserted, upserted and set, the metadata merged); and appending to it (step 18: a row added and one deleted); and changing a document's rows through a change file (step 19: made, then applied).
+  a key and a password, several tables, nested values, a file shared with access keys (an online key with its unlock token), embedded files and files behind locks, masked columns, an export shape run to JSON and to XML, pandas, Arrow; and writing a file (step 16: lists and objects, several tables with a link between them, indexes and a sort order, a file with a key, a file shared with an access key, a stored file behind a lock and a masked column, a file that stores a page and an image); updating a file in its place (step 17: rows inserted, upserted and set, the metadata merged); and appending to it (step 18: a row added and one deleted, and a row appended by its owner to the shared file); and changing a document's rows through a change file (step 19: made, then applied).
 - **Rust (the core, reading):** [`rust/jazmin/examples/read_all.rs`](../rust/jazmin/examples/read_all.rs); an export
   shape run to JSON or XML: [`rust/jazmin/examples/shape_json.rs`](../rust/jazmin/examples/shape_json.rs). Writing a
   file of rows (with `indexed`, indexes and a sort order; with a key or a password in the environment, encrypted;
@@ -113,7 +113,7 @@ viewer.
   [`rust/jazmin/examples/write_rows.rs`](../rust/jazmin/examples/write_rows.rs). Updating that file in its place (rows
   deleted, set, upserted and inserted): [`rust/jazmin/examples/update_rows.rs`](../rust/jazmin/examples/update_rows.rs). Appending to
   it (rows inserted, upserted by id and deleted, after the file's last trailer):
-  [`rust/jazmin/examples/append_rows.rs`](../rust/jazmin/examples/append_rows.rs). A document whose rows change, with a change file made and applied (1,000 rows updated, 100 added, 100 deleted): [`rust/jazmin/examples/change_rows.rs`](../rust/jazmin/examples/change_rows.rs).
+  [`rust/jazmin/examples/append_rows.rs`](../rust/jazmin/examples/append_rows.rs) (a file shared with access keys too, appended to by its owner). A document whose rows change, with a change file made and applied (1,000 rows updated, 100 added, 100 deleted): [`rust/jazmin/examples/change_rows.rs`](../rust/jazmin/examples/change_rows.rs).
 - **The browser reader in .NET (Blazor):** [`dotnet/samples/Jazmin.Blazor`](../dotnet/samples/Jazmin.Blazor).
 - **A key service with 2FA:** [`dotnet/samples/Jazmin.KeyService`](../dotnet/samples/Jazmin.KeyService).
 - **The command-line tool:** USER-GUIDE section 25.
