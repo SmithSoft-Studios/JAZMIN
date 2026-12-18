@@ -7,6 +7,14 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Conformance suite: the `write` level** (#337; TASKS H-37). Fifteen cases that prove a writer: each gives the
+  columns, rows and options to write (every type, nested columns, small chunks, no rows, metadata, indexes, several
+  tables, a declared order with text that ignores case and reads numbers), then the reads that check the file, or
+  the error a writer must refuse it with. The JavaScript, .NET, Rust core and Python tests each write every case
+  and read it back; with `JAZMIN_WRITTEN` set, they keep their files, and the JavaScript and .NET tests read every
+  other writer's. CI has the core write them and the JavaScript and .NET libraries read them. A `describe` now
+  also gives `sort`, the whole order, when a key compares text another way. See `spec/conformance/README.md`,
+  "Writing".
 - **Rust core and Python: text orders** (#337; spec 6.7). `WriteOptions::sort` takes a table's order when it
   compares text ignoring case and accents (`SortKey::new("name").nocase()`), with the numbers inside it by value
   (`.natural()`), or both; Python takes such keys in `sorted_by` (`{"column": "name", "nocase": True}`), as the

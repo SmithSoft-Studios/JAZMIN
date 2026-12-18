@@ -8,7 +8,9 @@ import base64
 import hashlib
 import json
 import math
+import os
 import re
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -115,6 +117,8 @@ def describe(reader):
         "columns": [column_of(column) for column in reader.columns],
         "indexes": sorted(f"{index['column']}:{index['kind']}" for index in reader.indexes),
         "sortedBy": reader.sorted_by,
+        # The whole order, only when a key compares text another way (spec 6.7).
+        **({"sort": [{"column": k["column"], "nocase": bool(k.get("nocase")), "natural": bool(k.get("natural"))} for k in reader.sort]} if reader.sort else {}),
         "rowCount": reader.row_count,
         "metadata": reader.metadata,
         "readerFeatures": sorted(reader.reader_features),
@@ -302,6 +306,65 @@ def failure(case, file):
     return None if matches else f"expected {short(expected)}, got {short(actual)}"
 
 
+def native(column, value):
+    """A value as the suite writes it, as this package takes it to write: the inverse of canonical."""
+    kind = column["type"]
+    if value is None:
+        return None
+    if kind == "int":
+        return int(value)
+    if kind == "float":
+        return float(value)  # also "NaN", "Infinity" and "-Infinity"
+    if kind == "decimal":
+        return Decimal(value)
+    if kind == "datetime":
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%f%z")
+    if kind == "binary":
+        return base64.b64decode(value)
+    if kind == "list":
+        return [native(column["item"], item) for item in value]
+    if kind == "object":
+        return {field["name"]: native(field, value.get(field["name"])) for field in column["fields"]}
+    return value  # bool, string, json
+
+
+def table_of(given):
+    """A table of a write case: its definition for the writer, and its rows."""
+    columns = resolve(given["columns"])
+    table = {
+        "columns": [{name: value for name, value in column.items() if name != "index"} for column in columns],
+        "indexes": [(column["name"], kind) for column in columns for kind in column.get("index", [])],
+        "sorted_by": given.get("sortedBy"),
+    }
+    rows = [{column["name"]: native(column, row[column["name"]]) for column in columns if column["name"] in row} for row in resolve(given["rows"])]
+    return given.get("name", ""), table, rows
+
+
+def write_case(given, path):
+    """Writes a write case to path: None when it was written, else the kind of error that refused it."""
+    options = {"metadata": resolve(given.get("metadata")), "codec": given.get("codec", "deflate")}
+    if "chunkRows" in given:
+        options["chunk_rows"] = given["chunkRows"]
+    try:
+        if "tables" in given:
+            tables = [table_of(table) for table in given["tables"]]
+            writer = jazmin.Writer(path, tables=[{"name": name, **table} for name, table, _ in tables], **options)
+        else:
+            name, table, rows = table_of(given)
+            tables = [(name, table, rows)]
+            writer = jazmin.Writer(path, table["columns"], indexes=table["indexes"], sorted_by=table["sorted_by"], **options)
+        with writer:
+            for n, (name, _, rows) in enumerate(tables):
+                if n:
+                    writer.start_table(name)
+                writer.write_rows(rows)
+        return None
+    except jazmin.JazminError as error:
+        if path.exists():
+            path.unlink()
+        return next(kind for cls, kind in KINDS.items() if isinstance(error, cls))
+
+
 def run_level(level):
     """Runs every case of a level: (cases, failures as text)."""
     cases, failures = 0, []
@@ -326,10 +389,44 @@ class Conformance(unittest.TestCase):
                 self.assertEqual(failures, [], f"level {level}: {len(failures)} failures in its {cases} cases:\n" + "\n".join(failures))
                 print(f"level {level}: {cases} cases pass")
 
+    def test_the_write_level(self):
+        # Each case written by this package (into $JAZMIN_WRITTEN/python when that is set), refused when the case says
+        # so, else read back as its checks say.
+        root = os.environ.get("JAZMIN_WRITTEN")
+        folder = Path(root) / "python" if root else Path(tempfile.mkdtemp(prefix="jazmin-conformance-write-"))
+        folder.mkdir(parents=True, exist_ok=True)
+        cases, failures = 0, []
+        try:
+            for path in sorted((SPEC / "conformance" / "cases" / "write").glob("*.json")):
+                for case in read_json(path)["cases"]:
+                    cases += 1
+                    file = folder / (case["id"].replace("/", "--") + ".jzm")
+                    written = write_case(case["write"], file)
+                    if "expect" in case:
+                        if written != case["expect"].get("error"):
+                            failures.append(f"{case['id']}: {written or 'written'}, not refused")
+                        if file.exists():
+                            failures.append(f"{case['id']}: a refused file is left")
+                    elif written:
+                        failures.append(f"{case['id']}: refused ({written})")
+                    else:
+                        for check in case["checks"]:
+                            why = failure(check, str(file))
+                            if why:
+                                failures.append(f"{case['id']} {json.dumps(check['do'])}: {why}")
+        finally:
+            if not root:
+                for file in folder.iterdir():
+                    file.unlink()
+                folder.rmdir()
+        self.assertGreaterEqual(cases, 15)
+        self.assertEqual(failures, [], f"level write: {len(failures)} failures in its {cases} cases:\n" + "\n".join(failures))
+        print(f"level write: {cases} cases pass")
+
     def test_every_level_of_the_suite_is_known(self):
         # A new level in the suite must be claimed here or named as not passed yet: none goes unnoticed.
         levels = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
-        self.assertEqual(levels, sorted(LEVELS + NOT_YET))
+        self.assertEqual(levels, sorted(LEVELS + NOT_YET + ["write"]))
 
 
 if __name__ == "__main__":

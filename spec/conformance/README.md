@@ -2,10 +2,11 @@
 
 Cases that any implementation of the format can run to prove it reads JAZMIN files correctly. A case names a file in
 [`../fixtures`](../fixtures), how to open it, one thing to do, and the result that must come back. The cases are JSON,
-so every language reads them with its own test tools.
+so every language reads them with its own test tools. The `write` level proves a writer the same way: a case gives
+what to write, and the reads that check the file (below, "Writing").
 
 The JavaScript and .NET libraries both pass every case, on every build
-(`js/test/conformance.test.js`, `dotnet/tests/Jazmin.Tests/ConformanceTests.cs`).
+(`js/test/conformance.test.js` and `conformance-write.test.js`, `dotnet/tests/Jazmin.Tests/ConformanceTests.cs`).
 
 The format itself is specified in [`docs/rfc`](../../docs/rfc/draft-jazmin-format-03.md). The `spec` member of each
 case lists the sections it proves.
@@ -33,8 +34,9 @@ An implementation claims levels. It passes a level when it passes every case in 
 | `shared` | Access-controlled files: the owner key, and access keys that see some partitions and column groups; a key that expires, read at a given time; an online key with its unlock token; what does not open them; an owner's chunk map that is wrong. **First part:** masked columns, read once their locks are opened. Submission keys are to come | 7.6, 7.6.8, 7.7 |
 | `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. The package settings, what viewers may do with a file, the saved export shapes a key can use, and an export shape run to JSON and to XML, with its links to other tables. Files behind locks: opened by a password, by an unlock token, by both, and by the owner key | 6.8, 6.8.1, 10.1, 10.3, 10.4 |
 | `signed` | Publisher signatures: what a reader concludes about each file of `fixtures/publisher`, as its `expected.json` says, with no key and with each of the file's keys; keys that do not read the facts; a revocation list, an online status answer, or neither; other roots than the test root, and none | 6.9 |
+| `write` | Writing a file with no key: every type, nested columns, chunks of any size, no rows, metadata, indexes, several tables, a declared order (text that ignores case, numbers by value), and what a writer must refuse. The case form is below, "Writing" | 5, 6.1-6.4, 6.6, 6.7, 8 |
 
-Levels to come, in the same form: the writing levels.
+Levels to come: writing with a key or a password, writing for access keys, appending, and change files.
 
 ## A case file
 
@@ -200,6 +202,7 @@ the files by a verifier of its own: `make-conformance.mjs` fails if a result is 
 | `columns` | Each column in order: `name`, `type`, `nullable`, and for a list its `item`, for an object its `fields` |
 | `indexes` | Each index as `column:kind`, sorted as text |
 | `sortedBy` | The table's sort columns (spec 6.7); `[]` when it has none |
+| `sort` | Given only when a key of the table's order compares text another way (spec 6.7): every key, as `{column, nocase, natural}` with both flags `true` or `false`. `sortedBy` then holds the plain keys before the first such key |
 | `columns` with an access key | Only the columns of the groups the key was granted (spec 7.6.6) |
 | `indexes` with an access key | `[]`: only the owner has the indexes (spec 7.6.5) |
 | `rowCount` | The rows the key may see, deleted rows left out |
@@ -210,6 +213,46 @@ the files by a verifier of its own: `make-conformance.mjs` fails if a result is 
 Only the members a case lists are compared. A case leaves one out when it depends on which release wrote the file:
 a table sorted by a column has no sorted index on that column when written since 1.2.0, and has one when written
 before (spec 6.7), and both files are right.
+
+## Writing
+
+A case of the `write` level has no `files` and no `do`. Its `write` says what to write, and then either:
+
+- `checks`: the file is written, and each check is a read of it in the form of the other levels, a `do` and its
+  `expect` (with `table` for a file of several tables), as above; or
+- `expect`: `{ "error": "validation" }`, the writer refuses what it was given, and no file is left.
+
+```json
+{
+  "id": "write/order/sorted-by",
+  "spec": ["6.7"],
+  "write": {
+    "columns": [{ "name": "country", "type": "string", "nullable": false }, { "name": "people", "type": "int" }],
+    "rows": [{ "country": "BW", "people": "100" }, { "country": "NA", "people": "100" }],
+    "sortedBy": ["country"]
+  },
+  "checks": [{ "do": { "op": "describe" }, "expect": { "describe": { "sortedBy": ["country"] } } }]
+}
+```
+
+| Member of `write` | Meaning |
+|---|---|
+| `columns` | The columns, in order: `name`, `type`, and when wanted `nullable` (`true` when left out), `description`, `attributes`, `index` (the indexes to build on it, `sorted` and `trigram`), and for a list its `item`, for an object its `fields` |
+| `rows` | The rows, each an object by column name in the form of "Values" below. A name left out is null |
+| `sortedBy` | The table's order (spec 6.7): each key a column's name, or `{ column, nocase, natural }` for text compared another way |
+| `tables` | In place of `columns`, `rows` and `sortedBy`: several tables, each with its `name` and those three, written in the order given |
+| `chunkRows` | The most rows in a chunk. Left out: the writer's own choice |
+| `codec` | `deflate` or `none`. Left out: the writer's own choice. No read shows the codec: a writer that compresses anyway still passes |
+| `metadata` | The file's metadata (spec 6.6) |
+
+`columns`, `rows` and `metadata` may be references (`$ref`), as rows in `expect` are.
+
+**How a writer is proven.** Two writers never write the same bytes, so no file is compared with another. An
+implementation writes each case and reads it back with its own reader; then the JavaScript and .NET libraries read
+its files. With `JAZMIN_WRITTEN` set to a folder, each library's tests write the cases into a folder of their own in
+it (`js`, `dotnet`, `rust`, `python`), and the JavaScript and .NET tests run every case's checks on every other
+folder there; a case with no file in a folder fails. CI does this in the job "Core writes, JavaScript and .NET read":
+the core writes, then JavaScript (reading the core's files), then .NET (reading both).
 
 ## Results
 

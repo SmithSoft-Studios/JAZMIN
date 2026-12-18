@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   JazminAccessExpiredError, JazminAccessKey, JazminError, JazminFileLockedError, JazminFormatError, JazminKey, JazminKeyError,
-  JazminSubmissionRejectedError, JazminUnlockRequiredError, JazminValidationError, open, toJSON, toXML,
+  JazminSubmissionRejectedError, JazminUnlockRequiredError, JazminValidationError, open, toJSON, toXML, write,
 } from '../src/index.js';
 import { verifyPublisher } from '../src/publisher.js'; // the one that takes the roots to trust: the public one has them built in
 
@@ -72,6 +72,8 @@ function describe(reader) {
     columns: reader.columns.map(columnOf),
     indexes: reader.indexes.map((i) => `${i.column}:${i.kind}`).sort(),
     sortedBy: reader.sortedBy ?? [],
+    // The whole order, only when a key compares text another way (spec 6.7).
+    ...(reader.sort ? { sort: reader.sort.map((k) => ({ column: k.column, nocase: !!k.nocase, natural: !!k.natural })) } : {}),
     rowCount: reader.rowCount,
     metadata: reader.metadata,
     readerFeatures: [...reader.readerFeatures].sort(),
@@ -229,7 +231,8 @@ export function run(testCase) {
   let reader;
   try {
     if (testCase.do.op === 'verify-publisher') return publisher(testCase);
-    reader = open(path.join(FIXTURES, testCase.file), openOptions(testCase.open));
+    // A fixture, or a file a `write` case wrote, by its full path.
+    reader = open(path.resolve(FIXTURES, testCase.file), openOptions(testCase.open));
     // Locks of stored files (spec 6.8.1) are opened once the file is, in the order given.
     for (const { lock, password, unlockToken } of testCase.open?.unlock ?? []) {
       reader.unlock(lock, { ...(password === undefined ? {} : { password: resolve(password) }), ...(unlockToken === undefined ? {} : { unlockToken: resolve(unlockToken) }) });
@@ -240,6 +243,52 @@ export function run(testCase) {
     return { error: errorKind(error) };
   } finally {
     reader?.close();
+  }
+}
+
+/** A value in the form cases use, as this library takes it to write: the inverse of canonical(). */
+export function native(column, value) {
+  if (value === null || value === undefined) return null;
+  switch (column.type) {
+    case 'int': {
+      const n = BigInt(value);
+      return Number.isSafeInteger(Number(n)) ? Number(n) : n;
+    }
+    case 'float': return typeof value === 'string' ? Number(value) : value;
+    case 'datetime': return new Date(value);
+    case 'binary': return Buffer.from(value, 'base64');
+    case 'list': return value.map((item) => native(column.item, item));
+    case 'object': return Object.fromEntries(column.fields.map((f) => [f.name, native(f, value[f.name])]));
+    default: return value; // bool, string, decimal (its text), json
+  }
+}
+
+/** The name of the file a `write` case is written to: its id, with each / as --. */
+export const writtenName = (id) => `${id.replaceAll('/', '--')}.jzm`;
+
+/**
+ * Writes a `write` case (spec/conformance/README.md, "Writing") to `target` with this library: `{}` when it was
+ * written, or `{ error: kind }` when the writer refused it.
+ */
+export function writeCase(testCase, target) {
+  const given = testCase.write;
+  const tables = (given.tables ?? [{ name: '', columns: given.columns, rows: given.rows, sortedBy: given.sortedBy }]).map((t) => {
+    const columns = resolve(t.columns);
+    return { name: t.name, columns, sortedBy: t.sortedBy, rows: resolve(t.rows).map((row) => Object.fromEntries(columns.filter((c) => c.name in row).map((c) => [c.name, native(c, row[c.name])]))) };
+  });
+  const options = Object.fromEntries(Object.entries({ chunkRows: given.chunkRows, codec: given.codec, metadata: resolve(given.metadata) }).filter(([, v]) => v !== undefined));
+  try {
+    if (given.tables) {
+      const declared = tables.map(({ name, columns, sortedBy }) => ({ name, columns, ...(sortedBy ? { sortedBy } : {}) }));
+      write(target, Object.fromEntries(tables.map((t) => [t.name, t.rows])), { ...options, tables: declared });
+    } else {
+      const [{ columns, sortedBy, rows }] = tables;
+      write(target, rows, { ...options, columns, ...(sortedBy ? { sortedBy } : {}) });
+    }
+    return {};
+  } catch (error) {
+    fs.rmSync(target, { force: true });
+    return { error: errorKind(error) };
   }
 }
 

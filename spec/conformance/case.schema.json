@@ -6,9 +6,9 @@
   "required": ["level", "about", "cases"],
   "additionalProperties": false,
   "properties": {
-    "level": { "enum": ["plain", "query", "encrypted", "shared", "files", "signed"] },
+    "level": { "enum": ["plain", "query", "encrypted", "shared", "files", "signed", "write"] },
     "about": { "type": "string", "minLength": 1 },
-    "cases": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/case" } }
+    "cases": { "type": "array", "minItems": 1, "items": { "anyOf": [{ "$ref": "#/$defs/case" }, { "$ref": "#/$defs/writeCase" }] } }
   },
   "$defs": {
     "reference": {
@@ -192,6 +192,97 @@
         "checkedAt": { "$ref": "#/$defs/timeOrNull" }
       }
     },
+    "writeCase": {
+      "description": "A case of the write level: what to write, then either the reads that check the file (checks) or the error that refuses it (expect).",
+      "type": "object",
+      "required": ["id", "spec", "write"],
+      "oneOf": [{ "required": ["checks"] }, { "required": ["expect"] }],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^write(/[A-Za-z0-9-]+){2}$" },
+        "spec": { "$ref": "#/$defs/case/properties/spec" },
+        "write": {
+          "type": "object",
+          "oneOf": [{ "required": ["columns", "rows"] }, { "required": ["tables"] }],
+          "additionalProperties": false,
+          "properties": {
+            "columns": { "$ref": "#/$defs/writeColumns" },
+            "rows": { "$ref": "#/$defs/writeRows" },
+            "sortedBy": { "$ref": "#/$defs/writeOrder" },
+            "tables": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["name", "columns", "rows"],
+                "additionalProperties": false,
+                "properties": {
+                  "name": { "type": "string", "minLength": 1 },
+                  "columns": { "$ref": "#/$defs/writeColumns" },
+                  "rows": { "$ref": "#/$defs/writeRows" },
+                  "sortedBy": { "$ref": "#/$defs/writeOrder" }
+                }
+              }
+            },
+            "chunkRows": { "type": "integer", "minimum": 1 },
+            "codec": { "enum": ["deflate", "none"] },
+            "metadata": { "anyOf": [{ "type": "object" }, { "$ref": "#/$defs/reference" }] }
+          }
+        },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["do", "expect"],
+            "additionalProperties": false,
+            "properties": {
+              "table": { "type": "string" },
+              "do": { "$ref": "#/$defs/case/properties/do" },
+              "expect": { "$ref": "#/$defs/case/properties/expect" }
+            }
+          }
+        },
+        "expect": {
+          "type": "object",
+          "required": ["error"],
+          "additionalProperties": false,
+          "properties": { "error": { "$ref": "#/$defs/errorKind" } }
+        }
+      }
+    },
+    "writeColumns": { "anyOf": [{ "type": "array", "items": { "$ref": "#/$defs/writeColumn" } }, { "$ref": "#/$defs/reference" }] },
+    "writeColumn": {
+      "description": "A column to write. nullable: true when left out. index: the indexes to build on it.",
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "type": { "$ref": "#/$defs/column/properties/type" },
+        "nullable": { "type": "boolean" },
+        "description": { "type": "string" },
+        "attributes": { "type": "object" },
+        "index": { "type": "array", "uniqueItems": true, "items": { "enum": ["sorted", "trigram"] } },
+        "item": { "$ref": "#/$defs/writeColumn" },
+        "fields": { "type": "array", "items": { "$ref": "#/$defs/writeColumn" } }
+      }
+    },
+    "writeRows": { "anyOf": [{ "type": "array", "items": { "type": "object" } }, { "$ref": "#/$defs/reference" }] },
+    "writeOrder": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          { "type": "string" },
+          {
+            "type": "object",
+            "required": ["column"],
+            "additionalProperties": false,
+            "properties": { "column": { "type": "string" }, "nocase": { "type": "boolean" }, "natural": { "type": "boolean" } }
+          }
+        ]
+      }
+    },
     "description": {
       "type": "object",
       "minProperties": 1,
@@ -202,6 +293,16 @@
         "columns": { "type": "array", "items": { "$ref": "#/$defs/column" } },
         "indexes": { "type": "array", "items": { "type": "string", "pattern": "^.+:(sorted|trigram)$" } },
         "sortedBy": { "type": "array", "items": { "type": "string" } },
+        "sort": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["column", "nocase", "natural"],
+            "additionalProperties": false,
+            "properties": { "column": { "type": "string" }, "nocase": { "type": "boolean" }, "natural": { "type": "boolean" } }
+          }
+        },
         "rowCount": { "type": "integer", "minimum": 0 },
         "metadata": { "type": "object" },
         "readerFeatures": { "type": "array", "items": { "type": "string" } },

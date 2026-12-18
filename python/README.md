@@ -57,6 +57,7 @@ runs against the same files. This package runs it through its Python API (`tests
 | `plain`: files with no key, damaged files included | 69 | **passes all** |
 | `query`: every filter operator | 148 | **passes all** |
 | `encrypted`: a key or a password | 25 | **passes all** |
+| `write`: files with no key written from each case's rows and options, and read back | 15 | **passes all** |
 
 ## Use
 

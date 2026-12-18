@@ -1,0 +1,10 @@
+{
+  "level": "write",
+  "about": "What a writer must refuse (spec 5.1, 6.1, 6.7): nothing is written.",
+  "cases": [
+    {"id":"write/refused/null-where-none-is-allowed","spec":["5.1"],"write":{"columns":[{"name":"id","type":"int","nullable":false}],"rows":[{"id":"1"},{"id":null}]},"expect":{"error":"validation"}},
+    {"id":"write/refused/a-column-twice","spec":["6.1"],"write":{"columns":[{"name":"a","type":"int"},{"name":"a","type":"string"}],"rows":[]},"expect":{"error":"validation"}},
+    {"id":"write/refused/an-order-of-no-column","spec":["6.7"],"write":{"columns":[{"name":"a","type":"int"}],"rows":[],"sortedBy":["b"]},"expect":{"error":"validation"}},
+    {"id":"write/refused/natural-on-an-int","spec":["6.7"],"write":{"columns":[{"name":"a","type":"int"}],"rows":[],"sortedBy":[{"column":"a","natural":true}]},"expect":{"error":"validation"}}
+  ]
+}

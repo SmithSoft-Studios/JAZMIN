@@ -4,7 +4,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use jazmin::{datetime_text, AccessState, Column, Error, Json, OpenOptions, Query, Reader, Table, Type, Value};
+use jazmin::{
+    datetime_text, AccessState, Codec, Column, Error, Json, OpenOptions, Query, Reader, SortKey, Table, Type, Value, WriteOptions, WriteTable, Writer,
+};
 
 /// The levels of the suite this library passes. `the_levels_this_library_passes` fails if any of their cases fails.
 const LEVELS: [&str; 5] = ["plain", "query", "encrypted", "shared", "files"];
@@ -127,7 +129,7 @@ fn column_of(c: &Column) -> Json {
 
 fn describe(reader: &Reader, table: &Table) -> Json {
     let indexes: Vec<String> = table.indexes().iter().map(|ix| format!("{}:{}", ix.column, ix.kind)).collect();
-    Json::Object(vec![
+    let mut members = vec![
         ("tables".into(), texts(&reader.tables(), false)),
         ("table".into(), text(table.name())),
         ("columns".into(), Json::Array(table.columns().iter().map(column_of).collect())),
@@ -138,7 +140,19 @@ fn describe(reader: &Reader, table: &Table) -> Json {
         ("readerFeatures".into(), texts(reader.reader_features(), true)),
         ("writerFeatures".into(), texts(reader.writer_features(), true)),
         ("encrypted".into(), Json::Bool(reader.is_encrypted())),
-    ])
+    ];
+    // The whole order, only when a key compares text another way (spec 6.7).
+    if !table.sort().is_empty() {
+        let keys = table.sort().iter().map(|key| {
+            Json::Object(vec![
+                ("column".into(), text(&key.column)),
+                ("nocase".into(), Json::Bool(key.nocase)),
+                ("natural".into(), Json::Bool(key.natural)),
+            ])
+        });
+        members.insert(5, ("sort".into(), Json::Array(keys.collect())));
+    }
+    Json::Object(members)
 }
 
 fn count_of(action: &Json, name: &str) -> Option<u64> {
@@ -648,4 +662,251 @@ fn progress_on_the_other_levels() {
                     .len()
         );
     }
+}
+
+// ---- The write level: this library writes each case, then reads it as the case's checks say ----
+
+fn type_named(name: &str) -> Type {
+    match name {
+        "bool" => Type::Bool,
+        "int" => Type::Int,
+        "float" => Type::Float,
+        "decimal" => Type::Decimal,
+        "string" => Type::String,
+        "datetime" => Type::DateTime,
+        "binary" => Type::Binary,
+        "json" => Type::Json,
+        "list" => Type::List,
+        "object" => Type::Object,
+        other => panic!("a type the suite does not use: {other}"),
+    }
+}
+
+/// A column as a `write` case gives it: `name`, `type`, `nullable` (true when left out), `description`,
+/// `attributes`, a list's `item` and an object's `fields`.
+fn column_from(given: &Json) -> Column {
+    let text = |name: &str| given.get(name).and_then(Json::as_str).map(str::to_owned);
+    Column {
+        name: text("name").unwrap_or_else(|| "item".into()),
+        column_type: type_named(&text("type").expect("a column has a type")),
+        nullable: !matches!(given.get("nullable"), Some(Json::Bool(false))),
+        description: text("description"),
+        attributes: given.get("attributes").cloned(),
+        item: given.get("item").map(|item| Box::new(column_from(item))),
+        fields: given
+            .get("fields")
+            .and_then(Json::as_array)
+            .map_or_else(Vec::new, |fields| fields.iter().map(column_from).collect()),
+    }
+}
+
+fn unbase64(text: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut bits, mut count) = (0u32, 0);
+    for c in text.bytes().filter(|c| *c != b'=') {
+        let v = ALPHABET.iter().position(|a| *a == c).expect("base64") as u32;
+        bits = (bits << 6) | v;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+        }
+    }
+    out
+}
+
+/// A value as the suite writes it (README, "Values"), as this library takes it: the inverse of `canonical`.
+fn native(column: &Column, value: &Json) -> Value {
+    if matches!(value, Json::Null) {
+        return Value::Null;
+    }
+    let text = || value.as_str().unwrap_or_else(|| panic!("{}: {value:?} is not text", column.name)).to_owned();
+    match column.column_type {
+        Type::Bool => Value::Bool(matches!(value, Json::Bool(true))),
+        Type::Int => Value::Int(text().parse().expect("an int as text")),
+        Type::Float => match value {
+            Json::String(s) => Value::Float(match s.as_str() {
+                "NaN" => f64::NAN,
+                "Infinity" => f64::INFINITY,
+                "-Infinity" => f64::NEG_INFINITY,
+                other => panic!("a float as text: {other}"),
+            }),
+            _ => Value::Float(value.as_f64().expect("a float")),
+        },
+        Type::Decimal => Value::Decimal(text()),
+        Type::String => Value::String(text()),
+        Type::DateTime => Value::DateTime(instant(&text())),
+        Type::Binary => Value::Binary(unbase64(&text())),
+        Type::Json => Value::Json(value.clone()),
+        Type::List => {
+            let item = column.item.as_deref().expect("a list has an item");
+            Value::List(value.as_array().expect("a list").iter().map(|v| native(item, v)).collect())
+        }
+        Type::Object => Value::Object(
+            column
+                .fields
+                .iter()
+                .map(|field| native(field, value.get(&field.name).unwrap_or(&Json::Null)))
+                .collect(),
+        ),
+    }
+}
+
+/// A table of a `write` case: its definition and its rows.
+fn table_from(given: &Json) -> (WriteTable, Vec<Vec<Value>>) {
+    let columns_json = resolve(given.get("columns").expect("a table has columns"));
+    let columns_json = columns_json.as_array().expect("columns are a list");
+    let columns: Vec<Column> = columns_json.iter().map(column_from).collect();
+    let mut indexes = Vec::new();
+    for (column, given) in columns.iter().zip(columns_json) {
+        for kind in given.get("index").and_then(Json::as_array).into_iter().flatten() {
+            indexes.push(jazmin::Index {
+                column: column.name.clone(),
+                kind: kind.as_str().expect("an index kind").into(),
+            });
+        }
+    }
+    let keys: Vec<SortKey> = given
+        .get("sortedBy")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .map(|key| match key {
+            Json::String(name) => SortKey::new(name.as_str()),
+            _ => SortKey {
+                column: key.get("column").and_then(Json::as_str).expect("a key's column").into(),
+                nocase: matches!(key.get("nocase"), Some(Json::Bool(true))),
+                natural: matches!(key.get("natural"), Some(Json::Bool(true))),
+            },
+        })
+        .collect();
+    let (sorted_by, sort) = if keys.iter().all(|key| !key.nocase && !key.natural) {
+        (keys.into_iter().map(|key| key.column).collect(), Vec::new())
+    } else {
+        (Vec::new(), keys)
+    };
+    let rows = resolve(given.get("rows").expect("a table has rows"))
+        .as_array()
+        .expect("rows are a list")
+        .iter()
+        .map(|row| {
+            columns
+                .iter()
+                .map(|column| native(column, row.get(&column.name).unwrap_or(&Json::Null)))
+                .collect()
+        })
+        .collect();
+    let name = given.get("name").and_then(Json::as_str).unwrap_or_default().to_owned();
+    (
+        WriteTable {
+            name,
+            columns,
+            indexes,
+            sorted_by,
+            sort,
+            ..WriteTable::default()
+        },
+        rows,
+    )
+}
+
+/// Writes a `write` case to `path`; an error is the writer's refusal.
+fn write_case(given: &Json, path: &Path) -> Result<(), Error> {
+    let options = WriteOptions {
+        chunk_rows: given
+            .get("chunkRows")
+            .and_then(Json::as_f64)
+            .map_or(WriteOptions::default().chunk_rows, |n| n as usize),
+        codec: match given.get("codec").and_then(Json::as_str) {
+            Some("none") => Codec::None,
+            _ => Codec::Deflate,
+        },
+        metadata: given.get("metadata").map(resolve),
+        ..WriteOptions::default()
+    };
+    let out = std::io::BufWriter::new(fs::File::create(path)?);
+    let tables: Vec<(WriteTable, Vec<Vec<Value>>)> = match given.get("tables").and_then(Json::as_array) {
+        Some(tables) => tables.iter().map(table_from).collect(),
+        None => vec![table_from(given)],
+    };
+    let mut writer = if given.get("tables").is_some() {
+        Writer::with_tables(out, tables.iter().map(|(table, _)| table.clone()).collect(), &options)?
+    } else {
+        let (table, _) = &tables[0];
+        let options = WriteOptions {
+            indexes: table.indexes.clone(),
+            sorted_by: table.sorted_by.clone(),
+            sort: table.sort.clone(),
+            ..options
+        };
+        Writer::new(out, table.columns.clone(), &options)?
+    };
+    for (n, (table, rows)) in tables.iter().enumerate() {
+        if n > 0 {
+            writer.start_table(&table.name)?;
+        }
+        for row in rows {
+            writer.write_row(row.clone())?;
+        }
+    }
+    writer.finish()?;
+    Ok(())
+}
+
+/// The write level: each case written by this library (into `$JAZMIN_WRITTEN/rust` when that is set, for the other
+/// libraries to read), refused when the case says so, else read back as its checks say.
+#[test]
+fn the_write_level() {
+    let dir = match std::env::var_os("JAZMIN_WRITTEN") {
+        Some(root) => PathBuf::from(root).join("rust"),
+        None => std::env::temp_dir().join(format!("jazmin-conformance-write-{}", std::process::id())),
+    };
+    fs::create_dir_all(&dir).unwrap();
+    let root = spec().join("conformance/cases/write");
+    let mut paths: Vec<PathBuf> = fs::read_dir(&root).unwrap().map(|entry| entry.unwrap().path()).collect();
+    paths.sort();
+    let (mut cases, mut failures) = (0, Vec::new());
+    for path in paths {
+        let group = read_json(&path);
+        for case in group.get("cases").and_then(Json::as_array).expect("a case file has cases") {
+            cases += 1;
+            let id = case.get("id").and_then(Json::as_str).expect("a case has an id");
+            let file = dir.join(format!("{}.jzm", id.replace('/', "--")));
+            let written = write_case(case.get("write").expect("a write case has 'write'"), &file);
+            match (written, case.get("expect")) {
+                (Err(e), Some(expect)) => {
+                    let _ = fs::remove_file(&file);
+                    let kind = expect.get("error").and_then(Json::as_str);
+                    if kind != Some(e.kind()) {
+                        failures.push(format!("{id}: refused with a {} error ({e}), not {kind:?}", e.kind()));
+                    }
+                }
+                (Ok(()), Some(_)) => {
+                    let _ = fs::remove_file(&file);
+                    failures.push(format!("{id}: written, and should have been refused"));
+                }
+                (Err(e), None) => failures.push(format!("{id}: refused: {e}")),
+                (Ok(()), None) => {
+                    for check in case.get("checks").and_then(Json::as_array).expect("a write case has checks") {
+                        let name = file.to_string_lossy();
+                        if let Some(why) = failure(check, &name) {
+                            failures.push(format!("{id} {}: {why}", check.get("do").map(Json::to_string).unwrap_or_default()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if std::env::var_os("JAZMIN_WRITTEN").is_none() {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    assert!(cases >= 15, "{cases} cases");
+    assert!(
+        failures.is_empty(),
+        "level write: {} failures in its {cases} cases:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    println!("level write: {cases} cases pass");
 }
