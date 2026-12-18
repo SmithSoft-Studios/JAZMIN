@@ -552,6 +552,54 @@ class Indexes(Folder):
             self.assertEqual((reader.indexes, reader.sorted_by), ([], []))
 
 
+
+class TextOrders(Folder):
+    """Other text orders (spec 6.7): a key of sorted_by may be {column, nocase, natural}."""
+
+    NAMES = ["apple", "Banana", "café", "Cafe2", "Émile", "file1", "file10", "File2", "zebra", "Zoë"]
+    COLUMNS = [{"name": "region", "type": "string"}, {"name": "name", "type": "string"}, {"name": "n", "type": "int"}]
+
+    def rows(self, names):
+        return [("A", name, n) for n, name in enumerate(names)]
+
+    def test_a_table_sorted_ignoring_case_and_accents_is_written_in_that_order(self):
+        jazmin.write(self.path, self.COLUMNS, self.rows(self.NAMES), sorted_by=[{"column": "name", "nocase": True}], chunk_rows=3)
+        with jazmin.open(self.path) as reader:
+            self.assertEqual(reader.sorted_by, [])
+            self.assertEqual(reader.sort, [{"column": "name", "nocase": True}])
+            self.assertEqual([row["name"] for row in reader], self.NAMES)
+        with self.assertRaisesRegex(jazmin.JazminValidationError, r"Row 1 is out of order for sorted_by \[name \(nocase\)\]"):
+            jazmin.write(self.folder / "other.jzm", self.COLUMNS, self.rows(["b", "A"]), sorted_by=[{"column": "name", "nocase": True}])
+
+    def test_a_plain_leading_key_stays_sorted_by_and_the_order_reads_as_it_is_written(self):
+        order = [{"column": "region"}, {"column": "name", "nocase": True, "natural": True}]
+        jazmin.write(self.path, self.COLUMNS, self.rows(["file1", "File2", "file10"]), sorted_by=order)
+        with jazmin.open(self.path) as reader:
+            self.assertEqual((reader.sorted_by, reader.sort), (["region"], order))
+            # The order read is one a writer takes again.
+            jazmin.write(self.folder / "again.jzm", self.COLUMNS, self.rows(["a2", "A10"]), sorted_by=reader.sort)
+        # Keys that are all plain are sorted_by.
+        jazmin.write(self.folder / "plain.jzm", self.COLUMNS, self.rows(["a", "b"]), sorted_by=["region", {"column": "name"}])
+        with jazmin.open(self.folder / "plain.jzm") as reader:
+            self.assertEqual((reader.sorted_by, reader.sort), (["region", "name"], []))
+
+    def test_keys_that_cannot_be_are_refused(self):
+        def refused(error, message, sorted_by):
+            with self.assertRaises(error) as raised:
+                jazmin.Writer(self.path, self.COLUMNS, sorted_by=sorted_by)
+            self.assertIn(message, str(raised.exception))
+
+        refused(jazmin.JazminValidationError, "sort: nocase and natural are for string columns ('n' is int)", [{"column": "n", "natural": True}])
+        refused(jazmin.JazminValidationError, "sorted_by: unknown option 'fold' (column, nocase, natural)", [{"column": "name", "fold": True}])
+        refused(TypeError, "sorted_by: nocase must be True or False", [{"column": "name", "nocase": 1}])
+        refused(TypeError, "sorted_by is a list of column names or of {column, nocase, natural}", [{"nocase": True}])
+
+    def test_the_core_files_tables_read_their_orders(self):
+        with jazmin.open(FIXTURES / "rust-text-orders.jzm", table="files") as reader:
+            self.assertEqual(reader.sort, [{"column": "region"}, {"column": "name", "nocase": True, "natural": True}])
+            self.assertEqual([row["name"] for row in reader], ["file1", "File2", "file10", "item 3", "Item 20", "ítem 100"])
+
+
 class Tables(Folder):
     A = {"name": "a", "columns": [{"name": "id", "type": "int", "nullable": False}, {"name": "at", "type": "string"}], "indexes": [("id", "sorted")], "sorted_by": ["at"]}
     B = {"name": "b", "columns": [{"name": "word", "type": "string"}]}

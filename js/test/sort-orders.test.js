@@ -96,3 +96,30 @@ test('appends, updates, compaction and re-sorts keep the order', () => {
   assert.deepEqual(r.sort, order);
   r.close();
 });
+
+// rust-text-orders.jzm is written by the Rust core (rust/jazmin, tests/text_orders.rs): its two orders read as this
+// library writes them, and kept when it appends.
+test('the Rust core\'s file: its orders, its rows in them, and an append that keeps them', () => {
+  const file = path.join(tmpDir(), 'rust-text-orders.jzm');
+  fs.copyFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../spec/fixtures/rust-text-orders.jzm'), file);
+  let r = open(file);
+  assert.deepEqual(r.tables, ['people', 'files']);
+  assert.equal(r.sortedBy, undefined);
+  assert.deepEqual(r.sort, [{ column: 'name', nocase: true }]);
+  assert.ok(r.indexes.some((ix) => ix.column === 'name' && ix.kind === 'sorted'));
+  assert.deepEqual([...r.rows()].map((x) => x.name), ['apple', 'Banana', 'café', 'Cafe2', 'Émile', 'zebra', 'Zoë']);
+  let files = r.openTable('files');
+  assert.deepEqual(files.sortedBy, ['region']);
+  assert.deepEqual(files.sort, [{ column: 'region' }, { column: 'name', nocase: true, natural: true }]);
+  assert.deepEqual([...files.rows()].map((x) => x.name), ['file1', 'File2', 'file10', 'item 3', 'Item 20', 'ítem 100']);
+  files.close();
+  r.close();
+  append(file, { table: 'files', insert: [{ region: 'B', name: 'ITEM 200' }] });
+  assert.throws(() => append(file, { table: 'files', insert: [{ region: 'B', name: 'item 150' }] }), /Appended rows must sort after the existing rows/);
+  r = open(file);
+  files = r.openTable('files');
+  assert.deepEqual([...files.rows()].map((x) => x.name).slice(-2), ['ítem 100', 'ITEM 200']);
+  assert.deepEqual(files.sort, [{ column: 'region' }, { column: 'name', nocase: true, natural: true }]);
+  files.close();
+  r.close();
+});

@@ -7,6 +7,13 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Rust core and Python: text orders** (#337; spec 6.7). `WriteOptions::sort` takes a table's order when it
+  compares text ignoring case and accents (`SortKey::new("name").nocase()`), with the numbers inside it by value
+  (`.natural()`), or both; Python takes such keys in `sorted_by` (`{"column": "name", "nocase": True}`), as the
+  JavaScript library does. Rows out of the order are refused; `Table::sort` (Python `Reader.sort`) reads it back;
+  appends and updates keep it, where the core refused such tables before. Folding is by Unicode 18.0, from tables
+  made by `rust/jazmin/scripts/unicode-tables.mjs`. New fixture `rust-text-orders.jzm`, which the JavaScript and
+  .NET tests read and append to. Spec 6.7 now says each implementation folds by the Unicode version it has.
 - **Rust core and Python: links between tables** (#337; spec 6.6). `WriteOptions::links` (Python `links=`) declares
   them, checked against the tables when written and kept in the metadata as `jazmin.links`; `Reader::links` reads
   them, and `Reader::check_links` checks each against the rows a reader sees (missing, empty, repeated targets), as

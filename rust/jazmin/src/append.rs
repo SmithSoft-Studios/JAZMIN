@@ -11,11 +11,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{Error, Result};
 use crate::json::Json;
+use crate::order::Comparison;
 use crate::reader::{OpenOptions, Query, Reader, Table};
 use crate::shape::KeyPart;
 use crate::update::{merged_metadata, not_kept};
 use crate::value::{Type, Value};
-use crate::write_index::sort_order;
 use crate::writer::{check, AppendEnd, Codec, Continued, WriteOptions, WriteTable, Writer};
 
 /// The preamble's flags (spec 4.1): where they are, and the one an append sets before it writes anything else.
@@ -135,12 +135,6 @@ fn opened(path: &Path, key: Option<&str>, password: Option<&str>) -> Result<Read
 
 fn appended(path: &Path, reader: &Reader, append: &Append) -> Result<Appended> {
     let table = reader.table(append.table.as_deref())?;
-    if table.has_text_order() {
-        return Err(Error::Unsupported(format!(
-            "{}: its order compares text in other ways (spec 6.7), which the core does not write yet",
-            place(&table)
-        )));
-    }
     let plan = Plan::new(&table, append)?;
     let metadata = match &append.metadata {
         Some(_) => Some(merged_metadata(reader.metadata(), append.metadata.as_ref())?.map_or_else(|| "{}".to_owned(), |json| json.to_string())),
@@ -208,11 +202,13 @@ fn appended(path: &Path, reader: &Reader, append: &Append) -> Result<Appended> {
     if let Some(bytes) = append.chunk_bytes {
         write.chunk_bytes = bytes;
     }
+    let (sorted_by, sort) = table.declared_order();
     let definition = WriteTable {
         name: table.name().to_owned(),
         columns: table.columns().to_vec(),
         indexes: table.indexes(),
-        sorted_by: table.sorted_by().to_vec(),
+        sorted_by,
+        sort,
         ..WriteTable::default()
     };
     let continued = Continued {
@@ -221,7 +217,7 @@ fn appended(path: &Path, reader: &Reader, append: &Append) -> Result<Appended> {
         chunks: table.definition().chunk_count,
         segments: table.segment_count(),
         append: done.append_count,
-        last_row: if table.sorted_by().is_empty() { None } else { table.last_written_row()? },
+        last_row: if table.order().is_empty() { None } else { table.last_written_row()? },
         reader: reader.clone(),
     };
     let end = AppendEnd {
@@ -289,8 +285,8 @@ struct Plan {
     /// Their keys.
     upsert_keys: HashMap<Vec<KeyPart>, usize>,
     key_names: Vec<String>,
-    /// The places of the columns of the sort order.
-    sort: Vec<usize>,
+    /// The columns of the sort order, each with how it compares.
+    sort: Vec<(usize, Comparison)>,
 }
 
 impl Plan {
@@ -341,16 +337,7 @@ impl Plan {
                 upsert.push(row.clone());
             }
         }
-        let sort = table
-            .sorted_by()
-            .iter()
-            .map(|name| {
-                columns
-                    .iter()
-                    .position(|column| column.name == *name)
-                    .ok_or_else(|| invalid(format!("sorted_by: unknown column '{name}'")))
-            })
-            .collect::<Result<Vec<usize>>>()?;
+        let sort = table.order_columns()?;
         Ok(Plan {
             insert: append.insert.clone(),
             upsert,
@@ -368,7 +355,7 @@ impl Plan {
             rows.sort_by(|a, b| {
                 self.sort
                     .iter()
-                    .map(|at| sort_order(&a[*at], &b[*at]))
+                    .map(|(at, comparison)| comparison.compare(&a[*at], &b[*at]))
                     .find(|order| order.is_ne())
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
