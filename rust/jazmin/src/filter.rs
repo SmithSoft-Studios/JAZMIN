@@ -42,12 +42,47 @@ pub(crate) enum Key {
 enum Test {
     IsNull(bool),
     Compare(Op, Key),
-    In(Vec<Key>),
+    /// The values, and a long list's values in order.
+    In(Vec<Key>, Members),
     Contains(String),
     /// The text to find, in lower case; and whether the text as given was ASCII, which is when a trigram index can
     /// narrow the search (spec 8.2).
     ContainsAnyCase(String, bool),
     StartsWith(String),
+}
+
+/// A long `in` list's values in order, so that a chunk's statistics are not compared with each of them; none for a
+/// short list, and for one with a NaN, which has no order.
+#[derive(Debug, Default)]
+struct Members {
+    sorted: Option<Vec<Key>>,
+}
+
+/// Lists this long and longer are kept in order: shorter ones are compared faster.
+const SORT_FROM: usize = 16;
+
+impl Members {
+    fn of(keys: &[Key]) -> Members {
+        let sorted = (keys.len() >= SORT_FROM && !keys.iter().any(|key| matches!(key, Key::Float(v) if v.is_nan()))).then(|| {
+            let mut sorted = keys.to_vec();
+            sorted.sort_by(|a, b| compare(a, b).unwrap_or(Ordering::Equal));
+            sorted
+        });
+        Members { sorted }
+    }
+
+    /// Whether statistics leave it possible that one of the values is between the bounds; `None` when the list is
+    /// not kept in order.
+    fn may_hold(&self, bounds: &Bounds) -> Option<bool> {
+        let sorted = self.sorted.as_ref()?;
+        // The first value not below the lower bound: no value after it is below it either.
+        let first = sorted.partition_point(|key| bounds.min.is_some_and(|min| compare(key, min) == Some(Ordering::Less)));
+        Some(
+            sorted
+                .get(first)
+                .is_some_and(|key| bounds.max.is_none_or(|max| compare(key, max) != Some(Ordering::Greater))),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -145,7 +180,7 @@ impl Filter {
         let exact = |test: &Test| match test {
             Test::IsNull(_) => true,
             Test::Compare(op, key) => *op != Op::Ne && number(key),
-            Test::In(keys) => keys.iter().all(number),
+            Test::In(keys, _) => keys.iter().all(number),
             _ => false,
         };
         let range = |test: &Test| matches!(test, Test::Compare(Op::Gt | Op::Gte | Op::Lt | Op::Lte, _));
@@ -240,7 +275,8 @@ fn leaf(position: usize, column: &Column, operator: &str, value: &Json) -> Resul
                     .filter(|v| **v != Json::Null)
                     .map(|v| key(column, v))
                     .collect::<Result<Vec<_>>>()?;
-                Test::In(keys)
+                let members = Members::of(&keys);
+                Test::In(keys, members)
             } else {
                 if *value == Json::Null {
                     return Err(invalid(format!("'{operator}' cannot compare with null")));
@@ -568,7 +604,7 @@ fn narrow(node: &Node) -> Narrow {
                     low: None,
                     high: Some((key.clone(), !matches!(test, Test::Compare(Op::Lt, _)))),
                 },
-                Test::In(keys) => {
+                Test::In(keys, _) => {
                     let mut values: Vec<Key> = keys.iter().filter(|key| !is_nan(key)).cloned().collect();
                     values.sort_by(|a, b| compare(a, b).unwrap_or(Ordering::Equal));
                     Lookup::In(values)
@@ -665,7 +701,7 @@ fn may_match<'b>(node: &Node, rows: u64, bounds_of: &dyn Fn(usize) -> Option<Bou
             // A comparison that has no answer (a NaN) proves nothing: the chunk is read.
             match test {
                 Test::Compare(Op::Eq, key) => may_hold(key, &bounds),
-                Test::In(keys) => keys.iter().any(|key| may_hold(key, &bounds)),
+                Test::In(keys, members) => members.may_hold(&bounds).unwrap_or_else(|| keys.iter().any(|key| may_hold(key, &bounds))),
                 Test::Compare(Op::Gt, key) => bounds
                     .max
                     .is_none_or(|max| !matches!(compare(max, key), Some(Ordering::Less | Ordering::Equal))),
@@ -703,7 +739,7 @@ fn must_match<'b>(node: &Node, rows: u64, bounds_of: &dyn Fn(usize) -> Option<Bo
             match test {
                 Test::Compare(Op::Eq, key) => compare(min, key) == equal && compare(max, key) == equal,
                 Test::Compare(Op::Ne, key) => compare(max, key) == less || compare(min, key) == greater,
-                Test::In(keys) => compare(min, max) == equal && keys.iter().any(|key| compare(min, key) == equal),
+                Test::In(keys, _) => compare(min, max) == equal && keys.iter().any(|key| compare(min, key) == equal),
                 Test::Compare(Op::Gt, key) => compare(min, key) == greater,
                 Test::Compare(Op::Gte, key) => matches!(compare(min, key), Some(Ordering::Greater | Ordering::Equal)),
                 Test::Compare(Op::Lt, key) => compare(max, key) == less,
@@ -757,7 +793,7 @@ fn holds(test: &Test, value: &Value) -> bool {
             (Op::Lt, Some(order)) => order == Some(Ordering::Less),
             (Op::Lte, Some(order)) => matches!(order, Some(Ordering::Less | Ordering::Equal)),
         },
-        (Test::In(keys), value) => keys.iter().any(|key| order(value, key) == Some(Some(Ordering::Equal))),
+        (Test::In(keys, _), value) => keys.iter().any(|key| order(value, key) == Some(Some(Ordering::Equal))),
         (Test::Contains(text), Value::String(s)) => s.contains(text.as_str()),
         (Test::ContainsAnyCase(lower, _), Value::String(s)) => s.to_lowercase().contains(lower.as_str()),
         (Test::StartsWith(text), Value::String(s)) => s.starts_with(text.as_str()),
@@ -976,6 +1012,133 @@ mod tests {
             assert!(!matches(&columns, &row, filter), "{filter}");
         }
         assert!(refused(&columns, r#"{"j":1}"#));
+    }
+
+    /// A long `in` list matches what a short one does, for each type: exact for int, datetime and text (and text by
+    /// its characters, not its normal form), by value for decimal and float.
+    #[test]
+    fn a_long_in_list_matches_as_a_short_one_does() {
+        let list = |first: &str, many: bool| {
+            let mut items = vec![first.to_owned()];
+            if many {
+                items.extend((0..40).map(|n| format!("\"2000-01-01T00:00:{n:02}Z\"")));
+            }
+            format!("[{}]", items.join(","))
+        };
+        let numbers = |first: &str, many: bool| {
+            let mut items = vec![first.to_owned()];
+            if many {
+                items.extend((1000..1040).map(|n| n.to_string()));
+            }
+            format!("[{}]", items.join(","))
+        };
+        let cases: [(Type, Value, &str, &str, bool); 13] = [
+            (Type::Int, Value::Int(7), "7", "8", false),
+            (
+                Type::Int,
+                Value::Int(-9_007_199_254_740_993),
+                "\"-9007199254740993\"",
+                "\"-9007199254740992\"",
+                false,
+            ),
+            (
+                Type::DateTime,
+                Value::DateTime(86_400_000),
+                "\"1970-01-02T00:00:00Z\"",
+                "\"1970-01-02T00:00:00.001Z\"",
+                true,
+            ),
+            (Type::String, Value::String("Zoë".into()), "\"Zoë\"", "\"Zoe\\u0308\"", true),
+            (Type::String, Value::String(String::new()), "\"\"", "\" \"", true),
+            (Type::String, Value::String("7".into()), "\"7\"", "\"07\"", true),
+            (Type::Decimal, Value::Decimal("1.50".into()), "\"1.5\"", "\"1.51\"", false),
+            (Type::Decimal, Value::Decimal("0".into()), "\"-0.00\"", "\"0.01\"", false),
+            (Type::Float, Value::Float(-0.0), "0", "1e-300", false),
+            (Type::Float, Value::Float(2.5), "2.5", "2.4", false),
+            (Type::Float, Value::Float(f64::NAN), "1", "2", false),
+            (Type::Bool, Value::Bool(true), "true", "false", false),
+            (Type::Bool, Value::Bool(false), "false", "true", false),
+        ];
+        for (column_type, value, hit, miss, text) in cases {
+            let columns = [column("c", column_type)];
+            let row = [value.clone()];
+            let wanted = !matches!(value, Value::Float(f) if f.is_nan());
+            for many in [false, true] {
+                let make = |first: &str| {
+                    if text {
+                        list(first, many)
+                    } else if column_type == Type::Bool {
+                        format!("[{first}]")
+                    } else {
+                        numbers(first, many)
+                    }
+                };
+                let filter = |first: &str| format!(r#"{{"c":{{"in":{}}}}}"#, make(first));
+                assert_eq!(matches(&columns, &row, &filter(hit)), wanted, "{column_type:?} {value:?} in {}", filter(hit));
+                assert!(!matches(&columns, &row, &filter(miss)), "{column_type:?} {value:?} not in {}", filter(miss));
+                assert!(!matches(&columns, &[Value::Null], &filter(hit)), "a null cell is in no list");
+            }
+        }
+    }
+
+    /// A long `in` list passes over a chunk exactly when comparing each of its values with the chunk's bounds would.
+    #[test]
+    fn a_long_in_list_skips_the_chunks_its_values_would() {
+        let text = |s: &str| Key::Text(s.into());
+        let decimal = |s: &str| Key::Decimal(s.into());
+        let lists: Vec<Vec<Key>> = vec![
+            (0..40).map(|n| Key::Int(n * 3)).collect(),
+            (0..40).rev().map(|n| Key::DateTime(n * 1000 - 7000)).collect(),
+            // Ordered by UTF-16 code units, as the other libraries order text: U+FFFF sorts after U+1F44B.
+            (0..36).map(|n| text(&format!("k{n}"))).chain(["", "\u{ffff}", "👋", "Zoë"].map(text)).collect(),
+            (0..36)
+                .map(|n| decimal(&format!("{n}.50")))
+                .chain(["-0.00", "1.5", "100", "-3"].map(decimal))
+                .collect(),
+            (0..36)
+                .map(|n| Key::Float(f64::from(n) / 4.0))
+                .chain([Key::Float(-0.0), Key::Float(1e300)])
+                .collect(),
+        ];
+        let bounds_of = |list: &[Key]| -> Vec<(Option<Key>, Option<Key>)> {
+            let mut points: Vec<Option<Key>> = list.iter().cloned().map(Some).collect();
+            points.push(None);
+            points.extend(
+                match &list[0] {
+                    Key::Int(_) => vec![Key::Int(-1), Key::Int(1), Key::Int(200)],
+                    Key::DateTime(_) => vec![Key::DateTime(-8000), Key::DateTime(1), Key::DateTime(99_999)],
+                    Key::Text(_) => vec![text("k"), text("k10a"), text("\u{fffe}"), text("zz")],
+                    Key::Decimal(_) => vec![decimal("0"), decimal("1.500001"), decimal("-5"), decimal("1000")],
+                    _ => vec![Key::Float(0.0), Key::Float(0.1), Key::Float(-1.0), Key::Float(f64::INFINITY)],
+                }
+                .into_iter()
+                .map(Some),
+            );
+            let mut pairs = Vec::new();
+            for min in &points {
+                for max in &points {
+                    pairs.push((min.clone(), max.clone()));
+                }
+            }
+            pairs
+        };
+        for list in &lists {
+            let members = Members::of(list);
+            for (min, max) in bounds_of(list) {
+                let bounds = Bounds {
+                    nulls: 0,
+                    min: min.as_ref(),
+                    max: max.as_ref(),
+                    complete: true,
+                };
+                let each = list.iter().any(|key| may_hold(key, &bounds));
+                assert_eq!(members.may_hold(&bounds), Some(each), "{:?} between {min:?} and {max:?}", list[0]);
+            }
+        }
+        // A list with a NaN is not kept in order: its values are compared.
+        let nan: Vec<Key> = (0..20).map(|n| Key::Float(f64::from(n))).chain([Key::Float(f64::NAN)]).collect();
+        assert!(Members::of(&nan).sorted.is_none());
+        assert!(Members::of(&nan[..3]).sorted.is_none(), "a short list is compared");
     }
 
     #[test]
