@@ -475,7 +475,11 @@ done = jazmin.append(
 - A file with a key or a password needs it; the new rows are encrypted with the file's own keys.
 - `<file>.lock` is held while it works: an append that finds another writer's lock fails with `OSError`. If
   anything fails, the file is as it was. Python's lock is released while the file is read and written.
-- Not yet: files shared with access keys and new columns (each refused, with the file left as it was: TASKS H-49).
+- A file shared with access keys takes appends from its owner key (`key=` the owner's `jzk1-...`): the new rows go
+  to their partitions, each access key sees what its grant opens of them, and every grant stays as it was. An
+  access key is refused with `JazminKeyError`.
+- Not yet: in a shared file, rows of a partition the table does not have yet and files with a grant that has
+  expired (both change the key slots); new columns (each refused, with the file left as it was: TASKS H-49).
 
 Measured (in Docker on one machine, the package copied into the container, a new process each): 200,000 rows of
 9 columns, 1,000 rows inserted, 1,000 upserted by id and the 33,167 rows of NA deleted, all made in Python: 73 to

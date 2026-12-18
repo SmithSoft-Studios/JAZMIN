@@ -165,9 +165,38 @@ class Refused(Folder):
         self.assert_refused(OSError, "Another writer", path, insert=[(2, "two", None)])
         self.assertTrue(lock.exists(), "another writer's lock stays")
 
-    def test_a_shared_file_is_left_as_it_was(self):
-        self.assert_refused(jazmin.JazminUnsupportedError, "shared with access keys", self.copy("js-access.jzm"), key=KEYS["key"])
-        self.assertEqual(os.listdir(self.folder), ["js-access.jzm"])
+    def test_a_shared_file_takes_appends_from_its_owner_only(self):
+        path = self.copy("js-access.jzm")
+        self.assert_refused(jazmin.JazminKeyError, "Only the file owner's master key", path, key=KEYS["bob"], insert=[])
+        # A row of a partition the table does not have: adding one gives keys its secret, which takes new key slots.
+        with jazmin.open(path, key=KEYS["key"]) as reader:
+            row = dict(next(iter(reader.find({"id": 105}))))
+        self.assert_refused(jazmin.JazminUnsupportedError, "a partition the table does not have yet", path, key=KEYS["key"],
+                            insert=[{**row, "country": "XX"}])
+
+
+class Shared(Folder):
+    """The owner appends to a file shared with access keys (spec 11.2): each key sees its grant of the new rows."""
+
+    def test_the_owner_appends_and_each_key_sees_its_grant(self):
+        path = self.copy("js-appended-access.jzm")
+
+        def seen(name):
+            with jazmin.open(path, key=KEYS[name], access_state=False) as reader:
+                return [row["id"] for row in reader]
+
+        before = {name: seen(name) for name in ("key", "bob", "sally")}
+        with jazmin.open(path, key=KEYS["key"]) as reader:
+            row = dict(next(iter(reader.find({"id": 105}))))
+        self.assertEqual(row["country"], "ZA")
+        done = jazmin.append(path, key=KEYS["key"], insert=[row], delete={"id": 420})
+        self.assertEqual((done["inserted"], done["deleted"], done["append_count"]), (1, 1, 2))
+        with jazmin.open(path, key=KEYS["key"]) as reader:
+            self.assertEqual(reader.verify()["checked_by"], "signature")
+            self.assertEqual(len(list(reader.find({"id": 105}))), 2, "the index finds both")
+        for name, saw in before.items():
+            expected = [i for i in saw if i != 420] + ([105] if 105 in saw else [])
+            self.assertEqual(sorted(seen(name)), sorted(expected), name)
 
 
 if __name__ == "__main__":

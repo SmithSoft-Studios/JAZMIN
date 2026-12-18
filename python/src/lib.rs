@@ -2622,7 +2622,8 @@ fn update<'py>(
 /// needs it; the new rows are encrypted with the file's own keys.
 ///
 /// `<file>.lock` is held while it works: another writer at work makes it fail. If anything fails, the file is as
-/// it was. Not yet: files shared with access keys, and new columns.
+/// it was. A file shared with access keys takes appends from its owner key only. Not yet: in a shared file, rows
+/// of a partition the table does not have and files with a grant that has expired; new columns.
 #[pyfunction]
 #[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None))]
 #[allow(clippy::too_many_arguments)]

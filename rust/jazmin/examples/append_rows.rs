@@ -10,6 +10,9 @@
 //! the file has when it has that many rows), and the rows of NA deleted. Only the new rows are written: the time
 //! is that of finding the rows to delete and replace, and of the new rows. With a key in `JAZMIN_KEY`, or a
 //! password in `JAZMIN_PASSWORD`, the file is opened with it.
+//!
+//! A file shared with access keys (`write_rows -- people.jzm 200000 shared`) is appended to by its owner: the
+//! owner key in `JAZMIN_KEY`. The new rows go to their partitions, and each access key sees what its grant opens.
 
 use std::time::Instant;
 
