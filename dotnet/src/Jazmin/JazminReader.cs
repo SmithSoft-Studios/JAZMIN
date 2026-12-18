@@ -1331,6 +1331,13 @@ public sealed class JazminReader : IDisposable, IIndexProvider
             }
             groups[gi] = new GroupInfo(g.Name, visible ? defs.Select(c => c.Position).Order().ToArray() : [], visible);
         }
+        // Spec 6.1: column names are unique. A damaged catalog that repeats one would give one column's values as the
+        // other's.
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var c in columns)
+        {
+            if (c is not null && !names.Add(c.Name)) throw new JazminFormatException($"Catalog: two columns are named '{c.Name}'");
+        }
         // Hidden columns keep their position with a placeholder no filter or selection can name.
         var all = columns.Select((c, i) => c ?? new JazminColumn($"\0{i}", JazminType.Binary)).ToArray();
         return (all, groups, groupOf);

@@ -1813,6 +1813,12 @@ impl Table {
             }
         }
         let columns = defs.iter().map(public_column).collect::<Result<Vec<_>>>()?;
+        // Spec 6.1: column names are unique. A damaged catalog that repeats one would give one column's values as the
+        // other's.
+        let mut names = std::collections::HashSet::with_capacity(columns.len());
+        if let Some(c) = columns.iter().find(|c| !names.insert(c.name.as_str())) {
+            return Err(bad(format!("Catalog: two columns are named '{}'", c.name)));
+        }
         // Each chunk is stored as sections of at least an envelope: a damaged count cannot size the chunk lists.
         if def.chunk_count.checked_mul(ENVELOPE_SIZE as u64).is_none_or(|bytes| bytes > inner.size) {
             return Err(bad("Catalog: the chunk count is larger than the file can hold"));

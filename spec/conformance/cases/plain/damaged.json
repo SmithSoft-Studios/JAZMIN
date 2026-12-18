@@ -8,6 +8,8 @@
     {"id":"plain/damaged/catalog-text","spec":["11"],"files":["damaged/catalog-text.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
     {"id":"plain/damaged/column-datetime","spec":["11"],"files":["damaged/column-datetime.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
     {"id":"plain/damaged/column-dictionary-size","spec":["11"],"files":["damaged/column-dictionary-size.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/column-duplicate-name-shape","spec":["11"],"files":["damaged/column-duplicate-name-shape.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
+    {"id":"plain/damaged/column-duplicate-name","spec":["11"],"files":["damaged/column-duplicate-name.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
     {"id":"plain/damaged/column-json","spec":["11"],"files":["damaged/column-json.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
     {"id":"plain/damaged/compressed-section","spec":["11"],"files":["damaged/compressed-section.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
     {"id":"plain/damaged/compressed-size-large","spec":["11"],"files":["damaged/compressed-size-large.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
