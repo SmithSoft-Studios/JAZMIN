@@ -104,7 +104,15 @@ decoder directly.
 
 Both test suites run a short fuzz with fixed seeds (`fuzz.test.js`,
 `FuzzTests`). They also read every file in `spec/fixtures/damaged/`: inputs
-that once failed with the wrong error. For longer runs:
+that once failed with the wrong error.
+
+The Rust core has the same fuzzer (`rust/jazmin/tests/fuzz.rs`), over the
+files in `spec/fixtures` that open with no key, the test key, the password or
+an access key, and over the publisher vectors, damaged in their signature
+block and verified with the test root. There every error is a JAZMIN error, so
+what it looks for is a panic, a hang (20 seconds) or an allocation of more than
+256 MiB at once (the test's allocator refuses it and the process stops). Its
+short run is part of `cargo test`. For longer runs:
 
 ```bash
 # JavaScript (in js/): the corpus and any failing inputs are saved in --out
@@ -113,7 +121,15 @@ node scripts/fuzz.js --replay 1234 --out fuzz-findings   # rerun one seed
 
 # .NET (in dotnet/)
 JAZMIN_FUZZ_MINUTES=60 JAZMIN_FUZZ_OUT=fuzz-findings dotnet test --filter LongRun
+
+# The Rust core (in rust/): stops on arithmetic that overflows, as the long run does
+export CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
+JAZMIN_FUZZ_MINUTES=60 JAZMIN_FUZZ_OUT=fuzz-findings cargo test --release --test fuzz -- --ignored long_run
+JAZMIN_FUZZ_REPLAY=1234 cargo test --release --test fuzz -- --ignored long_run   # rerun one seed
 ```
+
+A run that the core's allocator stopped leaves `current.txt` in its findings
+folder, naming the seed it was on.
 
 The long run before a release uses the **Fuzz (long run)** workflow, on
 demand (`gh workflow run fuzz.yml`): five jobs per library, each over its own
@@ -122,7 +138,7 @@ hours. A job that finds something fails and uploads its findings.
 
 Each finding is saved as `seed-<n>.bin` with `seed-<n>.txt`, which holds
 the error and whether the input was a whole file or a raw section payload.
-Fix the cause in both libraries. Then copy a whole-file finding to
+Fix the cause in every library it reaches. Then copy a whole-file finding to
 `spec/fixtures/damaged/<what-was-wrong>.jzm`, so that both suites keep
 checking it.
 

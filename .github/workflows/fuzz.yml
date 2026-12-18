@@ -1,7 +1,7 @@
 name: Fuzz (long run)
 
-# The readers' long fuzz run (TASKS S-5), on demand only: Actions tab -> "Fuzz (long run)" -> Run workflow, or
-# `gh workflow run fuzz.yml`. Five jobs per library fuzz in parallel, each over its own range of seeds, so one run
+# The readers' long fuzz run (TASKS S-5, H-5), on demand only: Actions tab -> "Fuzz (long run)" -> Run workflow, or
+# `gh workflow run fuzz.yml`. Five jobs per library (JavaScript, .NET, the Rust core) fuzz in parallel, each over its own range of seeds, so one run
 # fuzzes each library for about 25 hours (5 x 300 minutes) in about 5 hours. A job fails when it finds an input that
 # fails with the wrong error, hangs or crashes; its findings and corpus are then uploaded, to replay as
 # docs/CONTRIBUTING.md ("Fuzzing the readers") explains.
@@ -70,4 +70,36 @@ jobs:
         if: failure() || cancelled() # cancelled: a job stopped at its time limit keeps its findings and corpus
         with:
           name: fuzz-dotnet-${{ matrix.part }}
+          path: fuzz-findings
+
+  core:
+    name: Fuzz the Rust core (part ${{ matrix.part }} of 5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Fuzz
+        env:
+          JAZMIN_FUZZ_MINUTES: ${{ inputs.minutes }}
+          JAZMIN_FUZZ_OUT: ${{ github.workspace }}/fuzz-findings
+          # A release build that still stops on arithmetic that overflows, which a release build lets wrap.
+          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+        run: |
+          # Each part fuzzes its own seeds: 1, 400,000,001, 800,000,001, ...
+          export JAZMIN_FUZZ_SEED=$(( (${{ matrix.part }} - 1) * 400000000 + 1 ))
+          cargo test --release --locked --test fuzz -- --ignored long_run --nocapture
+      - uses: actions/upload-artifact@v4
+        if: failure() || cancelled() # a run the allocator stopped names its seed in current.txt
+        with:
+          name: fuzz-core-${{ matrix.part }}
           path: fuzz-findings
