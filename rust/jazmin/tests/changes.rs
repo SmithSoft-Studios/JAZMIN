@@ -692,3 +692,116 @@ fn rows_a_sender_should_not_have_sent_are_refused() {
     assert_eq!((result.updated, result.file_changed), (1, false));
     assert_eq!(ids_and_names(&path)[2], (30, "thirty".into()));
 }
+
+fn access_key(name: &str) -> String {
+    let keys = Json::parse(&std::fs::read_to_string(fixture("keys.json")).unwrap()).unwrap();
+    keys.get(name).and_then(Json::as_str).unwrap().to_owned()
+}
+
+fn acks(values: &[(&str, &str)]) -> Vec<(String, Value)> {
+    values.iter().map(|(name, value)| ((*name).to_owned(), text(value))).collect()
+}
+
+/// `spec/fixtures/edit-limits/rust-edit-limits-sent.jzm`: bob's changes to `js-edit-limits.jzm`, sealed with his
+/// submission key (spec 7.8). The JavaScript and .NET tests apply it with the owner key.
+#[test]
+fn an_access_key_holder_sends_changes_to_a_shared_file() {
+    let file = fixture("edit-limits/js-edit-limits.jzm");
+    let bob = Reader::open_path_with(&file, &OpenOptions::key(access_key("bob"))).unwrap();
+    let changes = Changes {
+        update: vec![acks(&[("ack", "A-1"), ("ackAction", "acknowledged"), ("ackNote", "seen")])],
+        add: vec![acks(&[("ack", "A-9"), ("ward", "W2"), ("ackNote", "from the ward")])],
+        delete: vec![acks(&[("ack", "A-2")])],
+    };
+    let made = write_changes(&bob, &changes, None, None).unwrap();
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::write(fixture("edit-limits/rust-edit-limits-sent.jzm"), &made).unwrap();
+    }
+    // A key or a password given is not used: the submission key seals it.
+    assert!(write_changes(&bob, &changes, Some(&access_key("key")), None).is_ok());
+    for key in ["key", "bob"] {
+        assert!(Reader::open_with(made.clone(), &OpenOptions::key(access_key(key))).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn a_keys_limit_narrows_what_it_sends() {
+    let file = fixture("edit-limits/js-edit-limits.jzm");
+    let refused = |key: &str, file: &Path, changes: Changes| match write_changes(
+        &Reader::open_path_with(file, &OpenOptions::key(access_key(key))).unwrap(),
+        &changes,
+        None,
+        None,
+    ) {
+        Err(Error::Validation(message)) => message,
+        other => panic!("{other:?}"),
+    };
+    // Sally may set ackNote only, and neither add nor delete.
+    let update = |column: &str| Changes {
+        update: vec![acks(&[("ack", "A-1"), (column, "x")])],
+        ..Changes::default()
+    };
+    assert_eq!(
+        refused("sally", &file, update("ackAction")),
+        "Column 'ackAction' can't be changed with this key"
+    );
+    assert_eq!(
+        refused("sally", &file, update("result")),
+        "Column 'result' can't be changed through this document"
+    );
+    assert_eq!(
+        refused(
+            "sally",
+            &file,
+            Changes {
+                add: vec![acks(&[("ack", "A-9"), ("ward", "W1")])],
+                ..Changes::default()
+            }
+        ),
+        "This key can't add rows"
+    );
+    assert_eq!(
+        refused(
+            "sally",
+            &file,
+            Changes {
+                delete: vec![acks(&[("ack", "A-2")])],
+                ..Changes::default()
+            }
+        ),
+        "This key can't delete rows"
+    );
+    let sally = Reader::open_path_with(&file, &OpenOptions::key(access_key("sally"))).unwrap();
+    assert!(write_changes(&sally, &update("ackNote"), None, None).is_ok());
+    // Carol may send nothing.
+    assert_eq!(refused("carol", &file, update("ackNote")), "This key can't send changes to this document");
+    // Sally's limit lost, as an older release's append leaves it: she may send nothing.
+    let lost = fixture("edit-limits/js-edit-limits-lost.jzm");
+    assert_eq!(
+        refused("sally", &lost, update("ackNote")),
+        "This key's limits were lost: ask the file's owner to grant it again"
+    );
+    assert!(write_changes(
+        &Reader::open_path_with(&lost, &OpenOptions::key(access_key("bob"))).unwrap(),
+        &update("ackNote"),
+        None,
+        None
+    )
+    .is_ok());
+    // The owner changes the file directly.
+    let owner = Reader::open_path_with(&file, &OpenOptions::key(access_key("key"))).unwrap();
+    match write_changes(&owner, &update("ackNote"), None, None) {
+        Err(Error::Validation(message)) => assert_eq!(message, "A shared file's owner changes it directly (update, append), not with a change file"),
+        other => panic!("{other:?}"),
+    }
+    // Applying to a shared file is not in the core yet.
+    let folder = Folder::new();
+    let path = folder.0.join("acks.jzm");
+    std::fs::copy(&file, &path).unwrap();
+    let change = write_changes(&sally, &update("ackNote"), None, None).unwrap();
+    let options = ApplyOptions {
+        key: Some(access_key("key")),
+        ..ApplyOptions::default()
+    };
+    assert!(matches!(apply_changes(&path, &change, &options), Err(Error::Unsupported(_))));
+}

@@ -311,7 +311,8 @@ def write_changes(
     package's `edit`), as its viewer makes one (spec 7.9). Rows to update give the key and the columns that
     change, rows to add the key and the columns they set, rows to delete the key alone. They are checked as far as
     the sender can, and the values the sender saw are taken from `source`. A file with a key or a password gives
-    it, and the change file is sealed with it. Not yet: files shared with access keys."""
+    it, and the change file is sealed with it. In a file shared with access keys, `source` is opened with the
+    sender's access key: the change file is sealed with its submission key, and holds only what its limit allows."""
 
 class _ChangedColumn(TypedDict):
     name: str
@@ -352,7 +353,7 @@ def apply_changes(
     gives what was done. Changes to rows that changed since the sender's copy, added keys that are there and rows
     that are gone are held as `conflicts`; `overwrite` applies them too. Changes the document does not allow are
     `refused`. `dry_run` writes nothing. The changed rows are appended (spec 11.2). The file's key or password
-    opens the change file too. Not yet: files shared with access keys, and, in a sorted table, changes to rows that
+    opens the change file too. Not yet: files shared with access keys (applying), and, in a sorted table, changes to rows that
     do not sort at its end (refused: nothing is written)."""
 
 class _Updated(TypedDict):

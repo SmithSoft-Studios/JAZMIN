@@ -3,8 +3,8 @@
 //! whose rows changed since the sender's copy. As the JavaScript and .NET libraries make and apply them, so a change
 //! file one makes, another applies.
 //!
-//! Not yet in the core: files shared with access keys, whose change files are sealed with each key's submission key
-//! and checked against its grant (spec 7.8, 7.9.1).
+//! In a file shared with access keys, an access key's holder makes change files sealed with its submission key, and
+//! narrowed by its limit (spec 7.8, 7.9.1). Not yet in the core: applying them to a shared file.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -139,6 +139,44 @@ fn edit_of(reader: &Reader) -> Result<Option<Edit>> {
     }))
 }
 
+/// What a key may send back (spec 7.9.1): the document's settings narrowed by the key's limit and the columns it sees.
+struct Allowed {
+    columns: Vec<String>,
+    add: bool,
+    delete: bool,
+}
+
+/// A key's limit (spec 7.9.1), read from what its slot holds: `Ok(None)` narrows nothing. A limit that is not well
+/// formed, and in a file with limits a key without one, allow nothing: `Err(())`.
+#[allow(clippy::type_complexity)]
+fn read_limit(value: Option<&Json>, limits_file: bool) -> std::result::Result<Option<(Option<Vec<String>>, Option<bool>, Option<bool>)>, ()> {
+    let Some(value) = value else {
+        return if limits_file { Err(()) } else { Ok(None) };
+    };
+    let members = value.as_object().ok_or(())?;
+    let (mut columns, mut add, mut delete) = (None, None, None);
+    for (name, value) in members {
+        match name.as_str() {
+            "columns" => {
+                let names = value.as_array().ok_or(())?;
+                let mut list: Vec<String> = Vec::with_capacity(names.len());
+                for name in names {
+                    let name = name.as_str().filter(|name| !name.is_empty()).ok_or(())?;
+                    if list.iter().any(|known| known == name) {
+                        return Err(());
+                    }
+                    list.push(name.to_owned());
+                }
+                columns = Some(list);
+            }
+            "add" => add = Some(value.as_bool().ok_or(())?),
+            "delete" => delete = Some(value.as_bool().ok_or(())?),
+            _ => return Err(()),
+        }
+    }
+    Ok((columns.is_some() || add.is_some() || delete.is_some()).then_some((columns, add, delete)))
+}
+
 fn invalid(message: impl Into<String>) -> Error {
     Error::Validation(message.into())
 }
@@ -251,7 +289,7 @@ struct Change {
 
 /// A call's changes, checked against what the document allows (`editable`: its columns this file has), in the order
 /// they are made: added rows, then updates, then deletes.
-fn change_list(changes: &Changes, edit: &Edit, editable: &[String]) -> Result<Vec<Change>> {
+fn change_list(changes: &Changes, edit: &Edit, editable: &[String], allowed: &Allowed) -> Result<Vec<Change>> {
     let mut out: Vec<Change> = Vec::new();
     let mut seen = HashSet::new();
     for (op, list) in [("add", &changes.add), ("update", &changes.update), ("delete", &changes.delete)] {
@@ -260,6 +298,12 @@ fn change_list(changes: &Changes, edit: &Edit, editable: &[String]) -> Result<Ve
         }
         if !list.is_empty() && op == "delete" && !edit.delete {
             return Err(invalid("This document doesn't allow deleting rows"));
+        }
+        if !list.is_empty() && op == "add" && !allowed.add {
+            return Err(invalid("This key can't add rows"));
+        }
+        if !list.is_empty() && op == "delete" && !allowed.delete {
+            return Err(invalid("This key can't delete rows"));
         }
         for row in list {
             let mut key = Vec::with_capacity(edit.key.len());
@@ -281,6 +325,9 @@ fn change_list(changes: &Changes, edit: &Edit, editable: &[String]) -> Result<Ve
                 }
                 if !editable.contains(name) {
                     return Err(invalid(format!("Column '{name}' can't be changed through this document")));
+                }
+                if !allowed.columns.contains(name) {
+                    return Err(invalid(format!("Column '{name}' can't be changed with this key")));
                 }
                 match values.iter_mut().find(|(given, _)| given == name) {
                     Some(given) => given.1 = value.clone(),
@@ -306,17 +353,29 @@ fn change_list(changes: &Changes, edit: &Edit, editable: &[String]) -> Result<Ve
 /// A change file (its bytes) for changes to `source`, an open file whose document allows them (the package's
 /// `edit`). They are checked as far as the sender can: what the document allows, rows that are there (or, to add,
 /// are not), the values' types; the values the sender saw are taken from `source`. A file with a key or a password
-/// gives it, and the change file is sealed with it.
+/// gives it, and the change file is sealed with it. In a file shared with access keys, `source` is opened with the
+/// sender's access key: the change file is sealed with its submission key (spec 7.8), and holds only what its limit
+/// lets it send (spec 7.9.1).
 pub fn write_changes(source: &Reader, changes: &Changes, key: Option<&str>, password: Option<&str>) -> Result<Vec<u8>> {
     let edit = edit_of(source)?.ok_or_else(|| invalid("This file's document doesn't allow changes (it has no package.edit)"))?;
-    if source.is_shared() {
-        return Err(Error::Unsupported(
-            "The file is shared with access keys: its change files are sealed with a key's submission key, which the core does not do yet (the JavaScript and .NET libraries do)".into(),
-        ));
-    }
-    if source.is_encrypted() && key.is_none() && password.is_none() {
-        return Err(invalid("Give the key or password the file opens with, to seal its changes with"));
-    }
+    // A shared file's change file is sealed with the sender's submission key, and its key may be limited.
+    let (seal, sender, limit) = if source.is_shared() {
+        let sender = source
+            .sender()
+            .ok_or_else(|| invalid("A shared file's owner changes it directly (update, append), not with a change file"))?;
+        let submission = sender
+            .submission
+            .as_ref()
+            .ok_or_else(|| invalid("This shared file has no submission keys yet (written before they existed): its owner adds them with any rewrite"))?;
+        let limit = read_limit(sender.edit.as_ref(), source.has_edit_limits()?)
+            .map_err(|_| invalid("This key's limits were lost: ask the file's owner to grant it again"))?;
+        ((Some(crate::keys::key_text(submission)), None), Json::String(hex(&sender.key_id)), limit)
+    } else {
+        if source.is_encrypted() && key.is_none() && password.is_none() {
+            return Err(invalid("Give the key or password the file opens with, to seal its changes with"));
+        }
+        ((key.map(str::to_owned), password.map(str::to_owned)), Json::Null, None)
+    };
     let table = source.table(edit.table.as_deref())?;
     let columns = table.columns();
     let column = |name: &str| columns.iter().find(|column| column.name == name);
@@ -325,8 +384,29 @@ pub fn write_changes(source: &Reader, changes: &Changes, key: Option<&str>, pass
             return Err(invalid(format!("The key column '{name}' isn't visible with this key")));
         }
     }
-    let editable: Vec<String> = edit.columns.iter().filter(|name| column(name).is_some()).cloned().collect();
-    let list = change_list(changes, &edit, &editable)?;
+    let visible: Vec<String> = edit.columns.iter().filter(|name| column(name).is_some()).cloned().collect();
+    let allowed = match &limit {
+        None => Allowed {
+            columns: visible.clone(),
+            add: edit.add,
+            delete: edit.delete,
+        },
+        Some((columns, add, delete)) => Allowed {
+            columns: visible
+                .iter()
+                .filter(|name| columns.as_ref().is_none_or(|columns| columns.contains(name)))
+                .cloned()
+                .collect(),
+            add: edit.add && *add != Some(false),
+            delete: edit.delete && *delete != Some(false),
+        },
+    };
+    if limit.is_some() && allowed.columns.is_empty() && !allowed.add && !allowed.delete {
+        return Err(invalid("This key can't send changes to this document"));
+    }
+    let list = change_list(changes, &edit, &visible, &allowed)?;
+    // The change file lists the columns this key may change.
+    let editable = allowed.columns;
     let keys: Vec<Vec<Value>> = list.iter().map(|change| change.key.iter().map(|(_, value)| value.clone()).collect()).collect();
     let current = find_by_keys(&table, &edit.key, &keys)?;
     let at = |name: &str| columns.iter().position(|column| column.name == name).unwrap_or_default();
@@ -369,7 +449,7 @@ pub fn write_changes(source: &Reader, changes: &Changes, key: Option<&str>, pass
         ("table".into(), Json::String(table.name().to_owned())),
         ("key".into(), names(&edit.key)),
         ("columns".into(), names(&editable)),
-        ("sender".into(), Json::Null),
+        ("sender".into(), sender),
         (
             "based".into(),
             Json::Object(vec![
@@ -380,8 +460,8 @@ pub fn write_changes(source: &Reader, changes: &Changes, key: Option<&str>, pass
     ]);
     let options = WriteOptions {
         metadata: Some(Json::Object(vec![(META.into(), meta)])),
-        key: key.map(str::to_owned),
-        password: password.map(str::to_owned),
+        key: seal.0,
+        password: seal.1,
         ..WriteOptions::default()
     };
     let mut writer = Writer::new(Vec::new(), definitions, &options)?;
@@ -710,4 +790,94 @@ fn plan_changes(target: &Reader, table: &Table, changes: &Reader, edit: &Edit, o
         }
     }
     Ok(Plan { upsert, remove, result })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::access;
+    use crate::keys;
+    use std::path::PathBuf;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)
+    }
+
+    fn test_key(name: &str) -> String {
+        let keys = Json::parse(&std::fs::read_to_string(fixture("keys.json")).unwrap()).unwrap();
+        keys.get(name).and_then(Json::as_str).unwrap().to_owned()
+    }
+
+    fn named(values: &[(&str, &str)]) -> Vec<(String, Value)> {
+        values
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), Value::String((*value).into())))
+            .collect()
+    }
+
+    /// A shared file's change file opens with the submission key the owner derives for the sender (spec 7.8), and
+    /// names the sender by its key id.
+    #[test]
+    fn a_shared_files_change_file_is_sealed_with_the_senders_submission_key() {
+        let file = fixture("edit-limits/js-edit-limits.jzm");
+        let bob = Reader::open_path_with(&file, &OpenOptions::key(test_key("bob"))).unwrap();
+        let changes = Changes {
+            update: vec![named(&[("ack", "A-1"), ("ackAction", "acknowledged")])],
+            ..Changes::default()
+        };
+        let made = write_changes(&bob, &changes, None, None).unwrap();
+        assert!(matches!(Reader::open_with(made.clone(), &OpenOptions::default()), Err(Error::Key(_))));
+        assert!(
+            Reader::open_with(made.clone(), &OpenOptions::key(test_key("key"))).is_err(),
+            "not with the owner key"
+        );
+        let owner = keys::parse_key(&test_key("key")).unwrap();
+        let id = access::slot_id(keys::parse_any_key(&test_key("bob")).unwrap().secret());
+        let submission = keys::key_text(&access::submission_key(&owner, &id));
+        let opened = Reader::open_with(made, &OpenOptions::key(submission)).unwrap();
+        let meta = opened.metadata().get(META).unwrap();
+        assert_eq!(meta.get("sender").and_then(Json::as_str), Some(hex(&id).as_str()));
+        assert_eq!(meta.get("columns"), Some(&Json::parse(r#"["ward","ackAction","ackNote"]"#).unwrap()));
+        assert_eq!(meta.get("file").and_then(Json::as_str), Some(hex(&bob.file_id()).as_str()));
+        // Sally's limit narrows the columns her change file lists.
+        let sally = Reader::open_path_with(&file, &OpenOptions::key(test_key("sally"))).unwrap();
+        let changes = Changes {
+            update: vec![named(&[("ack", "A-3"), ("ackNote", "isolation started")])],
+            ..Changes::default()
+        };
+        let made = write_changes(&sally, &changes, None, None).unwrap();
+        let id = access::slot_id(keys::parse_any_key(&test_key("sally")).unwrap().secret());
+        let opened = Reader::open_with(made, &OpenOptions::key(keys::key_text(&access::submission_key(&owner, &id)))).unwrap();
+        let meta = opened.metadata().get(META).unwrap();
+        assert_eq!(meta.get("columns"), Some(&Json::parse(r#"["ackNote"]"#).unwrap()));
+        let table = opened.table(None).unwrap();
+        let names: Vec<&str> = table.columns().iter().map(|column| column.name.as_str()).collect();
+        assert_eq!(names, ["jazmin.op", "jazmin.set", "ack", "ackNote", "jazmin.before.ackNote"]);
+    }
+
+    #[test]
+    fn a_limit_is_read_as_the_other_libraries_read_it() {
+        let read = |text: &str, limits: bool| read_limit(Some(&Json::parse(text).unwrap()), limits);
+        assert_eq!(read_limit(None, false), Ok(None));
+        assert_eq!(read_limit(None, true), Err(()), "a key without a limit in a file with limits sends nothing");
+        assert_eq!(read("{}", true), Ok(None));
+        assert_eq!(read(r#"{"add":false}"#, false), Ok(Some((None, Some(false), None))));
+        assert_eq!(
+            read(r#"{"columns":["a","b"],"delete":true}"#, false),
+            Ok(Some((Some(vec!["a".into(), "b".into()]), None, Some(true))))
+        );
+        for bad in [
+            r#"null"#,
+            r#"[]"#,
+            r#"{"rows":[]}"#,
+            r#"{"columns":"a"}"#,
+            r#"{"columns":["a","a"]}"#,
+            r#"{"columns":[""]}"#,
+            r#"{"columns":[1]}"#,
+            r#"{"add":1}"#,
+            r#"{"delete":"no"}"#,
+        ] {
+            assert_eq!(read(bad, false), Err(()), "{bad}");
+        }
+    }
 }

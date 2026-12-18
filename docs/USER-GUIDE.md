@@ -6483,8 +6483,10 @@ done = jazmin.apply_changes("claims.jzm", change)
 - The names are JavaScript's in Python's spelling: `file_changed`, `dry_run`. Conflicts and refusals are dicts,
   with the key as a dict by column.
 - A file with a key or a password gives it, to `write_changes` and to `apply_changes`.
-- Not yet: files shared with access keys, and, in a sorted table, changes to rows that do not sort at its end.
-  Use the JavaScript or .NET library for those.
+- In a file shared with access keys, open it with the sender's access key: `write_changes` seals the change file
+  with that key's submission key and keeps to its limit (section 19.5).
+- Not yet: applying change files to a file shared with access keys, and, in a sorted table, changes to rows that
+  do not sort at its end. Use the JavaScript or .NET library for those.
 
 ### 27.11 Good to know
 

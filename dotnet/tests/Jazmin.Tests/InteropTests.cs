@@ -566,6 +566,23 @@ public class InteropTests
         Assert.All(refusedAll.Refused, x => Assert.Equal((string)Limits["lost"]!["refused"]!, x.Reason));
     }
 
+    /// <summary>Bob's change file made by the Rust core, sealed with his submission key (spec 7.8), applied by the owner.</summary>
+    [Fact]
+    public void AppliesTheChangeFileTheRustCoreSentWithAnAccessKey()
+    {
+        var copy = Path.Combine(Directory.CreateTempSubdirectory("jazmin-edit-limits-").FullName, "acks.jzm");
+        File.Copy(Path.Combine(LimitsDir, "js-edit-limits.jzm"), copy);
+        string bobId;
+        using (var bob = JazminReader.Open(copy, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys["bob"]!), AccessState = null }))
+            bobId = bob.Access!.KeyId!;
+        var owner = JazminKey.Parse((string)Keys["key"]!);
+        var result = JazminFile.ApplyChanges(copy, File.ReadAllBytes(Path.Combine(LimitsDir, "rust-edit-limits-sent.jzm")), new JazminApplyChangesOptions { Key = owner });
+        Assert.Equal((bobId, false, 1L, 1L, 1L, 0, 0), (result.Sender, result.FileChanged, result.Updated, result.Added, result.Deleted, result.Conflicts.Count, result.Refused.Count));
+        using var after = JazminReader.Open(copy, new JazminReadOptions { Key = owner });
+        var rows = after.Rows().ToDictionary(row => (string)row["ack"]!, row => $"{row["ward"]}|{row["ackAction"]}|{row["ackNote"]}");
+        Assert.Equal(new Dictionary<string, string> { ["A-1"] = "W1|acknowledged|seen", ["A-3"] = "W2||", ["A-9"] = "W2||from the ward" }, rows);
+    }
+
     [Fact]
     public void ReadsLimitsPerKeyWrittenByJavaScript() => AssertLimits(
         Path.Combine(LimitsDir, "js-edit-limits.jzm"), Path.Combine(LimitsDir, "js-edit-limits-changes.jzm"), Path.Combine(LimitsDir, "js-edit-limits-lost.jzm"));

@@ -359,6 +359,11 @@ pub(crate) struct Bundle {
     pub masks: crate::locks::Masks,
     /// When the key expires, in milliseconds since 1970 (spec 7.7).
     pub expires: Option<i64>,
+    /// An access key's submission key (spec 7.8): the key of the change files it sends back. Files written before
+    /// submission keys have none; a value that is not 32 bytes is taken as none.
+    pub submission: Option<Secret>,
+    /// An access key's limit on what it sends back (spec 7.9.1), as the slot holds it: read when it is used.
+    pub edit: Option<Json>,
 }
 
 fn secret_of(value: &Json) -> Result<Secret> {
@@ -407,6 +412,8 @@ pub(crate) fn unseal(sealed: &[u8], secret: &Secret, share: Option<&Secret>, sal
         files: secrets_of(&bundle, "files")?,
         masks: crate::locks::slot_masks(bundle.get("masks"))?,
         expires,
+        submission: bundle.get("submission").and_then(|value| secret_of(value).ok()),
+        edit: bundle.get("edit").cloned(),
     })
 }
 

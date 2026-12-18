@@ -505,8 +505,10 @@ done = jazmin.apply_changes("claims.jzm", change)
   `conflicts` (`{"op", "key", "kind": "changed" | "exists" | "missing"}`, and for `changed` the `columns` with
   the values `before`, `wanted` and `now`); `overwrite=True` applies them too. A change the document does not
   allow is `refused` (`{"op", "key", "reason"}`). `dry_run=True` writes nothing. The changed rows are appended.
-- Not yet: files shared with access keys, and, in a sorted table, changes to rows that do not sort at its end
-  (both refused, with nothing written: TASKS H-50).
+- In a file shared with access keys, `write_changes` takes the file opened with the sender's access key: the
+  change file is sealed with its submission key and holds only what its limit lets it send.
+- Not yet: applying change files to a file shared with access keys, and, in a sorted table, changes to rows that
+  do not sort at its end (both refused, with nothing written: TASKS H-50).
 
 Measured (in Docker on one machine, the package copied into the container, a new process each, five runs): a
 document of 200,000 rows with a sorted index on its key, 1,000 rows updated, 100 added and 100 deleted. The change

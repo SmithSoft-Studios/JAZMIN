@@ -215,5 +215,25 @@ class Refused(Folder):
             self.assertEqual([row["id"] for row in reader], [10, 20, 30, 40, 50])
 
 
+
+class Shared(Folder):
+    def test_an_access_key_holder_sends_changes_within_its_limit(self):
+        limits = FIXTURES / "edit-limits" / "js-edit-limits.jzm"
+        with jazmin.open(limits, key=KEYS["bob"], access_state=False) as bob:
+            made = jazmin.write_changes(bob, {"update": [{"ack": "A-1", "ackAction": "acknowledged"}]})
+        for key in (None, KEY, KEYS["bob"]):
+            with self.assertRaises(jazmin.JazminError):
+                jazmin.open(made, key=key)
+        with jazmin.open(limits, key=KEYS["sally"], access_state=False) as sally:
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "^Column 'ackAction' can't be changed with this key$"):
+                jazmin.write_changes(sally, {"update": [{"ack": "A-1", "ackAction": "x"}]})
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "^This key can't add rows$"):
+                jazmin.write_changes(sally, {"add": [{"ack": "A-9", "ward": "W1"}]})
+            self.assertIsInstance(jazmin.write_changes(sally, {"update": [{"ack": "A-1", "ackNote": "x"}]}), bytes)
+        with jazmin.open(limits, key=KEY) as owner:
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "owner changes it directly"):
+                jazmin.write_changes(owner, {"update": [{"ack": "A-1", "ackNote": "x"}]})
+
+
 if __name__ == "__main__":
     unittest.main()

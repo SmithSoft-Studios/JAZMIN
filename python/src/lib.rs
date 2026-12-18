@@ -2743,7 +2743,8 @@ fn changes_from(py: Python<'_>, columns: &[Column], given: &Bound<'_, PyAny>) ->
 /// "delete": [...]}`: rows to update give the key and the columns that change, rows to add the key and the columns
 /// they set, rows to delete the key alone. They are checked as far as the sender can, and the values the sender
 /// saw are taken from `source`. A file with a key or a password gives it, and the change file is sealed with it.
-/// Not yet: files shared with access keys.
+/// In a file shared with access keys, `source` is opened with the sender's access key: the change file is sealed with
+/// its submission key, and holds only what its limit allows.
 #[pyfunction]
 #[pyo3(signature = (source, changes, *, key=None, password=None))]
 fn write_changes<'py>(

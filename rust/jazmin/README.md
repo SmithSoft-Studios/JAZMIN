@@ -702,8 +702,14 @@ let done = apply_changes("claims.jzm", &change, &ApplyOptions::default())?;
   (informative: a rewrite gives a file a new id). A document with a key takes only change files sealed with it.
 - The changes are appended to the file (spec 11.2): only the changed rows are written.
 
-Not yet (TASKS H-50): files shared with access keys (change files sealed with a key's submission key and checked
-against its grant, spec 7.8), and, in a sorted table, changes to rows that do not sort at its end: they take
+In a file shared with access keys, `write_changes` is given the file opened with the sender's access key: the change
+file is sealed with that key's submission key (spec 7.8), names it as the sender, and holds only what its limit lets
+it send (spec 7.9.1: columns, adding and deleting rows); a key whose limit was lost sends nothing, and the owner
+changes the file directly. `edit-limits/rust-edit-limits-sent.jzm` is one the core made with bob's key; the
+JavaScript and .NET tests apply it with the owner key.
+
+Not yet (TASKS H-50): applying change files to a file shared with access keys (the core does not append to one
+yet), and, in a sorted table, changes to rows that do not sort at its end: they take
 writing the file again, which the core's update does not do yet for a file with document settings (H-48); they are
 refused, and nothing is written. `spec/fixtures/rust-edit-changes.jzm` is the core's change file for
 `rust-edit-key.jzm` (`JAZMIN_WRITE_FIXTURES=1 cargo test --test changes`); the JavaScript and .NET tests apply it.

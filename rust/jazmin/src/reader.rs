@@ -107,6 +107,15 @@ struct Shared {
     /// The masked columns the key was granted, with their locks (spec 7.6.8). The owner key has none: it reads
     /// every column.
     masks: Masks,
+    /// What an access key sends back with (spec 7.8, 7.9.1); `None` for the owner key.
+    sender: Option<Sender>,
+}
+
+/// An access key as the sender of change files: its slot id, its submission key and its limit, as its slot has them.
+pub(crate) struct Sender {
+    pub(crate) key_id: [u8; 8],
+    pub(crate) submission: Option<crypto::Secret>,
+    pub(crate) edit: Option<Json>,
 }
 
 /// The payload of a section that must be stored as it is: the key-slot list, a key-slot page, the signature
@@ -598,6 +607,22 @@ impl Reader {
     /// The file is shared with access keys (spec 7.6).
     pub(crate) fn is_shared(&self) -> bool {
         self.inner.shared.is_some()
+    }
+
+    /// In a shared file opened with an access key, what it sends back with (spec 7.8, 7.9.1); `None` with the
+    /// owner key and in a file that is not shared.
+    pub(crate) fn sender(&self) -> Option<&Sender> {
+        self.inner.shared.as_ref().and_then(|shared| shared.sender.as_ref())
+    }
+
+    /// Whether the file's grants limit what keys send back (spec 7.9.1): its writer feature `edit-limits`, or its
+    /// package's `editByKey`.
+    pub(crate) fn has_edit_limits(&self) -> Result<bool> {
+        if self.writer_features().iter().any(|feature| feature == "edit-limits") {
+            return Ok(true);
+        }
+        let Some(files) = &self.inner.header.files else { return Ok(false) };
+        Ok(!files.package.is_empty() && package_settings(&files.package)?.iter().any(|(name, _)| name == "editByKey"))
     }
 
     /// The keys of a file encrypted with a key or a password: an append seals its sections with them (spec 11.2).
@@ -1228,6 +1253,11 @@ fn open_shared(inner: &mut Inner, preamble: &[u8], trailer: &Trailer, options: &
     let mut salt = [0u8; 32];
     salt.copy_from_slice(&preamble[24..56]);
     let bundle = access::unseal(sealed, key.secret(), share.as_ref().filter(|_| online), &salt, &inner.file_id, &id)?;
+    let sender = bundle.owner.is_none().then(|| Sender {
+        key_id: id,
+        submission: bundle.submission,
+        edit: bundle.edit,
+    });
     let keys = Keys::Access(AccessKeys::new(
         salt,
         bundle.header,
@@ -1252,6 +1282,7 @@ fn open_shared(inner: &mut Inner, preamble: &[u8], trailer: &Trailer, options: &
         key_slots: trailer.key_slots,
         signature: trailer.signature,
         masks: bundle.masks,
+        sender,
     });
     let expires = bundle.expires.map(|expires| (expires, LastSeen::new(key.secret(), &inner.file_id, &id)));
     Ok((header, expires))
