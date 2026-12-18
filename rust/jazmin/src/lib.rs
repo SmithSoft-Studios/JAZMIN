@@ -79,6 +79,6 @@ pub use source::{FileSource, Source};
 pub use update::{update, TableChanges, Update, Updated, Updating};
 pub use value::{datetime_text, Column, Type, Value};
 pub use writer::{
-    Access, Codec, ColumnGroup, EditSettings, FileLock, Grant, Granted, MaskSettings, Online, Package, Page, PdfMargin, PdfSettings, Reveal, SaveShape,
-    StoreFile, WriteOptions, WriteTable, Writer,
+    Access, Codec, ColumnGroup, EditLimit, EditSettings, FileLock, Grant, Granted, MaskSettings, Online, Package, Page, PdfMargin, PdfSettings, Reveal,
+    SaveShape, StoreFile, WriteOptions, WriteTable, Writer,
 };

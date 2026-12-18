@@ -169,8 +169,10 @@ class Writer:
     `rows` ("*" or a list of partitions), `columns` ("*" or a list of column groups, "*" being the columns in no
     group), `files` ("*" or a list of file groups whose stored files and saved shapes the key sees, besides the
     group "*" and those named as its partitions), `label`, `expires` (a datetime with a time zone: the key opens the file until then; a grant
-    whose time has passed is left out) and `unlock_token` (`jzu1-...`, from `generate_unlock_token`: the key then
-    opens the file only together with the token). With `tables`, each table has its own `partition_by` and `column_groups`. Give the rows a
+    whose time has passed is left out), `unlock_token` (`jzu1-...`, from `generate_unlock_token`: the key then
+    opens the file only together with the token) and `edit`, a limit on what the key may send back (spec 7.9.1):
+    `{"columns": [...], "add": False, "delete": False}`, each member when wanted, which can only narrow the
+    package's `edit`. With `tables`, each table has its own `partition_by` and `column_groups`. Give the rows a
     partition at a time: each change of partition starts a chunk.
 
     In a shared file, `locks` are the locks of its stored files and masked columns: dicts with `id`, and

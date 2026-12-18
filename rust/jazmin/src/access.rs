@@ -87,8 +87,9 @@ pub(crate) fn owner_bundle(header: &Secret, owner: &Secret) -> String {
 /// secret of each column group it was granted (by name), and its submission key. Each id and each group once. Then
 /// `files`, when the key sees a file group (spec 6.8): the secret of each one's directory, by the group's id. Then
 /// `masks`, the masked column groups it was granted (spec 7.6.8), as their JSON. Then what limits the key (spec 7.7):
-/// when it expires, as a date in UTC with milliseconds, and that it is an online key. One argument for each member, in
-/// the order they are written.
+/// when it expires, as a date in UTC with milliseconds, and that it is an online key. Then `edit`, its limit on what it
+/// sends back (spec 7.9.1), as JSON, in a file whose grants have limits. One argument for each member, in the order they
+/// are written.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn access_bundle(
     header: &Secret,
@@ -99,6 +100,7 @@ pub(crate) fn access_bundle(
     masks: Option<&str>,
     expires: Option<i64>,
     online: bool,
+    edit: Option<&str>,
 ) -> String {
     let mut out = String::from("{");
     member(&mut out, "header", header);
@@ -140,6 +142,10 @@ pub(crate) fn access_bundle(
     }
     if online {
         out.push_str(",\"online\":true");
+    }
+    if let Some(edit) = edit {
+        out.push_str(",\"edit\":");
+        out.push_str(edit);
     }
     out.push('}');
     out
@@ -629,7 +635,17 @@ mod tests {
                 };
                 // Every eleventh has a masked column group (spec 7.6.8).
                 let masks = (n % 11 == 4).then_some("{\"locks\":{\"a\":{\"kind\":\"password\",\"salt\":\"AA==\",\"iterations\":1000}},\"groups\":{}}");
-                let bundle = access_bundle(&h, &partitions, &columns, &secret(n * 10 + 9), &files, masks, expires(n), share(n).is_some());
+                let bundle = access_bundle(
+                    &h,
+                    &partitions,
+                    &columns,
+                    &secret(n * 10 + 9),
+                    &files,
+                    masks,
+                    expires(n),
+                    share(n).is_some(),
+                    None,
+                );
                 assert!(Json::parse_unique(&bundle).is_some(), "{bundle}");
                 assert_eq!(bundle.contains("\"masks\":{\"locks\""), n % 11 == 4, "{bundle}");
                 assert_eq!(bundle.contains("\"files\":"), n % 7 == 2, "{bundle}");

@@ -389,7 +389,9 @@ test('interop: js-edit-changes.jzm applies to rust-edit-key.jzm', (t) => {
 // file applied to a copy of it and of the one whose limit was lost.
 const limitsDir = path.join(dir, 'edit-limits');
 const limits = JSON.parse(fs.readFileSync(path.join(limitsDir, 'edit-limits.json'), 'utf8'));
-for (const writer of ['js', 'dotnet']) {
+// The Rust core's file takes the JavaScript library's change file (the same keys open it), and has no lost-limit file:
+// that is what an older release's append leaves.
+for (const writer of ['js', 'dotnet', 'rust']) {
   test(`interop: ${writer}-edit-limits-*.jzm: each key's limit, and the change file refused beyond it`, (t) => {
     const file = path.join(limitsDir, `${writer}-edit-limits.jzm`);
     if (!fs.existsSync(file)) return t.skip(`run the ${writer === 'js' ? 'fixture script' : '.NET tests with JAZMIN_WRITE_FIXTURES=1'} to generate it`);
@@ -406,7 +408,7 @@ for (const writer of ['js', 'dotnet']) {
     }
     const copy = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-edit-limits-')), 'acks.jzm');
     fs.copyFileSync(file, copy);
-    const change = fs.readFileSync(path.join(limitsDir, `${writer}-edit-limits-changes.jzm`));
+    const change = fs.readFileSync(path.join(limitsDir, `${writer === 'rust' ? 'js' : writer}-edit-limits-changes.jzm`));
     const { after, ...applied } = limits.applied;
     const result = applyChanges(copy, change, { key: keys.key });
     assert.deepEqual({ updated: result.updated, added: result.added, deleted: result.deleted, conflicts: result.conflicts, refused: result.refused }, applied);
@@ -415,6 +417,7 @@ for (const writer of ['js', 'dotnet']) {
     r.close();
     assert.deepEqual(rows, after);
 
+    if (writer === 'rust') return;
     const lost = path.join(path.dirname(copy), 'lost.jzm');
     fs.copyFileSync(path.join(limitsDir, `${writer}-edit-limits-lost.jzm`), lost);
     const lostOwner = open(lost, { key: keys.key });

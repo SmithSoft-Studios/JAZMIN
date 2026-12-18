@@ -17,8 +17,9 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, 
 
 use ::jazmin as core;
 use core::{
-    Access, AccessState, Codec, Column, ColumnGroup, Cursor, EditSettings, FileLock, Grant, Granted, Index, Json, Mask, MaskSettings, MaskShow, Online,
-    OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reveal, SaveShape, ShapeOptions, StoreFile, Table, Type, Value, WriteOptions, WriteTable,
+    Access, AccessState, Codec, Column, ColumnGroup, Cursor, EditLimit, EditSettings, FileLock, Grant, Granted, Index, Json, Mask, MaskSettings, MaskShow,
+    Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reveal, SaveShape, ShapeOptions, StoreFile, Table, Type, Value, WriteOptions,
+    WriteTable,
 };
 
 pyo3::create_exception!(
@@ -1441,6 +1442,29 @@ fn edit_of(given: &Bound<'_, PyAny>) -> PyResult<EditSettings> {
     Ok(edit)
 }
 
+/// A grant's limit on what its key may send back (spec 7.9.1): `{'columns': [...], 'add': False, 'delete': False}`,
+/// each member when wanted. `place` names it in errors.
+fn edit_limit_of(given: &Bound<'_, PyAny>, place: &str) -> PyResult<EditLimit> {
+    let mut limit = EditLimit::default();
+    let example = "{'columns': ['ackNote'], 'add': False, 'delete': False}";
+    for (name, value) in setting_members(given, place, example)? {
+        let at = format!("{place}.{name}");
+        match name.as_str() {
+            "columns" => {
+                let names = setting_items(&value, &at, "column names")?
+                    .iter()
+                    .map(|name| setting_text(name, &format!("{at}: a column")))
+                    .collect::<PyResult<Vec<String>>>()?;
+                limit.columns = Some(names);
+            }
+            "add" => limit.add = Some(setting_bool(&value, &at)?),
+            "delete" => limit.delete = Some(setting_bool(&value, &at)?),
+            _ => return Err(invalid(format!("{place}: unknown setting '{name}' (columns, add, delete)"))),
+        }
+    }
+    Ok(limit)
+}
+
 /// How viewers show masked columns' revealed values (spec 7.6.8): a dict of each column's settings by its name.
 fn masks_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<(String, MaskSettings)>> {
     let example = "{'card': {'reveal': 'value', 'seconds': 30}}";
@@ -1616,12 +1640,12 @@ fn access_of(given: &Bound<'_, PyAny>) -> PyResult<Access> {
                 if value.is_instance_of::<PyString>() || value.is_instance_of::<PyBytes>() || value.is_instance_of::<PyDict>() {
                     return Err(a_grant());
                 }
-                for grant in value.try_iter().map_err(|_| a_grant())? {
+                for (n, grant) in value.try_iter().map_err(|_| a_grant())?.enumerate() {
                     let grant = grant?;
                     let grant = grant.cast::<PyDict>().map_err(|_| a_grant())?;
                     let (mut key, mut label) = (None, None);
                     let (mut expires, mut unlock_token) = (None, None);
-                    let (mut rows, mut columns, mut files) = (None, None, None);
+                    let (mut rows, mut columns, mut files, mut edit) = (None, None, None, None);
                     for (member, value) in grant.iter() {
                         let member = member.cast::<PyString>().map_err(|_| a_grant())?.to_cow()?.into_owned();
                         match member.as_str() {
@@ -1639,9 +1663,11 @@ fn access_of(given: &Bound<'_, PyAny>) -> PyResult<Access> {
                                 return Err(PyTypeError::new_err("A grant's files are '*' or a list of file groups: ['template']"))
                             }
                             "files" => files = Some(value),
+                            "edit" if value.is_none() => {}
+                            "edit" => edit = Some(edit_limit_of(&value, &format!("grant {n}: edit"))?),
                             other => {
                                 return Err(invalid(format!(
-                                    "A grant has its key, rows, columns, files, label, expires and unlock_token: '{other}' is not known"
+                                    "A grant has its key, rows, columns, files, label, expires, unlock_token and edit: '{other}' is not known"
                                 )))
                             }
                         }
@@ -1657,6 +1683,7 @@ fn access_of(given: &Bound<'_, PyAny>) -> PyResult<Access> {
                         expires,
                         unlock_token,
                         files: files.map(|files| granted_of(Some(files), false, &files_unfit)).transpose()?,
+                        edit,
                     });
                 }
             }
