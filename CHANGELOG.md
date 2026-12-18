@@ -680,6 +680,12 @@ its releases are under "Python package" headings.
   already did. Found by the conformance suite. No file-format change.
 
 ### Changed
+- **Rust core and Python: an upsert reads only the rows that may have its keys** (#337; TASKS H-49). To find the rows
+  an upserted row replaces, `append` read every row's key; it now reads with a filter of the keys' values, so an index
+  or the chunks' statistics skip the rest, and checks each row found by its whole key as before. Upserting 10 rows
+  into a 1,000,000-row table by an indexed `id` took 59–63 ms and takes 22–25 ms; with a delete filter that reads
+  every row as well, 109–115 ms and now 61–69 ms. A key with a null, a float key, or a key column named `and`, `or`
+  or `not` is still looked for in every row. The same rows are replaced; no file-format change.
 - **Rust core and Python: `chunk_bytes` counts text as the other writers do** (#337; TASKS H-46). Text is counted by
   its UTF-16 units, as the JavaScript and .NET writers count it, where the core counted its UTF-8 bytes: with text
   beyond ASCII the three now end chunks at the same rows (100 rows of accented, Chinese and emoji text with

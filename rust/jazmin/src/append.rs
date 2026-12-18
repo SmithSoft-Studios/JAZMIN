@@ -182,8 +182,10 @@ fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>
     }
     let mut updated = 0;
     if !plan.upsert_keys.is_empty() {
+        // The rows the filter finds are checked by their whole key; without a filter every row's key is.
         let query = Query {
             select: Some(plan.key_names.clone()),
+            filter: plan.candidates.clone(),
             ..Query::default()
         };
         let mut matched: HashSet<&Vec<KeyPart>> = HashSet::new();
@@ -329,6 +331,43 @@ fn place(table: &Table) -> String {
     }
 }
 
+/// A filter that finds every row whose key is one of these rows' keys, and perhaps a few more: each key column in the
+/// values it has among them (spec 9.2, `in`). A filter compares these types by value as a key does (a decimal by its
+/// value, text exactly), so the rows it finds are those to check. `None` when a key has a null, which a filter's
+/// value cannot be, a column of another type (a float, whose NaN no filter finds), or a column named as a filter's
+/// `and`, `or` or `not`, which the filter would take as that.
+fn candidates(columns: &[crate::value::Column], keys: &[usize], rows: &[Vec<Value>]) -> Option<Json> {
+    if rows.is_empty() {
+        return None;
+    }
+    let mut members = Vec::with_capacity(keys.len());
+    for at in keys {
+        let column = &columns[*at];
+        if !matches!(column.column_type, Type::Int | Type::DateTime | Type::String | Type::Decimal | Type::Bool)
+            || matches!(column.name.as_str(), "and" | "or" | "not")
+        {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        let mut values = Vec::new();
+        for row in rows {
+            let value = match &row[*at] {
+                Value::Int(n) => Json::Number(n.to_string()),
+                // As milliseconds, which a filter takes up to the last time a value may have.
+                Value::DateTime(ms) if ms.unsigned_abs() <= crate::value::MAX_DATE_MS.unsigned_abs() => Json::Number(ms.to_string()),
+                Value::String(text) | Value::Decimal(text) => Json::String(text.clone()),
+                Value::Bool(b) => Json::Bool(*b),
+                _ => return None,
+            };
+            if seen.insert(KeyPart::of(&row[*at])) {
+                values.push(value);
+            }
+        }
+        members.push((column.name.clone(), Json::Object(vec![("in".to_owned(), Json::Array(values))])));
+    }
+    Some(Json::Object(members))
+}
+
 /// The rows to add, checked before the file is touched.
 struct Plan {
     insert: Vec<Vec<Value>>,
@@ -337,6 +376,10 @@ struct Plan {
     /// Their keys.
     upsert_keys: HashMap<Vec<KeyPart>, usize>,
     key_names: Vec<String>,
+    /// A filter that finds every row an upserted key may replace, and perhaps a few more (each key column in the
+    /// values it has among the keys), so that an index or the chunks' statistics narrow what is read; `None` when a
+    /// key cannot be written as a filter's value (a null, a float), and every row's key is read.
+    candidates: Option<Json>,
     /// The columns of the sort order, each with how it compares.
     sort: Vec<(usize, Comparison)>,
 }
@@ -390,11 +433,13 @@ impl Plan {
             }
         }
         let sort = table.order_columns()?;
+        let candidates = candidates(columns, &keys, &upsert);
         Ok(Plan {
             insert: append.insert.clone(),
             upsert,
             upsert_keys,
             key_names: append.key_columns.clone(),
+            candidates,
             sort,
         })
     }
@@ -453,6 +498,39 @@ mod tests {
     use super::*;
     use crate::proto::raw_fields;
     use crate::value::Column;
+
+    /// The filter that narrows an upsert's reading looks for each key column's values; a key it cannot write (a null,
+    /// a float, a column named as a filter's operator) leaves it out, and every row is read.
+    #[test]
+    fn the_upsert_filter_names_each_key_value_once_or_is_left_out() {
+        let column = |name: &str, column_type: Type| Column {
+            name: name.into(),
+            column_type,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        };
+        let columns = vec![
+            column("id", Type::Int),
+            column("or", Type::String),
+            column("score", Type::Float),
+            column("code", Type::String),
+        ];
+        let rows = vec![
+            vec![Value::Int(1), Value::String("a".into()), Value::Float(1.0), Value::String("x".into())],
+            vec![Value::Int(2), Value::String("b".into()), Value::Float(2.0), Value::String("x".into())],
+        ];
+        let filter = candidates(&columns, &[0, 3], &rows).unwrap();
+        assert_eq!(filter.to_string(), r#"{"id":{"in":[1,2]},"code":{"in":["x"]}}"#);
+        assert!(candidates(&columns, &[0, 1], &rows).is_none());
+        assert!(candidates(&columns, &[2], &rows).is_none());
+        let mut with_null = rows.clone();
+        with_null[1][3] = Value::Null;
+        assert!(candidates(&columns, &[3], &with_null).is_none());
+        assert!(candidates(&columns, &[0], &[]).is_none());
+    }
 
     /// The table's counts and deleted rows are replaced, not given twice: a reader takes the last of a field given
     /// twice, so only the header shows it.
