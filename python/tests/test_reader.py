@@ -3,6 +3,7 @@
     python -m unittest discover -s tests -v        (in python/, with the package installed)
 """
 
+import gc
 import json
 import os
 import shutil
@@ -400,6 +401,18 @@ class Opening(unittest.TestCase):
             self.assertEqual(few.column("id").to_pylist(), [r["id"] for r in reader.find({"country": "ZA"}, limit=7, reverse=True)])
             none = reader.to_arrow({"id": -1})
             self.assertEqual((none.num_rows, none.column_names), (0, table.column_names))
+        # The table's columns are the core's own buffer, given to pyarrow: it lives as long as the table, after the
+        # reader is closed and gone, and as long as a column or slice of it.
+        reader = jazmin.open(FIXTURES / "js-plain.jzm")
+        expected = [(row["id"], row["name"]) for row in reader.rows()]
+        names = reader.to_arrow(select=["id", "name"]).column("name").slice(100)
+        table = reader.to_arrow(select=["id", "name"])
+        reader.close()
+        del reader
+        gc.collect()
+        table.validate(full=True)
+        self.assertEqual(list(zip(table.column("id").to_pylist(), table.column("name").to_pylist())), expected)
+        self.assertEqual(names.to_pylist(), [name for _, name in expected[100:]])
         with jazmin.open(FIXTURES / "js-nested.jzm") as reader:
             types = {field.name: str(field.type) for field in reader.to_arrow().schema}
             self.assertEqual(types["head"], "struct<city: string, at: struct<lat: double, lng: double>>")

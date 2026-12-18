@@ -903,9 +903,15 @@ impl Reader {
         let pyarrow = py
             .import("pyarrow")
             .map_err(|_| PyImportError::new_err("to_arrow needs pyarrow, which is not installed: pip install jazmin[arrow]"))?;
-        let stream = self.to_arrow_ipc(py, filter, select, offset, limit, reverse)?;
-        // The table's columns are the bytes of the stream themselves: nothing is copied.
-        let reader = pyarrow.getattr("ipc")?.call_method1("open_stream", (stream,))?;
+        let (_file, table) = self.open_table()?;
+        let query = query(filter, select, offset, limit, reverse)?;
+        let stream = py.detach(|| table.arrow(&query)).map_err(raise)?;
+        // pyarrow is given the core's buffer itself, kept alive by the object that owns it: the stream is not copied
+        // into a `bytes`, and the table's columns are that buffer.
+        let (address, size) = (stream.as_ptr() as usize, stream.len());
+        let owner = Bound::new(py, ArrowStream { _bytes: stream })?;
+        let buffer = pyarrow.call_method1("foreign_buffer", (address, size, owner))?;
+        let reader = pyarrow.getattr("ipc")?.call_method1("open_stream", (buffer,))?;
         reader.call_method0("read_all")
     }
 
@@ -1901,6 +1907,12 @@ impl std::io::Write for Output {
     fn flush(&mut self) -> std::io::Result<()> {
         self.file.flush()
     }
+}
+
+/// An Arrow stream the core wrote, owned while a pyarrow buffer over it lives (`pyarrow.foreign_buffer`'s base).
+#[pyclass(frozen, module = "jazmin._core")]
+struct ArrowStream {
+    _bytes: Vec<u8>,
 }
 
 /// The core's writer of a file of one table with no name, or of the tables that were given.
