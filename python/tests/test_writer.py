@@ -832,6 +832,11 @@ class Encrypted(Folder):
         with self.assertRaises(jazmin.JazminValidationError):
             jazmin.Writer(self.path, COLUMNS, password="")
         self.assertEqual(self.path.read_bytes(), before)
+        # A writer that is not refused writes the file anew: nothing of a longer file that was there is left.
+        jazmin.write(self.path, COLUMNS, [row(i) for i in range(2000)])
+        jazmin.write(self.path, COLUMNS, [row(1)])
+        self.assertLess(abs(len(self.path.read_bytes()) - len(before)), 16)  # the time written may take a byte more
+        self.assertEqual(self.read_with(), [row(1)])
         # The rounds are not looked at without a password; None is no key and no password.
         jazmin.write(self.path, COLUMNS, [row(1)], kdf_iterations=1, key=None, password=None)
         self.assertEqual(self.path.read_bytes()[4], 0)
