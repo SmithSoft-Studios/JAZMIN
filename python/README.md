@@ -398,8 +398,10 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   ["clientId"]}, "to": {"table": "clients", "columns": ["clientId"]}}]`, checked against the tables before anything
   is written and kept in the metadata. `Reader.links` reads them back, and `Reader.check_links(limit=10)` checks
   each against the rows the key sees: `missing`, `empty`, `duplicate_targets` and their `examples`.
-- **Not yet:** text orders that ignore case or read numbers,
-  appends; rows straight from a pandas DataFrame or an Arrow table
+- **Text orders** (spec 6.7): a key of `sorted_by` may be `{"column": "name", "nocase": True, "natural": True}`,
+  a string column sorted ignoring case and accents, with the numbers inside it by value, or either. `Reader.sort`
+  reads such an order back (`Reader.sorted_by` keeps its plain leading keys); appends and updates keep it.
+- **Not yet:** appends; rows straight from a pandas DataFrame or an Arrow table
   (numpy values are not Python values, and are refused). A writer is for one thread at a time.
 
 Measured (in Docker on one machine, five runs, a new process each): 200,000 rows of 9 columns, one of each scalar
@@ -447,8 +449,8 @@ done = jazmin.update(
 - The new version is written beside the file, flushed to disk, and takes its place only when complete: if a row
   is refused or anything fails, the file is as it was and nothing is left beside it. Python's lock is released
   while the file is read and written.
-- Not yet: files shared with access keys, files with stored files, document settings or saved shapes, tables with
-  text orders that ignore case or read numbers (each refused, with the file left as it was: TASKS H-48),
+- Not yet: files shared with access keys, files with stored files, document settings or saved shapes (each refused,
+  with the file left as it was: TASKS H-48),
   changes to tables, indexes or the sort order.
 
 Measured (in Docker on one machine, five runs, a new process each): 200,000 rows of 9 columns, with the rows of NA

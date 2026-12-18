@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 use crate::error::{Error, Result};
 use crate::filter::Filter;
 use crate::json::Json;
+use crate::order::Comparison;
 use crate::reader::{OpenOptions, Query, Reader, Table};
 use crate::shape::KeyPart;
 use crate::value::{Type, Value};
-use crate::write_index::sort_order;
 use crate::writer::{Codec, WriteOptions, WriteTable, Writer};
 
 /// The rows of a sorted table whose sort columns `set` changes are held while the table is copied, to be written at
@@ -113,14 +113,6 @@ impl Updating {
         refuse_what_is_not_kept(&reader)?;
         let names: Vec<String> = reader.tables().into_iter().map(str::to_owned).collect();
         let tables = names.iter().map(|name| reader.table(Some(name))).collect::<Result<Vec<Table>>>()?;
-        for table in &tables {
-            if table.has_text_order() {
-                return Err(unsupported(format!(
-                    "{}: its order compares text in other ways (spec 6.7), which the core does not write yet",
-                    table_place(table.name())
-                )));
-            }
-        }
         Ok(Updating {
             path,
             reader,
@@ -194,12 +186,16 @@ fn apply(
     }
     let definitions: Vec<WriteTable> = tables
         .iter()
-        .map(|table| WriteTable {
-            name: table.name().to_owned(),
-            columns: table.columns().to_vec(),
-            indexes: table.indexes(),
-            sorted_by: table.sorted_by().to_vec(),
-            ..WriteTable::default()
+        .map(|table| {
+            let (sorted_by, sort) = table.declared_order();
+            WriteTable {
+                name: table.name().to_owned(),
+                columns: table.columns().to_vec(),
+                indexes: table.indexes(),
+                sorted_by,
+                sort,
+                ..WriteTable::default()
+            }
         })
         .collect();
     // A file of one unnamed table is written as it was; named tables keep their names.
@@ -216,6 +212,7 @@ fn apply(
             let table = definitions.into_iter().next().expect("a file has a table");
             write.indexes = table.indexes;
             write.sorted_by = table.sorted_by;
+            write.sort = table.sort;
             Writer::new(out, table.columns, &write)?
         };
         let mut done = Vec::with_capacity(tables.len());
@@ -320,7 +317,8 @@ struct Plan<'a> {
     set: Vec<(usize, Value)>,
     matches: Option<Filter>,
     deletes: Option<Filter>,
-    sort: Vec<usize>,
+    /// The columns of the sort order, each with how it compares.
+    sort: Vec<(usize, Comparison)>,
     /// `set` changes a sort column: the rows it changes move to their new place.
     moves: bool,
 }
@@ -371,8 +369,8 @@ impl<'a> Plan<'a> {
         }
         let matches = changes.set_where.as_ref().map(|filter| Filter::compile(filter, columns)).transpose()?;
         let deletes = changes.delete.as_ref().map(|filter| Filter::compile(filter, columns)).transpose()?;
-        let sort = table.sorted_by().iter().map(|name| at(name, "sorted_by")).collect::<Result<Vec<usize>>>()?;
-        let moves = set.iter().any(|(column, _)| sort.contains(column));
+        let sort = table.order_columns()?;
+        let moves = set.iter().any(|(column, _)| sort.iter().any(|(at, _)| at == column));
         Ok(Plan {
             changes,
             keys,
@@ -391,7 +389,7 @@ impl<'a> Plan<'a> {
     fn compare(&self, a: &[Value], b: &[Value]) -> Ordering {
         self.sort
             .iter()
-            .map(|at| sort_order(&a[*at], &b[*at]))
+            .map(|(at, comparison)| comparison.compare(&a[*at], &b[*at]))
             .find(|order| order.is_ne())
             .unwrap_or(Ordering::Equal)
     }

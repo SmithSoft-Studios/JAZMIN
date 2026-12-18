@@ -234,6 +234,11 @@ with tempfile.TemporaryDirectory() as folder:
     with jazmin.open(Path(folder) / "indexed.jzm") as indexed:
         print("   indexes:", indexed.indexes, "sorted by", indexed.sorted_by)
         print("   in NA:", indexed.count({"country": "NA"}), "; with 'son 49' in the name:", [row["id"] for row in indexed.find({"name": {"contains": "son 49"}})][:3])
+    # An order of text that ignores case and accents, with the numbers in it by value: a row out of it is refused.
+    files = [("Émile",), ("file1",), ("File2",), ("file10",)]
+    jazmin.write(Path(folder) / "names.jzm", [{"name": "name", "type": "string"}], files, sorted_by=[{"column": "name", "nocase": True, "natural": True}])
+    with jazmin.open(Path(folder) / "names.jzm") as names:
+        print("   in text order:", [row["name"] for row in names], names.sort)
 
     print("17. Update a file in its place: a row inserted, one upserted by its key, one set; the metadata merged")
     done = jazmin.update(Path(folder) / "payments.jzm",

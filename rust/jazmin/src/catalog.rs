@@ -197,8 +197,9 @@ pub(crate) struct TableDef {
     pub deletes: Option<SectionRef>,
     /// The partition column of a table of an access-controlled file (spec 7.6.2).
     pub partition_by: Option<String>,
-    /// The table declares other text orders (`sort`, spec 6.7), which a rewrite must keep.
-    pub text_order: bool,
+    /// The table's order with other text comparisons (`sort`, spec 6.7): all its keys. Empty when its order is
+    /// `sorted_by`'s.
+    pub sort: Vec<crate::SortKey>,
 }
 
 fn read_table(buf: &[u8]) -> Result<TableDef> {
@@ -231,21 +232,18 @@ fn read_table(buf: &[u8]) -> Result<TableDef> {
             11 => t.indexes.push(read_index_ref(v.bytes()?)?),
             12 => t.deletes = Some(read_ref(v.bytes()?)?),
             13 => {
-                // sort: the order with other text comparisons (spec 6.7). Its shape is checked; reading rows in file
-                // order does not use it.
-                t.text_order = true;
+                // sort: a key of the order with other text comparisons (spec 6.7).
+                let mut key = crate::SortKey::new(String::new());
                 read_message(v.bytes()?, |kf, kv| {
                     match kf {
-                        1 => {
-                            kv.text()?;
-                        }
-                        2 | 3 => {
-                            kv.num()?;
-                        }
+                        1 => key.column = kv.text()?,
+                        2 => key.nocase = kv.num()? != 0,
+                        3 => key.natural = kv.num()? != 0,
                         _ => {}
                     }
                     Ok(())
                 })?;
+                t.sort.push(key);
             }
             _ => {}
         }
