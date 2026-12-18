@@ -310,12 +310,13 @@ for (const writer of ['js', 'dotnet', 'rust']) {
   });
 }
 
-// Change files (spec 7.9): each library's, applied to a copy of its document by this library.
-for (const writer of ['js', 'dotnet']) {
+// Change files (spec 7.9): each library's, applied to a copy of its document by this library (the Rust core's made
+// by rust/jazmin/tests/changes.rs on rust-edit-key.jzm).
+for (const writer of ['js', 'dotnet', 'rust']) {
   test(`interop: ${writer}-edit-changes.jzm applies to ${writer}-edit-key.jzm`, (t) => {
     const source = path.join(dir, `${writer}-edit-key.jzm`);
     const change = path.join(dir, `${writer}-edit-changes.jzm`);
-    if (!fs.existsSync(change)) return t.skip(`run the ${writer === 'js' ? 'fixture script' : '.NET tests'} to generate it`);
+    if (!fs.existsSync(change)) return t.skip(`run the ${writer === 'js' ? 'fixture script' : writer === 'rust' ? 'Rust core tests with JAZMIN_WRITE_FIXTURES=1' : '.NET tests'} to generate it`);
     const copy = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-edit-')), 'edit.jzm');
     fs.copyFileSync(source, copy);
     const before = open(copy, { key: keys.key });

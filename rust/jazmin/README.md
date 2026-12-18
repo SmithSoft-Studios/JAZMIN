@@ -508,10 +508,9 @@ writer.add_file_from(&logo, &mut std::fs::File::open("logo.png")?)?;
   };
   ```
 
-  They are checked as the JavaScript writer checks them. Change files themselves are not written or applied by
-  the core yet.
-- Not yet (TASKS H-47): change files, limits per key (`editByKey`, spec 7.9.1), and a page of a file group's
-  own.
+  They are checked as the JavaScript writer checks them. Changes come back as change files ([Change
+  files](#change-files)).
+- Not yet (TASKS H-47): limits per key (`editByKey`, spec 7.9.1), and a page of a file group's own.
 
 **Saved export shapes** (spec 6.8, 10.4): a file may keep export shapes by name, for viewers and tools to offer
 and for `Reader::saved_shape_json` and `saved_shape_xml` to run.
@@ -673,6 +672,46 @@ the JavaScript library taking turns on fresh copies of the same file: 59 to 67 m
 193 ms) with 7.9 to 8.5 MB of memory; the JavaScript library 208 to 281 ms with 156 to 162 MB. Only the new rows
 are written; the existing rows are read for the delete filter and again for the upserted keys (one pass would do:
 TASKS H-49).
+
+## Change files
+
+A document whose package has `edit` takes changes to its rows as **change files** (spec 7.9): `write_changes`
+makes one, as the document's viewer does, and `apply_changes` writes one into the file, as the JavaScript and .NET
+libraries make and apply them.
+
+```rust
+use jazmin::{apply_changes, write_changes, ApplyOptions, Changes, Reader, Value};
+
+let changes = Changes {
+    update: vec![vec![("claim".into(), Value::String("C-1".into())), ("status".into(), Value::String("paid".into()))]],
+    add: vec![new_claim],
+    delete: vec![vec![("claim".into(), Value::String("C-2".into()))]],
+};
+let change = write_changes(&Reader::open_path("claims.jzm")?, &changes, None, None)?;   // bytes, to send
+let done = apply_changes("claims.jzm", &change, &ApplyOptions::default())?;
+// Applied { sender, file_changed, updated, added, deleted, conflicts, refused }
+```
+
+- `write_changes` checks what the sender can: the columns the document lets change, a key in every row, one change
+  per row, rows that are there (or, to add, are not), the values' types. Each row records the values the sender
+  saw. A file with a key or a password gives it, and the change file is sealed with it.
+- `apply_changes` checks every change again against the document's settings as they are now. A change to a row
+  that changed since the sender's copy, an added key that is there and a row that is gone are **held**, as
+  conflicts with the values before, wanted and now; `overwrite` applies them too. A change the document does not
+  allow is **refused**. `dry_run` writes nothing. `file_changed` says the change file was made on another file
+  (informative: a rewrite gives a file a new id). A document with a key takes only change files sealed with it.
+- The changes are appended to the file (spec 11.2): only the changed rows are written.
+
+Not yet (TASKS H-50): files shared with access keys (change files sealed with a key's submission key and checked
+against its grant, spec 7.8), and, in a sorted table, changes to rows that do not sort at its end: they take
+writing the file again, which the core's update does not do yet for a file with document settings (H-48); they are
+refused, and nothing is written. `spec/fixtures/rust-edit-changes.jzm` is the core's change file for
+`rust-edit-key.jzm` (`JAZMIN_WRITE_FIXTURES=1 cargo test --test changes`); the JavaScript and .NET tests apply it.
+
+`cargo run --release --example change_rows -- people.jzm document.jzm` copies a file `write_rows` wrote into a
+document whose rows change, makes a change file (1,000 rows updated, 100 added, 100 deleted) and applies it.
+On a file of 200,000 rows (three runs, Docker on Windows): the change file is made in 30–36 ms and applied in
+71–73 ms, with the process at 14 MB at most; the JavaScript library takes 61–82 ms and 179–196 ms, at 258–280 MB.
 
 ## Arrow
 

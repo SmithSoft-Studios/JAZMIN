@@ -476,6 +476,11 @@ public class InteropTests
     public void AppliesChangeFilesToTheRustCoresDocument() =>
         AssertChangesApply(Path.Combine(Dir, "rust-edit-key.jzm"), Path.Combine(Dir, "js-edit-changes.jzm"), fileChanged: true);
 
+    /// <summary>The Rust core's change file (rust/jazmin, tests/changes.rs), made on rust-edit-key.jzm.</summary>
+    [Fact]
+    public void AppliesChangeFilesWrittenByTheRustCore() =>
+        AssertChangesApply(Path.Combine(Dir, "rust-edit-key.jzm"), Path.Combine(Dir, "rust-edit-changes.jzm"));
+
     [Fact]
     public void WritesChangeFilesForJavaScript()
     {

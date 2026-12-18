@@ -459,7 +459,7 @@ fn sort_order(sort: &[(usize, bool)], a: &Row<'_>, b: &Row<'_>) -> Ordering {
 
 /// One part of a group's key. Values are equal as in filters: decimals by value, −0 as 0. Null is a key of its
 /// own, and so is a float that is not a number.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum KeyPart {
     Null,
     Bool(bool),

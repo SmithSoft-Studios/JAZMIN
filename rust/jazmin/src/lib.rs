@@ -30,6 +30,7 @@ mod append;
 mod arrow;
 mod bytes;
 mod catalog;
+mod changes;
 mod columnar;
 mod crypto;
 mod decimal;
@@ -54,6 +55,7 @@ mod writer;
 
 pub use access::AccessState;
 pub use append::{append, Append, Appended, Appending};
+pub use changes::{apply_changes, write_changes, Applied, ApplyOptions, ChangedColumn, Changes, Conflict, ConflictKind, Refusal};
 pub use error::{Error, Result};
 pub use files::{EmbeddedFile, SavedShape};
 pub use json::Json;
