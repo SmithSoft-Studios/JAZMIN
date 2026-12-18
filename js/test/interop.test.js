@@ -804,8 +804,9 @@ for (const writer of ['js', 'dotnet']) {
 }
 
 // Written with regroup (issue #275): each country's rows together, so a country spans ceil(rows / 64) chunks, where the
-// same rows written as they come make a chunk of nearly every row (js-access.jzm); either library reads the other's.
-for (const writer of ['js', 'dotnet']) {
+// same rows written as they come make a chunk of nearly every row (js-access.jzm); either library reads the other's, and
+// the Rust core's (rust/jazmin, tests/writer.rs). Each key's view, rows in the regrouped order, is checked above.
+for (const writer of ['js', 'dotnet', 'rust']) {
   test(`interop: ${writer}-regrouped-access.jzm keeps each partition in as few chunks as its rows need`, () => {
     const reader = open(path.join(dir, `${writer}-regrouped-access.jzm`), { key: keys.key });
     try {

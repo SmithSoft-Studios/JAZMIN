@@ -402,11 +402,13 @@ group('shared', 'layouts', 'Access-controlled files in the other layouts: rows r
   const owner = { key: KEY };
   const bob = { key: BOB };
   const sally = { key: SALLY };
-  add('regrouped-owner-ids', ['7.6.2'], both('regrouped-access'), { op: 'rows', select: ['id'] }, { open: owner });
-  add('regrouped-owner-find', ['7.6.5', '8.1'], both('regrouped-access'), ids({ country: 'NA', score: { gt: 60 } }), { open: owner });
-  add('regrouped-bob-ids', ['7.6.6'], both('regrouped-access'), { op: 'rows', select: ['id'] }, { open: bob });
-  add('regrouped-sally-count', ['7.6.6'], both('regrouped-access'), { op: 'count' }, { open: sally });
-  add('regrouped-verify', ['7.6.4'], both('regrouped-access'), { op: 'verify' }, { open: owner });
+  // rust-regrouped-access.jzm is written by the Rust core (rust/jazmin, tests/writer.rs) from the same rows: the same order.
+  const regrouped = [...both('regrouped-access'), 'rust-regrouped-access.jzm'];
+  add('regrouped-owner-ids', ['7.6.2'], regrouped, { op: 'rows', select: ['id'] }, { open: owner });
+  add('regrouped-owner-find', ['7.6.5', '8.1'], regrouped, ids({ country: 'NA', score: { gt: 60 } }), { open: owner });
+  add('regrouped-bob-ids', ['7.6.6'], regrouped, { op: 'rows', select: ['id'] }, { open: bob });
+  add('regrouped-sally-count', ['7.6.6'], regrouped, { op: 'count' }, { open: sally });
+  add('regrouped-verify', ['7.6.4'], regrouped, { op: 'verify' }, { open: owner });
   add('appended-owner-rows', ['7.6.6', '11.2'], both('appended-access'), { op: 'rows' }, { open: owner, rows: 'appended' });
   add('appended-owner-find', ['7.6.5', '11.2'], both('appended-access'), ids({ id: { gte: 395, lt: 405 } }), { open: owner });
   add('appended-bob-ids', ['7.6.6', '11.2'], both('appended-access'), { op: 'rows', select: ['id'] }, { open: bob });

@@ -314,7 +314,10 @@ let mut writer = Writer::new(file, columns, &options)?;
 A row belongs to the partition named by its value in the `partition_by` column (a string or an int column; a
 null is the partition with the empty name), and a table with no such column is one partition, `*`. A chunk holds
 rows of one partition, so **give the rows partition by partition**: each time the partition changes the writer
-ends the chunk, and rows that come mixed make a chunk for every few rows. Columns in no named group are the
+ends the chunk, and rows that come mixed make a chunk for every few rows; or set `WriteOptions::regroup`, which holds
+rows back by partition and stores each partition's rows together, in the order the JavaScript and .NET writers keep
+(200,000 rows in 100 partitions given mixed: 0.27 s, 30 MB and a file of 1.0 MB, against 5.4 s, 120 MB and 25 MB,
+through Python). Columns in no named group are the
 default group `*`. A grant names partitions and column groups, or takes all of either; a partition that is named
 and has no rows in the file gives nothing. With `Writer::with_tables` each `WriteTable` has its own
 `partition_by` and `column_groups`, and the names are the file's: a grant of `ZA` is of `ZA` in every table.

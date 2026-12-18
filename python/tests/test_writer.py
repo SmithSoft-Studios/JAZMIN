@@ -886,6 +886,22 @@ class Shared(Folder):
         with jazmin.open(self.JS, key=self.KEYS["key"], access_state=False) as source:
             return source.columns, list(source), source.metadata
 
+    def test_rows_that_come_mixed_are_regrouped_as_the_other_libraries_regroup_them(self):
+        columns, rows, metadata = self.dataset()
+        jazmin.write(self.path, columns, rows, chunk_rows=64, metadata=metadata, key=self.KEYS["key"], access=self.access(), regroup=True)
+        theirs = FIXTURES / "js-regrouped-access.jzm"
+        for name in ["key", "bob", "sally"]:
+            self.assertEqual(self.seen(self.path, self.KEYS[name]), self.seen(theirs, self.KEYS[name]), name)
+        _, stored = self.seen(self.path, self.KEYS["key"])
+        self.assertNotEqual(stored, rows, "stored grouped, not as they came")
+        self.assertEqual(sorted(stored, key=lambda row: row["id"]), sorted(rows, key=lambda row: row["id"]))
+        # Only where it changes something, and keeps the order.
+        with self.assertRaisesRegex(jazmin.JazminValidationError, "regroup applies to access-controlled files with partition_by"):
+            jazmin.write(self.folder / "plain.jzm", columns, rows, regroup=True)
+        with self.assertRaisesRegex(jazmin.JazminValidationError, r"regroup would break the sort order \[id\]"):
+            jazmin.write(self.folder / "sorted.jzm", columns, rows, sorted_by=["id"], key=self.KEYS["key"], access=self.access(), regroup=True)
+        self.assertFalse((self.folder / "sorted.jzm").exists())
+
     def test_each_key_reads_what_it_was_granted(self):
         columns, rows, metadata = self.dataset()
         written = jazmin.write(self.path, columns, rows, chunk_rows=64, metadata=metadata, key=self.KEYS["key"], access=self.access(), indexes=[("id", "sorted"), ("name", "trigram")])

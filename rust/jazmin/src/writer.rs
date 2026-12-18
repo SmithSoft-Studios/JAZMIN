@@ -116,6 +116,14 @@ pub struct WriteOptions {
     /// granted here opens the partitions and the column groups of its grant, and nothing else. `None`: a file that
     /// whoever has its key or password reads whole.
     pub access: Option<Access>,
+    /// In a shared file whose rows come with their partitions mixed: the rows are stored grouped by partition, so
+    /// that chunks stay full instead of ending at nearly every row (a chunk holds one partition's rows). The file then
+    /// keeps them in another order than they came in, the order the JavaScript and .NET libraries' `regroup` keeps:
+    /// rows are held back by partition, and a partition's are written once they fill a chunk; when 65,536 rows, or
+    /// about 16 MiB, are held, the partitions holding the most are written until half of that is held; the rest at
+    /// the end of the table, the partition held first first. A table with a sort order must have none, or one that
+    /// starts with its partition column (its rows are grouped already).
+    pub regroup: bool,
 }
 
 /// A file to store in the file (spec 6.8), for [`Writer::add_file`]: where it is in the file, and what it is.
@@ -1168,6 +1176,7 @@ impl Default for WriteOptions {
             sorted_by: Vec::new(),
             sort: Vec::new(),
             access: None,
+            regroup: false,
         }
     }
 }
@@ -1194,6 +1203,7 @@ impl std::fmt::Debug for WriteOptions {
             .field("sorted_by", &self.sorted_by)
             .field("sort", &self.sort)
             .field("access", &self.access)
+            .field("regroup", &self.regroup)
             .finish()
     }
 }
@@ -1755,6 +1765,59 @@ pub struct Writer<W: Write> {
     appended: Option<(Option<SectionRef>, Vec<Vec<u8>>)>,
     /// What an append to a shared file wrote of each partition: its id and its new directory segment.
     appended_partitions: Vec<([u8; keys::PARTITION_ID_SIZE], SectionRef)>,
+    /// `WriteOptions::regroup`: the rows held back, in a table whose rows are regrouped; `None` in any other.
+    held: Option<Held>,
+    /// `WriteOptions::regroup`: the most rows and estimated bytes held back before partitions are written out.
+    regroup_limits: (usize, usize),
+}
+
+/// `WriteOptions::regroup`: the most rows, and estimated bytes (as `estimate` counts them), held back before the
+/// partitions holding the most are written out: the JavaScript and .NET libraries' limits, so that all three keep the
+/// same order (js/src/writer.js gives how they were chosen).
+const REGROUP_ROWS: usize = 65_536;
+const REGROUP_BYTES: usize = 16 * 1024 * 1024;
+
+/// The rows a regrouped table holds back, by partition, in the order each partition was first held. A partition
+/// written out leaves an empty place, which is taken out when the places are mostly empty.
+#[derive(Default)]
+struct Held {
+    partitions: Vec<Option<HeldPartition>>,
+    /// Where each partition held is in `partitions`, by its name.
+    places: HashMap<String, usize>,
+    rows: usize,
+    bytes: usize,
+}
+
+struct HeldPartition {
+    name: String,
+    rows: Vec<Vec<Value>>,
+    bytes: usize,
+}
+
+/// The name of a partition (spec 7.6.2): the text, an int as its digits, the empty text for null.
+fn partition_name(value: &Value) -> String {
+    match value {
+        Value::String(name) => name.clone(),
+        Value::Int(number) => number.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// About the bytes a value takes, as the JavaScript and .NET writers count them for `regroup`: text by its UTF-16
+/// units, as their strings have them, so that all three hold back and write out the same rows. (`Buffer::add` counts
+/// text by its UTF-8 bytes for `chunk_bytes`: the same for ASCII.)
+fn estimate(value: &Value) -> usize {
+    match value {
+        Value::Null => 0,
+        Value::List(items) => 1 + items.iter().map(estimate).sum::<usize>(),
+        Value::Object(values) => values.iter().map(estimate).sum(),
+        Value::Bool(_) => 1,
+        Value::Int(_) | Value::DateTime(_) => 5,
+        Value::Float(_) => 8,
+        Value::String(text) | Value::Decimal(text) => text.encode_utf16().count() + 1,
+        Value::Json(json) => json.to_string().encode_utf16().count() + 1,
+        Value::Binary(bytes) => bytes.len() + 2,
+    }
 }
 
 /// The file an append continues (spec 11.2), and where in it the new sections go on from: the reader that opened it
@@ -2873,6 +2936,28 @@ impl<W: Write> Writer<W> {
         } else {
             None
         };
+        if options.regroup {
+            // Rows stored a partition at a time: a sort order must start with the partition column (rows already
+            // grouped).
+            if !tables.iter().any(|table| table.partition_by.is_some()) {
+                return Err(invalid("regroup applies to access-controlled files with partition_by"));
+            }
+            for table in &tables {
+                let (Some(partition), order) = (&table.partition_by, order_of(table)) else {
+                    continue;
+                };
+                if order.first().is_some_and(|first| first.column != *partition) {
+                    return Err(in_table(
+                        table,
+                        invalid(format!(
+                            "regroup would break the sort order [{}]: it needs no sorted_by, or one that starts with the \
+                             partition column '{partition}' (then rows are already grouped)",
+                            describe(&order)
+                        )),
+                    ));
+                }
+            }
+        }
         let mut writer = Writer {
             out,
             position: 0,
@@ -2903,6 +2988,8 @@ impl<W: Write> Writer<W> {
             continued: None,
             appended: None,
             appended_partitions: Vec::new(),
+            held: None,
+            regroup_limits: (REGROUP_ROWS, REGROUP_BYTES),
         };
         writer.begin_table(0)?;
         Ok((writer, preamble))
@@ -2914,6 +3001,9 @@ impl<W: Write> Writer<W> {
         let layout = layout(&self.tables[index], self.shared.is_some(), &sort_columns)?;
         self.groups = layout.groups;
         self.partition_column = layout.partition;
+        // Rows are held back by partition unless they come sorted by the partition column (then already grouped).
+        let regroup = self.options.regroup && layout.partition.is_some() && sort_columns.is_empty();
+        self.held = regroup.then(Held::default);
         let columns = self.tables[index].columns.clone();
         self.buffers = columns.iter().map(Buffer::new).collect();
         self.log = columns
@@ -2966,9 +3056,9 @@ impl<W: Write> Writer<W> {
         &self.columns
     }
 
-    /// The rows written so far to the table rows go to.
+    /// The rows written so far to the table rows go to, with `regroup` the rows held back included.
     pub fn row_count(&self) -> u64 {
-        self.rows
+        self.rows + self.held.as_ref().map_or(0, |held| held.rows as u64)
     }
 
     fn put(&mut self, bytes: &[u8]) -> Result<()> {
@@ -3432,6 +3522,103 @@ impl<W: Write> Writer<W> {
             self.last_sorted.clear();
             self.last_sorted.extend(self.sort_columns.iter().map(|(at, _)| row[*at].clone()));
         }
+        if self.held.is_some() {
+            return self.hold(row);
+        }
+        self.add_row(row)
+    }
+
+    /// `WriteOptions::regroup`: holds a row with its partition's. A partition's rows are written once they fill a
+    /// chunk; when the rows held reach a limit, the partitions holding the most are written until half of it is held.
+    fn hold(&mut self, row: Vec<Value>) -> Result<()> {
+        self.compact_held();
+        let name = partition_name(self.partition_column.map_or(&Value::Null, |at| &row[at]));
+        let bytes: usize = row.iter().map(estimate).sum();
+        let held = self.held.as_mut().expect("a regrouped table");
+        let place = match held.places.get(&name) {
+            Some(place) => *place,
+            None => {
+                held.partitions.push(Some(HeldPartition {
+                    name: name.clone(),
+                    rows: Vec::new(),
+                    bytes: 0,
+                }));
+                held.places.insert(name, held.partitions.len() - 1);
+                held.partitions.len() - 1
+            }
+        };
+        let partition = held.partitions[place].as_mut().expect("a partition held");
+        partition.rows.push(row);
+        partition.bytes += bytes;
+        held.rows += 1;
+        held.bytes += bytes;
+        if partition.rows.len() >= self.options.chunk_rows || partition.bytes >= self.options.chunk_bytes {
+            return self.write_held(place);
+        }
+        let (most_rows, most_bytes) = self.regroup_limits;
+        if held.rows >= most_rows || held.bytes >= most_bytes {
+            // The partitions holding the most first; of those holding as many, the first held first.
+            let mut most: Vec<(usize, usize)> = held
+                .partitions
+                .iter()
+                .enumerate()
+                .filter_map(|(place, p)| p.as_ref().map(|p| (place, p.rows.len())))
+                .collect();
+            most.sort_by_key(|place| std::cmp::Reverse(place.1));
+            for (place, _) in most {
+                let held = self.held.as_ref().expect("a regrouped table");
+                if held.rows <= most_rows / 2 && held.bytes <= most_bytes / 2 {
+                    break;
+                }
+                self.write_held(place)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the rows a partition holds, and lets it go.
+    fn write_held(&mut self, place: usize) -> Result<()> {
+        let held = self.held.as_mut().expect("a regrouped table");
+        let partition = held.partitions[place].take().expect("a partition held");
+        held.places.remove(&partition.name);
+        held.rows -= partition.rows.len();
+        held.bytes -= partition.bytes;
+        for row in partition.rows {
+            self.add_row(row)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the places of the partitions written out away, once they are most of them: before a row is held, so that
+    /// there are never many more places than partitions held.
+    fn compact_held(&mut self) {
+        let Some(held) = self.held.as_mut() else { return };
+        if held.partitions.len() < 64 || held.places.len() * 2 > held.partitions.len() {
+            return;
+        }
+        held.partitions.retain(Option::is_some);
+        for (place, partition) in held.partitions.iter().enumerate() {
+            held.places.insert(partition.as_ref().expect("kept").name.clone(), place);
+        }
+    }
+
+    /// Writes the rows of every partition held, the first held first: at the end of the table.
+    fn write_all_held(&mut self) -> Result<()> {
+        let Some(held) = self.held.as_mut() else { return Ok(()) };
+        let partitions = std::mem::take(&mut held.partitions);
+        held.places.clear();
+        held.rows = 0;
+        held.bytes = 0;
+        for partition in partitions.into_iter().flatten() {
+            for row in partition.rows {
+                self.add_row(row)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds a row that was checked to the chunk being gathered, and ends the chunk when it is full.
+    fn add_row(&mut self, row: Vec<Value>) -> Result<()> {
         if self.shared.is_some() {
             // A chunk holds rows of one partition only (spec 7.6.2), so that a key is given whole chunks: a row of
             // another partition than the chunk's ends the chunk.
@@ -3532,6 +3719,8 @@ impl<W: Write> Writer<W> {
     /// Ends the table rows go to: its last chunk, its indexes, its chunks' statistics and directory. What the
     /// header says of it is kept for when the file is finished.
     fn end_table(&mut self) -> Result<()> {
+        self.write_all_held()?;
+        self.held = None;
         self.end_chunk()?;
 
         // The indexes (spec 8). A sorted index: its pages, the rows of its null cells, then its directory, which
@@ -4553,6 +4742,140 @@ fn type_id(column_type: Type) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `regroup`'s order, as js/src/writer.js makes it: rows held by partition, a partition written once it holds
+    /// `chunk_rows` rows or `chunk_bytes`; at a limit, the partitions holding the most (the first held first of
+    /// those holding as many) until half of it is held; the rest at the end, the first held first.
+    fn regrouped_order(rows: &[(i64, String, usize)], chunk_rows: usize, chunk_bytes: usize, limits: (usize, usize)) -> Vec<i64> {
+        let mut held: Vec<(String, Vec<i64>, usize)> = Vec::new();
+        let (mut held_rows, mut held_bytes, mut out) = (0, 0, Vec::new());
+        for (id, partition, bytes) in rows {
+            let place = held.iter().position(|(name, ..)| name == partition).unwrap_or_else(|| {
+                held.push((partition.clone(), Vec::new(), 0));
+                held.len() - 1
+            });
+            held[place].1.push(*id);
+            held[place].2 += bytes;
+            held_rows += 1;
+            held_bytes += bytes;
+            if held[place].1.len() >= chunk_rows || held[place].2 >= chunk_bytes {
+                let (_, ids, bytes) = held.remove(place);
+                held_rows -= ids.len();
+                held_bytes -= bytes;
+                out.extend(ids);
+            } else if held_rows >= limits.0 || held_bytes >= limits.1 {
+                let mut most: Vec<String> = held.iter().map(|(name, ..)| name.clone()).collect();
+                most.sort_by_key(|name| std::cmp::Reverse(held.iter().find(|(n, ..)| n == name).unwrap().1.len()));
+                for name in most {
+                    if held_rows <= limits.0 / 2 && held_bytes <= limits.1 / 2 {
+                        break;
+                    }
+                    let place = held.iter().position(|(n, ..)| *n == name).unwrap();
+                    let (_, ids, bytes) = held.remove(place);
+                    held_rows -= ids.len();
+                    held_bytes -= bytes;
+                    out.extend(ids);
+                }
+            }
+        }
+        out.extend(held.into_iter().flat_map(|(_, ids, _)| ids));
+        out
+    }
+
+    /// `regroup` with small limits: the rows held stay below them, every row is written, and in the order the
+    /// JavaScript and .NET libraries keep (`regrouped_order`).
+    #[test]
+    fn regroup_holds_rows_within_its_limits_in_the_order_of_the_other_libraries() {
+        let owner = crate::generate_key().unwrap();
+        let holder = crate::generate_access_key(&owner).unwrap();
+        let column = |name: &str, column_type: Type| Column {
+            name: name.into(),
+            column_type,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        };
+        let columns = vec![column("id", Type::Int), column("city", Type::String), column("note", Type::String)];
+        // 3,000 rows of 12 cities in an order that is not grouped; every 7th row's note is long, of letters that take
+        // two UTF-8 bytes and one UTF-16 unit each.
+        let mut seed: u32 = 7;
+        let rows: Vec<Vec<Value>> = (0..3000)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+                let note = if i % 7 == 0 { "é".repeat(300) } else { format!("note {i}") };
+                vec![Value::Int(i), Value::String(format!("Città {}", (seed >> 16) % 12)), Value::String(note)]
+            })
+            .collect();
+        let settings = [
+            (64, 1 << 20, (100, usize::MAX)),
+            (64, 1 << 20, (usize::MAX, 6_000)),
+            (4096, 1 << 20, (REGROUP_ROWS, REGROUP_BYTES)),
+            (5, 1 << 20, (40, 900)),
+            (4096, 2_000, (REGROUP_ROWS, REGROUP_BYTES)), // partitions full by their bytes
+        ];
+        for (chunk_rows, chunk_bytes, limits) in settings {
+            let options = WriteOptions {
+                chunk_rows,
+                chunk_bytes,
+                key: Some(owner.clone()),
+                regroup: true,
+                access: Some(Access {
+                    partition_by: Some("city".into()),
+                    grants: vec![Grant {
+                        key: holder.clone(),
+                        ..Grant::default()
+                    }],
+                    ..Access::default()
+                }),
+                ..WriteOptions::default()
+            };
+            let mut writer = Writer::new(Vec::new(), columns.clone(), &options).unwrap();
+            writer.regroup_limits = limits;
+            for (given, row) in rows.iter().enumerate() {
+                writer.write_row(row.clone()).unwrap();
+                let held = writer.held.as_ref().unwrap();
+                assert!(
+                    held.rows < limits.0 && held.bytes < limits.1,
+                    "{limits:?}: {} rows, {} bytes",
+                    held.rows,
+                    held.bytes
+                );
+                assert!(
+                    held.partitions.len() <= 65.max(2 * held.places.len() + 1),
+                    "{chunk_rows} {limits:?}: {} places, {} held",
+                    held.partitions.len(),
+                    held.places.len()
+                );
+                assert!(held.partitions.iter().flatten().all(|p| p.rows.len() < chunk_rows && p.bytes < chunk_bytes));
+                assert_eq!(writer.row_count(), given as u64 + 1, "rows given, those held included");
+            }
+            let bytes = writer.finish().unwrap();
+            let reader = crate::Reader::open_with(bytes, &crate::OpenOptions::key(owner.clone())).unwrap();
+            let stored: Vec<i64> = reader
+                .table(None)
+                .unwrap()
+                .rows(&crate::Query::default())
+                .unwrap()
+                .rows
+                .iter()
+                .map(|row| match row[0] {
+                    Value::Int(id) => id,
+                    _ => panic!("an id"),
+                })
+                .collect();
+            let given: Vec<(i64, String, usize)> = rows
+                .iter()
+                .map(|row| match (&row[0], &row[1], &row[2]) {
+                    // An int counts 5; text its UTF-16 units and 1, as js/src/writer.js estimateSize counts them.
+                    (Value::Int(id), Value::String(city), Value::String(note)) => (*id, city.clone(), 5 + city.chars().count() + 1 + note.chars().count() + 1),
+                    _ => panic!("a row"),
+                })
+                .collect();
+            assert_eq!(stored, regrouped_order(&given, chunk_rows, chunk_bytes, limits), "{chunk_rows} {limits:?}");
+        }
+    }
 
     /// With limits per key the document's settings are stored as `editByKey`, else as `edit` (spec 7.9.1); a limit is
     /// JSON with the members it gives, in their order.

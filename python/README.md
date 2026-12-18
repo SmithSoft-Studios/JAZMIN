@@ -267,7 +267,9 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   `partition_by` names a `string` or `int` column; a partition is named by the value as text. A grant's `rows`
   is `"*"` (or left out) for every partition, or a list of them; its `columns` is `"*"` (or left out) for every
   column group, or a list of their names, where `"*"` in the list is the columns in no group. Give the rows a
-  partition at a time: a chunk holds rows of one partition, so each change of partition starts a chunk. With
+  partition at a time: a chunk holds rows of one partition, so each change of partition starts a chunk; or give
+  `regroup=True`, which stores each partition's rows together in the order the other libraries keep (200,000 rows
+  in 100 partitions given mixed: 0.27 s, 30 MB and a file of 1.0 MB, against 5.4 s, 120 MB and 25 MB). With
   `tables`, each table has its own `partition_by` and `column_groups`, and `access` has the grants. A key of
   another owner, a column in two groups, a group a grant names that no table has, and `access` with a password
   or without a key are refused before a file is made.

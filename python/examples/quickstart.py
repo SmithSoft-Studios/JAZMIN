@@ -208,6 +208,12 @@ with tempfile.TemporaryDirectory() as folder:
     # access_state=False keeps no record of the key's use: by default a key that expires leaves one in your own folder.
     with jazmin.open(Path(folder) / "shared.jzm", key=sipho, unlock_token=token, access_state=False) as his:
         print("   shared: Sipho's online key, with its token, reads", len(list(his)), "row")
+    # Rows that come with their partitions mixed, as they happened: regroup=True stores each partition's rows together,
+    # so that a chunk is not ended at nearly every row (each partition's rows in the order given).
+    happened = [{"id": i, "name": ["Thandi", "Sipho"][i % 2], "paid": Decimal(i)} for i in range(1, 7)]
+    jazmin.write(Path(folder) / "grouped.jzm", columns[:3], happened, key=owner, access={"partition_by": "name", "grants": [{"key": thandi, "rows": ["Thandi"]}]}, regroup=True)
+    with jazmin.open(Path(folder) / "grouped.jzm", key=owner) as grouped:
+        print("   regrouped: stored as", [(row["id"], row["name"]) for row in grouped])
     # A stored file behind a lock, and a column masked under the same lock: Thandi's key sees "paid" as "••••50"
     # until the lock is opened (a password here; an unlock token from jazmin.generate_file_unlock_token() also works).
     locks = [{"id": "money", "password": "a long passphrase of yours"}]

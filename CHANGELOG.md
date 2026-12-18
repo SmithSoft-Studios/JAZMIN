@@ -7,6 +7,12 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Added
+- **Rust core and Python: `regroup`** (#337; TASKS H-46). In a file shared with access keys whose rows come with
+  their partitions mixed, `WriteOptions::regroup` (Python `regroup=True`) stores each partition's rows together, in
+  the order the JavaScript and .NET libraries' `regroup` keeps: rows held back by partition, at most 65,536 rows or
+  about 16 MB. 200,000 rows in 100 partitions given mixed: 0.27 s, 30 MB and a file of 1.0 MB, against 5.4 s, 120 MB
+  and 25 MB without it. New fixture `rust-regrouped-access.jzm`, which the JavaScript and .NET tests and the
+  conformance suite read.
 - **Rust core and Python: publisher signatures are verified** (#337; spec 6.9). `verify_publisher` (Rust:
   `jazmin::verify_publisher`, `verify_publisher_source`; Python: `jazmin.verify_publisher`, from a path or bytes)
   checks a file's publisher signature as the JavaScript and .NET libraries' `verifyPublisher` do, and gives the same
