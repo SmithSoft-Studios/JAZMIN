@@ -166,6 +166,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # The conformance suite's write level: each library writes the cases into its own folder here, and the
+      # JavaScript and .NET libraries read every folder (spec/conformance/README.md, "Writing").
+      - name: A folder for the files the write level's cases are written to
+        run: echo "JAZMIN_WRITTEN=$RUNNER_TEMP/written" >> "$GITHUB_ENV"
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
@@ -186,6 +190,7 @@ jobs:
         run: |
           cargo test --locked --test writer --test append --test links --test text_orders
           cargo test --locked --test changes
+          cargo test --locked --test conformance the_write_level
       - name: Each of them was written in this run
         run: |
           git status --porcelain -- spec/fixtures
@@ -194,7 +199,7 @@ jobs:
         working-directory: js
         run: |
           npm ci
-          node --test test/interop.test.js test/conformance.test.js test/links.test.js test/sort-orders.test.js
+          node --test test/interop.test.js test/conformance.test.js test/conformance-write.test.js test/links.test.js test/sort-orders.test.js
       - name: The .NET library reads them (interop tests and the conformance suite)
         working-directory: dotnet
         run: dotnet test --configuration Release --filter "FullyQualifiedName~InteropTests|FullyQualifiedName~Conformance|FullyQualifiedName~LinksTests|FullyQualifiedName~SortOrderTests"

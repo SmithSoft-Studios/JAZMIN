@@ -191,6 +191,11 @@ compared byte for byte. A `write` case gives the rows and options; the implement
 **JavaScript and .NET libraries read it** in CI, check it whole (`verify`), and compare its rows with the case. This
 is what the two libraries already do for each other.
 
+Built (2026-12-18): the level `write` (spec/conformance/README.md, "Writing"). A case's checks are reads in the
+other levels' form, so every reader already runs them; the JavaScript library writes the expected results. The
+JavaScript, .NET, core and Python tests each write every case and read it back, and in CI the JavaScript and .NET
+libraries read what the core wrote.
+
 ### Where expected results come from
 
 An expected result enters the suite only when **the JavaScript and .NET libraries each produce it on their own**.

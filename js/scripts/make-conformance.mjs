@@ -7,9 +7,10 @@
 //   node scripts/make-conformance.mjs --check   fail if a file would change (CI)
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { JazminKey, listFileUnlockTokens, listUnlockTokens } from '../src/index.js';
-import { FIXTURES, SUITE, run } from '../test/conformance-helpers.js';
+import { FIXTURES, SUITE, resolve, run, writeCase, writtenName } from '../test/conformance-helpers.js';
 
 const check = process.argv.includes('--check');
 const read = (file) => JSON.parse(fs.readFileSync(path.join(FIXTURES, file), 'utf8'));
@@ -1007,6 +1008,65 @@ group('signed', 'roots', 'The roots a reader trusts decide between certified and
   roots('identifiers-under-another-arc', 'signed-plain', ['test-root'], { held: { arc: '2.999.2' } });
 });
 
+// ---- level: write (each implementation writes the case; then every library reads what each wrote) ----
+
+const writeGroups = [];
+/** A group of `write` cases: each gives what to write and the reads that check it, or is refused (`'refused'`). */
+function writeGroup(name, about, build) {
+  const cases = [];
+  build((id, spec, given, checks) => cases.push({ id: `write/${name}/${id}`, spec, write: given, checks }));
+  writeGroups.push({ level: 'write', name, about, cases });
+}
+
+const DATASET = { columns: { $ref: 'fixtures/dataset.json#/columns' }, rows: { $ref: 'fixtures/dataset.json#/rows' } };
+const DATASET_META = { $ref: 'fixtures/dataset.json#/metadata' };
+const COUNTRY_COLUMNS = [{ name: 'country', type: 'string', nullable: false }, { name: 'people', type: 'int' }, { name: 'firstId', type: 'int' }];
+const COUNTRY_ROWS = [['BW', '100', '2'], ["Côte d’Ivoire", '100', '4'], ['NA', '100', '1'], ['ZA', '99', '5'], ['ZW', '100', '3']]
+  .map(([country, people, firstId]) => ({ country, people, firstId }));
+const reading = (action, table) => ({ ...(table === undefined ? {} : { table }), do: action });
+const READ_BACK = [reading({ op: 'describe' }), reading({ op: 'rows' }), reading({ op: 'verify' })];
+
+writeGroup('basics', 'A table of every type: the fixtures\' dataset (500 rows, nulls, an int beyond 2^53, decimals, binary, json), written with its indexes and metadata, in chunks of the writer\'s size and in small ones without compression, and with no rows.', (add) => {
+  add('every-type', ['5.1', '5.3', '6.1', '6.2', '6.4', '8'], { ...DATASET, metadata: DATASET_META }, [
+    ...READ_BACK, reading({ op: 'count' }), reading({ op: 'get', row: 499 }),
+    reading(ids({ country: 'ZA', score: { gte: 50 } })), reading(ids({ name: { contains: 'son 49' } })), reading(ids({ joined: { gte: '2015-05-01T00:00:00.000Z' } }, { limit: 3 })),
+  ]);
+  add('small-chunks', ['4.3', '6.3', '6.4'], { ...DATASET, chunkRows: 7, codec: 'none' }, [
+    ...READ_BACK, reading({ op: 'get', row: 250 }), reading({ op: 'rows', reverse: true, limit: 3, select: ['id'] }), reading(ids({ id: { in: ['6', '7', '497'] } })),
+  ]);
+  add('no-rows', ['6.1', '6.3'], { columns: DATASET.columns, rows: [] }, [...READ_BACK, reading({ op: 'count' })]);
+});
+
+writeGroup('nested', 'Lists and objects to any depth (spec 5.4): the rows of the nested fixture, written again.', (add) => {
+  add('lists-and-objects', ['5.4', '12'], { columns: { $ref: 'fixtures/nested.json#/columns' }, rows: { $ref: 'conformance/rows/nested.json' }, chunkRows: 40 }, [
+    ...READ_BACK, reading({ op: 'get', row: 37 }), reading({ op: 'rows', select: ['head', 'grid'], offset: 20, limit: 4 }),
+  ]);
+  add('decimals', ['5.1', '5.2'], { columns: { $ref: 'fixtures/decimals.json#/columns' }, rows: { $ref: 'conformance/rows/decimals.json' } }, READ_BACK);
+});
+
+writeGroup('order', 'A declared order (spec 6.7): plain, and with text compared ignoring case and accents and with the numbers inside it by value; nulls first. A row out of the order is refused.', (add) => {
+  add('sorted-by', ['6.7'], { columns: COUNTRY_COLUMNS, rows: COUNTRY_ROWS, sortedBy: ['country'] }, [...READ_BACK, reading({ op: 'find', filter: { country: 'NA' } })]);
+  const names = ['Émile', 'file1', 'File2', 'file10', 'FILE20', 'item 3', 'Item 20', 'ítem 100', 'Zoë'];
+  add('text-order', ['6.7'], { columns: [{ name: 'name', type: 'string' }], rows: [{ name: null }, ...names.map((name) => ({ name }))], sortedBy: [{ column: 'name', nocase: true, natural: true }], chunkRows: 3 }, READ_BACK);
+  add('plain-key-then-text', ['6.7'], { columns: [{ name: 'region', type: 'string' }, { name: 'name', type: 'string' }], rows: ['A', 'B'].flatMap((region) => ['x1', 'X2', 'x10'].map((name) => ({ region, name }))), sortedBy: ['region', { column: 'name', natural: true, nocase: true }] }, [...READ_BACK, reading({ op: 'find', filter: { region: 'B' } })]);
+  add('out-of-order', ['6.7'], { columns: COUNTRY_COLUMNS, rows: [...COUNTRY_ROWS].reverse(), sortedBy: ['country'] }, 'refused');
+  add('out-of-text-order', ['6.7'], { columns: [{ name: 'name', type: 'string' }], rows: [{ name: 'file10' }, { name: 'File2' }], sortedBy: [{ column: 'name', nocase: true, natural: true }] }, 'refused');
+});
+
+writeGroup('tables', 'Several tables in one file (spec 6.2), each with its own columns, indexes and order; the metadata is the file\'s.', (add) => {
+  add('two-tables', ['6.2', '6.7'], { tables: [{ name: 'people', ...DATASET }, { name: 'countries', columns: COUNTRY_COLUMNS, rows: COUNTRY_ROWS, sortedBy: ['country'] }], metadata: DATASET_META }, [
+    reading({ op: 'describe' }, 'people'), reading({ op: 'describe' }, 'countries'), reading({ op: 'rows' }, 'countries'), reading({ op: 'count' }, 'people'),
+    reading({ op: 'find', filter: { people: { gte: 100 } } }, 'countries'), reading({ op: 'verify' }),
+  ]);
+});
+
+writeGroup('refused', 'What a writer must refuse (spec 5.1, 6.1, 6.7): nothing is written.', (add) => {
+  add('null-where-none-is-allowed', ['5.1'], { columns: [{ name: 'id', type: 'int', nullable: false }], rows: [{ id: '1' }, { id: null }] }, 'refused');
+  add('a-column-twice', ['6.1'], { columns: [{ name: 'a', type: 'int' }, { name: 'a', type: 'string' }], rows: [] }, 'refused');
+  add('an-order-of-no-column', ['6.7'], { columns: [{ name: 'a', type: 'int' }], rows: [], sortedBy: ['b'] }, 'refused');
+  add('natural-on-an-int', ['6.7'], { columns: [{ name: 'a', type: 'int' }], rows: [], sortedBy: [{ column: 'a', natural: true }] }, 'refused');
+});
+
 // ---- write the files ----
 
 const sets = new Map(); // name -> rows written under spec/conformance/rows
@@ -1038,6 +1098,37 @@ for (const g of groups) {
     return { ...out, do: action, expect };
   });
   files.set(`cases/${g.level}/${g.name}.json`, { level: g.level, about: g.about, cases });
+}
+
+// A `write` case's checks are what this library reads from the file it wrote; a refused case, the error.
+const writeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-conformance-write-'));
+try {
+  for (const g of writeGroups) {
+    const cases = g.cases.map(({ id, spec, write: given, checks }) => {
+      const file = path.join(writeDir, writtenName(id));
+      const written = writeCase({ write: given }, file);
+      if (checks === 'refused') {
+        assert.deepEqual(written, { error: 'validation' }, `${id}: not refused`);
+        return { id, spec, write: given, expect: written };
+      }
+      assert.deepEqual(written, {}, `${id}: refused`);
+      return {
+        id, spec, write: given,
+        checks: checks.map(({ table, do: action }) => {
+          const expect = run({ file, table, do: action });
+          assert.ok(!expect.error, `${id}: ${JSON.stringify(action)} gives ${expect.error}`);
+          // Rows read back whole that are the rows written: named as they were given.
+          const source = given.tables ? given.tables.find((t) => t.name === table) : given;
+          const plain = action.op === 'rows' && Object.keys(action).length === 1;
+          if (plain && source?.rows?.$ref && JSON.stringify(expect.rows) === JSON.stringify(resolve(source.rows))) expect.rows = source.rows;
+          return { ...(table === undefined ? {} : { table }), do: action, expect };
+        }),
+      };
+    });
+    files.set(`cases/${g.level}/${g.name}.json`, { level: g.level, about: g.about, cases });
+  }
+} finally {
+  fs.rmSync(writeDir, { recursive: true, force: true });
 }
 for (const [name, rows] of sets) files.set(`rows/${name}.json`, rows);
 
@@ -1075,6 +1166,6 @@ for (const folder of ['cases', 'rows']) {
     else fs.rmSync(full);
   }
 }
-const total = groups.reduce((n, g) => n + g.cases.length, 0);
-console.log(`${total} cases in ${groups.length} files, ${sets.size} row sets; ${changed} file(s) ${check ? 'differ' : 'written or removed'}`);
+const total = [...groups, ...writeGroups].reduce((n, g) => n + g.cases.length, 0);
+console.log(`${total} cases in ${groups.length + writeGroups.length} files, ${sets.size} row sets; ${changed} file(s) ${check ? 'differ' : 'written or removed'}`);
 if (check && changed) process.exit(1);

@@ -68,7 +68,8 @@ fixture, how to open it, one thing to do, and the result. Both libraries run eve
 - **To add or change a case,** edit the list, run the script, then `npm test` and `dotnet test`. Never edit the files
   under `spec/conformance/cases` and `rows` by hand: `npm test` fails when they are not what the script writes.
 - **A change in what readers return** (a new operator, a new type) gets a case here, beside its tests in both
-  libraries.
+  libraries. **A change in what writers write or refuse** gets a `write` case (`writeGroup` in the same script):
+  every library's tests write it and read it back.
 - **Where the libraries disagree,** the spec decides; where the spec does not say, add the missing sentence to it.
 
 ## Measuring what a query reads

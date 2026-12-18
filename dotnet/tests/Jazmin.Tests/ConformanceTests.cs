@@ -57,6 +57,8 @@ public sealed class ConformanceTests
     [MemberData(nameof(CaseFiles))]
     public void EveryCaseGivesItsExpectedResult(string caseFile)
     {
+        // The cases of the write level are written first: TheWriteLevel.
+        if (caseFile.StartsWith("write/", StringComparison.Ordinal)) return;
         var failures = new List<string>();
         foreach (var testCase in Load(caseFile)["cases"]!.AsArray().Select(c => c!.AsObject()))
         {
@@ -125,6 +127,7 @@ public sealed class ConformanceTests
         try
         {
             if ((string)testCase["do"]!["op"]! == "verify-publisher") return Publisher(testCase, file);
+            // A fixture, or a file a write case wrote, by its full path.
             using var reader = JazminReader.Open(Path.Combine(Spec, "fixtures", file), OpenOptions(testCase["open"]));
             // Locks of stored files (spec 6.8.1) are opened once the file is, in the order given.
             foreach (var unlock in testCase["open"]?["unlock"]?.AsArray() ?? [])
@@ -394,7 +397,16 @@ public sealed class ConformanceTests
 
     private static JsonArray Texts(IEnumerable<string> values) => new(values.Order(StringComparer.Ordinal).Select(v => (JsonNode?)v).ToArray());
 
-    private static JsonObject Describe(JazminReader reader) => new()
+    private static JsonObject Describe(JazminReader reader)
+    {
+        var described = DescribeAll(reader);
+        // The whole order, only when a key compares text another way (spec 6.7).
+        if (reader.Sort is { } sort)
+            described.Insert(5, "sort", new JsonArray(sort.Select(k => (JsonNode?)new JsonObject { ["column"] = k.Column, ["nocase"] = k.NoCase, ["natural"] = k.Natural }).ToArray()));
+        return described;
+    }
+
+    private static JsonObject DescribeAll(JazminReader reader) => new()
     {
         ["tables"] = new JsonArray(reader.Tables.Select(t => (JsonNode?)t).ToArray()),
         ["table"] = reader.TableName,
@@ -489,5 +501,164 @@ public sealed class ConformanceTests
     {
         var text = node?.ToJsonString() ?? "null";
         return text.Length > 200 ? text[..200] + "..." : text;
+    }
+
+    // ---- The write level: this library writes each case, then reads it as the case's checks say ----
+
+    /// <summary>
+    /// Each write case written by this library (into JAZMIN_WRITTEN/dotnet when that is set), refused when the case says
+    /// so, else read back as its checks say; and, with JAZMIN_WRITTEN, the files the other implementations wrote there
+    /// (one folder each), read as the same checks say. Mirrors js/test/conformance-write.test.js.
+    /// </summary>
+    [Fact]
+    public void TheWriteLevel()
+    {
+        var root = Environment.GetEnvironmentVariable("JAZMIN_WRITTEN");
+        var dir = root is null ? Directory.CreateTempSubdirectory("jazmin-conformance-write-").FullName : Path.Combine(root, "dotnet");
+        Directory.CreateDirectory(dir);
+        var failures = new List<string>();
+        var cases = CaseFileNames().Where(f => f.StartsWith("write/", StringComparison.Ordinal))
+            .SelectMany(f => Load(f)["cases"]!.AsArray().Select(c => c!.AsObject())).ToList();
+        Assert.True(cases.Count >= 15, $"{cases.Count} cases");
+        try
+        {
+            foreach (var testCase in cases)
+            {
+                var id = (string)testCase["id"]!;
+                var file = Path.Combine(dir, id.Replace("/", "--") + ".jzm");
+                var written = WriteCase(testCase["write"]!.AsObject(), file);
+                if (testCase["expect"] is JsonObject expect)
+                {
+                    if (written != (string?)expect["error"]) failures.Add($"{id}: {(written is null ? "written" : $"a {written} error")}, not refused as {expect["error"]}");
+                    if (File.Exists(file)) failures.Add($"{id}: a refused file is left");
+                }
+                else if (written is not null) failures.Add($"{id}: refused ({written})");
+                else failures.AddRange(Checks(testCase, file, "this library"));
+            }
+            if (root is not null)
+                foreach (var other in Directory.EnumerateDirectories(root).Where(d => Path.GetFileName(d) != "dotnet").Order(StringComparer.Ordinal))
+                    foreach (var testCase in cases.Where(c => c["checks"] is not null))
+                    {
+                        var file = Path.Combine(other, ((string)testCase["id"]!).Replace("/", "--") + ".jzm");
+                        if (!File.Exists(file)) failures.Add($"{testCase["id"]}: {Path.GetFileName(other)} wrote no file");
+                        else failures.AddRange(Checks(testCase, file, Path.GetFileName(other)));
+                    }
+        }
+        finally
+        {
+            if (root is null) Directory.Delete(dir, true);
+        }
+        Assert.True(failures.Count == 0, string.Join("\n", failures.Take(20)) + (failures.Count > 20 ? $"\n... and {failures.Count - 20} more" : ""));
+    }
+
+    /// <summary>The checks of a write case on a file one implementation wrote: one line for each that fails.</summary>
+    private static IEnumerable<string> Checks(JsonObject testCase, string file, string writer)
+    {
+        foreach (var check in testCase["checks"]!.AsArray().Select(c => c!.AsObject()))
+        {
+            var expect = check["expect"]!.DeepClone().AsObject();
+            if (expect["rows"] is JsonObject) expect["rows"] = Resolve(expect["rows"])!.DeepClone();
+            var got = Run(check, file);
+            if (expect["describe"] is JsonObject wanted && got["describe"] is JsonObject described)
+                foreach (var name in described.Select(m => m.Key).Where(name => !wanted.ContainsKey(name)).ToList()) described.Remove(name);
+            if (Difference(expect, got, "") is { } difference) yield return $"{testCase["id"]}, written by {writer}, {check["do"]!.ToJsonString()}: {difference}";
+        }
+    }
+
+    /// <summary>A column as a write case gives it.</summary>
+    private static JazminColumn ColumnFrom(JsonNode given) => new((string?)given["name"] ?? "item", TypeNames.Parse((string)given["type"]!))
+    {
+        Nullable = given["nullable"] is not JsonValue nullable || nullable.GetValue<bool>(),
+        Description = (string?)given["description"],
+        Attributes = given["attributes"]?.DeepClone().AsObject(),
+        Indexes = given["index"]?.AsArray().Select(k => (string)k! == "trigram" ? JazminIndexKind.Trigram : JazminIndexKind.Sorted).ToArray() ?? [],
+        Item = given["item"] is { } item ? ColumnFrom(item) : null,
+        Fields = given["fields"]?.AsArray().Select(f => ColumnFrom(f!)).ToArray(),
+    };
+
+    /// <summary>A value as the suite writes it, as this library takes it to write: the inverse of Canonical.</summary>
+    private static object? Native(JazminColumn column, JsonNode? value)
+    {
+        if (value is null) return null;
+        return column.Type switch
+        {
+            JazminType.Int => long.Parse((string)value!, CultureInfo.InvariantCulture),
+            JazminType.Float => value.GetValueKind() == JsonValueKind.String
+                ? (string)value! switch { "NaN" => double.NaN, "Infinity" => double.PositiveInfinity, _ => double.NegativeInfinity }
+                : value.GetValue<double>(),
+            JazminType.Bool => value.GetValue<bool>(),
+            JazminType.Decimal or JazminType.String => (string)value!,
+            JazminType.DateTime => DateTime.Parse((string)value!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal),
+            JazminType.Binary => Convert.FromBase64String((string)value!),
+            JazminType.Json => value.DeepClone(),
+            // Lists and objects as JSON (spec 10.1): an int as a number, everything else as the suite writes it.
+            _ => NestedJson(column, value),
+        };
+    }
+
+    private static JsonNode? NestedJson(JazminColumn column, JsonNode? value) => value is null ? null : column.Type switch
+    {
+        JazminType.Int => JsonValue.Create(long.Parse((string)value!, CultureInfo.InvariantCulture)),
+        JazminType.List => new JsonArray(value.AsArray().Select(v => NestedJson(column.Item!, v)).ToArray()),
+        JazminType.Object => new JsonObject(column.Fields!.Select(f => KeyValuePair.Create(f.Name, NestedJson(f, value[f.Name])))),
+        _ => value.DeepClone(),
+    };
+
+    private static (JazminTable Table, List<Dictionary<string, object?>> Rows) TableFrom(JsonObject given)
+    {
+        var columns = Resolve(given["columns"])!.AsArray().Select(c => ColumnFrom(c!)).ToArray();
+        var keys = given["sortedBy"]?.AsArray().Select(k => k is JsonValue ? new JazminSortKey((string)k!)
+            : new JazminSortKey((string)k!["column"]!) { NoCase = (bool?)k["nocase"] ?? false, Natural = (bool?)k["natural"] ?? false }).ToArray();
+        var plain = keys is null || keys.All(k => !k.NoCase && !k.Natural);
+        var table = new JazminTable((string?)given["name"] ?? "", columns)
+        {
+            SortedBy = keys is not null && plain ? keys.Select(k => k.Column).ToArray() : null,
+            Sort = keys is not null && !plain ? keys : null,
+        };
+        var rows = Resolve(given["rows"])!.AsArray().Select(row => columns.Where(c => row!.AsObject().ContainsKey(c.Name))
+            .ToDictionary(c => c.Name, c => Native(c, row![c.Name]))).ToList();
+        return (table, rows);
+    }
+
+    /// <summary>Writes a write case to <paramref name="path"/>: null when it was written, else the kind of error that refused it.</summary>
+    private static string? WriteCase(JsonObject given, string path)
+    {
+        try
+        {
+            var tables = given["tables"] is JsonArray list ? list.Select(t => TableFrom(t!.AsObject())).ToList() : [TableFrom(given)];
+            var options = new JazminWriteOptions
+            {
+                ChunkRows = (int?)given["chunkRows"] ?? new JazminWriteOptions().ChunkRows,
+                Codec = (string?)given["codec"] == "none" ? JazminCodec.None : JazminCodec.Deflate,
+                Metadata = Resolve(given["metadata"])?.DeepClone().AsObject(),
+            };
+            JazminWriter writer;
+            if (given["tables"] is not null)
+            {
+                options.Tables = tables.Select(t => t.Table).ToArray();
+                writer = JazminWriter.Create(path, options);
+            }
+            else
+            {
+                options.SortedBy = tables[0].Table.SortedBy;
+                options.Sort = tables[0].Table.Sort;
+                writer = JazminWriter.Create(path, tables[0].Table.Columns, options);
+            }
+            using (writer)
+            {
+                for (var n = 0; n < tables.Count; n++)
+                {
+                    if (n > 0) writer.StartTable(tables[n].Table.Name);
+                    foreach (var row in tables[n].Rows) writer.WriteRow(row);
+                }
+                writer.Finish();
+            }
+            return null;
+        }
+        catch (JazminException error)
+        {
+            if (File.Exists(path)) File.Delete(path);
+            return ErrorKind(error);
+        }
     }
 }
