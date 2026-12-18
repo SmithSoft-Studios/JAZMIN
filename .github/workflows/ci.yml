@@ -182,7 +182,10 @@ jobs:
         working-directory: rust
         env:
           JAZMIN_WRITE_FIXTURES: "1"
-        run: cargo test --locked --test writer --test append --test changes
+        # The change file is made on rust-edit-key.jzm as the writer tests wrote it in this run: after them.
+        run: |
+          cargo test --locked --test writer --test append
+          cargo test --locked --test changes
       - name: Each of them was written in this run
         run: |
           git status --porcelain -- spec/fixtures
