@@ -689,6 +689,11 @@ its releases are under "Python package" headings.
   already did. Found by the conformance suite. No file-format change.
 
 ### Changed
+- **Python: `to_arrow` gives pyarrow the core's buffer, not a copy** (#337; TASKS H-28). The Arrow stream the core
+  writes was copied into a `bytes` for pyarrow to read; pyarrow now reads the core's buffer itself
+  (`pyarrow.foreign_buffer`, kept alive by the table), so the stream is held once. On 200,000 rows of every column
+  type (a 20.3 MB table), the peak of a fresh process went from 43.6–43.8 MB to 25.7–26.2 MB above where it started,
+  and the time from 159–224 ms to 131–170 ms. `to_arrow_ipc` still gives `bytes`, a copy.
 - **Python: `decimal` and `datetime` are imported when a value needs them** (#337; TASKS H-38). A query imported
   both whatever its columns were; now `decimal` is imported for the first decimal value and `datetime` for the first
   time, so a program that reads neither does not load them. They took 7.0 ms and 1.3 ms in a fresh process
