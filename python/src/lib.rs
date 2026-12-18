@@ -3234,6 +3234,164 @@ fn generate_file_unlock_token() -> PyResult<String> {
     core::generate_file_unlock_token().map_err(raise)
 }
 
+/// What `verify_publisher` is given besides the file.
+fn publisher_options(
+    key: Option<String>,
+    password: Option<String>,
+    revocation_list: Option<String>,
+    status_answer: Option<&Bound<'_, PyAny>>,
+) -> PyResult<core::PublisherOptions> {
+    let unfit = || PyTypeError::new_err("status_answer is a dict: {'answer': '<the answer, a compact JWS>', 'nonce': '<the nonce you sent>'}");
+    let status_answer = match status_answer {
+        None => None,
+        Some(given) => {
+            let given = given.cast::<PyDict>().map_err(|_| unfit())?;
+            let text = |name: &str| -> PyResult<String> { given.get_item(name)?.ok_or_else(unfit)?.extract::<String>().map_err(|_| unfit()) };
+            if given.len() != 2 {
+                return Err(unfit());
+            }
+            Some(core::StatusAnswer {
+                answer: text("answer")?,
+                nonce: text("nonce")?,
+            })
+        }
+    };
+    Ok(core::PublisherOptions {
+        key,
+        password,
+        revocation_list,
+        status_answer,
+    })
+}
+
+/// A file's bytes, from its path (str or os.PathLike) or the bytes themselves.
+fn publisher_source(file: &Bound<'_, PyAny>) -> PyResult<Box<dyn core::Source>> {
+    if let Ok(bytes) = file.cast::<PyBytes>() {
+        return Ok(Box::new(bytes.as_bytes().to_vec()));
+    }
+    if let Ok(bytes) = file.cast::<PyByteArray>() {
+        return Ok(Box::new(bytes.to_vec()));
+    }
+    let path: PathBuf = file
+        .extract()
+        .map_err(|_| PyTypeError::new_err("verify_publisher takes the path of a file (str or os.PathLike) or its bytes"))?;
+    let opened = std::fs::File::open(&path).and_then(core::FileSource::new);
+    Ok(Box::new(opened.map_err(|e| raise(core::Error::Io(e)))?))
+}
+
+/// A publisher result (spec 6.9.8) as a dict, its times as datetimes in UTC.
+fn publisher_dict<'py>(py: Python<'py>, r: core::PublisherResult) -> PyResult<Bound<'py, PyDict>> {
+    let convert = Convert::new(py)?;
+    let time = |ms: Option<i64>| -> PyResult<Bound<'py, PyAny>> {
+        let Some(ms) = ms else { return Ok(py.None().into_bound(py)) };
+        let (days, of_day) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
+        let since = convert.timedelta.bind(py).call1((days, of_day / 1000, of_day % 1000 * 1000))?;
+        convert.epoch.bind(py).add(since).map_err(|_| {
+            PyOverflowError::new_err(format!(
+                "The publisher gives {}: Python's datetime holds the years 1 to 9999 only",
+                core::datetime_text(ms)
+            ))
+        })
+    };
+    let who = |out: &Bound<'py, PyDict>, p: &core::PublisherIdentity| -> PyResult<()> {
+        out.set_item("name", p.name.as_deref())?;
+        out.set_item("organization", p.organization.as_deref())?;
+        out.set_item("registration", p.registration.as_deref())?;
+        out.set_item("country", p.country.as_deref())?;
+        out.set_item("domain", p.domain.as_deref())?;
+        out.set_item("kind", p.kind.as_deref())?;
+        Ok(())
+    };
+    let out = PyDict::new(py);
+    out.set_item("status", r.status.name())?;
+    out.set_item("reason", r.reason)?;
+    who(&out, &r.publisher)?;
+    out.set_item("code", r.code.as_deref())?;
+    out.set_item("document_kind", r.document_kind.as_deref())?;
+    out.set_item("credential", r.credential.as_deref())?;
+    out.set_item("signed_at", time(r.signed_at)?)?;
+    out.set_item("timestamp", time(r.timestamp)?)?;
+    let cosigners = PyList::empty(py);
+    for cosigner in &r.cosigners {
+        let item = PyDict::new(py);
+        who(&item, cosigner)?;
+        cosigners.append(item)?;
+    }
+    out.set_item("cosigners", cosigners)?;
+    match r.facts {
+        Some(facts) => {
+            let item = PyDict::new(py);
+            for (name, value) in facts {
+                item.set_item(name, value)?;
+            }
+            out.set_item("facts", item)?;
+        }
+        None => out.set_item("facts", py.None())?,
+    }
+    out.set_item("facts_need_key", r.facts_need_key)?;
+    match r.status_answer {
+        Some(stored) => {
+            let item = PyDict::new(py);
+            item.set_item("status", stored.status)?;
+            item.set_item("from", time(stored.from)?)?;
+            out.set_item("status_answer", item)?;
+        }
+        None => out.set_item("status_answer", py.None())?,
+    }
+    out.set_item("checked_at", time(r.checked_at)?)?;
+    Ok(out)
+}
+
+/// Verifies a file's publisher signature (spec 6.9.8), trusting only the built-in roots: there are none yet, so until
+/// SmithSoft's certification service launches a signed file is `"signed"`, never `"certified"`. Gives a dict:
+/// `status` (`"certified"`, `"withdrawn"`, `"superseded"`, `"signed"`, `"none"`, `"invalid"`, `"changed"` or
+/// `"not-verified"`), `reason`, who signed (`name`, `organization`, `registration`, `country`, `domain`, `kind`),
+/// `code`, `document_kind`, `credential`, `signed_at`, `timestamp`, `cosigners`, `facts`, `facts_need_key`,
+/// `status_answer` and `checked_at`. `key` or `password` only read the facts of an encrypted file;
+/// `revocation_list` is a list you hold, and `status_answer` an online answer for your own nonce
+/// (`{"answer": ..., "nonce": ...}`).
+#[pyfunction]
+#[pyo3(signature = (file, *, key=None, password=None, revocation_list=None, status_answer=None))]
+fn verify_publisher<'py>(
+    py: Python<'py>,
+    file: &Bound<'py, PyAny>,
+    key: Option<String>,
+    password: Option<String>,
+    revocation_list: Option<String>,
+    status_answer: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let options = publisher_options(key, password, revocation_list, status_answer.as_ref())?;
+    let source = publisher_source(file)?;
+    let result = py.detach(|| core::verify_publisher_source(&*source, &options)).map_err(raise)?;
+    publisher_dict(py, result)
+}
+
+/// For this repository's tests only, which use the test PKI of `spec/fixtures/publisher`: `verify_publisher`
+/// trusting `roots` (a list of DER certificates as bytes), with the identifiers under `arc`, at `at` (a datetime
+/// with a time zone).
+#[pyfunction]
+#[pyo3(signature = (file, roots, arc, at, *, key=None, password=None, revocation_list=None, status_answer=None))]
+#[allow(clippy::too_many_arguments)]
+fn _verify_publisher_trusting<'py>(
+    py: Python<'py>,
+    file: &Bound<'py, PyAny>,
+    roots: Vec<Vec<u8>>,
+    arc: String,
+    at: Bound<'py, PyAny>,
+    key: Option<String>,
+    password: Option<String>,
+    revocation_list: Option<String>,
+    status_answer: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let options = publisher_options(key, password, revocation_list, status_answer.as_ref())?;
+    let at = moment_of(&at, "at")?;
+    let source = publisher_source(file)?;
+    let result = py
+        .detach(|| core::verify_publisher_trusting(&*source, &options, &roots, &arc, at))
+        .map_err(raise)?;
+    publisher_dict(py, result)
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
@@ -3255,6 +3413,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(write_changes, m)?)?;
     m.add_function(wrap_pyfunction!(apply_changes, m)?)?;
     m.add_function(wrap_pyfunction!(update, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_publisher, m)?)?;
+    m.add_function(wrap_pyfunction!(_verify_publisher_trusting, m)?)?;
     m.add_function(wrap_pyfunction!(generate_key, m)?)?;
     m.add_function(wrap_pyfunction!(generate_access_key, m)?)?;
     m.add_function(wrap_pyfunction!(generate_unlock_token, m)?)?;

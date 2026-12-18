@@ -5,11 +5,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use jazmin::{
-    datetime_text, AccessState, Codec, Column, Error, Json, OpenOptions, Query, Reader, SortKey, Table, Type, Value, WriteOptions, WriteTable, Writer,
+    datetime_text, verify_publisher_trusting, AccessState, Codec, Column, Error, FileSource, Json, OpenOptions, PublisherIdentity, PublisherOptions, Query,
+    Reader, SortKey, StatusAnswer, Table, Type, Value, WriteOptions, WriteTable, Writer,
 };
 
 /// The levels of the suite this library passes. `the_levels_this_library_passes` fails if any of their cases fails.
-const LEVELS: [&str; 5] = ["plain", "query", "encrypted", "shared", "files"];
+const LEVELS: [&str; 6] = ["plain", "query", "encrypted", "shared", "files", "signed"];
 
 fn spec() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec")
@@ -401,8 +402,88 @@ fn instant(text: &str) -> i64 {
     ((days * 24 + number(11..13)) * 60 + number(14..16)) * 60_000 + number(17..19) * 1000 + number(20..23)
 }
 
+/// `verify-publisher` (README, "Publisher signatures"): the file is not opened as a reader. The case gives all that a
+/// reader holds: the roots it trusts, the arc of the certifier's identifiers, the time, a revocation list, an online
+/// status answer, and in `open` the file's key or password, which only reads the facts.
+fn verify_publisher_case(case: &Json, file: &str) -> Result<Json, Error> {
+    let action = case.get("do").expect("a case has 'do'");
+    let given = |name: &str| action.get(name).and_then(Json::as_str);
+    let text = |file: &str| fs::read_to_string(spec().join(file)).expect("a file the case names").trim().to_owned();
+    let secret = |name: &str| {
+        case.get("open")
+            .map(resolve)
+            .and_then(|open| open.get(name).and_then(Json::as_str).map(str::to_owned))
+    };
+    let options = PublisherOptions {
+        key: secret("key"),
+        password: secret("password"),
+        revocation_list: given("revocationList").map(text),
+        status_answer: action.get("statusAnswer").map(|answer| StatusAnswer {
+            answer: text(answer.get("file").and_then(Json::as_str).expect("statusAnswer names its file")),
+            nonce: answer.get("nonce").and_then(Json::as_str).expect("statusAnswer has a nonce").to_owned(),
+        }),
+    };
+    let roots: Vec<Vec<u8>> = action
+        .get("roots")
+        .and_then(Json::as_array)
+        .expect("verify-publisher has roots")
+        .iter()
+        .map(|root| fs::read(spec().join(root.as_str().expect("a root's file"))).expect("a root"))
+        .collect();
+    let source = FileSource::new(fs::File::open(spec().join("fixtures").join(file))?)?;
+    let at = instant(given("at").expect("verify-publisher has a time"));
+    let r = verify_publisher_trusting(&source, &options, &roots, given("arc").expect("verify-publisher has an arc"), at)?;
+    let optional = |value: &Option<String>| value.as_deref().map_or(Json::Null, text_json);
+    let time = |value: Option<i64>| value.map_or(Json::Null, |ms| text_json(&datetime_text(ms)));
+    let who = |p: &PublisherIdentity| {
+        vec![
+            ("name".to_owned(), optional(&p.name)),
+            ("organization".to_owned(), optional(&p.organization)),
+            ("registration".to_owned(), optional(&p.registration)),
+            ("country".to_owned(), optional(&p.country)),
+            ("domain".to_owned(), optional(&p.domain)),
+            ("kind".to_owned(), optional(&p.kind)),
+        ]
+    };
+    let mut members = vec![
+        ("status".to_owned(), text_json(r.status.name())),
+        ("reason".to_owned(), r.reason.map_or(Json::Null, text_json)),
+    ];
+    members.extend(who(&r.publisher));
+    members.extend([
+        ("code".to_owned(), optional(&r.code)),
+        ("documentKind".to_owned(), optional(&r.document_kind)),
+        ("credential".to_owned(), optional(&r.credential)),
+        ("signedAt".to_owned(), time(r.signed_at)),
+        ("timestamp".to_owned(), time(r.timestamp)),
+        ("cosigners".to_owned(), Json::Array(r.cosigners.iter().map(|c| Json::Object(who(c))).collect())),
+        (
+            "facts".to_owned(),
+            r.facts.as_ref().map_or(Json::Null, |facts| {
+                Json::Object(facts.iter().map(|(name, value)| (name.clone(), text_json(value))).collect())
+            }),
+        ),
+        ("factsNeedKey".to_owned(), Json::Bool(r.facts_need_key)),
+        (
+            "statusAnswer".to_owned(),
+            r.status_answer.as_ref().map_or(Json::Null, |s| {
+                Json::Object(vec![("status".to_owned(), text_json(&s.status)), ("from".to_owned(), time(s.from))])
+            }),
+        ),
+        ("checkedAt".to_owned(), time(r.checked_at)),
+    ]);
+    Ok(result("publisher", Json::Object(members)))
+}
+
+fn text_json(s: &str) -> Json {
+    Json::String(s.into())
+}
+
 /// Opens the file and does the case's one operation: the result as the suite writes it, or the library's error.
 fn perform(case: &Json, file: &str) -> Result<Json, Error> {
+    if case.get("do").and_then(|action| action.get("op")).and_then(Json::as_str) == Some("verify-publisher") {
+        return verify_publisher_case(case, file);
+    }
     let secret = |name: &str| {
         case.get("open")
             .map(resolve)

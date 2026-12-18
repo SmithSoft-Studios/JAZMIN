@@ -196,6 +196,10 @@ other levels' form, so every reader already runs them; the JavaScript library wr
 JavaScript, .NET, core and Python tests each write every case and read it back, and in CI the JavaScript and .NET
 libraries read what the core wrote.
 
+Built (2026-12-18): the level `signed` in the core and the Python package (`verify_publisher`). Like the JavaScript
+and .NET libraries, the core reads certificates with a strict DER reader of its own and builds in no roots; the
+suite's test roots reach it only through a function for this repository's tests.
+
 ### Where expected results come from
 
 An expected result enters the suite only when **the JavaScript and .NET libraries each produce it on their own**.

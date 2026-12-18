@@ -5849,6 +5849,13 @@ if (result.Status == JazminPublisherStatus.Certified)
     Console.WriteLine($"{result.Name} ({result.Registration}), {result.DocumentKind} {result.Code}");
 ```
 
+```python
+# Python (not in a release yet), and the Rust core's jazmin::verify_publisher: the same checks and results.
+result = jazmin.verify_publisher("payslip.jzm", password=password)  # a path, or the file's bytes
+if result["status"] == "certified":
+    print(result["name"], result["registration"], result["document_kind"], result["code"], result["facts"])
+```
+
 The source is a path, a `Buffer` (JavaScript), or a `byte[]` or seekable `Stream` (.NET). The file is never loaded
 whole: the verifier reads its end (the trailer, the signature block, the header) and hashes the rest in 1 MiB chunks.
 
@@ -6041,7 +6048,8 @@ whole-file check. **It writes too** (section 27.7, not in a release yet), with a
 with access keys. Since version 0.2.0
 it reads files shared with access keys (section 15), which 0.1.0 refuses with `JazminUnsupportedError`, and lists
 and reads embedded files (section 19); both are below. It has no calls yet
-for locked files (section 19.6), package settings and export shapes, or publisher signatures (section 26).
+for locked files (section 19.6), or package settings and export shapes. Publisher signatures (section 26) are
+checked by `jazmin.verify_publisher` (not in a release yet), with the same results as the other libraries.
 
 The reading is done by a Rust core in this repository, behind a Python module, so no JavaScript or .NET is needed.
 A runnable tour of the same calls is [python/examples/quickstart.py](../python/examples/quickstart.py).

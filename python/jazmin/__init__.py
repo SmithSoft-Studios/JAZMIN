@@ -37,6 +37,7 @@ from ._core import (
     generate_unlock_token,
     open,
     update,
+    verify_publisher,
     write,
     write_changes,
 )
@@ -62,6 +63,7 @@ __all__ = [
     "generate_unlock_token",
     "open",
     "update",
+    "verify_publisher",
     "write",
     "write_changes",
 ]

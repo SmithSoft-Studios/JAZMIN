@@ -216,6 +216,67 @@ pub(crate) fn signed_by(public: &[u8], message: &[u8], signed: &[u8]) -> bool {
         .is_ok()
 }
 
+/// The curves of the publisher certificates' keys (spec 6.9.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Curve {
+    P256,
+    P384,
+}
+
+/// The hashes a publisher certificate's signature uses (spec 6.9.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hash {
+    Sha256,
+    Sha384,
+}
+
+/// Whether `signed`, an ECDSA signature in DER (X9.62), is the signature of `message` with `hash` by `point`, a
+/// public key of `curve` as a certificate holds it. A point not on the curve, or a signature that is not DER, gives
+/// `false`.
+pub(crate) fn ecdsa_verifies(curve: Curve, hash: Hash, point: &[u8], message: &[u8], signed: &[u8]) -> bool {
+    let algorithm = match (curve, hash) {
+        (Curve::P256, Hash::Sha256) => &signature::ECDSA_P256_SHA256_ASN1,
+        (Curve::P256, Hash::Sha384) => &signature::ECDSA_P256_SHA384_ASN1,
+        (Curve::P384, Hash::Sha256) => &signature::ECDSA_P384_SHA256_ASN1,
+        (Curve::P384, Hash::Sha384) => &signature::ECDSA_P384_SHA384_ASN1,
+    };
+    signature::UnparsedPublicKey::new(algorithm, point).verify(message, signed).is_ok()
+}
+
+/// Whether `signed`, an ECDSA signature as `r || s` (IEEE P1363: JWS `ES256`, and the signatures of a publisher
+/// block), is the SHA-256 signature of `message` by `point`. Each half is as long as the curve's field; the pair is
+/// handed to the library in DER, which it takes for every curve.
+pub(crate) fn ecdsa_fixed_verifies(curve: Curve, point: &[u8], message: &[u8], signed: &[u8]) -> bool {
+    let size = match curve {
+        Curve::P256 => 32,
+        Curve::P384 => 48,
+    };
+    if signed.len() != 2 * size {
+        return false;
+    }
+    // Each half as a DER INTEGER: no leading zeros, and a zero byte before a high bit (the number is not negative).
+    let integer = |half: &[u8]| {
+        let start = half.iter().position(|b| *b != 0).unwrap_or(half.len() - 1);
+        let digits = &half[start..];
+        let mut out = vec![0x02];
+        let pad = usize::from(digits[0] & 0x80 != 0);
+        out.push((digits.len() + pad) as u8);
+        out.extend(std::iter::repeat_n(0, pad));
+        out.extend_from_slice(digits);
+        out
+    };
+    let (r, s) = (integer(&signed[..size]), integer(&signed[size..]));
+    let length = r.len() + s.len();
+    let mut der = vec![0x30];
+    if length >= 0x80 {
+        der.push(0x81);
+    }
+    der.push(length as u8);
+    der.extend(r);
+    der.extend(s);
+    ecdsa_verifies(curve, Hash::Sha256, point, message, &der)
+}
+
 impl std::fmt::Debug for Derivation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Derivation(..)")
@@ -440,6 +501,20 @@ mod tests {
         off[64] ^= 1;
         assert!(!signed_by(&off, b"sample", &signed));
         assert!(!signed_by(&[], b"sample", &signed));
+        // The same signature through the publisher's path: r || s turned into DER (both halves have their high bit set,
+        // so each takes a zero byte first), and the DER itself.
+        assert!(ecdsa_fixed_verifies(Curve::P256, &public, b"sample", &signed));
+        assert!(!ecdsa_fixed_verifies(Curve::P256, &public, b"simple", &signed));
+        assert!(!ecdsa_fixed_verifies(Curve::P256, &public, b"sample", &changed));
+        assert!(!ecdsa_fixed_verifies(Curve::P256, &public, b"sample", &signed[..63]));
+        assert!(!ecdsa_fixed_verifies(Curve::P384, &public, b"sample", &signed));
+        let mut der = vec![0x30, 0x46, 0x02, 0x21, 0x00];
+        der.extend(&signed[..32]);
+        der.extend([0x02, 0x21, 0x00]);
+        der.extend(&signed[32..]);
+        assert!(ecdsa_verifies(Curve::P256, Hash::Sha256, &public, b"sample", &der));
+        assert!(!ecdsa_verifies(Curve::P256, Hash::Sha384, &public, b"sample", &der));
+        assert!(!ecdsa_verifies(Curve::P256, Hash::Sha256, &public, b"sample", &signed));
     }
 
     /// What an owner key signs is accepted under its public key, and under no other key and for no other message.

@@ -57,6 +57,9 @@ runs against the same files. This package runs it through its Python API (`tests
 | `plain`: files with no key, damaged files included | 69 | **passes all** |
 | `query`: every filter operator | 148 | **passes all** |
 | `encrypted`: a key or a password | 25 | **passes all** |
+| `shared`: files shared with access keys, by their owner key and by access keys | 160 | **passes all** |
+| `files`: embedded files, package settings and saved shapes, files behind locks | 227 | **passes all** |
+| `signed`: publisher signatures (spec 6.9) | 83 | **passes all** |
 | `write`: files with no key written from each case's rows and options, and read back | 15 | **passes all** |
 
 ## Use
@@ -535,6 +538,28 @@ Measured (in Docker on one machine, the package copied into the container, a new
 document of 200,000 rows with a sorted index on its key, 1,000 rows updated, 100 added and 100 deleted. The change
 file is made in 60 to 63 ms and applied in 86 to 97 ms (one first run took 571 ms), with 19.7 to 20.0 MB of memory.
 From Rust in the same session: made in 31 to 33 ms, applied in 73 to 102 ms.
+
+### Publisher signatures
+
+`jazmin.verify_publisher` checks a file's publisher signature (spec 6.9.8), as the JavaScript and .NET libraries'
+`verifyPublisher` do: who published it, that not one byte changed since, and the facts and code they signed.
+
+```python
+result = jazmin.verify_publisher("payslip.jzm", password=password)   # a path, or the file's bytes
+if result["status"] == "certified":
+    print(result["name"], result["registration"], result["document_kind"], result["code"], result["facts"])
+```
+
+- It trusts only the built-in roots, and **there are none yet**: they come when SmithSoft's certification service
+  launches. Until then a signed file is `"signed"` (by a key that isn't a verified publisher, with no name), never
+  `"certified"`; that it hasn't changed is checked now.
+- The result is a dict: `status` (`"certified"`, `"withdrawn"`, `"superseded"`, `"signed"`, `"none"`, `"invalid"`,
+  `"changed"` or `"not-verified"`), `reason`, `name`, `organization`, `registration`, `country`, `domain`, `kind`,
+  `code`, `document_kind`, `credential`, `signed_at` and `timestamp` (datetimes in UTC), `cosigners`, `facts`,
+  `facts_need_key`, `status_answer` and `checked_at`.
+- `key=` or `password=` only read the facts of an encrypted file; one that doesn't open it leaves `facts` `None`.
+  `revocation_list=` is a list you hold, and `status_answer=` an online answer for your own nonce
+  (`{"answer": ..., "nonce": ...}`).
 
 ### Errors
 

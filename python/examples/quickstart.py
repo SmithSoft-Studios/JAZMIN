@@ -300,3 +300,10 @@ with tempfile.TemporaryDirectory() as folder:
             print("   limited: Sipho's key may not set status:", refused)
         change = jazmin.write_changes(his, {"update": [{"claim": "C-1", "note": "called the clinic"}]})
     print("   limited: his note applied:", jazmin.apply_changes(limited, change, key=owner)["updated"])
+
+    print("20. Who published a file: its publisher signature (spec 6.9), checked without a key")
+    print("   claims.jzm:", jazmin.verify_publisher(claims)["status"], "(no publisher signed it)")
+    signed = Path(__file__).resolve().parents[2] / "spec" / "fixtures" / "publisher" / "signed-plain.jzm"
+    if signed.exists():  # in a checkout of the repository: a file signed under the test PKI
+        result = jazmin.verify_publisher(signed)
+        print("   signed-plain.jzm:", result["status"], "- signed, but by no publisher a release trusts yet: no roots are built in")
