@@ -5713,3 +5713,111 @@ fn a_masked_column_can_show_a_column_the_owner_fills() {
         assert_eq!(shown, if who == "erin" { vec![] } else { vec![Some("hint".to_owned())] }, "{who}");
     }
 }
+
+/// `spec/fixtures/rust-regrouped-access.jzm`: the shared dataset as `js-regrouped-access.jzm` has it, written with
+/// `regroup` from rows whose countries come mixed: chunks of 64 rows, each country's rows together, in the order the
+/// JavaScript and .NET writers keep. The other libraries read it in their own tests and in the conformance suite.
+/// `JAZMIN_WRITE_FIXTURES=1` writes it again.
+#[test]
+fn the_regrouped_fixture_keeps_the_order_of_the_other_libraries() {
+    let source = Reader::open_path(fixture("js-plain.jzm")).unwrap();
+    let table = source.table(None).unwrap();
+    let rows = table.rows(&Query::default()).unwrap().rows;
+    let options = WriteOptions {
+        chunk_rows: 64,
+        metadata: Some(source.metadata().clone()),
+        indexes: table.indexes(),
+        key: Some(test_secret("key")),
+        regroup: true,
+        access: Some(Access {
+            masks: Vec::new(),
+            partition_by: Some("country".into()),
+            column_groups: vec![group("pii", &["balance", "blob"])],
+            grants: fixture_grants(),
+        }),
+        ..WriteOptions::default()
+    };
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::write(fixture("rust-regrouped-access.jzm"), write(table.columns(), &rows, &options)).unwrap();
+    }
+    let ids = |bytes: &[u8], key: &str| -> Vec<Value> {
+        let reader = opened(bytes, OpenOptions::key(test_secret(key))).unwrap();
+        let rows = reader.table(None).unwrap().rows(&Query::default()).unwrap().rows;
+        rows.into_iter().map(|row| row[0].clone()).collect()
+    };
+    let theirs = std::fs::read(fixture("js-regrouped-access.jzm")).unwrap();
+    for bytes in [
+        std::fs::read(fixture("rust-regrouped-access.jzm")).unwrap(),
+        write(table.columns(), &rows, &options),
+    ] {
+        // The rows were given mixed: stored grouped, as the JavaScript writer stores them, for each key.
+        for key in ["key", "bob", "sally"] {
+            assert_eq!(ids(&bytes, key), ids(&theirs, key), "{key}");
+        }
+        let written = opened(&bytes, OpenOptions::key(test_secret("key"))).unwrap();
+        assert_eq!(written.verify().unwrap().checked_by, CheckedBy::Signature);
+        let mut mine = written.table(None).unwrap().rows(&Query::default()).unwrap().rows;
+        let mut given = rows.clone();
+        let id = |row: &Vec<Value>| match row[0] {
+            Value::Int(id) => id,
+            _ => panic!("an id"),
+        };
+        mine.sort_by_key(id);
+        given.sort_by_key(id);
+        assert_eq!(mine, given);
+    }
+    assert_ne!(
+        ids(&theirs, "key"),
+        rows.iter().map(|row| row[0].clone()).collect::<Vec<_>>(),
+        "the rows came mixed"
+    );
+}
+
+/// `regroup` needs a shared file with a partition column, and a sort order that starts with it, or none.
+#[test]
+fn regroup_is_refused_where_it_would_change_nothing_or_break_the_order() {
+    let columns = vec![column("id", Type::Int, false), column("country", Type::String, false)];
+    let owner = test_secret("key");
+    let shared = |partition_by: Option<&str>| Access {
+        partition_by: partition_by.map(str::to_owned),
+        grants: vec![grant(&test_secret("bob"), Granted::All, Granted::All)],
+        ..Access::default()
+    };
+    let options = |access: Option<Access>, sorted_by: &[&str]| WriteOptions {
+        key: Some(owner.clone()),
+        regroup: true,
+        access,
+        sorted_by: sorted_by.iter().map(|name| (*name).to_owned()).collect(),
+        ..WriteOptions::default()
+    };
+    let refused = |options: WriteOptions| match Writer::new(Vec::new(), columns.clone(), &options) {
+        Err(Error::Validation(message)) => message,
+        other => panic!("{:?}", other.map(|_| ())),
+    };
+    assert_eq!(refused(options(None, &[])), "regroup applies to access-controlled files with partition_by");
+    assert_eq!(
+        refused(options(Some(shared(None)), &[])),
+        "regroup applies to access-controlled files with partition_by"
+    );
+    assert_eq!(
+        refused(options(Some(shared(Some("country"))), &["id"])),
+        "regroup would break the sort order [id]: it needs no sorted_by, or one that starts with the partition column \
+         'country' (then rows are already grouped)"
+    );
+    // Sorted by the partition column: the rows come grouped, and are written as they come.
+    let mut writer = Writer::new(Vec::new(), columns.clone(), &options(Some(shared(Some("country"))), &["country", "id"])).unwrap();
+    for (id, country) in [(2, "BW"), (1, "NA"), (3, "ZA")] {
+        writer.write_row(vec![Value::Int(id), Value::String(country.into())]).unwrap();
+    }
+    let reader = opened(&writer.finish().unwrap(), OpenOptions::key(owner.clone())).unwrap();
+    let ids: Vec<Value> = reader
+        .table(None)
+        .unwrap()
+        .rows(&Query::default())
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|row| row[0].clone())
+        .collect();
+    assert_eq!(ids, [Value::Int(2), Value::Int(1), Value::Int(3)]);
+}

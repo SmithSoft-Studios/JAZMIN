@@ -173,7 +173,9 @@ class Writer:
     opens the file only together with the token) and `edit`, a limit on what the key may send back (spec 7.9.1):
     `{"columns": [...], "add": False, "delete": False}`, each member when wanted, which can only narrow the
     package's `edit`. With `tables`, each table has its own `partition_by` and `column_groups`. Give the rows a
-    partition at a time: each change of partition starts a chunk.
+    partition at a time: each change of partition starts a chunk. Rows that come with their partitions mixed are
+    stored grouped by partition with `regroup=True`, in the order the JavaScript and .NET libraries' `regroup`
+    keeps (a table sorted by anything but its partition column first is refused).
 
     In a shared file, `locks` are the locks of its stored files and masked columns: dicts with `id`, and
     `password`, `unlock_token` (`jzf1-...`, from `generate_file_unlock_token`) or both, and when wanted
@@ -204,6 +206,7 @@ class Writer:
         shapes: Optional[Iterable[dict[str, Any]]] = None,
         locks: Optional[Iterable[dict[str, Any]]] = None,
         links: Optional[Iterable[dict[str, Any]]] = None,
+        regroup: bool = False,
     ) -> None: ...
     @property
     def table(self) -> str:
@@ -269,6 +272,7 @@ def write(
     shapes: Optional[Iterable[dict[str, Any]]] = None,
     locks: Optional[Iterable[dict[str, Any]]] = None,
     links: Optional[Iterable[dict[str, Any]]] = None,
+    regroup: bool = False,
 ) -> int:
     """Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`, and
     `files`: the files to store in it, each a dict with its `path`, its `content` or `file`, and when wanted its

@@ -907,6 +907,15 @@ public class InteropTests
     [Fact]
     public void ReadsRegroupedAccessFileWrittenByJavaScript() => AssertRegroupedChunks(Path.Combine(Dir, "js-regrouped-access.jzm"));
 
+    /// <summary>Written by the Rust core with regroup from the same rows (rust/jazmin, tests/writer.rs): the same order,
+    /// each key's view, and each country in as few chunks as its rows need.</summary>
+    [Fact]
+    public void ReadsRegroupedAccessFileWrittenByTheRustCore()
+    {
+        AssertAccessViews("rust-regrouped-access.jzm");
+        AssertRegroupedChunks(Path.Combine(Dir, "rust-regrouped-access.jzm"));
+    }
+
     private static void AssertRegroupedChunks(string path)
     {
         using var reader = JazminReader.Open(path, new JazminReadOptions { Key = JazminKey.Parse((string)Keys["key"]!) });

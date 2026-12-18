@@ -1202,7 +1202,7 @@ again on 7 October 2026.
 | `select` (query option) | every column | List only the columns you need. Only those, and the columns the filter uses, are decoded, on every kind of query: scans, index lookups and access-controlled files. In access-controlled files, a column group none of whose columns is needed is not read at all. A one-column read through an index took 45% of the time of reading every column |
 | indexes | none | Add `sorted` to columns used in `eq` / range filters, and `trigram` to text searched with `contains`. A `sorted` index on the first `sortedBy` column is not written, because chunk statistics already find its values; readers never used it. Large sorted indexes are paged automatically |
 | `compactIndexes` (JS) / `CompactIndexes` (.NET) | off | Turn on for much smaller indexes on whole numbers and dates, once every reader of the file is on 1.2 or later (3.3) |
-| `regroup` (JS) / `Regroup` (.NET) | off | Access-controlled files whose rows arrive with partitions mixed: rows are stored grouped by partition (a different row order), so chunks stay full instead of one per row (15.5) |
+| `regroup` (JS, Python, Rust) / `Regroup` (.NET) | off | Access-controlled files whose rows arrive with partitions mixed: rows are stored grouped by partition (a different row order), so chunks stay full instead of one per row (15.5) |
 | `kdfIterations` | 600,000 | Do not lower it in production. It only affects password-based files. Allowed: 1,000 to 10,000,000; readers refuse files outside that range |
 | `maxDegreeOfParallelism` (JS) / `MaxDegreeOfParallelism` (.NET writer) | By `priority` (20.4). Balanced: JS up to 2 worker threads; .NET one thread per core, up to 16 | Set 1, or `priority` memory, for the lowest memory. Raise it in .NET for faster writes. In JS, more than 2 gains little, because preparing rows on the main thread is the limit. JS compaction of a shared file is the exception: 2 threads made it only about 5% faster than 1, for about 35 MB more (250,000 records); for other files they made it about twice as fast |
 
@@ -2224,6 +2224,15 @@ compilation.
   var options = new JazminWriteOptions { Key = owner, Access = new() { PartitionBy = "city", Grants = grants }, Regroup = true };
   ```
 
+  ```python
+  # Python (not in a release yet); in the Rust core, WriteOptions { regroup: true, .. }
+  jazmin.write("sales.jzm", columns, rows, key=owner, access={"partition_by": "city", "grants": grants}, regroup=True)
+  ```
+
+  All four store the same rows in the same order: the Rust core and the
+  Python package hold rows back and write them out as JavaScript and .NET
+  do, counting text by its UTF-16 units as they do.
+
   - **The stored order changes.** Rows are stored grouped by partition, each
     partition's rows in the order given. `rows()`, `get(n)` and row numbers
     follow the stored order, not the order given. Every key still sees
@@ -2281,6 +2290,20 @@ compilation.
     .NET (grouped rows: 0.98-1.11 s, 59-61 MB): holding the rows costs .NET
     about 0.7 s and 25 MB there. The two benchmarks' random text differs, so
     compare file sizes within a library.
+
+    The Rust core through Python, and JavaScript, with the same 200,000
+    streamed rows of four columns in 100 partitions in random order (an
+    owner key and one grant; five runs each, 18 December 2026, in Docker on
+    a Windows 11 workstation):
+
+    | 200,000 rows | Rows as given | `regroup` |
+    |---|---:|---:|
+    | Core (Python): time | 5.37-5.39 s | 0.27-0.28 s |
+    | Core (Python): peak memory | 120-121 MB | 30 MB |
+    | Core: file | 25.2 MB | 1.00 MB |
+    | JS: time | 8.88-9.02 s | 0.26-0.27 s |
+    | JS: peak memory | 338-346 MB | 121-122 MB |
+    | JS: file | 25.4 MB | 1.00 MB |
 - **Revoking a key protects new versions only.** Every update writes fresh
   secrets, so a revoked key cannot open the new file. Copies of the old file
   that the person already has remain readable with their old key.
