@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { JazminKey, JazminValidationError, append, open, update, write } from '../src/index.js';
 
 // Links between a file's tables (docs/design/table-links.md): declared in the file (metadata 'jazmin.links'), checked
@@ -126,3 +127,28 @@ test('a table linked to itself, a link of two columns (sorted or not), and a che
     assert.deepEqual(check(file), { rows: 4, empty: 1, missing: 1, examples: [['A', 3]], method });
   }
 });
+
+// spec/fixtures/links/links.json: the tables and links every library writes, and what checking each gives. Each
+// library's file (js-links.jzm from js/scripts/make-links-fixture.mjs, dotnet-links.jzm from the .NET tests,
+// rust-links.jzm from the Rust core's tests) reads and checks the same.
+const linksDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../spec/fixtures/links');
+const linksFixture = JSON.parse(fs.readFileSync(path.join(linksDir, 'links.json'), 'utf8'));
+for (const writer of ['js', 'dotnet', 'rust']) {
+  test(`interop: ${writer}-links.jzm declares and checks its links as links.json says`, (t) => {
+    const file = path.join(linksDir, `${writer}-links.jzm`);
+    if (!fs.existsSync(file)) return t.skip(`run the ${writer === 'dotnet' ? '.NET tests' : 'fixture script'} to generate ${writer}-links.jzm`);
+    const r = open(file);
+    try {
+      r.verify();
+      assert.deepEqual(r.links, linksFixture.links);
+      assert.equal(r.metadata.title, linksFixture.metadata.title);
+      const checks = r.checkLinks({ limit: 10 }).map((c) => ({
+        name: c.name, rows: c.rows, empty: c.empty, missing: c.missing, examples: c.examples,
+        duplicateTargets: c.duplicateTargets, duplicateExamples: c.duplicateExamples, method: c.method,
+      }));
+      assert.deepEqual(checks, linksFixture.checks);
+    } finally {
+      r.close();
+    }
+  });
+}

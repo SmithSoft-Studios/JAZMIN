@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Jazmin.Query;
 using Xunit;
 
@@ -113,5 +115,86 @@ public sealed class LinksTests
             using var r = JazminReader.Open(file);
             Assert.Equal($"4 1 1 [A,3] {method}", Show(r.CheckLinks().Single()));
         }
+    }
+
+    // ---- spec/fixtures/links/links.json: the tables and links every library writes, and what checking each gives ----
+
+    private static readonly string LinksDir = FindLinks();
+    private static readonly JsonObject LinksFixture = JsonNode.Parse(File.ReadAllText(Path.Combine(LinksDir, "links.json")))!.AsObject();
+
+    private static string FindLinks()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "spec", "fixtures", "links");
+            if (File.Exists(Path.Combine(candidate, "links.json"))) return candidate;
+        }
+        throw new InvalidOperationException("spec/fixtures/links/links.json not found");
+    }
+
+    /// <summary>A file's links and their checks as links.json says.</summary>
+    private static void AssertAsTheFixtureSays(string file)
+    {
+        using var reader = JazminReader.Open(file);
+        reader.Verify();
+        var links = new JsonArray(reader.Links.Select(l => (JsonNode)new JsonObject
+        {
+            ["name"] = l.Name,
+            ["from"] = new JsonObject { ["table"] = l.From.Table, ["columns"] = new JsonArray(l.From.Columns.Select(c => (JsonNode)c).ToArray()) },
+            ["to"] = new JsonObject { ["table"] = l.To.Table, ["columns"] = new JsonArray(l.To.Columns.Select(c => (JsonNode)c).ToArray()) },
+        }).ToArray());
+        Assert.True(JsonNode.DeepEquals(LinksFixture["links"], links), links.ToJsonString());
+        Assert.Equal((string?)LinksFixture["metadata"]!["title"], (string?)reader.Metadata["title"]);
+        static JsonArray Values(IReadOnlyList<object?[]> rows) => new(rows.Select(r => (JsonNode)JsonSerializer.SerializeToNode(r)!).ToArray());
+        var checks = new JsonArray(reader.CheckLinks(limit: 10).Select(c => (JsonNode)new JsonObject
+        {
+            ["name"] = c.Name, ["rows"] = c.Rows, ["empty"] = c.Empty, ["missing"] = c.Missing, ["examples"] = Values(c.Examples),
+            ["duplicateTargets"] = c.DuplicateTargets, ["duplicateExamples"] = Values(c.DuplicateExamples), ["method"] = c.Method,
+        }).ToArray());
+        Assert.True(JsonNode.DeepEquals(LinksFixture["checks"], checks), checks.ToJsonString());
+    }
+
+    /// <summary>
+    /// Writes dotnet-links.jzm from links.json (into spec/fixtures/links with JAZMIN_WRITE_FIXTURES=1), and checks it,
+    /// js-links.jzm and rust-links.jzm as links.json says.
+    /// </summary>
+    [Fact]
+    public void The_links_fixture_reads_and_checks_the_same_from_every_library()
+    {
+        var outDir = Environment.GetEnvironmentVariable("JAZMIN_WRITE_FIXTURES") == "1" ? LinksDir : Directory.CreateTempSubdirectory("jazmin-links-").FullName;
+        var tables = LinksFixture["tables"]!.AsArray();
+        static JazminType TypeOf(string name) => name switch { "string" => JazminType.String, "int" => JazminType.Int, "decimal" => JazminType.Decimal, _ => throw new ArgumentException(name) };
+        static JazminLinkSide Side(JsonNode s) => new((string)s["table"]!, s["columns"]!.AsArray().Select(c => (string)c!).ToArray());
+        var path = Path.Combine(outDir, "dotnet-links.jzm");
+        using (var writer = JazminWriter.Create(path, new JazminWriteOptions
+        {
+            Metadata = LinksFixture["metadata"]!.DeepClone().AsObject(),
+            Links = LinksFixture["links"]!.AsArray().Select(l => new JazminLink((string)l!["name"]!, Side(l["from"]!), Side(l["to"]!))).ToArray(),
+            Tables = tables.Select(t => new JazminTable((string)t!["name"]!,
+                t["columns"]!.AsArray().Select(c => new JazminColumn((string)c!["name"]!, TypeOf((string)c["type"]!))).ToArray())
+            {
+                SortedBy = t["sortedBy"]?.AsArray().Select(c => (string)c!).ToArray(),
+            }).ToArray(),
+        }))
+        {
+            for (var n = 0; n < tables.Count; n++)
+            {
+                var table = tables[n]!;
+                if (n > 0) writer.StartTable((string)table["name"]!);
+                var columns = table["columns"]!.AsArray();
+                foreach (var row in table["rows"]!.AsArray())
+                {
+                    var values = new Dictionary<string, object?>();
+                    for (var i = 0; i < columns.Count; i++)
+                    {
+                        var v = row![i];
+                        values[(string)columns[i]!["name"]!] = v is null ? null : (string)columns[i]!["type"]! == "int" ? (long)v : (string)v!;
+                    }
+                    writer.WriteRow(values);
+                }
+            }
+        }
+        AssertAsTheFixtureSays(path);
+        foreach (var name in new[] { "js-links.jzm", "rust-links.jzm" }) AssertAsTheFixtureSays(Path.Combine(LinksDir, name));
     }
 }

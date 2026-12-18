@@ -21,6 +21,12 @@ its releases are under "Python package" headings.
   chunk map, and the owner signs the new version. An access key is refused. Rows of a partition the table does
   not have yet, and files with a grant that has expired, are refused: both take new key slots (TASKS H-49). New
   fixture `rust-appended-access.jzm`, which the JavaScript and .NET tests read.
+- **Rust core and Python: links between tables** (#337; spec 6.6). `WriteOptions::links` (Python `links=`) declares
+  them, checked against the tables when written and kept in the metadata as `jazmin.links`; `Reader::links` reads
+  them, and `Reader::check_links` checks each against the rows a reader sees (missing, empty, repeated targets), as
+  the JavaScript and .NET libraries do. New fixture `spec/fixtures/links/links.json` with each library's file of it
+  (`js-links.jzm` from `js/scripts/make-links-fixture.mjs`, `dotnet-links.jzm`, `rust-links.jzm`), checked by all
+  four test suites.
 - **Rust core and Python: change files sent with an access key** (#337; spec 7.8, 7.9.1). In a file shared with
   access keys, `write_changes` on the file opened with an access key seals the change file with that key's
   submission key, names the key as its sender, and refuses what the key's limit doesn't allow (columns, adding,
@@ -639,6 +645,11 @@ its releases are under "Python package" headings.
   already did. Found by the conformance suite. No file-format change.
 
 ### Changed
+- **Rust core and Python: a long `in` filter is quick** (#337). A list of 16 values or more is kept in order, so each
+  chunk's statistics are checked against it with a binary search instead of against every value. On a 200,000-row
+  shared file, a list of 500 ids took 175–183 ms and takes 9–11 ms; 100 ids no row has, 64–69 ms and now 5 ms; 500
+  names spread over the file, 2.2–2.3 s and now 70–95 ms. Applying a change file looks rows up by key this way. The
+  answers are unchanged.
 - **Rust core: what a masked value shows is made 2.5 to 10 times as fast** (#337; spec 7.6.8). Each value was
   copied and made a list of characters first; the text is now worked on where it is, and text of ASCII alone is
   not walked for its characters. The same text is made: checked against the old way for every rule, with counts

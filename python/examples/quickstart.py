@@ -175,9 +175,14 @@ with tempfile.TemporaryDirectory() as folder:
         {"name": "people", "columns": [{"name": "name", "type": "string"}, {"name": "town", "type": "string"}], "sorted_by": ["name"]},
     ]
     payments = [(1, "Thandi", Decimal("120.50"), None), (2, "Sipho", Decimal("80.00"), None)]
-    written = jazmin.write(Path(folder) / "both.jzm", rows={"payments": payments, "people": [("Sipho", "Paarl"), ("Thandi", "George")]}, tables=tables)
+    # A link between them: each payment's name finds its person. It is checked against the tables when written, and
+    # check_links checks it against the rows.
+    link = {"name": "payer", "from": {"table": "payments", "columns": ["name"]}, "to": {"table": "people", "columns": ["name"]}}
+    written = jazmin.write(Path(folder) / "both.jzm", rows={"payments": payments, "people": [("Sipho", "Paarl"), ("Thandi", "George")]}, tables=tables, links=[link])
     with jazmin.open(Path(folder) / "both.jzm", table="people") as people:
         print("   tables:", people.tables, "rows in all:", written, "; Thandi lives in", next(iter(people.find({"name": "Thandi"})))["town"])
+        check = people.check_links()[0]
+        print("   link", check["name"] + ":", check["rows"], "payments,", check["missing"], "with no person")
     # A file with a key: every part of it is encrypted, and it opens with that key only.
     key = jazmin.generate_key()  # "jzk1-...": in real use, keep it in a secrets store, never in a source file
     jazmin.write(Path(folder) / "secret.jzm", columns[:4], payments, key=key)
