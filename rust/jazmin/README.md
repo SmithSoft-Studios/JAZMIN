@@ -539,7 +539,19 @@ let options = WriteOptions {
   may have shapes and no stored files.
 - In a file shared with access keys each key lists the shapes of the file groups it sees (see above).
 
-Not yet: text orders that ignore case or read numbers (`sort`), links between tables, appends and change files.
+**Links between tables** (spec 6.6): `WriteOptions::links` declares them, each a `Link` with its `name` and two
+`LinkSide`s (a table, `""` for a file's one unnamed table, and its columns). They are checked against the tables
+before anything is written (each table and column there, the columns paired of the same type) and kept in the
+metadata as `jazmin.links`; `Some(vec![])` removes the metadata's. `Reader::links` reads them, and
+`Reader::check_links(limit)` checks each against the rows the reader sees: `missing` rows whose link finds
+nothing, with the first `limit` as `examples`; `empty` rows with no value to link by; `duplicate_targets`, target
+keys that repeat. Only the link columns are read, a chunk at a time. Tables sorted by their link columns are read
+side by side (`LinkMethod::Merge`), holding almost nothing; otherwise the target's keys are held (`Hash`), and so in
+a file shared with access keys, whose tables are read a partition at a time, and for a text order of its own.
+`spec/fixtures/links/links.json` gives the tables, links and checks that `rust-links.jzm`, `js-links.jzm` and
+`dotnet-links.jzm` each give, in every library's tests.
+
+Not yet: text orders that ignore case or read numbers (`sort`).
 The JavaScript and .NET libraries read what it writes, and use its indexes: `spec/fixtures/rust-plain.jzm` (with the
 indexes of `js-plain.jzm`), `rust-tables.jzm` (two tables), `rust-nested.jzm` (lists and objects), `rust-key.jzm`
 and `rust-password.jzm` (the test key and test password of `keys.json`), `rust-access.jzm` (shared with the
