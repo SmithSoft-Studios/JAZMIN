@@ -6,6 +6,14 @@ its releases are under "Python package" headings.
 
 ## Unreleased
 
+## 1.8.5 - 2026-12-19 (file format 1.0)
+Fixes for damaged files, empty passwords and export shapes, and a new minimum for Node.js 26; no change to the file
+format. It also brings the format's conformance suite, which the JavaScript, .NET and Python libraries all pass.
+
+- **Compatibility:** the same file format; every file a library wrote reads as before. In JavaScript an empty key or
+  password (`''`) is now refused, where it was treated as none: leave the option out. Export shapes that group by a
+  decimal column give one group for equal values. The times of a publisher result have milliseconds.
+
 ### Security
 - **JavaScript: Node.js 26 needs 26.15.1 or later** (`engines`; it was 26.12.1). Node.js 26.0.0 to 26.15.0 have a
   critical flaw in `JSON.parse` (CVE-2026-143945): malformed, deeply nested JSON corrupts the process's memory. The
@@ -22,7 +30,7 @@ its releases are under "Python package" headings.
   other writer's. CI has the core write them and the JavaScript and .NET libraries read them. A `describe` now
   also gives `sort`, the whole order, when a key compares text another way. See `spec/conformance/README.md`,
   "Writing".
-- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 712 cases that any
+- **A conformance suite for the file format** ([spec/conformance](spec/conformance/README.md), #337): 729 cases that any
   implementation can run to prove it reads JAZMIN files correctly. Each case names a fixture, how to open it, one thing
   to do and the result. First levels: `plain` (files with no key, damaged files included), `query` (every filter
   operator), `encrypted` (a key or a password, and what does not open a file) and the first part of `shared` (160
@@ -49,8 +57,8 @@ its releases are under "Python package" headings.
   publisher, the document's code, the times, the co-signers, the facts. Every file of `spec/fixtures/publisher` gives
   the answer of its `expected.json`, with no key and with each of its keys (35 cases); 11 cases give keys that do not
   read the facts, 18 a revocation list, an online status answer or neither, and 19 other roots than the test root, or
-  none. The JavaScript and .NET libraries pass all 83 and agree on each; the Rust core and the Python package do not
-  verify publisher signatures yet and do not claim the level. No library or file-format change.
+  none. The JavaScript and .NET libraries, the Rust core and the Python package pass all 83 and agree on each. No
+  library or file-format change.
 - **CI: what the Rust core writes is read by the JavaScript and .NET libraries in the same run** (#337; TASKS
   H-37). A new job has the core write its fixtures again (`rust-plain.jzm`, `rust-nested.jzm`,
   `rust-tables.jzm`), checks that they were written, and runs the JavaScript and .NET interop tests and
