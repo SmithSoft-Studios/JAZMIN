@@ -451,6 +451,8 @@ def update(
     package: Optional[dict[str, Any]] = None,
     add_shapes: Optional[Iterable[dict[str, Any]]] = None,
     remove_shapes: Optional[Iterable[str]] = None,
+    indexes: Optional[dict[str, Union[str, Iterable[str], None]]] = None,
+    columns: Optional[Iterable[_Column]] = None,
 ) -> _UpdateResult:
     """Changes the rows and metadata of a file and writes it again in its place (spec 11.1), and gives what was
     done: `row_count`, `inserted`, `updated` and `deleted` of its first table, and with `tables` a dict of the
@@ -476,7 +478,11 @@ def update(
     `add_files` stores files and `add_shapes` saves export shapes, each a dict as `write` takes them in `files` and
     `shapes`: one whose path or name is there already takes its place. `remove_files` are the paths of files to
     remove and `remove_shapes` the names of shapes. `package` is the document's settings, as `write` takes them, in
-    place of the file's: all of them. Not yet: changes to locks, masks, tables, indexes or the sort order."""
+    place of the file's: all of them.
+
+    `indexes` is a dict of the indexes a column has afterwards: `'sorted'`, `'trigram'`, a list of both, or None for
+    none; columns not named keep theirs. `columns` gives lists and objects new fields (spec 5.4), as `append` takes
+    them. Not yet: changes to locks, masks, tables or the sort order."""
 
 class _PublisherIdentity(TypedDict):
     name: Optional[str]

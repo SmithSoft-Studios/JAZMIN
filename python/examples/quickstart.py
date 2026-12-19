@@ -307,6 +307,10 @@ with tempfile.TemporaryDirectory() as folder:
         jazmin.open(team, key=thandi)
     except jazmin.JazminKeyError as refused:
         print("   and Thandi's is refused:", refused)
+    # An update gives columns other indexes: text is then found inside the names without reading every row.
+    jazmin.update(Path(folder) / "payments.jzm", indexes={"name": ["sorted", "trigram"]})
+    with jazmin.open(Path(folder) / "payments.jzm") as updated:
+        print("   indexes now:", updated.indexes, "and 'andi' is in", [row["name"] for row in updated.find({"name": {"contains": "andi"}})])
     # An update also changes what a document is made of: its stored files, its settings (all of them) and its saved shapes.
     jazmin.update(Path(folder) / "report.jzm",
                   add_files=[{"path": "index.html", "content": "<h1>Payments, March</h1>"}], remove_files=["img/dot.svg"],

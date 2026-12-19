@@ -1590,6 +1590,20 @@ public class InteropTests
     [Fact]
     public void ReadsNestedColumnsGrownByTheRustCore() => AssertNestedGrown(File.ReadAllBytes(Path.Combine(Dir, "rust-nested-grown.jzm")));
 
+    /// <summary>js-nested.jzm given new fields and an index by the Rust core's update (rust/jazmin, tests/update.rs).</summary>
+    [Fact]
+    public void ReadsTheFieldsAndTheIndexTheRustCoreAdded()
+    {
+        using var reader = JazminReader.Open(Path.Combine(Dir, "updates", "rust-updated-columns.jzm"));
+        reader.Verify();
+        Assert.Equal(141, reader.RowCount);
+        Assert.Equal("id", Assert.Single(reader.Indexes).Column);
+        var staff = reader.Columns.Single(c => c.Name == "staff");
+        Assert.Equal("shift", staff.Item!.Fields![^1].Name);
+        Assert.Equal(2, reader.Count(JazminFilter.Parse("""{"staff": {"any": {"shift": "night"}}}""")));
+        Assert.Equal(1, reader.Count(JazminFilter.Parse("""{"id": 1000}""")));
+    }
+
     [Fact]
     public void WritesNestedColumnsGrownForJavaScript()
     {

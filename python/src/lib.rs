@@ -2811,6 +2811,47 @@ fn changes_of<'py>(
     Ok(changes)
 }
 
+/// The indexes columns have after an update: a dict of a kind, a list of kinds or None, by column name.
+fn indexes_after(given: &Bound<'_, PyAny>) -> PyResult<Vec<(String, Vec<String>)>> {
+    let unfit =
+        || PyTypeError::new_err("indexes is a dict of the indexes each column has afterwards, for example {'name': ['sorted', 'trigram'], 'note': None}");
+    let mut indexes = Vec::new();
+    for (column, kinds) in given.cast::<PyDict>().map_err(|_| unfit())?.iter() {
+        let column = column.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+        let kinds = if kinds.is_none() {
+            Vec::new()
+        } else if let Ok(kind) = kinds.cast::<PyString>() {
+            vec![kind.to_cow()?.into_owned()]
+        } else {
+            names_of(&kinds, &unfit)?
+        };
+        indexes.push((column, kinds));
+    }
+    Ok(indexes)
+}
+
+/// One table's changes in an update, in the order insert, upsert, key_columns, delete, set, where, indexes, columns. The
+/// rows have the fields that `columns` gives.
+fn table_changes_of<'py>(py: Python<'py>, values: &Values, columns: &[Column], given: [Option<&Bound<'py, PyAny>>; 8]) -> PyResult<core::TableChanges> {
+    let [insert, upsert, key_columns, delete, set, set_where, indexes, new_fields] = given;
+    let new_fields = match new_fields.filter(|columns| !columns.is_none()) {
+        Some(columns) => columns_of(columns)?,
+        None => Default::default(),
+    };
+    if let Some(mask) = new_fields.1.first() {
+        return Err(invalid(format!("Column '{}': this version's update gives no column a mask", mask.column)));
+    }
+    let grown = core::grown_columns(columns, &new_fields.0).map_err(raise)?;
+    Ok(core::TableChanges {
+        columns: new_fields.0,
+        indexes: match indexes.filter(|indexes| !indexes.is_none()) {
+            Some(indexes) => indexes_after(indexes)?,
+            None => Vec::new(),
+        },
+        ..changes_of(py, values, &grown, insert, upsert, key_columns, delete, set, set_where)?
+    })
+}
+
 /// Changes the rows and metadata of a file and writes it again in its place (spec 11.1), and gives what was done:
 /// `row_count`, `inserted`, `updated` and `deleted` of its first table, and with `tables` a dict of the same for
 /// each table named there.
@@ -2834,9 +2875,13 @@ fn changes_of<'py>(
 /// `add_files` stores files and `add_shapes` saves export shapes, each a dict as `write` takes them in `files` and
 /// `shapes`: one whose path or name is there already takes its place. `remove_files` are the paths of files to remove
 /// and `remove_shapes` the names of shapes. `package` is the document's settings, as `write` takes them, in place of the
-/// file's: all of them. Not yet: changes to locks, masks, tables, indexes or the sort order.
+/// file's: all of them.
+///
+/// `indexes` is a dict of the indexes a column has afterwards: `'sorted'`, `'trigram'`, a list of both, or None for none;
+/// columns not named keep theirs. `columns` gives lists and objects new fields (spec 5.4), as `append` takes them. Not
+/// yet: changes to locks, masks, tables or the sort order.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None))]
 #[allow(clippy::too_many_arguments)]
 fn update<'py>(
     py: Python<'py>,
@@ -2862,6 +2907,8 @@ fn update<'py>(
     package: Option<&Bound<'py, PyAny>>,
     add_shapes: Option<&Bound<'py, PyAny>>,
     remove_shapes: Option<&Bound<'py, PyAny>>,
+    indexes: Option<&Bound<'py, PyAny>>,
+    columns: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let path: PathBuf = file
         .extract()
@@ -2900,12 +2947,9 @@ fn update<'py>(
     let values = Values::new(py)?;
     let first = &opened.tables()[0];
     let mut changes = Vec::new();
-    let top = [insert, upsert, key_columns, delete, set, r#where];
+    let top = [insert, upsert, key_columns, delete, set, r#where, indexes, columns];
     if top.iter().any(|given| given.is_some_and(|given| !given.is_none())) {
-        changes.push((
-            first.name().to_owned(),
-            changes_of(py, &values, first.columns(), insert, upsert, key_columns, delete, set, r#where)?,
-        ));
+        changes.push((first.name().to_owned(), table_changes_of(py, &values, first.columns(), top)?));
     }
     let mut named = Vec::new();
     if let Some(tables) = tables.filter(|tables| !tables.is_none()) {
@@ -2923,34 +2967,23 @@ fn update<'py>(
                 )));
             }
             let given = given.cast::<PyDict>().map_err(|_| unfit())?;
-            let mut parts: [Option<Bound<'py, PyAny>>; 6] = Default::default();
+            let mut parts: [Option<Bound<'py, PyAny>>; 8] = Default::default();
             for (member, value) in given.iter() {
                 let member = member.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
-                let at = ["insert", "upsert", "key_columns", "delete", "set", "where"]
+                let at = ["insert", "upsert", "key_columns", "delete", "set", "where", "indexes", "columns"]
                     .iter()
                     .position(|known| *known == member)
                     .ok_or_else(|| {
                         invalid(format!(
-                            "tables: '{member}' is not a change this version makes: insert, upsert, key_columns, delete, set, where"
+                            "tables: '{member}' is not a change this version makes: insert, upsert, key_columns, delete, set, where, indexes, columns"
                         ))
                     })?;
                 parts[at] = Some(value);
             }
-            let [insert, upsert, key_columns, delete, set, set_where] = &parts;
             let place = format!("tables: '{name}'");
-            let table_changes = changes_of(
-                py,
-                &values,
-                table.columns(),
-                insert.as_ref(),
-                upsert.as_ref(),
-                key_columns.as_ref(),
-                delete.as_ref(),
-                set.as_ref(),
-                set_where.as_ref(),
-            )
-            .map_err(|error| prefixed(py, error, &place))?;
-            changes.push((name.clone(), table_changes));
+            let parts = parts.each_ref().map(Option::as_ref);
+            let given = table_changes_of(py, &values, table.columns(), parts).map_err(|error| prefixed(py, error, &place))?;
+            changes.push((name.clone(), given));
             named.push(name);
         }
     }

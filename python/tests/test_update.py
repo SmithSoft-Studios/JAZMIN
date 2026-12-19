@@ -232,6 +232,45 @@ class Refused(Folder):
             self.assertEqual(jazmin.update(path, key=KEYS["key"], delete={})["row_count"], 0)
             self.assertEqual(seen(), before, name)
 
+    def test_indexes_and_the_fields_of_lists_change(self):
+        path = self.folder / "tasks.jzm"
+        old = {"name": "tasks", "type": "list", "item": {"type": "object", "fields": [{"name": "title", "type": "string"}]}}
+        new = {"name": "tasks", "type": "list", "item": {"type": "object", "fields": [
+            {"name": "title", "type": "string"}, {"name": "hours", "type": "int"}]}}
+        towns = {"name": "towns", "columns": [{"name": "town", "type": "string"}], "indexes": [("town", "sorted")]}
+        people = {"name": "people", "columns": [{"name": "id", "type": "int"}, {"name": "name", "type": "string"}, old]}
+        with jazmin.Writer(path, tables=[people, towns]) as writer:
+            writer.write_rows([(1, "Thandi", [{"title": "a"}]), (2, "Sipho", None)])
+            writer.start_table("towns")
+            writer.write_rows([("George",)])
+
+        def indexes(table):
+            with jazmin.open(path, table=table) as reader:
+                reader.verify()
+                return [(index["column"], index["kind"]) for index in reader.indexes]
+
+        jazmin.update(
+            path, columns=[new], indexes={"name": ["trigram", "sorted"], "id": "sorted"},
+            insert=[{"id": 3, "name": "Lerato", "tasks": [{"title": "c", "hours": 4}]}],
+            tables={"towns": {"indexes": {"town": None}}},
+        )
+        self.assertEqual(set(indexes("people")), {("id", "sorted"), ("name", "sorted"), ("name", "trigram")})
+        self.assertEqual(indexes("towns"), [])
+        with jazmin.open(path) as reader:
+            self.assertEqual([row["tasks"] for row in reader], [[{"title": "a", "hours": None}], None, [{"title": "c", "hours": 4}]])
+            self.assertEqual([row["id"] for row in reader.find({"name": {"contains": "ipho"}})], [2])
+        terms = (
+            (jazmin.JazminValidationError, "unknown column 'age'", {"indexes": {"age": "sorted"}}),
+            (jazmin.JazminValidationError, "unknown index kind 'hash'", {"indexes": {"name": "hash"}}),
+            (jazmin.JazminValidationError, "fields cannot be removed", {"columns": [old]}),
+            (jazmin.JazminValidationError, "gives no column a mask", {"columns": [{**new, "mask": {"lock": "x"}}]}),
+            (jazmin.JazminValidationError, "Table 'towns': indexes: unknown column 'x'", {"tables": {"towns": {"indexes": {"x": []}}}}),
+            (TypeError, "indexes is a dict", {"indexes": [("name", "sorted")]}),
+            (TypeError, "indexes is a dict", {"indexes": {"name": 1}}),
+        )
+        for error, why, change in terms:
+            self.assert_refused(error, why, path, **change)
+
     def test_stored_files_settings_and_shapes_change(self):
         path = self.folder / "report.jzm"
         with jazmin.Writer(path, [{"name": "id", "type": "int"}], package={"entry": "index.html", "title": "Old"},

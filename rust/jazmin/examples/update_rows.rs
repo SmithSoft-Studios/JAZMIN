@@ -37,6 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         upsert: (100_000..101_000).map(|i| row(i, "Upserted")).collect(),
         key_columns: vec!["id".into()],
         insert: (1_000_000..1_001_000).map(|i| row(i, "Inserted")).collect(),
+        ..TableChanges::default()
     };
     let given = Update {
         tables: vec![(String::new(), changes)],
