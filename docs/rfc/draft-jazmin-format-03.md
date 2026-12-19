@@ -2282,7 +2282,15 @@ one, never a mix.
 - A table declaring `sorted_by` MUST keep that order.
 - Indexes and metadata carry over unless explicitly changed.
 - Updating an access-controlled file requires the owner key, and re-issues
-  the remaining grants with fresh secrets (7.6.7).
+  the remaining grants with fresh secrets (7.6.7). A grant that is re-issued
+  keeps its partitions, column groups, file groups, label, expiry, mode and
+  share (7.7), so unlock tokens already given out open the new version, and
+  its limit (7.9.1). Expired grants are left out. A limit that was lost or
+  cannot be read MUST NOT become no limit.
+- A grant given for a key that has one replaces it, except that the key
+  keeps its limit (7.9.1) unless a limit, or none, is given.
+- `set` MUST NOT change a partition column: the rows would leave the
+  partitions that keys were granted.
 
 ### 11.2. Appending to Files
 
@@ -2735,6 +2743,10 @@ indexes, embedded files) written by both reference implementations.
   repeats a column name. Column names were always unique; what a reader does
   with a damaged file that repeats one was not said, and the libraries read
   it. No file changes.
+- **Since format 1.0, a clarification (11.1):** what a grant keeps when an
+  update re-issues it, that a grant given for a key that has one keeps the
+  key's limit, and that `set` does not change a partition column. The
+  JavaScript and .NET libraries did so already. No file changes.
 
 ## Appendix C. Design Notes (informative)
 

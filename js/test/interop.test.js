@@ -86,6 +86,55 @@ test('interop: rust-appended-access.jzm, which the Rust core appended to as the 
   }
 });
 
+// updates/rust-updated-access.jzm: js-access.jzm updated by the Rust core as its owner (rust/jazmin, tests/update.rs). The same
+// update made here gives every key the same rows, and the same grants.
+test('interop: updates/rust-updated-access.jzm is the update this library makes of js-access.jzm, rows and grants', (t) => {
+  const made = path.join(dir, 'updates/rust-updated-access.jzm');
+  if (!fs.existsSync(made)) return t.skip('run the Rust core tests with JAZMIN_WRITE_FIXTURES=1 to generate updates/rust-updated-access.jzm');
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-updated-'));
+  try {
+    const ours = path.join(folder, 'ours.jzm');
+    fs.copyFileSync(path.join(dir, 'js-access.jzm'), ours);
+    const token = issueUnlockToken(ours, keys.key, keys.carol);
+    update(ours, {
+      key: keys.key,
+      insert: [{ id: 501, name: 'Added', country: 'BW' }, { id: 502, name: 'Elsewhere', country: 'XX' }],
+      upsert: [{ id: 100, name: 'Replaced', country: 'BW' }],
+      keyColumns: ['id'],
+      delete: { id: { lt: 10 } },
+      metadata: { updatedBy: 'the Rust core' },
+      revoke: [keys.bob],
+      grant: [{ key: keys.sally, rows: ['BW'], columns: '*', label: 'Sally' }],
+    });
+    const seen = (file, options) => {
+      const reader = open(file, options);
+      try {
+        return { rows: [...reader.rows()], columns: reader.columns, metadata: reader.metadata, indexes: reader.indexes };
+      } finally {
+        reader.close();
+      }
+    };
+    // Carol's token is the one js-access.jzm gave: both updates keep her share.
+    for (const options of [{ key: keys.key }, { key: keys.sally }, { key: keys.erin }, { key: keys.carol, unlockToken: token }]) {
+      assert.deepEqual(seen(made, options), seen(ours, options));
+    }
+    const grants = (file) => {
+      const reader = open(file, { key: keys.key });
+      try {
+        assert.equal(reader.verify().checkedBy, 'signature');
+        return reader.access.grants;
+      } finally {
+        reader.close();
+      }
+    };
+    assert.deepEqual(grants(made), grants(ours));
+    assert.deepEqual(grants(made).map((g) => g.label), ['Sally', 'Carol', 'Erin']);
+    assert.throws(() => open(made, { key: keys.bob }), /not been granted/);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test('interop: rust-access.jzm, which the Rust core shared, is signed by its owner and opens with its keys only', () => {
   const full = path.join(dir, 'rust-access.jzm');
   const reader = open(full, { key: keys.key });

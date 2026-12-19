@@ -3,19 +3,23 @@
 //! the JavaScript and .NET libraries make them, so the three give the same rows in the same order.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
+use crate::access;
+use crate::changes::read_limit;
+use crate::crypto::{Secret, KEY_SIZE};
 use crate::error::{Error, Result};
 use crate::filter::Filter;
 use crate::json::Json;
+use crate::keys::{self, AnyKey};
 use crate::order::Comparison;
 use crate::reader::{OpenOptions, Query, Reader, Table};
 use crate::shape::KeyPart;
 use crate::value::{Type, Value};
-use crate::writer::{Codec, WriteOptions, WriteTable, Writer};
+use crate::writer::{Access, Codec, ColumnGroup, EditLimit, Grant, Granted, WriteOptions, WriteTable, Writer};
 
 /// The rows of a sorted table whose sort columns `set` changes are held while the table is copied, to be written at
 /// their new place: at most this many (the JavaScript library's sort budget). More need a sort through temporary
@@ -45,15 +49,22 @@ pub struct TableChanges {
 }
 
 /// A file's update: each table's changes, its metadata, and how the new version is written.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Update {
     /// The changes of each table, by its name (`""` for the single unnamed table of a file). Tables not named are
     /// copied as they are.
     pub tables: Vec<(String, TableChanges)>,
     /// Members that replace the metadata's, or are added to it; a member set to null stays, as null.
     pub metadata: Option<Json>,
+    /// In a file shared with access keys: keys granted access (spec 7.6). A grant of a key the file has already
+    /// replaces that key's grant whole, but for what the key may send back: a grant whose `edit` is `None` keeps the
+    /// limit the key has, and one with an empty [`EditLimit`] takes it away. Grants not named stay as they are.
+    pub grants: Vec<Grant>,
+    /// In a file shared with access keys: the access keys (`jza1-...`) whose grants are taken away. They open nothing
+    /// of the new version; a copy of the old one opens as before. A key the file has no grant for changes nothing.
+    pub revoke: Vec<String>,
     /// The file's key, or its password: the new version is encrypted with it again (a password with the file's
-    /// rounds and a new salt).
+    /// rounds and a new salt). A file shared with access keys is updated with its owner key.
     pub key: Option<String>,
     pub password: Option<String>,
     /// How the new version is compressed and cut into chunks: as for a new file when not given.
@@ -61,6 +72,25 @@ pub struct Update {
     pub level: Option<u8>,
     pub chunk_rows: Option<usize>,
     pub chunk_bytes: Option<usize>,
+}
+
+/// Keys, passwords and unlock tokens are not printed.
+impl std::fmt::Debug for Update {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let hidden = |secret: &Option<String>| secret.as_ref().map(|_| "(not shown)");
+        f.debug_struct("Update")
+            .field("tables", &self.tables)
+            .field("metadata", &self.metadata)
+            .field("grants", &self.grants)
+            .field("revoke", &format_args!("{} keys (not shown)", self.revoke.len()))
+            .field("key", &hidden(&self.key))
+            .field("password", &hidden(&self.password))
+            .field("codec", &self.codec)
+            .field("level", &self.level)
+            .field("chunk_rows", &self.chunk_rows)
+            .field("chunk_bytes", &self.chunk_bytes)
+            .finish()
+    }
 }
 
 /// What an update did to a table.
@@ -80,9 +110,14 @@ pub struct Updated {
 /// The new version is written beside the file and takes its place only when it is complete; if anything fails,
 /// the file is left as it was. Indexes, the sort order, column descriptions and metadata carry over.
 ///
-/// Not yet in the core: files shared with access keys, files with stored files, document settings or saved shapes,
-/// tables with other text orders (spec 6.7), and files with writer features the core does not keep (spec 12). Such
-/// files are refused ([`Error::Unsupported`]), not rewritten without what the core cannot write.
+/// A file shared with access keys is updated with its owner key. The new version has secrets of its own (spec 7.6.7),
+/// and each grant is made again with them: a key keeps the partitions, column groups, expiry and limits it had, an
+/// online key the unlock token it had, unless `update.grants` or `update.revoke` say otherwise. A grant that has
+/// expired is left out.
+///
+/// Not yet in the core: files with stored files, document settings, saved shapes, locks or masked columns, and files
+/// with writer features the core does not keep (spec 12). Such files are refused ([`Error::Unsupported`]), not
+/// rewritten without what the core cannot write.
 pub fn update(path: impl AsRef<Path>, update: &Update) -> Result<Vec<(String, Updated)>> {
     Updating::open(path, update.key.as_deref(), update.password.as_deref())?.apply(update)
 }
@@ -94,6 +129,8 @@ pub struct Updating {
     path: PathBuf,
     reader: Reader,
     tables: Vec<Table>,
+    /// The owner directory of a file shared with access keys (spec 7.6.5): its grants.
+    directory: Option<Json>,
     key: Option<String>,
     password: Option<String>,
 }
@@ -110,6 +147,7 @@ impl Updating {
         };
         let path = path.as_ref().to_path_buf();
         let reader = Reader::open_path_with(&path, &options)?;
+        let directory = owner_directory(&reader)?;
         refuse_what_is_not_kept(&reader)?;
         let names: Vec<String> = reader.tables().into_iter().map(str::to_owned).collect();
         let tables = names.iter().map(|name| reader.table(Some(name))).collect::<Result<Vec<Table>>>()?;
@@ -117,6 +155,7 @@ impl Updating {
             path,
             reader,
             tables,
+            directory,
             key: key.map(str::to_owned),
             password: password.map(str::to_owned),
         })
@@ -135,24 +174,34 @@ impl Updating {
             path,
             reader,
             tables,
+            directory,
             key,
             password,
         } = self;
         let path = path.as_path();
         let names: Vec<String> = tables.iter().map(|table| table.name().to_owned()).collect();
-        apply(path, reader, tables, &names, key, password, update)
+        let grants = match &directory {
+            Some(directory) => Some(grants_after(directory, reader.has_edit_limits()?, update)?),
+            None if update.grants.is_empty() && update.revoke.is_empty() => None,
+            None => return Err(invalid("grants and revoke apply only to files shared with access keys")),
+        };
+        apply(path, reader, tables, &names, grants, key, password, update)
     }
 }
 
+/// `grants` are those of the new version, for a file shared with access keys.
+#[allow(clippy::too_many_arguments)]
 fn apply(
     path: &Path,
     reader: Reader,
     tables: Vec<Table>,
     names: &[String],
+    grants: Option<Vec<Grant>>,
     key: Option<String>,
     password: Option<String>,
     update: &Update,
 ) -> Result<Vec<(String, Updated)>> {
+    let shared = grants.is_some();
     let mut plans: Vec<Option<Plan>> = (0..tables.len()).map(|_| None).collect();
     for (name, changes) in &update.tables {
         let at = names
@@ -170,6 +219,7 @@ fn apply(
         key,
         password,
         kdf_iterations: reader.password_iterations().unwrap_or(600_000),
+        access: grants.map(|grants| Access { grants, ..Access::default() }),
         ..WriteOptions::default()
     };
     if let Some(codec) = update.codec {
@@ -194,6 +244,9 @@ fn apply(
                 indexes: table.indexes(),
                 sorted_by,
                 sort,
+                // A shared file's table: its partition column and column groups as the file has them (spec 7.6.2).
+                partition_by: table.definition().partition_by.clone().filter(|_| shared),
+                column_groups: if shared { named_groups(table) } else { Vec::new() },
                 ..WriteTable::default()
             }
         })
@@ -213,6 +266,10 @@ fn apply(
             write.indexes = table.indexes;
             write.sorted_by = table.sorted_by;
             write.sort = table.sort;
+            if let Some(access) = &mut write.access {
+                access.partition_by = table.partition_by;
+                access.column_groups = table.column_groups;
+            }
             Writer::new(out, table.columns, &write)?
         };
         let mut done = Vec::with_capacity(tables.len());
@@ -256,14 +313,155 @@ fn apply(
     }
 }
 
+/// The owner directory of a file shared with access keys (spec 7.6.5), which only its owner key reads; `None` for a
+/// file that is not shared. Without its grants a rewrite would lock every key out, so a file that has none is refused.
+fn owner_directory(reader: &Reader) -> Result<Option<Json>> {
+    if !reader.is_shared() {
+        return Ok(None);
+    }
+    let owner = reader
+        .owner_append()?
+        .ok_or_else(|| Error::Key("Only the file owner's master key can modify this file".into()))?;
+    owner
+        .directory
+        .map(Some)
+        .ok_or_else(|| Error::Format("The file has no owner directory: its grants are not known".into()))
+}
+
+/// A table's column groups but the default one (spec 7.6.2), as a writer takes them.
+pub(crate) fn named_groups(table: &Table) -> Vec<ColumnGroup> {
+    let columns = table.columns();
+    table
+        .column_groups()
+        .into_iter()
+        .filter(|(name, _)| name != "*")
+        .map(|(name, places)| ColumnGroup {
+            name,
+            columns: places.iter().map(|at| columns[*at].name.clone()).collect(),
+        })
+        .collect()
+}
+
+/// The id of an access key given as text (spec 7.6.4). `None` for an owner key.
+fn access_key_id(text: &str) -> Result<Option<[u8; 8]>> {
+    Ok(match keys::parse_any_key(text)? {
+        AnyKey::Access { secret, .. } => Some(access::slot_id(&secret)),
+        AnyKey::Master(_) => None,
+    })
+}
+
+/// The grants of the new version: the file's, without the keys revoked, each key granted again with its new grant at
+/// the old one's place, then the keys that are new. `limits`: the file's grants have limits (spec 7.9.1).
+fn grants_after(directory: &Json, limits: bool, update: &Update) -> Result<Vec<Grant>> {
+    let mut revoked: HashSet<[u8; 8]> = HashSet::with_capacity(update.revoke.len());
+    for key in &update.revoke {
+        revoked.insert(access_key_id(key)?.ok_or_else(|| invalid("revoke takes access keys (jza1-...)"))?);
+    }
+    let mut given: HashMap<[u8; 8], &Grant> = HashMap::with_capacity(update.grants.len());
+    for (n, grant) in update.grants.iter().enumerate() {
+        let id = access_key_id(&grant.key)?.ok_or_else(|| invalid(format!("grant {n}: key must be an access key (jza1-...)")))?;
+        let key = || crate::files::hex(&id);
+        if revoked.contains(&id) {
+            return Err(invalid(format!("Access key {} is both granted and revoked", key())));
+        }
+        if given.insert(id, grant).is_some() {
+            return Err(invalid(format!("The same access key is granted twice ({})", key())));
+        }
+    }
+    let listed = directory.get("grants").and_then(Json::as_array).ok_or_else(malformed_grant)?;
+    let mut grants = Vec::with_capacity(listed.len() + given.len());
+    let mut known = HashSet::new();
+    for old in listed {
+        let key = old.get("key").and_then(Json::as_str).ok_or_else(malformed_grant)?;
+        let id = access_key_id(key)?.ok_or_else(malformed_grant)?;
+        if revoked.contains(&id) {
+            continue;
+        }
+        let new = given.get(&id);
+        known.insert(id);
+        // A limit given is the key's from now on; otherwise it keeps the one it had.
+        let edit = match new.and_then(|new| new.edit.clone()) {
+            Some(edit) => Some(edit),
+            None => kept_limit(old.get("edit"), limits, &id)?,
+        };
+        grants.push(Grant {
+            edit,
+            ..match new {
+                Some(new) => (*new).clone(),
+                None => kept_grant(old, key)?,
+            }
+        });
+    }
+    for grant in &update.grants {
+        if access_key_id(&grant.key)?.is_some_and(|id| !known.contains(&id)) {
+            grants.push(grant.clone());
+        }
+    }
+    Ok(grants)
+}
+
+fn malformed_grant() -> Error {
+    Error::Format("The owner directory's grants are malformed".into())
+}
+
+/// A grant as the owner directory has it (spec 7.6.5), but for its limit. What cannot be read is refused: a grant made
+/// again without it could open more than it did.
+fn kept_grant(grant: &Json, key: &str) -> Result<Grant> {
+    let granted = |value: &Json| match value {
+        Json::String(all) if all == "*" => Some(Granted::All),
+        Json::Array(names) => names
+            .iter()
+            .map(|name| name.as_str().map(str::to_owned))
+            .collect::<Option<_>>()
+            .map(Granted::Named),
+        _ => None,
+    };
+    let member = |name: &str| grant.get(name).and_then(granted).ok_or_else(malformed_grant);
+    let expires = match grant.get("expires") {
+        None => None,
+        Some(when) => Some(when.as_str().and_then(crate::filter::parse_datetime).ok_or_else(malformed_grant)?),
+    };
+    // An online key keeps its share: the tokens given out for it open the new version too (spec 7.7).
+    let unlock_token = match grant.get("mode").map(Json::as_str) {
+        None | Some(Some("offline")) => None,
+        Some(Some("online")) => {
+            let share = grant.get("share").and_then(Json::as_str).and_then(keys::base64);
+            let share: [u8; KEY_SIZE] = share.and_then(|share| share.try_into().ok()).ok_or_else(malformed_grant)?;
+            Some(keys::unlock_token_text(&Secret::new(share)))
+        }
+        Some(_) => return Err(malformed_grant()),
+    };
+    Ok(Grant {
+        key: key.to_owned(),
+        rows: member("rows")?,
+        columns: member("columns")?,
+        label: grant.get("label").and_then(Json::as_str).map(str::to_owned),
+        expires,
+        unlock_token,
+        files: grant.get("files").map(|files| granted(files).ok_or_else(malformed_grant)).transpose()?,
+        edit: None,
+    })
+}
+
+/// The limit a key has (spec 7.9.1). One that was lost (a writer that does not know limits left it out) or cannot be
+/// read lets the key send nothing back; made again as no limit it would let it send everything, so it is refused.
+fn kept_limit(value: Option<&Json>, limits: bool, id: &[u8; 8]) -> Result<Option<EditLimit>> {
+    match read_limit(value, limits) {
+        Ok(limit) => Ok(limit.map(|(columns, add, delete)| EditLimit { columns, add, delete })),
+        Err(()) => Err(unsupported(format!(
+            "The limit on what access key {} may send back is lost or cannot be read: grant the key again with a limit (an empty one for none), or revoke it",
+            crate::files::hex(id)
+        ))),
+    }
+}
+
 /// Refuses a file with what this version cannot write again: its rewrite would leave it out.
 fn refuse_what_is_not_kept(reader: &Reader) -> Result<()> {
+    let mut features: Vec<String> = reader.writer_features().to_vec();
     if reader.is_shared() {
-        return Err(unsupported(
-            "The file is shared with access keys: updating such a file is not in the core yet (the JavaScript and .NET libraries do it)",
-        ));
+        features.retain(|feature| feature != "edit-limits"); // kept with each grant
     }
-    if let Some(feature) = not_kept(reader.writer_features()) {
+    if let Some(feature) = not_kept(&features) {
         return Err(unsupported(format!(
             "The file has the writer feature '{feature}' (spec 12), which the core does not keep when it rewrites a file"
         )));
@@ -357,6 +555,14 @@ impl<'a> Plan<'a> {
             let column = at(name, "set")?;
             crate::writer::check(&columns[column], value).map_err(|error| invalid(format!("{place}: set: {}", message(error))))?;
             set.push((column, value.clone()));
+        }
+        // In a shared file the rows would leave the partitions keys are granted.
+        if let Some(partition) = &table.definition().partition_by {
+            if changes.set.iter().any(|(name, _)| name == partition) {
+                return Err(invalid(format!(
+                    "{place}: set changes the partition column '{partition}': the rows would leave the partitions keys are granted"
+                )));
+            }
         }
         for row in changes.insert.iter().chain(&changes.upsert) {
             if row.len() != columns.len() {
@@ -612,6 +818,7 @@ fn unsupported(message: impl Into<String>) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::value::Column;
 
     /// The reader features the core writes are kept; every other writer feature makes it refuse the file.
     #[test]
@@ -623,6 +830,125 @@ mod tests {
         assert_eq!(not_kept(&features(&["file-locks"])), Some("file-locks"));
         assert_eq!(not_kept(&features(&["masked-columns", "index-deltas"])), Some("masked-columns"));
         assert_eq!(not_kept(&features(&["zstd"])), Some("zstd"));
+    }
+
+    const OWNER: &str = "jzk1-VXPWyw_by-nd5ZetTtzL4CmAjurRr_JU2M1CHKFSLPsbAVr5";
+
+    fn limit(columns: &[&str]) -> EditLimit {
+        EditLimit {
+            columns: Some(columns.iter().map(|name| (*name).to_owned()).collect()),
+            add: Some(false),
+            delete: None,
+        }
+    }
+
+    /// What a key may send back (spec 7.9.1) stays as it was, also when its grant is given again without a limit; an
+    /// empty limit takes it away, and a file whose last limit went no longer names the feature.
+    #[test]
+    fn a_keys_limit_is_kept() {
+        let keys: Vec<String> = (0..2).map(|_| crate::generate_access_key(OWNER).unwrap()).collect();
+        let grant = |n: usize, edit: Option<EditLimit>| Grant {
+            key: keys[n].clone(),
+            edit,
+            ..Grant::default()
+        };
+        let column = Column {
+            name: "note".into(),
+            column_type: Type::String,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        };
+        let options = WriteOptions {
+            key: Some(OWNER.into()),
+            access: Some(Access {
+                grants: vec![grant(0, Some(limit(&["note"]))), grant(1, None)],
+                ..Access::default()
+            }),
+            ..WriteOptions::default()
+        };
+        let path = std::env::temp_dir().join(format!("jazmin-kept-limit-{}.jzm", std::process::id()));
+        fs::write(&path, Writer::new(Vec::new(), vec![column], &options).unwrap().finish().unwrap()).unwrap();
+        let features = || Reader::open_path_with(&path, &OpenOptions::key(OWNER)).unwrap().writer_features().to_vec();
+        let sent = |n: usize| {
+            let reader = Reader::open_path_with(&path, &OpenOptions::key(&keys[n])).unwrap();
+            read_limit(reader.sender().unwrap().edit.as_ref(), reader.has_edit_limits().unwrap()).unwrap()
+        };
+        let before = Some((Some(vec!["note".to_owned()]), Some(false), None));
+        assert_eq!((sent(0), sent(1)), (before.clone(), None));
+        let updated = |grants: Vec<Grant>| {
+            let given = Update {
+                key: Some(OWNER.into()),
+                grants,
+                ..Update::default()
+            };
+            update(&path, &given).unwrap();
+        };
+        updated(Vec::new());
+        assert_eq!((sent(0), sent(1), features()), (before.clone(), None, vec!["edit-limits".to_owned()]));
+        updated(vec![grant(0, None)]);
+        assert_eq!((sent(0), features()), (before, vec!["edit-limits".to_owned()]));
+        updated(vec![grant(0, Some(EditLimit::default()))]);
+        assert_eq!((sent(0), features()), (None, Vec::new()));
+        fs::remove_file(&path).unwrap();
+    }
+
+    /// A limit that was lost or cannot be read is not made into none, and a grant with a member that cannot be read is
+    /// not made again without it.
+    #[test]
+    fn what_cannot_be_read_of_a_grant_is_not_widened() {
+        let key = crate::generate_access_key(OWNER).unwrap();
+        let directory = |rest: &str| Json::parse(&format!(r#"{{"grants":[{{"key":"{key}",{rest}}}]}}"#)).unwrap();
+        let whole = r#""rows":["A"],"columns":"*""#;
+        let none = Update::default();
+        for (rest, limits) in [("", true), (r#","edit":{"cols":[]}"#, true), (r#","edit":[]"#, false)] {
+            let found = directory(&format!("{whole}{rest}"));
+            assert!(matches!(grants_after(&found, limits, &none), Err(Error::Unsupported(text)) if text.contains("grant the key again")));
+            // Granted again with a limit, or revoked, it is settled.
+            let again = Update {
+                grants: vec![Grant {
+                    key: key.clone(),
+                    edit: Some(limit(&[])),
+                    ..Grant::default()
+                }],
+                ..Update::default()
+            };
+            assert_eq!(grants_after(&found, limits, &again).unwrap()[0].edit, Some(limit(&[])));
+            let gone = Update {
+                revoke: vec![key.clone()],
+                ..Update::default()
+            };
+            assert!(grants_after(&found, limits, &gone).unwrap().is_empty());
+        }
+        for rest in [
+            r#""columns":"*""#,
+            r#""rows":["A"]"#,
+            r#""rows":"all","columns":"*""#,
+            r#""rows":["A",1],"columns":"*""#,
+            r#""rows":["A"],"columns":"*","files":7"#,
+            r#""rows":["A"],"columns":"*","expires":"soon""#,
+            r#""rows":["A"],"columns":"*","expires":7"#,
+            r#""rows":["A"],"columns":"*","mode":"online""#,
+            r#""rows":["A"],"columns":"*","mode":"online","share":"AAAA""#,
+            r#""rows":["A"],"columns":"*","mode":"other""#,
+            r#""rows":["A"],"columns":"*","mode":1"#,
+        ] {
+            assert!(matches!(grants_after(&directory(rest), false, &none), Err(Error::Format(_))), "{rest}");
+        }
+        assert!(matches!(grants_after(&Json::parse("{}").unwrap(), false, &none), Err(Error::Format(_))));
+        let kept = grants_after(&directory(r#""rows":["A"],"columns":["*"],"files":"*","label":"Ann""#), false, &none).unwrap();
+        let expected = Grant {
+            key: key.clone(),
+            rows: Granted::Named(vec!["A".into()]),
+            columns: Granted::Named(vec!["*".into()]),
+            files: Some(Granted::All),
+            label: Some("Ann".into()),
+            ..Grant::default()
+        };
+        assert_eq!(format!("{kept:?}"), format!("{:?}", [expected]));
+        assert_eq!(kept[0].key, key);
     }
 
     /// The metadata given is merged into the file's: members replaced in their place, new ones added at the end.

@@ -409,6 +409,8 @@ def update(
     where: Optional[_Filter] = None,
     tables: Optional[dict[str, dict[str, Any]]] = None,
     metadata: Optional[dict[str, Any]] = None,
+    grants: Optional[Iterable[dict[str, Any]]] = None,
+    revoke: Optional[Sequence[str]] = None,
     key: Optional[str] = None,
     password: Optional[str] = None,
     codec: Optional[Literal["deflate", "none"]] = None,
@@ -427,9 +429,15 @@ def update(
     of the same. `metadata` is merged into the file's. A file with a key or a password needs it, and is written
     again with it.
 
+    In a file shared with access keys, opened with its owner key, `grants` is a list of grants as `write` takes them
+    and `revoke` a list of access keys. A grant of a key that has one replaces it whole (`rows` and `columns` left out
+    are every one), but for `edit`, which the key keeps unless it is given (`{}` for no limit). Keys not named keep
+    their grants, an online key its unlock token; a grant that has expired is dropped. A revoked key opens nothing of
+    the new version, and a copy of the old one as before.
+
     The new version is written beside the file and takes its place only when complete: if anything fails, the
-    file is as it was. Not yet: files shared with access keys, files with stored files, document settings or
-    saved shapes, and changes to tables, indexes or the sort order."""
+    file is as it was. Not yet: files with stored files, document settings, saved shapes, locks or masked
+    columns, and changes to tables, indexes or the sort order."""
 
 class _PublisherIdentity(TypedDict):
     name: Optional[str]

@@ -267,6 +267,18 @@ with tempfile.TemporaryDirectory() as folder:
     jazmin.append(Path(folder) / "shared.jzm", key=owner, insert=[{"id": 5, "name": "Thandi", "paid": Decimal("15.00")}])
     with jazmin.open(Path(folder) / "shared.jzm", key=thandi) as hers:
         print("   shared, appended by its owner: Thandi's key reads", [(row["id"], row["name"]) for row in hers], "(not paid: her grant leaves out its group)")
+    # An update of a shared file may also change who opens it: here Sipho's key is granted, and Thandi's revoked, which
+    # then opens nothing of the new version.
+    team = Path(folder) / "team.jzm"
+    jazmin.write(team, [{"name": "id", "type": "int"}], [(1,), (2,)], key=owner, access={"grants": [{"key": thandi}]})
+    sipho = jazmin.generate_access_key(owner)
+    jazmin.update(team, key=owner, insert=[(3,)], grants=[{"key": sipho, "label": "Sipho"}], revoke=[thandi])
+    with jazmin.open(team, key=sipho) as his:
+        print("   shared, updated by its owner: Sipho's new key reads", [row["id"] for row in his])
+    try:
+        jazmin.open(team, key=thandi)
+    except jazmin.JazminKeyError as refused:
+        print("   and Thandi's is refused:", refused)
 
     print("19. Change a document's rows through a change file: made as its viewer makes one, then applied")
     claims = Path(folder) / "claims.jzm"

@@ -154,12 +154,12 @@ struct Allowed {
     delete: bool,
 }
 
+/// What a limit narrows (spec 7.9.1): the columns, adding, deleting; `None` for each it leaves as the document has it.
+pub(crate) type Narrowing = (Option<Vec<String>>, Option<bool>, Option<bool>);
+
 /// A key's limit (spec 7.9.1), read from what its slot holds: `Ok(None)` narrows nothing. A limit that is not well
 /// formed, and in a file with limits a key without one, allow nothing: `Err(())`.
-/// What a limit narrows (spec 7.9.1): the columns, adding, deleting; `None` for each it leaves as the document has it.
-type Narrowing = (Option<Vec<String>>, Option<bool>, Option<bool>);
-
-fn read_limit(value: Option<&Json>, limits_file: bool) -> std::result::Result<Option<Narrowing>, ()> {
+pub(crate) fn read_limit(value: Option<&Json>, limits_file: bool) -> std::result::Result<Option<Narrowing>, ()> {
     let Some(value) = value else {
         return if limits_file { Err(()) } else { Ok(None) };
     };

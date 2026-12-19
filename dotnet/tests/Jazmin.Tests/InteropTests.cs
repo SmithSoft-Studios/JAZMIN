@@ -1212,6 +1212,27 @@ public class InteropTests
         Assert.Equal(1, reader.Count(JazminFilter.Eq("id", 450)));
     }
 
+    /// <summary>js-access.jzm updated by the Rust core as its owner (rust/jazmin, tests/update.rs): Bob revoked, Sally
+    /// granted fewer rows, Erin's grant kept, rows replaced, deleted and added.</summary>
+    [Fact]
+    public void ReadsTheSharedFileTheRustCoreUpdated()
+    {
+        var file = Path.Combine(Dir, "updates", "rust-updated-access.jzm");
+        using var owner = JazminReader.Open(file, new JazminReadOptions { Key = JazminKey.Parse((string)Keys["key"]!) });
+        Assert.Equal("signature", owner.Verify().CheckedBy);
+        Assert.Equal(0, owner.Count(JazminFilter.Lt("id", 10)));
+        Assert.Equal(1, owner.Count(JazminFilter.Eq("country", "XX")));
+        JazminReader As(string name) => JazminReader.Open(file, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys[name]!) });
+        Assert.Throws<JazminKeyException>(() => As("bob"));
+        Assert.Throws<JazminUnlockRequiredException>(() => As("carol"));
+        using var erin = As("erin");
+        Assert.Equal(owner.RowCount, erin.RowCount);
+        using var sally = As("sally");
+        Assert.Equal(owner.Count(JazminFilter.Eq("country", "BW")), sally.RowCount);
+        Assert.Equal(1, sally.Count(JazminFilter.Eq("name", "Replaced")));
+        Assert.Equal(1, sally.Count(JazminFilter.Eq("id", 501)));
+    }
+
     /// <summary>The indexes the Rust core wrote are used, and give the rows the JavaScript writer's file gives.</summary>
     [Fact]
     public void UsesTheIndexesWrittenByTheRustCore()

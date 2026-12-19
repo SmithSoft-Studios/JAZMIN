@@ -642,8 +642,20 @@ let done = update("people.jzm", &Update { tables: vec![("people".into(), changes
   another program holds open is moved aside first. If anything fails, the file is as it was and nothing is left
   beside it.
 
-Refused, and the file left as it was: files shared with access keys, files with stored files, document settings
-or saved shapes, and files with a writer feature the core does not keep (spec 12). Tables, indexes and the sort order are not changed yet (TASKS H-48).
+- A file shared with access keys is updated with its owner key. The new version has secrets of its own, and each
+  grant is made again with them: a key keeps its partitions, column groups, expiry and limit, an online key the unlock
+  token it had. `Update::revoke` takes keys' grants away; `Update::grants` adds grants, or replaces a key's whole, but
+  for a limit it does not give. What cannot be read of a grant is refused, not made again without it.
+
+Refused, and the file left as it was: files with stored files, document settings, saved shapes, locks or masked
+columns, and files with a writer feature the core does not keep (spec 12). Tables, indexes and the sort order are not
+changed yet (TASKS H-48). `spec/fixtures/updates/rust-updated-access.jzm` is `js-access.jzm` updated, rows and grants;
+the JavaScript tests make the same update and compare what each key sees.
+Measured (Docker on one machine, five runs each, 200,000 rows of 4 columns, 9 rows deleted, through the Python
+package): 186 to 210 ms and 4.5 to 4.9 MB above the start with one grant, 216 to 238 ms and 8.8 to 9.1 MB with 2,000;
+with a key and no grants 180 to 191 ms and 4.1 to 4.3 MB. The JavaScript library, the same files: 219 to 246 ms, 271 to
+289 ms and 211 to 225 ms, with 66 to 73 MB.
+
 `spec/fixtures/rust-update-tables.jzm` is `js-tables.jzm` updated with the changes of
 `spec/fixtures/update-changes.json` (`JAZMIN_WRITE_FIXTURES=1 cargo test --test update`); the JavaScript tests
 make the same update of their own copy and compare the two, table by table.

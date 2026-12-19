@@ -6531,8 +6531,13 @@ done = jazmin.update("people.jzm",
   then has each one's counts under `tables`.
 - A file with a key or a password needs it, and is written again with it. If anything fails, the file is as it
   was.
-- Not yet: files shared with access keys, files with stored files, document settings or saved shapes, and
-  changes to tables, indexes or the sort order. Use the JavaScript or .NET library for those.
+- Since the next version, a file shared with access keys is updated with its owner key. `revoke=["jza1-..."]` takes keys' access away, and
+  `grants=[{"key": "jza1-...", "rows": ["ZA"], "label": "Thandi"}]` gives access, as in `jazmin.write`. A grant of a
+  key that has one **replaces it whole**: `rows` or `columns` left out mean every one. Only its `edit` limit is kept
+  unless you give one (`{}` for no limit). Keys not named keep their grants, an online key its unlock token; a grant
+  that has expired is dropped. A revoked key opens nothing of the new version, but still opens an old copy.
+- Not yet: files with stored files, document settings, saved shapes, locks or masked columns, and changes to tables,
+  indexes or the sort order. Use the JavaScript or .NET library for those.
 
 ### 27.9 Appending to a file
 

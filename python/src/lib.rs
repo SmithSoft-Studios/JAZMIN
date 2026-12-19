@@ -1647,11 +1647,66 @@ fn moment_of(given: &Bound<'_, PyAny>, what: &str) -> PyResult<i64> {
     Ok(part("days")? * 86_400_000 + part("seconds")? * 1000 + part("microseconds")? / 1000)
 }
 
+/// The grants of a shared file: a list of dicts, each with its `key`.
+fn grants_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<Grant>> {
+    let a_grant = || PyTypeError::new_err("A grant is a dict, for example {'key': 'jza1-...', 'rows': ['ZA'], 'columns': '*', 'label': 'Thandi'}");
+    let a_token = || PyTypeError::new_err("A grant's unlock_token is text: 'jzu1-...', from jazmin.generate_unlock_token()");
+    let mut grants = Vec::new();
+    if given.is_instance_of::<PyString>() || given.is_instance_of::<PyBytes>() || given.is_instance_of::<PyDict>() {
+        return Err(a_grant());
+    }
+    for (n, grant) in given.try_iter().map_err(|_| a_grant())?.enumerate() {
+        let grant = grant?;
+        let grant = grant.cast::<PyDict>().map_err(|_| a_grant())?;
+        let (mut key, mut label) = (None, None);
+        let (mut expires, mut unlock_token) = (None, None);
+        let (mut rows, mut columns, mut files, mut edit) = (None, None, None, None);
+        for (member, value) in grant.iter() {
+            let member = member.cast::<PyString>().map_err(|_| a_grant())?.to_cow()?.into_owned();
+            match member.as_str() {
+                "key" => key = Some(value.cast::<PyString>().map_err(|_| a_grant())?.to_cow()?.into_owned()),
+                "label" if value.is_none() => {}
+                "label" => label = Some(value.cast::<PyString>().map_err(|_| a_grant())?.to_cow()?.into_owned()),
+                "expires" if value.is_none() => {}
+                "expires" => expires = Some(moment_of(&value, "A grant's expires")?),
+                "unlock_token" if value.is_none() => {}
+                "unlock_token" => unlock_token = Some(value.cast::<PyString>().map_err(|_| a_token())?.to_cow()?.into_owned()),
+                "rows" => rows = Some(value),
+                "columns" => columns = Some(value),
+                "files" if value.is_none() => {}
+                "files" if value.is_instance_of::<PyDict>() => {
+                    return Err(PyTypeError::new_err("A grant's files are '*' or a list of file groups: ['template']"))
+                }
+                "files" => files = Some(value),
+                "edit" if value.is_none() => {}
+                "edit" => edit = Some(edit_limit_of(&value, &format!("grant {n}: edit"))?),
+                other => {
+                    return Err(invalid(format!(
+                        "A grant has its key, rows, columns, files, label, expires, unlock_token and edit: '{other}' is not known"
+                    )))
+                }
+            }
+        }
+        let rows_unfit = || PyTypeError::new_err("A grant's rows are '*' or a list of partitions: ['ZA', 'NA']");
+        let columns_unfit = || PyTypeError::new_err("A grant's columns are '*' or a list of column groups: ['*', 'pay']");
+        let files_unfit = || PyTypeError::new_err("A grant's files are '*' or a list of file groups: ['template']");
+        grants.push(Grant {
+            key: key.ok_or_else(|| invalid("A grant needs its key: an access key (jza1-...)"))?,
+            rows: granted_of(rows, true, &rows_unfit)?,
+            columns: granted_of(columns, false, &columns_unfit)?,
+            label,
+            expires,
+            unlock_token,
+            files: files.map(|files| granted_of(Some(files), false, &files_unfit)).transpose()?,
+            edit,
+        });
+    }
+    Ok(grants)
+}
+
 /// What makes a file shared: a dict with `partition_by`, `column_groups` and `grants`, each when wanted.
 fn access_of(given: &Bound<'_, PyAny>) -> PyResult<Access> {
     let unfit = || PyTypeError::new_err("access is a dict, for example {'partition_by': 'country', 'grants': [{'key': 'jza1-...', 'rows': ['ZA']}]}");
-    let a_grant = || PyTypeError::new_err("A grant is a dict, for example {'key': 'jza1-...', 'rows': ['ZA'], 'columns': '*', 'label': 'Thandi'}");
-    let a_token = || PyTypeError::new_err("A grant's unlock_token is text: 'jzu1-...', from jazmin.generate_unlock_token()");
     let given = given.cast::<PyDict>().map_err(|_| unfit())?;
     let mut access = Access::default();
     for (member, value) in given.iter() {
@@ -1663,55 +1718,7 @@ fn access_of(given: &Bound<'_, PyAny>) -> PyResult<Access> {
                 if value.is_none() {
                     continue;
                 }
-                if value.is_instance_of::<PyString>() || value.is_instance_of::<PyBytes>() || value.is_instance_of::<PyDict>() {
-                    return Err(a_grant());
-                }
-                for (n, grant) in value.try_iter().map_err(|_| a_grant())?.enumerate() {
-                    let grant = grant?;
-                    let grant = grant.cast::<PyDict>().map_err(|_| a_grant())?;
-                    let (mut key, mut label) = (None, None);
-                    let (mut expires, mut unlock_token) = (None, None);
-                    let (mut rows, mut columns, mut files, mut edit) = (None, None, None, None);
-                    for (member, value) in grant.iter() {
-                        let member = member.cast::<PyString>().map_err(|_| a_grant())?.to_cow()?.into_owned();
-                        match member.as_str() {
-                            "key" => key = Some(value.cast::<PyString>().map_err(|_| a_grant())?.to_cow()?.into_owned()),
-                            "label" if value.is_none() => {}
-                            "label" => label = Some(value.cast::<PyString>().map_err(|_| a_grant())?.to_cow()?.into_owned()),
-                            "expires" if value.is_none() => {}
-                            "expires" => expires = Some(moment_of(&value, "A grant's expires")?),
-                            "unlock_token" if value.is_none() => {}
-                            "unlock_token" => unlock_token = Some(value.cast::<PyString>().map_err(|_| a_token())?.to_cow()?.into_owned()),
-                            "rows" => rows = Some(value),
-                            "columns" => columns = Some(value),
-                            "files" if value.is_none() => {}
-                            "files" if value.is_instance_of::<PyDict>() => {
-                                return Err(PyTypeError::new_err("A grant's files are '*' or a list of file groups: ['template']"))
-                            }
-                            "files" => files = Some(value),
-                            "edit" if value.is_none() => {}
-                            "edit" => edit = Some(edit_limit_of(&value, &format!("grant {n}: edit"))?),
-                            other => {
-                                return Err(invalid(format!(
-                                    "A grant has its key, rows, columns, files, label, expires, unlock_token and edit: '{other}' is not known"
-                                )))
-                            }
-                        }
-                    }
-                    let rows_unfit = || PyTypeError::new_err("A grant's rows are '*' or a list of partitions: ['ZA', 'NA']");
-                    let columns_unfit = || PyTypeError::new_err("A grant's columns are '*' or a list of column groups: ['*', 'pay']");
-                    let files_unfit = || PyTypeError::new_err("A grant's files are '*' or a list of file groups: ['template']");
-                    access.grants.push(Grant {
-                        key: key.ok_or_else(|| invalid("A grant needs its key: an access key (jza1-...)"))?,
-                        rows: granted_of(rows, true, &rows_unfit)?,
-                        columns: granted_of(columns, false, &columns_unfit)?,
-                        label,
-                        expires,
-                        unlock_token,
-                        files: files.map(|files| granted_of(Some(files), false, &files_unfit)).transpose()?,
-                        edit,
-                    });
-                }
+                access.grants = grants_of(&value)?;
             }
             other => return Err(invalid(format!("access has partition_by, column_groups and grants: '{other}' is not known"))),
         }
@@ -2729,11 +2736,17 @@ fn changes_of<'py>(
 /// tuples, as `write` takes them. `tables` gives other tables' changes by name, each a dict of the same.
 /// `metadata` is merged into the file's. A file with a key or a password needs it, and is written again with it.
 ///
+/// In a file shared with access keys, opened with its owner key, `grants` is a list of grants as `write` takes them
+/// and `revoke` a list of access keys. A grant of a key that has one replaces it whole (`rows` and `columns` left out
+/// are every one), but for `edit`, which the key keeps unless it is given (`{}` for no limit). Keys not named keep
+/// their grants, an online key its unlock token; a grant that has expired is dropped. A revoked key opens nothing of
+/// the new version, and a copy of the old one as before.
+///
 /// The new version is written beside the file and takes its place only when complete: if anything fails, the file
-/// is as it was. Not yet: files shared with access keys, files with stored files, document settings or saved
-/// shapes, and changes to tables, indexes or the sort order.
+/// is as it was. Not yet: files with stored files, document settings, saved shapes, locks or masked columns, and
+/// changes to tables, indexes or the sort order.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None))]
 #[allow(clippy::too_many_arguments)]
 fn update<'py>(
     py: Python<'py>,
@@ -2746,6 +2759,8 @@ fn update<'py>(
     r#where: Option<&Bound<'py, PyAny>>,
     tables: Option<&Bound<'py, PyAny>>,
     metadata: Option<&Bound<'py, PyAny>>,
+    grants: Option<&Bound<'py, PyAny>>,
+    revoke: Option<&Bound<'py, PyAny>>,
     key: Option<String>,
     password: Option<String>,
     codec: Option<&str>,
@@ -2766,6 +2781,15 @@ fn update<'py>(
         Some(metadata) if metadata.is_instance_of::<PyDict>() => Some(json_of(metadata, 0).map_err(|why| invalid(format!("The metadata: {why}")))?),
         Some(_) => return Err(PyTypeError::new_err("metadata is a dict of members, merged into the file's")),
         None => None,
+    };
+    let grants = grants.filter(|grants| !grants.is_none()).map_or_else(|| Ok(Vec::new()), grants_of)?;
+    let revoke = match revoke.filter(|revoke| !revoke.is_none()) {
+        None => Vec::new(),
+        // A single key as text would be read as a list of its letters.
+        Some(one) if one.is_instance_of::<PyString>() => return Err(PyTypeError::new_err("revoke is a list of access keys: ['jza1-...']")),
+        Some(keys) => keys
+            .extract::<Vec<String>>()
+            .map_err(|_| PyTypeError::new_err("revoke is a list of access keys: ['jza1-...']"))?,
     };
     let opened = py.detach(|| core::Updating::open(&path, key.as_deref(), password.as_deref())).map_err(raise)?;
     let values = Values::new(py)?;
@@ -2828,6 +2852,8 @@ fn update<'py>(
     let update = core::Update {
         tables: changes,
         metadata,
+        grants,
+        revoke,
         codec,
         level,
         chunk_rows,
