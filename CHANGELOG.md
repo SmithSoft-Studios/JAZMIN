@@ -24,6 +24,9 @@ its releases are under "Python package" headings.
   other key does; grants that have expired are left out (`expired_grants_removed` in the result says how many); rows
   added are masked, or not, by the mask's own rule. JavaScript and .NET read the result, and the JavaScript library's
   own append to the same file gives every key the same rows. No change to the file format.
+- **`jazmin.append` gives lists and objects new fields** (#337, TASKS H-49; the Rust core's `append` too) with
+  `columns=`, as the JavaScript library's `append` does: they go at the end of the objects, and the rows written before
+  have null in them.
 - **`jazmin.apply_changes` takes changes in the middle of a sorted table** (TASKS H-50), by writing the document again;
   it refused them.
 

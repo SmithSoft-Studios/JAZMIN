@@ -1352,6 +1352,7 @@ authentication fail.
   every section key is unique, random 96-bit nonces are safe. An append
   (11.2) seals the header again, and in an access-controlled file the owner
   catalog and, when they change, the owner directory and the key slots,
+  and a restricted column group's definitions when its columns gained fields,
   under the keys they had: once for each append, each time with a new random
   nonce. A writer MUST NOT derive a nonce or use one again.
 - Writing a new version of a file MUST use a new `file_id` and salt. Appends

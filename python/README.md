@@ -510,7 +510,10 @@ done = jazmin.append(
   Grants that have expired are left out of the new version; `expired_grants_removed` in the result counts them. The
   file keeps its secrets: write it again with `jazmin.update` to lock out whoever kept those of an old version.
 - Locks and masked columns stay, and the rows added are masked, or not, by the mask's own rule.
-- Not yet: new columns or fields, new grants, and stored files added or removed (TASKS H-49).
+- Lists and objects can be given new fields: `columns=[{"name": "tasks", "type": "list", ...}]` has the
+  whole definition of each, as `write` takes it, with the new fields at the end of its objects. They must allow null,
+  which the rows written before have in them. A whole new column needs the file written again, in every library.
+- Not yet: new grants, and stored files added or removed (TASKS H-49).
 
 Measured (in Docker on one machine, the package copied into the container, a new process each): 200,000 rows of
 9 columns, 1,000 rows inserted, 1,000 upserted by id and the 33,167 rows of NA deleted, all made in Python: 73 to

@@ -1064,6 +1064,217 @@ fn a_new_partition_shows_no_key_a_shape_it_cannot_run() {
     }
 }
 
+fn plain(name: &str, column_type: Type) -> Column {
+    Column {
+        name: name.into(),
+        column_type,
+        nullable: true,
+        description: None,
+        attributes: None,
+        item: None,
+        fields: Vec::new(),
+    }
+}
+
+fn object(name: &str, fields: Vec<Column>) -> Column {
+    Column {
+        fields,
+        ..plain(name, Type::Object)
+    }
+}
+
+fn list(name: &str, item: Column) -> Column {
+    Column {
+        item: Some(Box::new(item)),
+        ..plain(name, Type::List)
+    }
+}
+
+/// Tasks as they were first, with a title; and as they are afterwards, with hours and tags too (spec 5.4).
+fn tasks(grown: bool) -> Column {
+    let mut fields = vec![plain("title", Type::String)];
+    if grown {
+        fields.extend([plain("hours", Type::Int), list("tags", plain("item", Type::String))]);
+    }
+    list("tasks", object("item", fields))
+}
+
+/// An append gives the objects of nested columns new fields at their end (spec 5.4, 11.2): the rows written before have
+/// null in them, also for filters, and another append and an update keep them. In a shared file the new definition of a
+/// column of a restricted group is in a section that only the keys with the group open.
+#[test]
+fn an_append_gives_nested_columns_new_fields() {
+    let folder = Folder::new();
+    let path = folder.0.join("grown.jzm");
+    let text = |text: &str| Value::String(text.into());
+    let columns = |grown| vec![plain("id", Type::Int), tasks(grown), plain("region", Type::String)];
+    let old = |id: i64| vec![Value::Int(id), Value::List(vec![Value::Object(vec![text("old")])]), text("north")];
+    let seen_as = |title: &str, hours: Value, tags: Value| Value::List(vec![Value::Object(vec![text(title), hours, tags])]);
+    let new = |id: i64, hours: i64| {
+        let value = seen_as("new", Value::Int(hours), Value::List(vec![text("x")]));
+        vec![Value::Int(id), value, text("north")]
+    };
+    let grant = |name: &str, groups: &[&str]| Grant {
+        key: test_key(name),
+        columns: Granted::Named(groups.iter().map(|group| (*group).to_owned()).collect()),
+        ..Grant::default()
+    };
+    for (what, key, group) in [("plain", false, None), ("shared", true, None), ("restricted", true, Some("work"))] {
+        let mut options = WriteOptions {
+            chunk_rows: 4,
+            ..WriteOptions::default()
+        };
+        if key {
+            options.key = Some(test_key("key"));
+            options.access = Some(Access {
+                partition_by: Some("region".into()),
+                column_groups: group
+                    .iter()
+                    .map(|name| ColumnGroup {
+                        name: (*name).to_owned(),
+                        columns: vec!["tasks".into()],
+                    })
+                    .collect(),
+                grants: vec![grant("bob", &["*"]), grant("sally", if group.is_some() { &["*", "work"] } else { &["*"] })],
+                ..Access::default()
+            });
+        }
+        write(&path, &columns(false), &(0..6).map(old).collect::<Vec<_>>(), &options);
+        let given = |insert: Vec<Vec<Value>>, columns: Vec<Column>| Append {
+            insert,
+            columns,
+            key: key.then(|| test_key("key")),
+            ..Append::default()
+        };
+        assert!(
+            append(&path, &given(vec![new(6, 8)], Vec::new())).is_err(),
+            "{what}: the fields are not known yet"
+        );
+        append(&path, &given(vec![new(6, 8)], vec![tasks(true)])).unwrap_or_else(|error| panic!("{what}: {error}"));
+        append(&path, &given(vec![new(7, 9)], Vec::new())).unwrap();
+        let check = || {
+            let open = |name: &str| Reader::open_path_with(&path, &if key { keyed(name) } else { OpenOptions::default() }).unwrap();
+            let mut expected: Vec<Vec<Value>> = (0..6)
+                .map(|id| vec![Value::Int(id), seen_as("old", Value::Null, Value::Null), text("north")])
+                .collect();
+            expected.extend([new(6, 8), new(7, 9)]);
+            for name in if key { vec!["key", "sally"] } else { vec!["key"] } {
+                let reader = open(name);
+                let table = reader.table(None).unwrap();
+                assert_eq!(table.columns(), columns(true), "{what}: {name}");
+                assert_eq!(table.rows(&Query::default()).unwrap().rows, expected, "{what}: {name}");
+                for (hours, found) in [(r#"{"eq": 8}"#, vec![6]), (r#"{"gte": 8}"#, vec![6, 7]), ("null", (0..6).collect())] {
+                    let query = Query {
+                        filter: filter(&format!(r#"{{"tasks": {{"any": {{"hours": {hours}}}}}}}"#)),
+                        ..Query::default()
+                    };
+                    assert_eq!(ids(&table.rows(&query).unwrap().rows), found, "{what}: {name}: {hours}");
+                }
+            }
+            if key {
+                open("key").verify().unwrap();
+                let bob = open("bob");
+                let names: Vec<_> = bob.table(None).unwrap().columns().iter().map(|column| column.name.clone()).collect();
+                let expected: &[&str] = if group.is_some() { &["id", "region"] } else { &["id", "tasks", "region"] };
+                assert_eq!(names, expected, "{what}");
+            }
+        };
+        check();
+        let whole = jazmin::Update {
+            key: key.then(|| test_key("key")),
+            ..jazmin::Update::default()
+        };
+        jazmin::update(&path, &whole).unwrap();
+        check();
+    }
+}
+
+/// No other change to the columns is made by an append (spec 11.2): each is refused, and the file stays.
+#[test]
+fn other_changes_to_the_columns_are_refused() {
+    let folder = Folder::new();
+    let path = folder.0.join("columns.jzm");
+    let head = |fields: Vec<Column>| object("head", fields);
+    let required = |column: Column| Column { nullable: false, ..column };
+    let (street, city) = (plain("street", Type::String), plain("city", Type::String));
+    let columns = [plain("id", Type::Int), head(vec![street.clone(), city.clone()]), tasks(false)];
+    write(&path, &columns, &[vec![Value::Int(1), Value::Null, Value::Null]], &WriteOptions::default());
+    let before = std::fs::read(&path).unwrap();
+    for (given, why) in [
+        (plain("id", Type::Int), "'id' is not a list or object column"),
+        (object("other", vec![street.clone()]), "unknown column 'other'"),
+        (head(vec![street.clone()]), "fields cannot be removed"),
+        (head(vec![city.clone(), street.clone()]), "fields cannot be renamed or reordered"),
+        (head(vec![street.clone(), plain("city", Type::Int)]), "a string cannot become a int"),
+        (required(head(vec![street.clone(), city.clone()])), "whether it may be null cannot change"),
+        (
+            head(vec![street.clone(), city.clone(), required(plain("zip", Type::String))]),
+            "'head.zip': a field added later must allow null",
+        ),
+        (head(vec![street.clone(), city.clone(), city.clone()]), "the field is there twice"),
+        (list("tasks", plain("item", Type::String)), "'tasks[]': a object cannot become a string"),
+        (list("head", street.clone()), "a object cannot become a list"),
+    ] {
+        let given = Append {
+            columns: vec![given],
+            ..Append::default()
+        };
+        let error = append(&path, &given).unwrap_err();
+        assert!(matches!(&error, Error::Validation(message) if message.contains(why)), "{why}: {error}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{why}");
+    }
+}
+
+/// `spec/fixtures/rust-nested-grown.jzm`, made as `js-nested-grown.jzm` is: 100 rows of `nested.json` written before the
+/// last fields of `staff` and `head` existed, the rest appended with them. The JavaScript and .NET libraries read it in
+/// their own tests. `JAZMIN_WRITE_FIXTURES=1` writes it again.
+#[test]
+fn the_grown_fixture_is_the_one_the_other_libraries_make() {
+    let folder = Folder::new();
+    let path = folder.0.join("grown.jzm");
+    let source = Reader::open_path(fixture("js-nested.jzm")).unwrap();
+    let table = source.table(None).unwrap();
+    let columns = table.columns().to_vec();
+    let all = table.rows(&Query::default()).unwrap().rows;
+    let at = |name: &str| columns.iter().position(|column| column.name == name).unwrap();
+    let (staff, head) = (at("staff"), at("head"));
+    let mut before = columns.clone();
+    before[staff].item.as_mut().unwrap().fields.pop();
+    before[head].fields.pop();
+    let stripped = |row: &Vec<Value>| {
+        let mut row = row.clone();
+        let strip = |value: &mut Value| {
+            if let Value::Object(fields) = value {
+                fields.pop();
+            }
+        };
+        if let Value::List(items) = &mut row[staff] {
+            items.iter_mut().for_each(strip);
+        }
+        strip(&mut row[head]);
+        row
+    };
+    let options = WriteOptions {
+        chunk_rows: 64,
+        ..WriteOptions::default()
+    };
+    write(&path, &before, &all[..100].iter().map(stripped).collect::<Vec<_>>(), &options);
+    let given = Append {
+        insert: all[100..].to_vec(),
+        columns: vec![columns[staff].clone(), columns[head].clone()],
+        chunk_rows: Some(64),
+        ..Append::default()
+    };
+    append(&path, &given).unwrap();
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::copy(&path, fixture("rust-nested-grown.jzm")).unwrap();
+    }
+    let theirs = rows(&fixture("js-nested-grown.jzm"), None, &OpenOptions::default(), None);
+    for path in [path, fixture("rust-nested-grown.jzm")] {
+        assert!(rows(&path, None, &OpenOptions::default(), None) == theirs, "{}", path.display());
+    }
+}
+
 /// Each table of a shared file of several takes the owner's appends, and the other keeps its rows and indexes.
 #[test]
 fn the_owner_appends_to_each_table_of_a_shared_file() {

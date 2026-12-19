@@ -1521,6 +1521,10 @@ public class InteropTests
     [Fact]
     public void ReadsNestedColumnsGrownByJavaScript() => AssertNestedGrown(File.ReadAllBytes(Path.Combine(Dir, "js-nested-grown.jzm")));
 
+    /// <summary>Appended to by the Rust core (rust/jazmin, tests/append.rs) as js-nested-grown.jzm was.</summary>
+    [Fact]
+    public void ReadsNestedColumnsGrownByTheRustCore() => AssertNestedGrown(File.ReadAllBytes(Path.Combine(Dir, "rust-nested-grown.jzm")));
+
     [Fact]
     public void WritesNestedColumnsGrownForJavaScript()
     {

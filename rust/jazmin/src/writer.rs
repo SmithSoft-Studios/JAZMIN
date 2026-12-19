@@ -1981,6 +1981,8 @@ pub(crate) struct Continued {
     /// The owner's chunk map, when the file has one that covers the table (spec 7.6.5): the chunks appended since
     /// its full write, which the append's section of the map goes on from.
     pub(crate) chunk_map: Option<crate::catalog::ChunkMap>,
+    /// The lists and objects given new fields (spec 5.4), by name: their definitions are written again.
+    pub(crate) grown: HashSet<String>,
 }
 
 /// What a finished append gives: what was written to, the trailer, which is not written yet, and how many expired grants
@@ -2496,7 +2498,7 @@ impl Buffer {
 
 /// Whether a column, a list's item or an object's field is one this writer writes (spec 5.4, 6.2): a list with its
 /// item and an object with its fields, 64 levels below the column at most. `path` names it: `staff[].name`.
-fn check_definition(column: &Column, path: &str, depth: usize) -> Result<()> {
+pub(crate) fn check_definition(column: &Column, path: &str, depth: usize) -> Result<()> {
     let wrong = |what: &str| Err(invalid(format!("Column '{path}': {what}")));
     if depth > MAX_NESTING_DEPTH {
         return wrong(&format!("lists and objects are nested more than {MAX_NESTING_DEPTH} levels deep"));
@@ -4526,6 +4528,52 @@ impl<W: Write> Writer<W> {
         Ok((directory, list))
     }
 
+    /// In an append that gives lists and objects new fields (spec 11.2): each column group of the table as the header
+    /// has it, in its order, made again with the new definitions, or `None` for one that stays as it is. Those of a
+    /// restricted group are in a new section of its own (spec 7.6.5).
+    fn grown_groups(&mut self, table: &[crate::proto::RawField<'_>]) -> Result<Vec<Option<Message>>> {
+        let Some(continued) = &self.continued else { return Ok(Vec::new()) };
+        let (number, names) = (continued.table, continued.grown.clone());
+        let mut groups = Vec::new();
+        let mut written = 0;
+        for field in table.iter().filter(|field| field.number == 3) {
+            let fields = crate::proto::raw_fields(field.payload.unwrap_or_default())?;
+            let name = fields.iter().find(|field| field.number == 1).and_then(|field| field.payload);
+            let name = String::from_utf8_lossy(name.unwrap_or_default()).into_owned();
+            let columns = self.groups.iter().find(|(known, _)| *known == name).map(|(_, columns)| columns.clone());
+            let Some(columns) = columns.filter(|columns| columns.iter().any(|at| names.contains(&self.columns[*at].name))) else {
+                groups.push(None);
+                continue;
+            };
+            written += columns.iter().filter(|at| names.contains(&self.columns[**at].name)).count();
+            let restricted = fields.iter().any(|field| field.number == 4);
+            let mut definitions = Message::default();
+            for at in &columns {
+                definitions.always(if restricted { 1 } else { 2 }, &definition(&self.columns[*at], *at).0);
+            }
+            // What else the group has stays.
+            let mut group = Message::default();
+            for field in fields.iter().filter(|field| !matches!(field.number, 2 | 4)) {
+                group.0.extend_from_slice(field.stored);
+            }
+            if restricted {
+                let id = format!("{number}/columns/{name}");
+                let section = self.catalog_section(&definitions.0, &id, Keyed::Section(Scope::Definitions(&name)))?;
+                group.section(4, section);
+            } else {
+                group.0.extend_from_slice(&definitions.0);
+            }
+            groups.push(Some(group));
+        }
+        // Rows with fields that no definition names could not be read.
+        if written != names.len() {
+            return Err(Error::Unsupported(
+                "The table's column groups are not laid out as the core writes them: its columns cannot be given fields".into(),
+            ));
+        }
+        Ok(groups)
+    }
+
     /// In an append to a shared file (spec 11.2): who opens the file, written again when a grant has expired, which is
     /// then left out, or when rows went into a partition the file did not have, whose secret the keys granted it get.
     /// Gives where the new owner directory and key-slot list are, `None` when those of the file stay, and the number
@@ -4830,11 +4878,16 @@ impl<W: Write> Writer<W> {
         // The table: what the append does not change, as the file has it; then its new counts, segment, indexes and
         // deleted rows.
         let mut new_table = Message::default();
+        let mut groups = self.grown_groups(&old_table)?.into_iter();
         let mut placed = in_delta || directory.is_none();
         for field in &old_table {
             match (field.number, field.payload) {
                 (6 | 8, _) => {}
                 (7 | 12, _) if deletes.is_some() => {}
+                (3, Some(_)) => match groups.next().flatten() {
+                    Some(group) => new_table.always(3, &group.0),
+                    None => new_table.0.extend_from_slice(field.stored),
+                },
                 // A partition of a shared file that took rows: its segments, and its new one after them.
                 (9, Some(partition)) if shared.is_some() && !in_delta => {
                     let id = partition_id(partition)?;

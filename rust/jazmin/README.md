@@ -716,6 +716,9 @@ let done = append("people.jzm", &Append {
   partition, by name or with every partition, get its secret, and expired grants are left out
   (`Appended::expired_grants_removed`). Every other grant keeps its limit (spec 7.9.1) and an online key its unlock
   token. The file's secrets are kept: `update` gives it new ones.
+- Lists and objects may be given new fields at the end of their objects (`Append::columns`, spec 5.4), which must allow
+  null: the rows written before have null in them. `grown_columns` gives the columns the new rows then have. No other
+  change to the columns is made by an append. `rust-nested-grown.jzm` is made as `js-nested-grown.jzm` is.
 - Locks and masked columns (spec 6.8.1, 7.6.8) stay, and rows added are masked, or not, by the mask's own rule. A
   key column masked in some rows only is refused, as `update` refuses it.
 - One writer at a time: the file `<path>.lock` is created while the append works and removed afterwards; an append
@@ -723,8 +726,8 @@ let done = append("people.jzm", &Append {
   An append that did not finish leaves bytes that readers pass over and the next append cuts off; one that fails
   cuts the file back to the version before it.
 
-Refused, and the file left as it was: files with a writer feature the core does not keep. Not taken yet: new columns
-or fields, new grants, and stored files added or removed (TASKS H-49). `spec/fixtures/rust-appended.jzm` is 400 rows of the dataset with the other 100 appended
+Refused, and the file left as it was: files with a writer feature the core does not keep. Not taken yet: new
+grants, and stored files added or removed (TASKS H-49). `spec/fixtures/rust-appended.jzm` is 400 rows of the dataset with the other 100 appended
 and the ids under 10 deleted, as `js-appended.jzm` is made, and `rust-appended-access.jzm` the same, shared as
 `rust-access.jzm` is (`JAZMIN_WRITE_FIXTURES=1 cargo test --test append`). `updates/rust-appended-masks-access.jzm` is
 `js-masks-access.jzm` with rows appended, some of a new partition (`--test update`).

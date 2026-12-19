@@ -136,6 +136,41 @@ class Changes(Folder):
         self.assertEqual(len(rows_of(path, table="people")), 500)
 
 
+class NewFields(Folder):
+    """An append gives lists and objects new fields at their end (spec 5.4)."""
+
+    OLD = {"name": "tasks", "type": "list", "item": {"type": "object", "fields": [{"name": "title", "type": "string"}]}}
+    NEW = {"name": "tasks", "type": "list", "item": {"type": "object", "fields": [
+        {"name": "title", "type": "string"}, {"name": "hours", "type": "int"}]}}
+
+    def test_the_rows_before_have_null_in_them(self):
+        path = self.folder / "tasks.jzm"
+        jazmin.write(path, [{"name": "id", "type": "int"}, self.OLD], [(1, [{"title": "a"}])])
+        row = {"id": 2, "tasks": [{"title": "b", "hours": 8}]}
+        with self.assertRaises(jazmin.JazminValidationError):
+            jazmin.append(path, insert=[row])
+        jazmin.append(path, insert=[row], columns=[self.NEW])
+        jazmin.append(path, upsert=[{"id": 1, "tasks": [{"title": "c", "hours": 2}]}], key_columns=["id"])
+        jazmin.append(path, insert=[{"id": 3, "tasks": [{"title": "d"}]}])
+        self.assertEqual(rows_of(path), [
+            row, {"id": 1, "tasks": [{"title": "c", "hours": 2}]}, {"id": 3, "tasks": [{"title": "d", "hours": None}]}])
+
+    def test_other_changes_are_refused(self):
+        path = self.folder / "tasks.jzm"
+        jazmin.write(path, [{"name": "id", "type": "int"}, self.OLD], [(1, None)])
+        before = path.read_bytes()
+        for columns, why in (
+            ([{"name": "id", "type": "int"}], "not a list or object column"),
+            ([{"name": "age", "type": "int"}], "unknown column 'age'"),
+            ([{**self.NEW, "nullable": False}], "whether it may be null cannot change"),
+            ([{**self.NEW, "mask": {"lock": "x"}}], "an append gives no column a mask"),
+        ):
+            with self.assertRaises(jazmin.JazminValidationError) as raised:
+                jazmin.append(path, columns=columns)
+            self.assertIn(why, str(raised.exception))
+        self.assertEqual(path.read_bytes(), before)
+
+
 class Refused(Folder):
     def assert_refused(self, error, message, path, **given):
         before = path.read_bytes()

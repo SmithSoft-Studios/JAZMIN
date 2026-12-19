@@ -59,7 +59,7 @@ mod write_index;
 mod writer;
 
 pub use access::AccessState;
-pub use append::{append, Append, Appended, Appending};
+pub use append::{append, grown_columns, Append, Appended, Appending};
 pub use changes::{apply_changes, write_changes, Applied, ApplyOptions, ChangedColumn, Changes, Conflict, ConflictKind, Refusal};
 pub use error::{Error, Result};
 pub use files::{EmbeddedFile, SavedShape};

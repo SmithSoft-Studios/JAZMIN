@@ -15,7 +15,7 @@ use crate::order::Comparison;
 use crate::reader::{OpenOptions, Query, Reader, Table};
 use crate::shape::KeyPart;
 use crate::update::{merged_metadata, named_groups, not_kept};
-use crate::value::{Type, Value};
+use crate::value::{Column, Type, Value};
 use crate::writer::{check, AppendDone, AppendEnd, Codec, Continued, WriteOptions, WriteTable, Writer};
 
 /// The preamble's flags (spec 4.1): where they are, and the one an append sets before it writes anything else.
@@ -37,6 +37,10 @@ pub struct Append {
     pub key_columns: Vec<String>,
     /// The rows to delete: a filter (spec 9).
     pub delete: Option<Json>,
+    /// Lists and objects of the table given new fields (spec 5.4): the whole definition of each, as it is and with the
+    /// new fields at the end of its objects, which must allow null. `insert` and `upsert` have them; the rows written
+    /// before have null in them. No other change to the columns is made by an append.
+    pub columns: Vec<Column>,
     /// Members that replace the metadata's, or are added to it.
     pub metadata: Option<Json>,
     /// The file's key, or its password: the new sections are encrypted with the file's keys.
@@ -78,7 +82,7 @@ pub struct Appended {
 /// rows go into a partition the file did not have, whose secret the keys that are granted it get, or a grant has
 /// expired: it is left out. Rows added to a table with masked columns are masked by the masks' own rules (spec 7.6.8).
 ///
-/// Not yet in the core: files with writer features the core does not keep (spec 12), new columns or fields, grants
+/// Not yet in the core: files with writer features the core does not keep (spec 12), grants
 /// given, and stored files added or removed. Files it cannot append to are refused ([`Error::Unsupported`]).
 pub fn append(path: impl AsRef<Path>, append: &Append) -> Result<Appended> {
     Appending::open(path, append.key.as_deref(), append.password.as_deref())?.apply(append)
@@ -153,7 +157,11 @@ fn opened(path: &Path, key: Option<&str>, password: Option<&str>) -> Result<Read
 
 fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>, append: &Append) -> Result<Appended> {
     let table = reader.table(append.table.as_deref())?;
-    let plan = Plan::new(&table, append)?;
+    let columns = grown_columns(table.columns(), &append.columns).map_err(|error| match error {
+        Error::Validation(message) => Error::Validation(format!("{}: {message}", place(&table))),
+        other => other,
+    })?;
+    let plan = Plan::new(&table, &columns, append)?;
     let metadata = match &append.metadata {
         Some(_) => Some(merged_metadata(reader.metadata(), append.metadata.as_ref())?.map_or_else(|| "{}".to_owned(), |json| json.to_string())),
         None => None,
@@ -235,7 +243,7 @@ fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>
     };
     let definition = WriteTable {
         name: table.name().to_owned(),
-        columns: table.columns().to_vec(),
+        columns,
         indexes: table.indexes(),
         sorted_by,
         sort,
@@ -255,6 +263,8 @@ fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>
         chunk_map: if owner.is_some() { table.appended_chunk_map()? } else { None },
         owner,
         partition_segments,
+        // Names, each once: a column may be given twice, and the last definition holds.
+        grown: append.columns.iter().map(|column| column.name.clone()).collect(),
     };
     let end = AppendEnd {
         header: reader.header_message()?,
@@ -353,6 +363,60 @@ fn candidates(columns: &[crate::value::Column], keys: &[usize], rows: &[Vec<Valu
     Some(Json::Object(members))
 }
 
+/// The columns of a table with those `given` in their place: lists and objects with new fields at the end of their
+/// objects (spec 5.4), the only change an append makes to the columns. What else differs is refused. The rows of an
+/// append that gives columns ([`Append::columns`]) have the values of the columns this gives.
+pub fn grown_columns(columns: &[Column], given: &[Column]) -> Result<Vec<Column>> {
+    let mut grown = columns.to_vec();
+    for definition in given {
+        let name = &definition.name;
+        let refused = |why: String| Err(Error::Validation(format!("columns: {why}")));
+        let Some(column) = grown.iter_mut().find(|column| column.name == *name) else {
+            return refused(format!("unknown column '{name}'"));
+        };
+        if !matches!(column.column_type, Type::List | Type::Object) {
+            return refused(format!("'{name}' is not a list or object column; only those can be given fields"));
+        }
+        crate::writer::check_definition(definition, name, 0)?;
+        if let Some(why) = not_grown(column, definition, name) {
+            return refused(why);
+        }
+        *column = definition.clone();
+    }
+    Ok(grown)
+}
+
+/// Why `grown` is not `column` with fields that may be null added at the end of its objects; `None` when it is.
+fn not_grown(column: &Column, grown: &Column, path: &str) -> Option<String> {
+    let (was, is) = (column.column_type, grown.column_type);
+    if was != is {
+        return Some(format!("'{path}': a {} cannot become a {}", was.name(), is.name()));
+    }
+    if column.nullable != grown.nullable {
+        return Some(format!("'{path}': whether it may be null cannot change"));
+    }
+    if let (Some(item), Some(grown)) = (&column.item, &grown.item) {
+        return not_grown(item, grown, &format!("{path}[]"));
+    }
+    if grown.fields.len() < column.fields.len() {
+        return Some(format!("'{path}': fields cannot be removed (write the file again to change its fields)"));
+    }
+    let (kept, added) = grown.fields.split_at(column.fields.len());
+    for (field, grown) in column.fields.iter().zip(kept) {
+        if field.name != grown.name {
+            return Some(format!("'{path}': fields cannot be renamed or reordered; new fields go at the end"));
+        }
+        if let Some(why) = not_grown(field, grown, &format!("{path}.{}", field.name)) {
+            return Some(why);
+        }
+    }
+    let required = added.iter().find(|field| !field.nullable)?;
+    Some(format!(
+        "'{path}.{}': a field added later must allow null (rows written before have none)",
+        required.name
+    ))
+}
+
 /// The rows to add, checked before the file is touched.
 struct Plan {
     insert: Vec<Vec<Value>>,
@@ -370,9 +434,9 @@ struct Plan {
 }
 
 impl Plan {
-    fn new(table: &Table, append: &Append) -> Result<Plan> {
+    /// `columns`: the table's, with the fields the append gives them.
+    fn new(table: &Table, columns: &[Column], append: &Append) -> Result<Plan> {
         let place = place(table);
-        let columns = table.columns();
         let invalid = |message: String| Error::Validation(format!("{place}: {message}"));
         if !append.upsert.is_empty() && append.key_columns.is_empty() {
             return Err(invalid("upsert needs key_columns, the columns that identify a row".into()));
@@ -486,7 +550,6 @@ impl Drop for WriterLock {
 mod tests {
     use super::*;
     use crate::proto::raw_fields;
-    use crate::value::Column;
 
     /// The header lists the partitions an append adds, up to 64 of them and in the order of their ids; those that would
     /// go above that are in a delta, with the whole append's segments (spec 6.3, 11.2).
@@ -532,6 +595,60 @@ mod tests {
             assert_eq!((ids.len(), header.deltas.len()), (listed, deltas), "{added:?}");
             assert!(ids.is_sorted(), "{added:?}");
         }
+        fs::remove_file(&path).unwrap();
+    }
+
+    /// The new definitions of a restricted column group are in a section of its own (spec 7.6.5): the header, which every
+    /// key opens, has their place and count and nothing of their names.
+    #[test]
+    fn the_header_does_not_name_the_new_fields_of_a_restricted_group() {
+        let column = |name: &str, column_type: Type, fields: Vec<Column>| Column {
+            name: name.into(),
+            column_type,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields,
+        };
+        let head = |names: &[&str]| column("head", Type::Object, names.iter().map(|name| column(name, Type::String, Vec::new())).collect());
+        let keys = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/fixtures/keys.json")).unwrap();
+        let keys = Json::parse(&keys).unwrap();
+        let key = keys.get("key").and_then(Json::as_str).unwrap().to_owned();
+        let options = WriteOptions {
+            key: Some(key.clone()),
+            access: Some(crate::Access {
+                column_groups: vec![crate::ColumnGroup {
+                    name: "pii".into(),
+                    columns: vec!["head".into()],
+                }],
+                ..crate::Access::default()
+            }),
+            ..WriteOptions::default()
+        };
+        let path = std::env::temp_dir().join(format!("jazmin-header-fields-{}.jzm", std::process::id()));
+        let writer = Writer::new(Vec::new(), vec![column("id", Type::Int, Vec::new()), head(&["city"])], &options).unwrap();
+        fs::write(&path, writer.finish().unwrap()).unwrap();
+        let given = Append {
+            columns: vec![head(&["city", "passport"])],
+            key: Some(key.clone()),
+            ..Append::default()
+        };
+        append(&path, &given).unwrap();
+        let reader = Reader::open_path_with(&path, &crate::OpenOptions::key(key)).unwrap();
+        assert_eq!(reader.table(None).unwrap().columns()[1].fields.len(), 2);
+        let header = reader.header_message().unwrap();
+        for name in ["head", "city", "passport"] {
+            assert!(!header.windows(name.len()).any(|bytes| bytes == name.as_bytes()), "{name}");
+        }
+        let fields = raw_fields(&header).unwrap();
+        let table = raw_fields(fields.iter().find(|field| field.number == 7).unwrap().payload.unwrap()).unwrap();
+        let groups = table
+            .iter()
+            .filter(|field| field.number == 3)
+            .map(|field| raw_fields(field.payload.unwrap()).unwrap());
+        let numbers: Vec<Vec<u64>> = groups.map(|group| group.iter().map(|field| field.number).collect()).collect();
+        assert_eq!(numbers, [vec![1, 2], vec![1, 3, 4]], "the old section is not named any more");
         fs::remove_file(&path).unwrap();
     }
 

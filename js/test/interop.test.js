@@ -918,11 +918,11 @@ for (const writer of ['js', 'dotnet', 'rust']) {
   });
 }
 
-// Fields added by appending (spec 5.4): the rows written before read the later fields as null, from either writer.
-for (const writer of ['js', 'dotnet']) {
+// Fields added by appending (spec 5.4): the rows written before read the later fields as null, from every writer.
+for (const writer of ['js', 'dotnet', 'rust']) {
   test(`interop: ${writer}-nested-grown.jzm reads its earlier rows' later fields as null`, (t) => {
     const full = path.join(dir, `${writer}-nested-grown.jzm`);
-    if (!fs.existsSync(full)) return t.skip(`run the ${writer === 'js' ? 'fixture script' : '.NET tests'} to generate ${writer}-nested-grown.jzm`);
+    if (!fs.existsSync(full)) return t.skip(`run the ${{ js: 'fixture script', dotnet: '.NET tests', rust: 'Rust core tests with JAZMIN_WRITE_FIXTURES=1' }[writer]} to generate ${writer}-nested-grown.jzm`);
     const expected = nested.rows.map((row) => (row.id < NESTED_GROWN_SPLIT ? nestedRowBefore(row, true) : row));
     const reader = open(full);
     try {
