@@ -509,7 +509,7 @@ pub fn write_changes(source: &Reader, changes: &Changes, key: Option<&str>, pass
 /// `edit`). Rows changed since the sender's copy are held as conflicts, and so are added keys that exist and rows
 /// that are gone; `overwrite` applies them too. Changes the document does not allow are refused. The rest is
 /// appended to the file (spec 11.2), or, in a sorted table whose changed rows do not sort at its end, written by
-/// rewriting the file (spec 11.1), which the core does not do yet for a file with stored files.
+/// rewriting the file (spec 11.1), which the core does not do yet for a file with locks or masked columns.
 ///
 /// A file shared with access keys takes change files with its owner key (spec 7.8, 7.9): the sender is the grant
 /// whose submission key opens the change file (`key_id` names it, else each grant's is tried on the change file's
