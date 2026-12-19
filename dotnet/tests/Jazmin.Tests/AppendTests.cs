@@ -492,6 +492,29 @@ public sealed class AppendTests : IDisposable
     }
 
     [Fact]
+    public void Append_KeepsTheUnlockTokenOfAnOnlineKeyGrantedMore()
+    {
+        var owner = JazminKey.Generate();
+        var bob = owner.CreateAccessKey();
+        JazminGrant Online(params string[] rows) => new(bob) { Rows = rows, Mode = JazminGrantMode.Online };
+        var path = Write("online.jzm", [Row(1, "A"), Row(2, "B")], new JazminWriteOptions
+        {
+            Key = owner,
+            SortedBy = ["section"],
+            Access = new JazminAccessOptions { PartitionBy = "section", Grants = [Online("A")] },
+        });
+        var token = JazminFile.IssueUnlockToken(path, owner, bob.Id);
+        JazminFile.Append(path, new JazminAppend { Key = owner, Insert = [Row(3, "C")], Grant = [Online("A", "C")] });
+        Assert.Equal(token, JazminFile.IssueUnlockToken(path, owner, bob.Id));
+        Assert.Equal(new[] { 1L, 3 }, Ids(path, new JazminReadOptions { AccessKey = bob, UnlockToken = token }));
+        Assert.Throws<JazminUnlockRequiredException>(() => Ids(path, new JazminReadOptions { AccessKey = bob }));
+        // A rewrite gives the key another token, and the old one opens nothing of the file.
+        JazminFile.Update(path, new JazminUpdate { Key = owner, Grant = [Online("A", "C")] });
+        Assert.NotEqual(token, JazminFile.IssueUnlockToken(path, owner, bob.Id));
+        Assert.Throws<JazminKeyException>(() => Ids(path, new JazminReadOptions { AccessKey = bob, UnlockToken = token }));
+    }
+
+    [Fact]
     public void Compact_RemovesDeletedRowsAndSupersededData()
     {
         var path = Write("c.jzm", Range(0, 200), new JazminWriteOptions { ChunkRows = 32 });

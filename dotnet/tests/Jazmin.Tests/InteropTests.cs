@@ -1296,6 +1296,29 @@ public class InteropTests
         Assert.Equal(7.25, Row(150)["score"]);
     }
 
+    /// <summary>js-edit-limits.jzm after an append by the Rust core that grants erin a ward with a limit of her own, and
+    /// carol a second ward with the limit she had (rust/jazmin, tests/append.rs).</summary>
+    [Fact]
+    public void ReadsTheGrantsTheRustCoreAppended()
+    {
+        var file = Path.Combine(LimitsDir, "rust-edit-limits-granted.jzm");
+        using var owner = JazminReader.Open(file, new JazminReadOptions { Key = JazminKey.Parse((string)Keys["key"]!) });
+        Assert.Equal("signature", owner.Verify().CheckedBy);
+        Assert.Equal(new[] { "edit-limits" }, owner.WriterFeatures);
+        var byLabel = owner.Access!.Grants!.ToDictionary(g => g.Label!);
+        Assert.Equal(new[] { "Doctor", "Infection control", "Read only", "Ward 2" }, byLabel.Keys.OrderBy(l => l, StringComparer.Ordinal));
+        Assert.Equal("{\"columns\":[\"ackAction\"],\"add\":false,\"delete\":false}", Show(byLabel["Ward 2"].Edit));
+        Assert.Equal("{\"columns\":[],\"add\":false,\"delete\":false}", Show(byLabel["Read only"].Edit));
+        string[] Acks(string name)
+        {
+            using var reader = JazminReader.Open(file, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys[name]!), AccessState = null });
+            return reader.Rows().Select(row => (string)row["ack"]!).OrderBy(a => a, StringComparer.Ordinal).ToArray();
+        }
+        Assert.Equal(new[] { "A-3" }, Acks("erin"));
+        Assert.Equal(new[] { "A-1", "A-2", "A-3" }, Acks("carol"));
+        Assert.Equal(3, Acks("bob").Length);
+    }
+
     /// <summary>js-files-access.jzm appended to by the Rust core as its owner (rust/jazmin, tests/append.rs): files
     /// added, one of them for a group the file did not have, one replaced and one removed.</summary>
     [Fact]

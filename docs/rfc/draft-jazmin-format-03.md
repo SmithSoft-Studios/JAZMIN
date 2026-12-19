@@ -2373,9 +2373,14 @@ after the last existing row; inserting elsewhere needs a full rewrite.
 reused, because existing sections must stay readable. New grants are allowed,
 and so is widening an existing one. **Revoking a key requires a full
 rewrite** (7.6.7), and so does narrowing a grant: fewer partitions, column
-groups or file groups, a new or earlier expiry, or offline to online. A key
+groups or file groups, a new or earlier expiry, offline to online, or
+another share for an online grant (7.7). A key
 keeps the secrets it already received, so after such an append it could
 still read the new data. Writers MUST refuse to narrow a grant in an append.
+An online key's old unlock token still opens the version before, whose
+secrets read the new data as well, so another share would not cancel it: an
+online grant given again in an append MUST keep its share. A token is
+cancelled by a full rewrite, with fresh secrets and a new share.
 A grant's limit on what its key sends back (7.9.1) is not a narrowing in this
 sense.
 Appends MUST drop expired grants from the key slots. When a grant is added,

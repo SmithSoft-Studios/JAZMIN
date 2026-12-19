@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jazmin::{
-    append, write_changes, Access, AccessState, AddFile, Append, Appended, Appending, Changes, Column, ColumnGroup, Error, FileContent, Grant, Granted, Json,
-    OpenOptions, Query, Reader, SaveShape, StoreFile, Type, Value, WriteOptions, WriteTable, Writer,
+    append, generate_access_key, generate_unlock_token, write_changes, Access, AccessState, AddFile, Append, Appended, Appending, Changes, Column, ColumnGroup,
+    EditLimit, Error, FileContent, Grant, Granted, Json, OpenOptions, Query, Reader, SaveShape, StoreFile, Type, Value, WriteOptions, WriteTable, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -1942,4 +1942,505 @@ fn the_appended_files_fixture_is_read_by_each_key() {
         assert_eq!(open_as(path, "bob").read_file("docs/copy.bin").unwrap(), pattern);
         assert_eq!(open_as(path, "bob").read_file("news/all.txt").unwrap(), b"news");
     }
+}
+
+fn named(names: &[&str]) -> Granted {
+    Granted::Named(names.iter().map(|name| (*name).to_owned()).collect())
+}
+
+fn granting(grants: Vec<Grant>) -> Append {
+    Append {
+        grants,
+        key: Some(test_key("key")),
+        ..Append::default()
+    }
+}
+
+/// What a key given as text, with an unlock token when it is an online one, is told of a shared file: its ids, its
+/// columns and its files; `None` when it opens nothing.
+fn told(path: &Path, key: &str, token: Option<&str>) -> Option<(Vec<i64>, Vec<String>, Vec<String>)> {
+    let options = OpenOptions {
+        access_state: AccessState::Off,
+        unlock_token: token.map(str::to_owned),
+        ..OpenOptions::key(key)
+    };
+    let reader = match Reader::open_path_with(path, &options) {
+        Ok(reader) => reader,
+        Err(Error::Key(_) | Error::AccessExpired(_) | Error::UnlockRequired(_)) => return None,
+        Err(error) => panic!("{error}"),
+    };
+    let table = reader.table(None).unwrap();
+    let columns = table.columns().iter().map(|column| column.name.clone()).collect();
+    Some((sorted_ids(&table.rows(&Query::default()).unwrap().rows), columns, paths(&reader)))
+}
+
+/// A key that had nothing is granted some, and one that had some is granted more, in the append that brings new rows, a
+/// new partition and a new file group: each opens all it is granted, of the rows before as well, and no more. The keys
+/// not named stay as they were.
+#[test]
+fn an_append_grants_new_keys_and_wider_access() {
+    for name in ["js-files-access.jzm", "dotnet-files-access.jzm", "rust-files-access.jzm"] {
+        let folder = Folder::new();
+        let path = folder.copy(name);
+        let owner_key = test_key("key");
+        let [dina, online] = [(); 2].map(|()| generate_access_key(&owner_key).unwrap());
+        let token = generate_unlock_token().unwrap();
+        let all = seen(&path, "key", None);
+        let country = open_as(&path, "key")
+            .table(None)
+            .unwrap()
+            .columns()
+            .iter()
+            .position(|column| column.name == "country")
+            .unwrap();
+        let of = |rows: &[Vec<Value>], places: &[&str]| -> Vec<i64> {
+            let there = |row: &&Vec<Value>| matches!(&row[country], Value::String(place) if places.contains(&place.as_str()));
+            sorted_ids(&rows.iter().filter(there).cloned().collect::<Vec<_>>())
+        };
+        let (sally, erin) = (told(&path, &test_key("sally"), None).unwrap(), told(&path, &test_key("erin"), None).unwrap());
+        assert!(told(&path, &dina, None).is_none(), "{name}");
+        let mut row = all[0].clone();
+        (row[0], row[country]) = (Value::Int(9000), Value::String("XX".into()));
+        let before = std::fs::read(&path).unwrap();
+        let done = append(
+            &path,
+            &Append {
+                insert: vec![row],
+                add_files: vec![file("news.txt", &["news"], None, b"news")],
+                grants: vec![
+                    Grant {
+                        key: dina.clone(),
+                        rows: named(&["NA", "XX"]),
+                        columns: Granted::All,
+                        files: Some(named(&["news"])),
+                        label: Some("Dina".into()),
+                        ..Grant::default()
+                    },
+                    Grant {
+                        key: test_key("bob"),
+                        rows: named(&["BW", "ZA"]),
+                        files: Some(named(&["template"])),
+                        ..Grant::default()
+                    },
+                    Grant {
+                        key: online.clone(),
+                        rows: named(&["XX"]),
+                        unlock_token: Some(token.clone()),
+                        ..Grant::default()
+                    },
+                ],
+                ..granting(Vec::new())
+            },
+        )
+        .unwrap();
+        assert_eq!((done.inserted, done.expired_grants_removed), (1, 0), "{name}");
+        let after = std::fs::read(&path).unwrap();
+        assert_eq!(after[5..before.len()], before[5..], "{name}: nothing is written again");
+        open_as(&path, "key").verify().unwrap();
+
+        let (ids, columns, files) = told(&path, &dina, None).unwrap();
+        let mut expected = of(&all, &["NA"]);
+        expected.push(9000);
+        assert_eq!(ids, expected, "{name}: Dina");
+        assert!(columns.iter().any(|column| column == "balance"), "{name}");
+        assert_eq!(files, ["docs/shared.bin", "empty.txt", "index.html", "news.txt"], "{name}");
+        let (ids, columns, files) = told(&path, &test_key("bob"), None).unwrap();
+        assert_eq!(ids, of(&all, &["BW", "ZA"]), "{name}: Bob");
+        assert!(columns.iter().any(|column| column == "balance"), "{name}: every column now");
+        assert_eq!(files, ["docs/shared.bin", "docs/za.bin", "empty.txt", "img/logo.svg", "index.html"], "{name}");
+        assert!(told(&path, &online, None).is_none(), "{name}: not without its token");
+        assert_eq!(told(&path, &online, Some(&token)).unwrap().0, [9000], "{name}");
+        assert_eq!(told(&path, &test_key("sally"), None).unwrap(), sally, "{name}");
+        let now = told(&path, &test_key("erin"), None).unwrap();
+        assert_eq!((now.0.len(), &now.1), (erin.0.len() + 1, &erin.1), "{name}: Erin has every partition");
+
+        // The grants are the file's from here on: an append that gives none keeps them.
+        append(
+            &path,
+            &Append {
+                delete: filter(r#"{"id": 9000}"#),
+                ..granting(Vec::new())
+            },
+        )
+        .unwrap();
+        assert_eq!(told(&path, &dina, None).unwrap().0, of(&all, &["NA"]), "{name}");
+        assert_eq!(told(&path, &online, Some(&token)).unwrap().0.len(), 0, "{name}");
+    }
+}
+
+/// An append keeps the file's secrets, so it cannot take back what a key could read (spec 11.2): a grant that opens
+/// less in any way is refused, and the file stays as it was. One that opens as much or more is taken.
+#[test]
+fn an_append_refuses_a_narrower_grant() {
+    let (columns, all, options) = dataset();
+    let folder = Folder::new();
+    let path = folder.0.join("narrow.jzm");
+    let owner_key = test_key("key");
+    let [key, online] = [(); 2].map(|()| generate_access_key(&owner_key).unwrap());
+    let [token, other] = [(); 2].map(|()| generate_unlock_token().unwrap());
+    let year = 365 * 24 * 3600 * 1000;
+    let had = Grant {
+        key: key.clone(),
+        rows: named(&["ZA", "NA"]),
+        columns: named(&["*", "pii"]),
+        files: Some(named(&["a", "b"])),
+        expires: Some(FIXTURE_EXPIRY),
+        ..Grant::default()
+    };
+    let had_online = Grant {
+        key: online.clone(),
+        unlock_token: Some(token.clone()),
+        ..Grant::default()
+    };
+    let mut shared = shared_options(&options, FIXTURE_EXPIRY);
+    shared.access.as_mut().unwrap().grants = vec![had.clone(), had_online.clone()];
+    write(&path, &columns, &all[..100], &shared);
+    let before = std::fs::read(&path).unwrap();
+    let narrower = [
+        (
+            "rows",
+            Grant {
+                rows: named(&["ZA", "BW"]),
+                ..had.clone()
+            },
+        ),
+        (
+            "columns",
+            Grant {
+                columns: named(&["pii"]),
+                ..had.clone()
+            },
+        ),
+        (
+            "files",
+            Grant {
+                files: Some(named(&["a"])),
+                ..had.clone()
+            },
+        ),
+        ("no files", Grant { files: None, ..had.clone() }),
+        (
+            "expiry",
+            Grant {
+                expires: Some(FIXTURE_EXPIRY - 1),
+                ..had.clone()
+            },
+        ),
+        (
+            "online",
+            Grant {
+                unlock_token: Some(token.clone()),
+                ..had.clone()
+            },
+        ),
+        (
+            "every partition",
+            Grant {
+                rows: named(&["ZA", "BW", "NA"]),
+                ..had_online.clone()
+            },
+        ),
+        (
+            "every column",
+            Grant {
+                columns: named(&["*", "pii"]),
+                ..had_online.clone()
+            },
+        ),
+        (
+            "an expiry",
+            Grant {
+                expires: Some(FIXTURE_EXPIRY),
+                ..had_online.clone()
+            },
+        ),
+        (
+            "another token",
+            Grant {
+                unlock_token: Some(other),
+                ..had_online.clone()
+            },
+        ),
+    ];
+    for (what, grant) in narrower {
+        let given = Append {
+            insert: vec![all[200].clone()],
+            ..granting(vec![grant])
+        };
+        let error = append(&path, &given).unwrap_err();
+        assert!(
+            matches!(&error, Error::Validation(text) if text.contains(if what == "another token" { "another unlock token" } else { "narrower than before" })),
+            "{what}: {error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{what}: the file stays");
+    }
+    let wider = [
+        ("the same", had.clone()),
+        ("the same, online", had_online.clone()),
+        (
+            "later",
+            Grant {
+                expires: Some(FIXTURE_EXPIRY + year),
+                ..had.clone()
+            },
+        ),
+        (
+            "all rows",
+            Grant {
+                rows: Granted::All,
+                expires: None,
+                ..had.clone()
+            },
+        ),
+        (
+            "all",
+            Grant {
+                rows: Granted::All,
+                columns: Granted::All,
+                files: Some(Granted::All),
+                expires: None,
+                ..had.clone()
+            },
+        ),
+        (
+            "no token given",
+            Grant {
+                unlock_token: None,
+                ..had_online.clone()
+            },
+        ),
+    ];
+    for (what, grant) in wider {
+        append(&path, &granting(vec![grant])).unwrap_or_else(|error| panic!("{what}: {error}"));
+        open_as(&path, "key").verify().unwrap();
+    }
+    assert_eq!(told(&path, &key, None).unwrap().0.len(), 100);
+    // An online key stays one: without a token in its new grant, it keeps the one it has.
+    assert!(told(&path, &online, None).is_none());
+    assert_eq!(told(&path, &online, Some(&token)).unwrap().0.len(), 100);
+}
+
+/// Grants that make no sense are refused, before or after the file was changed: it is as it was.
+#[test]
+fn grants_an_append_cannot_give_are_refused() {
+    let folder = Folder::new();
+    let path = folder.copy("js-files-access.jzm");
+    let before = std::fs::read(&path).unwrap();
+    let key = generate_access_key(&test_key("key")).unwrap();
+    let theirs = generate_access_key(&jazmin::generate_key().unwrap()).unwrap();
+    let grant = |key: &str| Grant {
+        key: key.into(),
+        ..Grant::default()
+    };
+    let cases = [
+        (vec![grant(&key), grant(&key)], "granted twice"),
+        (vec![grant(&theirs)], "different owner key"),
+        (vec![grant(&test_key("key"))], "must be an access key"),
+        (
+            vec![Grant {
+                columns: named(&["pay"]),
+                ..grant(&key)
+            }],
+            "unknown column group 'pay'",
+        ),
+    ];
+    for (grants, message) in cases {
+        let error = append(&path, &granting(grants)).unwrap_err();
+        assert!(error.to_string().contains(message), "{message}: {error}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{message}");
+    }
+    for (name, owner) in [("js-plain.jzm", None), ("js-key.jzm", Some(test_key("key")))] {
+        let path = folder.copy(name);
+        let before = std::fs::read(&path).unwrap();
+        let error = append(
+            &path,
+            &Append {
+                key: owner,
+                ..granting(vec![grant(&key)])
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&error, Error::Validation(text) if text.contains("only to files shared")),
+            "{name}: {error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{name}");
+    }
+}
+
+/// A grant that has expired can be given again, for longer; one given with a time that has passed opens nothing.
+#[test]
+fn an_expired_key_is_granted_again() {
+    let (columns, all, options) = dataset();
+    let folder = Folder::new();
+    let path = folder.0.join("expired.jzm");
+    let mut shared = shared_options(&options, 1_600_000_000_000);
+    shared.created = Some(1_500_000_000_000);
+    write(&path, &columns, &all[..50], &shared);
+    let erin = |expires| Grant {
+        key: test_key("erin"),
+        columns: named(&["*"]),
+        expires,
+        ..Grant::default()
+    };
+    assert!(told(&path, &test_key("erin"), None).is_none());
+    let done = append(&path, &granting(vec![erin(Some(FIXTURE_EXPIRY))])).unwrap();
+    assert_eq!(done.expired_grants_removed, 0);
+    assert_eq!(told(&path, &test_key("erin"), None).unwrap().0.len(), 50);
+    let gone = Grant {
+        key: generate_access_key(&test_key("key")).unwrap(),
+        expires: Some(1_600_000_000_000),
+        ..Grant::default()
+    };
+    append(&path, &granting(vec![gone.clone()])).unwrap();
+    assert!(told(&path, &gone.key, None).is_none());
+}
+
+/// Masked columns and locks stay, and a key granted a masked column is told of it as one that had it from the start. A
+/// grant given again as it was first given is as wide as it was: the columns that go with a mask are added to it.
+#[test]
+fn an_append_grants_masked_columns() {
+    for name in ["js-masks-access.jzm", "dotnet-masks-access.jzm", "rust-masks-access.jzm"] {
+        let folder = Folder::new();
+        let path = folder.copy(name);
+        let key = generate_access_key(&test_key("key")).unwrap();
+        let bob = Grant {
+            key: test_key("bob"),
+            rows: named(&["ZA"]),
+            columns: named(&["*", "mask.score", "mask.name"]),
+            label: Some("Bob".into()),
+            ..Grant::default()
+        };
+        // Without the feature, a writer that does not know masks would write the file without them (spec 12).
+        let features = open_as(&path, "key").writer_features().to_vec();
+        assert!(features.iter().any(|feature| feature == "masked-columns"), "{name}");
+        let before = told(&path, &test_key("bob"), None).unwrap();
+        append(
+            &path,
+            &granting(vec![
+                bob.clone(),
+                Grant {
+                    key: key.clone(),
+                    ..bob.clone()
+                },
+            ]),
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        open_as(&path, "key").verify().unwrap();
+        assert_eq!(open_as(&path, "key").writer_features(), features, "{name}");
+        assert_eq!(told(&path, &test_key("bob"), None).unwrap(), before, "{name}");
+        assert_eq!(told(&path, &key, None).unwrap(), before, "{name}");
+        let options = OpenOptions {
+            access_state: AccessState::Off,
+            ..OpenOptions::key(key.clone())
+        };
+        let reader = Reader::open_path_with(&path, &options).unwrap();
+        assert!(
+            !reader.table(None).unwrap().columns().iter().any(|column| column.name == "score"),
+            "{name}: behind its lock"
+        );
+        reader.unlock("scores", Some("see-scores"), None).unwrap();
+        assert!(reader.table(None).unwrap().columns().iter().any(|column| column.name == "score"), "{name}");
+        let less = Grant {
+            columns: named(&["*", "mask.score"]),
+            ..bob
+        };
+        assert!(append(&path, &granting(vec![less])).unwrap_err().to_string().contains("narrower"), "{name}");
+    }
+}
+
+/// A key is not granted a group with a saved shape that uses a column it cannot see (spec 6.8).
+#[test]
+fn a_grant_that_shows_a_shape_the_key_cannot_run_is_refused() {
+    let (columns, all, options) = dataset();
+    let folder = Folder::new();
+    let path = folder.0.join("shape.jzm");
+    let mut shared = shared_options(&options, FIXTURE_EXPIRY);
+    shared.shapes = vec![SaveShape {
+        groups: vec!["finance".into()],
+        ..SaveShape::new("list", Json::parse(r#"{"$rows": "balance"}"#).unwrap())
+    }];
+    write(&path, &columns, &all[..50], &shared);
+    let before = std::fs::read(&path).unwrap();
+    let mut grant = Grant {
+        key: generate_access_key(&test_key("key")).unwrap(),
+        columns: named(&["*"]),
+        files: Some(named(&["finance"])),
+        ..Grant::default()
+    };
+    let error = append(&path, &granting(vec![grant.clone()])).unwrap_err();
+    assert!(matches!(&error, Error::Validation(text) if text.contains("file group 'finance'")), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    grant.columns = Granted::All;
+    append(&path, &granting(vec![grant.clone()])).unwrap();
+    let options = OpenOptions {
+        access_state: AccessState::Off,
+        ..OpenOptions::key(grant.key)
+    };
+    assert_eq!(Reader::open_path_with(&path, &options).unwrap().shapes().unwrap().len(), 1);
+}
+
+/// `spec/fixtures/edit-limits/rust-edit-limits-granted.jzm`: `js-edit-limits.jzm` after an append that grants Erin a ward
+/// with a limit of her own, and Carol a second ward: she keeps the limit she had. The JavaScript library makes the same
+/// append in its tests and compares; .NET reads it. `JAZMIN_WRITE_FIXTURES=1` writes it again.
+#[test]
+fn a_key_keeps_its_limit_when_it_is_granted_more() {
+    let folder = Folder::new();
+    std::fs::create_dir_all(folder.0.join("edit-limits")).unwrap();
+    let path = folder.copy("edit-limits/js-edit-limits.jzm");
+    let given = vec![
+        Grant {
+            key: test_key("erin"),
+            rows: named(&["W2"]),
+            label: Some("Ward 2".into()),
+            edit: Some(EditLimit {
+                columns: Some(vec!["ackAction".into()]),
+                add: Some(false),
+                delete: Some(false),
+            }),
+            ..Grant::default()
+        },
+        Grant {
+            key: test_key("carol"),
+            rows: named(&["W1", "W2"]),
+            label: Some("Read only".into()),
+            ..Grant::default()
+        },
+    ];
+    append(&path, &granting(given)).unwrap();
+    let written = fixture("edit-limits/rust-edit-limits-granted.jzm");
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::copy(&path, &written).unwrap();
+    }
+    for path in [&path, &written] {
+        open_as(path, "key").verify().unwrap();
+        assert_eq!(open_as(path, "key").writer_features(), ["edit-limits"]);
+        assert_eq!(ids_of(&seen(path, "erin", None)), ["A-3"]);
+        assert_eq!(ids_of(&seen(path, "carol", None)), ["A-1", "A-2", "A-3"]);
+        let set = |key: &str, column: &str| {
+            let text = |value: &str| Value::String(value.into());
+            let changes = Changes {
+                update: vec![vec![("ack".into(), text("A-3")), (column.into(), text("x"))]],
+                ..Changes::default()
+            };
+            write_changes(&open_as(path, key), &changes, None, None).is_ok()
+        };
+        assert!(set("erin", "ackAction") && !set("erin", "ackNote"));
+        assert!(set("bob", "ackAction") && set("sally", "ackNote") && !set("sally", "ackAction"));
+        assert!(!set("carol", "ackNote") && !set("carol", "ackAction"), "her limit is kept");
+    }
+    // A limit may only narrow what the document lets change.
+    let wider = Grant {
+        key: test_key("erin"),
+        rows: named(&["W2"]),
+        edit: Some(EditLimit {
+            columns: Some(vec!["result".into()]),
+            ..EditLimit::default()
+        }),
+        ..Grant::default()
+    };
+    assert!(append(&path, &granting(vec![wider]))
+        .unwrap_err()
+        .to_string()
+        .contains("'result' isn't an editable column"));
 }

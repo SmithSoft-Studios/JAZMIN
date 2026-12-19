@@ -716,6 +716,12 @@ let done = append("people.jzm", &Append {
   partition, by name or with every partition, get its secret, and expired grants are left out
   (`Appended::expired_grants_removed`). Every other grant keeps its limit (spec 7.9.1) and an online key its unlock
   token. The file's secrets are kept: `update` gives it new ones.
+- `Append::grants` grants keys access, or more than they had, each grant in place of the key's old one; the key slots
+  are written again. A key keeps its limit unless one is given, and an online key its unlock token. When the last limit goes or the first comes, the
+  writer feature `edit-limits` and the name of the document's edit settings go with it (spec 7.9.1). Since the file
+  keeps its secrets, a grant that opens less is refused: fewer partitions, column groups or file groups, an earlier
+  expiry, online where it was offline, or another unlock token. There is no revoking: `update` does both,
+  and makes an online key an offline one.
 - Lists and objects may be given new fields at the end of their objects (`Append::columns`, spec 5.4), which must allow
   null: the rows written before have null in them. `grown_columns` gives the columns the new rows then have. No other
   change to the columns is made by an append. `rust-nested-grown.jzm` is made as `js-nested-grown.jzm` is.
@@ -733,13 +739,14 @@ let done = append("people.jzm", &Append {
   An append that did not finish leaves bytes that readers pass over and the next append cuts off; one that fails
   cuts the file back to the version before it.
 
-Refused, and the file left as it was: files with a writer feature the core does not keep. Not taken yet: new
-grants (TASKS H-49). `spec/fixtures/rust-appended.jzm` is 400 rows of the dataset with the other 100 appended
+Refused, and the file left as it was: files with a writer feature the core does not keep. What is not taken yet is in
+TASKS H-49. `spec/fixtures/rust-appended.jzm` is 400 rows of the dataset with the other 100 appended
 and the ids under 10 deleted, as `js-appended.jzm` is made, and `rust-appended-access.jzm` the same, shared as
 `rust-access.jzm` is (`JAZMIN_WRITE_FIXTURES=1 cargo test --test append`). `updates/rust-appended-masks-access.jzm` is
 `js-masks-access.jzm` with rows appended, some of a new partition (`--test update`), and
 `updates/rust-appended-files-access.jzm` is `js-files-access.jzm` with files added, replaced and removed, some of a new
-file group (`--test append`).
+file group (`--test append`). `edit-limits/rust-edit-limits-granted.jzm` is `js-edit-limits.jzm` with one key granted
+and another granted more.
 
 `cargo run --release --example append_rows -- people.jzm` appends to a file `write_rows` wrote: 1,000 rows
 inserted, 1,000 upserted by id and the rows of NA deleted. On 200,000 rows, in Docker on one machine, the core and
@@ -753,6 +760,10 @@ the JavaScript library 45 to 53 ms (one run 359 ms) with 54 MB. To one that stor
 12.6 MB; JavaScript 92 to 98 ms with 65 to 67 MB. A file of 100 MB added from disk: 1.8 to 1.9 s for both, with 6.2 to
 6.4 MB of memory; JavaScript, which is given its bytes, 235 to 240 MB. About 21 ms of a small append are the two
 flushes to disk.
+
+One key granted, with nothing else in the append, in five runs each: 4 to 12 ms with 5.5 to 5.8 MB of memory where ten
+keys had access, and 53 to 59 ms with 15.5 to 15.9 MB where 5,000 had, whose key slots are all written again; the
+JavaScript library 22 to 34 ms with 53 to 55 MB, and 181 to 235 ms with 108 to 122 MB.
 
 ## Change files
 
