@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { JazminKey, JazminKeyError, append, compact, issueFileUnlockToken, open, toCSV, toJSON, toXML, update, write } from '../src/index.js';
+import { JazminKey, JazminKeyError, append, applyChanges, compact, issueFileUnlockToken, open, toCSV, toJSON, toXML, update, write, writeChanges } from '../src/index.js';
 import { rowMasker, shownCodePoints, shownText, tableMasks } from '../src/masks.js';
 
 // Masked columns (spec 7.6.8): a column shown masked until its lock opens, with a shown column made by a rule and,
@@ -174,8 +174,121 @@ test("a row's value goes where the rows filter says, each time it is written", (
   };
   assert.deepEqual(written({ id: 2, salary: '5.00' }), ['5.00', null], 'matches: masked');
   assert.deepEqual(written({ id: 1, salary: '5.00' }), [null, '5.00'], "doesn't: unmasked");
-  assert.deepEqual(written({ id: 2, salary: null, salary_unmasked: '5.00' }), [null, '5.00'], 'only an unmasked value (one the file has): kept');
+  assert.deepEqual(written({ id: 2, salary: null, salary_unmasked: '5.00' }), ['5.00', null], 'only an unmasked value, in a row that matches: masked');
+  assert.deepEqual(written({ id: 1, salary: null, salary_unmasked: '5.00' }), [null, '5.00'], "in a row that doesn't: kept");
   assert.deepEqual(written({ id: 2, salary: '5.00', salary_unmasked: 'old' }), ['5.00', null], 'a masked value wins');
+});
+
+test('a rows filter sees the whole row: the masked column itself, and the other masked columns', () => {
+  const { columns: all, masks } = tableMasks([
+    { name: 'pay', type: 'int', mask: { lock: 'a', rows: { pay: { gte: 100 } } } },
+    { name: 'bonus', type: 'int', mask: { lock: 'a', rows: { pay: { gte: 100 } } } },
+  ]);
+  const masker = rowMasker(masks, all);
+  const written = (row) => {
+    const out = masker(row);
+    return ['pay', 'pay_unmasked', 'bonus', 'bonus_unmasked'].map((c) => out[c] ?? null);
+  };
+  for (const [pay, expected] of [[200, [200, null, 7, null]], [50, [null, 50, null, 7]]]) {
+    assert.deepEqual(written({ pay, bonus: 7 }), expected, 'as given');
+    assert.deepEqual(written({ pay: null, pay_unmasked: pay, bonus: null, bonus_unmasked: 7 }), expected, 'as stored unmasked');
+  }
+  // A mask with an unmasked column and no filter (another writer's): which rows it masks isn't known, so they stay.
+  const [{ rows: _, ...noFilter }] = masks;
+  const plain = rowMasker([noFilter], all);
+  for (const [pay, unmasked, expected] of [[null, 5, [null, 5]], [5, 6, [5, null]]]) {
+    const kept = plain({ pay, pay_unmasked: unmasked });
+    assert.deepEqual([kept.pay, kept.pay_unmasked], expected);
+  }
+  // The first mask moves a value the second one's filter names: it is matched before the move.
+  const low = rowMasker([masks[0], { ...masks[1], rows: { pay: { lt: 100 } } }], all)({ pay: 50, bonus: 7 });
+  assert.deepEqual([low.pay, low.pay_unmasked, low.bonus, low.bonus_unmasked], [null, 50, 7, null]);
+});
+
+// Cards masked in the rows marked secret, as rust/jazmin/tests/update.rs and the .NET MasksTests have them.
+function cardsFile(sortedBy) {
+  const owner = JazminKey.generate();
+  const bob = owner.createAccessKey();
+  const file = path.join(tmpDir(), 'cards.jzm');
+  write(file, [{ id: 1, card: 'x1111', kind: 'secret' }, { id: 2, card: 'x2222', kind: 'open' }], {
+    columns: [
+      { name: 'id', type: 'int' }, { name: 'card', type: 'string', mask: { lock: 'cards', show: { last: 2 }, rows: { kind: 'secret' } } }, { name: 'kind', type: 'string' },
+    ],
+    key: owner, access: { grants: [{ key: bob }] }, locks: { cards: { password: 'pw', iterations: ITERATIONS } }, ...(sortedBy ? { sortedBy } : {}),
+    package: { edit: { key: ['id'], columns: ['card', 'kind'], add: true } },
+  });
+  const card = (id) => {
+    const reader = open(file, { key: owner });
+    try {
+      const row = [...reader.rows()].find((r) => Number(r.id) === id);
+      return [row.card, row.card_shown, row.card_unmasked].map((v) => v ?? '-').join(' ');
+    } finally {
+      reader.close();
+    }
+  };
+  return { owner, bob, file, card };
+}
+
+const CARD_CHANGES = [
+  ['a masked value', { set: { card: 'y3333' }, where: { id: 1 } }, 1, 'y3333 ••••33 -'],
+  ['a value not masked', { set: { card: 'y3333' }, where: { id: 2 } }, 2, '- - y3333'],
+  ['no value, masked', { set: { card: null }, where: { id: 1 } }, 1, '- - -'],
+  ['no value, not masked', { set: { card: null }, where: { id: 2 } }, 2, '- - -'],
+  ['now masked', { set: { kind: 'secret' }, where: { id: 2 } }, 2, 'x2222 ••••22 -'],
+  ['no longer masked', { set: { kind: 'open' }, where: { id: 1 } }, 1, '- - x1111'],
+  ['a new value, now masked', { set: { kind: 'secret', card: 'y3333' }, where: { id: 2 } }, 2, 'y3333 ••••33 -'],
+  ['moved and masked', { set: { id: 8, kind: 'secret' }, where: { id: 2 } }, 8, 'x2222 ••••22 -'],
+  ['moved and emptied', { set: { id: 8, card: null }, where: { id: 2 } }, 8, '- - -'],
+  ['added in the other column', { insert: [{ id: 3, card: null, kind: 'secret', card_unmasked: 'z4444' }] }, 3, 'z4444 ••••44 -'],
+  ['given again, now masked', { upsert: [{ id: 2, card: null, kind: 'secret', card_unmasked: 'x2222' }], keyColumns: ['id'] }, 2, 'x2222 ••••22 -'],
+  ['emptied with a new mask', { set: { card: null }, where: { id: 2 }, masks: { card: { lock: 'cards', rows: { kind: 'secret' } } } }, 2, '- - -'],
+];
+
+test("an update masks a changed row by the mask's rows, and an empty value leaves no old one", () => {
+  for (const sortedBy of [undefined, ['id']]) {
+    for (const [what, changes, id, expected] of CARD_CHANGES) {
+      const { owner, file, card } = cardsFile(sortedBy);
+      update(file, { key: owner, ...changes });
+      assert.equal(card(id), expected, `${what}${sortedBy ? ', sorted' : ''}`);
+    }
+  }
+});
+
+test("an append and a change file mask rows by the mask's rows too", () => {
+  const { owner, bob, file, card } = cardsFile();
+  append(file, { key: owner, upsert: [{ id: 2, card: null, kind: 'secret', card_unmasked: 'x2222' }], keyColumns: ['id'] });
+  assert.equal(card(2), 'x2222 ••••22 -');
+  const send = (update) => {
+    const reader = asKey(file, bob);
+    reader.unlock('cards', { password: 'pw' });
+    const change = writeChanges(reader, { update: [update] });
+    reader.close();
+    const done = applyChanges(file, change, { key: owner });
+    assert.deepEqual([done.updated, done.conflicts, done.refused], [1, [], []]);
+  };
+  send({ id: 2, kind: 'open' });
+  assert.equal(card(2), '- - x2222');
+  send({ id: 2, kind: 'secret' });
+  assert.equal(card(2), 'x2222 ••••22 -');
+  send({ id: 2, kind: 'open' });
+  send({ id: 2, card: null });
+  assert.equal(card(2), '- - -');
+});
+
+test('a column masked in some rows only does not identify a row', () => {
+  const { owner, file } = cardsFile();
+  const before = fs.readFileSync(file);
+  for (const name of ['card', 'card_unmasked']) {
+    const given = { key: owner, upsert: [{ id: 9, card: 'x2222', kind: 'open' }], keyColumns: [name] };
+    assert.throws(() => update(file, given), /masked in some rows only/);
+    assert.throws(() => append(file, given), /masked in some rows only/);
+  }
+  assert.ok(fs.readFileSync(file).equals(before));
+  // Unmasked in the same update, it does, and filters find its values.
+  update(file, { key: owner, upsert: [{ id: 9, card: 'x2222', kind: 'open' }], keyColumns: ['card'], delete: { card: 'x1111' }, masks: { card: null } });
+  const reader = open(file, { key: owner });
+  assert.deepEqual([...reader.rows()].map((r) => [Number(r.id), r.card]), [[9, 'x2222']]);
+  reader.close();
 });
 
 test('an update unmasks a column for the keys that had it masked, folding its shown and unmasked columns back', () => {
