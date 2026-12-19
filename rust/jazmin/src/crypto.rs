@@ -292,8 +292,8 @@ pub(crate) fn password_key(password: &str, salt: &[u8], iterations: NonZeroU32) 
 }
 
 /// Seals with AES-256-GCM (spec 7.1) under a nonce of 12 new random bytes, with associated data: gives
-/// `nonce (12) || ciphertext || tag (16)`, what [`open`] takes. A key seals one section, so a random nonce is not
-/// used twice with it (spec 7.5).
+/// `nonce (12) || ciphertext || tag (16)`, what [`open`] takes. A key seals one section, and a few of them
+/// once more in each append, so a random nonce is not used twice with it (spec 7.5).
 pub(crate) fn seal(key: &Secret, plain: &[u8], associated: &[u8]) -> crate::error::Result<Vec<u8>> {
     let failed = || crate::error::Error::Io(std::io::Error::other("A section could not be encrypted"));
     let nonce = random_bytes::<NONCE_SIZE>()?;

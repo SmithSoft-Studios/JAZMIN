@@ -54,6 +54,7 @@ class Fixture(Folder):
         done = jazmin.append(path, insert=rows[400:], delete={"id": {"lt": 10}}, chunk_rows=64)
         self.assertEqual(done, {
             "row_count": 490, "inserted": 100, "updated": 0, "deleted": 10, "append_count": 1, "deleted_row_count": 10,
+            "expired_grants_removed": 0,
         })
         self.assertEqual(os.listdir(self.folder), ["appended.jzm"], "no lock file is left")
         for theirs in ("js-appended.jzm", "dotnet-appended.jzm", "rust-appended.jzm"):
@@ -78,6 +79,7 @@ class Changes(Folder):
         )
         self.assertEqual(done, {
             "row_count": 7, "inserted": 2, "updated": 1, "deleted": 1, "append_count": 1, "deleted_row_count": 2,
+            "expired_grants_removed": 0,
         })
         after = path.read_bytes()
         self.assertEqual(after[:4], before[:4])
@@ -168,11 +170,6 @@ class Refused(Folder):
     def test_a_shared_file_takes_appends_from_its_owner_only(self):
         path = self.copy("js-access.jzm")
         self.assert_refused(jazmin.JazminKeyError, "Only the file owner's master key", path, key=KEYS["bob"], insert=[])
-        # A row of a partition the table does not have: adding one gives keys its secret, which takes new key slots.
-        with jazmin.open(path, key=KEYS["key"]) as reader:
-            row = dict(next(iter(reader.find({"id": 105}))))
-        self.assert_refused(jazmin.JazminUnsupportedError, "a partition the table does not have yet", path, key=KEYS["key"],
-                            insert=[{**row, "country": "XX"}])
 
 
 class Shared(Folder):
@@ -197,6 +194,25 @@ class Shared(Folder):
         for name, saw in before.items():
             expected = [i for i in saw if i != 420] + ([105] if 105 in saw else [])
             self.assertEqual(sorted(seen(name)), sorted(expected), name)
+
+    def test_a_new_partition_opens_for_the_keys_granted_it(self):
+        path = self.copy("js-access.jzm")
+        done = jazmin.append(path, key=KEYS["key"], insert=[{"id": 1000, "country": "XX"}])
+        self.assertEqual((done["inserted"], done["expired_grants_removed"]), (1, 0))
+        for name, found in (("key", 1), ("erin", 1), ("bob", 0), ("sally", 0)):
+            with jazmin.open(path, key=KEYS[name], access_state=False) as reader:
+                self.assertEqual(len(list(reader.find({"id": 1000}))), found, name)
+                if name == "key":
+                    self.assertEqual(reader.verify()["checked_by"], "signature")
+
+    def test_masked_columns_mask_the_new_rows(self):
+        path = self.copy("js-masks-access.jzm")
+        rows = [{"id": 1000, "name": "Person 1000 Okafor", "country": "ZA"}, {"id": -1, "name": "Person -1 Okafor", "country": "ZA"}]
+        jazmin.append(path, key=KEYS["key"], insert=rows)
+        with jazmin.open(path, key=KEYS["bob"], access_state=False) as reader:
+            found = {row["id"]: (row["name_shown"], row["name_unmasked"]) for row in reader.find({"id": {"in": [1000, -1]}})}
+            self.assertNotIn("name", [column["name"] for column in reader.columns])
+        self.assertEqual(found, {1000: ("P••••or", None), -1: (None, "Person -1 Okafor")})
 
 
 if __name__ == "__main__":

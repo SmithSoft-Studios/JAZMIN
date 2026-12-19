@@ -1349,7 +1349,11 @@ authentication fail.
 - A reader given a key or password for a file that is not encrypted MUST
   fail rather than silently read plaintext.
 - Nonces MUST come from a cryptographically secure random generator. Because
-  every section key is unique, random 96-bit nonces are safe.
+  every section key is unique, random 96-bit nonces are safe. An append
+  (11.2) seals the header again, and in an access-controlled file the owner
+  catalog and, when they change, the owner directory and the key slots,
+  under the keys they had: once for each append, each time with a new random
+  nonce. A writer MUST NOT derive a nonce or use one again.
 - Writing a new version of a file MUST use a new `file_id` and salt. Appends
   keep them (11.2).
 
@@ -2363,7 +2367,11 @@ keeps the secrets it already received, so after such an append it could
 still read the new data. Writers MUST refuse to narrow a grant in an append.
 A grant's limit on what its key sends back (7.9.1) is not a narrowing in this
 sense.
-Appends MUST drop expired grants from the key slots.
+Appends MUST drop expired grants from the key slots. When a grant is added,
+widened or dropped, or the rows go into a partition the file did not have,
+the writer writes the owner directory and every key slot again, with the new
+partition's secret in the slots of the keys that are granted it; otherwise
+the trailer MAY name the key-slot list of the version before.
 
 **Durability and recovery.** Writers MUST flush the new sections to stable
 storage before writing the new trailer, and flush again afterwards. If an

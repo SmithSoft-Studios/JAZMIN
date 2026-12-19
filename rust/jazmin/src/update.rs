@@ -372,7 +372,7 @@ fn access_key_id(text: &str) -> Result<Option<[u8; 8]>> {
 /// The grants of the new version: the file's, without the keys revoked, each key granted again with its new grant at
 /// the old one's place, then the keys that are new; and the ids of the keys that keep the limit they had. `limits`: the
 /// file's grants have limits (spec 7.9.1).
-fn grants_after(directory: &Json, limits: bool, update: &Update) -> Result<(Vec<Grant>, HashSet<[u8; 8]>)> {
+pub(crate) fn grants_after(directory: &Json, limits: bool, update: &Update) -> Result<(Vec<Grant>, HashSet<[u8; 8]>)> {
     let mut revoked: HashSet<[u8; 8]> = HashSet::with_capacity(update.revoke.len());
     for key in &update.revoke {
         revoked.insert(access_key_id(key)?.ok_or_else(|| invalid("revoke takes access keys (jza1-...)"))?);
@@ -434,7 +434,7 @@ fn malformed_grant() -> Error {
 /// The masks the owner directory lists (spec 7.6.8). One of a file that says it has masked columns (`features`)
 /// and lists none, or has a grant of a masked group it does not list, is refused: written again without its mask, the
 /// column would be open to the keys that were given it masked.
-fn listed_masks(directory: &Json, features: &[String]) -> Result<Vec<Json>> {
+pub(crate) fn listed_masks(directory: &Json, features: &[String]) -> Result<Vec<Json>> {
     let malformed = || Error::Format("The owner directory's masked columns are malformed, or not all there".into());
     let masks = match directory.get("masks") {
         None => Vec::new(),
@@ -530,6 +530,20 @@ fn refuse_what_is_not_kept(reader: &Reader) -> Result<()> {
         return Err(unsupported(format!(
             "The file has the writer feature '{feature}' (spec 12), which the core does not keep when it rewrites a file"
         )));
+    }
+    Ok(())
+}
+
+/// Key columns name no column masked in some rows only (spec 7.6.8): rows would be missed, as their value may be in the
+/// other one.
+pub(crate) fn keys_are_in_one_column(table: &Table, key_columns: &[String]) -> Result<()> {
+    for mask in table.mask_groups()? {
+        let (masked, Some(open)) = (&mask.column, &mask.unmasked) else { continue };
+        if let Some(key) = key_columns.iter().find(|key| *key == masked || *key == open) {
+            return Err(invalid(format!(
+                "key_columns: '{key}' does not identify a row: '{masked}' is masked in some rows only, and its values are in two columns"
+            )));
+        }
     }
     Ok(())
 }
@@ -633,6 +647,7 @@ impl<'a> Plan<'a> {
         let matches = changes.set_where.as_ref().map(|filter| Filter::compile(filter, columns)).transpose()?;
         let deletes = changes.delete.as_ref().map(|filter| Filter::compile(filter, columns)).transpose()?;
         let sort = table.order_columns()?;
+        keys_are_in_one_column(table, &changes.key_columns).map_err(|error| invalid(format!("{place}: {}", message(error))))?;
         let mut emptied = Vec::new();
         for mask in table.mask_groups()? {
             let (masked, open) = (&mask.column, mask.unmasked.as_ref());
@@ -644,11 +659,6 @@ impl<'a> Plan<'a> {
                 }
             }
             let Some(open) = open else { continue };
-            if let Some(key) = changes.key_columns.iter().find(|key| *key == masked || *key == open) {
-                return Err(invalid(format!(
-                    "{place}: key_columns: '{key}' does not identify a row: '{masked}' is masked in some rows only, and its values are in two columns"
-                )));
-            }
             if changes.set.iter().any(|(name, _)| name == masked) {
                 emptied.push(at(open, "masks")?);
             }

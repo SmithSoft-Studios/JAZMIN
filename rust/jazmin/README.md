@@ -708,20 +708,26 @@ let done = append("people.jzm", &Append {
   for the middle need `update`.
 - A file with a key or a password is opened with it; the new sections are encrypted with the file's own keys.
 - A file shared with access keys (spec 7.6) is appended to by its owner, with the owner key: the new rows go to
-  their partitions, sealed with the file's own secrets, and each access key sees what its grant opens of them. The
-  key slots and the owner directory, with every grant and its limits (spec 7.9.1), stay as they are; a new owner
-  catalog holds the indexes and, in a file that has one, the chunk map; the owner signs the new version. An
-  access key is refused (`Error::Key`).
+  their partitions, sealed with the file's own secrets, and each access key sees what its grant opens of them. A
+  new owner catalog holds the indexes and, in a file that has one, the chunk map; the owner signs the new version.
+  An access key is refused (`Error::Key`).
+- The key slots and the owner directory of a shared file stay as they are, unless rows go into a partition the file
+  did not have or a grant has expired. They are then written again (spec 11.2): the keys that are granted the new
+  partition, by name or with every partition, get its secret, and expired grants are left out
+  (`Appended::expired_grants_removed`). Every other grant keeps its limit (spec 7.9.1) and an online key its unlock
+  token. The file's secrets are kept: `update` gives it new ones.
+- Locks and masked columns (spec 6.8.1, 7.6.8) stay, and rows added are masked, or not, by the mask's own rule. A
+  key column masked in some rows only is refused, as `update` refuses it.
 - One writer at a time: the file `<path>.lock` is created while the append works and removed afterwards; an append
   that finds it stops. The sections are flushed to disk before the trailer that names them, and the trailer after.
   An append that did not finish leaves bytes that readers pass over and the next append cuts off; one that fails
   cuts the file back to the version before it.
 
-Refused, and the file left as it was: in a shared file, rows of a partition the table does not have yet and files
-with a grant that has expired (both change the key slots, which the core does not write again yet); files with a writer feature the core does
-not keep, and new columns or fields (TASKS H-49). `spec/fixtures/rust-appended.jzm` is 400 rows of the dataset with the other 100 appended
+Refused, and the file left as it was: files with a writer feature the core does not keep. Not taken yet: new columns
+or fields, new grants, and stored files added or removed (TASKS H-49). `spec/fixtures/rust-appended.jzm` is 400 rows of the dataset with the other 100 appended
 and the ids under 10 deleted, as `js-appended.jzm` is made, and `rust-appended-access.jzm` the same, shared as
-`rust-access.jzm` is (`JAZMIN_WRITE_FIXTURES=1 cargo test --test append`).
+`rust-access.jzm` is (`JAZMIN_WRITE_FIXTURES=1 cargo test --test append`). `updates/rust-appended-masks-access.jzm` is
+`js-masks-access.jzm` with rows appended, some of a new partition (`--test update`).
 
 `cargo run --release --example append_rows -- people.jzm` appends to a file `write_rows` wrote: 1,000 rows
 inserted, 1,000 upserted by id and the rows of NA deleted. On 200,000 rows, in Docker on one machine, the core and
@@ -796,8 +802,7 @@ grant's partitions (a row's partition as it is now, and the one an update or add
 limit; a key whose limit was lost has each change refused. An added row without its partition column goes into the
 grant's partition when it has one and the column is text. The changes are appended as the owner (spec 11.2).
 
-In a sorted table, changes to rows that do not sort at its end write the file again with `update`, and so do changes
-to a file `append` does not take yet, such as one with locks or masked columns (TASKS H-49). `spec/fixtures/rust-edit-changes.jzm` is the core's change file for
+In a sorted table, changes to rows that do not sort at its end write the file again with `update`. `spec/fixtures/rust-edit-changes.jzm` is the core's change file for
 `rust-edit-key.jzm` (`JAZMIN_WRITE_FIXTURES=1 cargo test --test changes`); the JavaScript and .NET tests apply it.
 
 `cargo run --release --example change_rows -- people.jzm document.jzm` copies a file `write_rows` wrote into a

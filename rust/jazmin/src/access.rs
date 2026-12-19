@@ -171,7 +171,8 @@ fn slot_key(secret: &Secret, share: Option<&Secret>, salt: &[u8; 32]) -> Secret 
 
 /// Seals a bundle for the holder of `secret`, an owner key or an access key's secret (spec 7.6.4): AES-256-GCM
 /// under `HKDF(secret, salt, "JAZMIN/1/slot")`, with the file's id and the slot's id as associated data. The salt
-/// is new for each file, so the key seals this one slot. With a `share` the slot is an online one (spec 7.7),
+/// is new for each file, so the key seals this one slot, and seals it again in an append that changes the key slots
+/// (spec 11.2), each time under a new random nonce. With a `share` the slot is an online one (spec 7.7),
 /// sealed under the secret and the share together. What [`unseal`] opens. The bundle's text is cleared.
 pub(crate) fn seal_slot(secret: &Secret, share: Option<&Secret>, salt: &[u8; 32], file_id: &[u8; 16], bundle: String) -> Result<Slot> {
     let id = slot_id(secret);

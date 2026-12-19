@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jazmin::{
     append, write_changes, Access, AccessState, Append, Appended, Appending, Changes, Column, ColumnGroup, Error, Grant, Granted, Json, OpenOptions, Query,
-    Reader, Type, Value, WriteOptions, Writer,
+    Reader, SaveShape, Type, Value, WriteOptions, WriteTable, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -127,7 +127,8 @@ fn the_appended_fixture_is_the_one_the_other_libraries_make() {
             updated: 0,
             deleted: 10,
             append_count: 1,
-            deleted_row_count: 10
+            deleted_row_count: 10,
+            expired_grants_removed: 0,
         }
     );
     assert_eq!(folder.names(), ["appended.jzm"], "no lock file is left");
@@ -242,7 +243,8 @@ fn appends_go_on_after_appends() {
             updated: 1,
             deleted: 3,
             append_count: 2,
-            deleted_row_count: 4
+            deleted_row_count: 4,
+            expired_grants_removed: 0,
         }
     );
     let third = append(&path, &insert(350..400)).unwrap();
@@ -762,55 +764,303 @@ fn the_owner_appends_to_shared_files_the_other_libraries_appended_to() {
     }
 }
 
+/// Where the trailer says the key-slot list is (spec 4.2): another place when an append wrote the key slots again.
+fn slots_at(path: &Path) -> u64 {
+    let bytes = std::fs::read(path).unwrap();
+    let trailer = &bytes[bytes.len() - 44..];
+    u64::from_le_bytes(trailer[12..20].try_into().unwrap())
+}
+
+fn owned(insert: Vec<Vec<Value>>) -> Append {
+    Append {
+        insert,
+        key: Some(test_key("key")),
+        ..Append::default()
+    }
+}
+
 #[test]
-fn what_an_append_to_a_shared_file_does_not_do_yet_is_refused() {
+fn only_the_owner_appends_to_a_shared_file() {
     let (columns, all, options) = dataset();
     let folder = Folder::new();
     let path = folder.0.join("shared.jzm");
     write(&path, &columns, &all[..400], &shared_options(&options, FIXTURE_EXPIRY));
     let before = std::fs::read(&path).unwrap();
-    let mut row = all[0].clone();
-    row[0] = Value::Int(1000);
-    let refused = |key: &str, row: Vec<Value>| {
-        append(
-            &path,
-            &Append {
-                insert: vec![row],
-                key: Some(test_key(key)),
-                ..Append::default()
-            },
-        )
+    let given = Append {
+        key: Some(test_key("bob")),
+        ..owned(vec![all[0].clone()])
     };
-    assert!(matches!(refused("bob", row.clone()), Err(Error::Key(message)) if message == "Only the file owner's master key can modify this file"));
-    let country = columns.iter().position(|column| column.name == "country").unwrap();
-    let mut elsewhere = row.clone();
-    elsewhere[country] = Value::String("XX".into());
-    match refused("key", elsewhere) {
-        Err(Error::Unsupported(message)) => assert!(message.starts_with("The rows go into a partition the table does not have yet"), "{message}"),
-        other => panic!("{other:?}"),
-    }
+    assert!(matches!(append(&path, &given), Err(Error::Key(message)) if message == "Only the file owner's master key can modify this file"));
     assert_eq!(std::fs::read(&path).unwrap(), before, "nothing was written");
     assert_eq!(folder.names(), ["shared.jzm"]);
+}
 
-    // A grant that has expired since the file was written: an append drops it, which takes new key slots.
+/// Rows of a partition the file does not have (spec 11.2): the keys that are granted it get its secret, by name or
+/// with every partition, and no other key does. In files of every writer, with a partition table and deltas too.
+#[test]
+fn a_new_partition_opens_for_the_keys_that_are_granted_it() {
+    let (columns, all, options) = dataset();
+    let folder = Folder::new();
+    let country = columns.iter().position(|column| column.name == "country").unwrap();
+    let row = |id: i64, place: &str| {
+        let mut row = all[0].clone();
+        row[0] = Value::Int(id);
+        row[country] = Value::String(place.into());
+        row
+    };
+    // Sally is granted XX by name, before the file has it.
+    let ours = folder.0.join("ours.jzm");
+    let mut given = shared_options(&options, FIXTURE_EXPIRY);
+    given.access.as_mut().unwrap().grants[1].rows = Granted::Named(["BW", "NA", "XX"].map(str::to_owned).to_vec());
+    write(&ours, &columns, &all[..400], &given);
+    let mut files = vec![(ours, true)];
+    for name in [
+        "js-appended-access.jzm",
+        "dotnet-appended-access.jzm",
+        "js-many-partitions-access.jzm",
+        "dotnet-many-partitions-access.jzm",
+    ] {
+        files.push((folder.copy(name), false));
+    }
+    for (path, sally) in files {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        // The keys with every partition: the owner, and Erin where the file has her grant.
+        let erin = Reader::open_path_with(&path, &keyed("erin")).is_ok();
+        let keys: Vec<&str> = ["key", "bob", "sally", "erin"].into_iter().filter(|key| *key != "erin" || erin).collect();
+        let before: Vec<Vec<i64>> = keys.iter().map(|key| sorted_ids(&seen(&path, key, None))).collect();
+        let slots = slots_at(&path);
+        append(&path, &owned(vec![row(9001, "XX")])).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let again = slots_at(&path);
+        assert_ne!(again, slots, "{name}: the key slots are written again");
+        // More rows of it: the key slots stay.
+        append(&path, &owned(vec![row(9001, "XX")])).unwrap();
+        assert_eq!(slots_at(&path), again, "{name}: the key slots stay");
+        append(&path, &owned(vec![row(9003, "ZA")])).unwrap();
+        // And another partition, the empty name among them.
+        append(&path, &owned(vec![row(9004, ""), row(9005, "YY")])).unwrap();
+        Reader::open_path_with(&path, &keyed("key"))
+            .unwrap()
+            .verify()
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        for (key, before) in keys.iter().zip(before) {
+            let added: &[i64] = match *key {
+                // In the files of many partitions Sally is granted every one.
+                "sally" if name.contains("many") => &[9001, 9001, 9003, 9004, 9005],
+                "key" | "erin" => &[9001, 9001, 9003, 9004, 9005],
+                "bob" if !name.contains("many") => &[9003],
+                "sally" if sally => &[9001, 9001],
+                _ => &[],
+            };
+            let mut expected = [&before[..], added].concat();
+            expected.sort_unstable();
+            assert!(sorted_ids(&seen(&path, key, None)) == expected, "{name}: {key}");
+        }
+        assert_eq!(ids(&seen(&path, "key", filter(r#"{"id": 9004}"#))), [9004], "{name}: by the index");
+    }
+}
+
+/// The header lists at most 64 partitions, in the order of their ids; those an append adds above that go in a delta
+/// (spec 11.2).
+#[test]
+fn partitions_are_added_to_the_header_up_to_its_limit() {
+    let folder = Folder::new();
+    let path = folder.0.join("partitions.jzm");
+    let column = |name: &str, column_type: Type| Column {
+        name: name.into(),
+        column_type,
+        nullable: true,
+        description: None,
+        attributes: None,
+        item: None,
+        fields: Vec::new(),
+    };
+    let columns = [column("id", Type::Int), column("region", Type::Int)];
+    let named = |names: &[&str]| Granted::Named(names.iter().map(|name| (*name).to_owned()).collect());
+    let grant = |name: &str, rows: Granted| Grant {
+        key: test_key(name),
+        rows,
+        ..Grant::default()
+    };
+    let options = WriteOptions {
+        key: Some(test_key("key")),
+        access: Some(Access {
+            partition_by: Some("region".into()),
+            grants: vec![grant("bob", named(&["61", "64", "66"])), grant("erin", Granted::All)],
+            ..Access::default()
+        }),
+        ..WriteOptions::default()
+    };
+    let rows = |numbers: std::ops::RangeInclusive<i64>| numbers.map(|n| vec![Value::Int(n), Value::Int(n)]).collect::<Vec<_>>();
+    write(&path, &columns, &rows(1..=60), &options);
+    for (last, added) in [(62, 61..=62), (64, 63..=64), (65, 65..=65), (67, 66..=67)] {
+        append(&path, &owned(rows(added))).unwrap();
+        Reader::open_path_with(&path, &keyed("key")).unwrap().verify().unwrap();
+        let every: Vec<i64> = (1..=last).collect();
+        assert_eq!(sorted_ids(&seen(&path, "key", None)), every, "{last}");
+        assert_eq!(sorted_ids(&seen(&path, "erin", None)), every, "{last}");
+        let bobs: Vec<i64> = [61, 64, 66].into_iter().filter(|n| *n <= last).collect();
+        assert_eq!(sorted_ids(&seen(&path, "bob", None)), bobs, "{last}");
+    }
+}
+
+/// A shared file whose table had no rows has no partition yet: the first append gives it one, with or without a
+/// partition column.
+#[test]
+fn the_first_rows_of_a_shared_file_can_be_appended() {
+    let (columns, all, options) = dataset();
+    let folder = Folder::new();
+    for partition_by in [Some("country".to_owned()), None] {
+        let path = folder.0.join("empty.jzm");
+        let mut given = shared_options(&options, FIXTURE_EXPIRY);
+        let access = given.access.as_mut().unwrap();
+        access.partition_by = partition_by.clone();
+        if partition_by.is_none() {
+            access.grants.iter_mut().for_each(|grant| grant.rows = Granted::All);
+        }
+        write(&path, &columns, &[], &given);
+        append(&path, &owned(all[..50].to_vec())).unwrap();
+        append(&path, &owned(all[50..60].to_vec())).unwrap();
+        Reader::open_path_with(&path, &keyed("key")).unwrap().verify().unwrap();
+        for key in ["key", "erin"] {
+            assert_eq!(sorted_ids(&seen(&path, key, None)), ids(&all[..60]), "{partition_by:?}: {key}");
+        }
+        let bobs = seen(&path, "bob", None).len();
+        assert!(
+            if partition_by.is_some() { bobs < 60 && bobs > 0 } else { bobs == 60 },
+            "{partition_by:?}: {bobs}"
+        );
+    }
+}
+
+/// A partition that another table of the file has is known to the keys already: the key slots stay.
+#[test]
+fn a_partition_of_another_table_takes_no_new_key_slots() {
+    let folder = Folder::new();
+    let path = folder.0.join("tables.jzm");
+    let column = |name: &str, column_type: Type| Column {
+        name: name.into(),
+        column_type,
+        nullable: true,
+        description: None,
+        attributes: None,
+        item: None,
+        fields: Vec::new(),
+    };
+    let table = |name: &str| WriteTable {
+        name: name.into(),
+        columns: vec![column("id", Type::Int), column("region", Type::String)],
+        partition_by: Some("region".into()),
+        ..WriteTable::default()
+    };
+    let options = WriteOptions {
+        key: Some(test_key("key")),
+        access: Some(Access {
+            grants: vec![Grant {
+                key: test_key("bob"),
+                rows: Granted::Named(vec!["north".into()]),
+                ..Grant::default()
+            }],
+            ..Access::default()
+        }),
+        ..WriteOptions::default()
+    };
+    let row = |id: i64, region: &str| vec![Value::Int(id), Value::String(region.into())];
+    let mut writer = Writer::with_tables(std::fs::File::create(&path).unwrap(), vec![table("one"), table("two")], &options).unwrap();
+    writer.write_row(row(1, "north")).unwrap();
+    writer.start_table("two").unwrap();
+    writer.write_row(row(2, "south")).unwrap();
+    writer.finish().unwrap();
+    let slots = slots_at(&path);
+    let to_two = |rows: Vec<Vec<Value>>| Append {
+        table: Some("two".into()),
+        ..owned(rows)
+    };
+    append(&path, &to_two(vec![row(3, "north")])).unwrap();
+    assert_eq!(slots_at(&path), slots);
+    append(&path, &to_two(vec![row(4, "east")])).unwrap();
+    assert_ne!(slots_at(&path), slots);
+    let of = |key: &str, table: &str| {
+        let reader = Reader::open_path_with(&path, &keyed(key)).unwrap();
+        let rows = reader.table(Some(table)).unwrap().rows(&Query::default()).unwrap().rows;
+        sorted_ids(&rows)
+    };
+    assert_eq!((of("key", "one"), of("key", "two")), (vec![1], vec![2, 3, 4]));
+    assert_eq!((of("bob", "one"), of("bob", "two")), (vec![1], vec![3]));
+}
+
+/// A grant that has expired since the file was written is left out by the next append (spec 11.2), with no row of a new
+/// partition too: its key's slot goes. The other keys open what they opened.
+#[test]
+fn an_expired_grant_is_dropped() {
+    let (columns, all, options) = dataset();
+    let folder = Folder::new();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
-    let expired = folder.0.join("expired.jzm");
+    let path = folder.0.join("expired.jzm");
     let written = WriteOptions {
         created: Some(now - 2 * 86_400_000),
         ..shared_options(&options, now - 86_400_000)
     };
-    write(&expired, &columns, &all[..400], &written);
-    let result = append(
-        &expired,
-        &Append {
-            insert: vec![row],
-            key: Some(test_key("key")),
-            ..Append::default()
-        },
-    );
-    match result {
-        Err(Error::Unsupported(message)) => assert!(message.starts_with("A grant of the file has expired"), "{message}"),
-        other => panic!("{other:?}"),
+    write(&path, &columns, &all[..400], &written);
+    let refused = |name: &str| match Reader::open_path_with(&path, &keyed(name)) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("{name} opens it"),
+    };
+    let before = (refused("erin"), seen(&path, "bob", None), seen(&path, "sally", None));
+    assert!(before.0.contains("expired"), "{}", before.0);
+    // Deleting a row is an append too.
+    let deleting = Append {
+        delete: filter(r#"{"id": 0}"#),
+        ..owned(Vec::new())
+    };
+    let done = append(&path, &deleting).unwrap();
+    assert_eq!((done.expired_grants_removed, done.deleted), (1, 1));
+    Reader::open_path_with(&path, &keyed("key")).unwrap().verify().unwrap();
+    assert!(!refused("erin").contains("expired"), "her slot is gone: {}", refused("erin"));
+    let kept = |rows: &[Vec<Value>]| rows.iter().filter(|row| int(&row[0]) != 0).cloned().collect::<Vec<_>>();
+    assert_eq!(seen(&path, "bob", None), kept(&before.1));
+    assert_eq!(seen(&path, "sally", None), kept(&before.2));
+    let carol = OpenOptions {
+        unlock_token: Some(CAROL_TOKEN.into()),
+        ..keyed("carol")
+    };
+    let online = Reader::open_path_with(&path, &carol).unwrap();
+    assert_eq!(online.table(None).unwrap().row_count(), 399, "the token given out opens the new version");
+    // There is nothing left to drop: the key slots stay.
+    let slots = slots_at(&path);
+    let done = append(&path, &owned(vec![all[401].clone()])).unwrap();
+    assert_eq!((done.expired_grants_removed, slots_at(&path)), (0, slots));
+}
+
+/// A partition named as a file group is (spec 6.8): a key with every partition comes to see the group's saved shapes,
+/// and must be able to run them (spec 10.4). When it cannot, the append is refused and the file stays.
+#[test]
+fn a_new_partition_shows_no_key_a_shape_it_cannot_run() {
+    let (columns, all, options) = dataset();
+    let folder = Folder::new();
+    let path = folder.0.join("shapes.jzm");
+    let country = columns.iter().position(|column| column.name == "country").unwrap();
+    let mut row = all[0].clone();
+    row[country] = Value::String("XX".into());
+    for (column, fits) in [("balance", false), ("name", true)] {
+        let given = WriteOptions {
+            shapes: vec![SaveShape {
+                groups: vec!["XX".into()],
+                ..SaveShape::new("list", Json::parse(&format!(r#"{{"$rows": "{column}"}}"#)).unwrap())
+            }],
+            ..shared_options(&options, FIXTURE_EXPIRY)
+        };
+        write(&path, &columns, &all[..100], &given);
+        let before = std::fs::read(&path).unwrap();
+        let shapes = |name: &str| Reader::open_path_with(&path, &keyed(name)).unwrap().shapes().unwrap().len();
+        assert_eq!(shapes("erin"), 0);
+        let done = append(&path, &owned(vec![row.clone()]));
+        if fits {
+            done.unwrap();
+            assert_eq!((shapes("erin"), shapes("bob")), (1, 0));
+        } else {
+            assert!(matches!(&done, Err(Error::Validation(message)) if message.contains("balance")), "{done:?}");
+            assert_eq!(std::fs::read(&path).unwrap(), before, "the file stays");
+        }
     }
 }
 
@@ -895,6 +1145,19 @@ fn an_append_keeps_what_each_key_may_send_back() {
             Err(Error::Validation(message)) => assert_eq!(message, "Column 'ackAction' can't be changed with this key", "{name}"),
             other => panic!("{name}: {other:?}"),
         }
+        write_changes(&sally, &update("ackNote"), None, None).unwrap_or_else(|error| panic!("{name}: {error}"));
+
+        // Rows of a new partition: the key slots are written again, each with its key's limit.
+        let slots = slots_at(&path);
+        append(&path, &owned(vec![vec![text("A-5"), text("W9"), text("Ca 1.9"), Value::Null, Value::Null]])).unwrap();
+        assert_ne!(slots_at(&path), slots, "{name}");
+        let owner = Reader::open_path_with(&path, &keyed("key")).unwrap();
+        owner.verify().unwrap();
+        assert!(owner.writer_features().iter().any(|feature| feature == "edit-limits"), "{name}");
+        assert_eq!(ids_of(&seen(&path, "bob", None)).len(), 5, "{name}");
+        assert_eq!(ids_of(&seen(&path, "carol", None)), ["A-1", "A-2"], "{name}: W1 only");
+        let sally = Reader::open_path_with(&path, &keyed("sally")).unwrap();
+        assert!(write_changes(&sally, &update("ackAction"), None, None).is_err(), "{name}");
         write_changes(&sally, &update("ackNote"), None, None).unwrap_or_else(|error| panic!("{name}: {error}"));
     }
 }

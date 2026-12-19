@@ -491,7 +491,8 @@ done = jazmin.append(
     upsert=[{"id": 20, "name": "Thandi"}], key_columns=["id"],  # the rows with id 20 deleted, this one added
     delete={"country": "NA"},                                  # a filter of the rows to delete
 )
-# {'row_count': 490, 'inserted': 1, 'updated': 1, 'deleted': 33, 'append_count': 1, 'deleted_row_count': 34}
+# {'row_count': 490, 'inserted': 1, 'updated': 1, 'deleted': 33, 'append_count': 1, 'deleted_row_count': 34,
+#  'expired_grants_removed': 0}
 ```
 
 - Rows are dicts or tuples, as `write` takes them. Of several upserted rows with one key, the last is kept.
@@ -505,8 +506,11 @@ done = jazmin.append(
 - A file shared with access keys takes appends from its owner key (`key=` the owner's `jzk1-...`): the new rows go
   to their partitions, each access key sees what its grant opens of them, and every grant stays as it was. An
   access key is refused with `JazminKeyError`.
-- Not yet: in a shared file, rows of a partition the table does not have yet and files with a grant that has
-  expired (both change the key slots); new columns (each refused, with the file left as it was: TASKS H-49).
+- Rows of a partition the file did not have open for the keys that are granted it, by name or with every partition.
+  Grants that have expired are left out of the new version; `expired_grants_removed` in the result counts them. The
+  file keeps its secrets: write it again with `jazmin.update` to lock out whoever kept those of an old version.
+- Locks and masked columns stay, and the rows added are masked, or not, by the mask's own rule.
+- Not yet: new columns or fields, new grants, and stored files added or removed (TASKS H-49).
 
 Measured (in Docker on one machine, the package copied into the container, a new process each): 200,000 rows of
 9 columns, 1,000 rows inserted, 1,000 upserted by id and the 33,167 rows of NA deleted, all made in Python: 73 to
@@ -548,8 +552,7 @@ done = jazmin.apply_changes("claims.jzm", change)
   groups, or allows adding or deleting where the document doesn't, is refused (`JazminValidationError`). The file
   then keeps the document's settings as `editByKey` (`Reader.package` gives them as `edit`) and names the writer
   feature `edit-limits`.
-- In a sorted table, changes to rows that do not sort at its end write the file again, as `jazmin.update` does; so do
-  changes to a file that `jazmin.append` does not take yet, such as one with locks or masked columns (TASKS H-49).
+- In a sorted table, changes to rows that do not sort at its end write the file again, as `jazmin.update` does.
 
 Measured (in Docker on one machine, the package copied into the container, a new process each, five runs): a
 document of 200,000 rows with a sorted index on its key, 1,000 rows updated, 100 added and 100 deleted. The change
