@@ -2,7 +2,7 @@
 name = "jazmin"
 version = "0.1.0"
 edition = "2021"
-description = "Reader, and the start of a writer, for JAZMIN, a compact, indexed, optionally encrypted tabular file format."
+description = "Reads, writes and updates JAZMIN files, a compact, indexed, optionally encrypted tabular file format."
 license = "MIT"
 readme = "README.md"
 homepage = "https://jazmin.smithsoft.co.za/"

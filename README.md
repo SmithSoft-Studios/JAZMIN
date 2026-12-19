@@ -4,10 +4,11 @@
 
 **Javascript Secure Zipped Multi Index Notation** is a compact, indexed,
 optionally encrypted file format for lists of records, with libraries for
-**JavaScript/TypeScript** and **.NET** that read and write the same files.
+**JavaScript/TypeScript**, **.NET** and **Python** that read and write the same files.
 
 [![npm](https://img.shields.io/npm/v/@smithsoft-studios/jazmin?label=npm)](https://www.npmjs.com/package/@smithsoft-studios/jazmin)
 [![NuGet](https://img.shields.io/nuget/v/Jazmin?label=NuGet)](https://www.nuget.org/packages/Jazmin)
+[![PyPI](https://img.shields.io/pypi/v/jazmin?label=PyPI)](https://pypi.org/project/jazmin/)
 [![CI](https://github.com/SmithSoft-Studios/JAZMIN/actions/workflows/ci.yml/badge.svg)](https://github.com/SmithSoft-Studios/JAZMIN/actions/workflows/ci.yml)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
@@ -26,6 +27,14 @@ for (const c of r.find({ country: 'ZA', name: { icontains: 'smith' } })) console
 byte[] bytes = JazminConvert.SerializeObject(customers, new() { Key = key });
 using var reader = JazminReader.Open("customers.jzm", new() { Key = key });
 var za = reader.Query<Customer>(c => c.Country == "ZA" && c.Name.Contains("Smith")).ToList();
+```
+
+```python
+# Python - rows as dicts; to_pandas() and to_arrow() when you want them
+import jazmin
+
+with jazmin.open("customers.jzm", key=key) as reader:
+    za = list(reader.find({"country": "ZA", "name": {"icontains": "smith"}}))
 ```
 
 Measured on 200,000 records (details and caveats in the user guide):
@@ -55,7 +64,7 @@ Measured on 200,000 records (details and caveats in the user guide):
 | Reading order | Read the **last rows first** (`reverse: true`) as fast as the first, and keep rows in orders that ignore case or put `A2` before `A10` |
 | Viewer | Open `.jzm` files in a browser, as an installed app, a hosted page, a folder on disk, inside your own page (which can pass it the file) or one HTML file: the document, the data and the files, with any kind of key. Nothing is uploaded. Small files open from disk with no choosing, as scripts ([sample](js/examples/from-disk)) |
 | Documents | A file's own document prints as the file asks: page settings, a print mode, Save as PDF, and images, in the viewer or on a server. **Editable documents** let people change, add and delete rows; their changes travel as small change files the owner applies, with conflicts held back. A document can have several **pages**, shown as tabs (a client list, the transactions, a summary with charts), each saying whether it needs the internet |
-| Platforms | Node.js 22.23.4, 24.22.1 or 26.15.1 and later, and TypeScript; .NET 10 (10.0.14 or later for Brotli files; no third-party dependencies) |
+| Platforms | Node.js 22.23.4, 24.22.1 or 26.15.1 and later, and TypeScript; .NET 10 (10.0.14 or later for Brotli files; no third-party dependencies); Python 3.9 and later (Linux, Windows and macOS). The Python package does not have every feature listed here yet: see [its README](python/README.md) |
 
 Writing with indexes is slower than System.Text.Json, because the indexes are
 built as the file is written. JSON remains the right choice for small API
@@ -67,12 +76,12 @@ payloads. The user guide shows the trade-offs.
 npm install @smithsoft-studios/jazmin   # Node.js 22.23.4, 24.22.1 or 26.15.1 and later; TypeScript
 dotnet add package Jazmin               # .NET 10
 dotnet add package Jazmin.AspNetCore    # .NET: serve embedded files from ASP.NET Core
-pip install jazmin                      # Python 3.9 and later: reads files (version 0.1)
+pip install jazmin                      # Python 3.9 and later: reads, writes and updates files
 ```
 
 ## Documentation
 
-- [User guide](docs/USER-GUIDE.md): JavaScript, TypeScript and .NET examples; migrating from Newtonsoft; benchmarks; security
+- [User guide](docs/USER-GUIDE.md): JavaScript, TypeScript, .NET and [Python](docs/USER-GUIDE.md#27-python-guide) examples; migrating from Newtonsoft; benchmarks; security
 - [Samples and demos](docs/SAMPLES.md): where each feature is shown, in code (JavaScript and .NET) and in the demo gallery
 - [Format specification (RFC draft)](docs/rfc/draft-jazmin-format-03.md) and its [Protocol Buffers schema](spec/jazmin.proto)
 - [Research summary](docs/RESEARCH.md): JSON/XML/CSV, BSON/MongoDB, Parquet, compression and cryptography

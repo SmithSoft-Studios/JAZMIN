@@ -1,6 +1,6 @@
 # jazmin (Rust)
 
-A reader, and the start of a writer, for [JAZMIN](https://jazmin.smithsoft.co.za/) files: a compact, indexed, optionally encrypted file format
+Reads, writes and updates [JAZMIN](https://jazmin.smithsoft.co.za/) files: a compact, indexed, optionally encrypted file format
 for tables of data. This crate is the shared core for the languages that come after JavaScript and .NET (the plan:
 [docs/design/more-languages.md](../../docs/design/more-languages.md)).
 

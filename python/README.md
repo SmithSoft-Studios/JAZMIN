@@ -1,7 +1,9 @@
 # jazmin (Python)
 
-A reader, and the start of a writer, for [JAZMIN](https://jazmin.smithsoft.co.za/) files: a compact, indexed, optionally encrypted file format
-for tables of data.
+Reads, writes and updates [JAZMIN](https://jazmin.smithsoft.co.za/) files: a compact, indexed, optionally encrypted
+file format for tables of data. The libraries for JavaScript and TypeScript (npm:
+[`@smithsoft-studios/jazmin`](https://www.npmjs.com/package/@smithsoft-studios/jazmin)) and .NET (NuGet:
+[`Jazmin`](https://www.nuget.org/packages/Jazmin)) read and write the same files.
 
 ```python
 import jazmin
@@ -18,7 +20,8 @@ file's statistics and indexes say may hold its rows.
 **It writes** (since version 0.3.0): a file of one table or several, lists and objects included, from rows that
 are dicts or tuples, with indexes and a sort order when asked, and encrypted with a key or a password when one
 is given, or shared with access keys that each open some of its rows and columns ([Writing](#writing)). It
-updates a file in its place: rows inserted, upserted, deleted and set ([Updating](#updating)).
+updates a file in its place: rows inserted, upserted, deleted and set ([Updating](#updating)), or appended without
+writing the file again ([Appending](#appending)).
 
 ## Install
 

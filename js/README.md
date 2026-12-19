@@ -3,7 +3,8 @@
 # @smithsoft-studios/jazmin
 
 **JAZMIN** is a compact, indexed, optionally encrypted file format for lists of records. This is the library for
-Node.js 22+ and TypeScript. It reads and writes the same files as the .NET library (NuGet: `Jazmin`).
+Node.js 22+ and TypeScript. It reads and writes the same files as the libraries for .NET (NuGet:
+[`Jazmin`](https://www.nuget.org/packages/Jazmin)) and Python (PyPI: [`jazmin`](https://pypi.org/project/jazmin/)).
 
 **[Website](https://jazmin.smithsoft.co.za/)** · **[Try it in your browser](https://jazmin.smithsoft.co.za/#playground)** · **[Demos](https://jazmin.smithsoft.co.za/demos.html)** ·
 **[Developers](https://jazmin.smithsoft.co.za/developers.html)** · **[JAZMIN Scout for VS Code](https://jazmin.smithsoft.co.za/scout.html)**
@@ -73,7 +74,7 @@ reader.close();
   others, change rows in several tables at once.
 - **Which versions read a file:** `reader.readerFeatures` lists the features a file needs (empty for every 1.x).
 
-Full documentation, the format specification and the .NET library:
+Full documentation, the format specification, and the .NET and Python libraries:
 [github.com/SmithSoft-Studios/JAZMIN](https://github.com/SmithSoft-Studios/JAZMIN).
 
 MIT licence. JAZMIN™ is a trademark of SmithSoft Pty Ltd. The MIT licence covers the code, not the name: please don't

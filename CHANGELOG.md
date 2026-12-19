@@ -6,6 +6,9 @@ its releases are under "Python package" headings.
 
 ## Unreleased
 
+- **The READMEs name every library** (npm, NuGet, PyPI and the repository): JavaScript, .NET and Python read and write
+  the same files. The Python package no longer calls itself "the start of a writer".
+
 ## Python package 0.4.0 - 2026-12-19 (file format 1.0)
 
 `pip install --upgrade jazmin`. **It updates files shared with access keys**, which 0.3.0 could only append
