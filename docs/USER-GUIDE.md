@@ -6088,7 +6088,8 @@ whole-file check. Since version 0.2.0 it reads files shared with access keys (se
 files** (section 27.7), with a key or a password when one is given, or shared with access keys; changes them in
 place (sections 27.8 to 27.10); reads files behind locks, masked columns, package settings and export shapes (all
 below); and checks publisher signatures (section 26) with `jazmin.verify_publisher`, with the same results as the
-other libraries.
+other libraries. Since version 0.4.0 updates also take files shared with access keys, and grant and revoke keys; appends
+grant keys too; and both keep stored files, locks and masked columns.
 
 The reading is done by a Rust core in this repository, behind a Python module, so no JavaScript or .NET is needed.
 A runnable tour of the same calls is [python/examples/quickstart.py](../python/examples/quickstart.py).
@@ -6544,13 +6545,14 @@ done = jazmin.update("people.jzm",
   then has each one's counts under `tables`.
 - A file with a key or a password needs it, and is written again with it. If anything fails, the file is as it
   was.
-- Since the next version, a file shared with access keys is updated with its owner key. `revoke=["jza1-..."]` takes keys' access away, and
+- Since version 0.4.0, a file shared with access keys is updated with its owner key. `revoke=["jza1-..."]` takes keys' access away, and
   `grants=[{"key": "jza1-...", "rows": ["ZA"], "label": "Thandi"}]` gives access, as in `jazmin.write`. A grant of a
   key that has one **replaces it whole**: `rows` or `columns` left out mean every one. Only its `edit` limit is kept
   unless you give one (`{}` for no limit). Keys not named keep their grants, an online key its unlock token; a grant
   that has expired is dropped. A revoked key opens nothing of the new version, but still opens an old copy.
-- Stored files, the document's settings and saved shapes stay as they are, for the keys that saw them.
-- Locks and masked columns stay too: the passwords and unlock tokens already given out open the new version. A row
+- Since version 0.4.0, stored files, the document's settings and saved shapes stay as they are, for the keys that saw
+  them.
+- Since version 0.4.0, locks and masked columns stay too: the passwords and unlock tokens already given out open the new version. A row
   added or changed is masked, or not, by the mask's `rows`. Set the masked column itself: the columns made from it
   (`<column>_shown`, `<column>_unmasked`) are refused in `set`. A column masked in some rows only cannot be one of the
   `key_columns`.
@@ -6578,7 +6580,7 @@ done = jazmin.append("people.jzm",
 - A file shared with access keys (section 15) takes appends from its owner key: the new rows go to their
   partitions, each access key sees what its grant opens of them, and every grant, with its limits, stays as it
   was. An access key is refused with `JazminKeyError`.
-- `add_files=` stores files, each a dict as `write` takes them in `files=` (section 27.7), and `remove_files=` names the
+- `add_files=` (since version 0.4.0) stores files, each a dict as `write` takes them in `files=` (section 27.7), and `remove_files=` names the
   paths of those to remove. A file whose path is stored already is replaced; the others are not written again:
 
   ```python
@@ -6587,7 +6589,7 @@ done = jazmin.append("people.jzm",
 
   A removed or replaced file is no longer listed, but its bytes stay in the file until it is written again whole with
   `jazmin.update`: do that when a file must be gone.
-- `grants=` gives keys access to a shared file, or more of it, each a dict as `write` takes them in `access` (section
+- `grants=` (since version 0.4.0) gives keys access to a shared file, or more of it, each a dict as `write` takes them in `access` (section
   15). The key's old grant is replaced whole, but for its limit, which it keeps unless `edit` gives one, and an
   online key's unlock token, which it always keeps:
 
@@ -6621,8 +6623,7 @@ done = jazmin.apply_changes("claims.jzm", change)
   (`key_id=` names it when the service that received the file knows it), and its changes are refused outside its
   partitions, column groups and limit, as section 19.5 says. A grant that expires takes a change file written and
   received (`received_at=`, a `datetime` with a time zone; now when not given) at or before it expires.
-- In a sorted table, changes to rows that do not sort at its end write the file again (section 27.8), so not yet in a
-  file with locks or masked columns.
+- In a sorted table, changes to rows that do not sort at its end write the file again (section 27.8), since version 0.4.0.
 
 ### 27.11 Good to know
 

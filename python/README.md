@@ -455,14 +455,14 @@ done = jazmin.update(
 - The new version is written beside the file, flushed to disk, and takes its place only when complete: if a row
   is refused or anything fails, the file is as it was and nothing is left beside it. Python's lock is released
   while the file is read and written.
-- A file shared with access keys is updated with its owner key. `revoke=["jza1-..."]` takes keys' access away, and
+- A file shared with access keys is updated with its owner key (since 0.4.0). `revoke=["jza1-..."]` takes keys' access away, and
   `grants=[{"key": "jza1-...", "rows": ["ZA"], "label": "Thandi"}]` gives access, as in `jazmin.write`. A grant of a
   key that has one **replaces it whole**: `rows` or `columns` left out mean every one. Only its `edit` limit is kept
   unless you give one (`{}` for no limit). Keys not named keep their grants, an online key its unlock token; a grant
   that has expired is dropped. A revoked key opens nothing of the new version, but still opens an old copy.
-- Stored files, the document's settings and saved shapes stay as they are, for the keys that saw them. Stored files
+- Stored files, the document's settings and saved shapes stay as they are, for the keys that saw them (since 0.4.0). Stored files
   are copied a block at a time and stay compressed as they are unless you give `codec` or `level`.
-- Locks and masked columns stay too: the passwords and unlock tokens already given out open the new version. A row
+- Locks and masked columns stay too (since 0.4.0): the passwords and unlock tokens already given out open the new version. A row
   added or changed is masked, or not, by the mask's `rows`. Set the masked column itself: the columns made from it
   (`<column>_shown`, `<column>_unmasked`) are refused in `set`. A column masked in some rows only cannot be one of the
   `key_columns`.
@@ -506,19 +506,19 @@ done = jazmin.append(
 - A file shared with access keys takes appends from its owner key (`key=` the owner's `jzk1-...`): the new rows go
   to their partitions, each access key sees what its grant opens of them, and every grant stays as it was. An
   access key is refused with `JazminKeyError`.
-- Rows of a partition the file did not have open for the keys that are granted it, by name or with every partition.
+- Since 0.4.0, rows of a partition the file did not have open for the keys that are granted it, by name or with every partition.
   Grants that have expired are left out of the new version; `expired_grants_removed` in the result counts them. The
   file keeps its secrets: write it again with `jazmin.update` to lock out whoever kept those of an old version.
-- Locks and masked columns stay, and the rows added are masked, or not, by the mask's own rule.
-- Lists and objects can be given new fields: `columns=[{"name": "tasks", "type": "list", ...}]` has the
+- Locks and masked columns stay (since 0.4.0), and the rows added are masked, or not, by the mask's own rule.
+- Lists and objects can be given new fields (since 0.4.0): `columns=[{"name": "tasks", "type": "list", ...}]` has the
   whole definition of each, as `write` takes it, with the new fields at the end of its objects. They must allow null,
   which the rows written before have in them. A whole new column needs the file written again, in every library.
-- `add_files=` stores files, each a dict as `write` takes them in `files=`, and `remove_files=` names the paths of those
+- `add_files=` (since 0.4.0) stores files, each a dict as `write` takes them in `files=`, and `remove_files=` names the paths of those
   to remove. A file whose path is stored already is replaced. The files that stay are not written again, and bytes the
   file has already are not stored twice. In a shared file each key sees the files of its groups, also of a group the
   file did not have until then. A file that the document's settings name can be replaced, not removed. The bytes of a
   removed or replaced file stay in the file until it is written again whole (`jazmin.update`).
-- `grants=` grants keys access to a shared file, or more of it: dicts as `write` takes them in `access`, each in place of
+- `grants=` (since 0.4.0) grants keys access to a shared file, or more of it: dicts as `write` takes them in `access`, each in place of
   the key's old grant, whose limit (`edit`) it keeps unless one is given; an online key keeps its unlock token. The rows before are opened too, and nothing is
   written again but the key slots. The file keeps its secrets, so a grant that opens less in any way (rows, columns,
   files, an earlier expiry, online where it was not, another unlock token) is refused: `jazmin.update` does that, and
