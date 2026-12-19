@@ -6579,7 +6579,15 @@ done = jazmin.append("people.jzm",
 
   A removed or replaced file is no longer listed, but its bytes stay in the file until it is written again whole with
   `jazmin.update`: do that when a file must be gone.
-- Not yet: in a shared file, new grants. Use the JavaScript or .NET library, or `jazmin.update`, for those.
+- `grants=` gives keys access to a shared file, or more of it, each a dict as `write` takes them in `access` (section
+  15). The key's old grant is replaced whole, but for its limit, which it keeps unless `edit` gives one:
+
+  ```python
+  jazmin.append("team.jzm", key=owner, grants=[{"key": thandi, "rows": ["ZA", "NA"], "label": "Thandi"}])
+  ```
+
+  An append keeps the file's secrets, so it cannot take access back: a grant that opens less than the old one, expires
+  earlier or has another unlock token is refused. `jazmin.update` narrows grants and revokes keys.
 
 ### 27.10 Change files
 

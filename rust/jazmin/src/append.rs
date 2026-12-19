@@ -16,7 +16,7 @@ use crate::reader::{OpenOptions, Query, Reader, Table};
 use crate::shape::KeyPart;
 use crate::update::{merged_metadata, named_groups, not_kept};
 use crate::value::{Column, Type, Value};
-use crate::writer::{check, AppendDone, AppendEnd, Codec, Continued, StoreFile, WriteOptions, WriteTable, Writer};
+use crate::writer::{check, AppendDone, AppendEnd, Codec, Continued, Grant, StoreFile, WriteOptions, WriteTable, Writer};
 
 /// The preamble's flags (spec 4.1): where they are, and the one an append sets before it writes anything else.
 const FLAGS_OFFSET: u64 = 4;
@@ -47,6 +47,11 @@ pub struct Append {
     /// The paths of stored files that the new version does not have. Their bytes stay in the file until it is written
     /// again whole ([`crate::update`]).
     pub remove_files: Vec<String>,
+    /// In a file shared with access keys: keys granted access (spec 11.2), and grants that open more than they did, each
+    /// whole, in place of the key's old one. The key keeps the limit it had ([`Grant::edit`]) unless one is given. A
+    /// grant that opens less, expires earlier or asks for another unlock token is refused, as the key could still read
+    /// the file with what it has; so there is no revoking here: [`crate::update`] does both.
+    pub grants: Vec<Grant>,
     /// Members that replace the metadata's, or are added to it.
     pub metadata: Option<Json>,
     /// The file's key, or its password: the new sections are encrypted with the file's keys.
@@ -116,11 +121,10 @@ pub struct Appended {
 ///
 /// A file shared with access keys is appended to with its owner key: the new rows are sealed with the file's own
 /// secrets, and the owner signs the new version (spec 7.6.4). Its key slots and owner directory stay as they are, unless
-/// rows go into a partition the file did not have, whose secret the keys that are granted it get, or a grant has
-/// expired: it is left out. Rows added to a table with masked columns are masked by the masks' own rules (spec 7.6.8).
+/// rows go into a partition the file did not have, whose secret the keys that are granted it get, grants are given, or
+/// one has expired: it is left out. Rows added to a table with masked columns are masked by the masks' own rules (spec 7.6.8).
 ///
-/// Not yet in the core: files with writer features the core does not keep (spec 12), and grants
-/// given. Files it cannot append to are refused ([`Error::Unsupported`]).
+/// Files with writer features the core does not keep (spec 12) are refused ([`Error::Unsupported`]).
 pub fn append(path: impl AsRef<Path>, append: &Append) -> Result<Appended> {
     Appending::open(path, append.key.as_deref(), append.password.as_deref())?.apply(append)
 }
@@ -322,6 +326,9 @@ fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>
         write_flags(&mut file, flags | FLAG_APPENDED)?;
         file.seek(SeekFrom::Start(valid_end))?;
         let mut writer = Writer::continuing(BufWriter::new(&mut file), definition, &write, continued)?;
+        if !append.grants.is_empty() {
+            writer.regrant(&append.grants)?;
+        }
         if !append.add_files.is_empty() || !append.remove_files.is_empty() {
             let added = append.add_files.iter().map(|added| &added.file.path);
             writer.continue_files(&added.chain(&append.remove_files).map(String::as_str).collect())?;
@@ -749,6 +756,69 @@ mod tests {
         let header = reader.header_message().unwrap();
         let numbers: Vec<u64> = raw_fields(&header).unwrap().iter().map(|field| field.number).collect();
         assert_eq!(numbers.iter().filter(|number| **number == 9).count(), 1);
+        fs::remove_file(&path).unwrap();
+    }
+
+    /// Grants given may take the last limit away, or bring the first (spec 7.9.1): the writer feature and the name of the
+    /// document's edit settings go with them, each once, also when the append writes the files' directories.
+    #[test]
+    fn the_header_says_whether_grants_have_limits() {
+        let keys = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/fixtures/keys.json")).unwrap();
+        let keys = Json::parse(&keys).unwrap();
+        let key = |name: &str| keys.get(name).and_then(Json::as_str).unwrap().to_owned();
+        let path = std::env::temp_dir().join(format!("jazmin-append-limits-{}.jzm", std::process::id()));
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/fixtures/edit-limits/js-edit-limits.jzm");
+        fs::copy(source, &path).unwrap();
+        let open = || Reader::open_path_with(&path, &crate::OpenOptions::key(key("key"))).unwrap();
+        let before = open().package().unwrap();
+        let none = || Some(crate::EditLimit::default());
+        let read_only = || {
+            Some(crate::EditLimit {
+                columns: Some(Vec::new()),
+                add: Some(false),
+                delete: Some(false),
+            })
+        };
+        let all = [("sally", none()), ("carol", none())];
+        for (n, (limits, limited)) in [
+            (&all[..], false),
+            (&[("sally", read_only())], true),
+            (&[("sally", none())], false),
+            (&[("carol", read_only())], true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let grants = limits.iter().map(|(name, edit)| Grant {
+                key: key(name),
+                edit: edit.clone(),
+                ..Grant::default()
+            });
+            let added = AddFile {
+                file: StoreFile {
+                    path: format!("{n}.txt"),
+                    ..StoreFile::default()
+                },
+                content: FileContent::Bytes(b"x".to_vec()),
+            };
+            let given = Append {
+                grants: grants.collect(),
+                add_files: if n >= 2 { vec![added] } else { Vec::new() },
+                key: Some(key("key")),
+                ..Append::default()
+            };
+            append(&path, &given).unwrap();
+            let reader = open();
+            reader.verify().unwrap();
+            assert_eq!(reader.writer_features().len(), usize::from(limited), "{n}");
+            assert_eq!(reader.has_edit_limits().unwrap(), limited, "{n}");
+            assert_eq!(reader.package().unwrap(), before, "{n}");
+            let text = &reader.header().files.as_ref().unwrap().package;
+            assert_eq!((text.contains("\"editByKey\""), text.contains("\"edit\"")), (limited, !limited), "{n}: {text}");
+            let header = reader.header_message().unwrap();
+            let files = raw_fields(&header).unwrap().iter().filter(|field| field.number == 9).count();
+            assert_eq!(files, 1, "{n}");
+        }
         fs::remove_file(&path).unwrap();
     }
 
