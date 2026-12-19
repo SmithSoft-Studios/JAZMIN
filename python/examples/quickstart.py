@@ -307,6 +307,13 @@ with tempfile.TemporaryDirectory() as folder:
         jazmin.open(team, key=thandi)
     except jazmin.JazminKeyError as refused:
         print("   and Thandi's is refused:", refused)
+    # An update also changes what a document is made of: its stored files, its settings (all of them) and its saved shapes.
+    jazmin.update(Path(folder) / "report.jzm",
+                  add_files=[{"path": "index.html", "content": "<h1>Payments, March</h1>"}], remove_files=["img/dot.svg"],
+                  package={"title": "Payments, March", "entry": "index.html"},
+                  add_shapes=[{"name": "Paid", "shape": {"$rows": {"who": "name", "paid": "paid"}}}], remove_shapes=["Names"])
+    with jazmin.open(Path(folder) / "report.jzm") as report:
+        print("   the report now:", report.package, [f["path"] for f in report.files], [shape["name"] for shape in report.shapes])
 
     print("19. Change a document's rows through a change file: made as its viewer makes one, then applied")
     claims = Path(folder) / "claims.jzm"

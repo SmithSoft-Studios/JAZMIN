@@ -480,8 +480,13 @@ done = jazmin.update(
   added or changed is masked, or not, by the mask's `rows`. Set the masked column itself: the columns made from it
   (`<column>_shown`, `<column>_unmasked`) are refused in `set`. A column masked in some rows only cannot be one of the
   `key_columns`.
-- Not yet (TASKS H-48): files added or removed, and changes to settings, shapes, locks, masks, tables, indexes or the
-  sort order.
+- `add_files=` and `remove_files=` (after 0.4.0) change the stored files, `add_shapes=` and `remove_shapes=` the saved
+  shapes, as `write` takes them in `files` and `shapes`: one whose path or name is there already is replaced whole.
+  `package=` is the document's settings, in place of all the file has; a file they name cannot be removed. Wrong paths,
+  names and settings are refused before the new version is written.
+- Settings that allow no more than a key's limit does (`edit`, spec 7.9.1) leave a shared file without that limit. If
+  you allow more again later, grant the key again with its limit.
+- Not yet (TASKS H-48): changes to locks, masks, tables, indexes or the sort order.
 
 Measured with one stored file of 100 MB (1,000 rows, a key, 9 rows deleted, six runs each in Docker on one machine): 541
 to 574 ms for text and 478 to 516 ms for random bytes, with 3.1 to 3.4 MB of memory above the start; the JavaScript

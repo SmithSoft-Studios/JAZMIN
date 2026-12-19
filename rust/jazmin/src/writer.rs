@@ -792,7 +792,7 @@ fn online_json(online: Online) -> Json {
 /// and `tables` the names of the file's tables: with `None`, before any file is stored, what needs them is not
 /// checked yet.
 /// `by_key`: the grants limit what their keys send back (spec 7.9.1), so `edit` is stored as `editByKey`.
-fn package_json(package: &Package, stored: Option<&[&str]>, tables: &[&str], by_key: bool) -> Result<Json> {
+pub(crate) fn package_json(package: &Package, stored: Option<&[&str]>, tables: &[&str], by_key: bool) -> Result<Json> {
     let is_stored = |path: &str| stored.is_none_or(|paths| paths.contains(&path));
     let mut out = Vec::new();
     if let Some(entry) = &package.entry {

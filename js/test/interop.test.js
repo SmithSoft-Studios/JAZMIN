@@ -168,6 +168,44 @@ test('interop: updates/rust-updated-document-access.jzm keeps what each key is t
   }
 });
 
+// updates/rust-updated-files-access.jzm: js-document-access.jzm with its stored files, settings and saved shapes changed
+// by the Rust core as its owner. Each key sees what this library's own update of it gives.
+test('interop: updates/rust-updated-files-access.jzm has the files, settings and shapes this library\'s own update gives', () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-document-'));
+  try {
+    const ours = path.join(folder, 'ours.jzm');
+    fs.copyFileSync(path.join(dir, 'updates/js-document-access.jzm'), ours);
+    update(ours, {
+      key: keys.key, removeFiles: ['copy.html', 'empty.txt'],
+      addFiles: [
+        { path: 'report.html', content: '<h1>New report</h1>', groups: ['A', 'B'] },
+        { path: 'notes/terms.txt', content: 'Terms for B', groups: ['B'], actions: { save: false } },
+        { path: 'again.html', content: '<!doctype html><title>Claims</title><h1>Claims</h1>' },
+      ],
+      package: { entry: 'again.html', title: 'Claims 2026', files: ['data/'], edit: { key: ['id'], columns: ['amount'], add: true } },
+      removeShapes: ['Amounts'],
+      addShapes: [{ name: 'Notes', shape: { $rows: { note: 'note' } } }, { name: 'Ids', shape: { $rows: 'id' }, groups: ['B'], default: true }],
+    });
+    const seen = (file, key) => {
+      const reader = open(file, { key });
+      try {
+        return {
+          rows: [...reader.rows()], files: reader.files, contents: reader.files.map((f) => reader.readFile(f.path).toString('utf8')),
+          package: reader.package, shapes: reader.shapes, edit: reader.edit, grants: reader.access.grants,
+          ...(key === keys.key ? { verified: reader.verify().checkedBy } : {}), // only the owner key checks a shared file whole
+        };
+      } finally {
+        reader.close();
+      }
+    };
+    const made = path.join(dir, 'updates/rust-updated-files-access.jzm');
+    for (const name of ['key', 'bob', 'sally', 'erin']) assert.deepEqual(seen(made, keys[name]), seen(ours, keys[name]), name);
+    assert.deepEqual(seen(made, keys.bob).edit, { key: ['id'], columns: ['amount'], add: false, delete: false });
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test('interop: rust-access.jzm, which the Rust core shared, is signed by its owner and opens with its keys only', () => {
   const full = path.join(dir, 'rust-access.jzm');
   const reader = open(full, { key: keys.key });

@@ -9,6 +9,7 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use crate::access;
+use crate::append::{missing, AddFile};
 use crate::changes::{edit_of, read_limit};
 use crate::crypto::{Secret, KEY_SIZE};
 use crate::error::{Error, Result};
@@ -20,7 +21,10 @@ use crate::order::Comparison;
 use crate::reader::{OpenOptions, Query, Reader, Table};
 use crate::shape::KeyPart;
 use crate::value::{Type, Value};
-use crate::writer::{kept_locks, Access, Carried, Codec, ColumnGroup, EditLimit, EditSettings, Grant, Granted, Package, WriteOptions, WriteTable, Writer};
+use crate::writer::{
+    kept_locks, package_json, Access, Carried, Codec, ColumnGroup, EditLimit, EditSettings, Grant, Granted, Package, SaveShape, WriteOptions, WriteTable,
+    Writer,
+};
 
 /// The rows of a sorted table whose sort columns `set` changes are held while the table is copied, to be written at
 /// their new place: at most this many (the JavaScript library's sort budget). More need a sort through temporary
@@ -57,6 +61,18 @@ pub struct Update {
     pub tables: Vec<(String, TableChanges)>,
     /// Members that replace the metadata's, or are added to it; a member set to null stays, as null.
     pub metadata: Option<Json>,
+    /// Files to store (spec 6.8). One whose path is stored already takes its place, with its own groups, actions and
+    /// lock: nothing of the old one is kept.
+    pub add_files: Vec<AddFile>,
+    /// The paths of stored files to leave out. Settings that name one must be given anew (`package`).
+    pub remove_files: Vec<String>,
+    /// The document's settings, in place of the file's: all of them, so that one left out is gone. `None` keeps the
+    /// file's as they are.
+    pub package: Option<Package>,
+    /// Export shapes to save by name (spec 6.8). One whose name is there already takes its place.
+    pub add_shapes: Vec<SaveShape>,
+    /// The names of saved shapes to leave out.
+    pub remove_shapes: Vec<String>,
     /// In a file shared with access keys: keys granted access (spec 7.6). A grant of a key the file has already
     /// replaces that key's grant whole, but for what the key may send back: a grant whose `edit` is `None` keeps the
     /// limit the key has, and one with an empty [`EditLimit`] takes it away. Grants not named stay as they are.
@@ -83,6 +99,11 @@ impl std::fmt::Debug for Update {
         f.debug_struct("Update")
             .field("tables", &self.tables)
             .field("metadata", &self.metadata)
+            .field("add_files", &self.add_files)
+            .field("remove_files", &self.remove_files)
+            .field("package", &self.package)
+            .field("add_shapes", &self.add_shapes)
+            .field("remove_shapes", &self.remove_shapes)
             .field("grants", &self.grants)
             .field("revoke", &format_args!("{} keys (not shown)", self.revoke.len()))
             .field("key", &hidden(&self.key))
@@ -117,9 +138,10 @@ pub struct Updated {
 /// online key the unlock token it had, unless `update.grants` or `update.revoke` say otherwise. A grant that has
 /// expired is left out.
 ///
-/// Stored files, the document's settings and saved shapes stay as they are, for the keys that saw them. Files are
-/// copied a block at a time. Locks stay too, opened by the passwords and the unlock tokens that opened them, and so do
-/// masked columns (spec 7.6.8): a row added or changed is masked, or not, by the mask's own rule.
+/// Stored files, the document's settings and saved shapes stay as they are, for the keys that saw them, but for those
+/// the update adds, removes or gives anew. Files are copied a block at a time. Locks stay too, opened by the passwords
+/// and the unlock tokens that opened them, and so do masked columns (spec 7.6.8): a row added or changed is masked, or
+/// not, by the mask's own rule.
 ///
 /// Files with writer features the core does not keep (spec 12) are refused ([`Error::Unsupported`]), not rewritten
 /// without what the core cannot write.
@@ -185,7 +207,9 @@ impl Updating {
         } = self;
         let path = path.as_path();
         let names: Vec<String> = tables.iter().map(|table| table.name().to_owned()).collect();
-        let kept = reader.kept_files(directory.as_ref())?;
+        let mut kept = reader.kept_files(directory.as_ref())?;
+        let settings = reader.package()?;
+        change_document(&mut kept, settings.as_ref(), &names, update)?;
         let (locks, masks) = match &directory {
             Some(directory) => (kept_locks(directory)?, listed_masks(directory, reader.writer_features())?),
             None => (Vec::new(), Vec::new()),
@@ -232,12 +256,17 @@ fn apply(
         plans[at] = Some(Plan::new(&tables[at], changes)?);
     }
 
-    // The settings are kept as the file has them; the writer needs to know of what the document may change, for limits.
-    let settings = reader.package()?;
-    let package = edit_settings(&reader)?.map(|edit| Package {
-        edit: Some(edit),
-        ..Package::default()
-    });
+    // Settings not given are kept as the file has them; the writer needs to know of what the document may change, for limits.
+    let (settings, package) = match &update.package {
+        Some(package) => (None, Some(package.clone())),
+        None => {
+            let edit = edit_settings(&reader)?.map(|edit| Package {
+                edit: Some(edit),
+                ..Package::default()
+            });
+            (reader.package()?, edit)
+        }
+    };
     let mut write = WriteOptions {
         package,
         shapes: kept.shapes,
@@ -285,6 +314,9 @@ fn apply(
         let out = BufWriter::new(file);
         let mut writer = Writer::rewriting(out, definitions, &write, settings, carried)?;
         writer.keep_files(&reader, kept.files, update.codec.is_none() && update.level.is_none())?;
+        for added in &update.add_files {
+            added.store(&mut writer)?;
+        }
         let mut done = Vec::with_capacity(tables.len());
         for (n, table) in tables.iter().enumerate() {
             if n > 0 {
@@ -324,6 +356,59 @@ fn apply(
             Err(error)
         }
     }
+}
+
+/// The stored files and saved shapes of the new version: `kept` without those removed or given anew, and the shapes
+/// added. The settings it will have, the file's (`settings`) or those given, must name only files that it stores: that is
+/// checked here, before any of the new version is written.
+fn change_document(kept: &mut KeptFiles, settings: Option<&Json>, tables: &[String], update: &Update) -> Result<()> {
+    let known: HashSet<&str> = kept.files.iter().map(|file| file.path.as_str()).collect();
+    if let Some(path) = update.remove_files.iter().find(|path| !known.contains(path.as_str())) {
+        return Err(invalid(format!("remove_files: no file '{path}'")));
+    }
+    let added = update.add_files.iter().map(|added| added.file.path.as_str());
+    let gone: HashSet<&str> = update.remove_files.iter().map(String::as_str).chain(added.clone()).collect();
+    kept.files.retain(|file| !gone.contains(file.path.as_str()));
+    let stored: HashSet<&str> = kept.files.iter().map(|file| file.path.as_str()).chain(added).collect();
+    match (&update.package, settings) {
+        (Some(package), _) => {
+            let stored: Vec<&str> = stored.into_iter().collect();
+            let tables: Vec<&str> = tables.iter().map(String::as_str).collect();
+            package_json(package, Some(&stored), &tables, false)?;
+            // A page that only a file group's directory tells of (spec 6.8) must fit the settings too.
+            for file in &kept.files {
+                for page in file.groups.iter().filter_map(|group| group.page.as_ref()) {
+                    if package.pages.iter().any(|listed| listed.path == file.path) {
+                        return Err(invalid(format!("File '{}': its page is also in package.pages", file.path)));
+                    }
+                    if page.get("online").is_some() && package.allowed_origins.is_empty() {
+                        return Err(invalid(format!("File '{}': page.online needs allowedOrigins", file.path)));
+                    }
+                }
+            }
+        }
+        (None, Some(settings)) if !update.remove_files.is_empty() => {
+            if let Some(path) = missing(settings, &stored) {
+                return Err(invalid(format!(
+                    "remove_files: the document's settings (package) name '{path}': give settings that do not"
+                )));
+            }
+        }
+        _ => {}
+    }
+
+    if let Some(name) = update.remove_shapes.iter().find(|name| !kept.shapes.iter().any(|shape| shape.name == **name)) {
+        return Err(invalid(format!("remove_shapes: no saved shape '{name}'")));
+    }
+    let gone: HashSet<&str> = update
+        .remove_shapes
+        .iter()
+        .chain(update.add_shapes.iter().map(|shape| &shape.name))
+        .map(String::as_str)
+        .collect();
+    kept.shapes.retain(|shape| !gone.contains(shape.name.as_str()));
+    kept.shapes.extend(update.add_shapes.iter().cloned());
+    Ok(())
 }
 
 /// The owner directory of a file shared with access keys (spec 7.6.5), which only its owner key reads; `None` for a
@@ -932,6 +1017,36 @@ fn unsupported(message: impl Into<String>) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page that only a file group's directory tells of says the document is online: the settings need an origin.
+    #[test]
+    fn an_online_page_of_a_file_group_needs_an_origin() {
+        let change = |origins: &[&str]| {
+            let mut kept = KeptFiles {
+                files: vec![crate::files::KeptFile {
+                    path: "board.html".into(),
+                    media_type: "text/html".into(),
+                    groups: vec![crate::files::InGroup {
+                        group: "A".into(),
+                        actions: Vec::new(),
+                        page: Json::parse(r#"{"title":"Board","online":"required"}"#),
+                    }],
+                }],
+                shapes: Vec::new(),
+            };
+            let package = Package {
+                allowed_origins: origins.iter().map(|origin| (*origin).to_owned()).collect(),
+                ..Package::default()
+            };
+            let update = Update {
+                package: Some(package),
+                ..Update::default()
+            };
+            change_document(&mut kept, None, &[String::new()], &update)
+        };
+        assert!(matches!(change(&[]), Err(Error::Validation(message)) if message.contains("page.online needs allowedOrigins")));
+        change(&["https://api.example.com"]).unwrap();
+    }
     use crate::value::Column;
 
     /// The reader features the core writes are kept; every other writer feature makes it refuse the file.

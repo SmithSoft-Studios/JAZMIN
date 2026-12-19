@@ -1256,6 +1256,27 @@ public class InteropTests
         Assert.DoesNotContain("Board pack", Seen("rust-updated-document-access.jzm", "sally"));
     }
 
+    /// <summary>js-document-access.jzm with its stored files, settings and saved shapes changed by the Rust core as its
+    /// owner (rust/jazmin, tests/update.rs): each key sees those of its file groups.</summary>
+    [Theory]
+    [InlineData("key", "again.html board.html data/log.txt index.html notes/terms.txt report.html", "Ids Notes")]
+    [InlineData("bob", "again.html board.html data/log.txt index.html report.html", "Notes")]
+    [InlineData("sally", "again.html data/log.txt index.html notes/terms.txt report.html", "Ids Notes")]
+    public void ReadsTheFilesSettingsAndShapesTheRustCoreChanged(string name, string paths, string shapes)
+    {
+        var options = name == "key"
+            ? new JazminReadOptions { Key = JazminKey.Parse((string)Keys[name]!) }
+            : new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys[name]!) };
+        using var reader = JazminReader.Open(Path.Combine(Dir, "updates", "rust-updated-files-access.jzm"), options);
+        if (name == "key") Assert.Equal("signature", reader.Verify().CheckedBy);
+        Assert.Equal(paths, string.Join(" ", reader.Files.Select(f => f.Path).Order(StringComparer.Ordinal)));
+        Assert.Equal(shapes, string.Join(" ", reader.Shapes.Select(s => s.Name).Order(StringComparer.Ordinal)));
+        Assert.Equal("<h1>New report</h1>", System.Text.Encoding.UTF8.GetString(reader.ReadFile("report.html")));
+        Assert.Equal(reader.ReadFile("index.html"), reader.ReadFile("again.html"));
+        Assert.Equal("Claims 2026", reader.Package!.Title);
+        Assert.Equal("again.html", reader.Package.Entry);
+    }
+
     /// <summary>js-locks-access.jzm and js-masks-access.jzm updated by the Rust core as their owner (rust/jazmin,
     /// tests/update.rs): every lock opens with the password it had, the owner opens them all, and a row added or changed is
     /// masked by the mask's own rule.</summary>

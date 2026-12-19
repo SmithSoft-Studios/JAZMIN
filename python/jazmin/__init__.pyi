@@ -446,6 +446,11 @@ def update(
     level: Optional[int] = None,
     chunk_rows: Optional[int] = None,
     chunk_bytes: Optional[int] = None,
+    add_files: Optional[Iterable[dict[str, Any]]] = None,
+    remove_files: Optional[Iterable[str]] = None,
+    package: Optional[dict[str, Any]] = None,
+    add_shapes: Optional[Iterable[dict[str, Any]]] = None,
+    remove_shapes: Optional[Iterable[str]] = None,
 ) -> _UpdateResult:
     """Changes the rows and metadata of a file and writes it again in its place (spec 11.1), and gives what was
     done: `row_count`, `inserted`, `updated` and `deleted` of its first table, and with `tables` a dict of the
@@ -466,8 +471,12 @@ def update(
 
     The new version is written beside the file and takes its place only when complete: if anything fails, the
     file is as it was. Stored files, settings, saved shapes, locks and masked columns stay as they are, and a row
-    added or changed is masked, or not, by its mask's rule. Not yet: changes to those, or to tables, indexes or the
-    sort order."""
+    added or changed is masked, or not, by its mask's rule.
+
+    `add_files` stores files and `add_shapes` saves export shapes, each a dict as `write` takes them in `files` and
+    `shapes`: one whose path or name is there already takes its place. `remove_files` are the paths of files to
+    remove and `remove_shapes` the names of shapes. `package` is the document's settings, as `write` takes them, in
+    place of the file's: all of them. Not yet: changes to locks, masks, tables, indexes or the sort order."""
 
 class _PublisherIdentity(TypedDict):
     name: Optional[str]

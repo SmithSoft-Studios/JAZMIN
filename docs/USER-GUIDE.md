@@ -6544,8 +6544,6 @@ Writing rows:
   `shape`, and when wanted `description`, `default`, `table` and `groups`); `reader.to_json("People by country")`
   runs one. Each is checked against the tables before anything is written; in a shared file, also against
   every key that sees it, which must see each column it uses.
-- Not yet: text orders that ignore case or read numbers
-  (`nocase`, `natural`), links between tables, appends, and rows straight from pandas or Arrow.
 
 ### 27.8 Updating a file
 
@@ -6579,8 +6577,24 @@ done = jazmin.update("people.jzm",
   added or changed is masked, or not, by the mask's `rows`. Set the masked column itself: the columns made from it
   (`<column>_shown`, `<column>_unmasked`) are refused in `set`. A column masked in some rows only cannot be one of the
   `key_columns`.
-- Not yet: changes to stored files, settings, shapes, locks, masks, tables,
-  indexes or the sort order. Use the JavaScript or .NET library for those.
+- Since the next version after 0.4.0, `add_files=` and `remove_files=` change the stored files, `add_shapes=` and
+  `remove_shapes=` the saved shapes, and `package=` the document's settings:
+
+  ```python
+  jazmin.update("report.jzm",
+                add_files=[{"path": "terms.pdf", "file": "new-terms.pdf"}], remove_files=["draft.txt"],
+                package={"entry": "index.html", "title": "Report, March"},
+                add_shapes=[{"name": "Names", "shape": {"$rows": "name"}}], remove_shapes=["Old"])
+  ```
+
+  Files and shapes are dicts as `jazmin.write` takes them (section 27.7); one whose path or name is there already is
+  replaced whole, its groups, actions and lock too. The bytes of a removed or replaced file are gone from the new
+  version. `package=` replaces **all** the settings, so give those you want to keep as well; a file they name cannot be
+  removed. All of this is checked before the new version is written.
+- **Changing `package["edit"]` in a shared file whose keys have limits:** settings that allow no more than a key's
+  limit does leave the file without that limit (spec 7.9.1). If you allow more again later, grant the key again with its
+  limit; otherwise it may send back everything the settings allow.
+- Not yet: changes to locks, masks, tables, indexes or the sort order. Use the JavaScript or .NET library for those.
 
 ### 27.9 Appending to a file
 
