@@ -2797,6 +2797,10 @@ indexes, embedded files) written by both reference implementations.
   cannot read, and that a changed row is masked by the mask's `rows` anew
   (the JavaScript and .NET libraries up to 1.8.5 left a value in the
   unmasked column when a change made its row match). No file changes.
+- **Since format 1.0, a clarification (11.2):** an online grant given again in
+  an append keeps its share. Releases up to 1.8.6 of the reference libraries
+  made another one, which did not cancel the old unlock token. No change to
+  files.
 
 ## Appendix C. Design Notes (informative)
 

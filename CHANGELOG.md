@@ -6,14 +6,15 @@ its releases are under "Python package" headings.
 
 ## Unreleased
 
-### Security
-- **An append keeps an online key's unlock token** (JavaScript and .NET, TASKS H-58). When `append` granted an online
-  key again, the key got another token and the old one looked cancelled, but an append keeps the file's secrets: whoever
-  had the key and the old token could still get at data added later, with modified software. The token now stays, and
-  only `update` with a new grant replaces it. **If you cancelled a token with `append`, run `compact` or `update` on
-  the file once.** No change to the file format; the spec (11.2) says it now.
+## Python package 0.4.0 - 2026-12-19 (file format 1.0)
 
-### Python package
+`pip install --upgrade jazmin`. **It updates files shared with access keys**, which 0.3.0 could only append
+to, and grants and revokes keys. Updates and appends keep stored files, document settings, saved shapes, locks and
+masked columns. An append also grants keys more, stores and removes files, and gives nested columns new fields.
+Section 27 of the [user guide](docs/USER-GUIDE.md#27-python-guide) shows each call. The file format is 1.0, as before.
+
+- **Compatibility:** what `jazmin.append` returns has one count more, `expired_grants_removed`.
+
 - **`jazmin.update` updates files shared with access keys** (#337, TASKS H-48; the Rust core's `update` too): the
   owner changes rows and metadata, and with `grants=` and `revoke=` who may open the file. Keys not named keep what
   they had, an online key its unlock token and a limited key its limit on what it sends back; every new version has
@@ -45,6 +46,20 @@ its releases are under "Python package" headings.
   change to the file format.
 - **`jazmin.apply_changes` takes changes in the middle of a sorted table** (TASKS H-50), by writing the document again;
   it refused them.
+
+## 1.8.7 - 2026-12-19 (file format 1.0)
+A security fix for unlock tokens; no change to the file format. If you replaced an online key's unlock token with
+`append`, install it and run `compact` or `update` on those files once.
+
+- **Compatibility:** the same file format; every file a library wrote reads as before. `append` no longer gives an online
+  key another token: code that used it to replace one must use `update`.
+
+### Security
+- **An append keeps an online key's unlock token** (JavaScript and .NET, TASKS H-58). When `append` granted an online
+  key again, the key got another token and the old one looked cancelled, but an append keeps the file's secrets: whoever
+  had the key and the old token could still get at data added later, with modified software. The token now stays, and
+  only `update` with a new grant replaces it. **If you cancelled a token with `append`, run `compact` or `update` on
+  the file once.** No change to the file format; the spec (11.2) says it now.
 
 ## 1.8.6 - 2026-12-19 (file format 1.0)
 A security fix for columns masked in some rows only (`mask: { rows }`); no change to the file format. If you use such
