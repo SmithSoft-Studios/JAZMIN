@@ -468,6 +468,7 @@ internal static class Changes
         bool MayWrite(string name) => edit.Columns.Contains(name, StringComparer.Ordinal) && changeColumns.ContainsKey(name) && (covered is null || covered.Contains(name));
         bool OwnsPartition(IReadOnlyDictionary<string, object?> row) => partitionBy is null || own is null || own.Contains(Canonical(row[partitionBy]));
 
+        var partly = PartlyMasked.Of(table);
         var list = changes.Rows().Select(r => (IReadOnlyDictionary<string, object?>)r).ToList();
         var current = FindByKeys(table, edit.Key, list);
         var state = current.ToDictionary(p => p.Key, p => (Dictionary<string, object?>?)new Dictionary<string, object?>(p.Value, StringComparer.Ordinal), StringComparer.Ordinal);
@@ -510,6 +511,9 @@ internal static class Changes
                     if (changed.Count > 0 && !overwrite) { conflicts.Add(new JazminChangeConflict(op, key, "changed", changed)); continue; }
                 }
                 var next = new Dictionary<string, object?>(now, StringComparer.Ordinal);
+                // A value set in a column masked in some rows only replaces the row's value in either of its columns.
+                foreach (var (column, unmasked) in partly)
+                    if (set.Contains(column)) next[unmasked] = null;
                 foreach (var n in set) next[n] = row[n];
                 state[text] = next;
                 touched.Add(text);

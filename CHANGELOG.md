@@ -3,6 +3,23 @@
 Both libraries share a version number. File format versions are listed separately and
 are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
 
+## 1.7.9 - 2026-12-19 (file format 1.0)
+A security patch for 1.7: the fix for columns masked in some rows only (`mask: { rows }`) that is also in 1.8.6. If you
+use such columns and update the files, install it and write those files again once (`update` or `compact`).
+
+- **Security: a changed row is masked when it comes to match the mask's `rows`** (JavaScript and .NET). In a column
+  masked in some rows only, an `update` or a change file that set *another* column so that the row now matches (an
+  "open" row set to "secret") left the value in `<column>_unmasked`, where every key granted the column reads it
+  without the lock. So did a row given with its value in the unmasked column. Now each row written goes where `rows`
+  says. Files changed this way by an earlier release keep such values until they are written again: any `update`, or
+  `compact`, with this release masks them. Keys that had the earlier file could read them in it.
+- **Setting a masked column to null leaves no old value** (JavaScript and .NET). In a row that was not masked, the old
+  value stayed in `<column>_unmasked`.
+- **.NET: an update that gives a column a new mask, or removes it, sees the column's values in all its rows**, as the
+  JavaScript library does: `Delete`, `Where` and `KeyColumns` missed those of the rows that were not masked.
+- **Compatibility:** the same file format. `keyColumns` naming a column masked in some rows only is now refused: it
+  missed the rows that are not masked, and added a second row.
+
 ## 1.7.8 - 2026-12-19 (file format 1.0)
 A security patch for 1.7: four fixes that are also in 1.8.5.
 

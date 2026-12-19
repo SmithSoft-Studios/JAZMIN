@@ -8,6 +8,7 @@ import { open, write } from './index.js';
 import { update } from './update.js';
 import { NO_BROTLI } from './reader.js';
 import { JazminKey } from './keys.js';
+import { partlyMasked } from './masks.js';
 
 const VERSION = 1;
 const OP = 'jazmin.op';
@@ -269,6 +270,13 @@ function planChanges(target, table, changes, grant, edit, overwrite) {
   const mayWrite = (name) => edit.columns.includes(name) && changeColumns.has(name) && (!covered || covered.has(name));
   const ownsPartition = (row) => !partitionBy || !own || own.has(String(row[partitionBy]));
 
+  // A value set in a column masked in some rows only replaces the row's value in either of its columns (spec 7.6.8).
+  const partly = partlyMasked(table);
+  const setIn = (next, row, set) => {
+    for (const m of partly) if (set.includes(m.column)) next[m.unmasked] = null;
+    for (const n of set) next[n] = row[n];
+  };
+
   const rows = [...changes.rows()];
   const current = findByKeys(table, edit.key, rows);
   const state = new Map(current); // key text -> the row as it stands, or null once deleted
@@ -304,7 +312,7 @@ function planChanges(target, table, changes, grant, edit, overwrite) {
         if (changed.length && !overwrite) { result.conflicts.push({ op, key: k, kind: 'changed', columns: changed }); continue; }
       }
       const next = { ...now };
-      for (const n of set) next[n] = row[n];
+      setIn(next, row, set);
       state.set(text, next);
       touched.add(text);
       result.updated += 1;

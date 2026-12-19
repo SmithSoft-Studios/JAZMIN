@@ -4,6 +4,7 @@ import { growColumns } from './nested.js';
 import { keptShapes, tableColumns } from './saved-shapes.js';
 import { normalizeColumns } from './schema.js';
 import { withLock } from './lock.js';
+import { checkKeyColumns, partlyMasked } from './masks.js';
 import { APPEND_STATE, JazminReader, OWNER_GRANTS, ROWS_WITH_IDS, checkWriterFeatures } from './reader.js';
 import { normalizeOrder, orderComparer, orderKeyMaker } from './sort-keys.js';
 import { normalizeValue, toKey } from './types.js';
@@ -64,6 +65,7 @@ function appendUnlocked(path, options) {
     const { columns, grown } = growColumns(columnsWithIndexes(reader), given, normalizeColumns);
     const byName = new Map(columns.map((c) => [c.name, c]));
     for (const name of keyColumns ?? []) if (!byName.has(name)) throw new JazminValidationError(`keyColumns: unknown column '${name}'`);
+    checkKeyColumns(partlyMasked(reader), keyColumns);
     const tuple = (row, names) => names.map((name) => {
       const c = byName.get(name);
       const v = normalizeValue(c.type, row[name], name);

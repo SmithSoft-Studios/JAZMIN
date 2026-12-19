@@ -725,6 +725,8 @@ public static class JazminFile
             _shape = new RowShape(WithIndexes(ColumnsWithIndexes(reader), changes.Indexes, reader.SortedBy, Target?.Select(k => k.Column).ToList(), resortAsked));
             foreach (var k in Target ?? []) _shape.Ordinal(k.Column); // an unknown sort column is refused before anything is written
             _keyCols = changes.KeyColumns?.Select(_shape.Ordinal).ToArray() ?? [];
+            var partly = PartlyMasked.Of(reader, changes.Masks);
+            PartlyMasked.CheckKeyColumns(partly, changes.KeyColumns);
             _order = reader.Order?.ToArray();
             _sortCols = _order?.Select(k => _shape.Ordinal(k.Column)).ToArray();
             foreach (var row in changes.Upsert)
@@ -761,7 +763,10 @@ public static class JazminFile
                         }
                     }
                 }
-                _setCols = set.Keys.Select(_shape.Ordinal).ToArray();
+                // A value set in a column masked in some rows only replaces the row's value in either of its columns (spec
+                // 7.6.8): the other one is emptied, as _setValues has nothing for it.
+                var emptied = partly.Where(m => set.ContainsKey(m.Column) && !set.ContainsKey(m.Unmasked)).Select(m => m.Unmasked);
+                _setCols = set.Keys.Concat(emptied).Select(_shape.Ordinal).ToArray();
                 _setValues = _shape.ValuesOf(set);
                 _where = BoundFilter.Bind(changes.Where, reader.Columns);
             }
@@ -784,6 +789,23 @@ public static class JazminFile
         public HashSet<string> DroppedGroups { get; } = new(StringComparer.Ordinal);
 
         private Func<object?[], object?[]>? _fold; // a row with the masks removed or given again folded back
+        private readonly List<(int Column, int Unmasked)> _folds = []; // their columns, each with its unmasked values' column
+
+        /// <summary>
+        /// A row of the file, the unmasked values of the masks removed or given again back in their columns: before the
+        /// filters, the keys and the changes, so they all see one column.
+        /// </summary>
+        private object?[] ValuesOf(JazminRow row)
+        {
+            if (_folds.Count == 0) return row.RawValues;
+            var values = (object?[])row.RawValues.Clone();
+            foreach (var (column, unmasked) in _folds)
+            {
+                values[column] ??= values[unmasked];
+                values[unmasked] = null;
+            }
+            return values;
+        }
 
         /// <summary>
         /// Masks added, given again or removed (spec 7.6.8): the file's mask is folded back first (its made shown column
@@ -794,7 +816,6 @@ public static class JazminFile
             if (_reader.OwnerGrants is null) throw new JazminValidationException($"{name}: Masks need a shared file and its owner key (spec 7.6.8)");
             var index = Math.Max(0, _reader.Tables.ToList().IndexOf(_reader.TableName));
             var file = _reader.OwnerMasks().Where(m => (int?)m["table"] == index).ToDictionary(m => (string)m["column"]!, StringComparer.Ordinal);
-            var folds = new List<(int Column, int Unmasked)>();
             var made = new HashSet<string>(StringComparer.Ordinal);
             foreach (var (column, mask) in masks)
             {
@@ -810,7 +831,7 @@ public static class JazminFile
                     if ((string?)was["unmasked"] is { } unmasked)
                     {
                         made.Add(unmasked);
-                        folds.Add((_shape.Ordinal(column), _shape.Ordinal(unmasked)));
+                        _folds.Add((_shape.Ordinal(column), _shape.Ordinal(unmasked)));
                     }
                     if (madeShown || was["unmasked"] is not null) DroppedGroups.Add(Masks.OpenGroupName((string)was["group"]!));
                 }
@@ -822,7 +843,7 @@ public static class JazminFile
             if (keep.Length == _shape.Columns.Count) return;
             _fold = values =>
             {
-                foreach (var (column, unmasked) in folds) values[column] ??= values[unmasked];
+                foreach (var (column, unmasked) in _folds) values[column] ??= values[unmasked];
                 var output = new object?[keep.Length];
                 for (var k = 0; k < keep.Length; k++) output[k] = values[keep[k]];
                 return output;
@@ -856,7 +877,7 @@ public static class JazminFile
                 moved = [];
                 foreach (var row in _reader.Find(_whereFilter))
                 {
-                    var values = row.RawValues;
+                    var values = ValuesOf(row);
                     if ((_pending.Count > 0 && _pending.ContainsKey(_shape.KeyText(values, _keyCols))) || (_delete is not null && FilterEngine.Evaluate(_delete, values)))
                         continue; // upserted or deleted instead
                     var copy = (object?[])values.Clone();
@@ -899,7 +920,7 @@ public static class JazminFile
                 var movedOut = 0;
                 foreach (var row in _reader.Rows())
                 {
-                    var values = row.RawValues;
+                    var values = ValuesOf(row);
                     var rowKey = _shape.KeyTuple(values, _sortCols, _order);
                     while (next < incoming.Count && SortKeys.Compare(incoming[next].Key, rowKey) < 0) WriteOut(writer, incoming[next++].Values);
                     var key = _pending.Count > 0 ? _shape.KeyText(values, _keyCols) : null;
@@ -926,7 +947,7 @@ public static class JazminFile
             {
                 foreach (var row in _regroup ? _reader.RowsByPartition() : _reader.Rows())
                 {
-                    var values = row.RawValues;
+                    var values = ValuesOf(row);
                     var key = _pending.Count > 0 ? _shape.KeyText(values, _keyCols) : null;
                     if (key is not null && _pending.TryGetValue(key, out var hit))
                     {
@@ -1229,6 +1250,7 @@ public static class JazminFile
 
             var shape = new RowShape(ColumnsWithIndexes(reader));
             var keyCols = append.KeyColumns?.Select(shape.Ordinal).ToArray() ?? Array.Empty<int>();
+            PartlyMasked.CheckKeyColumns(PartlyMasked.Of(reader), append.KeyColumns);
 
             // Rows to remove: matches of the delete filter, and existing rows replaced by an upsert.
             var removed = new HashSet<long>();
