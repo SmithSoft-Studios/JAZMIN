@@ -347,6 +347,71 @@ test('interop: an append to rust-masks-access.jzm keeps its masked columns for e
   }
 });
 
+// updates/rust-updated-locks-access.jzm and rust-updated-masks-access.jzm: the JavaScript fixtures with locks and with
+// masked columns, updated by the Rust core as their owner (rust/jazmin/tests/update.rs). This library makes the same
+// updates, and each key is told of the same locks, files and masked columns and reads the same, with its locks closed and
+// with them open; the passwords and tokens given out before the update still open them.
+for (const kind of ['locks', 'masks']) {
+  test(`interop: updates/rust-updated-${kind}-access.jzm keeps the locks and masked columns, as this library does`, () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-rust-updated-'));
+    try {
+      const made = path.join(dir, `updates/rust-updated-${kind}-access.jzm`);
+      const source = path.join(dir, `js-${kind}-access.jzm`);
+      const mine = path.join(tmp, 'mine.jzm');
+      fs.copyFileSync(source, mine);
+      update(mine, {
+        key: keys.key,
+        insert: [{ id: 1000n, name: 'Person 1000 Okafor', country: 'ZA', score: 1.5 }, { id: -1n, name: 'Person -1 Okafor', country: 'ZA', score: 2.5 }],
+        delete: { id: { lt: 3 } },
+        set: { name: 'Renamed Person', score: 7.25 },
+        where: { id: { in: [5, 150] } },
+        revoke: [keys.bob],
+        grant: [{ key: keys.erin, label: 'Erin', rows: '*', columns: '*' }],
+      });
+      const owner = JazminKey.parse(keys.key);
+      const given = (file) => Object.fromEntries(listFileUnlockTokens(file, owner).map((t) => [t.lockId, t.token]));
+      const tokens = given(source);
+      assert.equal(Object.keys(tokens).length, 2);
+      assert.deepEqual(given(made), tokens);
+      const passwords = { contracts: 'open-contracts', board: 'board-password', scores: 'see-scores', dates: 'see-dates' };
+      const seen = (file, name) => {
+        const reader = open(file, { key: keys[name], accessState: false });
+        try {
+          const now = () => ({
+            columns: reader.columns, masked: reader.masked, locks: reader.locks, rows: [...reader.rows()], features: reader.writerFeatures, package: reader.package,
+            files: reader.files.map((f) => {
+              let bytes = null;
+              if (!reader.locks.some((l) => l.id === f.lock?.id && !l.unlocked)) bytes = reader.readFile(f.path).toString('base64');
+              return { ...f, bytes };
+            }),
+          });
+          const closed = now();
+          for (const lock of reader.locks.filter((l) => !l.unlocked)) {
+            reader.unlock(lock.id, { ...(passwords[lock.id] ? { password: passwords[lock.id] } : {}), ...(tokens[lock.id] ? { unlockToken: tokens[lock.id] } : {}) });
+          }
+          return { closed, open: now() };
+        } finally {
+          reader.close();
+        }
+      };
+      for (const name of ['key', 'sally', 'erin']) {
+        const theirs = seen(made, name);
+        assert.deepEqual(theirs, seen(mine, name), name);
+        assert.equal(theirs.open.locks.length, 3, name);
+      }
+      assert.throws(() => seen(made, 'bob'), JazminKeyError);
+      const check = open(made, { key: keys.key, accessState: false });
+      try {
+        check.verify();
+      } finally {
+        check.close();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+}
+
 test('interop: rust-locks-access.jzm, written by the Rust core, locks what js-locks-access.jzm locks, with the same tokens', () => {
   const mine = path.join(dir, 'rust-locks-access.jzm');
   const theirs = path.join(dir, 'js-locks-access.jzm');

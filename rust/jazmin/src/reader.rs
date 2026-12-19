@@ -668,19 +668,13 @@ impl Reader {
     }
 
     /// The stored files and saved shapes as a rewrite keeps them (spec 11.1): of a file that is not shared, or of a
-    /// shared one opened with its owner key, whose owner directory (`owner`) names the file groups. A file behind a
-    /// lock is refused: the core does not write locks again yet.
+    /// shared one opened with its owner key, whose owner directory (`owner`) names the file groups.
     pub(crate) fn kept_files(&self, owner: Option<&Json>) -> Result<files::KeptFiles> {
         let inner = &self.inner;
         let mut kept = files::KeptFiles::default();
         let Some(member) = &inner.header.files else { return Ok(kept) };
         // Every directory read and checked, and every path with its content.
-        let index = inner.file_index()?;
-        if let Some((path, _)) = index.entries.iter().find(|(_, entry)| index.contents[&entry.content].lock.is_some()) {
-            return Err(Error::Unsupported(format!(
-                "File '{path}' is behind a lock: the core does not carry locks over in an update yet"
-            )));
-        }
+        inner.file_index()?;
         // A shared file's directories are listed by their groups' ids, which the owner makes from the names again.
         let mut names = std::collections::HashMap::new();
         if let (Some(owner), Some(keys)) = (owner, inner.access_keys()) {
@@ -711,25 +705,31 @@ impl Reader {
         Ok(kept)
     }
 
-    /// Gives the bytes of stored content `id` to `each`, a block at a time, and checks them against its SHA-256.
-    pub(crate) fn each_file_block(&self, id: u64, mut each: impl FnMut(files::Block) -> Result<()>) -> Result<()> {
-        let content = &self.inner.file_index()?.contents[&id];
+    /// Gives the bytes of a stored file to `each`, a block at a time, and checks them against its SHA-256. One behind a
+    /// lock is read with the owner key, which opens every lock.
+    pub(crate) fn each_file_block(&self, path: &str, mut each: impl FnMut(files::Block) -> Result<()>) -> Result<()> {
+        let (content, key) = self.inner.file_content(path)?;
         let mut hash = crypto::Sha256::new();
         for b in 0..content.blocks.len() {
-            let block = self.inner.file_block(content, content.key.as_deref(), b)?;
+            let block = self.inner.file_block(content, key.as_deref(), b)?;
             hash.update(block.bytes());
             each(block)?;
         }
         if files::hex(&hash.finish()) != content.sha256 {
-            return Err(bad(format!("Embedded content {id} does not match its SHA-256")));
+            return Err(bad(format!("File '{path}' does not match its SHA-256")));
         }
         Ok(())
     }
 
-    /// The size, the SHA-256 (hex) and the block size of stored content `id`, as its directory gives them.
-    pub(crate) fn file_content_facts(&self, id: u64) -> Result<(u64, &str, u64)> {
-        let content = &self.inner.file_index()?.contents[&id];
-        Ok((content.size, &content.sha256, content.block_size))
+    /// What the directory says of the content of a stored file.
+    pub(crate) fn file_content_facts(&self, path: &str) -> Result<files::ContentFacts<'_>> {
+        let (content, _) = self.inner.file_content(path)?;
+        Ok(files::ContentFacts {
+            size: content.size,
+            sha256: &content.sha256,
+            block_size: content.block_size,
+            lock: content.lock.as_deref(),
+        })
     }
 
     /// In a shared file opened with an access key, what it sends back with (spec 7.8, 7.9.1); `None` with the
@@ -2464,6 +2464,12 @@ impl Table {
         Ok(list)
     }
 
+    /// The table's masked columns as its key is told of them (spec 7.6.8).
+    pub(crate) fn mask_groups(&self) -> Result<impl Iterator<Item = &MaskedGroup>> {
+        let here = self.inner.masked_groups()?.iter().map(|(_, group)| group);
+        Ok(here.filter(|group| group.table == self.index as u64))
+    }
+
     /// The table's order compares text in other ways (spec 6.7).
     pub(crate) fn has_text_order(&self) -> bool {
         !self.def().sort.is_empty()
@@ -3101,7 +3107,6 @@ mod tests {
                 kept.files.sort_by(|a, b| a.path.cmp(&b.path));
                 kept.shapes.sort_by(|a, b| a.name.cmp(&b.name));
                 for file in &mut kept.files {
-                    file.content = 0; // its number may be another
                     file.groups.sort_by(|a, b| a.group.cmp(&b.group));
                 }
                 for shape in &mut kept.shapes {

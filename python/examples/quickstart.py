@@ -225,6 +225,12 @@ with tempfile.TemporaryDirectory() as folder:
         print("   masked: Thandi's key reads", [(row["name"], row["paid_shown"]) for row in hers], "behind the lock", hers.locks[0]["id"])
         hers.unlock("money", password="a long passphrase of yours")
         print("   unlocked:", [(row["name"], row["paid"]) for row in hers], hers.read_file("contract.txt"))
+    # An update by the owner keeps the lock and the mask: the same password opens the new version.
+    jazmin.update(Path(folder) / "locked.jzm", key=owner, set={"paid": Decimal("99.75")}, where={"name": "Thandi"})
+    with jazmin.open(Path(folder) / "locked.jzm", key=thandi) as hers:
+        print("   updated, still masked:", [(row["name"], row["paid_shown"]) for row in hers])
+        hers.unlock("money", password="a long passphrase of yours")
+        print("   and unlocked:", [(row["name"], row["paid"]) for row in hers])
     # A file that stores other files: a page that opens first, and an image that viewers offer no "save" for.
     with jazmin.Writer(Path(folder) / "report.jzm", columns[:4], package={"title": "Payments", "pages": [{"path": "index.html", "title": "All"}], "pdf": {"format": "A4", "landscape": True}, "files": ["img/"]},
                        shapes=[{"name": "Names", "shape": {"$rows": "name"}, "default": True}]) as writer:

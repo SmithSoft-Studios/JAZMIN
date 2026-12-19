@@ -20,7 +20,7 @@ use crate::order::Comparison;
 use crate::reader::{OpenOptions, Query, Reader, Table};
 use crate::shape::KeyPart;
 use crate::value::{Type, Value};
-use crate::writer::{Access, Codec, ColumnGroup, EditLimit, EditSettings, Grant, Granted, Package, WriteOptions, WriteTable, Writer};
+use crate::writer::{kept_locks, Access, Carried, Codec, ColumnGroup, EditLimit, EditSettings, Grant, Granted, Package, WriteOptions, WriteTable, Writer};
 
 /// The rows of a sorted table whose sort columns `set` changes are held while the table is copied, to be written at
 /// their new place: at most this many (the JavaScript library's sort budget). More need a sort through temporary
@@ -118,10 +118,11 @@ pub struct Updated {
 /// expired is left out.
 ///
 /// Stored files, the document's settings and saved shapes stay as they are, for the keys that saw them. Files are
-/// copied a block at a time.
+/// copied a block at a time. Locks stay too, opened by the passwords and the unlock tokens that opened them, and so do
+/// masked columns (spec 7.6.8): a row added or changed is masked, or not, by the mask's own rule.
 ///
-/// Not yet in the core: files with locks or masked columns, and files with writer features the core does not keep
-/// (spec 12). Such files are refused ([`Error::Unsupported`]), not rewritten without what the core cannot write.
+/// Files with writer features the core does not keep (spec 12) are refused ([`Error::Unsupported`]), not rewritten
+/// without what the core cannot write.
 pub fn update(path: impl AsRef<Path>, update: &Update) -> Result<Vec<(String, Updated)>> {
     Updating::open(path, update.key.as_deref(), update.password.as_deref())?.apply(update)
 }
@@ -185,24 +186,34 @@ impl Updating {
         let path = path.as_path();
         let names: Vec<String> = tables.iter().map(|table| table.name().to_owned()).collect();
         let kept = reader.kept_files(directory.as_ref())?;
+        let (locks, masks) = match &directory {
+            Some(directory) => (kept_locks(directory)?, listed_masks(directory, reader.writer_features())?),
+            None => (Vec::new(), Vec::new()),
+        };
         let grants = match &directory {
             Some(directory) => Some(grants_after(directory, reader.has_edit_limits()?, update)?),
             None if update.grants.is_empty() && update.revoke.is_empty() => None,
             None => return Err(invalid("grants and revoke apply only to files shared with access keys")),
         };
-        apply(path, reader, tables, &names, grants, kept, key, password, update)
+        let (grants, limits) = match grants {
+            Some((grants, limits)) => (Some(grants), limits),
+            None => (None, HashSet::new()),
+        };
+        let carried = Carried { limits, locks, masks };
+        apply(path, reader, tables, &names, grants, carried, kept, key, password, update)
     }
 }
 
-/// `grants` are those of the new version, for a file shared with access keys, and the ids of the keys that keep their
-/// limit; `kept` its stored files and saved shapes.
+/// `grants` are those of the new version, for a file shared with access keys, and `carried` what it keeps of the old
+/// one's; `kept` its stored files and saved shapes.
 #[allow(clippy::too_many_arguments)]
 fn apply(
     path: &Path,
     reader: Reader,
     tables: Vec<Table>,
     names: &[String],
-    grants: Option<(Vec<Grant>, HashSet<[u8; 8]>)>,
+    grants: Option<Vec<Grant>>,
+    carried: Carried,
     kept: KeptFiles,
     key: Option<String>,
     password: Option<String>,
@@ -221,10 +232,6 @@ fn apply(
         plans[at] = Some(Plan::new(&tables[at], changes)?);
     }
 
-    let (grants, carried) = match grants {
-        Some((grants, carried)) => (Some(grants), carried),
-        None => (None, HashSet::new()),
-    };
     // The settings are kept as the file has them; the writer needs to know of what the document may change, for limits.
     let settings = reader.package()?;
     let package = edit_of(&reader)?.map(|edit| Package {
@@ -282,7 +289,7 @@ fn apply(
     let file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
     let done = (|| -> Result<Vec<(String, Updated)>> {
         let out = BufWriter::new(file);
-        let mut writer = Writer::rewriting(out, definitions, &write, settings, &carried)?;
+        let mut writer = Writer::rewriting(out, definitions, &write, settings, carried)?;
         writer.keep_files(&reader, kept.files, update.codec.is_none() && update.level.is_none())?;
         let mut done = Vec::with_capacity(tables.len());
         for (n, table) in tables.iter().enumerate() {
@@ -424,6 +431,29 @@ fn malformed_grant() -> Error {
     Error::Format("The owner directory's grants are malformed".into())
 }
 
+/// The masks the owner directory lists (spec 7.6.8). One of a file that says it has masked columns (`features`)
+/// and lists none, or has a grant of a masked group it does not list, is refused: written again without its mask, the
+/// column would be open to the keys that were given it masked.
+fn listed_masks(directory: &Json, features: &[String]) -> Result<Vec<Json>> {
+    let malformed = || Error::Format("The owner directory's masked columns are malformed, or not all there".into());
+    let masks = match directory.get("masks") {
+        None => Vec::new(),
+        Some(Json::Array(masks)) => masks.clone(),
+        Some(_) => return Err(malformed()),
+    };
+    if masks.is_empty() && features.iter().any(|feature| feature == "masked-columns") {
+        return Err(malformed());
+    }
+    let groups: HashSet<&str> = masks.iter().filter_map(|mask| mask.get("group").and_then(Json::as_str)).collect();
+    let grants = directory.get("grants").and_then(Json::as_array).into_iter().flatten();
+    for granted in grants.filter_map(|grant| grant.get("maskedColumns").and_then(Json::as_array)).flatten() {
+        if granted.as_str().is_none_or(|group| !groups.contains(group)) {
+            return Err(malformed());
+        }
+    }
+    Ok(masks)
+}
+
 /// A grant as the owner directory has it (spec 7.6.5), but for its limit. What cannot be read is refused: a grant made
 /// again without it could open more than it did.
 fn kept_grant(grant: &Json, key: &str) -> Result<Grant> {
@@ -437,6 +467,20 @@ fn kept_grant(grant: &Json, key: &str) -> Result<Grant> {
         _ => None,
     };
     let member = |name: &str| grant.get(name).and_then(granted).ok_or_else(malformed_grant);
+    // A grant in a file with masked columns names their groups apart, and says when it has every group (spec 7.6.8).
+    let columns = match (member("columns")?, grant.get("maskedColumns"), grant.get("allColumns")) {
+        (_, _, Some(Json::Bool(true))) => Granted::All,
+        (_, _, Some(all)) if all.as_bool().is_none() => return Err(malformed_grant()),
+        (columns, None, _) => columns,
+        (Granted::Named(mut names), Some(masked), _) => {
+            let Some(Granted::Named(masked)) = granted(masked) else {
+                return Err(malformed_grant());
+            };
+            names.extend(masked);
+            Granted::Named(names)
+        }
+        (Granted::All, Some(_), _) => return Err(malformed_grant()),
+    };
     let expires = match grant.get("expires") {
         None => None,
         Some(when) => Some(when.as_str().and_then(crate::filter::parse_datetime).ok_or_else(malformed_grant)?),
@@ -454,7 +498,7 @@ fn kept_grant(grant: &Json, key: &str) -> Result<Grant> {
     Ok(Grant {
         key: key.to_owned(),
         rows: member("rows")?,
-        columns: member("columns")?,
+        columns,
         label: grant.get("label").and_then(Json::as_str).map(str::to_owned),
         expires,
         unlock_token,
@@ -479,7 +523,8 @@ fn kept_limit(value: Option<&Json>, limits: bool, id: &[u8; 8]) -> Result<Option
 fn refuse_what_is_not_kept(reader: &Reader) -> Result<()> {
     let mut features: Vec<String> = reader.writer_features().to_vec();
     if reader.is_shared() {
-        features.retain(|feature| feature != "edit-limits"); // kept with each grant
+        // Kept with each grant, and as the owner directory lists them.
+        features.retain(|feature| !["edit-limits", "file-locks", "masked-columns"].contains(&feature.as_str()));
     }
     if let Some(feature) = not_kept(&features) {
         return Err(unsupported(format!(
@@ -529,6 +574,8 @@ struct Plan<'a> {
     sort: Vec<(usize, Comparison)>,
     /// `set` changes a sort column: the rows it changes move to their new place.
     moves: bool,
+    /// The masked columns that are masked in some rows only, each with the column of its other rows' values.
+    unmasked: Vec<(usize, usize)>,
 }
 
 impl<'a> Plan<'a> {
@@ -586,11 +633,31 @@ impl<'a> Plan<'a> {
         let matches = changes.set_where.as_ref().map(|filter| Filter::compile(filter, columns)).transpose()?;
         let deletes = changes.delete.as_ref().map(|filter| Filter::compile(filter, columns)).transpose()?;
         let sort = table.order_columns()?;
+        // The masked columns, each with the column of its rows that are not masked (spec 7.6.8).
+        let mut unmasked = Vec::new();
+        for mask in table.mask_groups()? {
+            let (masked, open) = (&mask.column, mask.unmasked.as_ref());
+            for made in mask.shown.iter().filter(|_| mask.made).chain(open) {
+                if changes.set.iter().any(|(name, _)| name == made) {
+                    return Err(invalid(format!(
+                        "{place}: set: the values of '{made}' are made from the masked column '{masked}': set '{masked}'"
+                    )));
+                }
+            }
+            let Some(open) = open else { continue };
+            if let Some(key) = changes.key_columns.iter().find(|key| *key == masked || *key == open) {
+                return Err(invalid(format!(
+                    "{place}: key_columns: '{key}' does not identify a row: '{masked}' is masked in some rows only, and its values are in two columns"
+                )));
+            }
+            unmasked.push((at(masked, "masks")?, at(open, "masks")?));
+        }
         let moves = set.iter().any(|(column, _)| sort.iter().any(|(at, _)| at == column));
         Ok(Plan {
             changes,
             keys,
             set,
+            unmasked,
             matches,
             deletes,
             sort,
@@ -613,11 +680,36 @@ impl<'a> Plan<'a> {
     fn changed(&self, mut row: Vec<Value>, updated: &mut u64) -> Vec<Value> {
         if self.matches.as_ref().is_some_and(|filter| filter.matches(|i| &row[i])) {
             *updated += 1;
-            for (column, value) in &self.set {
-                row[*column] = value.clone();
-            }
+            self.set_in(&mut row);
         }
         row
+    }
+
+    /// Takes a value that is not masked back to its masked column, in a row given or changed: the writer then masks
+    /// it, or not, by the mask's rule. A row that has a masked value too keeps that one.
+    fn fold(&self, row: &mut [Value]) {
+        for (masked, unmasked) in &self.unmasked {
+            let open = std::mem::replace(&mut row[*unmasked], Value::Null);
+            if matches!(row[*masked], Value::Null) {
+                row[*masked] = open;
+            }
+        }
+    }
+
+    /// A row given, as the writer takes it.
+    fn given(&self, row: &[Value]) -> Vec<Value> {
+        let mut row = row.to_vec();
+        self.fold(&mut row);
+        row
+    }
+
+    /// Sets the columns in a row: an empty value set in a masked column leaves none in the column of its rows that
+    /// are not masked.
+    fn set_in(&self, row: &mut [Value]) {
+        self.fold(row);
+        for (column, value) in &self.set {
+            row[*column] = value.clone();
+        }
     }
 
     /// Writes the table's rows with the changes made, as the JavaScript library writes them.
@@ -628,10 +720,10 @@ impl<'a> Plan<'a> {
         let mut by_key: HashMap<Vec<KeyPart>, usize> = HashMap::new();
         for row in &self.changes.upsert {
             match by_key.get(&self.key_of(row)) {
-                Some(&at) => pending[at].0 = row.clone(),
+                Some(&at) => pending[at].0 = self.given(row),
                 None => {
                     by_key.insert(self.key_of(row), pending.len());
-                    pending.push((row.clone(), false));
+                    pending.push((self.given(row), false));
                 }
             }
         }
@@ -658,7 +750,7 @@ impl<'a> Plan<'a> {
                 }
             })?;
             for row in &self.changes.insert {
-                writer.write_row(row.clone())?;
+                writer.write_row(self.given(row))?;
             }
             for (row, matched) in &pending {
                 if !matched {
@@ -691,15 +783,13 @@ impl<'a> Plan<'a> {
                     let upserted = !by_key.is_empty() && by_key.contains_key(&self.key_of(&row));
                     if !upserted && !deleted(&row) {
                         let mut row = row;
-                        for (column, value) in &self.set {
-                            row[*column] = value.clone();
-                        }
+                        self.set_in(&mut row);
                         moved.push(row);
                     }
                     Ok(())
                 })?;
             }
-            let mut incoming: Vec<Vec<Value>> = self.changes.insert.clone();
+            let mut incoming: Vec<Vec<Value>> = self.changes.insert.iter().map(|row| self.given(row)).collect();
             incoming.extend(pending.iter().map(|(row, _)| row.clone()));
             incoming.append(&mut moved);
             let moving = incoming.len() - self.changes.insert.len() - pending.len();
@@ -975,5 +1065,83 @@ mod tests {
         );
         assert_eq!(merged(r#"{"a":1}"#, None), format!("{:?}", Some(json(r#"{"a":1}"#))));
         assert!(matches!(merged_metadata(&json("{}"), Some(&json("[1]"))), Err(Error::Validation(_))));
+    }
+
+    /// An owner directory's locks that cannot be read are refused, not written again without a part of them.
+    #[test]
+    fn damaged_locks_are_refused() {
+        let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        let good = format!(r#"{{"id":"a","kind":"both","salt":"AAAAAAAAAAAAAAAAAAAAAA==","iterations":1000,"key":"{key}","secret":"{key}"}}"#);
+        let kept = |locks: &str| kept_locks(&Json::parse(&format!(r#"{{"locks":{locks}}}"#)).unwrap());
+        assert_eq!(kept(&format!("[{good}]")).unwrap().len(), 1);
+        assert!(kept_locks(&Json::parse("{}").unwrap()).unwrap().is_empty());
+        let without = |part: &str, instead: &str| {
+            assert!(good.contains(part), "{part}");
+            format!("[{}]", good.replace(part, instead))
+        };
+        for damaged in [
+            "{}".to_owned(),
+            "[7]".to_owned(),
+            format!("[{good},{good}]"),
+            without(r#""id":"a","#, ""),
+            without("both", "voice"),
+            without("AAAAAAAAAAAAAAAAAAAAAA==", "AAAA"),
+            without(r#""iterations":1000,"#, ""),
+            without("1000", "\"many\""),
+            without(&format!(r#""key":"{key}","#), ""),
+            without(&format!(r#","secret":"{key}""#), ""),
+            without(&format!(r#""secret":"{key}""#), r#""secret":"AAAA""#),
+        ] {
+            assert!(matches!(kept(&damaged), Err(Error::Format(_))), "{damaged}");
+        }
+    }
+
+    /// A mask that is lost is not left out: the column would be open to the keys that were given it masked.
+    #[test]
+    fn lost_masks_are_refused() {
+        let features = ["file-locks".to_owned(), "masked-columns".to_owned()];
+        let listed = |masks: &str, granted: &str, masked: bool| {
+            let directory = format!(r#"{{{masks}"grants":[{{"columns":["*"]}},{{"columns":["*"]{granted}}}]}}"#);
+            listed_masks(&Json::parse(&directory).unwrap(), if masked { &features } else { &[] }).map(|masks| masks.len())
+        };
+        let mask = r#""masks":[{"group":"mask.a"}],"#;
+        assert_eq!(listed("", "", false).unwrap(), 0);
+        assert_eq!(listed(mask, r#","maskedColumns":["mask.a"]"#, true).unwrap(), 1);
+        for (masks, granted, masked) in [
+            ("", "", true),
+            (r#""masks":[],"#, "", true),
+            (r#""masks":{},"#, "", false),
+            ("", r#","maskedColumns":["mask.a"]"#, false),
+            (mask, r#","maskedColumns":["mask.a","mask.b"]"#, true),
+            (mask, r#","maskedColumns":[7]"#, true),
+        ] {
+            assert!(matches!(listed(masks, granted, masked), Err(Error::Format(_))), "{masks} {granted}");
+        }
+    }
+
+    /// A grant of a file with masked columns names their groups apart (spec 7.6.8).
+    #[test]
+    fn a_grants_masked_columns_are_kept() {
+        let columns = |members: &str| {
+            let grant = Json::parse(&format!(r#"{{"rows":"*",{members}}}"#)).unwrap();
+            kept_grant(&grant, "a key").map(|grant| grant.columns)
+        };
+        let named = |names: &[&str]| Granted::Named(names.iter().map(|name| (*name).to_owned()).collect());
+        assert_eq!(columns(r#""columns":["*"]"#).unwrap(), named(&["*"]));
+        assert_eq!(columns(r#""columns":["*"],"maskedColumns":["mask.a"]"#).unwrap(), named(&["*", "mask.a"]));
+        assert_eq!(
+            columns(r#""columns":["*"],"maskedColumns":["mask.a"],"allColumns":true"#).unwrap(),
+            Granted::All
+        );
+        assert_eq!(columns(r#""columns":["*"],"allColumns":false"#).unwrap(), named(&["*"]));
+        for damaged in [
+            r#""maskedColumns":["mask.a"]"#,
+            r#""columns":["*"],"maskedColumns":"*""#,
+            r#""columns":["*"],"maskedColumns":[7]"#,
+            r#""columns":"*","maskedColumns":["mask.a"]"#,
+            r#""columns":["*"],"allColumns":"yes""#,
+        ] {
+            assert!(columns(damaged).is_err(), "{damaged}");
+        }
     }
 }

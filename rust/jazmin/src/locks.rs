@@ -36,7 +36,7 @@ impl LockKind {
         }
     }
 
-    fn parse(name: &str) -> Option<LockKind> {
+    pub(crate) fn parse(name: &str) -> Option<LockKind> {
         match name {
             "password" => Some(LockKind::Password),
             "online" => Some(LockKind::Online),
@@ -108,6 +108,8 @@ pub(crate) struct MaskedGroup {
     pub column: String,
     pub type_name: String,
     pub shown: Option<String>,
+    /// Whether the writer makes the shown values by a rule, as the owner directory says. Not known from a key slot.
+    pub made: bool,
     pub unmasked: Option<String>,
 }
 
@@ -154,6 +156,7 @@ pub(crate) fn slot_masks(value: Option<&Json>) -> Result<Masks> {
                 column: c.get("name")?.as_str()?.to_owned(),
                 type_name: c.get("type")?.as_str()?.to_owned(),
                 shown: column_name(c.get("shown")),
+                made: false,
                 unmasked: column_name(c.get("unmasked")),
             };
             masks.groups.push((group.clone(), masked));
@@ -245,6 +248,7 @@ pub(crate) fn owner_directory(raw: &[u8]) -> Result<OwnerDirectory> {
                 column: m.get("column")?.as_str()?.to_owned(),
                 type_name: m.get("type")?.as_str()?.to_owned(),
                 shown: column_name(m.get("shown")),
+                made: m.get("show").is_some_and(|show| show.get("column").is_none()),
                 unmasked: column_name(m.get("unmasked")),
             };
             masks.push((m.get("group")?.as_str()?.to_owned(), masked));

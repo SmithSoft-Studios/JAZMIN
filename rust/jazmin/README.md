@@ -654,8 +654,14 @@ let done = update("people.jzm", &Update { tables: vec![("people".into(), changes
   to 574 ms for text and 478 to 516 ms for random bytes, with 3.1 to 3.4 MB of memory above the start; the JavaScript
   library, the same files: 1.6 s and 1.7 to 1.8 s, with 86 to 103 MB.
 
-Refused, and the file left as it was: files with locks or masked
-columns, and files with a writer feature the core does not keep (spec 12). Tables, indexes and the sort order are not
+- Locks and masked columns stay (spec 6.8.1, 7.6.8): each lock keeps its salt, its key and an online one its secret, so
+  the passwords and tokens given out open the new version. A row added or changed is masked, or not, by the mask's rule.
+  `TableChanges::set` takes the masked column, not the columns made from it. An owner directory whose locks or masks
+  cannot be read, or do not fit the file, is refused. Measured as above, six runs each: a locked file of 100 MB of text,
+  189 to 243 ms with 3.3 to 3.6 MB (JavaScript: 315 to 338 ms, 75 to 85 MB); 300,000 rows with a masked column, 364 to
+  425 ms with 4.7 to 7.0 MB (JavaScript: 444 to 476 ms, 106 to 109 MB).
+
+Refused, and the file left as it was: files with a writer feature the core does not keep (spec 12). Tables, indexes and the sort order are not
 changed yet (TASKS H-48). `spec/fixtures/updates/rust-updated-access.jzm` is `js-access.jzm` updated, rows and grants;
 the JavaScript tests make the same update and compare what each key sees.
 Measured (Docker on one machine, five runs each, 200,000 rows of 4 columns, 9 rows deleted, through the Python
@@ -790,8 +796,8 @@ grant's partitions (a row's partition as it is now, and the one an update or add
 limit; a key whose limit was lost has each change refused. An added row without its partition column goes into the
 grant's partition when it has one and the column is text. The changes are appended as the owner (spec 11.2).
 
-In a sorted table, changes to rows that do not sort at its end write the file again with `update`: a file it refuses
-(locks, masked columns: TASKS H-48) refuses them, and nothing is written. `spec/fixtures/rust-edit-changes.jzm` is the core's change file for
+In a sorted table, changes to rows that do not sort at its end write the file again with `update`, and so do changes
+to a file `append` does not take yet, such as one with locks or masked columns (TASKS H-49). `spec/fixtures/rust-edit-changes.jzm` is the core's change file for
 `rust-edit-key.jzm` (`JAZMIN_WRITE_FIXTURES=1 cargo test --test changes`); the JavaScript and .NET tests apply it.
 
 `cargo run --release --example change_rows -- people.jzm document.jzm` copies a file `write_rows` wrote into a

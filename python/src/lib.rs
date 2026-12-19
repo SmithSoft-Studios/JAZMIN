@@ -2743,8 +2743,8 @@ fn changes_of<'py>(
 /// the new version, and a copy of the old one as before.
 ///
 /// The new version is written beside the file and takes its place only when complete: if anything fails, the file
-/// is as it was. Stored files, settings and saved shapes stay as they are. Not yet: files with locks or masked columns, and
-/// changes to tables, indexes or the sort order.
+/// is as it was. Stored files, settings, saved shapes, locks and masked columns stay as they are, and a row added or
+/// changed is masked, or not, by its mask's rule. Not yet: changes to those, or to tables, indexes or the sort order.
 #[pyfunction]
 #[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None))]
 #[allow(clippy::too_many_arguments)]

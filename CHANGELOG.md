@@ -15,7 +15,10 @@ its releases are under "Python package" headings.
 - **`jazmin.update` keeps stored files, the document's settings and saved shapes** (#337, TASKS H-48; the Rust core's
   `update` too), where it refused such files: each key sees of them what it saw, and limits on what keys send back
   stay. Stored files are copied a block at a time and checked against their SHA-256, without compressing them again.
-  Files with locks or masked columns are still refused.
+- **`jazmin.update` keeps locks and masked columns** (#337, TASKS H-48; the Rust core's `update` too), where it refused
+  such files: each key sees them as before, and the passwords and unlock tokens already given out open the new version.
+  A row added or changed is masked, or not, by the mask's own rule. `jazmin.apply_changes` takes changes to such files
+  too, by writing them again.
 - **`jazmin.apply_changes` takes changes in the middle of a sorted table** (TASKS H-50), by writing the document again;
   it refused them.
 

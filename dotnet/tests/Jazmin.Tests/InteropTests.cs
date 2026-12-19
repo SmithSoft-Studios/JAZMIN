@@ -1256,6 +1256,46 @@ public class InteropTests
         Assert.DoesNotContain("Board pack", Seen("rust-updated-document-access.jzm", "sally"));
     }
 
+    /// <summary>js-locks-access.jzm and js-masks-access.jzm updated by the Rust core as their owner (rust/jazmin,
+    /// tests/update.rs): every lock opens with the password it had, the owner opens them all, and a row added or changed is
+    /// masked by the mask's own rule.</summary>
+    [Theory]
+    [InlineData("locks")]
+    [InlineData("masks")]
+    public void ReadsTheLocksAndMasksTheRustCoreUpdated(string kind)
+    {
+        var file = Path.Combine(Dir, "updates", $"rust-updated-{kind}-access.jzm");
+        using var owner = JazminReader.Open(file, new JazminReadOptions { Key = JazminKey.Parse((string)Keys["key"]!) });
+        using var before = JazminReader.Open(Path.Combine(Dir, $"js-{kind}-access.jzm"), new JazminReadOptions { Key = JazminKey.Parse((string)Keys["key"]!) });
+        Assert.Equal("signature", owner.Verify().CheckedBy);
+        Assert.Equal(before.Locks, owner.Locks);
+        Assert.Equal(before.Masked.Select(Described), owner.Masked.Select(Described));
+        foreach (var f in before.Files) Assert.Equal(before.ReadFile(f.Path), owner.ReadFile(f.Path));
+
+        JazminReader As(string name) => JazminReader.Open(file, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys[name]!), CheckClockRollback = false });
+        Assert.Throws<JazminKeyException>(() => As("bob"));
+        using var erin = As("erin");
+        Assert.Equal(3, erin.Locks.Count);
+        Assert.All(erin.Locks, l => Assert.False(l.Unlocked));
+        if (kind == "locks")
+        {
+            Assert.Throws<JazminFileLockedException>(() => erin.ReadFile("contracts/terms.txt"));
+            erin.Unlock("contracts", password: "open-contracts");
+            Assert.Equal("Terms for every reader", System.Text.Encoding.UTF8.GetString(erin.ReadFile("contracts/terms.txt")));
+            return;
+        }
+        Assert.Equal(["name", "score", "joined"], erin.Masked.Select(m => m.Column));
+        Assert.DoesNotContain("score", erin.Columns.Select(c => c.Name));
+        Dictionary<string, object?> Row(long id) => erin.Find(JazminFilter.Eq("id", id)).Single().ToDictionary(p => p.Key, p => p.Value);
+        foreach (var (id, shown, open) in new (long, string?, string?)[] { (150, "R••••on", null), (1000, "P••••or", null), (5, null, "Renamed Person"), (-1, null, "Person -1 Okafor") })
+        {
+            Assert.Equal(shown, Row(id)["name_shown"]);
+            Assert.Equal(open, Row(id)["name_unmasked"]);
+        }
+        erin.Unlock("scores", password: "see-scores");
+        Assert.Equal(7.25, Row(150)["score"]);
+    }
+
     /// <summary>The indexes the Rust core wrote are used, and give the rows the JavaScript writer's file gives.</summary>
     [Fact]
     public void UsesTheIndexesWrittenByTheRustCore()

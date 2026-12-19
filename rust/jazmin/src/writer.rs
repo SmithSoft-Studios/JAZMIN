@@ -200,7 +200,7 @@ impl std::fmt::Debug for FileLock {
 
 /// A lock as the writer keeps it: its key `L`, and for an online lock its secret `S`, which only the owner
 /// directory holds (spec 6.8.1).
-struct WriterLock {
+pub(crate) struct WriterLock {
     id: String,
     kind: crate::locks::LockKind,
     salt: [u8; 16],
@@ -208,6 +208,56 @@ struct WriterLock {
     key: Secret,
     secret: Option<Secret>,
     key_service: Option<String>,
+}
+
+/// The locks the owner directory of a file written again lists (spec 6.8.1), each as it is: its salt, its key and, for
+/// an online one, its secret, so that the passwords and the unlock tokens given out open the new version.
+pub(crate) fn kept_locks(directory: &Json) -> Result<Vec<WriterLock>> {
+    let Some(listed) = directory.get("locks") else { return Ok(Vec::new()) };
+    let secret = |value: &Json| -> Option<Secret> {
+        let mut raw = keys::base64(value.as_str()?)?;
+        let secret = <[u8; 32]>::try_from(raw.as_slice()).ok().map(Secret::new);
+        raw.fill(0);
+        secret
+    };
+    let kept = |lock: &Json| -> Option<WriterLock> {
+        let kind = crate::locks::LockKind::parse(lock.get("kind")?.as_str()?)?;
+        let iterations = match lock.get("iterations") {
+            Some(rounds) => Some(rounds.as_count().and_then(|rounds| u32::try_from(rounds).ok())?),
+            None => None,
+        };
+        Some(WriterLock {
+            id: lock.get("id")?.as_str()?.to_owned(),
+            kind,
+            salt: keys::base64(lock.get("salt")?.as_str()?)?.try_into().ok()?,
+            iterations: if kind.needs_password() { Some(iterations?) } else { None },
+            key: secret(lock.get("key")?)?,
+            secret: if kind.needs_token() { Some(secret(lock.get("secret")?)?) } else { None },
+            key_service: crate::locks::key_service_address(lock.get("keyService")),
+        })
+    };
+    let malformed = || Error::Format("The owner directory's locks are malformed".into());
+    let mut locks: Vec<WriterLock> = Vec::new();
+    for lock in listed.as_array().ok_or_else(malformed)? {
+        let lock = kept(lock).ok_or_else(malformed)?;
+        if locks.iter().any(|known| known.id == lock.id) {
+            return Err(malformed());
+        }
+        locks.push(lock);
+    }
+    Ok(locks)
+}
+
+/// What a file shared with access keys keeps of its old version when it is written again (spec 11.1), that a new
+/// file has none of.
+#[derive(Default)]
+pub(crate) struct Carried {
+    /// The ids of the keys whose limit is the one the file had: it was checked when it was given, and the keys keep it
+    /// as it is (spec 7.9.1), also when their grant or the settings have changed since.
+    pub limits: HashSet<[u8; 8]>,
+    pub locks: Vec<WriterLock>,
+    /// The masked columns, as the owner directory lists them.
+    pub masks: Vec<Json>,
 }
 
 /// An address a viewer may contact for unlock tokens (spec 6.8.2): https, or http on a loopback host.
@@ -912,6 +962,14 @@ fn media_type_of(path: &str) -> &'static str {
 /// The bytes of a block of a stored file (spec 6.8).
 const FILE_BLOCK_SIZE: usize = 256 * 1024;
 
+/// What a content is stored once for: its bytes and its lock.
+fn content_slot(sha256: &str, lock: Option<&str>) -> String {
+    match lock {
+        Some(lock) => format!("{sha256}/{lock}"),
+        None => sha256.to_owned(),
+    }
+}
+
 /// Gives `store` the whole blocks of `held` and `block` after it, and holds the rest: a file written again may have
 /// blocks of another size than the core's (spec 6.8).
 fn reblock(held: &mut Vec<u8>, block: Vec<u8>, mut store: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
@@ -1531,8 +1589,7 @@ fn shapes_fit_keys(shapes: &[SaveShape], tables: &[WriteTable], grants: &[&Grant
 /// any limit when the document has none. A limit may only narrow: checked here against the document's settings and the
 /// columns of its table each grant sees.
 ///
-/// `carried` are the ids of keys whose limit is the one the file had: it was checked when it was given, and the keys
-/// keep it as it is (spec 7.9.1), also when their grant or the settings have changed since.
+/// `carried`: see [`Carried::limits`].
 fn edit_limits(grants: &[Granting], edit: Option<&EditSettings>, tables: &[WriteTable], carried: &HashSet<[u8; 8]>) -> Result<bool> {
     if let Some(edit) = edit {
         let table = match &edit.table {
@@ -2687,13 +2744,13 @@ impl<W: Write> Writer<W> {
     }
 
     fn begin(out: W, tables: Vec<WriteTable>, options: &WriteOptions) -> Result<Writer<W>> {
-        Writer::rewriting(out, tables, options, None, &HashSet::new())
+        Writer::rewriting(out, tables, options, None, Carried::default())
     }
 
     /// A file written again (spec 11.1): `settings` are the document's settings as the old version has them, stored
     /// as they are, so that none is lost that the core does not know; `options.package` then has only their `edit`.
-    /// `carried`: see [`edit_limits`]. A single table may have no name.
-    pub(crate) fn rewriting(out: W, tables: Vec<WriteTable>, options: &WriteOptions, settings: Option<Json>, carried: &HashSet<[u8; 8]>) -> Result<Writer<W>> {
+    /// A single table may have no name.
+    pub(crate) fn rewriting(out: W, tables: Vec<WriteTable>, options: &WriteOptions, settings: Option<Json>, carried: Carried) -> Result<Writer<W>> {
         let (mut writer, preamble) = Writer::prepared(out, tables, options, carried)?;
         writer.settings = settings;
         writer.put(&preamble)?;
@@ -2705,18 +2762,28 @@ impl<W: Write> Writer<W> {
     /// (or not) as they are, so that none is compressed again; every byte is checked all the same.
     pub(crate) fn keep_files(&mut self, reader: &crate::Reader, files: Vec<crate::files::KeptFile>, as_stored: bool) -> Result<()> {
         for file in files {
-            let (size, sha256, block_size) = reader.file_content_facts(file.content)?;
-            let as_stored = as_stored && block_size == FILE_BLOCK_SIZE as u64;
-            let content = match self.stored.by_hash.get(sha256) {
+            let content = reader.file_content_facts(&file.path)?;
+            let as_stored = as_stored && content.block_size == FILE_BLOCK_SIZE as u64;
+            let slot = content_slot(content.sha256, content.lock);
+            if let Some(lock) = content.lock {
+                // Its key is sealed under its lock's key: without the lock nobody could open it again.
+                let locks = self.shared.as_ref().map_or(&[][..], |shared| &shared.locks);
+                if !locks.iter().any(|known| known.id == lock) {
+                    return Err(Error::Format(format!(
+                        "File '{}' names lock '{lock}', which the owner directory does not have",
+                        file.path
+                    )));
+                }
+            }
+            let content = match self.stored.by_hash.get(&slot) {
                 Some(id) => *id,
                 None => {
-                    let sha256 = sha256.to_owned();
                     let id = self.stored.contents.len() as u64;
                     let key = match self.sealing.is_some() || self.shared.is_some() {
                         true => Some(Secret::new(crypto::random_bytes::<32>()?)),
                         false => None,
                     };
-                    let mut blocks = Vec::with_capacity(size.div_ceil(FILE_BLOCK_SIZE as u64) as usize);
+                    let mut blocks = Vec::with_capacity(content.size.div_ceil(FILE_BLOCK_SIZE as u64) as usize);
                     let mut held: Vec<u8> = Vec::new();
                     // `packed`: the codec and the payload as they are stored; none to compress the block here.
                     let mut store = |writer: &mut Writer<W>, block: &[u8], packed: Option<(u8, &[u8])>| -> Result<()> {
@@ -2728,7 +2795,7 @@ impl<W: Write> Writer<W> {
                         });
                         Ok(())
                     };
-                    reader.each_file_block(file.content, |block| {
+                    reader.each_file_block(&file.path, |block| {
                         // Not compressed, or with DEFLATE, which is what the core writes; Brotli blocks are written anew.
                         if as_stored && block.codec <= 1 {
                             return store(self, block.bytes(), Some((block.codec, &block.stored)));
@@ -2738,12 +2805,12 @@ impl<W: Write> Writer<W> {
                     if !held.is_empty() {
                         store(self, &held, None)?;
                     }
-                    self.stored.by_hash.insert(sha256.clone(), id);
+                    self.stored.by_hash.insert(slot, id);
                     self.stored.contents.push(StoredContent {
-                        size,
-                        sha256,
+                        size: content.size,
+                        sha256: content.sha256.to_owned(),
                         key,
-                        lock: None,
+                        lock: content.lock.map(str::to_owned),
                         blocks,
                     });
                     id
@@ -2788,7 +2855,7 @@ impl<W: Write> Writer<W> {
             column_groups: Vec::new(),
             ..table.clone()
         };
-        let (mut writer, _) = Writer::prepared(out, vec![plain], &options, &HashSet::new())?;
+        let (mut writer, _) = Writer::prepared(out, vec![plain], &options, Carried::default())?;
         if let Some((owner, master)) = &continued.owner {
             let keys = AccessKeys::new(
                 owner.salt,
@@ -2856,7 +2923,7 @@ impl<W: Write> Writer<W> {
     }
 
     /// The writer and the preamble of a new file, which is not written yet.
-    fn prepared(out: W, mut tables: Vec<WriteTable>, options: &WriteOptions, carried: &HashSet<[u8; 8]>) -> Result<(Writer<W>, [u8; PREAMBLE_SIZE])> {
+    fn prepared(out: W, mut tables: Vec<WriteTable>, options: &WriteOptions, carried: Carried) -> Result<(Writer<W>, [u8; PREAMBLE_SIZE])> {
         if options.chunk_rows < 1 || options.chunk_rows > u32::MAX as usize {
             return Err(invalid("chunk_rows must be a positive integer"));
         }
@@ -2872,17 +2939,28 @@ impl<W: Write> Writer<W> {
             other => other,
         };
         let lock_ids: Vec<&str> = options.locks.iter().map(|lock| lock.id.as_str()).collect();
+        let kept_ids: Vec<&str> = carried.locks.iter().map(|lock| lock.id.as_str()).collect();
+        let table_of = |mask: &Json| mask.get("table").and_then(Json::as_count).and_then(|at| usize::try_from(at).ok());
+        if carried.masks.iter().any(|mask| table_of(mask).is_none_or(|at| at >= tables.len())) {
+            return Err(Error::Format("The owner directory's masked columns are malformed".into()));
+        }
         let mut masking = Vec::with_capacity(tables.len());
-        for table in &mut tables {
+        for (at, table) in tables.iter_mut().enumerate() {
             if let (Some(mask), None) = (table.masks.first(), &options.access) {
                 return Err(invalid(format!(
                     "Column '{}': masked columns need an access-controlled file (spec 7.6.8): only its keys can be given a column masked",
                     mask.column
                 )));
             }
-            let given = std::mem::take(&mut table.masks);
-            let checked = crate::masks::table_masks(&mut table.columns, &mut table.column_groups, &given, &lock_ids);
-            table.masks = given;
+            let kept: Vec<&Json> = carried.masks.iter().filter(|mask| table_of(mask) == Some(at)).collect();
+            let checked = if kept.is_empty() {
+                let given = std::mem::take(&mut table.masks);
+                let checked = crate::masks::table_masks(&mut table.columns, &mut table.column_groups, &given, &lock_ids);
+                table.masks = given;
+                checked
+            } else {
+                crate::masks::kept_masks(&table.columns, &table.column_groups, &kept, &kept_ids)
+            };
             let checked = checked.map_err(|error| in_table(table, error))?;
             for mask in &checked.masks {
                 if masking
@@ -2961,8 +3039,15 @@ impl<W: Write> Writer<W> {
                         }
                     }
                 }
-                let edit_limits = edit_limits(&grants, options.package.as_ref().and_then(|package| package.edit.as_ref()), &tables, carried)?;
-                let locks = writer_locks(&options.locks, true)?;
+                let edit_limits = edit_limits(
+                    &grants,
+                    options.package.as_ref().and_then(|package| package.edit.as_ref()),
+                    &tables,
+                    &carried.limits,
+                )?;
+                let mut locks = writer_locks(&options.locks, true)?;
+                locks.extend(carried.locks);
+                locks.sort_by(|a, b| crate::files::text_order(&a.id, &b.id));
                 let masks = masking
                     .iter()
                     .enumerate()
@@ -3321,10 +3406,7 @@ impl<W: Write> Writer<W> {
         }
         let sha256 = crate::files::hex(&hash.finish());
         // A content is stored once for its bytes and its lock: the same bytes under another lock are another.
-        let slot = match &file.lock {
-            Some(lock) => format!("{sha256}/{lock}"),
-            None => sha256.clone(),
-        };
+        let slot = content_slot(&sha256, file.lock.as_deref());
         if let Some(id) = self.stored.by_hash.get(&slot) {
             entry.content = *id;
             self.stored.entries.push(entry);
@@ -4911,7 +4993,7 @@ mod tests {
         };
         let settings = Json::parse(settings);
         let out = std::fs::File::create(path).unwrap();
-        let mut writer = Writer::rewriting(out, vec![table], &WriteOptions::default(), settings, &HashSet::new()).unwrap();
+        let mut writer = Writer::rewriting(out, vec![table], &WriteOptions::default(), settings, Carried::default()).unwrap();
         let file = StoreFile {
             path: "big.bin".into(),
             ..StoreFile::default()
@@ -5778,5 +5860,50 @@ mod tests {
         }
         assert!(bundle.contains(&b64(&group_secrets[1])) && bundle.contains(&b64(&submission)) && bundle.contains(&b64(&za_secret)));
         assert!(!bundle.contains(&b64(&owner_secret)) && !bundle.contains("owner"));
+    }
+
+    /// What the owner directory of a damaged file says wrongly is refused when the file is written again: a masked column
+    /// of a table it does not have, and a stored file whose lock it does not list.
+    #[test]
+    fn what_is_carried_must_fit_the_file() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures");
+        let keys = Json::parse(&std::fs::read_to_string(path.join("keys.json")).unwrap()).unwrap();
+        let key = keys.get("key").and_then(Json::as_str).unwrap();
+        let options = WriteOptions {
+            key: Some(key.to_owned()),
+            access: Some(Access::default()),
+            ..WriteOptions::default()
+        };
+        let table = || WriteTable {
+            columns: vec![Column {
+                name: "id".into(),
+                column_type: Type::Int,
+                nullable: true,
+                description: None,
+                attributes: None,
+                item: None,
+                fields: Vec::new(),
+            }],
+            ..WriteTable::default()
+        };
+        for mask in ["{}", r#"{"table":1}"#, r#"{"table":-1}"#] {
+            let carried = Carried {
+                masks: vec![Json::parse(mask).unwrap()],
+                ..Carried::default()
+            };
+            let refused = Writer::rewriting(Vec::new(), vec![table()], &options, None, carried);
+            assert!(matches!(refused.map(|_| ()), Err(Error::Format(_))), "{mask}");
+        }
+        let reader = crate::Reader::open_path_with(path.join("js-locks-access.jzm"), &crate::OpenOptions::key(key)).unwrap();
+        let files = vec![crate::files::KeptFile {
+            path: "board/minutes.txt".into(),
+            media_type: "text/plain".into(),
+            groups: Vec::new(),
+        }];
+        let mut writer = Writer::rewriting(Vec::new(), vec![table()], &options, None, Carried::default()).unwrap();
+        match writer.keep_files(&reader, files, true) {
+            Err(Error::Format(message)) => assert!(message.contains("lock 'board'"), "{message}"),
+            other => panic!("{other:?}"),
+        }
     }
 }

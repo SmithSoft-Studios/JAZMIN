@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jazmin::{
     apply_changes, write_changes, Access, Applied, ApplyOptions, ChangedColumn, Changes, Column, ColumnGroup, ConflictKind, EditLimit, EditSettings, Error,
-    Grant, Granted, Json, OpenOptions, Package, Query, Reader, StoreFile, Type, Value, WriteOptions, Writer,
+    FileLock, Grant, Granted, Json, Mask, OpenOptions, Package, Query, Reader, StoreFile, Type, Value, WriteOptions, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -942,6 +942,91 @@ fn the_owner_applies_change_files_sent_with_an_access_key() {
         );
         assert_eq!(acks_of(&path)[1].1[2], text("isolation started"), "{writer}");
     }
+}
+
+/// A file with a lock and a masked column takes the changes of its keys too: the core writes it again, and the lock and
+/// the mask stay.
+#[test]
+fn a_file_with_locks_and_masked_columns_takes_changes() {
+    let folder = Folder::new();
+    let path = folder.0.join("cards.jzm");
+    let options = WriteOptions {
+        key: Some(access_key("key")),
+        package: Some(Package {
+            edit: Some(EditSettings {
+                key: vec!["id".into()],
+                columns: vec!["kind".into()],
+                add: Some(true),
+                ..EditSettings::default()
+            }),
+            ..Package::default()
+        }),
+        locks: vec![FileLock {
+            password: Some("open the cards".into()),
+            iterations: 1000,
+            ..FileLock::new("cards")
+        }],
+        access: Some(Access {
+            grants: vec![Grant {
+                key: access_key("bob"),
+                ..Grant::default()
+            }],
+            masks: vec![Mask {
+                rows: Json::parse(r#"{"kind": "secret"}"#),
+                ..Mask::new("card", "cards")
+            }],
+            ..Access::default()
+        }),
+        ..WriteOptions::default()
+    };
+    let columns = vec![
+        column("id", Type::Int, false),
+        column("card", Type::String, true),
+        column("kind", Type::String, true),
+    ];
+    let mut writer = Writer::new(std::fs::File::create(&path).unwrap(), columns, &options).unwrap();
+    for (id, kind) in [(1, "secret"), (2, "open"), (3, "open")] {
+        writer.write_row(vec![Value::Int(id), text(&format!("card {id}")), text(kind)]).unwrap();
+    }
+    let locked = StoreFile {
+        path: "terms.txt".into(),
+        lock: Some("cards".into()),
+        ..StoreFile::default()
+    };
+    writer.add_file(&locked, b"the terms").unwrap();
+    writer.finish().unwrap();
+
+    let bob = || Reader::open_path_with(&path, &OpenOptions::key(access_key("bob"))).unwrap();
+    let changes = Changes {
+        update: vec![named(&[("id", Value::Int(2)), ("kind", text("secret"))])],
+        ..Changes::default()
+    };
+    let made = write_changes(&bob(), &changes, None, None).unwrap();
+    let done = apply_changes(&path, &made, &owner_applies()).unwrap();
+    assert_eq!((done.updated, done.added, done.conflicts.len(), done.refused.len()), (1, 0, 0, 0));
+    // The row Bob marked secret is masked now, by the mask's rule.
+    let values = |reader: &Reader, column: &str| {
+        let query = Query {
+            select: Some(vec![column.into()]),
+            ..Query::default()
+        };
+        reader.table(None).unwrap().rows(&query).unwrap().rows.into_iter().flatten().collect::<Vec<_>>()
+    };
+    let reader = bob();
+    assert_eq!(values(&reader, "card_unmasked"), [Value::Null, Value::Null, text("card 3")]);
+    assert!(values_refused(&reader, "card"));
+    assert!(matches!(reader.read_file("terms.txt"), Err(Error::FileLocked(_))));
+    reader.unlock("cards", Some("open the cards"), None).unwrap();
+    assert_eq!(values(&reader, "card"), [text("card 1"), text("card 2"), Value::Null]);
+    assert_eq!(reader.read_file("terms.txt").unwrap(), b"the terms");
+}
+
+fn values_refused(reader: &Reader, column: &str) -> bool {
+    let query = Query {
+        select: Some(vec![column.into()]),
+        ..Query::default()
+    };
+    reader.table(None).unwrap().rows(&query).is_err()
 }
 
 // ---- limits per key, written by the core (spec 7.9.1) ----
