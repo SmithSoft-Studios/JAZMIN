@@ -627,6 +627,39 @@ for (const writer of ['js', 'dotnet', 'rust']) {
   });
 }
 
+// edit-limits/rust-edit-limits-granted.jzm: js-edit-limits.jzm after an append by the Rust core (rust/jazmin/tests/append.rs)
+// that grants erin a ward with a limit, and carol a second ward, with the limit she had. This library makes the same append,
+// and each key is told the same in both.
+test('interop: rust-edit-limits-granted.jzm grants what this library\'s own append grants', () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-granted-'));
+  const [mine, made] = ['mine.jzm', 'made.jzm'].map((name) => path.join(folder, name));
+  fs.copyFileSync(path.join(limitsDir, 'js-edit-limits.jzm'), mine);
+  fs.copyFileSync(path.join(limitsDir, 'rust-edit-limits-granted.jzm'), made);
+  const key = keys.key;
+  append(mine, {
+    key,
+    grant: [
+      { key: keys.erin, rows: ['W2'], label: 'Ward 2', edit: { columns: ['ackAction'], add: false, delete: false } },
+      { key: keys.carol, rows: ['W1', 'W2'], label: 'Read only' },
+    ],
+  });
+  const seen = (file, name) => {
+    const r = open(file, { key: keys[name], accessState: false });
+    const { keyId: _, ...access } = r.access;
+    const all = { access, edit: r.edit, rows: [...r.rows()], features: r.writerFeatures, package: r.package };
+    if (name === 'key') assert.equal(r.verify().checkedBy, 'signature');
+    r.close();
+    return all;
+  };
+  for (const name of ['key', 'bob', 'sally', 'carol', 'erin']) assert.deepEqual(seen(made, name), seen(mine, name), name);
+  // And this library grants more of the Rust core's file.
+  append(made, { key, grant: [{ key: keys.erin, rows: '*', label: 'Ward 2' }] });
+  const erin = seen(made, 'erin');
+  assert.equal(erin.rows.length, 3);
+  assert.deepEqual(erin.access.edit, { columns: ['ackAction'], add: false, delete: false });
+  fs.rmSync(folder, { recursive: true, force: true });
+});
+
 // A change file the Rust core made with bob's access key, sealed with his submission key (spec 7.8): applied by the owner.
 test('interop: rust-edit-limits-sent.jzm, bob\'s changes made by the Rust core, applies to js-edit-limits.jzm', () => {
   const copy = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-edit-limits-')), 'acks.jzm');

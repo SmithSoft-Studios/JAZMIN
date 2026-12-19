@@ -2989,8 +2989,13 @@ fn each_file(
 /// `add_files` stores files, each a dict as `write` takes them in `files`; one whose path is stored already takes its
 /// place, and bytes the file has already are not stored again. `remove_files` are the paths of stored files to remove:
 /// their bytes stay in the file until it is written again whole (`update`).
+///
+/// `grants`, in a file shared with access keys, grants keys access or more of it, each a dict as `write` takes them in
+/// `access`, in place of the key's old grant; a key keeps its limit unless `edit` gives one, and an online key its
+/// unlock token. A grant that opens less than before, or with another token, is refused: the file keeps its secrets, so
+/// narrowing a grant, or revoking a key or a token, takes `update`.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, columns=None, add_files=None, remove_files=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, columns=None, add_files=None, remove_files=None, grants=None))]
 #[allow(clippy::too_many_arguments)]
 fn append<'py>(
     py: Python<'py>,
@@ -3010,6 +3015,7 @@ fn append<'py>(
     columns: Option<&Bound<'py, PyAny>>,
     add_files: Option<&Bound<'py, PyAny>>,
     remove_files: Option<&Bound<'py, PyAny>>,
+    grants: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let path: PathBuf = file
         .extract()
@@ -3047,6 +3053,7 @@ fn append<'py>(
         Some(given) => names_of(given, &|| PyTypeError::new_err("remove_files is a list of the paths of stored files"))?,
         None => Vec::new(),
     };
+    let grants = grants.filter(|grants| !grants.is_none()).map_or_else(|| Ok(Vec::new()), grants_of)?;
     // The lock is taken and the file opened once; the rows are turned into values with its columns in between.
     let opened = py.detach(|| core::Appending::open(&path, key.as_deref(), password.as_deref())).map_err(raise)?;
     let values = Values::new(py)?;
@@ -3065,6 +3072,7 @@ fn append<'py>(
         columns,
         add_files: files,
         remove_files,
+        grants,
         metadata,
         codec,
         level,

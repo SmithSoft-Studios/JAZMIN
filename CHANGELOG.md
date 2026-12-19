@@ -6,6 +6,13 @@ its releases are under "Python package" headings.
 
 ## Unreleased
 
+### Security
+- **An append keeps an online key's unlock token** (JavaScript and .NET, TASKS H-58). When `append` granted an online
+  key again, the key got another token and the old one looked cancelled, but an append keeps the file's secrets: whoever
+  had the key and the old token could still get at data added later, with modified software. The token now stays, and
+  only `update` with a new grant replaces it. **If you cancelled a token with `append`, run `compact` or `update` on
+  the file once.** No change to the file format; the spec (11.2) says it now.
+
 ### Python package
 - **`jazmin.update` updates files shared with access keys** (#337, TASKS H-48; the Rust core's `update` too): the
   owner changes rows and metadata, and with `grants=` and `revoke=` who may open the file. Keys not named keep what
@@ -31,6 +38,11 @@ its releases are under "Python package" headings.
   `add_files=` and `remove_files=`, as the JavaScript library's `append` does. The files that stay are not written
   again, and bytes the file has already are not stored twice; locks, actions, settings and saved shapes stay. In a
   shared file each key sees the files of its groups, also of a group the file did not have. No change to the file format.
+- **`jazmin.append` grants keys access to a shared file** (#337, TASKS H-49; the Rust core's `append` too) with
+  `grants=`, as the JavaScript library's `append` does: new keys, and more for keys that had a grant, without writing the
+  file again. A grant that opens less than before is refused, as the key could still read the file with what it has:
+  use `jazmin.update`. So is another unlock token for an online key, which keeps the one it has when none is given. No
+  change to the file format.
 - **`jazmin.apply_changes` takes changes in the middle of a sorted table** (TASKS H-50), by writing the document again;
   it refused them.
 

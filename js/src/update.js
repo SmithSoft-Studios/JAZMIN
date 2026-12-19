@@ -735,19 +735,22 @@ export function accessFor(owner, grant, revoke) {
  * Grants an append may make. An append keeps the file's secrets, so a key keeps whatever it could already open: new
  * grants and wider ones are fine, but narrowing an existing grant (fewer rows, columns or files, a new or earlier
  * expiry, offline to online) needs update() or compact(), which re-lock the file with fresh secrets.
+ *
+ * Returns the grants to write: an online key keeps its unlock token. With another, the old token would still open the
+ * version before this one, and so the secrets that read the new data (spec 11.2): only update() replaces it.
  */
 export function checkAppendGrants(existing, grants, now) {
-  if (!grants.length) return;
+  if (!grants.length) return grants;
   const before = new Map(existing.map((g) => [(g.accessKey ?? JazminAccessKey.parse(g.key)).id, g]));
   const list = (v) => (v === undefined || v === '*' ? '*' : Array.isArray(v) ? v.map(String) : null);
   const covers = (wider, narrower) => wider === '*' || (narrower !== '*' && narrower.every((x) => wider.includes(x)));
-  for (const g of grants) {
+  return [...grants].map((g) => {
     const key = parseAnyKey(g?.key);
     const old = before.get(key?.id);
     const rows = list(g.rows);
     const columns = list(g.columns);
     const files = g.files === undefined ? [] : list(g.files);
-    if (!old || !rows || !columns || !files) continue; // new grants, and malformed ones (reported when written)
+    if (!old || !rows || !columns || !files) return g; // new grants, and malformed ones (reported when written)
     const expires = grantExpiry(g, toMs(now));
     const oldExpires = old.expires === undefined ? undefined : Date.parse(old.expires);
     const narrower = !covers(rows, list(old.rows)) || !covers(columns, list(old.columns))
@@ -757,7 +760,12 @@ export function checkAppendGrants(existing, grants, now) {
     if (narrower) {
       throw new JazminValidationError(`The grant for ${key.id} is narrower than before. An append keeps the file's secrets, so that key could still read new data: use update() or compact(), which re-lock the file`);
     }
-  }
+    if (g.mode !== 'online' || !old.share) return g;
+    if (g.share && !Buffer.from(g.share, 'base64').equals(Buffer.from(old.share, 'base64'))) {
+      throw new JazminValidationError(`The grant for ${key.id} has another unlock token. An append keeps the file's secrets, so the old token could still lead to new data: use update(), which re-locks the file`);
+    }
+    return { ...g, share: old.share };
+  });
 }
 
 const KEEP_REST = Symbol('grantAccess: keep what is not given');

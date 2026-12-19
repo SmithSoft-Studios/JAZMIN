@@ -278,6 +278,11 @@ with tempfile.TemporaryDirectory() as folder:
                   add_files=[{"path": "notice.txt", "content": "Paid on Friday"}])
     with jazmin.open(Path(folder) / "shared.jzm", key=thandi) as hers:
         print("   shared files now: Thandi's key sees", [f["path"] for f in hers.files], "and reads", hers.read_file("notice.txt"))
+    # A key can be granted more by an append, or a new key granted some; less only by an update, which makes new secrets.
+    lindiwe = jazmin.generate_access_key(owner)
+    jazmin.append(Path(folder) / "shared.jzm", key=owner, grants=[{"key": lindiwe, "rows": "*", "label": "Lindiwe"}])
+    with jazmin.open(Path(folder) / "shared.jzm", key=lindiwe) as hers:
+        print("   shared, granted by an append: Lindiwe's new key reads", len(list(hers)), "rows")
     # An update of a shared file may also change who opens it: here Sipho's key is granted, and Thandi's revoked, which
     # then opens nothing of the new version.
     team = Path(folder) / "team.jzm"
