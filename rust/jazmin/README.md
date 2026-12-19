@@ -635,7 +635,8 @@ let done = update("people.jzm", &Update { tables: vec![("people".into(), changes
   filter matches deleted; and columns set in the rows another filter matches. Keys compare as filters do: -0 is
   0, decimals by value. A table named nowhere is copied as it is. `metadata` is merged into the file's.
 - In a sorted table, the rows given are merged in at their place in the order, after the rows equal to them, and
-  so are rows whose sort columns `set` changes (at most 25,000 of them).
+  so are rows whose sort columns `set` changes. `sorted_by` gives a table a new order; a large one is sorted through
+  encrypted temporary files.
 - Indexes, the sort order, column descriptions and the metadata carry over. A file with a key or a password is
   opened with it and written again with it; a password keeps the file's rounds.
 - The new version is written beside the file, flushed to disk, and only then takes its place; on Windows a file

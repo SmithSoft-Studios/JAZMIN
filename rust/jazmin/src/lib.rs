@@ -52,6 +52,7 @@ mod publisher;
 mod reader;
 mod section;
 mod shape;
+mod sort_rows;
 mod source;
 mod unicode_tables;
 mod update;

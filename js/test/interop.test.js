@@ -887,6 +887,34 @@ test('interop: updates/rust-updated-columns.jzm has the fields, the index and th
   }
 });
 
+// updates/rust-updated-order.jzm: js-plain.jzm put in a new order by the Rust core, with rows inserted, upserted, set and
+// deleted (rust/jazmin/tests/update.rs). This library's own update gives the same rows in the same places.
+test('interop: updates/rust-updated-order.jzm has the order this library\'s own update gives', () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-update-'));
+  try {
+    const ours = path.join(work, 'plain.jzm');
+    fs.copyFileSync(path.join(dir, 'js-plain.jzm'), ours);
+    update(ours, {
+      sortedBy: [{ column: 'name', nocase: true, natural: true }],
+      insert: [{ id: 1000, name: 'person 2 ndlovu' }, { id: 1001, name: 'Émile' }, { id: 1002, name: 'emile' }],
+      upsert: [{ id: 7, name: 'PERSON 10' }, { id: 1003, name: 'person 9' }], keyColumns: ['id'],
+      set: { name: 'Person 2 NDLOVU' }, where: { id: { gte: 490 } }, delete: { country: 'NA' },
+    });
+    const seen = (file) => {
+      const reader = open(file);
+      try {
+        reader.verify();
+        return { sort: reader.sort, sortedBy: reader.sortedBy, indexes: reader.indexes, rows: [...reader.rows()] };
+      } finally {
+        reader.close();
+      }
+    };
+    assert.deepEqual(seen(path.join(dir, 'updates/rust-updated-order.jzm')), seen(ours));
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
 // rust-update-tables.jzm is js-tables.jzm updated by the Rust core with update-changes.json (rust/jazmin/tests/update.rs,
 // spec 11.1): this library makes the same update of its own copy, and the two files hold the same tables.
 test('interop: rust-update-tables.jzm is the update this library makes of js-tables.jzm', (t) => {

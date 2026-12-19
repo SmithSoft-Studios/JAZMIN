@@ -6597,7 +6597,12 @@ done = jazmin.update("people.jzm",
 - Also since the next version after 0.4.0, `indexes={"name": ["sorted", "trigram"], "note": None}` gives the indexes a
   column has afterwards (None or `[]` for none; columns not named keep theirs), and `columns=` gives lists and objects
   new fields, as `jazmin.append` takes them (section 27.9). Both may be given for other tables too, in `tables=`.
-- Not yet: changes to locks, masks, tables or the sort order. Use the JavaScript or .NET library for those.
+- Also since the next version after 0.4.0, `sorted_by=["country", {"column": "name", "nocase": True}]` puts every row in a
+  new order (`[]` for none), as `jazmin.write` takes it. Rows equal in it keep the order they had. Up to 25,000 rows, or
+  about 32 MB of them, are sorted in memory; a larger table goes through temporary files in the system's temp folder,
+  each encrypted with a key made for it and never kept, and deleted afterwards. The old first sort column gets a sorted
+  index, unless `indexes` names it.
+- Not yet: changes to locks, masks or tables. Use the JavaScript or .NET library for those.
 
 ### 27.9 Appending to a file
 

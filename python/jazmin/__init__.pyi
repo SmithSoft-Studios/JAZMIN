@@ -453,6 +453,7 @@ def update(
     remove_shapes: Optional[Iterable[str]] = None,
     indexes: Optional[dict[str, Union[str, Iterable[str], None]]] = None,
     columns: Optional[Iterable[_Column]] = None,
+    sorted_by: Optional[Iterable[Union[str, dict[str, Any]]]] = None,
 ) -> _UpdateResult:
     """Changes the rows and metadata of a file and writes it again in its place (spec 11.1), and gives what was
     done: `row_count`, `inserted`, `updated` and `deleted` of its first table, and with `tables` a dict of the
@@ -482,7 +483,8 @@ def update(
 
     `indexes` is a dict of the indexes a column has afterwards: `'sorted'`, `'trigram'`, a list of both, or None for
     none; columns not named keep theirs. `columns` gives lists and objects new fields (spec 5.4), as `append` takes
-    them. Not yet: changes to locks, masks, tables or the sort order."""
+    them. `sorted_by` puts the rows in a new order, as `write` takes it, with `[]` for none: a large table is sorted
+    through temporary files, encrypted. Not yet: changes to locks, masks or tables."""
 
 class _PublisherIdentity(TypedDict):
     name: Optional[str]

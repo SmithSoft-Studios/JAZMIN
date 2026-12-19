@@ -21,7 +21,7 @@ const LIST_KEYS: [&str; 6] = ["$rows", "$filter", "$groupBy", "$sort", "$limit",
 const ONE_KEYS: [&str; 4] = ["$from", "$on", "$one", "$filter"];
 
 /// The types with an order (spec 5.2): what a list groups and sorts by, what links pair, what `$min` and `$max` take.
-fn ordered(column_type: Type) -> bool {
+pub(crate) fn ordered(column_type: Type) -> bool {
     matches!(
         column_type,
         Type::Bool | Type::Int | Type::Float | Type::String | Type::DateTime | Type::Decimal

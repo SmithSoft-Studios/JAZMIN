@@ -271,6 +271,33 @@ class Refused(Folder):
         for error, why, change in terms:
             self.assert_refused(error, why, path, **change)
 
+    def test_the_sort_order_changes(self):
+        path = self.copy("js-tables.jzm")
+        with jazmin.open(path) as reader:
+            names = {row["id"]: row["name"] for row in reader}
+        jazmin.update(path, sorted_by=["country", "id"], tables={"countries": {"sorted_by": []}})
+        with jazmin.open(path) as reader:
+            reader.verify()
+            self.assertEqual(reader.sorted_by, ["country", "id"])
+            keys = [(row["country"] or "", row["id"]) for row in reader]
+            self.assertEqual(keys, sorted(keys))
+            self.assertEqual({row["id"]: row["name"] for row in reader}, names)
+        order = [{"column": "name", "nocase": True, "natural": True}]
+        jazmin.update(path, sorted_by=order, insert=[{"id": 9000, "name": "AARDVARK"}])
+        with jazmin.open(path) as reader:
+            self.assertEqual([key["column"] for key in reader.sort], ["name"])
+            first = next(row for row in reader if row["name"] is not None)
+            self.assertEqual(first["id"], 9000)
+        # None keeps it, and [] takes it away.
+        jazmin.update(path, sorted_by=None)
+        with jazmin.open(path) as reader:
+            self.assertEqual(len(reader.sort), 1)
+        jazmin.update(path, sorted_by=[])
+        with jazmin.open(path) as reader:
+            self.assertEqual((reader.sort, reader.sorted_by), ([], []))
+        self.assert_refused(jazmin.JazminValidationError, "sorted_by: unknown column 'age'", path, sorted_by=["age"])
+        self.assert_refused(TypeError, "sorted_by is a list", path, sorted_by="id")
+
     def test_stored_files_settings_and_shapes_change(self):
         path = self.folder / "report.jzm"
         with jazmin.Writer(path, [{"name": "id", "type": "int"}], package={"entry": "index.html", "title": "Old"},
