@@ -955,7 +955,7 @@ fn a_file_with_locks_and_masked_columns_takes_changes() {
         package: Some(Package {
             edit: Some(EditSettings {
                 key: vec!["id".into()],
-                columns: vec!["kind".into()],
+                columns: vec!["kind".into(), "card".into()],
                 add: Some(true),
                 ..EditSettings::default()
             }),
@@ -1019,6 +1019,16 @@ fn a_file_with_locks_and_masked_columns_takes_changes() {
     reader.unlock("cards", Some("open the cards"), None).unwrap();
     assert_eq!(values(&reader, "card"), [text("card 1"), text("card 2"), Value::Null]);
     assert_eq!(reader.read_file("terms.txt").unwrap(), b"the terms");
+
+    // With the lock open Bob empties a card that is not masked: no old value stays.
+    let emptied = Changes {
+        update: vec![named(&[("id", Value::Int(3)), ("card", Value::Null)])],
+        ..Changes::default()
+    };
+    let made = write_changes(&reader, &emptied, None, None).unwrap();
+    drop(reader);
+    assert_eq!(apply_changes(&path, &made, &owner_applies()).unwrap().updated, 1);
+    assert_eq!(values(&bob(), "card_unmasked"), [Value::Null, Value::Null, Value::Null]);
 }
 
 fn values_refused(reader: &Reader, column: &str) -> bool {

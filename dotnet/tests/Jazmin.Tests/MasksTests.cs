@@ -235,8 +235,155 @@ public class MasksTests
         }
         Assert.Equal(("5.00", null), Written(2, "5.00", null)); // matches: masked
         Assert.Equal((null, "5.00"), Written(1, "5.00", null)); // doesn't: unmasked
-        Assert.Equal((null, "5.00"), Written(2, null, "5.00")); // only an unmasked value (one the file has): kept
+        Assert.Equal(("5.00", null), Written(2, null, "5.00")); // only an unmasked value, in a row that matches: masked
+        Assert.Equal((null, "5.00"), Written(1, null, "5.00")); // in a row that doesn't: kept
         Assert.Equal(("5.00", null), Written(2, "5.00", "old")); // a masked value wins
+    }
+
+    [Fact]
+    public void A_rows_filter_sees_the_whole_row_the_masked_column_itself_and_the_other_masked_columns()
+    {
+        JazminColumn Pay(string name, JazminFilter? rows = null) => new(name, JazminType.Int) { Mask = new JazminMask("a") { Rows = rows ?? JazminFilter.Gte("pay", 100L) } };
+        var (columns, masks, _) = Masks.ForTable([Pay("pay"), Pay("bonus")], []);
+        Assert.Equal(["pay", "bonus", "pay_unmasked", "bonus_unmasked"], columns.Select(c => c.Name));
+        object?[] Written(RowMasker masker, params object?[] row) => [.. masker.Apply(row)];
+        var all = new RowMasker(masks, columns, null);
+        Assert.Equal([200L, 7L, null, null], Written(all, 200L, 7L, null, null));
+        Assert.Equal([200L, 7L, null, null], Written(all, null, null, 200L, 7L));
+        Assert.Equal([null, null, 50L, 7L], Written(all, 50L, 7L, null, null));
+        Assert.Equal([null, null, 50L, 7L], Written(all, null, null, 50L, 7L));
+        // With no filter (another writer's mask), which rows are masked isn't known: a value that isn't stays.
+        var noFilter = new RowMasker(masks.Select(m => m with { Rows = null }).ToList(), columns, null);
+        Assert.Equal([null, 5L, 200L, null], Written(noFilter, null, 5L, 200L, 7L));
+        // The first mask moves a value the second one's filter names: it is matched before the move.
+        var (_, lowMasks, _) = Masks.ForTable([Pay("pay"), Pay("bonus", JazminFilter.Lt("pay", 100L))], []);
+        var low = new RowMasker(lowMasks, columns, null);
+        Assert.Equal([null, 7L, 50L, null], Written(low, 50L, 7L, null, null));
+    }
+
+    // Cards masked in the rows marked secret, as js/test/masks.test.js and rust/jazmin/tests/update.rs have them.
+    private static (JazminKey Owner, JazminAccessKey Bob, string Path) WriteCards(bool sorted = false)
+    {
+        var owner = JazminKey.Generate();
+        var bob = owner.CreateAccessKey();
+        var path = System.IO.Path.Combine(Directory.CreateTempSubdirectory("jazmin-cards-").FullName, "cards.jzm");
+        JazminColumn[] columns =
+        [
+            new("id", JazminType.Int),
+            new("card", JazminType.String) { Mask = new JazminMask("cards") { Show = JazminMaskShow.LastOf(2), Rows = JazminFilter.Eq("kind", "secret") } },
+            new("kind", JazminType.String),
+        ];
+        File.WriteAllBytes(path, Write(columns, [Card(1, "x1111", "secret"), Card(2, "x2222", "open")], new JazminWriteOptions
+        {
+            Key = owner,
+            Access = new JazminAccessOptions { Grants = [new JazminGrant(bob)] },
+            Locks = new Dictionary<string, JazminLockOptions?> { ["cards"] = new() { Password = "pw", Iterations = Iterations } },
+            SortedBy = sorted ? ["id"] : null,
+            Package = new JazminPackage { Edit = new JazminEditSettings { Key = ["id"], Columns = ["card", "kind"], Add = true } },
+        }));
+        return (owner, bob, path);
+    }
+
+    private static Dictionary<string, object?> Card(long id, string? card, string kind, string? unmasked = null)
+    {
+        var row = new Dictionary<string, object?> { ["id"] = id, ["card"] = card, ["kind"] = kind };
+        if (unmasked is not null) row["card_unmasked"] = unmasked;
+        return row;
+    }
+
+    private static string CardAsStored(string path, JazminKey owner, long id)
+    {
+        using var reader = JazminReader.Open(File.ReadAllBytes(path), new JazminReadOptions { Key = owner });
+        var row = reader.Rows().Single(r => (long)r["id"]! == id);
+        return string.Join(" ", new[] { "card", "card_shown", "card_unmasked" }.Select(c => row[c] ?? "-"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_update_masks_a_changed_row_by_the_masks_rows_and_an_empty_value_leaves_no_old_one(bool sorted)
+    {
+        JazminUpdate Set(long id, params (string Column, object? Value)[] values) =>
+            new() { Set = values.ToDictionary(v => v.Column, v => v.Value), Where = JazminFilter.Eq("id", id) };
+        foreach (var (what, update, id, expected) in new (string, JazminUpdate, long, string)[]
+        {
+            ("a masked value", Set(1, ("card", "y3333")), 1, "y3333 ••••33 -"),
+            ("a value not masked", Set(2, ("card", "y3333")), 2, "- - y3333"),
+            ("no value, masked", Set(1, ("card", null)), 1, "- - -"),
+            ("no value, not masked", Set(2, ("card", null)), 2, "- - -"),
+            ("now masked", Set(2, ("kind", "secret")), 2, "x2222 ••••22 -"),
+            ("no longer masked", Set(1, ("kind", "open")), 1, "- - x1111"),
+            ("a new value, now masked", Set(2, ("kind", "secret"), ("card", "y3333")), 2, "y3333 ••••33 -"),
+            ("moved and masked", Set(2, ("id", 8L), ("kind", "secret")), 8, "x2222 ••••22 -"),
+            ("moved and emptied", Set(2, ("id", 8L), ("card", null)), 8, "- - -"),
+            ("added in the other column", new JazminUpdate { Insert = [Card(3, null, "secret", "z4444")] }, 3, "z4444 ••••44 -"),
+            ("given again, now masked", new JazminUpdate { Upsert = [Card(2, null, "secret", "x2222")], KeyColumns = ["id"] }, 2, "x2222 ••••22 -"),
+        })
+        {
+            var (owner, _, path) = WriteCards(sorted);
+            update.Key = owner;
+            JazminFile.Update(path, update);
+            Assert.True(expected == CardAsStored(path, owner, id), $"{what}: {CardAsStored(path, owner, id)}");
+        }
+        // Emptied with a new mask, which shows nothing.
+        var again = WriteCards(sorted);
+        var emptied = Set(2, ("card", null));
+        emptied.Key = again.Owner;
+        emptied.Masks = new Dictionary<string, JazminMask?> { ["card"] = new JazminMask("cards") { Rows = JazminFilter.Eq("kind", "secret") } };
+        JazminFile.Update(again.Path, emptied);
+        using var reader = JazminReader.Open(File.ReadAllBytes(again.Path), new JazminReadOptions { Key = again.Owner });
+        var row = reader.Rows().Single(r => (long)r["id"]! == 2);
+        Assert.Null(row["card"]);
+        Assert.Null(row["card_unmasked"]);
+    }
+
+    [Fact]
+    public void An_append_and_a_change_file_mask_rows_by_the_masks_rows_too()
+    {
+        var (owner, bob, path) = WriteCards();
+        JazminFile.Append(path, new JazminAppend { Key = owner, Upsert = [Card(2, null, "secret", "x2222")], KeyColumns = ["id"] });
+        Assert.Equal("x2222 ••••22 -", CardAsStored(path, owner, 2));
+        void Send(string column, object? value)
+        {
+            byte[] change;
+            using (var reader = AsKey(path, bob))
+            {
+                reader.Unlock("cards", password: "pw");
+                change = JazminFile.WriteChanges(reader, new JazminChanges { Update = [new Dictionary<string, object?> { ["id"] = 2L, [column] = value }] });
+            }
+            var done = JazminFile.ApplyChanges(path, change, new JazminApplyChangesOptions { Key = owner });
+            Assert.Equal((1L, 0, 0), (done.Updated, done.Conflicts.Count, done.Refused.Count));
+        }
+        Send("kind", "open");
+        Assert.Equal("- - x2222", CardAsStored(path, owner, 2));
+        Send("kind", "secret");
+        Assert.Equal("x2222 ••••22 -", CardAsStored(path, owner, 2));
+        Send("kind", "open");
+        Send("card", null);
+        Assert.Equal("- - -", CardAsStored(path, owner, 2));
+    }
+
+    [Fact]
+    public void A_column_masked_in_some_rows_only_does_not_identify_a_row()
+    {
+        var (owner, _, path) = WriteCards();
+        var before = File.ReadAllBytes(path);
+        foreach (var name in new[] { "card", "card_unmasked" })
+        {
+            var updated = Assert.Throws<JazminValidationException>(() => JazminFile.Update(path, new JazminUpdate { Key = owner, Upsert = [Card(9, "x2222", "open")], KeyColumns = [name] }));
+            Assert.Contains("masked in some rows only", updated.Message);
+            var appended = Assert.Throws<JazminValidationException>(() => JazminFile.Append(path, new JazminAppend { Key = owner, Upsert = [Card(9, "x2222", "open")], KeyColumns = [name] }));
+            Assert.Contains("masked in some rows only", appended.Message);
+        }
+        Assert.Equal(before, File.ReadAllBytes(path));
+        // Unmasked in the same update, it does, and filters find its values.
+        JazminFile.Update(path, new JazminUpdate
+        {
+            Key = owner, Upsert = [Card(9, "x2222", "open")], KeyColumns = ["card"], Delete = JazminFilter.Eq("card", "x1111"),
+            Masks = new Dictionary<string, JazminMask?> { ["card"] = null },
+        });
+        using var reader = JazminReader.Open(File.ReadAllBytes(path), new JazminReadOptions { Key = owner });
+        Assert.Equal([(9L, "x2222")], reader.Rows().Select(r => ((long)r["id"]!, (string?)r["card"])));
     }
 
     [Fact]

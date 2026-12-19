@@ -258,26 +258,43 @@ export function maskedView(reader, select, reveal = true) {
 }
 
 /**
- * A row's mask work, for the writer: the shown values made, and in tables that mask some rows, each row's value in the
- * masked or the unmasked column: it stays masked when the row matches `rows`, else it moves to the unmasked column. A
- * row with only an unmasked value (one the file has) keeps it. The .NET library does the same.
+ * The columns of a table masked in some rows only (spec 7.6.8), as { column, unmasked }: a value is in one of the two.
+ * `reader`: the owner's. `changed`: an update's masks, by column; those columns are folded back, and not listed.
+ */
+export const partlyMasked = (reader, changed) => reader.masked.filter((m) => m.unmasked && !(changed && Object.hasOwn(changed, m.column)));
+
+/** Key columns name no column masked in some rows only: rows would be missed, as their value may be in the other one. */
+export function checkKeyColumns(masks, keyColumns) {
+  for (const name of keyColumns ?? []) {
+    const mask = masks.find((m) => m.column === name || m.unmasked === name);
+    if (mask) throw new JazminValidationError(`keyColumns: '${name}' does not identify a row: '${mask.column}' is masked in some rows only, and its values are in two columns`);
+  }
+}
+
+/**
+ * A row's mask work, for the writer: in tables that mask some rows, each row's value in the masked or the unmasked
+ * column, whichever it came in: masked when the row, with every value in its own column, matches `rows`, else unmasked.
+ * A row with a value in both keeps the masked one. Then the shown values are made. The .NET library and the Rust core do
+ * the same.
  */
 export function rowMasker(masks, columns) {
-  const work = masks.map((m) => ({ ...m, matches: m.rows !== undefined ? compileFilter(m.rows, columns) : () => true }));
+  const partly = masks.filter((m) => m.unmasked).map((m) => ({ ...m, matches: m.rows !== undefined ? compileFilter(m.rows, columns) : null, open: false }));
+  const made = masks.filter((m) => m.shown && m.show.kind !== 'column');
   return (row) => {
-    let out = row;
-    for (const m of work) {
-      if (out === row) out = { ...row };
-      const value = row[m.column];
-      if (m.unmasked && value !== null && value !== undefined) {
-        if (m.matches(row)) out[m.unmasked] = null;
-        else {
-          out[m.unmasked] = value;
-          out[m.column] = null;
-        }
-      }
-      if (m.shown && m.show.kind !== 'column') out[m.shown] = shownText(m.show, out[m.column]);
+    const out = { ...row };
+    for (const m of partly) {
+      // Without `rows` (another writer's mask) which rows are masked isn't known: a value that is unmasked stays.
+      if (m.matches && (out[m.column] ?? null) === null) out[m.column] = out[m.unmasked] ?? null;
+      if (m.matches || (out[m.column] ?? null) !== null) out[m.unmasked] = null;
     }
+    // Every filter sees the whole row, before any value moves: it may name a masked column.
+    for (const m of partly) m.open = m.matches !== null && !m.matches(out);
+    for (const m of partly) {
+      if (!m.open) continue;
+      out[m.unmasked] = out[m.column];
+      out[m.column] = null;
+    }
+    for (const m of made) out[m.shown] = shownText(m.show, out[m.column]);
     return out;
   };
 }

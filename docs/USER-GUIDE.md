@@ -2529,7 +2529,12 @@ column.
   `<column>_unmasked`, which the keys granted the masked column see. Viewers show
   the two as one column. A filter on one doesn't see the other's values. Each
   time a row is written (new, or rewritten by an update) its value goes where
-  `rows` says, so a row changed to no longer match is unmasked.
+  `rows` says, whichever of the two columns it was in: a row changed to match
+  is masked, and one changed to no longer match is unmasked. Setting the
+  masked column to null empties both. Such a column can't be one of
+  `keyColumns`, as its values are in two columns. (Releases up to 1.8.5 left
+  the value unmasked when a change to another column made the row match. Write
+  such a file again, with `update` or `compact`, to mask it.)
 - **Grants:** a masked column is in a column group of its own, `mask.<column>`.
   A grant of every column (`columns: '*'`) includes it, masked; a grant that
   lists groups gets it only if it lists that group. Its shown and unmasked
