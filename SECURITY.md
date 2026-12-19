@@ -30,6 +30,14 @@ it, and credit you in the release notes unless you prefer not to be named.
 
 ## Keep your runtime patched
 
+**Node.js 26: use 26.15.1 or later.** CVE-2026-143945 (December 2026, rated critical) is a flaw in `JSON.parse` in
+Node.js 26.0.0 to 26.15.0: certain malformed, deeply nested JSON corrupts the process's memory. JAZMIN reads a file's
+JSON text (`json` columns, metadata, settings) with `JSON.parse`, so a file from someone else could carry such text.
+The library cannot work round it, and it does not refuse to run: `engines` names the fixed release, so npm warns on
+an older one. Node.js 22 and 24 are not affected, and neither are the .NET library and the Python package, which do
+not use Node.js. Source:
+[Node.js](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability).
+
 JAZMIN decompresses with the Brotli and deflate decoders built into Node.js and .NET. CVE-2026-111497 (October 2026,
 an out-of-bounds write in the Brotli decoder, rated critical) is fixed in these runtimes:
 

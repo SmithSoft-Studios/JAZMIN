@@ -651,7 +651,8 @@ export class JazminReader {
         }
         const master = password ? deriveFromPassword(password, this.#salt, iterations) : parsedKey.bytes;
         this.#keys = new KeySchedule(master, this.#salt);
-      } else if (key || password) {
+      } else if (key || password || key === '' || password === '') {
+        // An empty key or password was still given: the caller believes the file is protected (spec 7.5).
         throw new JazminKeyError('A key was supplied but the file is not encrypted');
       }
       this.#refuseBrotli(headerSection, 'header');
@@ -875,6 +876,14 @@ export class JazminReader {
       }
       return { name: g.name, cols: visible ? defs.map((c) => c.position).sort((a, b) => a - b) : [], visible };
     });
+    // Spec 6.2: column names are unique. A damaged catalog that repeats one would give one column's values as the
+    // other's.
+    const names = new Set();
+    for (const c of this.#columns) {
+      if (c.hidden) continue;
+      if (names.has(c.name)) throw new JazminFormatError(`Catalog: two columns are named '${c.name}'`);
+      names.add(c.name);
+    }
     this.#types = this.#columns.map((c) => c.type);
     // What the chunk decoder needs per column: the type, or a list's or object's definition.
     this.#streamTypes = this.#columns.map((c) => (c.type === 'list' || c.type === 'object' ? c : c.type));

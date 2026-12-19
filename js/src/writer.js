@@ -331,6 +331,10 @@ export class JazminWriter {
       throw new JazminValidationError('metadata must be a plain object');
     }
     if (key && password) throw new JazminValidationError('Supply either key or password, not both');
+    // An empty password is not "no password": the caller believes the file is protected.
+    if (password !== undefined && password !== null && (typeof password !== 'string' || password.length === 0)) {
+      throw new JazminValidationError('password must be a non-empty string');
+    }
     if (password && (!Number.isInteger(kdfIterations) || kdfIterations < MIN_KDF_ITERATIONS || kdfIterations > MAX_KDF_ITERATIONS)) {
       throw new JazminValidationError(`kdfIterations must be from ${MIN_KDF_ITERATIONS} to ${MAX_KDF_ITERATIONS}`);
     }

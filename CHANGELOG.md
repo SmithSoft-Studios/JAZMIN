@@ -3,6 +3,22 @@
 Both libraries share a version number. File format versions are listed separately and
 are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
 
+## 1.7.8 - 2026-12-19 (file format 1.0)
+A security patch for 1.7: four fixes that are also in 1.8.5.
+
+- **JavaScript: Node.js 26 needs 26.15.1 or later** (`engines`; it was 26.12.1). Node.js 26.0.0 to 26.15.0 have a
+  critical flaw in `JSON.parse` (CVE-2026-143945), which the JSON text in a file from someone else could reach. npm
+  warns on an older release; update Node.js, as the library cannot work round it. Node.js 22 and 24 are not affected.
+- **A table whose columns repeat a name is refused as damaged** (JavaScript, the browser reader and .NET; spec 6.2).
+  Such a file was read, with one column's values given as the other's. It is now a format error. Writers already
+  refuse such a table, so no file a library wrote is affected.
+- **JavaScript: an empty password is refused when a file is written.** `password: ''` wrote a file with no key and
+  gave no error. It is now a `JazminValidationError`, as in .NET.
+- **JavaScript: an empty key or password given for a file with no key is refused when the file is opened**, with
+  `JazminKeyError`, as one that is not empty always was.
+- **Compatibility:** the same file format. A JavaScript call that passes `''` to mean "no password" now fails: leave
+  the option out.
+
 ## 1.7.7 - 2026-10-31 (file format 1.0)
 A bug-fix patch for 1.7, as in 1.8.4.
 

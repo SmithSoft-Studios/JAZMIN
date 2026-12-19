@@ -18,11 +18,16 @@ test('the Brotli decoder is refused on Node.js releases without the CVE-2026-111
   }
   for (const version of ['22.23.3', '22.0.0', '24.22.0', '24.0.0', '26.12.0', '23.11.1', '25.9.0', '20.19.5', '18.20.4']) {
     assert.throws(() => checkBrotliDecoder(version, {}), (error) => error instanceof JazminValidationError
-      && /CVE-2026-111497/.test(error.message) && /22\.23\.4, 24\.22\.1 or 26\.12\.1/.test(error.message) && error.message.includes(version), version);
+      && /CVE-2026-111497/.test(error.message) && /22\.23\.4, 24\.22\.1 or 26\.15\.1/.test(error.message) && error.message.includes(version), version);
   }
   // A build with the fix backported (some Linux distributions keep the version number): the owner says so.
   assert.doesNotThrow(() => checkBrotliDecoder('22.11.0', { JAZMIN_ALLOW_BROTLI: '1' }));
   assert.throws(() => checkBrotliDecoder('22.11.0', { JAZMIN_ALLOW_BROTLI: 'yes' }), JazminValidationError);
+});
+
+test('engines names Node.js releases without the Brotli flaw (CVE-2026-111497) and the JSON.parse flaw (CVE-2026-143945)', () => {
+  const { engines } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(engines.node, '^22.23.4 || ^24.22.1 || >=26.15.1');
 });
 
 test('a file written with Brotli reads as before on a release with the fix (this one)', () => {
