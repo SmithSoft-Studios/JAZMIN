@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  JazminKey, JazminKeyError, JazminValidationError, append, compact, open, update, write,
+  JazminKey, JazminKeyError, JazminUnlockRequiredError, JazminValidationError, append, compact, issueUnlockToken, open, update, write,
 } from '../src/index.js';
 
 const tmp = (name) => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-append-')), name);
@@ -193,6 +193,35 @@ test('an append may widen a grant but not narrow it: narrowing needs a rewrite w
   }
   update(file, { key: owner, grant: [{ key: bob, rows: ['C'] }] }); // a rewrite re-locks the file
   assert.deepEqual(ids(file, { key: bob }), [3]);
+});
+
+test('an online key granted more by an append keeps its unlock token; only a rewrite gives it another', () => {
+  const owner = JazminKey.generate();
+  const bob = owner.createAccessKey();
+  const file = tmp('online.jzm');
+  write(file, [row(1, 'A'), row(2, 'B')], {
+    columns, key: owner, sortedBy: ['section'],
+    access: { partitionBy: 'section', grants: [{ key: bob, rows: ['A'], mode: 'online' }] },
+  });
+  const token = issueUnlockToken(file, owner, bob);
+  append(file, { key: owner, insert: [row(3, 'C')], grant: [{ key: bob, rows: ['A', 'C'], mode: 'online' }] });
+  assert.equal(issueUnlockToken(file, owner, bob), token);
+  assert.deepEqual(ids(file, { key: bob, unlockToken: token }), [1, 3]);
+  assert.throws(() => ids(file, { key: bob }), JazminUnlockRequiredError);
+
+  // Another share is another token: the old one would still open the version before, whose secrets the file keeps.
+  const before = fs.readFileSync(file);
+  const other = Buffer.alloc(32, 7).toString('base64');
+  assert.throws(() => append(file, { key: owner, grant: [{ key: bob, rows: '*', mode: 'online', share: other }] }), /another unlock token.*update\(\)/);
+  assert.deepEqual(fs.readFileSync(file), before);
+
+  // A key made online by a rewrite gets a new token, and the old one opens nothing of the file.
+  update(file, { key: owner, grant: [{ key: bob, rows: '*', mode: 'online' }] });
+  assert.notEqual(issueUnlockToken(file, owner, bob), token);
+  assert.throws(() => ids(file, { key: bob, unlockToken: token }), JazminKeyError);
+  // Online to offline opens more, so an append may do it.
+  append(file, { key: owner, grant: [{ key: bob, rows: '*' }] });
+  assert.deepEqual(ids(file, { key: bob }), [1, 2, 3]);
 });
 
 test('compact removes deleted rows and superseded data, and resets the append count', () => {

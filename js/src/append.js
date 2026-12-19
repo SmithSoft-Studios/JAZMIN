@@ -59,7 +59,7 @@ function appendUnlocked(path, options) {
     const owner = reader[OWNER_GRANTS];
     if (!owner && reader.access) throw new JazminKeyError("Only the file owner's master key can modify this file");
     if (!owner && grant.length) throw new JazminValidationError('grant applies only to access-controlled files');
-    if (owner) checkAppendGrants(owner.grants, grant, now);
+    const granted = owner ? checkAppendGrants(owner.grants, grant, now) : grant;
 
     // Nested columns may gain fields at the end of their objects (spec 5.4): their new definitions are given.
     const { columns, grown } = growColumns(columnsWithIndexes(reader), given, normalizeColumns);
@@ -144,7 +144,7 @@ function appendUnlocked(path, options) {
       sortedBy,
       codec, level, chunkRows, chunkBytes, maxDegreeOfParallelism, priority,
       key,
-      access: owner ? accessFor(owner, grant, []) : undefined,
+      access: owner ? accessFor(owner, granted, []) : undefined,
       now, // expired grants lose their key slots (full lock-out of old secrets needs compact/update)
       files: addFiles,
       ...(packageSettings !== undefined ? { package: packageSettings } : {}),

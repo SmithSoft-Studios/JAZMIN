@@ -2695,6 +2695,14 @@ JazminFile.Compact("visits.jzm", owner, regroup: true);         // each partitio
   offline to online. An append keeps the file's secrets, and the key already
   holds them, so it could still read the new data. `append` refuses with
   *"The grant for … is narrower than before"*.
+- **An online key keeps its unlock token** (section 18) when `append` grants
+  it again. To cancel a token, for instance one that leaked, use `update` and
+  grant the key again with `mode: 'online'` (.NET `Mode = JazminGrantMode.Online`):
+  the file gets fresh secrets and the key a new token, which
+  `issueUnlockToken` gives you. The old token then opens nothing of the new
+  file; copies made before stay readable with it. Up to 1.7.9, `append` gave
+  the key another token too, but the old one could still lead to new data: if
+  you cancelled a token that way, run `compact` or `update` on the file.
 
 ### 17.4 Regrouping partitions
 

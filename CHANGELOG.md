@@ -3,6 +3,17 @@
 Both libraries share a version number. File format versions are listed separately and
 are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
 
+## 1.7.10 - 2026-12-19 (file format 1.0)
+A security patch for 1.7: the fix for unlock tokens that is also in 1.8.7. If you replaced an online key's unlock token
+with `append`, install it and run `compact` or `update` on those files once.
+
+- **Security: an append keeps an online key's unlock token** (JavaScript and .NET). When `append` granted an online key
+  again, the key got another token and the old one looked cancelled, but an append keeps the file's secrets: whoever
+  had the key and the old token could still get at data added later, with modified software. The token now stays, and
+  only `update` with a new grant replaces it.
+- **Compatibility:** the same file format; every file a library wrote reads as before. `append` no longer gives an online
+  key another token: code that used it to replace one must use `update`.
+
 ## 1.7.9 - 2026-12-19 (file format 1.0)
 A security patch for 1.7: the fix for columns masked in some rows only (`mask: { rows }`) that is also in 1.8.6. If you
 use such columns and update the files, install it and write those files again once (`update` or `compact`).
