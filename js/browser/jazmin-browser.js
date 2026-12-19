@@ -2692,6 +2692,14 @@
       }
       groups.push({ name: g.name, secret, visible, cols: visible ? defs.map((c) => c.position).sort((a, b) => a - b) : [] });
     }
+    // Spec 6.2: column names are unique. A damaged catalog that repeats one would give one column's values as the
+    // other's.
+    const names = new Set();
+    for (const c of columns) {
+      if (!c) continue;
+      if (names.has(c.name)) throw new JazminFormatError(`Catalog: two columns are named '${c.name}'`);
+      names.add(c.name);
+    }
 
     // Partitions this key may read, with their directory segments (inline, partition table, deltas).
     let partitions = table.partitions;

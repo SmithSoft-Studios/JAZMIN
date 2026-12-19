@@ -66,4 +66,17 @@ public class FormatTests
         Assert.Contains("<field name=\"first name\">Ann &amp; &lt;Co&gt;</field>", xml);
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse(json), JsonNode.Parse(JazminConvert.ToJson(JazminConvert.FromXml(xml)))));
     }
+
+    /// <summary>A damaged table whose columns repeat a name would give one column's values as the other's (spec 6.2).</summary>
+    [Theory]
+    [InlineData("column-duplicate-name.jzm")]
+    [InlineData("column-duplicate-name-shape.jzm")]
+    public void A_table_whose_columns_repeat_a_name_is_refused(string name)
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !Directory.Exists(Path.Combine(directory.FullName, "spec", "fixtures"))) directory = directory.Parent;
+        var bytes = File.ReadAllBytes(Path.Combine(directory!.FullName, "spec", "fixtures", "damaged", name));
+        var error = Assert.Throws<JazminFormatException>(() => { using var reader = JazminReader.Open(bytes); _ = reader.Rows().Count(); });
+        Assert.Contains("two columns are named", error.Message);
+    }
 }
