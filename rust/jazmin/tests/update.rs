@@ -126,6 +126,7 @@ fn changes_of(columns: &[Column], json: &Json) -> TableChanges {
             _ => Vec::new(),
         },
         set_where: member(json, "where").cloned(),
+        ..TableChanges::default()
     }
 }
 
@@ -282,6 +283,7 @@ fn rows_change_where_they_are() {
         delete: Json::parse(r#"{"name": "d"}"#),
         set: vec![("name".into(), Value::String("zero".into()))],
         set_where: Json::parse(r#"{"score": 0}"#),
+        ..TableChanges::default()
     };
     let done = update(
         &path,
@@ -1165,6 +1167,326 @@ fn a_shared_document_keeps_what_each_group_is_told() {
         Err(Error::Validation(message)) => assert!(message.contains("doesn't allow deleting rows"), "{message}"),
         other => panic!("{other:?}"),
     }
+}
+
+// A table's definition changed by an update: its indexes, and the fields of its lists and objects (spec 5.4, 8).
+
+/// The changes of the first table only.
+fn first(name: &str, changes: TableChanges) -> Update {
+    Update {
+        tables: vec![(name.into(), changes)],
+        ..Update::default()
+    }
+}
+
+fn indexed(given: &[(&str, &[&str])]) -> TableChanges {
+    TableChanges {
+        indexes: given
+            .iter()
+            .map(|(column, kinds)| ((*column).to_owned(), kinds.iter().map(|kind| (*kind).to_owned()).collect()))
+            .collect(),
+        ..TableChanges::default()
+    }
+}
+
+fn indexes_at(path: &Path, options: &OpenOptions) -> String {
+    let reader = Reader::open_path_with(path, options).unwrap();
+    reader.verify().unwrap();
+    let indexes = reader.table(None).unwrap().indexes();
+    indexes
+        .iter()
+        .map(|index| format!("{}:{}", index.column, index.kind))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Each case's indexes are those the JavaScript library gives for the same update.
+#[test]
+fn an_update_changes_the_indexes() {
+    let folder = Folder::new();
+    let path = folder.0.join("indexes.jzm");
+    let columns = || {
+        vec![
+            column("id", Type::Int),
+            column("n", Type::String),
+            column("b", Type::Binary),
+            column("s", Type::String),
+        ]
+    };
+    let make = |sorted: bool| {
+        let options = WriteOptions {
+            indexes: vec![jazmin::Index {
+                column: "n".into(),
+                kind: "sorted".into(),
+            }],
+            sorted_by: if sorted { vec!["id".into()] } else { Vec::new() },
+            ..WriteOptions::default()
+        };
+        let mut writer = Writer::new(std::fs::File::create(&path).unwrap(), columns(), &options).unwrap();
+        for (id, text) in [(1, "quick"), (2, "brown")] {
+            writer
+                .write_row(vec![Value::Int(id), Value::String(text.into()), Value::Null, Value::String(text.into())])
+                .unwrap();
+        }
+        writer.finish().unwrap();
+    };
+    let none = OpenOptions::default();
+    for (given, sorted, after) in [
+        (indexed(&[]), false, "n:sorted"),
+        (indexed(&[("s", &["sorted", "trigram"])]), false, "n:sorted s:sorted s:trigram"),
+        // In the order of the columns, whatever the order they are given in.
+        (indexed(&[("s", &["trigram"]), ("id", &["sorted"])]), false, "id:sorted n:sorted s:trigram"),
+        (indexed(&[("n", &[])]), false, ""),
+        (indexed(&[("n", &["trigram"])]), false, "n:trigram"),
+        (indexed(&[("s", &["sorted", "sorted"])]), false, "n:sorted s:sorted"),
+        // The order finds the first sort column's values: it has no sorted index (spec 6.7).
+        (indexed(&[("id", &["sorted"])]), true, "n:sorted"),
+    ] {
+        make(sorted);
+        update(&path, &first("", given)).unwrap();
+        assert_eq!(indexes_at(&path, &none), after);
+    }
+    // What the new index finds is what the rows give.
+    make(false);
+    update(&path, &first("", indexed(&[("s", &["trigram"])]))).unwrap();
+    let found = |text: &str| {
+        let query = Query {
+            filter: Json::parse(&format!(r#"{{"s": {{"contains": "{text}"}}}}"#)),
+            ..Query::default()
+        };
+        Reader::open_path(&path).unwrap().table(None).unwrap().rows(&query).unwrap().rows.len()
+    };
+    assert_eq!((found("row"), found("xyz")), (1, 0));
+
+    let before = std::fs::read(&path).unwrap();
+    for (given, why) in [
+        (indexed(&[("zz", &["sorted"])]), "indexes: unknown column 'zz'"),
+        (indexed(&[("zz", &[])]), "indexes: unknown column 'zz'"),
+        (indexed(&[("s", &["sorted"]), ("s", &[])]), "indexes: column 's' is there twice"),
+        (indexed(&[("s", &["hash"])]), "unknown index kind 'hash'"),
+        (indexed(&[("b", &["sorted"])]), "a sorted index is not supported on binary"),
+        (indexed(&[("id", &["trigram"])]), "a trigram index is not supported on int"),
+    ] {
+        match update(&path, &first("", given)) {
+            Err(Error::Validation(message)) => assert!(message.contains(why), "{message}"),
+            other => panic!("{why}: {other:?}"),
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{why}");
+        assert_eq!(folder.names(), ["indexes.jzm"], "{why}");
+    }
+}
+
+/// In a shared file each key finds by a new index the rows its grant opens, and no others.
+#[test]
+fn a_shared_file_gets_indexes_for_each_key() {
+    let folder = Folder::new();
+    let path = folder.copy("js-access.jzm");
+    let found = |key: &str| {
+        let reader = open_as(&path, key, None).unwrap();
+        let query = Query {
+            filter: Json::parse(r#"{"score": {"gte": 0}, "name": {"contains": "son 1"}}"#),
+            ..Query::default()
+        };
+        reader.table(None).unwrap().rows(&query).unwrap().rows
+    };
+    let before = ["key", "bob", "sally", "erin"].map(found);
+    update(
+        &path,
+        &owned(first(
+            "",
+            indexed(&[("score", &["sorted"]), ("name", &["trigram"]), ("id", &[]), ("balance", &["sorted"])]),
+        )),
+    )
+    .unwrap();
+    let after = indexes_at(&path, &OpenOptions::key(test_key("key")));
+    assert!(
+        after.contains("name:trigram") && after.contains("score:sorted") && after.contains("balance:sorted") && !after.contains("id:"),
+        "{after}"
+    );
+    assert!(before.iter().any(|rows| !rows.is_empty()));
+    assert!(["key", "bob", "sally", "erin"].map(found) == before);
+}
+
+/// `column` with a field that may be null added at its end (for a list, at the end of its items').
+fn with_field(column: &Column, field: Column) -> Column {
+    let mut grown = column.clone();
+    match &mut grown.item {
+        Some(item) => item.fields.push(field),
+        None => grown.fields.push(field),
+    }
+    grown
+}
+
+/// `spec/fixtures/updates/rust-updated-columns.jzm`: `js-nested.jzm` with new fields in its lists and objects, at each
+/// depth, an index, and rows inserted, set and deleted with them. The JavaScript library makes the same update in its
+/// tests and compares; .NET reads it. `JAZMIN_WRITE_FIXTURES=1` writes it again.
+#[test]
+fn an_update_gives_lists_and_objects_new_fields() {
+    let folder = Folder::new();
+    let path = folder.copy("js-nested.jzm");
+    let (columns, before) = {
+        let reader = Reader::open_path(&path).unwrap();
+        let table = reader.table(None).unwrap();
+        (table.columns().to_vec(), table.rows(&Query::default()).unwrap().rows)
+    };
+    let mut staff = with_field(&columns[1], column("shift", Type::String));
+    let projects = &mut staff.item.as_mut().unwrap().fields[8];
+    *projects = with_field(projects, column("done", Type::Bool));
+    let mut head = columns[2].clone();
+    head.fields[1] = with_field(&head.fields[1], column("alt", Type::Float));
+    let head = with_field(&head, column("note", Type::String));
+    let text = |text: &str| Value::String(text.into());
+    let at = |alt: f64| Value::Object(vec![Value::Float(1.5), Value::Null, Value::Float(alt)]);
+    let person = |done: bool| {
+        let mut fields = vec![Value::Null; 10];
+        fields[0] = text("New");
+        fields[8] = Value::List(vec![Value::Object(vec![text("P9"), Value::Int(3), Value::Bool(done)])]);
+        fields[9] = text("night");
+        Value::List(vec![Value::Object(fields), Value::Null])
+    };
+    let changes = TableChanges {
+        columns: vec![head, staff],
+        indexes: vec![("id".into(), vec!["sorted".into()])],
+        insert: vec![vec![Value::Int(1000), person(true), Value::Null, Value::Null]],
+        upsert: vec![vec![Value::Int(7), person(false), Value::Null, Value::Null]],
+        key_columns: vec!["id".into()],
+        set: vec![("head".into(), Value::Object(vec![text("George"), at(12.5), text("set")]))],
+        set_where: Json::parse(r#"{"id": {"lt": 3}}"#),
+        delete: Json::parse(r#"{"id": {"gte": 140}}"#),
+    };
+    let done = update(&path, &first("", changes)).unwrap();
+    assert_eq!(
+        done[0].1,
+        Updated {
+            row_count: 141,
+            inserted: 1,
+            updated: 4,
+            deleted: 10
+        }
+    );
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::copy(&path, fixture("updates/rust-updated-columns.jzm")).unwrap();
+    }
+    assert_eq!(indexes_at(&path, &OpenOptions::default()), "id:sorted");
+    let reader = Reader::open_path(&path).unwrap();
+    let table = reader.table(None).unwrap();
+    assert_eq!(table.columns()[1].item.as_ref().unwrap().fields.last().unwrap().name, "shift");
+    let rows = table.rows(&Query::default()).unwrap().rows;
+    // A row that no change touched has null in each new field, where it has an object at all.
+    let (old, new) = (&before[4], &rows[4]);
+    let items = |row: &[Value]| match &row[1] {
+        Value::List(items) => items.clone(),
+        other => panic!("{other:?}"),
+    };
+    let (Value::Object(was), Value::Object(is)) = (&items(old)[0], &items(new)[0]) else {
+        panic!("not an object")
+    };
+    assert_eq!((&is[..8], &is[9]), (&was[..8], &Value::Null));
+    let (Value::List(was), Value::List(is)) = (&was[8], &is[8]) else {
+        panic!("not a list")
+    };
+    let (Value::Object(was), Value::Object(is)) = (&was[0], &is[0]) else {
+        panic!("not an object")
+    };
+    assert_eq!((&is[..2], &is[2]), (&was[..], &Value::Null));
+    assert_eq!(rows[1][2], Value::Object(vec![text("George"), at(12.5), text("set")]));
+    assert_eq!(rows[7][1], person(false));
+}
+
+/// A filter of an update may name a field it adds: in the rows of the file it is null.
+#[test]
+fn filters_of_an_update_see_the_fields_it_adds() {
+    let folder = Folder::new();
+    for sorted in [false, true] {
+        let path = folder.0.join("tasks.jzm");
+        let mut tasks = column("tasks", Type::List);
+        tasks.item = Some(Box::new(Column {
+            fields: vec![column("title", Type::String)],
+            ..column("item", Type::Object)
+        }));
+        let options = WriteOptions {
+            sorted_by: if sorted { vec!["id".into()] } else { Vec::new() },
+            ..WriteOptions::default()
+        };
+        let mut writer = Writer::new(std::fs::File::create(&path).unwrap(), vec![column("id", Type::Int), tasks.clone()], &options).unwrap();
+        let item = |title: &str| Value::List(vec![Value::Object(vec![Value::String(title.into())])]);
+        for (id, tasks) in [(1, item("a")), (2, Value::Null), (3, item("c"))] {
+            writer.write_row(vec![Value::Int(id), tasks]).unwrap();
+        }
+        writer.finish().unwrap();
+        let changes = TableChanges {
+            columns: vec![with_field(&tasks, column("hours", Type::Int))],
+            delete: Json::parse(r#"{"tasks": {"any": {"hours": null, "title": "a"}}}"#),
+            // In the sorted table the rows it sets move, which are looked for first.
+            set: vec![("id".into(), Value::Int(9))],
+            set_where: Json::parse(r#"{"tasks": {"any": {"hours": null, "title": "c"}}}"#),
+            ..TableChanges::default()
+        };
+        let done = update(&path, &first("", changes)).unwrap();
+        assert_eq!(
+            done[0].1,
+            Updated {
+                row_count: 2,
+                inserted: 0,
+                updated: 1,
+                deleted: 1
+            },
+            "sorted: {sorted}"
+        );
+        let rows = Reader::open_path(&path).unwrap().table(None).unwrap().rows(&Query::default()).unwrap().rows;
+        let widened = Value::List(vec![Value::Object(vec![Value::String("c".into()), Value::Null])]);
+        assert_eq!(rows, [vec![Value::Int(2), Value::Null], vec![Value::Int(9), widened]]);
+
+        // Another change to a column is refused (the rules are an append's, spec 5.4).
+        let refused = |column: Column| match update(
+            &path,
+            &first(
+                "",
+                TableChanges {
+                    columns: vec![column],
+                    ..TableChanges::default()
+                },
+            ),
+        ) {
+            Err(Error::Validation(message)) => message,
+            other => panic!("{other:?}"),
+        };
+        assert!(refused(column("new", Type::Int)).contains("columns: unknown column 'new'"));
+        assert!(refused(tasks).contains("fields cannot be removed"));
+    }
+}
+
+/// The rows that move in a sorted table are held, so there is a most of them, also when every row is read to find them.
+#[test]
+fn rows_that_move_are_counted_when_a_filter_sees_new_fields() {
+    let folder = Folder::new();
+    let path = folder.0.join("many.jzm");
+    let mut task = column("task", Type::Object);
+    task.fields = vec![column("title", Type::String)];
+    let options = WriteOptions {
+        sorted_by: vec!["id".into()],
+        ..WriteOptions::default()
+    };
+    let mut writer = Writer::new(std::fs::File::create(&path).unwrap(), vec![column("id", Type::Int), task.clone()], &options).unwrap();
+    for id in 0..25_001 {
+        writer.write_row(vec![Value::Int(id), Value::Null]).unwrap();
+    }
+    writer.finish().unwrap();
+    let moving = |rows: &str| {
+        let changes = TableChanges {
+            columns: vec![with_field(&task, column("hours", Type::Int))],
+            set: vec![("id".into(), Value::Int(-1))],
+            set_where: Json::parse(rows),
+            ..TableChanges::default()
+        };
+        update(&path, &first("", changes))
+    };
+    match moving("{}") {
+        Err(Error::Unsupported(message)) => assert!(message.contains("more than 25000 rows"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(folder.names(), ["many.jzm"]);
+    assert_eq!(moving(r#"{"id": {"gt": 0}}"#).unwrap()[0].1.updated, 25_000);
 }
 
 // A document changed by an update: its files, its settings and its saved shapes (spec 6.8, 11.1).

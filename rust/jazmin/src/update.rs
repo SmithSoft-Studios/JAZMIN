@@ -9,7 +9,7 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use crate::access;
-use crate::append::{missing, AddFile};
+use crate::append::{grown_columns, missing, AddFile};
 use crate::changes::{edit_of, read_limit};
 use crate::crypto::{Secret, KEY_SIZE};
 use crate::error::{Error, Result};
@@ -18,9 +18,9 @@ use crate::filter::Filter;
 use crate::json::Json;
 use crate::keys::{self, AnyKey};
 use crate::order::Comparison;
-use crate::reader::{OpenOptions, Query, Reader, Table};
+use crate::reader::{Index, OpenOptions, Query, Reader, Table};
 use crate::shape::KeyPart;
-use crate::value::{Type, Value};
+use crate::value::{Column, Type, Value};
 use crate::writer::{
     kept_locks, package_json, Access, Carried, Codec, ColumnGroup, EditLimit, EditSettings, Grant, Granted, Package, SaveShape, WriteOptions, WriteTable,
     Writer,
@@ -51,6 +51,13 @@ pub struct TableChanges {
     pub set: Vec<(String, Value)>,
     /// The rows `set` changes: a filter (spec 9); an empty object for every row. Given with `set`.
     pub set_where: Option<Json>,
+    /// The indexes a column has afterwards (spec 8): its name and `sorted`, `trigram`, both, or none. Columns not named
+    /// keep theirs. The first column of the sort order has no sorted index: the order finds its values (spec 6.7).
+    pub indexes: Vec<(String, Vec<String>)>,
+    /// Lists and objects of the table given new fields (spec 5.4): the whole definition of each, as it is and with the
+    /// new fields at the end of its objects, which must allow null. The rows given, and the values `set`, have them; the
+    /// rows of the file get null in them. No other change to the columns is made.
+    pub columns: Vec<Column>,
 }
 
 /// A file's update: each table's changes, its metadata, and how the new version is written.
@@ -291,12 +298,17 @@ fn apply(
     }
     let definitions: Vec<WriteTable> = tables
         .iter()
-        .map(|table| {
+        .zip(&plans)
+        .map(|(table, plan)| {
             let (sorted_by, sort) = table.declared_order();
+            let (columns, indexes) = match plan {
+                Some(plan) => (plan.columns.clone(), plan.indexes.clone()),
+                None => (table.columns().to_vec(), table.indexes()),
+            };
             WriteTable {
                 name: table.name().to_owned(),
-                columns: table.columns().to_vec(),
-                indexes: table.indexes(),
+                columns,
+                indexes,
                 sorted_by,
                 sort,
                 // A shared file's table: its partition column and column groups as the file has them (spec 7.6.2).
@@ -684,6 +696,11 @@ pub(crate) fn merged_metadata(file: &Json, given: Option<&Json>) -> Result<Optio
 /// One table's changes, checked against its columns before anything is read.
 struct Plan<'a> {
     changes: &'a TableChanges,
+    /// The columns and the indexes afterwards.
+    columns: Vec<Column>,
+    indexes: Vec<Index>,
+    /// The columns given new fields: the file's rows get null in them.
+    grown: Vec<usize>,
     keys: Vec<usize>,
     set: Vec<(usize, Value)>,
     matches: Option<Filter>,
@@ -699,7 +716,12 @@ struct Plan<'a> {
 impl<'a> Plan<'a> {
     fn new(table: &Table, changes: &'a TableChanges) -> Result<Plan<'a>> {
         let place = table_place(table.name());
-        let columns = table.columns();
+        let given = grown_columns(table.columns(), &changes.columns).map_err(|error| invalid(format!("{place}: {}", message(error))))?;
+        let columns = given.as_slice();
+        let grown = (0..columns.len())
+            .filter(|at| changes.columns.iter().any(|column| column.name == columns[*at].name))
+            .collect();
+        let indexes = indexes_after(table, &changes.indexes).map_err(|error| invalid(format!("{place}: {}", message(error))))?;
         let at = |name: &str, what: &str| {
             columns
                 .iter()
@@ -770,6 +792,8 @@ impl<'a> Plan<'a> {
         let moves = set.iter().any(|(column, _)| sort.iter().any(|(at, _)| at == column));
         Ok(Plan {
             changes,
+            indexes,
+            grown,
             keys,
             set,
             emptied,
@@ -777,6 +801,17 @@ impl<'a> Plan<'a> {
             deletes,
             sort,
             moves,
+            columns: given,
+        })
+    }
+
+    /// Gives each row a query selects to `each`, with null in the fields its columns are given.
+    fn each_row(&self, table: &Table, query: &Query, mut each: impl FnMut(Vec<Value>) -> Result<()>) -> Result<()> {
+        each_row(table, query, |mut row| {
+            for at in &self.grown {
+                widen(&mut row[*at], &self.columns[*at]);
+            }
+            each(row)
         })
     }
 
@@ -829,7 +864,7 @@ impl<'a> Plan<'a> {
         let deleted = |row: &[Value]| self.deletes.as_ref().is_some_and(|filter| filter.matches(|i| &row[i]));
         let written = writer.row_count();
         if self.sort.is_empty() {
-            each_row(table, &Query::default(), |row| {
+            self.each_row(table, &Query::default(), |row| {
                 let hit = if by_key.is_empty() { None } else { by_key.get(&self.key_of(&row)).copied() };
                 match hit {
                     Some(at) if !pending[at].1 => {
@@ -866,24 +901,37 @@ impl<'a> Plan<'a> {
                     .changes
                     .set_where
                     .as_ref()
-                    .filter(|filter| !matches!(filter, Json::Object(m) if m.is_empty()));
-                let count = table.count(filter)?;
-                if count > MOVED_ROWS {
-                    return Err(unsupported(format!(
+                    // The table as it is does not know the fields it is given, which the filter may name: then every row
+                    // is read.
+                    .filter(|filter| self.grown.is_empty() && !matches!(filter, Json::Object(m) if m.is_empty()));
+                let too_many = |count: String| {
+                    unsupported(format!(
                         "{}: set changes the sort columns of {count} rows; the core moves at most {MOVED_ROWS} (more need a sort through temporary files, not in the core yet)",
                         table_place(table.name())
-                    )));
+                    ))
+                };
+                if self.grown.is_empty() {
+                    let count = table.count(filter)?;
+                    if count > MOVED_ROWS {
+                        return Err(too_many(count.to_string()));
+                    }
                 }
                 let query = Query {
                     filter: filter.cloned(),
                     ..Query::default()
                 };
-                each_row(table, &query, |row| {
+                self.each_row(table, &query, |row| {
+                    if !self.grown.is_empty() && !matches.is_some_and(|filter| filter.matches(|i| &row[i])) {
+                        return Ok(());
+                    }
                     let upserted = !by_key.is_empty() && by_key.contains_key(&self.key_of(&row));
                     if !upserted && !deleted(&row) {
                         let mut row = row;
                         self.set_in(&mut row);
                         moved.push(row);
+                        if moved.len() as u64 > MOVED_ROWS {
+                            return Err(too_many(format!("more than {MOVED_ROWS}")));
+                        }
                     }
                     Ok(())
                 })?;
@@ -896,7 +944,7 @@ impl<'a> Plan<'a> {
             incoming.sort_by(|a, b| self.compare(a, b));
             let mut incoming = incoming.into_iter().peekable();
             let mut taken_out = 0;
-            each_row(table, &Query::default(), |row| {
+            self.each_row(table, &Query::default(), |row| {
                 while let Some(next) = incoming.next_if(|next| self.compare(next, &row) == Ordering::Less) {
                     writer.write_row(next)?;
                 }
@@ -934,6 +982,54 @@ impl<'a> Plan<'a> {
         done.inserted = self.changes.insert.len() as u64 + pending.iter().filter(|(_, matched)| !matched).count() as u64;
         done.row_count = writer.row_count() - written;
         Ok(done)
+    }
+}
+
+/// The table's indexes with those `given` in place of their columns' own, in the order of the columns. Whether a kind
+/// fits its column the writer checks.
+fn indexes_after(table: &Table, given: &[(String, Vec<String>)]) -> Result<Vec<Index>> {
+    let mut indexes = table.indexes();
+    if given.is_empty() {
+        return Ok(indexes);
+    }
+    let columns = table.columns();
+    let place = |name: &str| columns.iter().position(|column| column.name == name);
+    for (n, (name, _)) in given.iter().enumerate() {
+        if place(name).is_none() {
+            return Err(invalid(format!("indexes: unknown column '{name}'")));
+        }
+        if given[..n].iter().any(|(other, _)| other == name) {
+            return Err(invalid(format!("indexes: column '{name}' is there twice")));
+        }
+    }
+    indexes.retain(|index| !given.iter().any(|(name, _)| *name == index.column));
+    for (name, kinds) in given {
+        indexes.extend(kinds.iter().map(|kind| Index {
+            column: name.clone(),
+            kind: kind.clone(),
+        }));
+    }
+    indexes.sort_by_key(|index| place(&index.column));
+    Ok(indexes)
+}
+
+/// Puts null in the fields that the objects of a value have not, because `column` was given them after it was written.
+fn widen(value: &mut Value, column: &Column) {
+    match value {
+        Value::Object(values) => {
+            for (value, field) in values.iter_mut().zip(&column.fields) {
+                widen(value, field);
+            }
+            values.resize(column.fields.len(), Value::Null);
+        }
+        Value::List(items) => {
+            if let Some(item) = &column.item {
+                for value in items {
+                    widen(value, item);
+                }
+            }
+        }
+        _ => {}
     }
 }
 

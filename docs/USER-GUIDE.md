@@ -6594,7 +6594,10 @@ done = jazmin.update("people.jzm",
 - **Changing `package["edit"]` in a shared file whose keys have limits:** settings that allow no more than a key's
   limit does leave the file without that limit (spec 7.9.1). If you allow more again later, grant the key again with its
   limit; otherwise it may send back everything the settings allow.
-- Not yet: changes to locks, masks, tables, indexes or the sort order. Use the JavaScript or .NET library for those.
+- Also since the next version after 0.4.0, `indexes={"name": ["sorted", "trigram"], "note": None}` gives the indexes a
+  column has afterwards (None or `[]` for none; columns not named keep theirs), and `columns=` gives lists and objects
+  new fields, as `jazmin.append` takes them (section 27.9). Both may be given for other tables too, in `tables=`.
+- Not yet: changes to locks, masks, tables or the sort order. Use the JavaScript or .NET library for those.
 
 ### 27.9 Appending to a file
 

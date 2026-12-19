@@ -850,6 +850,43 @@ test('interop: this library appends to rust-appended.jzm', (t) => {
   }
 });
 
+// updates/rust-updated-columns.jzm: js-nested.jzm with new fields in its lists and objects and an index, changed by the Rust
+// core (rust/jazmin/tests/update.rs). This library's own update gives the same columns, indexes and rows.
+test('interop: updates/rust-updated-columns.jzm has the fields, the index and the rows this library\'s own update gives', () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-update-'));
+  try {
+    const ours = path.join(work, 'nested.jzm');
+    fs.copyFileSync(path.join(dir, 'js-nested.jzm'), ours);
+    const source = open(ours);
+    const [, staff, head] = structuredClone(source.columns);
+    source.close();
+    staff.item.fields.push({ name: 'shift', type: 'string' });
+    staff.item.fields.find((f) => f.name === 'projects').item.fields.push({ name: 'done', type: 'bool' });
+    head.fields.find((f) => f.name === 'at').fields.push({ name: 'alt', type: 'float' });
+    head.fields.push({ name: 'note', type: 'string' });
+    const person = (done) => [{ name: 'New', projects: [{ code: 'P9', hours: 3, done }], shift: 'night' }, null];
+    const done = update(ours, {
+      columns: [head, staff], indexes: { id: 'sorted' },
+      insert: [{ id: 1000, staff: person(true) }], upsert: [{ id: 7, staff: person(false) }], keyColumns: ['id'],
+      set: { head: { city: 'George', at: { lat: 1.5, alt: 12.5 }, note: 'set' } }, where: { id: { lt: 3 } }, delete: { id: { gte: 140 } },
+    });
+    assert.deepEqual([done.rowCount, done.inserted, done.updated, done.deleted], [141, 1, 4, 10]);
+    const seen = (file) => {
+      const reader = open(file);
+      try {
+        assert.equal(reader.find({ id: 1000 }).length ?? [...reader.find({ id: 1000 })].length, 1);
+        reader.verify();
+        return { columns: reader.columns, indexes: reader.indexes, rows: [...reader.rows()] };
+      } finally {
+        reader.close();
+      }
+    };
+    assert.deepEqual(seen(path.join(dir, 'updates/rust-updated-columns.jzm')), seen(ours));
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
 // rust-update-tables.jzm is js-tables.jzm updated by the Rust core with update-changes.json (rust/jazmin/tests/update.rs,
 // spec 11.1): this library makes the same update of its own copy, and the two files hold the same tables.
 test('interop: rust-update-tables.jzm is the update this library makes of js-tables.jzm', (t) => {

@@ -486,7 +486,11 @@ done = jazmin.update(
   names and settings are refused before the new version is written.
 - Settings that allow no more than a key's limit does (`edit`, spec 7.9.1) leave a shared file without that limit. If
   you allow more again later, grant the key again with its limit.
-- Not yet (TASKS H-48): changes to locks, masks, tables, indexes or the sort order.
+- `indexes={"name": ["sorted", "trigram"], "note": None}` (after 0.4.0) gives the indexes a column has afterwards; columns
+  not named keep theirs. The first column of the sort order gets no sorted index: the order finds its values.
+- `columns=[...]` (after 0.4.0) gives lists and objects new fields at the end of their objects, as `append` takes them.
+  The rows already there have null in them.
+- Not yet (TASKS H-48): changes to locks, masks, tables or the sort order.
 
 Measured with one stored file of 100 MB (1,000 rows, a key, 9 rows deleted, six runs each in Docker on one machine): 541
 to 574 ms for text and 478 to 516 ms for random bytes, with 3.1 to 3.4 MB of memory above the start; the JavaScript
