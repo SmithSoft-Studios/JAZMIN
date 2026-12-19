@@ -6,6 +6,26 @@ its releases are under "Python package" headings.
 
 ## Unreleased
 
+### Python package
+- **`jazmin.update` updates files shared with access keys** (#337, TASKS H-48; the Rust core's `update` too): the
+  owner changes rows and metadata, and with `grants=` and `revoke=` who may open the file. Keys not named keep what
+  they had, an online key its unlock token and a limited key its limit on what it sends back; every new version has
+  fresh secrets, so a revoked key opens nothing of it. JavaScript and .NET read the result, and the JavaScript library's own update of
+  the same file gives every key the same rows. No change to the file format.
+- **`jazmin.update` keeps stored files, the document's settings and saved shapes** (#337, TASKS H-48; the Rust core's
+  `update` too), where it refused such files: each key sees of them what it saw, and limits on what keys send back
+  stay. Stored files are copied a block at a time and checked against their SHA-256, without compressing them again.
+- **`jazmin.update` keeps locks and masked columns** (#337, TASKS H-48; the Rust core's `update` too), where it refused
+  such files: each key sees them as before, and the passwords and unlock tokens already given out open the new version.
+  A row added or changed is masked, or not, by the mask's own rule. `jazmin.apply_changes` takes changes to such files
+  too, by writing them again.
+- **`jazmin.apply_changes` takes changes in the middle of a sorted table** (TASKS H-50), by writing the document again;
+  it refused them.
+
+## 1.8.6 - 2026-12-19 (file format 1.0)
+A security fix for columns masked in some rows only (`mask: { rows }`); no change to the file format. If you use such
+columns and update the files, install it and write those files again once (`update` or `compact`).
+
 - **Compatibility:** the same file format; every file a library wrote reads as before. `keyColumns` naming a column
   masked in some rows only is now refused: it missed the rows that are not masked, and added a second row.
 
@@ -22,22 +42,6 @@ its releases are under "Python package" headings.
   applies a change file). In a row that was not masked, the old value stayed in `<column>_unmasked`.
 - **.NET: an update that gives a column a new mask, or removes it, sees the column's values in all its rows**, as the
   JavaScript library does: `Delete`, `Where` and `KeyColumns` missed those of the rows that were not masked.
-
-### Python package
-- **`jazmin.update` updates files shared with access keys** (#337, TASKS H-48; the Rust core's `update` too): the
-  owner changes rows and metadata, and with `grants=` and `revoke=` who may open the file. Keys not named keep what
-  they had, an online key its unlock token and a limited key its limit on what it sends back; every new version has
-  fresh secrets, so a revoked key opens nothing of it. JavaScript and .NET read the result, and the JavaScript library's own update of
-  the same file gives every key the same rows. No change to the file format.
-- **`jazmin.update` keeps stored files, the document's settings and saved shapes** (#337, TASKS H-48; the Rust core's
-  `update` too), where it refused such files: each key sees of them what it saw, and limits on what keys send back
-  stay. Stored files are copied a block at a time and checked against their SHA-256, without compressing them again.
-- **`jazmin.update` keeps locks and masked columns** (#337, TASKS H-48; the Rust core's `update` too), where it refused
-  such files: each key sees them as before, and the passwords and unlock tokens already given out open the new version.
-  A row added or changed is masked, or not, by the mask's own rule. `jazmin.apply_changes` takes changes to such files
-  too, by writing them again.
-- **`jazmin.apply_changes` takes changes in the middle of a sorted table** (TASKS H-50), by writing the document again;
-  it refused them.
 
 ## 1.8.5 - 2026-12-19 (file format 1.0)
 Fixes for damaged files, empty passwords and export shapes, and a new minimum for Node.js 26; no change to the file
