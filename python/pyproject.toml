@@ -23,7 +23,7 @@ classifiers = [
 
 [project.optional-dependencies]
 pandas = ["pandas"]
-arrow = ["pyarrow"]
+arrow = ["pyarrow>=14"]
 
 [project.urls]
 Homepage = "https://jazmin.smithsoft.co.za/"

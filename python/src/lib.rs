@@ -2291,14 +2291,89 @@ impl Values {
                 "{what} is a list of rows: dicts by the columns' names, or tuples"
             )));
         }
+        let mut out = Vec::new();
+        if is_table(rows)? {
+            Source::open(py, rows, Some(columns))?
+                .rows(py, self, columns, |rows| {
+                    for row in rows {
+                        out.push(row.map_err(raise)?);
+                    }
+                    Ok(())
+                })
+                .map_err(|error| prefixed(py, error, what))?;
+            return Ok(out);
+        }
         let rows = rows
             .try_iter()
             .map_err(|_| PyTypeError::new_err(format!("{what} is a list of rows: dicts by the columns' names, or tuples")))?;
-        let mut out = Vec::new();
         for row in rows {
             out.push(self.row(py, columns, names, &row?).map_err(|error| prefixed(py, error, what))?);
         }
         Ok(out)
+    }
+}
+
+/// Whether this is a table of another package, to be written by its columns: one that gives Arrow data (pyarrow,
+/// polars, pandas from 2.2), or a pandas `DataFrame`.
+fn is_table(data: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(data.hasattr("__arrow_c_stream__")? || data.hasattr("__arrow_c_array__")? || (data.hasattr("iloc")? && data.hasattr("columns")?))
+}
+
+/// A table of another package as Arrow record batches (`jazmin/_tables.py`).
+struct Source<'py> {
+    source: Bound<'py, PyAny>,
+    schema: core::ArrowSchema,
+}
+
+impl<'py> Source<'py> {
+    /// `columns` are those it is written to, when they are known.
+    fn open(py: Python<'py>, data: &Bound<'py, PyAny>, columns: Option<&[Column]>) -> PyResult<Source<'py>> {
+        let targets = PyDict::new(py);
+        for column in columns.unwrap_or_default() {
+            targets.set_item(&column.name, column.column_type.name())?;
+        }
+        let source = py.import("jazmin._tables")?.getattr("Source")?.call1((data, targets))?;
+        let schema = Source::read(&source, "schema")?;
+        Ok(Source { source, schema })
+    }
+
+    fn read(source: &Bound<'py, PyAny>, name: &str) -> PyResult<core::ArrowSchema> {
+        core::ArrowSchema::read(source.getattr(name)?.cast::<PyBytes>()?.as_bytes()).map_err(raise)
+    }
+
+    /// The columns of a table made for it.
+    fn columns(&self) -> PyResult<Vec<Column>> {
+        Source::read(&self.source, "types")?.columns().map_err(raise)
+    }
+
+    /// Gives every row to `take`, which runs without Python's lock, a part of the table at a time.
+    fn rows(
+        &self,
+        py: Python<'py>,
+        values: &Values,
+        columns: &[Column],
+        mut take: impl FnMut(&mut dyn Iterator<Item = core::Result<Vec<Value>>>) -> PyResult<()> + Send,
+    ) -> PyResult<()> {
+        let schema = &self.schema;
+        for part in self.source.try_iter()? {
+            let (batch, given): (Bound<'py, PyBytes>, Bound<'py, PyDict>) = part?.extract()?;
+            let batch = batch.as_bytes();
+            if given.is_empty() {
+                py.detach(|| take(&mut schema.rows(batch, columns).map_err(raise)?))?;
+                continue;
+            }
+            let mut rows = py.detach(|| schema.rows(batch, columns)?.collect::<core::Result<Vec<_>>>()).map_err(raise)?;
+            for (at, column) in columns.iter().enumerate() {
+                if let Some(given) = given.get_item(&column.name)? {
+                    let place = Place::Column(&column.name);
+                    for (row, value) in rows.iter_mut().zip(given.try_iter()?) {
+                        row[at] = values.value(py, column, &value?, &place)?;
+                    }
+                }
+            }
+            py.detach(|| take(&mut rows.into_iter().map(Ok)))?;
+        }
+        Ok(())
     }
 }
 
@@ -2329,6 +2404,25 @@ impl Writer {
         writer.write_row(values).map_err(raise)?;
         self.rows.fetch_add(1, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Writes every row of a table of another package.
+    fn write_table(&self, py: Python<'_>, source: &Source<'_>) -> PyResult<u64> {
+        let (table, _) = &self.tables[self.current.load(Ordering::Relaxed)];
+        let mut written = 0;
+        source.rows(py, &self.values, &table.columns, |rows| {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let Writing::Open(writer) = &mut *state else {
+                return Err(PyValueError::new_err("The writer is closed"));
+            };
+            for row in rows {
+                writer.write_row(row.map_err(raise)?).map_err(raise)?;
+                self.rows.fetch_add(1, Ordering::Relaxed);
+                written += 1;
+            }
+            Ok(())
+        })?;
+        Ok(written)
     }
 
     fn open(&self) -> PyResult<()> {
@@ -2573,9 +2667,15 @@ impl Writer {
     }
 
     /// Writes every row of an iterable, and gives their number. It is read a row at a time, so it may be a
-    /// generator over more rows than fit in memory.
+    /// generator over more rows than fit in memory. In place of rows it takes a whole table: a pandas `DataFrame`, a
+    /// pyarrow `Table`, `RecordBatch` or `RecordBatchReader`, or another that gives Arrow data, such as polars'. Its
+    /// columns are found by name; one it has not is null. Needs pyarrow: `pip install jazmin[arrow]`.
     fn write_rows(&self, py: Python<'_>, rows: &Bound<'_, PyAny>) -> PyResult<u64> {
         self.open()?;
+        if is_table(rows)? {
+            let (table, _) = &self.tables[self.current.load(Ordering::Relaxed)];
+            return self.write_table(py, &Source::open(py, rows, Some(&table.columns))?);
+        }
         let mut written = 0;
         for row in rows.try_iter()? {
             self.write(py, &row?)?;
@@ -3308,6 +3408,9 @@ fn apply_changes<'py>(
 /// Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`. With
 /// `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
 /// row is refused, or the rows fail, no file is left.
+///
+/// `rows` may be a whole table: a pandas `DataFrame`, a pyarrow `Table`, or another that gives Arrow data (see
+/// `Writer.write_rows`). `columns` may then be left out, and are the table's own.
 #[pyfunction]
 #[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, files=None, package=None, shapes=None, locks=None, links=None, regroup=false))]
 #[allow(clippy::too_many_arguments)]
@@ -3341,9 +3444,29 @@ fn write(
             rows.and_then(|rows| rows.cast::<PyDict>().ok())
                 .ok_or_else(|| PyTypeError::new_err("With tables, rows is a dict of rows by table name: {'people': [...], 'countries': [...]}"))?,
         ),
+        (None, None) if columns.is_some_and(|given| is_table(given).unwrap_or(false)) => {
+            return Err(PyTypeError::new_err("Give a table as the rows: jazmin.write(file, rows=table)"));
+        }
         (None, None) => return Err(PyTypeError::new_err("write takes the rows to write: an iterable of dicts or tuples")),
         (None, Some(_)) => None,
     };
+    // A table written with no columns given: they are its own.
+    let columns = columns.filter(|columns| !columns.is_none());
+    let source = match rows {
+        Some(rows) if by_table.is_none() && columns.is_none() && is_table(rows)? => Some(Source::open(py, rows, None)?),
+        _ => None,
+    };
+    let own = match &source {
+        Some(source) => {
+            let own = PyList::empty(py);
+            for column in source.columns()? {
+                own.append(column_dict(py, &column)?)?;
+            }
+            Some(own.into_any())
+        }
+        None => None,
+    };
+    let columns = columns.or(own.as_ref());
     let writer = Writer::new(
         py,
         file,
@@ -3394,7 +3517,12 @@ fn write(
                     }
                 }
             }
-            (None, Some(rows)) => written = writer.write_rows(py, rows)?,
+            (None, Some(rows)) => {
+                written = match &source {
+                    Some(source) => writer.write_table(py, source)?,
+                    None => writer.write_rows(py, rows)?,
+                }
+            }
             (None, None) => {}
         }
         writer.finish(py)?;
