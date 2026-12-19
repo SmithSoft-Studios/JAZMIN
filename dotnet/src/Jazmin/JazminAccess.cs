@@ -22,7 +22,10 @@ public sealed class JazminGrant(JazminAccessKey key)
     /// <summary>End of access relative to when the file is written, e.g. TimeSpan.FromHours(2). Ignored when <see cref="Expires"/> is set.</summary>
     public TimeSpan? ExpiresIn { get; init; }
 
-    /// <summary>Offline (default): enforced by the library. Online: opening also needs an unlock token from your key service.</summary>
+    /// <summary>
+    /// Offline (default): enforced by the library. Online: opening also needs an unlock token from your key service. An
+    /// online key granted again by an append keeps its token; an update gives it a new one.
+    /// </summary>
     public JazminGrantMode Mode { get; init; } = JazminGrantMode.Offline;
 
     /// <summary>Extra file groups this key may see (embedded files), besides "*" and groups named like its partitions. ["*"] = all.</summary>
@@ -30,6 +33,12 @@ public sealed class JazminGrant(JazminAccessKey key)
 
     /// <summary>Internal: an online grant's server-held share, carried across rewrites so tokens stay valid.</summary>
     internal byte[]? Share { get; init; }
+
+    /// <summary>The same grant with an online grant's share (the file's, so tokens stay valid).</summary>
+    internal JazminGrant WithShare(byte[] share) => new(Key)
+    {
+        Rows = Rows, Columns = Columns, Label = Label, Expires = Expires, ExpiresIn = ExpiresIn, Mode = Mode, Files = Files, Share = share,
+    };
 }
 
 public enum JazminGrantMode
