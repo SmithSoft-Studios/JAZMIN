@@ -9,9 +9,10 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use crate::access;
-use crate::changes::read_limit;
+use crate::changes::{edit_of, read_limit};
 use crate::crypto::{Secret, KEY_SIZE};
 use crate::error::{Error, Result};
+use crate::files::KeptFiles;
 use crate::filter::Filter;
 use crate::json::Json;
 use crate::keys::{self, AnyKey};
@@ -19,7 +20,7 @@ use crate::order::Comparison;
 use crate::reader::{OpenOptions, Query, Reader, Table};
 use crate::shape::KeyPart;
 use crate::value::{Type, Value};
-use crate::writer::{Access, Codec, ColumnGroup, EditLimit, Grant, Granted, WriteOptions, WriteTable, Writer};
+use crate::writer::{Access, Codec, ColumnGroup, EditLimit, EditSettings, Grant, Granted, Package, WriteOptions, WriteTable, Writer};
 
 /// The rows of a sorted table whose sort columns `set` changes are held while the table is copied, to be written at
 /// their new place: at most this many (the JavaScript library's sort budget). More need a sort through temporary
@@ -67,7 +68,8 @@ pub struct Update {
     /// rounds and a new salt). A file shared with access keys is updated with its owner key.
     pub key: Option<String>,
     pub password: Option<String>,
-    /// How the new version is compressed and cut into chunks: as for a new file when not given.
+    /// How the new version is compressed and cut into chunks: as for a new file when not given. Stored files stay
+    /// compressed as they are unless `codec` or `level` is given.
     pub codec: Option<Codec>,
     pub level: Option<u8>,
     pub chunk_rows: Option<usize>,
@@ -115,9 +117,11 @@ pub struct Updated {
 /// online key the unlock token it had, unless `update.grants` or `update.revoke` say otherwise. A grant that has
 /// expired is left out.
 ///
-/// Not yet in the core: files with stored files, document settings, saved shapes, locks or masked columns, and files
-/// with writer features the core does not keep (spec 12). Such files are refused ([`Error::Unsupported`]), not
-/// rewritten without what the core cannot write.
+/// Stored files, the document's settings and saved shapes stay as they are, for the keys that saw them. Files are
+/// copied a block at a time.
+///
+/// Not yet in the core: files with locks or masked columns, and files with writer features the core does not keep
+/// (spec 12). Such files are refused ([`Error::Unsupported`]), not rewritten without what the core cannot write.
 pub fn update(path: impl AsRef<Path>, update: &Update) -> Result<Vec<(String, Updated)>> {
     Updating::open(path, update.key.as_deref(), update.password.as_deref())?.apply(update)
 }
@@ -180,23 +184,26 @@ impl Updating {
         } = self;
         let path = path.as_path();
         let names: Vec<String> = tables.iter().map(|table| table.name().to_owned()).collect();
+        let kept = reader.kept_files(directory.as_ref())?;
         let grants = match &directory {
             Some(directory) => Some(grants_after(directory, reader.has_edit_limits()?, update)?),
             None if update.grants.is_empty() && update.revoke.is_empty() => None,
             None => return Err(invalid("grants and revoke apply only to files shared with access keys")),
         };
-        apply(path, reader, tables, &names, grants, key, password, update)
+        apply(path, reader, tables, &names, grants, kept, key, password, update)
     }
 }
 
-/// `grants` are those of the new version, for a file shared with access keys.
+/// `grants` are those of the new version, for a file shared with access keys, and the ids of the keys that keep their
+/// limit; `kept` its stored files and saved shapes.
 #[allow(clippy::too_many_arguments)]
 fn apply(
     path: &Path,
     reader: Reader,
     tables: Vec<Table>,
     names: &[String],
-    grants: Option<Vec<Grant>>,
+    grants: Option<(Vec<Grant>, HashSet<[u8; 8]>)>,
+    kept: KeptFiles,
     key: Option<String>,
     password: Option<String>,
     update: &Update,
@@ -214,7 +221,25 @@ fn apply(
         plans[at] = Some(Plan::new(&tables[at], changes)?);
     }
 
+    let (grants, carried) = match grants {
+        Some((grants, carried)) => (Some(grants), carried),
+        None => (None, HashSet::new()),
+    };
+    // The settings are kept as the file has them; the writer needs to know of what the document may change, for limits.
+    let settings = reader.package()?;
+    let package = edit_of(&reader)?.map(|edit| Package {
+        edit: Some(EditSettings {
+            table: edit.table,
+            key: edit.key,
+            columns: edit.columns,
+            add: Some(edit.add),
+            delete: Some(edit.delete),
+        }),
+        ..Package::default()
+    });
     let mut write = WriteOptions {
+        package,
+        shapes: kept.shapes,
         metadata: merged_metadata(reader.metadata(), update.metadata.as_ref())?,
         key,
         password,
@@ -251,27 +276,14 @@ fn apply(
             }
         })
         .collect();
-    // A file of one unnamed table is written as it was; named tables keep their names.
-    let named = definitions.len() > 1 || definitions.iter().any(|table| !table.name.is_empty());
 
     let temp = temp_path(path)?;
     // A new file only: one of that name that is there already is not ours to overwrite, or to remove on an error.
     let file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
     let done = (|| -> Result<Vec<(String, Updated)>> {
         let out = BufWriter::new(file);
-        let mut writer = if named {
-            Writer::with_tables(out, definitions, &write)?
-        } else {
-            let table = definitions.into_iter().next().expect("a file has a table");
-            write.indexes = table.indexes;
-            write.sorted_by = table.sorted_by;
-            write.sort = table.sort;
-            if let Some(access) = &mut write.access {
-                access.partition_by = table.partition_by;
-                access.column_groups = table.column_groups;
-            }
-            Writer::new(out, table.columns, &write)?
-        };
+        let mut writer = Writer::rewriting(out, definitions, &write, settings, &carried)?;
+        writer.keep_files(&reader, kept.files, update.codec.is_none() && update.level.is_none())?;
         let mut done = Vec::with_capacity(tables.len());
         for (n, table) in tables.iter().enumerate() {
             if n > 0 {
@@ -351,8 +363,9 @@ fn access_key_id(text: &str) -> Result<Option<[u8; 8]>> {
 }
 
 /// The grants of the new version: the file's, without the keys revoked, each key granted again with its new grant at
-/// the old one's place, then the keys that are new. `limits`: the file's grants have limits (spec 7.9.1).
-fn grants_after(directory: &Json, limits: bool, update: &Update) -> Result<Vec<Grant>> {
+/// the old one's place, then the keys that are new; and the ids of the keys that keep the limit they had. `limits`: the
+/// file's grants have limits (spec 7.9.1).
+fn grants_after(directory: &Json, limits: bool, update: &Update) -> Result<(Vec<Grant>, HashSet<[u8; 8]>)> {
     let mut revoked: HashSet<[u8; 8]> = HashSet::with_capacity(update.revoke.len());
     for key in &update.revoke {
         revoked.insert(access_key_id(key)?.ok_or_else(|| invalid("revoke takes access keys (jza1-...)"))?);
@@ -371,6 +384,7 @@ fn grants_after(directory: &Json, limits: bool, update: &Update) -> Result<Vec<G
     let listed = directory.get("grants").and_then(Json::as_array).ok_or_else(malformed_grant)?;
     let mut grants = Vec::with_capacity(listed.len() + given.len());
     let mut known = HashSet::new();
+    let mut carried = HashSet::new();
     for old in listed {
         let key = old.get("key").and_then(Json::as_str).ok_or_else(malformed_grant)?;
         let id = access_key_id(key)?.ok_or_else(malformed_grant)?;
@@ -382,7 +396,13 @@ fn grants_after(directory: &Json, limits: bool, update: &Update) -> Result<Vec<G
         // A limit given is the key's from now on; otherwise it keeps the one it had.
         let edit = match new.and_then(|new| new.edit.clone()) {
             Some(edit) => Some(edit),
-            None => kept_limit(old.get("edit"), limits, &id)?,
+            None => {
+                let limit = kept_limit(old.get("edit"), limits, &id)?;
+                if limit.is_some() {
+                    carried.insert(id);
+                }
+                limit
+            }
         };
         grants.push(Grant {
             edit,
@@ -397,7 +417,7 @@ fn grants_after(directory: &Json, limits: bool, update: &Update) -> Result<Vec<G
             grants.push(grant.clone());
         }
     }
-    Ok(grants)
+    Ok((grants, carried))
 }
 
 fn malformed_grant() -> Error {
@@ -465,16 +485,6 @@ fn refuse_what_is_not_kept(reader: &Reader) -> Result<()> {
         return Err(unsupported(format!(
             "The file has the writer feature '{feature}' (spec 12), which the core does not keep when it rewrites a file"
         )));
-    }
-    let kept = |what: &str| unsupported(format!("The file has {what}: the core does not carry them over in an update yet"));
-    if !reader.files()?.is_empty() {
-        return Err(kept("stored files"));
-    }
-    if reader.package()?.is_some() {
-        return Err(kept("document settings"));
-    }
-    if !reader.shapes()?.is_empty() {
-        return Err(kept("saved export shapes"));
     }
     Ok(())
 }
@@ -915,12 +925,12 @@ mod tests {
                 }],
                 ..Update::default()
             };
-            assert_eq!(grants_after(&found, limits, &again).unwrap()[0].edit, Some(limit(&[])));
+            assert_eq!(grants_after(&found, limits, &again).unwrap().0[0].edit, Some(limit(&[])));
             let gone = Update {
                 revoke: vec![key.clone()],
                 ..Update::default()
             };
-            assert!(grants_after(&found, limits, &gone).unwrap().is_empty());
+            assert!(grants_after(&found, limits, &gone).unwrap().0.is_empty());
         }
         for rest in [
             r#""columns":"*""#,
@@ -938,7 +948,9 @@ mod tests {
             assert!(matches!(grants_after(&directory(rest), false, &none), Err(Error::Format(_))), "{rest}");
         }
         assert!(matches!(grants_after(&Json::parse("{}").unwrap(), false, &none), Err(Error::Format(_))));
-        let kept = grants_after(&directory(r#""rows":["A"],"columns":["*"],"files":"*","label":"Ann""#), false, &none).unwrap();
+        let kept = grants_after(&directory(r#""rows":["A"],"columns":["*"],"files":"*","label":"Ann""#), false, &none)
+            .unwrap()
+            .0;
         let expected = Grant {
             key: key.clone(),
             rows: Granted::Named(vec!["A".into()]),

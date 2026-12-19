@@ -191,7 +191,19 @@ class Refused(Folder):
         self.assert_refused(T, "key_columns is a list", path, upsert=[{"id": 1}], key_columns=[1])
 
     def test_a_file_the_core_cannot_write_again_is_left_as_it_was(self):
-        self.assert_refused(jazmin.JazminUnsupportedError, "stored files", self.copy("js-files-access.jzm"), key=KEYS["key"], delete={})
+        self.assert_refused(jazmin.JazminUnsupportedError, "file-locks", self.copy("js-locks-access.jzm"), key=KEYS["key"], delete={})
+
+    def test_stored_files_settings_and_shapes_stay(self):
+        for name in ("js-document-key.jzm", "js-shapes-key.jzm", "js-files-access.jzm"):
+            path = self.copy(name)
+
+            def seen():
+                with jazmin.open(path, key=KEYS["key"]) as reader:
+                    return [(file, reader.read_file(file["path"])) for file in reader.files], reader.package, reader.shapes
+
+            before = seen()
+            self.assertEqual(jazmin.update(path, key=KEYS["key"], delete={})["row_count"], 0)
+            self.assertEqual(seen(), before, name)
 
 
 

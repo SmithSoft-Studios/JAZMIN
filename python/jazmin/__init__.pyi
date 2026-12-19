@@ -386,8 +386,8 @@ def apply_changes(
     A file shared with access keys takes its change files with its owner key: the sender is the grant whose
     submission key opens the change file (`key_id`, its access key id, names it when known), and its changes are
     refused outside its partitions, column groups and limit. A grant that expires takes a change file written and
-    received (`received_at`, a `datetime` with a time zone; now when not given) at or before it expires. Not yet:
-    in a sorted table, changes to rows that do not sort at its end (refused: nothing is written)."""
+    received (`received_at`, a `datetime` with a time zone; now when not given) at or before it expires. In a
+    sorted table, changes to rows that do not sort at its end write the file again."""
 
 class _Updated(TypedDict):
     row_count: int
@@ -436,7 +436,7 @@ def update(
     the new version, and a copy of the old one as before.
 
     The new version is written beside the file and takes its place only when complete: if anything fails, the
-    file is as it was. Not yet: files with stored files, document settings, saved shapes, locks or masked
+    file is as it was. Stored files, settings and saved shapes stay as they are. Not yet: files with locks or masked
     columns, and changes to tables, indexes or the sort order."""
 
 class _PublisherIdentity(TypedDict):

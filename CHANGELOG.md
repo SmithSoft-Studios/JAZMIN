@@ -10,9 +10,14 @@ its releases are under "Python package" headings.
 - **`jazmin.update` updates files shared with access keys** (#337, TASKS H-48; the Rust core's `update` too): the
   owner changes rows and metadata, and with `grants=` and `revoke=` who may open the file. Keys not named keep what
   they had, an online key its unlock token and a limited key its limit on what it sends back; every new version has
-  fresh secrets, so a revoked key opens nothing of it. Files with stored files, document settings, saved shapes, locks
-  or masked columns are still refused. JavaScript and .NET read the result, and the JavaScript library's own update of
+  fresh secrets, so a revoked key opens nothing of it. JavaScript and .NET read the result, and the JavaScript library's own update of
   the same file gives every key the same rows. No change to the file format.
+- **`jazmin.update` keeps stored files, the document's settings and saved shapes** (#337, TASKS H-48; the Rust core's
+  `update` too), where it refused such files: each key sees of them what it saw, and limits on what keys send back
+  stay. Stored files are copied a block at a time and checked against their SHA-256, without compressing them again.
+  Files with locks or masked columns are still refused.
+- **`jazmin.apply_changes` takes changes in the middle of a sorted table** (TASKS H-50), by writing the document again;
+  it refused them.
 
 ## 1.8.5 - 2026-12-19 (file format 1.0)
 Fixes for damaged files, empty passwords and export shapes, and a new minimum for Node.js 26; no change to the file

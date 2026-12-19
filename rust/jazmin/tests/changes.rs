@@ -392,7 +392,7 @@ fn what_the_document_does_not_allow_is_refused_when_applied() {
 }
 
 #[test]
-fn a_sorted_table_takes_changes_that_sort_at_its_end() {
+fn a_sorted_table_takes_changes_at_their_place() {
     let folder = Folder::new();
     let path = folder.0.join("sorted.jzm");
     people(&path, everything(), true);
@@ -407,14 +407,17 @@ fn a_sorted_table_takes_changes_that_sort_at_its_end() {
         None,
     )
     .unwrap();
-    // Not yet: the rows go in their place by writing the file again, which the core does not do for a file with
-    // document settings (TASKS H-48). Nothing is written.
-    let before = std::fs::read(&path).unwrap();
-    match apply_changes(&path, &change, &ApplyOptions::default()) {
-        Err(Error::Unsupported(message)) => assert!(message.starts_with("The changes put rows in the middle of the sorted table"), "{message}"),
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(std::fs::read(&path).unwrap(), before);
+    // The rows go in their place by writing the file again, which keeps the document's settings.
+    let settings = open(&path).package().unwrap();
+    let mut expected = ids_and_names(&path);
+    let result = apply_changes(&path, &change, &ApplyOptions::default()).unwrap();
+    assert_eq!((result.updated, result.added, result.file_changed), (1, 1, false));
+    let at = expected.iter().position(|(id, _)| *id == 20).unwrap();
+    expected[at].1 = "twenty".into();
+    expected.insert(at + 1, (25, "between".into()));
+    assert_eq!(ids_and_names(&path), expected);
+    open(&path).verify().unwrap();
+    assert!(settings.is_some() && open(&path).package().unwrap() == settings);
     assert_eq!(folder_names(&folder), ["sorted.jzm"]);
     // Rows that sort at the end are appended.
     let change = write_changes(
@@ -439,7 +442,7 @@ fn a_sorted_table_takes_changes_that_sort_at_its_end() {
         .into_iter()
         .map(|row| row[0].clone())
         .collect();
-    assert_eq!(ids, [10, 20, 30, 40, 50].map(Value::Int), "in order");
+    assert_eq!(ids, [10, 20, 25, 30, 40, 50].map(Value::Int), "in order");
 }
 
 #[test]

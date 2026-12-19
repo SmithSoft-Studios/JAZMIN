@@ -204,15 +204,17 @@ class Refused(Folder):
             jazmin.apply_changes(path, "not bytes")
         self.assertEqual(path.read_bytes(), before)
 
-    def test_a_sorted_table_takes_changes_that_sort_at_its_end(self):
+    def test_a_sorted_table_takes_changes_at_their_place(self):
         path = self.people(sorted_by=["id"])
-        before = path.read_bytes()
-        with self.assertRaisesRegex(jazmin.JazminUnsupportedError, "in the middle of the sorted table"):
-            jazmin.apply_changes(path, self.make(path, {"add": [{"id": 25, "name": "between"}]}))
-        self.assertEqual(path.read_bytes(), before)
+        with jazmin.open(path) as reader:
+            settings = reader.package
+        self.assertEqual(jazmin.apply_changes(path, self.make(path, {"add": [{"id": 25, "name": "between"}]})), applied(0, 1, 0))
+        with jazmin.open(path) as reader:
+            self.assertEqual([row["id"] for row in reader], [10, 20, 25, 30, 40])
+            self.assertEqual(reader.package, settings)
         self.assertEqual(jazmin.apply_changes(path, self.make(path, {"add": [{"id": 50, "name": "last"}]})), applied(0, 1, 0))
         with jazmin.open(path) as reader:
-            self.assertEqual([row["id"] for row in reader], [10, 20, 30, 40, 50])
+            self.assertEqual([row["id"] for row in reader], [10, 20, 25, 30, 40, 50])
 
 
 

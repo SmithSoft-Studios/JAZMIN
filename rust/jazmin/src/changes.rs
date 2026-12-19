@@ -117,15 +117,15 @@ pub struct Refusal {
 }
 
 /// What a document may change (the package's `edit`), as the file has it.
-struct Edit {
-    table: Option<String>,
-    key: Vec<String>,
-    columns: Vec<String>,
-    add: bool,
-    delete: bool,
+pub(crate) struct Edit {
+    pub(crate) table: Option<String>,
+    pub(crate) key: Vec<String>,
+    pub(crate) columns: Vec<String>,
+    pub(crate) add: bool,
+    pub(crate) delete: bool,
 }
 
-fn edit_of(reader: &Reader) -> Result<Option<Edit>> {
+pub(crate) fn edit_of(reader: &Reader) -> Result<Option<Edit>> {
     let Some(package) = reader.package()? else {
         return Ok(None);
     };

@@ -647,7 +647,14 @@ let done = update("people.jzm", &Update { tables: vec![("people".into(), changes
   token it had. `Update::revoke` takes keys' grants away; `Update::grants` adds grants, or replaces a key's whole, but
   for a limit it does not give. What cannot be read of a grant is refused, not made again without it.
 
-Refused, and the file left as it was: files with stored files, document settings, saved shapes, locks or masked
+- Stored files, the document's settings (also those the core does not know) and saved shapes stay as they are. In a
+  shared file each file group keeps its own actions for a file, and a page stays with the groups that had it. A
+  stored file is copied a block at a time under a new key and checked against its SHA-256; its blocks stay compressed
+  as they are, unless `Update::codec` or `Update::level` is given. Measured with one stored file of 100 MB (1,000 rows, a key, 9 rows deleted, six runs each in Docker on one machine): 541
+  to 574 ms for text and 478 to 516 ms for random bytes, with 3.1 to 3.4 MB of memory above the start; the JavaScript
+  library, the same files: 1.6 s and 1.7 to 1.8 s, with 86 to 103 MB.
+
+Refused, and the file left as it was: files with locks or masked
 columns, and files with a writer feature the core does not keep (spec 12). Tables, indexes and the sort order are not
 changed yet (TASKS H-48). `spec/fixtures/updates/rust-updated-access.jzm` is `js-access.jzm` updated, rows and grants;
 the JavaScript tests make the same update and compare what each key sees.
@@ -773,8 +780,7 @@ one), and names the writer feature `edit-limits`, so that releases that don't kn
 Limits that narrow nothing are not written. With no `package.edit`, a limit that says anything is kept.
 `edit-limits/rust-edit-limits.jzm` is `edit-limits/edit-limits.json`'s file written by the core
 (`JAZMIN_WRITE_FIXTURES=1 cargo test --test changes`); the JavaScript and .NET tests read it and apply the
-JavaScript library's change file to it. An append keeps the limits as they are; `update` refuses a file with them
-(writer feature `edit-limits`), as it does other features it does not keep (TASKS H-48).
+JavaScript library's change file to it. An append and an update keep the limits as they are.
 
 The owner applies them with `apply_changes` and the owner key (spec 7.9): the sender is the grant whose submission
 key opens the change file, tried on its header alone (`ApplyOptions::key_id` names it when the service that
@@ -784,9 +790,8 @@ grant's partitions (a row's partition as it is now, and the one an update or add
 limit; a key whose limit was lost has each change refused. An added row without its partition column goes into the
 grant's partition when it has one and the column is text. The changes are appended as the owner (spec 11.2).
 
-Not yet (TASKS H-50): in a sorted table, changes to rows that do not sort at its end: they take
-writing the file again, which the core's update does not do yet for a file with document settings (H-48); they are
-refused, and nothing is written. `spec/fixtures/rust-edit-changes.jzm` is the core's change file for
+In a sorted table, changes to rows that do not sort at its end write the file again with `update`: a file it refuses
+(locks, masked columns: TASKS H-48) refuses them, and nothing is written. `spec/fixtures/rust-edit-changes.jzm` is the core's change file for
 `rust-edit-key.jzm` (`JAZMIN_WRITE_FIXTURES=1 cargo test --test changes`); the JavaScript and .NET tests apply it.
 
 `cargo run --release --example change_rows -- people.jzm document.jzm` copies a file `write_rows` wrote into a

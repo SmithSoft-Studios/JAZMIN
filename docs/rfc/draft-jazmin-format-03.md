@@ -2291,6 +2291,12 @@ one, never a mix.
   keeps its limit (7.9.1) unless a limit, or none, is given.
 - `set` MUST NOT change a partition column: the rows would leave the
   partitions that keys were granted.
+- Embedded files, package settings and saved shapes (6.8) carry over unless
+  explicitly changed. In an access-controlled file a file stays in the file
+  groups that had it. Each group's directory SHOULD keep its own `actions`
+  for the file, and a `page` MUST NOT be given to a group whose directory
+  did not have it. A writer MUST NOT store a file whose bytes do not match
+  its `sha256` under a new one.
 
 ### 11.2. Appending to Files
 
@@ -2746,7 +2752,10 @@ indexes, embedded files) written by both reference implementations.
 - **Since format 1.0, a clarification (11.1):** what a grant keeps when an
   update re-issues it, that a grant given for a key that has one keeps the
   key's limit, and that `set` does not change a partition column. The
-  JavaScript and .NET libraries did so already. No file changes.
+  JavaScript and .NET libraries did so already. Also that files, settings
+  and shapes carry over, with a page staying in the file groups that had
+  it (the JavaScript library gives it to every group that has the file). No
+  file changes.
 
 ## Appendix C. Design Notes (informative)
 
