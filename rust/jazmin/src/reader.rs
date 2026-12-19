@@ -721,6 +721,12 @@ impl Reader {
         Ok(())
     }
 
+    /// The content of a stored file and its key: an append refers to it where it is. One behind a lock is opened with
+    /// the owner key, which opens every lock.
+    pub(crate) fn stored_content(&self, path: &str) -> Result<(&files::Content, Option<Vec<u8>>)> {
+        self.inner.file_content(path)
+    }
+
     /// What the directory says of the content of a stored file.
     pub(crate) fn file_content_facts(&self, path: &str) -> Result<files::ContentFacts<'_>> {
         let (content, _) = self.inner.file_content(path)?;

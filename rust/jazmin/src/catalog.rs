@@ -256,6 +256,8 @@ fn read_table(buf: &[u8]) -> Result<TableDef> {
 pub(crate) struct FilesInfo {
     /// Each directory's group (`*`, or a file group's id in an access-controlled file) and its section.
     pub directories: Vec<(String, SectionRef)>,
+    /// The id the next stored content gets: ids are never used twice in a file.
+    pub next_content: u64,
     pub package: String,
     pub segment: u64,
 }
@@ -426,9 +428,7 @@ pub(crate) fn decode_header(buf: &[u8]) -> Result<Header> {
                                 .directories
                                 .push((group, section.ok_or_else(|| bad("Catalog: file directory without a section"))?));
                         }
-                        2 => {
-                            fv.num()?;
-                        }
+                        2 => files.next_content = fv.num()?,
                         3 => files.package = fv.text()?,
                         4 => files.segment = fv.num()?,
                         _ => {}

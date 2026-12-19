@@ -721,16 +721,25 @@ let done = append("people.jzm", &Append {
   change to the columns is made by an append. `rust-nested-grown.jzm` is made as `js-nested-grown.jzm` is.
 - Locks and masked columns (spec 6.8.1, 7.6.8) stay, and rows added are masked, or not, by the mask's own rule. A
   key column masked in some rows only is refused, as `update` refuses it.
+- `Append::add_files` stores files (spec 6.8), from memory or from a file on disk, which is read a block at a time;
+  one whose path is stored already takes its place. `Append::remove_files` removes some. The files that stay are not
+  read or written: new directories name their contents where they are, under their own ids and keys, with their locks,
+  actions, pages and saved shapes. Bytes the file has already, under the same lock or none, are not stored again. When
+  a shared file comes to have other file groups, the key slots are written again as for a new partition. What the
+  document's settings name (its first page, its pages, its own files) must stay or be given anew. Removed bytes stay in
+  the file until `update` writes it again.
 - One writer at a time: the file `<path>.lock` is created while the append works and removed afterwards; an append
   that finds it stops. The sections are flushed to disk before the trailer that names them, and the trailer after.
   An append that did not finish leaves bytes that readers pass over and the next append cuts off; one that fails
   cuts the file back to the version before it.
 
 Refused, and the file left as it was: files with a writer feature the core does not keep. Not taken yet: new
-grants, and stored files added or removed (TASKS H-49). `spec/fixtures/rust-appended.jzm` is 400 rows of the dataset with the other 100 appended
+grants (TASKS H-49). `spec/fixtures/rust-appended.jzm` is 400 rows of the dataset with the other 100 appended
 and the ids under 10 deleted, as `js-appended.jzm` is made, and `rust-appended-access.jzm` the same, shared as
 `rust-access.jzm` is (`JAZMIN_WRITE_FIXTURES=1 cargo test --test append`). `updates/rust-appended-masks-access.jzm` is
-`js-masks-access.jzm` with rows appended, some of a new partition (`--test update`).
+`js-masks-access.jzm` with rows appended, some of a new partition (`--test update`), and
+`updates/rust-appended-files-access.jzm` is `js-files-access.jzm` with files added, replaced and removed, some of a new
+file group (`--test append`).
 
 `cargo run --release --example append_rows -- people.jzm` appends to a file `write_rows` wrote: 1,000 rows
 inserted, 1,000 upserted by id and the rows of NA deleted. On 200,000 rows, in Docker on one machine, the core and
@@ -738,6 +747,12 @@ the JavaScript library taking turns on fresh copies of the same file: 59 to 67 m
 193 ms) with 7.9 to 8.5 MB of memory; the JavaScript library 208 to 281 ms with 156 to 162 MB. Only the new rows
 are written; the existing rows are read for the delete filter and again for the upserted keys (one pass would do:
 TASKS H-49).
+
+A small file added to a file that stores 50 MB, the same way: 22 to 35 ms with 5.4 to 5.7 MB of memory in five runs;
+the JavaScript library 45 to 53 ms (one run 359 ms) with 54 MB. To one that stores 2,000 files: 41 to 45 ms with 12.5 to
+12.6 MB; JavaScript 92 to 98 ms with 65 to 67 MB. A file of 100 MB added from disk: 1.8 to 1.9 s for both, with 6.2 to
+6.4 MB of memory; JavaScript, which is given its bytes, 235 to 240 MB. About 21 ms of a small append are the two
+flushes to disk.
 
 ## Change files
 

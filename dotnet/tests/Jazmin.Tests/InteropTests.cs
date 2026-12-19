@@ -1296,6 +1296,27 @@ public class InteropTests
         Assert.Equal(7.25, Row(150)["score"]);
     }
 
+    /// <summary>js-files-access.jzm appended to by the Rust core as its owner (rust/jazmin, tests/append.rs): files
+    /// added, one of them for a group the file did not have, one replaced and one removed.</summary>
+    [Fact]
+    public void ReadsTheStoredFilesTheRustCoreAppended()
+    {
+        var file = Path.Combine(Dir, "updates", "rust-appended-files-access.jzm");
+        using var owner = JazminReader.Open(file, new JazminReadOptions { Key = JazminKey.Parse((string)Keys["key"]!) });
+        Assert.Equal("signature", owner.Verify().CheckedBy);
+        string[] Sorted(JazminReader reader) => reader.Files.Select(f => f.Path).OrderBy(p => p, StringComparer.Ordinal).ToArray();
+        Assert.Equal(new[] { "docs/copy.bin", "docs/za.bin", "empty.txt", "img/logo.svg", "index.html", "news/all.txt", "news/erin.txt" }, Sorted(owner));
+        Assert.Equal("for the keys with every row", System.Text.Encoding.UTF8.GetString(owner.ReadFile("news/erin.txt")));
+        JazminReader As(string name) => JazminReader.Open(file, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys[name]!), CheckClockRollback = false });
+        using var bob = As("bob");
+        Assert.Equal(new[] { "docs/copy.bin", "docs/za.bin", "empty.txt", "img/logo.svg", "index.html", "news/all.txt" }, Sorted(bob));
+        Assert.Equal("news", System.Text.Encoding.UTF8.GetString(bob.ReadFile("news/all.txt")));
+        Assert.Equal(bob.ReadFile("docs/za.bin"), bob.ReadFile("docs/copy.bin"));
+        Assert.Equal("not empty now", System.Text.Encoding.UTF8.GetString(bob.ReadFile("empty.txt")));
+        using var sally = As("sally");
+        Assert.Equal(new[] { "empty.txt", "index.html" }, Sorted(sally));
+    }
+
     /// <summary>js-masks-access.jzm appended to by the Rust core as its owner (rust/jazmin, tests/update.rs), with rows
     /// of a new partition: the keys granted every partition read them, masked by the mask's own rule.</summary>
     [Fact]

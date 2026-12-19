@@ -998,12 +998,17 @@ struct FileEntry {
     actions: Vec<(String, Json)>,
     /// What each group's directory says of it, in a shared file written again: `actions` is then not used.
     in_groups: Vec<crate::files::InGroup>,
-    content: u64,
+    /// Its content's place in [`Stored::contents`].
+    content: usize,
 }
 
 /// A content that was stored: the bytes of one path or of several.
 struct StoredContent {
+    /// Its id: the sections of its blocks are named after it.
+    id: u64,
     size: u64,
+    /// The size of its blocks: the core's, but in an append for a content that another writer stored.
+    block_size: u64,
     sha256: String,
     /// Its key `K`, in a file with a key or a password.
     key: Option<Secret>,
@@ -1016,9 +1021,32 @@ struct StoredContent {
 #[derive(Default)]
 struct Stored {
     entries: Vec<FileEntry>,
-    /// Each content by its id, which is its place here: ids are never used twice (spec 6.8).
+    /// The contents, in the order of their ids.
     contents: Vec<StoredContent>,
-    by_hash: HashMap<String, u64>,
+    /// Each content's place in `contents`, by its bytes and its lock.
+    by_hash: HashMap<String, usize>,
+    /// The next content's id: ids are never used twice (spec 6.8), also by appends.
+    next: u64,
+}
+
+impl Stored {
+    /// Adds a content that was stored under the id `next` and gives its place.
+    fn add(&mut self, slot: String, content: StoredContent) -> usize {
+        self.next = content.id + 1;
+        self.contents.push(content);
+        let at = self.contents.len() - 1;
+        self.by_hash.insert(slot, at);
+        at
+    }
+}
+
+/// The stored files of a file that an append adds files to or removes them from (spec 6.8, 11.2): the number of the
+/// append, which the sections of the new directories are named after, and the document's settings, kept as they are.
+struct AppendedFiles {
+    segment: u64,
+    settings: String,
+    /// The header gets a new keyring: the file had no secret for file directories (spec 7.3).
+    new_keyring: bool,
 }
 
 /// Checks what was said of a file to store (spec 6.8), and gives it in its standard form.
@@ -1299,6 +1327,19 @@ struct Sealing {
     data: Secret,
     index: Secret,
     files: Option<Secret>,
+}
+
+impl Sealing {
+    /// The keyring as the header carries it (spec 7.3).
+    fn keyring(&self) -> Message {
+        let mut keyring = Message::default();
+        keyring.bytes(1, self.data.bytes());
+        keyring.bytes(2, self.index.bytes());
+        if let Some(files) = &self.files {
+            keyring.bytes(3, files.bytes());
+        }
+        keyring
+    }
 }
 
 /// What a section is, which says which key it is encrypted with: the header's; that of its kind (a keyring group in a
@@ -1883,6 +1924,8 @@ pub struct Writer<W: Write> {
     shapes: Vec<SaveShape>,
     /// The document's settings of a file written again, stored as they are: see [`Writer::rewriting`].
     settings: Option<Json>,
+    /// In an append that changes the stored files: what it keeps of them.
+    files: Option<AppendedFiles>,
     /// Each table's masked columns (spec 7.6.8): what a row of it needs before it is stored.
     masking: Vec<crate::masks::Masking>,
     /// Set when writing failed: what was written is of no use, and nothing more is.
@@ -2830,7 +2873,7 @@ impl<W: Write> Writer<W> {
             let content = match self.stored.by_hash.get(&slot) {
                 Some(id) => *id,
                 None => {
-                    let id = self.stored.contents.len() as u64;
+                    let id = self.stored.next;
                     let key = match self.sealing.is_some() || self.shared.is_some() {
                         true => Some(Secret::new(crypto::random_bytes::<32>()?)),
                         false => None,
@@ -2857,15 +2900,16 @@ impl<W: Write> Writer<W> {
                     if !held.is_empty() {
                         store(self, &held, None)?;
                     }
-                    self.stored.by_hash.insert(slot, id);
-                    self.stored.contents.push(StoredContent {
+                    let stored = StoredContent {
+                        id,
                         size: content.size,
+                        block_size: FILE_BLOCK_SIZE as u64,
                         sha256: content.sha256.to_owned(),
                         key,
                         lock: content.lock.map(str::to_owned),
                         blocks,
-                    });
-                    id
+                    };
+                    self.stored.add(slot, stored)
                 }
             };
             let mut groups: Vec<String> = file.groups.iter().map(|known| known.group.clone()).collect();
@@ -2879,6 +2923,87 @@ impl<W: Write> Writer<W> {
                 content,
             });
         }
+        Ok(())
+    }
+
+    /// In an append that adds stored files or removes some (spec 6.8, 11.2): the files that stay, with their contents
+    /// where they are, so that nothing of them is read or written but what the directories say. `gone`: the paths
+    /// removed, and those that are added anew. Their contents are known too: the same bytes are not stored again.
+    pub(crate) fn continue_files(&mut self, gone: &HashSet<&str>) -> Result<()> {
+        let Some(continued) = &self.continued else {
+            return Err(invalid("continue_files is for an append"));
+        };
+        let (reader, segment) = (continued.reader.clone(), continued.append);
+        let mut kept = reader.kept_files(continued.owner.as_ref().and_then(|(owner, _)| owner.directory.as_ref()))?;
+        let header = reader.header();
+        if let (Some(keys), None) = (reader.file_keys(), &self.shared) {
+            // The keyring as the file has it; one with no secret for file directories gets one (spec 7.3).
+            let secret = |bytes: &[u8]| -> Result<Secret> {
+                let bytes: [u8; crypto::KEY_SIZE] = bytes.try_into().map_err(|_| Error::Format("The file's keyring is malformed".into()))?;
+                Ok(Secret::new(bytes))
+            };
+            let (data, index) = (secret(&header.keyring.data)?, secret(&header.keyring.index)?);
+            let files = match header.keyring.files.is_empty() {
+                true => Secret::new(crypto::random_bytes::<32>()?),
+                false => secret(&header.keyring.files)?,
+            };
+            let mut keys = keys.again();
+            keys.set_keyring(data.bytes(), index.bytes(), files.bytes());
+            self.sealing = Some(Sealing {
+                keys,
+                file_id: reader.file_id(),
+                data,
+                index,
+                files: Some(files),
+            });
+        }
+        let mut contents = Vec::with_capacity(kept.files.len());
+        for file in &kept.files {
+            let (content, key) = reader.stored_content(&file.path)?;
+            contents.push((content, key, file.path.as_str()));
+        }
+        contents.sort_by_key(|(content, _, _)| content.id);
+        let mut places: HashMap<&str, usize> = HashMap::with_capacity(contents.len());
+        for (content, key, path) in contents {
+            if self.stored.contents.last().is_none_or(|last| last.id != content.id) {
+                let key = key.map(|key| <[u8; 32]>::try_from(&key[..]).map(Secret::new));
+                let key = key
+                    .transpose()
+                    .map_err(|_| Error::Format(format!("Embedded content {} has a malformed key", content.id)))?;
+                let stored = StoredContent {
+                    id: content.id,
+                    size: content.size,
+                    block_size: content.block_size,
+                    sha256: content.sha256.clone(),
+                    key,
+                    lock: content.lock.clone(),
+                    blocks: content.blocks.clone(),
+                };
+                self.stored.add(content_slot(&content.sha256, content.lock.as_deref()), stored);
+            }
+            places.insert(path, self.stored.contents.len() - 1);
+        }
+        let member = header.files.as_ref();
+        self.stored.next = self.stored.next.max(member.map_or(0, |files| files.next_content));
+        for file in kept.files.iter().filter(|file| !gone.contains(file.path.as_str())) {
+            let mut groups: Vec<String> = file.groups.iter().map(|known| known.group.clone()).collect();
+            groups.sort_by(|a, b| crate::files::text_order(a, b));
+            self.stored.entries.push(FileEntry {
+                path: file.path.clone(),
+                media_type: file.media_type.clone(),
+                groups,
+                actions: file.groups.first().map_or_else(Vec::new, |known| known.actions.clone()),
+                in_groups: if self.shared.is_some() { file.groups.clone() } else { Vec::new() },
+                content: places[file.path.as_str()],
+            });
+        }
+        kept.shapes.sort_by(|a, b| crate::files::text_order(&a.name, &b.name));
+        self.shapes = kept.shapes;
+        self.files = Some(AppendedFiles {
+            segment,
+            settings: member.map_or_else(String::new, |files| files.package.clone()),
+            new_keyring: self.sealing.is_some() && header.keyring.files.is_empty(),
+        });
         Ok(())
     }
 
@@ -2943,11 +3068,15 @@ impl<W: Write> Writer<W> {
             let directory = owner.directory.as_ref().ok_or_else(no_directory)?;
             let masks = crate::update::listed_masks(directory, continued.reader.writer_features())?;
             let kept: Vec<&Json> = masks.iter().filter(|mask| mask_table(mask) == Some(continued.table)).collect();
+            // The locks: a file added may be behind one, and the keys of the contents behind them are sealed again.
+            let locks = kept_locks(directory)?;
             if !kept.is_empty() {
-                let locks = kept_locks(directory)?;
                 let ids: Vec<&str> = locks.iter().map(|lock| lock.id.as_str()).collect();
                 let table = &writer.tables[0];
                 writer.masking[0] = crate::masks::kept_masks(&table.columns, &table.column_groups, &kept, &ids)?;
+            }
+            if let Some(shared) = &mut writer.shared {
+                shared.locks = locks;
             }
         }
         writer.position = continued.reader.valid_end();
@@ -3216,6 +3345,7 @@ impl<W: Write> Writer<W> {
             shared,
             stored: Stored::default(),
             settings: None,
+            files: None,
             shapes,
             masking,
             failed: false,
@@ -3451,7 +3581,7 @@ impl<W: Write> Writer<W> {
             return Ok(());
         }
         // Then the blocks: each a section of its own, `file/<id>/<b>`.
-        let id = self.stored.contents.len() as u64;
+        let id = self.stored.next;
         let key = match self.sealing.is_some() || self.shared.is_some() {
             true => Some(Secret::new(crypto::random_bytes::<32>()?)),
             false => None,
@@ -3487,16 +3617,16 @@ impl<W: Write> Writer<W> {
             self.failed = true;
             return Err(changed(&entry.path));
         }
-        self.stored.by_hash.insert(slot, id);
-        let lock = file.lock.clone();
-        self.stored.contents.push(StoredContent {
+        let stored = StoredContent {
+            id,
             size,
+            block_size: FILE_BLOCK_SIZE as u64,
             sha256,
             key,
-            lock,
+            lock: file.lock.clone(),
             blocks,
-        });
-        entry.content = id;
+        };
+        entry.content = self.stored.add(slot, stored);
         self.stored.entries.push(entry);
         Ok(())
     }
@@ -3505,11 +3635,15 @@ impl<W: Write> Writer<W> {
     /// content, the next content id, and the document's settings. `None` for a file with neither.
     fn files_member(&mut self) -> Result<Option<Message>> {
         let package = self.options.package.clone();
-        if self.stored.entries.is_empty() && package.is_none() && self.settings.is_none() && self.shapes.is_empty() {
+        if self.stored.entries.is_empty() && package.is_none() && self.settings.is_none() && self.shapes.is_empty() && self.files.is_none() {
             return Ok(None);
         }
+        // In an append the sections of the directories have its number in their ids (spec 4.4).
+        let suffix = self.files.as_ref().map_or_else(String::new, |files| format!("/{}", files.segment));
         let mut settings = String::new();
-        if let Some(kept) = &self.settings {
+        if let Some(files) = &self.files {
+            settings.push_str(&files.settings);
+        } else if let Some(kept) = &self.settings {
             // Under the name the grants' limits ask for (spec 7.9.1).
             let by_key = self.shared.as_ref().is_some_and(|shared| shared.edit_limits);
             let members = kept.as_object().unwrap_or_default().iter().map(|(name, value)| {
@@ -3526,7 +3660,7 @@ impl<W: Write> Writer<W> {
         // Each locked content's key sealed under its lock's key, once for every directory that lists it.
         let mut sealed: Vec<Option<String>> = Vec::with_capacity(self.stored.contents.len());
         let locks = self.shared.as_ref().map_or(&[][..], |shared| &shared.locks);
-        for (id, content) in self.stored.contents.iter().enumerate() {
+        for content in &self.stored.contents {
             let Some(lock) = &content.lock else {
                 sealed.push(None);
                 continue;
@@ -3534,7 +3668,7 @@ impl<W: Write> Writer<W> {
             let lock = locks.iter().find(|known| known.id == *lock).expect("a content's lock is one of the file's");
             let key = content.key.as_ref().expect("a content of a shared file has a key");
             let mut text = String::new();
-            crate::export::base64(&mut text, &crate::locks::seal_content_key(&lock.key, &lock.id, id as u64, key.bytes())?);
+            crate::export::base64(&mut text, &crate::locks::seal_content_key(&lock.key, &lock.id, content.id, key.bytes())?);
             sealed.push(Some(text));
         }
         let mut member = Message::default();
@@ -3554,7 +3688,12 @@ impl<W: Write> Writer<W> {
                 let id = keys::base64_text(&id);
                 // It holds the contents' keys: its text is cleared once it is written.
                 let mut directory = self.directory_text(Some(name), &sealed).into_bytes();
-                let written = self.section(&directory, self.options.codec, &format!("files/dir/{id}"), Keyed::Section(Scope::Files(&id)));
+                let written = self.section(
+                    &directory,
+                    self.options.codec,
+                    &format!("files/dir/{id}{suffix}"),
+                    Keyed::Section(Scope::Files(&id)),
+                );
                 directory.fill(0);
                 std::hint::black_box(&directory);
                 let mut listed = Message::default();
@@ -3574,7 +3713,7 @@ impl<W: Write> Writer<W> {
             }
             // It holds the contents' keys: its text is cleared once it is written.
             let mut directory = self.directory_text(None, &sealed).into_bytes();
-            let written = self.section(&directory, self.options.codec, "files/dir", Keyed::Files);
+            let written = self.section(&directory, self.options.codec, &format!("files/dir{suffix}"), Keyed::Files);
             directory.fill(0);
             std::hint::black_box(&directory);
             let mut listed = Message::default();
@@ -3582,8 +3721,11 @@ impl<W: Write> Writer<W> {
             listed.section(2, written?);
             member.always(1, &listed.0);
         }
-        member.uint(2, self.stored.contents.len() as u64);
+        member.uint(2, self.stored.next);
         member.bytes(3, settings.as_bytes());
+        if let Some(files) = &self.files {
+            member.uint(4, files.segment);
+        }
         Ok(Some(member))
     }
 
@@ -3598,12 +3740,12 @@ impl<W: Write> Writer<W> {
         let mut files: Vec<&FileEntry> = self.stored.entries.iter().filter(|file| listed(&file.groups)).collect();
         files.sort_by(|a, b| crate::files::text_order(&a.path, &b.path));
         for (n, file) in files.into_iter().enumerate() {
-            referred[file.content as usize] = true;
+            referred[file.content] = true;
             directory.push_str(if n > 0 { ",{\"path\":" } else { "{\"path\":" });
             crate::export::json_string(&mut directory, &file.path);
             directory.push_str(",\"type\":");
             crate::export::json_string(&mut directory, &file.media_type);
-            directory.push_str(&format!(",\"content\":{}", file.content));
+            directory.push_str(&format!(",\"content\":{}", self.stored.contents[file.content].id));
             if group.is_none() {
                 directory.push_str(",\"groups\":[");
                 for (n, group) in file.groups.iter().enumerate() {
@@ -3633,11 +3775,11 @@ impl<W: Write> Writer<W> {
         }
         directory.push_str("],\"contents\":[");
         let contents = self.stored.contents.iter().enumerate().filter(|(id, _)| referred[*id]);
-        for (n, (id, content)) in contents.enumerate() {
+        for (n, (_, content)) in contents.enumerate() {
             directory.push_str(if n > 0 { "," } else { "" });
             directory.push_str(&format!(
-                "{{\"id\":{id},\"size\":{},\"sha256\":\"{}\",\"blockSize\":{FILE_BLOCK_SIZE}",
-                content.size, content.sha256
+                "{{\"id\":{},\"size\":{},\"sha256\":\"{}\",\"blockSize\":{}",
+                content.id, content.size, content.sha256, content.block_size
             ));
             match (&content.lock, &content.key) {
                 // A locked content's key is in `locks`, sealed under its lock's key (spec 6.8.1).
@@ -3690,8 +3832,9 @@ impl<W: Write> Writer<W> {
                 directory.push_str(&format!(",\"iterations\":{iterations}"));
             }
             directory.push_str(",\"keys\":{");
-            for (n, id) in contents.enumerate() {
-                let key = sealed.get(id).and_then(Option::as_deref).expect("a locked content's key is sealed");
+            for (n, at) in contents.enumerate() {
+                let id = self.stored.contents[at].id;
+                let key = sealed.get(at).and_then(Option::as_deref).expect("a locked content's key is sealed");
                 directory.push_str(&format!("{}\"{id}\":\"{key}\"", if n > 0 { "," } else { "" }));
             }
             directory.push('}');
@@ -4575,7 +4718,8 @@ impl<W: Write> Writer<W> {
     }
 
     /// In an append to a shared file (spec 11.2): who opens the file, written again when a grant has expired, which is
-    /// then left out, or when rows went into a partition the file did not have, whose secret the keys granted it get.
+    /// then left out, when rows went into a partition the file did not have, or when the file groups are not what they
+    /// were: the keys granted a new one get its secret.
     /// Gives where the new owner directory and key-slot list are, `None` when those of the file stay, and the number
     /// of grants left out. Every grant, lock and mask is made again from the owner directory, with the file's own
     /// secrets: what cannot be read there is refused.
@@ -4605,7 +4749,17 @@ impl<W: Write> Writer<W> {
             when.is_some_and(|when| when.is_none_or(|when| when <= now))
         };
         let listed = directory.get("grants").and_then(Json::as_array).unwrap_or_default();
-        if added.is_empty() && !listed.iter().any(expired) {
+        // The file groups: a new one's secret goes to the keys that see it.
+        let mut file_groups = names("fileGroups")?;
+        let mut regrouped = false;
+        if self.files.is_some() {
+            let before: HashSet<&String> = file_groups.iter().collect();
+            regrouped = before != shared.file_groups.iter().collect();
+            if regrouped {
+                file_groups = shared.file_groups.clone();
+            }
+        }
+        if added.is_empty() && !regrouped && !listed.iter().any(expired) {
             return Ok((None, 0));
         }
 
@@ -4663,7 +4817,7 @@ impl<W: Write> Writer<W> {
             known: HashMap::with_capacity(partitions.len() + added.len()),
             groups,
             indexes: Vec::new(),
-            file_groups: names("fileGroups")?,
+            file_groups,
             locks,
             masks: owner_masks(&masking),
             edit_limits: limits,
@@ -4737,13 +4891,7 @@ impl<W: Write> Writer<W> {
         }
         let files = self.files_member()?;
         if let Some(sealing) = &self.sealing {
-            let mut keyring = Message::default();
-            keyring.bytes(1, sealing.data.bytes());
-            keyring.bytes(2, sealing.index.bytes());
-            if let Some(files) = &sealing.files {
-                keyring.bytes(3, files.bytes());
-            }
-            header.always(8, &keyring.0);
+            header.always(8, &sealing.keyring().0);
         }
         if let Some(files) = &files {
             header.always(9, &files.0);
@@ -5015,15 +5163,25 @@ impl<W: Write> Writer<W> {
             }
             access = Some(self.catalog_section(&entries.0, "owner/catalog", Keyed::Section(Scope::Owner))?);
         }
+        let files = match self.files.is_some() {
+            true => self.files_member()?,
+            false => None,
+        };
         let (again, expired_grants) = self.slots_again(end.modified)?;
 
         // The header: the file's, with the table, the time, the count of appends, the metadata and the deltas.
         let mut new_header = Message::default();
         let mut tables = 0;
+        let keyring = match (&self.files, &self.sealing) {
+            (Some(files), Some(sealing)) if files.new_keyring => Some(sealing),
+            _ => None,
+        };
         for field in &header {
             match field.number {
                 4 | 5 => {}
                 6 if end.metadata.is_some() => {}
+                8 if keyring.is_some() => {}
+                9 if files.is_some() => {}
                 7 => {
                     if tables == table {
                         new_header.always(7, &new_table.0);
@@ -5056,6 +5214,12 @@ impl<W: Write> Writer<W> {
         }
         if let Some(delta) = delta {
             new_header.section(11, delta);
+        }
+        if let Some(sealing) = keyring {
+            new_header.always(8, &sealing.keyring().0);
+        }
+        if let Some(files) = &files {
+            new_header.always(9, &files.0);
         }
         let written = self.section(&new_header.0, self.options.codec, "header", Keyed::Header)?;
         if let Err(error) = self.out.flush() {
@@ -5234,6 +5398,38 @@ mod tests {
         writer.add_file(&file, &vec![7; FILE_BLOCK_SIZE + 10]).unwrap();
         before(&mut writer);
         writer.finish().unwrap();
+    }
+
+    /// A content whose blocks are of another size than the core's keeps that size in an append, which does not write its
+    /// blocks again (spec 6.8), and settings the core does not know stay as they are.
+    #[test]
+    fn an_append_keeps_the_size_of_the_blocks_and_unknown_settings() {
+        let path = std::env::temp_dir().join(format!("jazmin-append-blocks-{}.jzm", std::process::id()));
+        let settings = r#"{"title":"T","later":{"than":[1,2.50]}}"#;
+        one_stored_file(&path, settings, |writer| {
+            let blocks = [5usize, 5, 3].map(|n| writer.section(&vec![9; n], Codec::None, "file/1/0", DATA).unwrap());
+            writer.stored.contents[0].block_size = 5;
+            writer.stored.contents[0].size = 13;
+            writer.stored.contents[0].sha256 = crate::files::hex(&crypto::sha256(&[&[9; 13][..]]));
+            writer.stored.contents[0].blocks = blocks.to_vec();
+        });
+        let given = crate::Append {
+            add_files: vec![crate::AddFile {
+                file: StoreFile {
+                    path: "new.txt".into(),
+                    ..StoreFile::default()
+                },
+                content: crate::FileContent::Bytes(b"new".to_vec()),
+            }],
+            ..crate::Append::default()
+        };
+        crate::append(&path, &given).unwrap();
+        let reader = crate::Reader::open_path(&path).unwrap();
+        assert_eq!(reader.read_file("big.bin").unwrap(), [9; 13]);
+        assert_eq!(reader.read_file_range("big.bin", 4, Some(11)).unwrap().len(), 7);
+        assert_eq!(reader.file_content_facts("big.bin").unwrap().block_size, 5);
+        assert_eq!(reader.header().files.as_ref().unwrap().package, settings);
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// Settings the core does not know are kept as they are, and a stored file whose bytes are not those its

@@ -347,6 +347,53 @@ test('interop: an append to rust-masks-access.jzm keeps its masked columns for e
   }
 });
 
+// updates/rust-appended-files-access.jzm: js-files-access.jzm appended to by the Rust core as its owner
+// (rust/jazmin/tests/append.rs): files added, one of them for a group the file did not have, one replaced, one removed.
+// This library makes the same append, and each key sees the same files in both; it appends to the Rust core's file too.
+test('interop: updates/rust-appended-files-access.jzm has the stored files this library\'s own append gives', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-rust-files-'));
+  try {
+    const made = path.join(tmp, 'made.jzm');
+    const mine = path.join(tmp, 'mine.jzm');
+    fs.copyFileSync(path.join(dir, 'updates/rust-appended-files-access.jzm'), made);
+    fs.copyFileSync(path.join(dir, 'js-files-access.jzm'), mine);
+    const key = JazminKey.parse(keys.key);
+    const pattern = fixtureFiles().find((f) => f.path === 'docs/za.bin').content;
+    append(mine, {
+      key,
+      addFiles: [
+        { path: 'docs/copy.bin', content: pattern, groups: ['ZA'] },
+        { path: 'empty.txt', content: 'not empty now' },
+        { path: 'news/all.txt', content: 'news', groups: ['news', 'template'] },
+        { path: 'news/erin.txt', content: 'for the keys with every row', groups: ['news'] },
+      ],
+      removeFiles: ['docs/shared.bin'],
+    });
+    const seen = (file, name) => {
+      const reader = open(file, { key: keys[name], accessState: false });
+      try {
+        return {
+          files: reader.files.map((f) => ({ ...f, content: reader.readFile(f.path).toString('base64') })).sort((a, b) => (a.path < b.path ? -1 : 1)),
+          package: reader.package, features: reader.writerFeatures, rows: [...reader.rows()],
+        };
+      } finally {
+        reader.close();
+      }
+    };
+    for (const name of ['key', 'bob', 'sally', 'erin']) assert.deepEqual(seen(made, name), seen(mine, name), name);
+    const reader = open(made, { key });
+    assert.equal(reader.verify().checkedBy, 'signature');
+    reader.close();
+    const size = fs.statSync(made).size;
+    append(made, { key, addFiles: [{ path: 'again.bin', content: pattern, groups: ['template'] }], removeFiles: ['news/all.txt'] });
+    assert.ok(fs.statSync(made).size - size < 20_000, 'the bytes the Rust core\'s file has are not stored again');
+    const bob = seen(made, 'bob').files.map((f) => f.path);
+    assert.deepEqual(bob, ['again.bin', 'docs/copy.bin', 'docs/za.bin', 'empty.txt', 'img/logo.svg', 'index.html']);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 // updates/rust-updated-locks-access.jzm and rust-updated-masks-access.jzm: the JavaScript fixtures with locks and with
 // masked columns, updated by the Rust core as their owner (rust/jazmin/tests/update.rs). This library makes the same
 // updates, and each key is told of the same locks, files and masked columns and reads the same, with its locks closed and

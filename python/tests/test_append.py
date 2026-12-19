@@ -249,6 +249,69 @@ class Shared(Folder):
             self.assertNotIn("name", [column["name"] for column in reader.columns])
         self.assertEqual(found, {1000: ("P••••or", None), -1: (None, "Person -1 Okafor")})
 
+class StoredFiles(Folder):
+    """Stored files added and removed (spec 6.8, 11.2), without writing again those that stay."""
+
+    def test_files_are_added_replaced_and_removed(self):
+        path = self.copy("js-files-key.jzm")
+        with jazmin.open(path, key=KEYS["key"]) as reader:
+            shared = reader.read_file("docs/shared.bin")
+            rows = list(reader)
+        on_disk = self.folder / "disk.txt"
+        on_disk.write_bytes(b"from disk")
+        size = path.stat().st_size
+        jazmin.append(
+            path,
+            key=KEYS["key"],
+            add_files=[
+                {"path": "copy.bin", "content": shared, "groups": ["ZA"]},
+                {"path": "empty.txt", "content": "text now", "actions": {"save": False}},
+                {"path": "disk.txt", "file": on_disk, "type": "text/markdown"},
+            ],
+            remove_files=["img/logo.svg"],
+        )
+        self.assertLess(path.stat().st_size - size, 20_000, "bytes the file has already are not stored again")
+        with jazmin.open(path, key=KEYS["key"]) as reader:
+            reader.verify()
+            files = {file["path"]: file for file in reader.files}
+            self.assertEqual(sorted(files), ["copy.bin", "disk.txt", "docs/shared.bin", "docs/za.bin", "empty.txt", "index.html"])
+            self.assertEqual((files["disk.txt"]["type"], files["empty.txt"]["actions"]), ("text/markdown", {"save": False}))
+            self.assertEqual(reader.read_file("copy.bin"), shared)
+            self.assertEqual(reader.read_file("empty.txt"), b"text now")
+            self.assertEqual(reader.read_file("disk.txt"), b"from disk")
+            self.assertEqual(list(reader), rows)
+
+    def test_a_new_group_opens_for_the_keys_granted_it(self):
+        path = self.copy("js-files-access.jzm")
+        new = [{"path": "na.txt", "content": b"NA", "groups": ["NA"]}, {"path": "t.txt", "content": b"T", "groups": ["template"]}]
+        jazmin.append(path, key=KEYS["key"], insert=[{"id": 1000, "country": "ZA"}], add_files=new)
+        for name, sees in (("bob", (False, True)), ("sally", (True, False))):
+            with jazmin.open(path, key=KEYS[name], access_state=False) as reader:
+                paths = [file["path"] for file in reader.files]
+                self.assertEqual(("na.txt" in paths, "t.txt" in paths), sees, name)
+
+    def test_what_is_refused_leaves_the_file(self):
+        path = self.copy("js-files-key.jzm")
+        before = path.read_bytes()
+        cases = [
+            (jazmin.JazminValidationError, "no file 'nope'", {"remove_files": ["nope"]}),
+            (jazmin.JazminValidationError, "name 'index.html'", {"remove_files": ["index.html"]}),
+            (jazmin.JazminValidationError, "one of the two", {"add_files": [{"path": "a"}]}),
+            (jazmin.JazminValidationError, "add_files: a file has a path", {"add_files": [{"content": b""}]}),
+            (jazmin.JazminValidationError, "add_files: 'size' is not known", {"add_files": [{"path": "a", "size": 1}]}),
+            (TypeError, "add_files is a list of dicts", {"add_files": {"path": "a"}}),
+            (TypeError, "content is bytes", {"add_files": [{"path": "a", "content": 1}]}),
+            (TypeError, "remove_files is a list", {"remove_files": "index.html"}),
+            (FileNotFoundError, "", {"add_files": [{"path": "a", "file": self.folder / "gone"}]}),
+        ]
+        for kind, message, given in cases:
+            with self.assertRaisesRegex(kind, message):
+                jazmin.append(path, key=KEYS["key"], **given)
+        with jazmin.open(path, key=KEYS["key"]) as reader:
+            reader.verify()
+            self.assertEqual(len(reader.files), 5)
+        self.assertEqual(path.read_bytes()[5:], before[5:])
+
 
 if __name__ == "__main__":
     unittest.main()

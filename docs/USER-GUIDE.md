@@ -6570,8 +6570,16 @@ done = jazmin.append("people.jzm",
 - A file shared with access keys (section 15) takes appends from its owner key: the new rows go to their
   partitions, each access key sees what its grant opens of them, and every grant, with its limits, stays as it
   was. An access key is refused with `JazminKeyError`.
-- Not yet: in a shared file, rows of a partition the table does not have yet and files with a grant that has
-  expired (both give out or take back keys); new columns. Use the JavaScript or .NET library for those.
+- `add_files=` stores files, each a dict as `write` takes them in `files=` (section 27.7), and `remove_files=` names the
+  paths of those to remove. A file whose path is stored already is replaced; the others are not written again:
+
+  ```python
+  jazmin.append("report.jzm", add_files=[{"path": "terms.pdf", "file": "new-terms.pdf"}], remove_files=["draft.txt"])
+  ```
+
+  A removed or replaced file is no longer listed, but its bytes stay in the file until it is written again whole with
+  `jazmin.update`: do that when a file must be gone.
+- Not yet: in a shared file, new grants. Use the JavaScript or .NET library, or `jazmin.update`, for those.
 
 ### 27.10 Change files
 
