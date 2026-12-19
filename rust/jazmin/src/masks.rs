@@ -72,8 +72,11 @@ pub(crate) struct TableMask {
 }
 
 /// A table's masks: the number of columns its rows come with (the masked columns' added ones not among them).
+#[derive(Default)]
 pub(crate) struct Masking {
     pub given: usize,
+    /// The table's columns, those the masks add among them.
+    pub all: usize,
     pub masks: Vec<TableMask>,
 }
 
@@ -264,7 +267,103 @@ pub(crate) fn table_masks(columns: &mut Vec<Column>, groups: &mut Vec<crate::Col
             rows,
         });
     }
-    Ok(Masking { given: count, masks: checked })
+    Ok(Masking {
+        given: count,
+        all: columns.len(),
+        masks: checked,
+    })
+}
+
+/// A table's masks as the owner directory of a file written again lists them (`kept`, spec 7.6.8): its columns and
+/// column groups have all they need already. What cannot be read, or does not fit the table, is refused: a column
+/// written again without its mask would be open to every key that was given it masked.
+pub(crate) fn kept_masks(columns: &[Column], groups: &[crate::ColumnGroup], kept: &[&Json], locks: &[&str]) -> Result<Masking> {
+    let mut masks: Vec<TableMask> = Vec::with_capacity(kept.len());
+    for mask in kept {
+        let text = |name: &str| mask.get(name).and_then(Json::as_str);
+        let malformed = || Error::Format("The owner directory's masked columns are malformed".into());
+        let (column, group, lock) = (
+            text("column").ok_or_else(malformed)?,
+            text("group").ok_or_else(malformed)?,
+            text("lock").ok_or_else(malformed)?,
+        );
+        let damaged = |what: &str| Error::Format(format!("Masked column '{column}': {what}"));
+        let place = |name: &str| columns.iter().position(|column| column.name == name);
+        let at = place(column).ok_or_else(|| damaged("the table does not have it"))?;
+        // Its group holds it and nothing else, or the mask would not cover what the group gives.
+        if !groups.iter().any(|known| known.name == group && known.columns == [column]) {
+            return Err(damaged(&format!("the column group '{group}' is not its own")));
+        }
+        if !locks.contains(&lock) {
+            return Err(damaged(&format!("the file has no lock '{lock}'")));
+        }
+        if masks.iter().any(|known| known.at == at) {
+            return Err(damaged("it is masked twice"));
+        }
+        let added = |name: &str| -> Result<Option<(String, usize)>> {
+            let Some(value) = mask.get(name) else { return Ok(None) };
+            let name = value.as_str().ok_or_else(malformed)?;
+            let at = place(name).ok_or_else(|| damaged(&format!("the table has no column '{name}'")))?;
+            Ok(Some((name.to_owned(), at)))
+        };
+        let shown = added("shown")?;
+        let show = kept_show(mask.get("show"), shown.as_ref().map(|(name, _)| name.as_str())).ok_or_else(malformed)?;
+        let made = shown.is_some() && !matches!(show, MaskShow::Column(_));
+        if !made && !matches!(show, MaskShow::None | MaskShow::Column(_)) {
+            return Err(malformed());
+        }
+        let rows = match mask.get("rows") {
+            None => None,
+            Some(filter) => Some((filter.clone(), Filter::compile(filter, columns)?)),
+        };
+        masks.push(TableMask {
+            column: column.to_owned(),
+            at,
+            type_name: columns[at].column_type.name(),
+            group: group.to_owned(),
+            lock: lock.to_owned(),
+            show,
+            shown,
+            made,
+            unmasked: added("unmasked")?,
+            rows,
+        });
+    }
+    masks.sort_by_key(|mask| mask.at);
+    Ok(Masking {
+        given: columns.len(),
+        all: columns.len(),
+        masks,
+    })
+}
+
+/// The rule of a mask's shown column as the owner directory has it. One with no rule keeps the shown values it has.
+fn kept_show(show: Option<&Json>, shown: Option<&str>) -> Option<MaskShow> {
+    let Some(show) = show else {
+        return Some(shown.map_or(MaskShow::None, |name| MaskShow::Column(name.to_owned())));
+    };
+    if let Some(text) = show.as_str() {
+        return (text == "none" && shown.is_none()).then_some(MaskShow::None);
+    }
+    let members = show.as_object()?;
+    let count = |name: &str| show.get(name).and_then(Json::as_count).and_then(|n| u32::try_from(n).ok()).filter(|n| *n <= 64);
+    let names: Vec<&str> = members.iter().map(|(name, _)| name.as_str()).collect();
+    let only = |known: &[&str]| names.len() == known.len() && known.iter().all(|name| names.contains(name));
+    if only(&["column"]) {
+        let name = show.get("column")?.as_str()?;
+        (shown == Some(name)).then(|| MaskShow::Column(name.to_owned()))
+    } else if only(&["last"]) {
+        Some(MaskShow::Last(count("last")?))
+    } else if only(&["first", "last"]) {
+        Some(MaskShow::FirstLast {
+            first: count("first")?,
+            last: count("last")?,
+        })
+    } else if only(&["keepFormat", "last"]) && show.get("keepFormat")?.as_bool()? {
+        Some(MaskShow::KeepFormat { last: count("last")? })
+    } else {
+        None
+    }
 }
 
 impl Masking {
@@ -272,11 +371,10 @@ impl Masking {
     /// the masked or the unmasked column (it stays masked when the row matches `rows`, else it moves); and what each
     /// masked value shows, made.
     pub fn apply(&self, row: &mut Vec<Value>) {
-        let all = self.given + self.added();
         if row.len() == self.given {
-            row.resize(all, Value::Null);
+            row.resize(self.all, Value::Null);
         }
-        if row.len() != all {
+        if row.len() != self.all {
             return; // refused by the writer, which counts the values
         }
         let mut moved = vec![false; self.masks.len()];
@@ -305,14 +403,6 @@ impl Masking {
                 };
             }
         }
-    }
-
-    /// The columns the masks add.
-    fn added(&self) -> usize {
-        self.masks
-            .iter()
-            .map(|mask| usize::from(mask.made) + usize::from(mask.unmasked.is_some()))
-            .sum()
     }
 }
 
@@ -566,5 +656,88 @@ mod tests {
         assert_eq!(group_name(&long), format!("mask.{long}"));
         assert!(open_group_name(&group_name(&long)).ends_with(".open"));
         assert_eq!(open_group_name(&group_name(&long)).len(), 26);
+    }
+
+    /// The masks an owner directory lists, as a rewrite takes them: each rule of what a value shows, and none that does
+    /// not fit the table.
+    #[test]
+    fn masks_kept_fit_their_table_or_are_refused() {
+        let column = |name: &str, column_type: Type| Column {
+            name: name.into(),
+            column_type,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        };
+        let columns = [
+            column("id", Type::Int),
+            column("card", Type::String),
+            column("card_shown", Type::String),
+            column("card_unmasked", Type::String),
+        ];
+        let group = |name: &str, columns: &[&str]| crate::ColumnGroup {
+            name: name.into(),
+            columns: columns.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        let groups = [group("mask.card", &["card"]), group("mask.card.open", &["card_shown", "card_unmasked"])];
+        let kept = |masks: &[&str]| {
+            let masks: Vec<Json> = masks.iter().map(|mask| Json::parse(mask).unwrap_or_else(|| panic!("{mask}"))).collect();
+            kept_masks(&columns, &groups, &masks.iter().collect::<Vec<_>>(), &["cards"])
+        };
+        let with = |more: &str| format!(r#"{{"column":"card","group":"mask.card","lock":"cards"{more}}}"#);
+        for (more, show, made) in [
+            (r#","show":"none""#, MaskShow::None, false),
+            ("", MaskShow::None, false),
+            (r#","shown":"card_shown","show":{"last":4}"#, MaskShow::Last(4), true),
+            (
+                r#","shown":"card_shown","show":{"first":1,"last":2}"#,
+                MaskShow::FirstLast { first: 1, last: 2 },
+                true,
+            ),
+            (
+                r#","shown":"card_shown","show":{"keepFormat":true,"last":3}"#,
+                MaskShow::KeepFormat { last: 3 },
+                true,
+            ),
+            (
+                r#","shown":"card_shown","show":{"column":"card_shown"}"#,
+                MaskShow::Column("card_shown".into()),
+                false,
+            ),
+            // With no rule, the shown values stay as they are.
+            (r#","shown":"card_shown""#, MaskShow::Column("card_shown".into()), false),
+        ] {
+            let masking = kept(&[&with(more)]).unwrap_or_else(|error| panic!("{more}: {error}"));
+            assert_eq!((&masking.masks[0].show, masking.masks[0].made), (&show, made), "{more}");
+        }
+        let full = kept(&[&with(r#","unmasked":"card_unmasked","rows":{"id":1}"#)]).unwrap();
+        assert_eq!((full.given, full.all), (4, 4));
+        assert_eq!(full.masks[0].unmasked, Some(("card_unmasked".to_owned(), 3)));
+        assert!(full.masks[0].rows.is_some());
+
+        let good = with("");
+        assert!(kept(&[&good, &good]).is_err());
+        for damaged in [
+            "{}".to_owned(),
+            good.replace(r#""column":"card""#, r#""column":"gone""#),
+            good.replace("mask.card", "mask.other"),
+            good.replace("mask.card", "mask.card.open"),
+            good.replace("cards", "other"),
+            with(r#","shown":7"#),
+            with(r#","shown":"gone","show":{"last":4}"#),
+            with(r#","unmasked":"gone""#),
+            with(r#","show":{"last":4}"#),
+            with(r#","show":{"last":65},"shown":"card_shown""#),
+            with(r#","show":{"last":4,"middle":1},"shown":"card_shown""#),
+            with(r#","show":{"keepFormat":false,"last":4},"shown":"card_shown""#),
+            with(r#","show":{"column":"id"},"shown":"card_shown""#),
+            with(r#","show":"none","shown":"card_shown""#),
+            with(r#","show":"all""#),
+            with(r#","rows":{"gone":1}"#),
+        ] {
+            assert!(kept(&[&damaged]).is_err(), "{damaged}");
+        }
     }
 }

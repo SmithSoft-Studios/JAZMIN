@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jazmin::{
-    update, Access, AccessState, Column, Error, Grant, Granted, Json, OpenOptions, Query, Reader, TableChanges, Type, Update, Updated, Updating, Value,
-    WriteOptions, Writer,
+    update, Access, AccessState, Column, Error, FileLock, Grant, Granted, Json, LockKind, Mask, MaskShow, OpenOptions, Query, Reader, StoreFile, TableChanges,
+    Type, Update, Updated, Updating, Value, WriteOptions, WriteTable, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -445,27 +445,6 @@ fn an_encrypted_file_stays_encrypted_with_its_key_or_password() {
 #[test]
 fn what_cannot_be_updated_is_refused_and_the_file_stays() {
     let folder = Folder::new();
-    let keys = Json::parse(&std::fs::read_to_string(fixture("keys.json")).unwrap()).unwrap();
-    let owner = match member(&keys, "key") {
-        Some(Json::String(text)) => text.clone(),
-        _ => panic!(),
-    };
-    for (name, said) in [("js-locks-access.jzm", "file-locks"), ("js-masks-access.jzm", "file-locks")] {
-        let path = folder.copy(name);
-        let bytes = std::fs::read(&path).unwrap();
-        match update(
-            &path,
-            &Update {
-                key: Some(owner.clone()),
-                ..Update::default()
-            },
-        ) {
-            Err(Error::Unsupported(message)) => assert!(message.contains(said), "{name}: {message}"),
-            other => panic!("{name}: {other:?}"),
-        }
-        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{name}");
-    }
-
     let path = folder.copy("js-tables.jzm");
     let bytes = std::fs::read(&path).unwrap();
     let id = |n: i64| vec![Value::Int(n), Value::Null, Value::Null];
@@ -590,10 +569,10 @@ fn what_cannot_be_updated_is_refused_and_the_file_stays() {
     );
     // Rows inserted out of the sort order cannot be: they are merged in at their place, so this one is not refused.
     assert!(matches!(
-        update(&path, &Update { key: Some(owner.clone()), password: Some("x".into()), ..Update::default() }),
+        update(&path, &Update { key: Some(test_key("key")), password: Some("x".into()), ..Update::default() }),
         Err(Error::Validation(message)) if message.contains("not both")
     ));
-    assert_eq!(folder.names(), ["js-locks-access.jzm", "js-masks-access.jzm", "js-tables.jzm"]);
+    assert_eq!(folder.names(), ["js-tables.jzm"]);
 }
 
 /// In a sorted table, rows whose sort columns `set` changes move to their new place; more than the core holds are
@@ -1186,4 +1165,452 @@ fn a_shared_document_keeps_what_each_group_is_told() {
         Err(Error::Validation(message)) => assert!(message.contains("doesn't allow deleting rows"), "{message}"),
         other => panic!("{other:?}"),
     }
+}
+
+// Locks and masked columns (spec 6.8.1, 7.6.8, 11.1).
+
+/// A token of `spec/conformance/unlock-tokens.json`, given out for a fixture: it has none for the .NET library's.
+fn token_of(file: &str, name: &str) -> Option<String> {
+    let tokens = Json::parse(&std::fs::read_to_string(fixture("../conformance/unlock-tokens.json")).unwrap()).unwrap();
+    let token = tokens.get(file).and_then(|of| of.get(name)).and_then(Json::as_str);
+    assert!(token.is_some() || file.starts_with("dotnet-"), "{file}: no token '{name}'");
+    token.map(str::to_owned)
+}
+
+/// Opens the locks a key sees, with the passwords of the fixtures and the tokens given out for `file`, and counts them.
+fn open_locks(reader: &Reader, file: &str) -> usize {
+    let mut opened = 0;
+    for lock in reader.locks().unwrap().iter().filter(|lock| !lock.unlocked) {
+        let password = match lock.id.as_str() {
+            "contracts" => Some("open-contracts"),
+            "board" => Some("board-password"),
+            "scores" => Some("see-scores"),
+            "dates" => Some("see-dates"),
+            _ => None,
+        };
+        let token = match lock.kind {
+            LockKind::Password => None,
+            _ => match token_of(file, &format!("lock-{}", lock.id)) {
+                None => continue,
+                token => token,
+            },
+        };
+        reader
+            .unlock(&lock.id, password, token.as_deref())
+            .unwrap_or_else(|error| panic!("{file}: {}: {error}", lock.id));
+        opened += 1;
+    }
+    opened
+}
+
+/// What a key is told of the locks, the files and the masked columns, what it reads of them (a file behind a closed
+/// lock: none), and the rows.
+fn seen_behind_locks(reader: &Reader) -> impl PartialEq {
+    let files: Vec<_> = reader
+        .files()
+        .unwrap()
+        .into_iter()
+        .map(|file| {
+            let bytes = match reader.read_file(&file.path) {
+                Ok(bytes) => Some(bytes),
+                Err(Error::FileLocked(_)) => None,
+                Err(error) => panic!("{}: {error}", file.path),
+            };
+            (file, bytes)
+        })
+        .collect();
+    (
+        reader.locks().unwrap(),
+        files,
+        reader.table(None).unwrap().masked().unwrap(),
+        reader.package().unwrap(),
+        view(reader),
+    )
+}
+
+/// The fixtures with locks, and the file whose tokens open them.
+const BEHIND_LOCKS: [(&str, &str); 6] = [
+    ("js-locks-access.jzm", "js-locks-access.jzm"),
+    ("dotnet-locks-access.jzm", "dotnet-locks-access.jzm"),
+    ("rust-locks-access.jzm", "js-locks-access.jzm"),
+    ("js-masks-access.jzm", "js-masks-access.jzm"),
+    ("dotnet-masks-access.jzm", "dotnet-masks-access.jzm"),
+    ("rust-masks-access.jzm", "js-masks-access.jzm"),
+];
+
+/// An update keeps every lock and every masked column, in files of every writer: each key sees what it saw, with its
+/// locks closed and with them open, and the passwords and tokens given out before open them.
+#[test]
+fn an_update_keeps_locks_and_masked_columns() {
+    let folder = Folder::new();
+    for (name, tokens) in BEHIND_LOCKS {
+        let path = folder.copy(name);
+        let carol = carol_token(name);
+        let mut keys = vec!["key", "bob", "sally", "erin"];
+        keys.extend(carol.as_ref().map(|_| "carol"));
+        let open = |key: &str| open_as(&path, key, carol.as_deref().filter(|_| key == "carol")).unwrap();
+        let seen = || {
+            let mut seen = Vec::new();
+            let mut opened = 0;
+            for key in &keys {
+                let reader = open(key);
+                let closed = seen_behind_locks(&reader);
+                opened += open_locks(&reader, tokens);
+                seen.push((closed, seen_behind_locks(&reader)));
+            }
+            assert!(opened >= if name.starts_with("dotnet-") { 2 } else { 5 }, "{name}: {opened} locks opened");
+            seen
+        };
+        let before = seen();
+        let features = open("key").writer_features().to_vec();
+        // Twice: what the core wrote is kept as well as what the other libraries wrote.
+        for round in ["once", "twice"] {
+            update(&path, &owned(Update::default())).unwrap_or_else(|error| panic!("{name}: {error}"));
+            let owner = open("key");
+            owner.verify().unwrap_or_else(|error| panic!("{name} {round}: {error}"));
+            assert_eq!(owner.writer_features(), features, "{name} {round}");
+            for ((key, before), after) in keys.iter().zip(&before).zip(seen()) {
+                assert!(before.0 == after.0, "{name} {round}: {key} sees something else with its locks closed");
+                assert!(before.1 == after.1, "{name} {round}: {key} sees something else with its locks open");
+            }
+        }
+        // A wrong password still opens nothing.
+        let sally = open("sally");
+        for lock in sally.locks().unwrap().iter().filter(|lock| lock.kind == LockKind::Password) {
+            assert!(matches!(sally.unlock(&lock.id, Some("not it"), None), Err(Error::Key(_))), "{name}");
+        }
+    }
+}
+
+/// `spec/fixtures/updates/rust-updated-locks-access.jzm` and `rust-updated-masks-access.jzm`: `js-locks-access.jzm` and
+/// `js-masks-access.jzm` updated by their owner. The JavaScript library makes the same updates in its tests and
+/// compares what each key sees; .NET reads them. `JAZMIN_WRITE_FIXTURES=1` writes them again.
+#[test]
+fn the_fixtures_with_locks_updated_that_the_other_libraries_read() {
+    let folder = Folder::new();
+    let json = |text: &str| Json::parse(text);
+    let text = |text: &str| Value::String(text.into());
+    for (name, made) in [
+        ("js-locks-access.jzm", "updates/rust-updated-locks-access.jzm"),
+        ("js-masks-access.jzm", "updates/rust-updated-masks-access.jzm"),
+    ] {
+        let path = folder.copy(name);
+        let updating = Updating::open(&path, Some(&test_key("key")), None).unwrap();
+        let columns = updating.tables()[0].columns().to_vec();
+        let row = |id: i64, name: &str, score: f64| {
+            let of = |column: &Column| match column.name.as_str() {
+                "id" => Value::Int(id),
+                "name" => Value::String(name.into()),
+                "country" => Value::String("ZA".into()),
+                "score" => Value::Float(score),
+                _ => Value::Null,
+            };
+            columns.iter().map(of).collect::<Vec<_>>()
+        };
+        let changes = TableChanges {
+            insert: vec![row(1000, "Person 1000 Okafor", 1.5), row(-1, "Person -1 Okafor", 2.5)],
+            delete: json(r#"{"id": {"lt": 3}}"#),
+            set: vec![("name".into(), text("Renamed Person")), ("score".into(), Value::Float(7.25))],
+            set_where: json(r#"{"id": {"in": [5, 150]}}"#),
+            ..TableChanges::default()
+        };
+        // Bob's key is revoked, and Erin's is given every column: masked ones masked.
+        let given = Update {
+            tables: vec![(String::new(), changes)],
+            revoke: vec![test_key("bob")],
+            grants: vec![Grant {
+                key: test_key("erin"),
+                label: Some("Erin".into()),
+                ..Grant::default()
+            }],
+            ..Update::default()
+        };
+        let done = updating.apply(&given).unwrap();
+        assert_eq!((done[0].1.inserted, done[0].1.updated), (2, 2), "{name}");
+        if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+            std::fs::copy(&path, fixture(made)).unwrap();
+        }
+        let source = name;
+        for path in [path, fixture(made)] {
+            let owner = open_as(&path, "key", None).unwrap();
+            owner.verify().unwrap();
+            assert!(matches!(open_as(&path, "bob", None), Err(Error::Key(_))));
+            let erin = open_as(&path, "erin", None).unwrap();
+            if source != "js-masks-access.jzm" {
+                assert_eq!((erin.files().unwrap().len(), open_locks(&erin, source)), (5, 3));
+                for file in erin.files().unwrap() {
+                    erin.read_file(&file.path).unwrap();
+                }
+                continue;
+            }
+            let one = |reader: &Reader, id: i64| {
+                let query = Query {
+                    select: Some(["name_shown", "name_unmasked"].map(str::to_owned).to_vec()),
+                    filter: Json::parse(&format!(r#"{{"id": {id}}}"#)),
+                    ..Query::default()
+                };
+                reader.table(None).unwrap().rows(&query).unwrap().rows.remove(0)
+            };
+            assert_eq!(erin.table(None).unwrap().masked().unwrap().len(), 3);
+            assert!(!erin
+                .table(None)
+                .unwrap()
+                .columns()
+                .iter()
+                .any(|c| ["name", "score", "joined"].contains(&c.name.as_str())));
+            for (id, shown) in [(150, "R••••on"), (1000, "P••••or")] {
+                assert_eq!(one(&erin, id), [text(shown), Value::Null], "{id}");
+            }
+            for (id, open) in [(5, "Renamed Person"), (-1, "Person -1 Okafor")] {
+                assert_eq!(one(&erin, id), [Value::Null, text(open)], "{id}");
+            }
+            assert_eq!(open_locks(&erin, source), 3);
+            assert!(erin.table(None).unwrap().columns().iter().any(|c| c.name == "name"));
+        }
+    }
+}
+
+/// A shared file of cards, masked in the rows marked secret; `sorted`: by this column.
+fn cards(path: &Path, show: MaskShow, sorted: Option<&str>) {
+    let mask = Mask {
+        show,
+        rows: Json::parse(r#"{"kind": "secret"}"#),
+        ..Mask::new("card", "cards")
+    };
+    let options = WriteOptions {
+        key: Some(test_key("key")),
+        locks: vec![FileLock {
+            password: Some("open the cards".into()),
+            iterations: 1000,
+            ..FileLock::new("cards")
+        }],
+        sorted_by: sorted.into_iter().map(str::to_owned).collect(),
+        access: Some(Access {
+            grants: vec![Grant {
+                key: test_key("bob"),
+                ..Grant::default()
+            }],
+            masks: vec![mask],
+            ..Access::default()
+        }),
+        ..WriteOptions::default()
+    };
+    let columns = vec![column("id", Type::Int), column("card", Type::String), column("kind", Type::String)];
+    let mut writer = Writer::new(Vec::new(), columns, &options).unwrap();
+    for (id, card, kind) in [(1, "x1111", "secret"), (2, "x2222", "open")] {
+        writer
+            .write_row(vec![Value::Int(id), Value::String(card.into()), Value::String(kind.into())])
+            .unwrap();
+    }
+    std::fs::write(path, writer.finish().unwrap()).unwrap();
+}
+
+/// The cards as stored: the masked value, what it shows, and the value that is not masked ("-" for none).
+fn card(path: &Path, id: i64) -> String {
+    let reader = open_as(path, "key", None).unwrap();
+    let query = Query {
+        select: Some(["card", "card_shown", "card_unmasked"].map(str::to_owned).to_vec()),
+        filter: Json::parse(&format!(r#"{{"id": {id}}}"#)),
+        ..Query::default()
+    };
+    let row = reader.table(None).unwrap().rows(&query).unwrap().rows.remove(0);
+    let word = |value: &Value| match value {
+        Value::Null => "-".to_owned(),
+        other => text(other).to_owned(),
+    };
+    row.iter().map(word).collect::<Vec<_>>().join(" ")
+}
+
+/// A row added or changed is masked, or not, by the mask's own rule: also when the change is to the column the rule
+/// looks at, and an empty value set leaves nothing of the old one.
+#[test]
+fn a_changed_row_is_masked_by_the_rule() {
+    let folder = Folder::new();
+    let path = folder.0.join("cards.jzm");
+    let text = |text: &str| Value::String(text.into());
+    let filter = |text: &str| Json::parse(text);
+    let set = |name: &str, value: Value, id: i64| TableChanges {
+        set: vec![(name.into(), value)],
+        set_where: filter(&format!(r#"{{"id": {id}}}"#)),
+        ..TableChanges::default()
+    };
+    // As the file has them: id, card, kind, card_shown, card_unmasked.
+    let row = |id: i64, card: Value, kind: &str, open: Value| vec![Value::Int(id), card, text(kind), Value::Null, open];
+    let upsert = |row: Vec<Value>| TableChanges {
+        upsert: vec![row],
+        key_columns: vec!["id".into()],
+        ..TableChanges::default()
+    };
+    let insert = |row: Vec<Value>| TableChanges {
+        insert: vec![row],
+        ..TableChanges::default()
+    };
+    for sorted in [None, Some("id")] {
+        for (what, changes, id, expected) in [
+            ("nothing", TableChanges::default(), 1, "x1111 ••••11 -"),
+            ("nothing", TableChanges::default(), 2, "- - x2222"),
+            ("a masked value", set("card", text("y3333"), 1), 1, "y3333 ••••33 -"),
+            ("a value not masked", set("card", text("y3333"), 2), 2, "- - y3333"),
+            ("no value, masked", set("card", Value::Null, 1), 1, "- - -"),
+            ("no value, not masked", set("card", Value::Null, 2), 2, "- - -"),
+            ("now masked", set("kind", text("secret"), 2), 2, "x2222 ••••22 -"),
+            ("no longer masked", set("kind", text("open"), 1), 1, "- - x1111"),
+            ("added, masked", insert(row(3, text("z4444"), "secret", Value::Null)), 3, "z4444 ••••44 -"),
+            ("added, not masked", insert(row(3, text("z4444"), "open", Value::Null)), 3, "- - z4444"),
+            (
+                "added in the other column",
+                insert(row(3, Value::Null, "secret", text("z4444"))),
+                3,
+                "z4444 ••••44 -",
+            ),
+            ("given again as it is", upsert(row(2, Value::Null, "open", text("x2222"))), 2, "- - x2222"),
+            (
+                "given again, now masked",
+                upsert(row(2, Value::Null, "secret", text("x2222"))),
+                2,
+                "x2222 ••••22 -",
+            ),
+        ] {
+            cards(&path, MaskShow::Last(2), sorted);
+            let changes = vec![(String::new(), changes)];
+            update(
+                &path,
+                &owned(Update {
+                    tables: changes,
+                    ..Update::default()
+                }),
+            )
+            .unwrap_or_else(|error| panic!("{what}: {error}"));
+            assert_eq!(card(&path, id), expected, "{what}");
+            // Nothing a key reads with its lock closed has the masked value.
+            let bob = open_as(&path, "bob", None).unwrap();
+            let table = bob.table(None).unwrap();
+            let names: Vec<_> = table.columns().iter().map(|c| c.name.as_str()).collect();
+            assert_eq!(names, ["id", "kind", "card_shown", "card_unmasked"], "{what}");
+        }
+    }
+    // Of rows given twice the last one counts, and is masked as any other.
+    cards(&path, MaskShow::Last(2), None);
+    let twice = TableChanges {
+        upsert: vec![row(2, text("first"), "open", Value::Null), row(2, Value::Null, "secret", text("last"))],
+        key_columns: vec!["id".into()],
+        ..TableChanges::default()
+    };
+    let given = owned(Update {
+        tables: vec![(String::new(), twice)],
+        ..Update::default()
+    });
+    update(&path, &given).unwrap();
+    assert_eq!(card(&path, 2), "last ••••st -");
+
+    // The columns the writer makes are not set, and do not identify a row; the file stays.
+    cards(&path, MaskShow::Last(2), None);
+    let bytes = std::fs::read(&path).unwrap();
+    let refused = |changes: TableChanges, said: &str| {
+        let given = owned(Update {
+            tables: vec![(String::new(), changes)],
+            ..Update::default()
+        });
+        match update(&path, &given) {
+            Err(Error::Validation(message) | Error::Unsupported(message)) => assert!(message.contains(said), "{message}"),
+            other => panic!("{said}: {other:?}"),
+        }
+    };
+    for name in ["card_shown", "card_unmasked"] {
+        refused(set(name, text("other"), 1), "made from the masked column 'card': set 'card'");
+    }
+    for name in ["card", "card_unmasked"] {
+        let by_card = TableChanges {
+            key_columns: vec![name.into()],
+            ..upsert(row(9, text("x2222"), "open", Value::Null))
+        };
+        refused(by_card, "does not identify a row");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    // A column of shown values that the owner fills is the owner's to set.
+    cards(&path, MaskShow::Column("kind".into()), None);
+    let changed = owned(Update {
+        tables: vec![(String::new(), set("kind", text("secret"), 2))],
+        ..Update::default()
+    });
+    update(&path, &changed).unwrap();
+}
+
+/// Masks in two tables stay each in its own, and the same bytes stored under two locks and under none stay three
+/// contents: one lock opened does not open the other's file.
+#[test]
+fn locks_and_masks_stay_apart() {
+    let folder = Folder::new();
+    let path = folder.0.join("apart.jzm");
+    let lock = |id: &str| FileLock {
+        password: Some(format!("open the {id}")),
+        iterations: 1000,
+        ..FileLock::new(id)
+    };
+    let table = |name: &str, masked: &str| WriteTable {
+        name: name.into(),
+        columns: vec![column("id", Type::Int), column(masked, Type::String), column("kind", Type::String)],
+        masks: vec![Mask {
+            rows: Json::parse(r#"{"kind": "secret"}"#),
+            ..Mask::new(masked, name)
+        }],
+        ..WriteTable::default()
+    };
+    let options = WriteOptions {
+        key: Some(test_key("key")),
+        locks: vec![lock("cards"), lock("phones")],
+        access: Some(Access {
+            grants: vec![Grant {
+                key: test_key("bob"),
+                ..Grant::default()
+            }],
+            ..Access::default()
+        }),
+        ..WriteOptions::default()
+    };
+    let mut writer = Writer::with_tables(Vec::new(), vec![table("cards", "card"), table("phones", "phone")], &options).unwrap();
+    for (name, lock) in [("plain.txt", None), ("cards.txt", Some("cards")), ("phones.txt", Some("phones"))] {
+        let file = StoreFile {
+            path: name.into(),
+            lock: lock.map(str::to_owned),
+            ..StoreFile::default()
+        };
+        writer.add_file(&file, b"the same bytes").unwrap();
+    }
+    for name in ["cards", "phones"] {
+        if writer.table() != name {
+            writer.start_table(name).unwrap();
+        }
+        writer
+            .write_row(vec![Value::Int(1), Value::String(format!("{name} 1")), Value::String("open".into())])
+            .unwrap();
+    }
+    std::fs::write(&path, writer.finish().unwrap()).unwrap();
+
+    let changes = TableChanges {
+        set: vec![("kind".into(), Value::String("secret".into()))],
+        set_where: Json::parse("{}"),
+        ..TableChanges::default()
+    };
+    let given = owned(Update {
+        tables: vec![("phones".into(), changes)],
+        ..Update::default()
+    });
+    update(&path, &given).unwrap();
+
+    let bob = open_as(&path, "bob", None).unwrap();
+    let columns = |table: &str| bob.table(Some(table)).unwrap().columns().iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+    let first = |table: &str| bob.table(Some(table)).unwrap().rows(&Query::default()).unwrap().rows.remove(0);
+    let text = |text: &str| Value::String(text.into());
+    bob.unlock("cards", Some("open the cards"), None).unwrap();
+    assert_eq!(columns("cards"), ["id", "card", "kind", "card_unmasked"]);
+    assert_eq!(first("cards"), [Value::Int(1), Value::Null, text("open"), text("cards 1")]);
+    assert_eq!(columns("phones"), ["id", "kind", "phone_unmasked"]);
+    assert_eq!(first("phones"), [Value::Int(1), text("secret"), Value::Null]);
+    assert_eq!(bob.read_file("plain.txt").unwrap(), b"the same bytes");
+    assert_eq!(bob.read_file("cards.txt").unwrap(), b"the same bytes");
+    assert!(matches!(bob.read_file("phones.txt"), Err(Error::FileLocked(_))));
+    bob.unlock("phones", Some("open the phones"), None).unwrap();
+    assert_eq!(first("phones"), [Value::Int(1), text("phones 1"), text("secret"), Value::Null]);
+    assert_eq!(bob.read_file("phones.txt").unwrap(), b"the same bytes");
 }

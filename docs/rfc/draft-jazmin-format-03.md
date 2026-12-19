@@ -2297,6 +2297,14 @@ one, never a mix.
   for the file, and a `page` MUST NOT be given to a group whose directory
   did not have it. A writer MUST NOT store a file whose bytes do not match
   its `sha256` under a new one.
+- Locks (6.8.1) and masked columns (7.6.8) carry over unless explicitly
+  changed. Each lock keeps its id, kind, salt, `L`, `S` and `keyService`, so
+  the passwords and unlock tokens given out open the new version. A writer
+  MUST NOT write the file again without a lock or a mask it cannot read, or
+  that does not fit the file: it refuses. In a column masked in some rows
+  only, the value of a row added or changed SHOULD be put in the masked or
+  the unmasked column by `rows` anew, also when the change is to another
+  column that `rows` names.
 
 ### 11.2. Appending to Files
 
@@ -2756,6 +2764,11 @@ indexes, embedded files) written by both reference implementations.
   and shapes carry over, with a page staying in the file groups that had
   it (the JavaScript library gives it to every group that has the file). No
   file changes.
+- **Since format 1.0, a clarification (11.1):** that locks and masked
+  columns carry over with what opens them, what a writer does with those it
+  cannot read, and that a changed row is masked by the mask's `rows` anew
+  (the JavaScript and .NET libraries leave a value in the unmasked column
+  when a change makes its row match). No file changes.
 
 ## Appendix C. Design Notes (informative)
 

@@ -190,8 +190,35 @@ class Refused(Folder):
         self.assert_refused(T, "metadata is a dict", path, metadata=[1])
         self.assert_refused(T, "key_columns is a list", path, upsert=[{"id": 1}], key_columns=[1])
 
-    def test_a_file_the_core_cannot_write_again_is_left_as_it_was(self):
-        self.assert_refused(jazmin.JazminUnsupportedError, "file-locks", self.copy("js-locks-access.jzm"), key=KEYS["key"], delete={})
+    def test_locks_stay(self):
+        path = self.copy("js-locks-access.jzm")
+        token = json.loads((FIXTURES.parent / "conformance" / "unlock-tokens.json").read_text(encoding="utf-8"))["js-locks-access.jzm"]["lock-board"]
+        jazmin.update(path, key=KEYS["key"], delete={"id": {"lt": 3}})
+        with jazmin.open(path, key=KEYS["bob"], access_state=False) as bob:
+            with self.assertRaises(jazmin.JazminFileLockedError):
+                bob.read_file("contracts/terms.txt")
+            with self.assertRaises(jazmin.JazminKeyError):
+                bob.unlock("contracts", password="not it")
+            bob.unlock("contracts", password="open-contracts")
+            bob.unlock("board", password="board-password", unlock_token=token)
+            self.assertEqual(bob.read_file("contracts/terms.txt"), b"Terms for every reader")
+            self.assertEqual(bob.read_file("board/minutes.txt"), b"Minutes of the board")
+
+    def test_rows_added_or_changed_are_masked_by_the_rule(self):
+        path = self.copy("js-masks-access.jzm")
+        jazmin.update(path, key=KEYS["key"], insert=[{"id": 1000, "name": "Person 1000 Okafor", "country": "ZA"}],
+                      set={"name": "Renamed Person"}, where={"id": {"in": [5, 150]}})
+        with jazmin.open(path, key=KEYS["bob"], access_state=False) as bob:
+            seen = {row["id"]: (row["name_shown"], row["name_unmasked"]) for row in bob if row["id"] in (5, 150, 1000)}
+            self.assertNotIn("name", [column["name"] for column in bob.columns])
+        with jazmin.open(path, key=KEYS["key"]) as owner:
+            names = {row["id"]: row["name"] for row in owner if row["id"] in (5, 150, 1000)}
+        for id, shown in ((150, "R••••on"), (1000, "P••••or")):
+            if id in seen:
+                self.assertEqual(seen[id], (shown, None))
+        self.assertIn(1000, seen)
+        self.assertEqual(names, {5: None, 150: "Renamed Person", 1000: "Person 1000 Okafor"})
+        self.assert_refused(jazmin.JazminValidationError, "set 'name'", path, key=KEYS["key"], set={"name_shown": "x"}, where={})
 
     def test_stored_files_settings_and_shapes_stay(self):
         for name in ("js-document-key.jzm", "js-shapes-key.jzm", "js-files-access.jzm"):

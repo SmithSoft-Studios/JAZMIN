@@ -283,6 +283,16 @@ impl Block {
     }
 }
 
+/// A stored content as its directory describes it, for a file written again.
+pub(crate) struct ContentFacts<'a> {
+    pub size: u64,
+    /// As lower-case hex.
+    pub sha256: &'a str,
+    pub block_size: u64,
+    /// The lock it is behind (spec 6.8.1).
+    pub lock: Option<&'a str>,
+}
+
 /// What one file group's directory says of a file, when the file is written again (spec 11.1).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct InGroup {
@@ -297,7 +307,6 @@ pub(crate) struct InGroup {
 pub(crate) struct KeptFile {
     pub path: String,
     pub media_type: String,
-    pub content: u64,
     pub groups: Vec<InGroup>,
 }
 
@@ -331,7 +340,7 @@ impl KeptFiles {
         let mut known: std::collections::HashMap<String, usize> = self.files.iter().enumerate().map(|(at, file)| (file.path.clone(), at)).collect();
         for entry in directory.get("files").and_then(Json::as_array).unwrap_or_default() {
             let text = |name: &str| entry.get(name).and_then(Json::as_str).map(str::to_owned);
-            let (Some(path), Some(media_type), Some(content)) = (text("path"), text("type"), entry.get("content").and_then(Json::as_count)) else {
+            let (Some(path), Some(media_type)) = (text("path"), text("type")) else {
                 return Err(bad("An embedded-file directory is malformed"));
             };
             let actions = read_actions(entry.get("actions"));
@@ -339,7 +348,6 @@ impl KeptFiles {
                 self.files.push(KeptFile {
                     path,
                     media_type,
-                    content,
                     groups: Vec::new(),
                 });
                 self.files.len() - 1

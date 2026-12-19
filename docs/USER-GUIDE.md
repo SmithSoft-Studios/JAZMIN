@@ -6537,7 +6537,11 @@ done = jazmin.update("people.jzm",
   unless you give one (`{}` for no limit). Keys not named keep their grants, an online key its unlock token; a grant
   that has expired is dropped. A revoked key opens nothing of the new version, but still opens an old copy.
 - Stored files, the document's settings and saved shapes stay as they are, for the keys that saw them.
-- Not yet: files with locks or masked columns, and changes to tables,
+- Locks and masked columns stay too: the passwords and unlock tokens already given out open the new version. A row
+  added or changed is masked, or not, by the mask's `rows`. Set the masked column itself: the columns made from it
+  (`<column>_shown`, `<column>_unmasked`) are refused in `set`. A column masked in some rows only cannot be one of the
+  `key_columns`.
+- Not yet: changes to stored files, settings, shapes, locks, masks, tables,
   indexes or the sort order. Use the JavaScript or .NET library for those.
 
 ### 27.9 Appending to a file

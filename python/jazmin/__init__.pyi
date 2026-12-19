@@ -436,8 +436,9 @@ def update(
     the new version, and a copy of the old one as before.
 
     The new version is written beside the file and takes its place only when complete: if anything fails, the
-    file is as it was. Stored files, settings and saved shapes stay as they are. Not yet: files with locks or masked
-    columns, and changes to tables, indexes or the sort order."""
+    file is as it was. Stored files, settings, saved shapes, locks and masked columns stay as they are, and a row
+    added or changed is masked, or not, by its mask's rule. Not yet: changes to those, or to tables, indexes or the
+    sort order."""
 
 class _PublisherIdentity(TypedDict):
     name: Optional[str]

@@ -508,8 +508,9 @@ pub fn write_changes(source: &Reader, changes: &Changes, key: Option<&str>, pass
 /// Applies a change file (its bytes) to the file at `path`, as its document allows changes now (the package's
 /// `edit`). Rows changed since the sender's copy are held as conflicts, and so are added keys that exist and rows
 /// that are gone; `overwrite` applies them too. Changes the document does not allow are refused. The rest is
-/// appended to the file (spec 11.2), or, in a sorted table whose changed rows do not sort at its end, written by
-/// rewriting the file (spec 11.1), which the core does not do yet for a file with locks or masked columns.
+/// appended to the file (spec 11.2), or written by rewriting the file (spec 11.1): in a sorted table whose changed
+/// rows do not sort at its end, and in a file the core does not append to yet, such as one with locks or masked
+/// columns.
 ///
 /// A file shared with access keys takes change files with its owner key (spec 7.8, 7.9): the sender is the grant
 /// whose submission key opens the change file (`key_id` names it, else each grant's is tried on the change file's
@@ -564,9 +565,9 @@ pub fn apply_changes(path: impl AsRef<Path>, change: &[u8], options: &ApplyOptio
     };
     match append(path, &appended) {
         Ok(_) => {}
-        // A sorted table takes appended rows only at its end, and the refused append wrote nothing: the file is
-        // written again with the rows in their place.
-        Err(Error::Validation(message)) if message.contains("must sort at or after") => {
+        // A sorted table takes appended rows only at its end, and some files the core does not append to yet. The
+        // refused append wrote nothing: the file is written again, with the rows in their place.
+        Err(error) if matches!(&error, Error::Unsupported(_)) || matches!(&error, Error::Validation(message) if message.contains("must sort at or after")) => {
             let changes = TableChanges {
                 upsert,
                 key_columns: edit.key.clone(),
@@ -584,7 +585,7 @@ pub fn apply_changes(path: impl AsRef<Path>, change: &[u8], options: &ApplyOptio
             );
             if let Err(Error::Unsupported(why)) = rewritten {
                 return Err(Error::Unsupported(format!(
-                    "The changes put rows in the middle of the sorted table, which takes writing the file again: {why} (TASKS H-48). Nothing was written"
+                    "The changes take writing the file again: {why} (TASKS H-48). Nothing was written"
                 )));
             }
             rewritten?;
