@@ -943,6 +943,12 @@ fn plan_changes(target: &Reader, table: &Table, changes: &Reader, edit: &Edit, s
                 }
             }
             let mut next = now.clone();
+            // A value set in a column masked in some rows only replaces the row's value in either of its columns.
+            for mask in table.mask_groups()?.filter(|mask| set.contains(&mask.column)) {
+                if let Some(at) = mask.unmasked.as_ref().and_then(|name| in_table(name)) {
+                    next[at] = Value::Null;
+                }
+            }
             for name in &set {
                 if let Some(at) = in_table(name) {
                     next[at] = get(row, name);

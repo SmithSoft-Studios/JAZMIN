@@ -1445,6 +1445,11 @@ fn a_changed_row_is_masked_by_the_rule() {
         insert: vec![row],
         ..TableChanges::default()
     };
+    let both = |a: (&str, Value), b: (&str, Value)| TableChanges {
+        set: vec![(a.0.into(), a.1), (b.0.into(), b.1)],
+        set_where: filter(r#"{"id": 2}"#),
+        ..TableChanges::default()
+    };
     for sorted in [None, Some("id")] {
         for (what, changes, id, expected) in [
             ("nothing", TableChanges::default(), 1, "x1111 ••••11 -"),
@@ -1454,6 +1459,8 @@ fn a_changed_row_is_masked_by_the_rule() {
             ("no value, masked", set("card", Value::Null, 1), 1, "- - -"),
             ("no value, not masked", set("card", Value::Null, 2), 2, "- - -"),
             ("now masked", set("kind", text("secret"), 2), 2, "x2222 ••••22 -"),
+            ("moved and emptied", both(("id", Value::Int(8)), ("card", Value::Null)), 8, "- - -"),
+            ("moved and masked", both(("id", Value::Int(8)), ("kind", text("secret"))), 8, "x2222 ••••22 -"),
             ("no longer masked", set("kind", text("open"), 1), 1, "- - x1111"),
             ("added, masked", insert(row(3, text("z4444"), "secret", Value::Null)), 3, "z4444 ••••44 -"),
             ("added, not masked", insert(row(3, text("z4444"), "open", Value::Null)), 3, "- - z4444"),

@@ -574,8 +574,8 @@ struct Plan<'a> {
     sort: Vec<(usize, Comparison)>,
     /// `set` changes a sort column: the rows it changes move to their new place.
     moves: bool,
-    /// The masked columns that are masked in some rows only, each with the column of its other rows' values.
-    unmasked: Vec<(usize, usize)>,
+    /// Columns `set` empties: those with the values that are not masked of the masked columns it sets.
+    emptied: Vec<usize>,
 }
 
 impl<'a> Plan<'a> {
@@ -633,8 +633,7 @@ impl<'a> Plan<'a> {
         let matches = changes.set_where.as_ref().map(|filter| Filter::compile(filter, columns)).transpose()?;
         let deletes = changes.delete.as_ref().map(|filter| Filter::compile(filter, columns)).transpose()?;
         let sort = table.order_columns()?;
-        // The masked columns, each with the column of its rows that are not masked (spec 7.6.8).
-        let mut unmasked = Vec::new();
+        let mut emptied = Vec::new();
         for mask in table.mask_groups()? {
             let (masked, open) = (&mask.column, mask.unmasked.as_ref());
             for made in mask.shown.iter().filter(|_| mask.made).chain(open) {
@@ -650,14 +649,16 @@ impl<'a> Plan<'a> {
                     "{place}: key_columns: '{key}' does not identify a row: '{masked}' is masked in some rows only, and its values are in two columns"
                 )));
             }
-            unmasked.push((at(masked, "masks")?, at(open, "masks")?));
+            if changes.set.iter().any(|(name, _)| name == masked) {
+                emptied.push(at(open, "masks")?);
+            }
         }
         let moves = set.iter().any(|(column, _)| sort.iter().any(|(at, _)| at == column));
         Ok(Plan {
             changes,
             keys,
             set,
-            unmasked,
+            emptied,
             matches,
             deletes,
             sort,
@@ -685,28 +686,12 @@ impl<'a> Plan<'a> {
         row
     }
 
-    /// Takes a value that is not masked back to its masked column, in a row given or changed: the writer then masks
-    /// it, or not, by the mask's rule. A row that has a masked value too keeps that one.
-    fn fold(&self, row: &mut [Value]) {
-        for (masked, unmasked) in &self.unmasked {
-            let open = std::mem::replace(&mut row[*unmasked], Value::Null);
-            if matches!(row[*masked], Value::Null) {
-                row[*masked] = open;
-            }
-        }
-    }
-
-    /// A row given, as the writer takes it.
-    fn given(&self, row: &[Value]) -> Vec<Value> {
-        let mut row = row.to_vec();
-        self.fold(&mut row);
-        row
-    }
-
-    /// Sets the columns in a row: an empty value set in a masked column leaves none in the column of its rows that
-    /// are not masked.
+    /// Sets the columns in a row. A value set in a column masked in some rows only replaces the row's value in either
+    /// of its columns; the writer then masks it, or not.
     fn set_in(&self, row: &mut [Value]) {
-        self.fold(row);
+        for unmasked in &self.emptied {
+            row[*unmasked] = Value::Null;
+        }
         for (column, value) in &self.set {
             row[*column] = value.clone();
         }
@@ -720,10 +705,10 @@ impl<'a> Plan<'a> {
         let mut by_key: HashMap<Vec<KeyPart>, usize> = HashMap::new();
         for row in &self.changes.upsert {
             match by_key.get(&self.key_of(row)) {
-                Some(&at) => pending[at].0 = self.given(row),
+                Some(&at) => pending[at].0 = row.clone(),
                 None => {
                     by_key.insert(self.key_of(row), pending.len());
-                    pending.push((self.given(row), false));
+                    pending.push((row.clone(), false));
                 }
             }
         }
@@ -750,7 +735,7 @@ impl<'a> Plan<'a> {
                 }
             })?;
             for row in &self.changes.insert {
-                writer.write_row(self.given(row))?;
+                writer.write_row(row.clone())?;
             }
             for (row, matched) in &pending {
                 if !matched {
@@ -789,7 +774,7 @@ impl<'a> Plan<'a> {
                     Ok(())
                 })?;
             }
-            let mut incoming: Vec<Vec<Value>> = self.changes.insert.iter().map(|row| self.given(row)).collect();
+            let mut incoming: Vec<Vec<Value>> = self.changes.insert.clone();
             incoming.extend(pending.iter().map(|(row, _)| row.clone()));
             incoming.append(&mut moved);
             let moving = incoming.len() - self.changes.insert.len() - pending.len();

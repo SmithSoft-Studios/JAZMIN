@@ -14,7 +14,7 @@ import { withLock } from './lock.js';
 import { RowSorter, SORT_RUN_ROWS } from './sort-rows.js';
 import { normalizeOrder, orderComparer, orderKeyMaker } from './sort-keys.js';
 import { linksAfter } from './links.js';
-import { maskGroupName, openGroupName } from './masks.js';
+import { checkKeyColumns, maskGroupName, openGroupName, partlyMasked } from './masks.js';
 import { JazminWriter, KEPT_LOCKS, KEPT_MASKS, PROGRESS_TOTAL } from './writer.js';
 
 /**
@@ -380,6 +380,11 @@ function planTableChanges(reader, changes, context) {
       }
     }
   }
+  // A value set in a column masked in some rows only replaces the row's value in either of its columns (spec 7.6.8).
+  const partly = partlyMasked(reader, maskChanges);
+  checkKeyColumns(partly, keyColumns);
+  const values = { ...set };
+  for (const m of partly) if (setColumns.includes(m.column) && !setColumns.includes(m.unmasked)) values[m.unmasked] = null;
   if (partitionBy && setColumns.includes(partitionBy)) {
     throw new JazminValidationError(`${name}: set changes the partition column '${partitionBy}': the rows would leave the partitions keys are granted`);
   }
@@ -411,7 +416,7 @@ function planTableChanges(reader, changes, context) {
       moved = [];
       for (const row of folded(reader.find(where))) {
         if ((pending.size && pending.has(keyOf(row))) || isDeleted?.(row)) continue; // upserted or deleted instead
-        moved.push({ ...row, ...set });
+        moved.push({ ...row, ...values });
       }
     }
     const resort = resortAsked || (setsOrder && !moved);
@@ -420,7 +425,7 @@ function planTableChanges(reader, changes, context) {
     const changed = (row) => {
       if (!matches?.(row)) return row;
       stats.updated++;
-      return { ...row, ...set };
+      return { ...row, ...values };
     };
     if (sortedBy && !resort) {
       // Upserted rows are re-inserted at their sorted position (their sort key may have changed),

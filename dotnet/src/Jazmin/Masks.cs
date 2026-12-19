@@ -404,10 +404,27 @@ internal static class Masks
     }
 }
 
+/// <summary>The columns of a table masked in some rows only (spec 7.6.8): a value is in one of the two.</summary>
+internal static class PartlyMasked
+{
+    /// <summary>Those of the owner's reader, but for the columns in <paramref name="changed"/>, which an update folds back.</summary>
+    public static List<(string Column, string Unmasked)> Of(JazminReader reader, IReadOnlyDictionary<string, JazminMask?>? changed = null) =>
+        reader.Masked.Where(m => m.Unmasked is not null && changed?.ContainsKey(m.Column) != true).Select(m => (m.Column, m.Unmasked!)).ToList();
+
+    /// <summary>Key columns name none of them: rows would be missed, as their value may be in the other column.</summary>
+    public static void CheckKeyColumns(List<(string Column, string Unmasked)> masks, IReadOnlyList<string>? keyColumns)
+    {
+        foreach (var name in keyColumns ?? [])
+            foreach (var (column, unmasked) in masks)
+                if (name == column || name == unmasked)
+                    throw new JazminValidationException($"KeyColumns: '{name}' does not identify a row: '{column}' is masked in some rows only, and its values are in two columns");
+    }
+}
+
 /// <summary>
-/// A row's mask work, for the writer (spec 7.6.8): in tables that mask some rows, a row's value stays in the masked
-/// column when the row matches the rows filter, else it moves to the unmasked column (a row with only an unmasked value
-/// keeps it); then the shown values are made.
+/// A row's mask work, for the writer (spec 7.6.8): in tables that mask some rows, each row's value in the masked or the
+/// unmasked column, whichever it came in: masked when the row, with every value in its own column, matches the rows
+/// filter, else unmasked. A row with a value in both keeps the masked one. Then the shown values are made.
 /// </summary>
 internal sealed class RowMasker
 {
@@ -460,17 +477,21 @@ internal sealed class RowMasker
     public object?[] Apply(object?[] values)
     {
         Array.Copy(values, _output, _output.Length);
-        foreach (var c in _filterCols) _normal[c] = Values.Normalize(_columns[c].Type, values[c], _columns[c].Name, _json);
         foreach (var m in _work)
         {
-            if (m.Unmasked >= 0 && _output[m.Col] is { } value)
+            if (m.Unmasked < 0) continue;
+            // Without a filter (another writer's mask) which rows are masked isn't known: a value that is unmasked stays.
+            if (m.Rows is not null) _output[m.Col] ??= _output[m.Unmasked];
+            if (m.Rows is not null || _output[m.Col] is not null) _output[m.Unmasked] = null;
+        }
+        // Every filter sees the whole row, before any value moves: it may name a masked column.
+        foreach (var c in _filterCols) _normal[c] = Values.Normalize(_columns[c].Type, _output[c], _columns[c].Name, _json);
+        foreach (var m in _work)
+        {
+            if (m.Rows is not null && m.Unmasked >= 0 && !FilterEngine.Evaluate(m.Rows, _normal))
             {
-                if (m.Rows is null || FilterEngine.Evaluate(m.Rows, _normal)) _output[m.Unmasked] = null;
-                else
-                {
-                    _output[m.Unmasked] = value;
-                    _output[m.Col] = null;
-                }
+                _output[m.Unmasked] = _output[m.Col];
+                _output[m.Col] = null;
             }
             if (m.Shown >= 0)
                 _output[m.Shown] = _output[m.Col] is { } shown ? Masks.ShownText(m.Show, Masks.TextOf(m.Type, Values.Normalize(m.Type, shown, m.Name)!)) : null;

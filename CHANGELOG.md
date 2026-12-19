@@ -6,6 +6,23 @@ its releases are under "Python package" headings.
 
 ## Unreleased
 
+- **Compatibility:** the same file format; every file a library wrote reads as before. `keyColumns` naming a column
+  masked in some rows only is now refused: it missed the rows that are not masked, and added a second row.
+
+### Security
+- **A changed row is masked when it comes to match the mask's `rows`** (JavaScript and .NET, TASKS H-57). In a column
+  masked in some rows only, an `update` or a change file that set *another* column so that the row now matches (an
+  "open" row set to "secret") left the value in `<column>_unmasked`, where every key granted the column reads it
+  without the lock. So did a row given with its value in the unmasked column. Now each row written goes where `rows`
+  says. Files changed this way by an earlier release keep such values until they are written again: any `update`, or
+  `compact`, with this release masks them. Keys that had the earlier file could read them in it.
+
+### Fixed
+- **Setting a masked column to null leaves no old value** (JavaScript and .NET, TASKS H-57; the Rust core when it
+  applies a change file). In a row that was not masked, the old value stayed in `<column>_unmasked`.
+- **.NET: an update that gives a column a new mask, or removes it, sees the column's values in all its rows**, as the
+  JavaScript library does: `Delete`, `Where` and `KeyColumns` missed those of the rows that were not masked.
+
 ### Python package
 - **`jazmin.update` updates files shared with access keys** (#337, TASKS H-48; the Rust core's `update` too): the
   owner changes rows and metadata, and with `grants=` and `revoke=` who may open the file. Keys not named keep what

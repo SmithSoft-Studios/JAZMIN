@@ -368,8 +368,8 @@ fn kept_show(show: Option<&Json>, shown: Option<&str>) -> Option<MaskShow> {
 
 impl Masking {
     /// A row as it is stored: the columns the masks add, null when the row comes without them; each row's value in
-    /// the masked or the unmasked column (it stays masked when the row matches `rows`, else it moves); and what each
-    /// masked value shows, made.
+    /// the masked or the unmasked column, whichever it came in (masked when the row, with every value in its own
+    /// column, matches `rows`; a row with a value in both keeps the masked one); and what each masked value shows, made.
     pub fn apply(&self, row: &mut Vec<Value>) {
         if row.len() == self.given {
             row.resize(self.all, Value::Null);
@@ -377,21 +377,21 @@ impl Masking {
         if row.len() != self.all {
             return; // refused by the writer, which counts the values
         }
-        let mut moved = vec![false; self.masks.len()];
-        for (n, mask) in self.masks.iter().enumerate() {
-            if let Some((_, unmasked)) = &mask.unmasked {
-                if !matches!(row[mask.at], Value::Null) {
-                    let masked = mask.rows.as_ref().is_none_or(|(_, filter)| filter.matches(|i| &row[i]));
-                    moved[n] = !masked;
-                    if masked {
-                        row[*unmasked] = Value::Null;
-                    }
+        for mask in &self.masks {
+            let Some((_, unmasked)) = &mask.unmasked else { continue };
+            // Without `rows` (another writer's mask) which rows are masked is not known: a value that is not stays.
+            if mask.rows.is_some() || !matches!(row[mask.at], Value::Null) {
+                let open = std::mem::replace(&mut row[*unmasked], Value::Null);
+                if matches!(row[mask.at], Value::Null) {
+                    row[mask.at] = open;
                 }
             }
         }
-        for (n, mask) in self.masks.iter().enumerate() {
-            if moved[n] {
-                let (_, unmasked) = mask.unmasked.as_ref().expect("moved to its unmasked column");
+        // Every filter sees the whole row, before any value moves: it may name a masked column.
+        let open = |mask: &TableMask| mask.rows.as_ref().is_some_and(|(_, filter)| !filter.matches(|i| &row[i]));
+        let open: Vec<bool> = self.masks.iter().map(open).collect();
+        for (mask, _) in self.masks.iter().zip(open).filter(|(_, open)| *open) {
+            if let Some((_, unmasked)) = &mask.unmasked {
                 row[*unmasked] = std::mem::replace(&mut row[mask.at], Value::Null);
             }
         }
@@ -739,5 +739,50 @@ mod tests {
         ] {
             assert!(kept(&[&damaged]).is_err(), "{damaged}");
         }
+    }
+
+    /// A value goes where the rows filter says, whichever column it came in. The filter sees the whole row: the masked
+    /// column itself, and the other masked columns.
+    #[test]
+    fn a_value_goes_where_the_rows_filter_says() {
+        let column = |name: &str| Column {
+            name: name.into(),
+            column_type: Type::Int,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        };
+        let rows = Json::parse(r#"{"pay": {"gte": 100}}"#);
+        let mask = |name: &str| Mask {
+            rows: rows.clone(),
+            ..Mask::new(name, "a")
+        };
+        let mut columns = vec![column("pay"), column("bonus")];
+        let mut masking = table_masks(&mut columns, &mut Vec::new(), &[mask("pay"), mask("bonus")], &["a"]).unwrap();
+        // pay, bonus, pay_unmasked, bonus_unmasked; 0 for none.
+        let written = |masking: &Masking, row: [i64; 4]| {
+            let mut row: Vec<Value> = row.iter().map(|n| if *n == 0 { Value::Null } else { Value::Int(*n) }).collect();
+            masking.apply(&mut row);
+            [0, 1, 2, 3].map(|at| if let Value::Int(n) = row[at] { n } else { 0 })
+        };
+        assert_eq!(written(&masking, [200, 7, 0, 0]), [200, 7, 0, 0]);
+        assert_eq!(written(&masking, [0, 0, 200, 7]), [200, 7, 0, 0]);
+        assert_eq!(written(&masking, [50, 7, 0, 0]), [0, 0, 50, 7]);
+        assert_eq!(written(&masking, [0, 0, 50, 7]), [0, 0, 50, 7]);
+        // A masked value wins.
+        assert_eq!(written(&masking, [200, 7, 50, 8]), [200, 7, 0, 0]);
+        // The first mask moves a value the second one's filter names: it is matched before the move.
+        let mut columns = vec![column("pay"), column("bonus")];
+        let mut low = mask("bonus");
+        low.rows = Json::parse(r#"{"pay": {"lt": 100}}"#);
+        let moved = table_masks(&mut columns, &mut Vec::new(), &[mask("pay"), low], &["a"]).unwrap();
+        assert_eq!(written(&moved, [50, 7, 0, 0]), [0, 7, 50, 0]);
+        // With no filter, which rows are masked is not known: a value that is not stays.
+        for mask in &mut masking.masks {
+            mask.rows = None;
+        }
+        assert_eq!(written(&masking, [0, 5, 200, 7]), [0, 5, 200, 0]);
     }
 }

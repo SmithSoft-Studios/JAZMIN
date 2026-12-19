@@ -2304,7 +2304,10 @@ one, never a mix.
   that does not fit the file: it refuses. In a column masked in some rows
   only, the value of a row added or changed SHOULD be put in the masked or
   the unmasked column by `rows` anew, also when the change is to another
-  column that `rows` names.
+  column that `rows` names. `rows` is matched against the row with the
+  value of each masked column in that column, also when it was unmasked.
+  A value set in the masked column, null too, replaces the row's value in
+  either column.
 
 ### 11.2. Appending to Files
 
@@ -2767,8 +2770,8 @@ indexes, embedded files) written by both reference implementations.
 - **Since format 1.0, a clarification (11.1):** that locks and masked
   columns carry over with what opens them, what a writer does with those it
   cannot read, and that a changed row is masked by the mask's `rows` anew
-  (the JavaScript and .NET libraries leave a value in the unmasked column
-  when a change makes its row match). No file changes.
+  (the JavaScript and .NET libraries up to 1.8.5 left a value in the
+  unmasked column when a change made its row match). No file changes.
 
 ## Appendix C. Design Notes (informative)
 
