@@ -2,7 +2,8 @@
 
 **JAZMIN** is a compact, indexed, optionally encrypted file format for lists of records. This is the library for
 .NET 10, shaped like Newtonsoft.Json and with no third-party dependencies. It reads and writes the same files as the
-JavaScript library (npm: `@smithsoft-studios/jazmin`).
+libraries for JavaScript (npm: [`@smithsoft-studios/jazmin`](https://www.npmjs.com/package/@smithsoft-studios/jazmin))
+and Python (PyPI: [`jazmin`](https://pypi.org/project/jazmin/)).
 
 **[Website](https://jazmin.smithsoft.co.za/)** · **[Try it in your browser](https://jazmin.smithsoft.co.za/#playground)** · **[Demos](https://jazmin.smithsoft.co.za/demos.html)** ·
 **[Developers](https://jazmin.smithsoft.co.za/developers.html)** · **[JAZMIN Scout for VS Code](https://jazmin.smithsoft.co.za/scout.html)**
@@ -58,7 +59,7 @@ var page = reader.AsQueryable<Customer>().Where(c => c.Country == "ZA").Skip(20)
 - **Memory or speed first,** key and password changes without rewriting rows, and rows as a JSON stream.
 - **ASP.NET Core:** the `Jazmin.AspNetCore` package serves a file's embedded files from an endpoint.
 
-Full documentation, the format specification and the JavaScript library:
+Full documentation, the format specification, and the JavaScript and Python libraries:
 [github.com/SmithSoft-Studios/JAZMIN](https://github.com/SmithSoft-Studios/JAZMIN).
 
 MIT licence. JAZMIN™ is a trademark of SmithSoft Pty Ltd. The MIT licence covers the code, not the name: please don't

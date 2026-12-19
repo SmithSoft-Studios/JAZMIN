@@ -1,4 +1,4 @@
-"""Reader, and the start of a writer, for JAZMIN files: a compact, indexed, optionally encrypted file format for
+"""Reads, writes and updates JAZMIN files: a compact, indexed, optionally encrypted file format for
 tables of data.
 
     import jazmin
