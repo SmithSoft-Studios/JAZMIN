@@ -71,7 +71,10 @@ export interface Grant {
   expires?: Date | string | number;
   /** End of access relative to when the file is written: '2h', '14d', '5y', ... or ms. */
   expiresIn?: string | number;
-  /** 'offline' (default): enforced by the library. 'online': opening also needs an unlock token from your key service. */
+  /**
+   * 'offline' (default): enforced by the library. 'online': opening also needs an unlock token from your key service. An
+   * online key granted again by append() keeps its token; update({ grant }) gives it a new one.
+   */
   mode?: 'offline' | 'online';
   /** Extra file groups this key may see (embedded files), besides '*' and groups named like its partitions. */
   files?: '*' | string[];

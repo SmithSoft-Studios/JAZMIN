@@ -1427,9 +1427,34 @@ struct GrantsAgain {
     limits: bool,
 }
 
+/// Grants by the ids of their keys.
+type GrantsById = HashMap<[u8; 8], Grant>;
+
+/// The grants the file has of the keys `given` ones name, by the keys' ids; and those given, where an online key that is
+/// given no unlock token keeps the one it has (spec 7.7, 11.2).
+fn with_tokens_kept(directory: &Json, given: &[Grant]) -> Result<(GrantsById, Vec<Grant>)> {
+    let mut ids = Vec::with_capacity(given.len());
+    for grant in given {
+        ids.push(match keys::parse_any_key(&grant.key)? {
+            AnyKey::Access { secret, .. } => Some(access::slot_id(&secret)),
+            _ => None, // refused with the other grants
+        });
+    }
+    let before = crate::update::grants_before(directory, &ids.iter().flatten().copied().collect())?;
+    let mut given = given.to_vec();
+    for (grant, id) in given.iter_mut().zip(&ids) {
+        if grant.unlock_token.is_none() {
+            let old = id.as_ref().and_then(|id| before.get(id));
+            grant.unlock_token = old.and_then(|old| old.unlock_token.clone());
+        }
+    }
+    Ok((before, given))
+}
+
 /// An append keeps the file's secrets, so a key goes on reading whatever it could: a grant given again must open all
-/// it did, for as long and with the token it had (spec 11.2). `grants` are those of the new version, checked.
-fn check_not_narrower(directory: &Json, given: &[Grant], grants: &[Granting]) -> Result<()> {
+/// it did, for as long and with the token it had (spec 11.2). `before` are the file's grants of the keys given new
+/// ones, `grants` those of the new version, checked.
+fn check_not_narrower(before: &GrantsById, grants: &[Granting]) -> Result<()> {
     let covers = |wider: &Granted, narrower: &Granted| match (wider, narrower) {
         (Granted::All, _) => true,
         (Granted::Named(_), Granted::All) => false,
@@ -1438,22 +1463,10 @@ fn check_not_narrower(directory: &Json, given: &[Grant], grants: &[Granting]) ->
             narrower.iter().all(|name| wider.contains(name))
         }
     };
-    let mut ids = HashSet::with_capacity(given.len());
-    for grant in given {
-        if let AnyKey::Access { secret, .. } = keys::parse_any_key(&grant.key)? {
-            ids.insert(access::slot_id(&secret));
-        }
-    }
-    let before = crate::update::grants_before(directory, &ids)?;
     let none = Granted::Named(Vec::new());
     for grant in grants {
         let id = access::slot_id(&grant.secret);
         let Some(old) = before.get(&id) else { continue };
-        let same_token = match (&grant.share, &old.unlock_token) {
-            (None, _) => true,
-            (Some(_), None) => false,
-            (Some(share), Some(token)) => crypto::same(share.bytes(), keys::parse_unlock_token(token)?.bytes()),
-        };
         let as_long = match (grant.expires, old.expires) {
             (None, _) => true,
             (Some(_), None) => false,
@@ -1462,11 +1475,20 @@ fn check_not_narrower(directory: &Json, given: &[Grant], grants: &[Granting]) ->
         let wide = covers(&grant.rows, &old.rows)
             && covers(&grant.columns, &old.columns)
             && covers(grant.files.as_ref().unwrap_or(&none), old.files.as_ref().unwrap_or(&none));
-        if !(wide && as_long && same_token) {
+        let made_online = grant.share.is_some() && old.unlock_token.is_none();
+        if !wide || !as_long || made_online {
             return Err(invalid(format!(
                 "The grant for {} is narrower than before. An append keeps the file's secrets, so that key could still read new data: use update, which writes the file again with new ones",
                 crate::files::hex(&id)
             )));
+        }
+        if let (Some(share), Some(token)) = (&grant.share, &old.unlock_token) {
+            if !crypto::same(share.bytes(), keys::parse_unlock_token(token)?.bytes()) {
+                return Err(invalid(format!(
+                    "The grant for {} has another unlock token. An append keeps the file's secrets, so the old token could still lead to new data: use update, which writes the file again with new ones",
+                    crate::files::hex(&id)
+                )));
+            }
         }
     }
     Ok(())
@@ -4853,15 +4875,17 @@ impl<W: Write> Writer<W> {
             return Err(Error::Format("The owner directory's masked columns are malformed".into()));
         }
         let mut limits = reader.has_edit_limits()?;
+        let (before, given) = with_tokens_kept(directory, given)?;
+        let regranted = !given.is_empty();
         let changes = crate::Update {
-            grants: given.to_vec(),
+            grants: given,
             ..crate::Update::default()
         };
         let (grants, carried) = crate::update::grants_after(directory, limits, &changes)?;
         let mut grants = grantings(&grants, &groups, &shared.master)?;
-        if !given.is_empty() {
+        if regranted {
             grant_open_groups(&mut grants, &masking, &groups);
-            check_not_narrower(directory, given, &grants)?;
+            check_not_narrower(&before, &grants)?;
             limits = edit_limits(&grants, crate::update::edit_settings(reader)?.as_ref(), &tables, &carried)?;
         }
         Ok(GrantsAgain {

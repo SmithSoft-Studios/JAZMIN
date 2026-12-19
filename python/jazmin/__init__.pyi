@@ -335,8 +335,9 @@ def append(
     their bytes stay in the file until it is written again whole (`update`).
 
     `grants`, in a file shared with access keys, grants keys access or more of it, each a dict as `write` takes them in
-    `access`, in place of the key's old grant; a key keeps its limit unless `edit` gives one. A grant that opens less
-    than before is refused: the file keeps its secrets, so narrowing a grant or revoking a key takes `update`."""
+    `access`, in place of the key's old grant; a key keeps its limit unless `edit` gives one, and an online
+    key its unlock token. A grant that opens less than before, or with another token, is refused: the file keeps its
+    secrets, so narrowing a grant, or revoking a key or a token, takes `update`."""
 
 class _Changes(TypedDict, total=False):
     update: Iterable[dict[str, Any]]

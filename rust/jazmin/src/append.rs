@@ -48,9 +48,10 @@ pub struct Append {
     /// again whole ([`crate::update`]).
     pub remove_files: Vec<String>,
     /// In a file shared with access keys: keys granted access (spec 11.2), and grants that open more than they did, each
-    /// whole, in place of the key's old one. The key keeps the limit it had ([`Grant::edit`]) unless one is given. A
-    /// grant that opens less, expires earlier or asks for another unlock token is refused, as the key could still read
-    /// the file with what it has; so there is no revoking here: [`crate::update`] does both.
+    /// whole, in place of the key's old one. The key keeps the limit it had ([`Grant::edit`]) unless one is given,
+    /// and an online key its unlock token ([`Grant::unlock_token`]): it stays an online key. A grant that opens less,
+    /// expires earlier or has another unlock token is refused, as the key could still read the file with what it has; so
+    /// there is no revoking here, of keys or of tokens: [`crate::update`] does that, and makes an online key an offline one.
     pub grants: Vec<Grant>,
     /// Members that replace the metadata's, or are added to it.
     pub metadata: Option<Json>,

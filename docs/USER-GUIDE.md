@@ -2936,6 +2936,14 @@ JazminFile.Compact("visits.jzm", owner, regroup: true);         // each partitio
   offline to online. An append keeps the file's secrets, and the key already
   holds them, so it could still read the new data. `append` refuses with
   *"The grant for … is narrower than before"*.
+- **An online key keeps its unlock token** (section 18) when `append` grants
+  it again. To cancel a token, for instance one that leaked, use `update` and
+  grant the key again with `mode: 'online'` (.NET `Mode = JazminGrantMode.Online`):
+  the file gets fresh secrets and the key a new token, which
+  `issueUnlockToken` gives you. The old token then opens nothing of the new
+  file; copies made before stay readable with it. Up to 1.8.6, `append` gave
+  the key another token too, but the old one could still lead to new data: if
+  you cancelled a token that way, run `compact` or `update` on the file.
 
 ### 17.4 Regrouping partitions
 
@@ -6580,14 +6588,15 @@ done = jazmin.append("people.jzm",
   A removed or replaced file is no longer listed, but its bytes stay in the file until it is written again whole with
   `jazmin.update`: do that when a file must be gone.
 - `grants=` gives keys access to a shared file, or more of it, each a dict as `write` takes them in `access` (section
-  15). The key's old grant is replaced whole, but for its limit, which it keeps unless `edit` gives one:
+  15). The key's old grant is replaced whole, but for its limit, which it keeps unless `edit` gives one, and an
+  online key's unlock token, which it always keeps:
 
   ```python
   jazmin.append("team.jzm", key=owner, grants=[{"key": thandi, "rows": ["ZA", "NA"], "label": "Thandi"}])
   ```
 
   An append keeps the file's secrets, so it cannot take access back: a grant that opens less than the old one, expires
-  earlier or has another unlock token is refused. `jazmin.update` narrows grants and revokes keys.
+  earlier or has another unlock token is refused. `jazmin.update` narrows grants, revokes keys and replaces tokens.
 
 ### 27.10 Change files
 

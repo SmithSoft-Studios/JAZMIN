@@ -717,10 +717,11 @@ let done = append("people.jzm", &Append {
   (`Appended::expired_grants_removed`). Every other grant keeps its limit (spec 7.9.1) and an online key its unlock
   token. The file's secrets are kept: `update` gives it new ones.
 - `Append::grants` grants keys access, or more than they had, each grant in place of the key's old one; the key slots
-  are written again. A key keeps its limit unless one is given, and when the last limit goes or the first comes, the
+  are written again. A key keeps its limit unless one is given, and an online key its unlock token. When the last limit goes or the first comes, the
   writer feature `edit-limits` and the name of the document's edit settings go with it (spec 7.9.1). Since the file
   keeps its secrets, a grant that opens less is refused: fewer partitions, column groups or file groups, an earlier
-  expiry, online where it was offline, or another unlock token. There is no revoking: `update` does both.
+  expiry, online where it was offline, or another unlock token. There is no revoking: `update` does both,
+  and makes an online key an offline one.
 - Lists and objects may be given new fields at the end of their objects (`Append::columns`, spec 5.4), which must allow
   null: the rows written before have null in them. `grown_columns` gives the columns the new rows then have. No other
   change to the columns is made by an append. `rust-nested-grown.jzm` is made as `js-nested-grown.jzm` is.

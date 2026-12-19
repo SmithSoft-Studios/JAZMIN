@@ -1292,7 +1292,7 @@ public static class JazminFile
             var ownerGrants = reader.OwnerGrants;
             if (ownerGrants is null && reader.Access is not null) throw new JazminKeyException("Only the file owner's master key can modify this file");
             if (ownerGrants is null && append.Grant.Count > 0) throw new JazminValidationException("Grant applies only to access-controlled files");
-            if (ownerGrants is not null) CheckAppendGrants(ownerGrants, append.Grant, append.Now ?? DateTimeOffset.UtcNow);
+            var granted = ownerGrants is null ? [] : CheckAppendGrants(ownerGrants, append.Grant, append.Now ?? DateTimeOffset.UtcNow);
 
             var shape = new RowShape(ColumnsWithIndexes(reader));
             var keyCols = append.KeyColumns?.Select(shape.Ordinal).ToArray() ?? Array.Empty<int>();
@@ -1359,7 +1359,7 @@ public static class JazminFile
             var state = reader.AppendState();
             var allDeleted = state.Deleted.Concat(removed).Distinct().Order().ToArray();
             var columns = Grown(shape.Columns, incoming, append.Columns);
-            var accessOptions = ownerGrants is null ? null : AccessFor(reader, ownerGrants, new JazminUpdate { Grant = append.Grant });
+            var accessOptions = ownerGrants is null ? null : AccessFor(reader, ownerGrants, new JazminUpdate { Grant = granted });
             var files = AppendFiles(state.Files, append);
             // Saved shapes are checked against every table they read: the file's other tables are as it has them.
             var shapeTables = (files?.Shapes is { Count: > 0 } || append.AddShapes.Count > 0) && reader.Tables.Count > 1
@@ -1895,19 +1895,26 @@ public static class JazminFile
     /// Grants an append may make. An append keeps the file's secrets, so a key keeps whatever it could already open:
     /// new grants and wider ones are fine, but narrowing an existing grant (fewer rows, columns or files, a new or
     /// earlier expiry, offline to online) needs Update or Compact, which re-lock the file with fresh secrets.
+    /// Returns the grants to write: an online key keeps its unlock token. With another, the old token would still open the
+    /// version before this one, and so the secrets that read the new data (spec 11.2): only Update replaces it.
     /// </summary>
-    internal static void CheckAppendGrants(JsonArray ownerGrants, IReadOnlyList<JazminGrant> grants, DateTimeOffset now)
+    internal static List<JazminGrant> CheckAppendGrants(JsonArray ownerGrants, List<JazminGrant> grants, DateTimeOffset now)
     {
         // Rows and columns: null means all. Files: null means none, "*" all.
         static bool Covers(IReadOnlyList<string>? wider, IReadOnlyList<string>? narrower) =>
             wider is null || (narrower is not null && narrower.All(wider.Contains));
         static bool FilesCover(IReadOnlyList<string>? wider, IReadOnlyList<string>? narrower) =>
             narrower is null || narrower.Count == 0 || (wider is not null && (wider.Contains("*") || (!narrower.Contains("*") && narrower.All(wider.Contains))));
-        if (grants.Count == 0) return;
+        if (grants.Count == 0) return grants;
+        var kept = new List<JazminGrant>(grants.Count);
         var before = ownerGrants.ToDictionary(n => JazminAccessKey.FromOwnerDirectory((string)n!["key"]!).Id, n => n!);
         foreach (var grant in grants)
         {
-            if (!before.TryGetValue(grant.Key.Id, out var old)) continue;
+            if (!before.TryGetValue(grant.Key.Id, out var old))
+            {
+                kept.Add(grant);
+                continue;
+            }
             var expires = grant.Expires ?? (grant.ExpiresIn is { } span ? now + span : null);
             DateTimeOffset? oldExpires = old["expires"] is { } e ? DateTimeOffset.Parse((string)e!, CultureInfo.InvariantCulture) : null;
             var oldFiles = old["files"] switch
@@ -1922,7 +1929,9 @@ public static class JazminFile
                 || (grant.Mode == JazminGrantMode.Online && (string?)old["mode"] != "online");
             if (narrower)
                 throw new JazminValidationException($"The grant for {grant.Key.Id} is narrower than before. An append keeps the file's secrets, so that key could still read new data: use Update or Compact, which re-lock the file");
+            kept.Add(grant.Mode == JazminGrantMode.Online && old["share"] is { } share ? grant.WithShare(Convert.FromBase64String((string)share!)) : grant);
         }
+        return kept;
     }
 
     internal static JazminAccessOptions AccessFor(JazminReader reader, JsonArray ownerGrants, JazminUpdate update)

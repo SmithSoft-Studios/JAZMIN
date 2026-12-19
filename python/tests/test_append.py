@@ -341,6 +341,14 @@ class Grants(Folder):
             self.ids(path, online)
         self.assertEqual(sorted(self.ids(path, KEYS["bob"])), sorted([*erin, 9000]), "every row, those before too")
         self.assertEqual(sorted(self.ids(path, KEYS["erin"])), sorted([*erin, 9000]))
+        # Granted more without a token, an online key keeps the one it has; another is refused.
+        jazmin.append(path, key=KEYS["key"], grants=[{"key": online, "rows": "*"}])
+        self.assertEqual(len(self.ids(path, online, unlock_token=token)), len(erin) + 1)
+        with self.assertRaises(jazmin.JazminUnlockRequiredError):
+            self.ids(path, online)
+        another = {"key": online, "unlock_token": jazmin.generate_unlock_token()}
+        with self.assertRaisesRegex(jazmin.JazminValidationError, "another unlock token.*use update"):
+            jazmin.append(path, key=KEYS["key"], grants=[another])
 
     def test_less_is_refused(self):
         path = self.copy("js-access.jzm")

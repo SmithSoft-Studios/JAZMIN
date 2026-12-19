@@ -2169,7 +2169,7 @@ fn an_append_refuses_a_narrower_grant() {
         };
         let error = append(&path, &given).unwrap_err();
         assert!(
-            matches!(&error, Error::Validation(text) if text.contains("narrower than before")),
+            matches!(&error, Error::Validation(text) if text.contains(if what == "another token" { "another unlock token" } else { "narrower than before" })),
             "{what}: {error}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), before, "{what}: the file stays");
@@ -2203,7 +2203,7 @@ fn an_append_refuses_a_narrower_grant() {
             },
         ),
         (
-            "offline",
+            "no token given",
             Grant {
                 unlock_token: None,
                 ..had_online.clone()
@@ -2215,7 +2215,9 @@ fn an_append_refuses_a_narrower_grant() {
         open_as(&path, "key").verify().unwrap();
     }
     assert_eq!(told(&path, &key, None).unwrap().0.len(), 100);
-    assert_eq!(told(&path, &online, None).unwrap().0.len(), 100, "offline now");
+    // An online key stays one: without a token in its new grant, it keeps the one it has.
+    assert!(told(&path, &online, None).is_none());
+    assert_eq!(told(&path, &online, Some(&token)).unwrap().0.len(), 100);
 }
 
 /// Grants that make no sense are refused, before or after the file was changed: it is as it was.
