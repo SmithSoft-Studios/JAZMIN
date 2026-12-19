@@ -6,6 +6,13 @@ its releases are under "Python package" headings.
 
 ## Unreleased
 
+### Security
+- **JavaScript: Node.js 26 needs 26.15.1 or later** (`engines`; it was 26.12.1). Node.js 26.0.0 to 26.15.0 have a
+  critical flaw in `JSON.parse` (CVE-2026-143945): malformed, deeply nested JSON corrupts the process's memory. The
+  library reads the JSON text in a file (`json` columns, metadata, settings) with it, so a file from someone else
+  could reach it. npm warns on an older release; update Node.js, as the library cannot work round it. Node.js 22 and
+  24 are not affected. See SECURITY.md, "Keep your runtime patched".
+
 ### Added
 - **Conformance suite: the `write` level** (#337; TASKS H-37). Fifteen cases that prove a writer: each gives the
   columns, rows and options to write (every type, nested columns, small chunks, no rows, metadata, indexes, several
