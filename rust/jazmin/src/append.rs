@@ -16,7 +16,7 @@ use crate::reader::{OpenOptions, Query, Reader, Table};
 use crate::shape::KeyPart;
 use crate::update::{merged_metadata, named_groups, not_kept};
 use crate::value::{Type, Value};
-use crate::writer::{check, AppendEnd, Codec, Continued, WriteOptions, WriteTable, Writer};
+use crate::writer::{check, AppendDone, AppendEnd, Codec, Continued, WriteOptions, WriteTable, Writer};
 
 /// The preamble's flags (spec 4.1): where they are, and the one an append sets before it writes anything else.
 const FLAGS_OFFSET: u64 = 4;
@@ -64,6 +64,9 @@ pub struct Appended {
     pub append_count: u64,
     /// The table's deleted rows, which stay in the file until it is written again whole.
     pub deleted_row_count: u64,
+    /// In a shared file, the grants that had expired, which are left out: the new version has no key slot for their keys.
+    /// The file keeps its secrets: to lock out whoever kept those, write it again whole ([`crate::update`]).
+    pub expired_grants_removed: u64,
 }
 
 /// Appends to the file at `path` (spec 11.2) and gives what was done. One writer at a time: the file `<path>.lock` is
@@ -71,12 +74,12 @@ pub struct Appended {
 /// it was.
 ///
 /// A file shared with access keys is appended to with its owner key: the new rows are sealed with the file's own
-/// secrets, its key slots and owner directory stay as they are, and the owner signs the new version (spec 7.6.4).
+/// secrets, and the owner signs the new version (spec 7.6.4). Its key slots and owner directory stay as they are, unless
+/// rows go into a partition the file did not have, whose secret the keys that are granted it get, or a grant has
+/// expired: it is left out. Rows added to a table with masked columns are masked by the masks' own rules (spec 7.6.8).
 ///
-/// Not yet in the core: in a shared file, rows of a partition the table does not have yet and files with grants that
-/// have expired (both change the key slots); tables with other text orders (spec 6.7), files with writer features the
-/// core does not keep (spec 12), new columns or fields, and stored files added or removed. Such appends are refused
-/// ([`Error::Unsupported`]).
+/// Not yet in the core: files with writer features the core does not keep (spec 12), new columns or fields, grants
+/// given, and stored files added or removed. Files it cannot append to are refused ([`Error::Unsupported`]).
 pub fn append(path: impl AsRef<Path>, append: &Append) -> Result<Appended> {
     Appending::open(path, append.key.as_deref(), append.password.as_deref())?.apply(append)
 }
@@ -95,8 +98,7 @@ pub struct Appending {
 
 impl Appending {
     /// Takes `<path>.lock` and opens the file with its key or its password (a shared file with its owner key).
-    /// Refuses what the core does not append to yet: in a shared file, one with grants that have expired; files with
-    /// writer features the core does not keep.
+    /// Refuses files with writer features the core does not keep.
     pub fn open(path: impl AsRef<Path>, key: Option<&str>, password: Option<&str>) -> Result<Appending> {
         let path = path.as_ref();
         let lock = WriterLock::take(path)?;
@@ -132,25 +134,14 @@ fn opened(path: &Path, key: Option<&str>, password: Option<&str>) -> Result<Read
         (None, None) => OpenOptions::default(),
     };
     let reader = Reader::open_path_with(path, &options)?;
-    // A shared file: its owner appends, and keeps every grant's limit (spec 7.9.1), as its owner directory and key
-    // slots stay as they are.
+    // A shared file: its owner appends, and keeps every grant's limit (spec 7.9.1), the locks and the masked columns,
+    // whether its owner directory and key slots stay as they are or are written again.
     let mut features: Vec<String> = reader.writer_features().to_vec();
     if reader.is_shared() {
-        let Some(owner) = reader.owner_append()? else {
+        if reader.owner_append()?.is_none() {
             return Err(Error::Key("Only the file owner's master key can modify this file".into()));
-        };
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-        let grants = owner.directory.as_ref().and_then(|directory| directory.get("grants")).and_then(Json::as_array);
-        for grant in grants.into_iter().flatten() {
-            let Some(expires) = grant.get("expires") else { continue };
-            let when = expires.as_str().and_then(crate::filter::parse_datetime);
-            if when.is_none_or(|when| when <= now) {
-                return Err(Error::Unsupported(
-                    "A grant of the file has expired: an append drops it from the key slots (spec 11.2), which the core does not write yet (the JavaScript and .NET libraries do it, and so does a rewrite)".into(),
-                ));
-            }
         }
-        features.retain(|feature| feature != "edit-limits");
+        features.retain(|feature| !["edit-limits", "file-locks", "masked-columns"].contains(&feature.as_str()));
     }
     if let Some(feature) = not_kept(&features) {
         return Err(Error::Unsupported(format!(
@@ -209,13 +200,14 @@ fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>
         Some(all)
     };
     let incoming = plan.rows();
-    let done = Appended {
+    let mut done = Appended {
         row_count: table.row_count() - removed.len() as u64 + incoming.len() as u64,
         inserted: incoming.len() as u64 - updated,
         updated,
         deleted: deleted_now,
         append_count: reader.header().append_count + 1,
         deleted_row_count: deleted.as_ref().map_or(table.deleted_ids().len(), Vec::len) as u64,
+        expired_grants_removed: 0,
     };
 
     let mut write = WriteOptions::default();
@@ -275,7 +267,7 @@ fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>
     // Whatever fails, it is cut back to that version and its flags.
     let (valid_end, flags) = (reader.valid_end(), reader.flags());
     let mut file = fs::OpenOptions::new().read(true).write(true).open(path)?;
-    let written = (|| -> Result<()> {
+    let written = (|| -> Result<usize> {
         // An append that did not finish left bytes after the version: they go (spec 11.2).
         file.set_len(valid_end)?;
         write_flags(&mut file, flags | FLAG_APPENDED)?;
@@ -289,20 +281,23 @@ fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>
                 other => other,
             })?;
         }
-        let (out, trailer) = writer.finish_append(end)?;
+        let AppendDone { out, trailer, expired_grants } = writer.finish_append(end)?;
         out.into_inner().map_err(|error| Error::Io(error.into_error()))?;
         // The sections reach the disk before the trailer that names them, and the trailer after (spec 11.2).
         file.sync_data()?;
         file.write_all(&trailer)?;
         file.sync_data()?;
-        Ok(())
+        Ok(expired_grants)
     })();
-    if let Err(error) = written {
-        let _ = file
-            .set_len(valid_end)
-            .and_then(|()| write_flags(&mut file, flags).map_err(std::io::Error::other));
-        let _ = file.sync_data();
-        return Err(error);
+    match written {
+        Ok(expired) => done.expired_grants_removed = expired as u64,
+        Err(error) => {
+            let _ = file
+                .set_len(valid_end)
+                .and_then(|()| write_flags(&mut file, flags).map_err(std::io::Error::other));
+            let _ = file.sync_data();
+            return Err(error);
+        }
     }
     Ok(done)
 }
@@ -396,6 +391,10 @@ impl Plan {
             }
             keys.push(at);
         }
+        crate::update::keys_are_in_one_column(table, &append.key_columns).map_err(|error| match error {
+            Error::Validation(message) => invalid(message),
+            other => other,
+        })?;
         for row in append.insert.iter().chain(&append.upsert) {
             if row.len() != columns.len() {
                 return Err(invalid(format!("a row has {} values and the table {} columns", row.len(), columns.len())));
@@ -488,6 +487,53 @@ mod tests {
     use super::*;
     use crate::proto::raw_fields;
     use crate::value::Column;
+
+    /// The header lists the partitions an append adds, up to 64 of them and in the order of their ids; those that would
+    /// go above that are in a delta, with the whole append's segments (spec 6.3, 11.2).
+    #[test]
+    fn added_partitions_are_in_the_header_up_to_64_and_then_in_a_delta() {
+        let column = |name: &str| Column {
+            name: name.into(),
+            column_type: Type::Int,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        };
+        let keys = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/fixtures/keys.json")).unwrap();
+        let keys = Json::parse(&keys).unwrap();
+        let key = keys.get("key").and_then(Json::as_str).unwrap().to_owned();
+        let options = WriteOptions {
+            key: Some(key.clone()),
+            access: Some(crate::Access {
+                partition_by: Some("region".into()),
+                ..crate::Access::default()
+            }),
+            ..WriteOptions::default()
+        };
+        let rows = |numbers: std::ops::RangeInclusive<i64>| numbers.map(|n| vec![Value::Int(n), Value::Int(n)]).collect::<Vec<_>>();
+        let path = std::env::temp_dir().join(format!("jazmin-header-partitions-{}.jzm", std::process::id()));
+        let mut writer = Writer::new(Vec::new(), vec![column("id"), column("region")], &options).unwrap();
+        for row in rows(1..=50) {
+            writer.write_row(row).unwrap();
+        }
+        fs::write(&path, writer.finish().unwrap()).unwrap();
+        for (added, listed, deltas) in [(51..=63, 63, 0), (64..=64, 64, 0), (1..=3, 64, 0), (65..=65, 64, 1), (4..=4, 64, 2)] {
+            let given = Append {
+                insert: rows(added.clone()),
+                key: Some(key.clone()),
+                ..Append::default()
+            };
+            append(&path, &given).unwrap();
+            let reader = Reader::open_path_with(&path, &crate::OpenOptions::key(key.clone())).unwrap();
+            let header = reader.header();
+            let ids: Vec<&Vec<u8>> = header.tables[0].partitions.iter().map(|partition| &partition.id).collect();
+            assert_eq!((ids.len(), header.deltas.len()), (listed, deltas), "{added:?}");
+            assert!(ids.is_sorted(), "{added:?}");
+        }
+        fs::remove_file(&path).unwrap();
+    }
 
     /// The filter that narrows an upsert's reading looks for each key column's values; a key it cannot write (a null,
     /// a float, a column named as a filter's operator) leaves it out, and every row is read.

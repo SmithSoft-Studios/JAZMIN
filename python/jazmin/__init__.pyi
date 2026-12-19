@@ -291,6 +291,7 @@ class _Appended(TypedDict):
     deleted: int
     append_count: int
     deleted_row_count: int
+    expired_grants_removed: int
 
 def append(
     file: Union[str, "os.PathLike[str]"],
@@ -309,7 +310,7 @@ def append(
     chunk_bytes: Optional[int] = None,
 ) -> _Appended:
     """Appends to a table of a file without writing the file again (spec 11.2), and gives what was done:
-    `row_count`, `inserted`, `updated`, `deleted`, `append_count` and `deleted_row_count`.
+    `row_count`, `inserted`, `updated`, `deleted`, `append_count`, `deleted_row_count` and `expired_grants_removed`.
 
     `insert` rows, then `upsert` rows, are added after the table's rows; an upserted row deletes the rows with
     the same values in `key_columns` (of several with one key, the last is kept). `delete` is a filter of the
@@ -318,8 +319,9 @@ def append(
     or a password needs it; the new rows are encrypted with the file's own keys.
 
     `<file>.lock` is held while it works: another writer at work makes it fail. If anything fails, the file is as
-    it was. A file shared with access keys takes appends from its owner key only. Not yet: in a shared file, rows
-    of a partition the table does not have and files with a grant that has expired; new columns."""
+    it was. A file shared with access keys takes appends from its owner key only. Rows of a new
+    partition open for the keys that are granted it, grants that have expired are left out, and the masks' own
+    rules mask the new rows. Not yet: new columns."""
 
 class _Changes(TypedDict, total=False):
     update: Iterable[dict[str, Any]]

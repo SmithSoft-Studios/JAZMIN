@@ -944,8 +944,8 @@ fn the_owner_applies_change_files_sent_with_an_access_key() {
     }
 }
 
-/// A file with a lock and a masked column takes the changes of its keys too: the core writes it again, and the lock and
-/// the mask stay.
+/// A file with a lock and a masked column takes the changes of its keys too: the changed row is appended, and the lock
+/// and the mask stay.
 #[test]
 fn a_file_with_locks_and_masked_columns_takes_changes() {
     let folder = Folder::new();
@@ -1013,11 +1013,11 @@ fn a_file_with_locks_and_masked_columns_takes_changes() {
         reader.table(None).unwrap().rows(&query).unwrap().rows.into_iter().flatten().collect::<Vec<_>>()
     };
     let reader = bob();
-    assert_eq!(values(&reader, "card_unmasked"), [Value::Null, Value::Null, text("card 3")]);
+    assert_eq!(values(&reader, "card_unmasked"), [Value::Null, text("card 3"), Value::Null]);
     assert!(values_refused(&reader, "card"));
     assert!(matches!(reader.read_file("terms.txt"), Err(Error::FileLocked(_))));
     reader.unlock("cards", Some("open the cards"), None).unwrap();
-    assert_eq!(values(&reader, "card"), [text("card 1"), text("card 2"), Value::Null]);
+    assert_eq!(values(&reader, "card"), [text("card 1"), Value::Null, text("card 2")]);
     assert_eq!(reader.read_file("terms.txt").unwrap(), b"the terms");
 
     // With the lock open Bob empties a card that is not masked: no old value stays.

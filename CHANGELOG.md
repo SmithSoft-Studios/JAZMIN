@@ -18,7 +18,12 @@ its releases are under "Python package" headings.
 - **`jazmin.update` keeps locks and masked columns** (#337, TASKS H-48; the Rust core's `update` too), where it refused
   such files: each key sees them as before, and the passwords and unlock tokens already given out open the new version.
   A row added or changed is masked, or not, by the mask's own rule. `jazmin.apply_changes` takes changes to such files
-  too, by writing them again.
+  too.
+- **`jazmin.append` takes rows of new partitions, and files with locks, masked columns or expired grants** (#337, TASKS
+  H-49; the Rust core's `append` too), where it refused them. The keys that are granted a new partition read it, and no
+  other key does; grants that have expired are left out (`expired_grants_removed` in the result says how many); rows
+  added are masked, or not, by the mask's own rule. JavaScript and .NET read the result, and the JavaScript library's
+  own append to the same file gives every key the same rows. No change to the file format.
 - **`jazmin.apply_changes` takes changes in the middle of a sorted table** (TASKS H-50), by writing the document again;
   it refused them.
 

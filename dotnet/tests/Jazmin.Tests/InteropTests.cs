@@ -1296,6 +1296,32 @@ public class InteropTests
         Assert.Equal(7.25, Row(150)["score"]);
     }
 
+    /// <summary>js-masks-access.jzm appended to by the Rust core as its owner (rust/jazmin, tests/update.rs), with rows
+    /// of a new partition: the keys granted every partition read them, masked by the mask's own rule.</summary>
+    [Fact]
+    public void ReadsTheMasksAndTheNewPartitionTheRustCoreAppended()
+    {
+        var file = Path.Combine(Dir, "updates", "rust-appended-masks-access.jzm");
+        var ours = JazminFilter.Eq("country", "XX");
+        using var owner = JazminReader.Open(file, new JazminReadOptions { Key = JazminKey.Parse((string)Keys["key"]!) });
+        Assert.Equal("signature", owner.Verify().CheckedBy);
+        Assert.Equal(2, owner.Count(ours));
+        JazminReader As(string name) => JazminReader.Open(file, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys[name]!), CheckClockRollback = false });
+        var rows = owner.Find(ours).ToDictionary(r => Convert.ToInt64(r["id"]));
+        Assert.Equal(("P••••or", null), ((string?)rows[1001]["name_shown"], rows[1001]["name_unmasked"]));
+        Assert.Equal((null, "Person -1 Okafor"), (rows[-1]["name_shown"], (string?)rows[-1]["name_unmasked"]));
+        using var erin = As("erin");
+        Assert.Equal(2, erin.Count(ours));
+        using var sally = As("sally");
+        Assert.True(sally.RowCount > 0);
+        Assert.Equal(0, sally.Count(ours));
+        using var bob = As("bob");
+        Assert.Equal(0, bob.Count(ours));
+        var added = bob.Find(JazminFilter.Eq("id", 1000)).Single();
+        Assert.Equal(("P••••or", null), ((string?)added["name_shown"], added["name_unmasked"]));
+        Assert.DoesNotContain("name", bob.Columns.Select(c => c.Name));
+    }
+
     /// <summary>The indexes the Rust core wrote are used, and give the rows the JavaScript writer's file gives.</summary>
     [Fact]
     public void UsesTheIndexesWrittenByTheRustCore()

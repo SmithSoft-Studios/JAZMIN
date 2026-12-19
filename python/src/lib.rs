@@ -2881,7 +2881,7 @@ fn update<'py>(
 }
 
 /// Appends to a table of a file without writing the file again (spec 11.2), and gives what was done: `row_count`,
-/// `inserted`, `updated`, `deleted`, `append_count` and `deleted_row_count`.
+/// `inserted`, `updated`, `deleted`, `append_count`, `deleted_row_count` and `expired_grants_removed`.
 ///
 /// `insert` rows, then `upsert` rows, are added after the table's rows; an upserted row deletes the rows with the
 /// same values in `key_columns` (of several with one key, the last is kept). `delete` is a filter of the rows to
@@ -2890,8 +2890,9 @@ fn update<'py>(
 /// needs it; the new rows are encrypted with the file's own keys.
 ///
 /// `<file>.lock` is held while it works: another writer at work makes it fail. If anything fails, the file is as
-/// it was. A file shared with access keys takes appends from its owner key only. Not yet: in a shared file, rows
-/// of a partition the table does not have and files with a grant that has expired; new columns.
+/// it was. A file shared with access keys takes appends from its owner key only. Rows of a new partition open
+/// for the keys that are granted it, grants that have expired are left out, and the masks' own rules mask the new rows.
+/// Not yet: new columns.
 #[pyfunction]
 #[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None))]
 #[allow(clippy::too_many_arguments)]
@@ -2953,6 +2954,7 @@ fn append<'py>(
     out.set_item("deleted", done.deleted)?;
     out.set_item("append_count", done.append_count)?;
     out.set_item("deleted_row_count", done.deleted_row_count)?;
+    out.set_item("expired_grants_removed", done.expired_grants_removed)?;
     Ok(out)
 }
 

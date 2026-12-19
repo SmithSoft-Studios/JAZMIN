@@ -1341,6 +1341,48 @@ struct Partition {
     bytes: [u8; keys::PARTITION_ID_SIZE],
 }
 
+/// The masked columns of the file's tables, as its owner directory and key slots tell of them.
+fn owner_masks(masking: &[crate::masks::Masking]) -> Vec<OwnerMask> {
+    let of_table = |(table, masking): (usize, &crate::masks::Masking)| -> Vec<OwnerMask> {
+        let masks = masking.masks.iter().map(|mask| OwnerMask {
+            group: mask.group.clone(),
+            lock: mask.lock.clone(),
+            table,
+            position: mask.at,
+            column: mask.column.clone(),
+            type_name: mask.type_name,
+            shown: mask.shown.as_ref().map(|(name, _)| name.clone()),
+            unmasked: mask.unmasked.as_ref().map(|(name, _)| name.clone()),
+            show: mask.show.clone(),
+            rows: mask.rows.as_ref().map(|(filter, _)| filter.clone()),
+        });
+        masks.collect()
+    };
+    masking.iter().enumerate().flat_map(of_table).collect()
+}
+
+/// A masked column's shown and unmasked columns go with it (spec 7.6.8): a grant of its group gets theirs too.
+fn grant_open_groups(grants: &mut [Granting], masking: &[crate::masks::Masking], groups: &[String]) {
+    for grant in grants {
+        let Granted::Named(names) = &mut grant.columns else { continue };
+        for mask in masking.iter().flat_map(|table| &table.masks) {
+            let open = crate::masks::open_group_name(&mask.group);
+            if names.contains(&mask.group) && groups.contains(&open) && !names.contains(&open) {
+                names.push(open);
+            }
+        }
+    }
+}
+
+/// The number of the table a mask of the owner directory is in (spec 7.6.5).
+fn mask_table(mask: &Json) -> Option<usize> {
+    mask.get("table").and_then(Json::as_count).and_then(|at| usize::try_from(at).ok())
+}
+
+fn no_directory() -> Error {
+    Error::Format("The file has no owner directory: its grants are not known".into())
+}
+
 /// What makes a file shared (spec 7.6): the owner key, the two secrets of this file, and what is gathered for its
 /// end: the partitions written, each table's indexes, the grants.
 struct Shared {
@@ -1939,6 +1981,14 @@ pub(crate) struct Continued {
     /// The owner's chunk map, when the file has one that covers the table (spec 7.6.5): the chunks appended since
     /// its full write, which the append's section of the map goes on from.
     pub(crate) chunk_map: Option<crate::catalog::ChunkMap>,
+}
+
+/// What a finished append gives: what was written to, the trailer, which is not written yet, and how many expired grants
+/// it left out of the key slots.
+pub(crate) struct AppendDone<W> {
+    pub(crate) out: W,
+    pub(crate) trailer: [u8; TRAILER_SIZE],
+    pub(crate) expired_grants: usize,
 }
 
 /// What an append writes after its rows (spec 11.2), besides its table's new segment and index entries.
@@ -2886,6 +2936,18 @@ impl<W: Write> Writer<W> {
             writer.tables[0] = table;
             writer.begin_table(0)?;
         }
+        // Rows added to a table with masked columns are masked by the masks' own rules (spec 7.6.8).
+        if let Some((owner, _)) = &continued.owner {
+            let directory = owner.directory.as_ref().ok_or_else(no_directory)?;
+            let masks = crate::update::listed_masks(directory, continued.reader.writer_features())?;
+            let kept: Vec<&Json> = masks.iter().filter(|mask| mask_table(mask) == Some(continued.table)).collect();
+            if !kept.is_empty() {
+                let locks = kept_locks(directory)?;
+                let ids: Vec<&str> = locks.iter().map(|lock| lock.id.as_str()).collect();
+                let table = &writer.tables[0];
+                writer.masking[0] = crate::masks::kept_masks(&table.columns, &table.column_groups, &kept, &ids)?;
+            }
+        }
         writer.position = continued.reader.valid_end();
         writer.rows = continued.rows;
         if let Some(last) = &continued.last_row {
@@ -2940,8 +3002,7 @@ impl<W: Write> Writer<W> {
         };
         let lock_ids: Vec<&str> = options.locks.iter().map(|lock| lock.id.as_str()).collect();
         let kept_ids: Vec<&str> = carried.locks.iter().map(|lock| lock.id.as_str()).collect();
-        let table_of = |mask: &Json| mask.get("table").and_then(Json::as_count).and_then(|at| usize::try_from(at).ok());
-        if carried.masks.iter().any(|mask| table_of(mask).is_none_or(|at| at >= tables.len())) {
+        if carried.masks.iter().any(|mask| mask_table(mask).is_none_or(|at| at >= tables.len())) {
             return Err(Error::Format("The owner directory's masked columns are malformed".into()));
         }
         let mut masking = Vec::with_capacity(tables.len());
@@ -2952,7 +3013,7 @@ impl<W: Write> Writer<W> {
                     mask.column
                 )));
             }
-            let kept: Vec<&Json> = carried.masks.iter().filter(|mask| table_of(mask) == Some(at)).collect();
+            let kept: Vec<&Json> = carried.masks.iter().filter(|mask| mask_table(mask) == Some(at)).collect();
             let checked = if kept.is_empty() {
                 let given = std::mem::take(&mut table.masks);
                 let checked = crate::masks::table_masks(&mut table.columns, &mut table.column_groups, &given, &lock_ids);
@@ -3030,15 +3091,7 @@ impl<W: Write> Writer<W> {
                 let mut grants = grantings(&access.grants, &groups, &master)?;
                 // A masked column's shown and unmasked columns go with it (spec 7.6.8): a grant of its group gets
                 // theirs too.
-                for grant in &mut grants {
-                    let Granted::Named(names) = &mut grant.columns else { continue };
-                    for mask in masking.iter().flat_map(|table| &table.masks) {
-                        let open = crate::masks::open_group_name(&mask.group);
-                        if names.contains(&mask.group) && groups.contains(&open) && !names.contains(&open) {
-                            names.push(open);
-                        }
-                    }
-                }
+                grant_open_groups(&mut grants, &masking, &groups);
                 let edit_limits = edit_limits(
                     &grants,
                     options.package.as_ref().and_then(|package| package.edit.as_ref()),
@@ -3048,24 +3101,7 @@ impl<W: Write> Writer<W> {
                 let mut locks = writer_locks(&options.locks, true)?;
                 locks.extend(carried.locks);
                 locks.sort_by(|a, b| crate::files::text_order(&a.id, &b.id));
-                let masks = masking
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(table, masking)| {
-                        masking.masks.iter().map(move |mask| OwnerMask {
-                            group: mask.group.clone(),
-                            lock: mask.lock.clone(),
-                            table,
-                            position: mask.at,
-                            column: mask.column.clone(),
-                            type_name: mask.type_name,
-                            shown: mask.shown.as_ref().map(|(name, _)| name.clone()),
-                            unmasked: mask.unmasked.as_ref().map(|(name, _)| name.clone()),
-                            show: mask.show.clone(),
-                            rows: mask.rows.as_ref().map(|(filter, _)| filter.clone()),
-                        })
-                    })
-                    .collect();
+                let masks = owner_masks(&masking);
                 // A saved shape that a key certainly sees and cannot run is refused now; what depends on the
                 // partitions the file comes to have, and on the time it is written, when it is finished.
                 let certain = |grant: &&Granting| grant.expires.is_none_or(|expires| options.created.is_some_and(|created| expires > created));
@@ -3895,17 +3931,6 @@ impl<W: Write> Writer<W> {
             };
             partition = (at, shared.partitions[at as usize].id.clone());
         }
-        // An owner's append to a shared file takes rows of the partitions the table has: a new one gives keys its
-        // secret, which takes writing the key slots again (spec 11.2).
-        let new_partition = self
-            .continued
-            .as_ref()
-            .is_some_and(|continued| continued.owner.is_some() && !continued.partition_segments.contains_key(&partition.1));
-        if new_partition {
-            return Err(Error::Unsupported(
-                "The rows go into a partition the table does not have yet: adding a partition gives keys its secret, which takes writing the key slots again, not in the core yet (the JavaScript and .NET libraries do it)".into(),
-            ));
-        }
         // A part for each column group (spec 6.3): in a file that is not shared, the one part of the default group.
         let ordinal = self.first_ordinal() + self.chunks.len() as u64;
         let table = self.table_number();
@@ -4475,14 +4500,21 @@ impl<W: Write> Writer<W> {
         let slots = Self::key_slots(shared, &grants)?;
 
         let catalog = self.catalog_section(&catalog.0, "owner/catalog", Keyed::Section(Scope::Owner))?;
+        let (directory, list) = self.who_opens(directory, slots)?;
+        let mut member = Message::default();
+        member.section(1, directory);
+        member.section(2, catalog);
+        Ok(Some((member, list)))
+    }
+
+    /// Writes the owner directory and the key slots, and gives where the directory and the key-slot list are.
+    fn who_opens(&mut self, directory: String, slots: Vec<access::Slot>) -> Result<(SectionRef, SectionRef)> {
         // Not compressed: its size must not hint at the keys and names it holds (spec 7.6.5, 13).
         let mut directory = directory.into_bytes();
         let written = self.section(&directory, Codec::None, "owner", Keyed::Section(Scope::Owner));
         directory.fill(0);
         std::hint::black_box(&directory);
-        let mut member = Message::default();
-        member.section(1, written?);
-        member.section(2, catalog);
+        let directory = written?;
 
         // The key slots in pages, then the list of the pages, which the owner signs (spec 7.6.4). Not encrypted and
         // not compressed: a reader finds its slot before it has any key, and a sealed slot is random bytes.
@@ -4491,7 +4523,114 @@ impl<W: Write> Writer<W> {
             pages.push((first, self.section(&raw, Codec::None, &format!("keyslots/{n}"), Keyed::Open)?));
         }
         let list = self.section(&access::key_slot_list(&pages), Codec::None, "keyslots", Keyed::Open)?;
-        Ok(Some((member, list)))
+        Ok((directory, list))
+    }
+
+    /// In an append to a shared file (spec 11.2): who opens the file, written again when a grant has expired, which is
+    /// then left out, or when rows went into a partition the file did not have, whose secret the keys granted it get.
+    /// Gives where the new owner directory and key-slot list are, `None` when those of the file stay, and the number
+    /// of grants left out. Every grant, lock and mask is made again from the owner directory, with the file's own
+    /// secrets: what cannot be read there is refused.
+    fn slots_again(&mut self, now: i64) -> Result<(Option<(SectionRef, SectionRef)>, usize)> {
+        let (Some(shared), Some(continued)) = (&self.shared, &self.continued) else {
+            return Ok((None, 0));
+        };
+        let Some((owner, _)) = &continued.owner else { return Ok((None, 0)) };
+        let directory = owner.directory.as_ref().ok_or_else(no_directory)?;
+        let names = |member: &str| -> Result<Vec<String>> {
+            let Some(listed) = directory.get(member) else { return Ok(Vec::new()) };
+            let names = listed
+                .as_array()
+                .and_then(|names| names.iter().map(|name| name.as_str().map(str::to_owned)).collect());
+            names.ok_or_else(|| Error::Format(format!("The owner directory's {member} are malformed")))
+        };
+        let partitions = names("partitions")?;
+        let known: HashSet<&str> = partitions.iter().map(String::as_str).collect();
+        let added: Vec<&str> = shared
+            .partitions
+            .iter()
+            .map(|partition| partition.name.as_str())
+            .filter(|name| !known.contains(name))
+            .collect();
+        let expired = |grant: &Json| {
+            let when = grant.get("expires").map(|when| when.as_str().and_then(crate::filter::parse_datetime));
+            when.is_some_and(|when| when.is_none_or(|when| when <= now))
+        };
+        let listed = directory.get("grants").and_then(Json::as_array).unwrap_or_default();
+        if added.is_empty() && !listed.iter().any(expired) {
+            return Ok((None, 0));
+        }
+
+        // The file's tables, whose column groups the grants name; and its masks.
+        let reader = &continued.reader;
+        let locks = kept_locks(directory)?;
+        let lock_ids: Vec<&str> = locks.iter().map(|lock| lock.id.as_str()).collect();
+        let listed_masks = crate::update::listed_masks(directory, reader.writer_features())?;
+        let mut tables = Vec::new();
+        let mut groups: Vec<String> = Vec::new();
+        let mut masking = Vec::new();
+        for (at, name) in reader.tables().into_iter().enumerate() {
+            let table = reader.table(Some(name))?;
+            for (group, _) in table.column_groups() {
+                if !groups.contains(&group) {
+                    groups.push(group);
+                }
+            }
+            let definition = WriteTable {
+                name: name.to_owned(),
+                columns: table.columns().to_vec(),
+                column_groups: crate::update::named_groups(&table),
+                ..WriteTable::default()
+            };
+            let kept: Vec<&Json> = listed_masks.iter().filter(|mask| mask_table(mask) == Some(at)).collect();
+            masking.push(crate::masks::kept_masks(&definition.columns, &definition.column_groups, &kept, &lock_ids)?);
+            tables.push(definition);
+        }
+        if listed_masks.iter().any(|mask| mask_table(mask).is_none_or(|at| at >= tables.len())) {
+            return Err(Error::Format("The owner directory's masked columns are malformed".into()));
+        }
+        let limits = reader.has_edit_limits()?;
+        let (grants, _) = crate::update::grants_after(directory, limits, &crate::Update::default())?;
+        let mut grants = grantings(&grants, &groups, &shared.master)?;
+        let before = grants.len();
+        grants.retain(|grant| grant.expires.is_none_or(|expires| expires > now));
+        let dropped = before - grants.len();
+
+        let mut again = Shared {
+            keys: Keys::Access(AccessKeys::new(
+                shared.salt,
+                copied(&shared.header),
+                Some(copied(&shared.owner)),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )),
+            file_id: shared.file_id,
+            salt: shared.salt,
+            master: copied(&shared.master),
+            header: copied(&shared.header),
+            owner: copied(&shared.owner),
+            grants,
+            partitions: Vec::with_capacity(partitions.len() + added.len()),
+            known: HashMap::with_capacity(partitions.len() + added.len()),
+            groups,
+            indexes: Vec::new(),
+            file_groups: names("fileGroups")?,
+            locks,
+            masks: owner_masks(&masking),
+            edit_limits: limits,
+        };
+        for name in partitions.iter().map(String::as_str).chain(added.iter().copied()) {
+            again.partition(name)?;
+        }
+        let grants: Vec<&Granting> = again.grants.iter().collect();
+        // A new partition may be named as a file group is: a key that comes to see its saved shapes can run them.
+        if added.iter().any(|name| again.file_groups.iter().any(|group| group == name)) {
+            shapes_fit_keys(&reader.kept_files(Some(directory))?.shapes, &tables, &grants, &again.known)?;
+        }
+        let directory = Self::owner_directory_text(&again, &grants);
+        let slots = Self::key_slots(&again, &grants)?;
+        Ok((Some(self.who_opens(directory, slots)?), dropped))
     }
 
     /// Ends the file: the last chunk, the chunks' statistics and directory, the header and the trailer; in a shared
@@ -4599,9 +4738,10 @@ impl<W: Write> Writer<W> {
     }
 
     /// Ends an append (spec 11.2): the table's last chunk, its new directory segment and index entries, its deleted
-    /// rows, a delta when the file lists its segments that way, and a new header made of the file's. Gives the output
-    /// and the trailer, which is not written: the caller flushes the sections to disk first.
-    pub(crate) fn finish_append(mut self, end: AppendEnd) -> Result<(W, [u8; TRAILER_SIZE])> {
+    /// rows, a delta when the file lists its segments that way, and a new header made of the file's. In
+    /// a shared file also the key slots and the owner directory when they change. The trailer is not written: the
+    /// caller flushes the sections to disk first.
+    pub(crate) fn finish_append(mut self, end: AppendEnd) -> Result<AppendDone<W>> {
         if self.failed {
             return Err(invalid("Writing failed earlier: this append cannot be finished"));
         }
@@ -4613,7 +4753,7 @@ impl<W: Write> Writer<W> {
         let (table, append) = (continued.table, continued.append);
         let chunk_count = continued.chunks + self.chunks.len() as u64;
         let rows = self.rows;
-        // A shared file: sections are keyed as its catalog is; only partitions the table has took rows (`end_chunk`).
+        // A shared file: sections are keyed as its catalog is.
         let shared = continued
             .owner
             .as_ref()
@@ -4644,7 +4784,23 @@ impl<W: Write> Writer<W> {
         // The new segment goes in a delta when the file has deltas already, or its table lists its partitions in a
         // section; otherwise in the header, with the partition's other segments (spec 11.2).
         let deltas = header.iter().filter(|field| field.number == 11).count();
-        let in_delta = deltas > 0 || old_table.iter().any(|field| field.number == 10);
+        // Nor does the header list more than 64 partitions.
+        let partition_id = |partition: &[u8]| -> Result<Vec<u8>> {
+            let fields = crate::proto::raw_fields(partition)?;
+            let id = fields.iter().find(|field| field.number == 1).and_then(|field| field.payload);
+            Ok(id.map(<[u8]>::to_vec).unwrap_or_default())
+        };
+        let mut inline: Vec<Vec<u8>> = Vec::new();
+        if shared.is_some() {
+            for partition in old_table.iter().filter(|field| field.number == 9).filter_map(|field| field.payload) {
+                inline.push(partition_id(partition)?);
+            }
+        }
+        let mut new_partitions: Vec<_> = partitions.iter().filter(|(id, _)| !inline.iter().any(|known| known[..] == id[..])).collect();
+        new_partitions.sort_unstable_by_key(|(id, _)| *id);
+        let in_delta = deltas > 0
+            || old_table.iter().any(|field| field.number == 10)
+            || (!new_partitions.is_empty() && inline.len() + new_partitions.len() > INLINE_PARTITIONS);
         let mut delta = None;
         if let (Some(directory), true) = (directory, in_delta) {
             let mut partition = Message::default();
@@ -4681,12 +4837,11 @@ impl<W: Write> Writer<W> {
                 (7 | 12, _) if deletes.is_some() => {}
                 // A partition of a shared file that took rows: its segments, and its new one after them.
                 (9, Some(partition)) if shared.is_some() && !in_delta => {
-                    let id = crate::proto::raw_fields(partition)?
-                        .iter()
-                        .find(|field| field.number == 1)
-                        .and_then(|field| field.payload)
-                        .map(<[u8]>::to_vec)
-                        .unwrap_or_default();
+                    let id = partition_id(partition)?;
+                    while new_partitions.first().is_some_and(|(new, _)| new[..] < id[..]) {
+                        let (new, segment) = new_partitions.remove(0);
+                        new_table.always(9, &listed_partition(new, *segment).0);
+                    }
                     match partitions.iter().find(|(written, _)| written[..] == id[..]) {
                         Some((_, segment)) => {
                             let mut grown = Message(partition.to_vec());
@@ -4711,6 +4866,11 @@ impl<W: Write> Writer<W> {
             let mut partition = Message::default();
             partition.section(2, directory.expect("a directory to place"));
             new_table.always(9, &partition.0);
+        }
+        if shared.is_some() && !in_delta {
+            for (new, segment) in new_partitions {
+                new_table.always(9, &listed_partition(new, *segment).0);
+            }
         }
         // The indexes: in the table, or in a shared file in the owner catalog (spec 7.6.5).
         if shared.is_none() {
@@ -4802,6 +4962,7 @@ impl<W: Write> Writer<W> {
             }
             access = Some(self.catalog_section(&entries.0, "owner/catalog", Keyed::Section(Scope::Owner))?);
         }
+        let (again, expired_grants) = self.slots_again(end.modified)?;
 
         // The header: the file's, with the table, the time, the count of appends, the metadata and the deltas.
         let mut new_header = Message::default();
@@ -4818,11 +4979,14 @@ impl<W: Write> Writer<W> {
                     }
                     tables += 1;
                 }
-                // The owner's sections: the owner directory as it is, and the new owner catalog.
+                // The owner's sections: the owner directory as it is or the new one, and the new owner catalog.
                 10 if access.is_some() => {
                     let mut member = Message::default();
+                    if let Some((directory, _)) = again {
+                        member.section(1, directory);
+                    }
                     for kept in crate::proto::raw_fields(field.payload.unwrap_or_default())? {
-                        if kept.number != 2 {
+                        if kept.number != 2 && !(kept.number == 1 && again.is_some()) {
                             member.0.extend_from_slice(kept.stored);
                         }
                     }
@@ -4848,8 +5012,12 @@ impl<W: Write> Writer<W> {
         let mut trailer = [0u8; TRAILER_SIZE];
         trailer[..8].copy_from_slice(&written.offset.to_le_bytes());
         trailer[8..12].copy_from_slice(&written.length.to_le_bytes());
-        // A shared file: the key slots stay as they are, and the owner signs them with the new header (spec 7.6.4).
+        // A shared file: the owner signs the key slots, as they are or the new ones, with the new header (spec 7.6.4).
         if let Some((key_slots, digest, _)) = &shared {
+            let (key_slots, digest) = match &again {
+                Some((_, list)) => (list, &list.digest.ok_or_else(|| invalid("A section of a shared file has no digest"))?),
+                None => (key_slots, digest),
+            };
             let (file_id, master) = match (&self.shared, self.continued.as_ref().and_then(|continued| continued.owner.as_ref())) {
                 (Some(writing), Some((_, master))) => (writing.file_id, copied(master)),
                 _ => return Err(invalid("An append to a shared file has the owner's keys")),
@@ -4870,8 +5038,20 @@ impl<W: Write> Writer<W> {
         let crc = crc32(&trailer[..36]);
         trailer[36..40].copy_from_slice(&crc.to_le_bytes());
         trailer[40..].copy_from_slice(MAGIC);
-        Ok((self.out, trailer))
+        Ok(AppendDone {
+            out: self.out,
+            trailer,
+            expired_grants,
+        })
     }
+}
+
+/// A partition of a shared file as a table lists it: its id, then its directory.
+fn listed_partition(id: &[u8], directory: SectionRef) -> Message {
+    let mut partition = Message::default();
+    partition.bytes(1, id);
+    partition.section(2, directory);
+    partition
 }
 
 /// A copy of a secret: the writer of an append keeps its own.

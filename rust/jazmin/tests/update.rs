@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jazmin::{
-    update, Access, AccessState, Column, Error, FileLock, Grant, Granted, Json, LockKind, Mask, MaskShow, OpenOptions, Query, Reader, StoreFile, TableChanges,
-    Type, Update, Updated, Updating, Value, WriteOptions, WriteTable, Writer,
+    append, update, Access, AccessState, Append, Column, Error, FileLock, Grant, Granted, Json, LockKind, Mask, MaskShow, OpenOptions, Query, Reader,
+    StoreFile, TableChanges, Type, Update, Updated, Updating, Value, WriteOptions, WriteTable, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -1279,6 +1279,202 @@ fn an_update_keeps_locks_and_masked_columns() {
         for lock in sally.locks().unwrap().iter().filter(|lock| lock.kind == LockKind::Password) {
             assert!(matches!(sally.unlock(&lock.id, Some("not it"), None), Err(Error::Key(_))), "{name}");
         }
+    }
+}
+
+/// An append keeps every lock and every masked column too, when it writes the key slots again for a new partition and
+/// when it does not: the rows the keys had look the same, with the locks closed and open.
+#[test]
+fn an_append_keeps_locks_and_masked_columns() {
+    let folder = Folder::new();
+    for (name, tokens) in BEHIND_LOCKS {
+        let path = folder.copy(name);
+        let open = |key: &str| open_as(&path, key, None).unwrap();
+        let features = open("key").writer_features().to_vec();
+        let seen = || {
+            let mut seen = Vec::new();
+            for key in ["key", "bob", "sally", "erin"] {
+                let reader = open(key);
+                let closed = seen_behind_locks(&reader);
+                let opened = open_locks(&reader, tokens);
+                seen.push((key, closed, opened, seen_behind_locks(&reader)));
+            }
+            seen
+        };
+        let columns = open("key").table(None).unwrap().columns().to_vec();
+        for country in ["XX", "ZA"] {
+            let before = seen();
+            let row = columns.iter().map(|column| match column.name.as_str() {
+                "id" => Value::Int(7000),
+                "country" => Value::String(country.into()),
+                _ => Value::Null,
+            });
+            let given = |insert: Vec<Vec<Value>>, delete: Option<&str>| Append {
+                insert,
+                delete: delete.and_then(Json::parse),
+                key: Some(test_key("key")),
+                ..Append::default()
+            };
+            append(&path, &given(vec![row.collect()], None)).unwrap_or_else(|error| panic!("{name}: {error}"));
+            append(&path, &given(Vec::new(), Some(r#"{"id": 7000}"#))).unwrap();
+            let owner = open("key");
+            owner.verify().unwrap_or_else(|error| panic!("{name} {country}: {error}"));
+            assert_eq!(owner.writer_features(), features, "{name} {country}");
+            for (before, after) in before.iter().zip(&seen()) {
+                assert!(before == after, "{name} {country}: {} sees something else", before.0);
+            }
+        }
+    }
+}
+
+/// Rows appended to a table with a masked column are masked by the mask's rule, whichever column their value came in;
+/// columns that do not identify a row are refused as key columns.
+#[test]
+fn appended_rows_are_masked_by_the_rule() {
+    let folder = Folder::new();
+    let path = folder.0.join("cards.jzm");
+    let text = |text: &str| Value::String(text.into());
+    for (what, kind, card_value, open_value, expected) in [
+        ("masked", "secret", text("z4444"), Value::Null, "z4444 ••••44 -"),
+        ("not masked", "open", text("z4444"), Value::Null, "- - z4444"),
+        ("masked, in the other column", "secret", Value::Null, text("z4444"), "z4444 ••••44 -"),
+        ("no value", "secret", Value::Null, Value::Null, "- - -"),
+    ] {
+        cards(&path, MaskShow::Last(2), None);
+        let row = vec![Value::Int(3), card_value, text(kind), Value::Null, open_value];
+        let given = |key_columns: &str| Append {
+            upsert: vec![row.clone()],
+            key_columns: vec![key_columns.into()],
+            key: Some(test_key("key")),
+            ..Append::default()
+        };
+        for refused in ["card", "card_unmasked"] {
+            let error = append(&path, &given(refused)).unwrap_err().to_string();
+            assert!(error.contains("does not identify a row"), "{error}");
+        }
+        append(&path, &given("id")).unwrap();
+        assert_eq!(card(&path, 3), expected, "{what}");
+        assert_eq!(card(&path, 1), "x1111 ••••11 -", "{what}");
+        let bob = open_as(&path, "bob", None).unwrap();
+        let names: Vec<_> = bob.table(None).unwrap().columns().iter().map(|c| c.name.clone()).collect();
+        assert_eq!(names, ["id", "kind", "card_shown", "card_unmasked"], "{what}");
+    }
+}
+
+/// In a file of several tables, each table's rows are masked by its own masks, and a new partition of one table keeps
+/// what the keys were granted of the others' column groups.
+#[test]
+fn an_append_to_one_table_keeps_the_masks_of_another() {
+    let folder = Folder::new();
+    let path = folder.0.join("tables.jzm");
+    let table = |name: &str, masks: Vec<Mask>| WriteTable {
+        name: name.into(),
+        columns: vec![column("id", Type::Int), column("card", Type::String), column("region", Type::String)],
+        partition_by: Some("region".into()),
+        masks,
+        ..WriteTable::default()
+    };
+    let mask = Mask {
+        show: MaskShow::Last(2),
+        ..Mask::new("card", "cards")
+    };
+    let options = WriteOptions {
+        key: Some(test_key("key")),
+        locks: vec![FileLock {
+            password: Some("open the cards".into()),
+            iterations: 1000,
+            ..FileLock::new("cards")
+        }],
+        access: Some(Access {
+            grants: vec![Grant {
+                key: test_key("bob"),
+                ..Grant::default()
+            }],
+            ..Access::default()
+        }),
+        ..WriteOptions::default()
+    };
+    let tables = vec![table("plain", Vec::new()), table("masked", vec![mask])];
+    let mut writer = Writer::with_tables(Vec::new(), tables, &options).unwrap();
+    let row = |id: i64, region: &str| vec![Value::Int(id), Value::String(format!("x{id}{id}")), Value::String(region.into())];
+    writer.write_row(row(11, "north")).unwrap();
+    writer.start_table("masked").unwrap();
+    writer.write_row(row(22, "north")).unwrap();
+    std::fs::write(&path, writer.finish().unwrap()).unwrap();
+    for (name, id, region) in [("plain", 33, "north"), ("plain", 44, "south"), ("masked", 55, "north"), ("masked", 66, "east")] {
+        let mut given = row(id, region);
+        if name == "masked" {
+            given.push(Value::Null);
+        }
+        let given = Append {
+            table: Some(name.into()),
+            insert: vec![given],
+            key: Some(test_key("key")),
+            ..Append::default()
+        };
+        append(&path, &given).unwrap_or_else(|error| panic!("{name} {id}: {error}"));
+    }
+    open_as(&path, "key", None).unwrap().verify().unwrap();
+    let bob = open_as(&path, "bob", None).unwrap();
+    let values = |table: &str, column: &str| -> Vec<String> {
+        let query = Query {
+            select: Some(vec![column.into()]),
+            ..Query::default()
+        };
+        let rows = bob.table(Some(table)).unwrap().rows(&query).unwrap().rows;
+        rows.iter().map(|row| text(&row[0]).to_owned()).collect()
+    };
+    assert_eq!(values("plain", "card"), ["x1111", "x3333", "x4444"]);
+    assert_eq!(values("masked", "card_shown"), ["••••22", "••••55", "••••66"]);
+    bob.unlock("cards", Some("open the cards"), None).unwrap();
+    assert_eq!(values("masked", "card"), ["x2222", "x5555", "x6666"]);
+}
+
+/// `spec/fixtures/updates/rust-appended-masks-access.jzm`: rows appended by its owner to `js-masks-access.jzm`, of a
+/// partition it has and of a new one. The JavaScript library makes the same append in its tests and compares what each
+/// key sees; .NET reads it. `JAZMIN_WRITE_FIXTURES=1` writes it again.
+#[test]
+fn the_fixture_with_masks_appended_to_that_the_other_libraries_read() {
+    let folder = Folder::new();
+    let path = folder.copy("js-masks-access.jzm");
+    let appending = jazmin::Appending::open(&path, Some(&test_key("key")), None).unwrap();
+    let columns = appending.reader().table(None).unwrap().columns().to_vec();
+    let row = |id: i64, country: &str| {
+        let of = |column: &Column| match column.name.as_str() {
+            "id" => Value::Int(id),
+            "name" => Value::String(format!("Person {id} Okafor")),
+            "country" => Value::String(country.into()),
+            "score" => Value::Float(1.5),
+            _ => Value::Null,
+        };
+        columns.iter().map(of).collect::<Vec<_>>()
+    };
+    let given = Append {
+        insert: vec![row(1000, "ZA"), row(1001, "XX"), row(-1, "XX")],
+        delete: Json::parse(r#"{"id": {"lt": 3}}"#),
+        key: Some(test_key("key")),
+        ..Append::default()
+    };
+    let done = appending.apply(&given).unwrap();
+    assert_eq!((done.inserted, done.deleted, done.append_count), (3, 3, 1));
+    let made = fixture("updates/rust-appended-masks-access.jzm");
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::copy(&path, &made).unwrap();
+    }
+    for path in [path, made] {
+        let owner = open_as(&path, "key", None).unwrap();
+        owner.verify().unwrap();
+        assert_eq!(owner.table(None).unwrap().masked().unwrap().len(), 3);
+        let count = |key: &str| {
+            let reader = open_as(&path, key, None).unwrap();
+            let query = Query {
+                filter: Json::parse(r#"{"country": "XX"}"#),
+                ..Query::default()
+            };
+            let table = reader.table(None).unwrap();
+            table.rows(&query).unwrap().rows.len()
+        };
+        assert_eq!((count("key"), count("bob"), count("sally"), count("erin")), (2, 0, 0, 2));
     }
 }
 

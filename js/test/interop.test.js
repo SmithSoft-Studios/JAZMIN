@@ -350,16 +350,19 @@ test('interop: an append to rust-masks-access.jzm keeps its masked columns for e
 // updates/rust-updated-locks-access.jzm and rust-updated-masks-access.jzm: the JavaScript fixtures with locks and with
 // masked columns, updated by the Rust core as their owner (rust/jazmin/tests/update.rs). This library makes the same
 // updates, and each key is told of the same locks, files and masked columns and reads the same, with its locks closed and
-// with them open; the passwords and tokens given out before the update still open them.
-for (const kind of ['locks', 'masks']) {
-  test(`interop: updates/rust-updated-${kind}-access.jzm keeps the locks and masked columns, as this library does`, () => {
+// with them open; the passwords and tokens given out before the update still open them. rust-appended-masks-access.jzm is
+// appended to instead, with rows of a new partition among them: its key slots are written again.
+for (const [done, kind] of [['updated', 'locks'], ['updated', 'masks'], ['appended', 'masks']]) {
+  test(`interop: updates/rust-${done}-${kind}-access.jzm keeps the locks and masked columns, as this library does`, () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-rust-updated-'));
     try {
-      const made = path.join(dir, `updates/rust-updated-${kind}-access.jzm`);
+      const made = path.join(dir, `updates/rust-${done}-${kind}-access.jzm`);
       const source = path.join(dir, `js-${kind}-access.jzm`);
       const mine = path.join(tmp, 'mine.jzm');
       fs.copyFileSync(source, mine);
-      update(mine, {
+      const row = (id, country) => ({ id, name: `Person ${id} Okafor`, country, score: 1.5 });
+      if (done === 'appended') append(mine, { key: keys.key, insert: [row(1000n, 'ZA'), row(1001n, 'XX'), row(-1n, 'XX')], delete: { id: { lt: 3 } } });
+      else update(mine, {
         key: keys.key,
         insert: [{ id: 1000n, name: 'Person 1000 Okafor', country: 'ZA', score: 1.5 }, { id: -1n, name: 'Person -1 Okafor', country: 'ZA', score: 2.5 }],
         delete: { id: { lt: 3 } },
@@ -394,12 +397,13 @@ for (const kind of ['locks', 'masks']) {
           reader.close();
         }
       };
-      for (const name of ['key', 'sally', 'erin']) {
+      for (const name of ['key', 'sally', 'erin', ...(done === 'appended' ? ['bob'] : [])]) {
         const theirs = seen(made, name);
         assert.deepEqual(theirs, seen(mine, name), name);
-        assert.equal(theirs.open.locks.length, 3, name);
+        // Appending gives no grant: Bob's has two of the masked columns, and Erin's none.
+        assert.equal(theirs.open.locks.length, done === 'appended' ? { key: 3, sally: 3, bob: 2, erin: 0 }[name] : 3, name);
       }
-      assert.throws(() => seen(made, 'bob'), JazminKeyError);
+      if (done === 'updated') assert.throws(() => seen(made, 'bob'), JazminKeyError);
       const check = open(made, { key: keys.key, accessState: false });
       try {
         check.verify();
