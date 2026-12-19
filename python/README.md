@@ -28,7 +28,7 @@ writing the file again ([Appending](#appending)).
 ```bash
 pip install jazmin
 pip install jazmin[pandas]    # with pandas, for to_pandas()
-pip install jazmin[arrow]     # with pyarrow, for to_arrow() (since 0.3.0)
+pip install jazmin[arrow]     # with pyarrow, for to_arrow() (since 0.3.0) and to write tables
 ```
 
 (Version 0.0.0 on PyPI was an empty placeholder that held the name.)
@@ -410,8 +410,19 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
 - **Text orders** (spec 6.7): a key of `sorted_by` may be `{"column": "name", "nocase": True, "natural": True}`,
   a string column sorted ignoring case and accents, with the numbers inside it by value, or either. `Reader.sort`
   reads such an order back (`Reader.sorted_by` keeps its plain leading keys); appends and updates keep it.
-- **Not yet:** rows straight from a pandas DataFrame or an Arrow table
-  (numpy values are not Python values, and are refused). A writer is for one thread at a time.
+- **Tables of other packages** (in the next release): `jazmin.write("people.jzm", rows=frame)` writes a pandas
+  `DataFrame`, a pyarrow `Table`, `RecordBatch` or `RecordBatchReader`, or a polars `DataFrame`, with the table's own
+  columns, or those you give. `Writer.write_rows`, `append` and `update` take one in place of rows too. Needs pyarrow 14 or later.
+  Section 27.7 of the [user guide](https://github.com/SmithSoft-Studios/JAZMIN/blob/main/docs/USER-GUIDE.md#27-python-guide)
+  says which types become which. Measured (five runs, 200,000 rows of seven columns, memory above what the data takes):
+
+  | Written from | Time | Memory |
+  |---|---|---|
+  | a pyarrow `Table` | 281 to 374 ms | 1.5 MB |
+  | a pandas `DataFrame` | 307 to 384 ms | 2.0 MB |
+  | tuples made beforehand | 345 to 421 ms | 1.5 MB |
+  | `frame.to_dict("records")` | 903 to 966 ms | 48.3 MB |
+- In rows, numpy values are not Python values, and are refused. A writer is for one thread at a time.
 
 Measured (in Docker on one machine, five runs, a new process each): 200,000 rows of 9 columns, one of each scalar
 type and a json column, written from a generator of dicts in 671 to 1,135 ms (four of the five runs 671 to 693
@@ -673,7 +684,7 @@ To repeat: `python bench/read_all.py big.jzm` (see the top of that file).
 ## Dependencies
 
 At run time: none in Python. pandas is optional (`pip install jazmin[pandas]`), and is imported only by `to_pandas`;
-pyarrow is optional (`pip install jazmin[arrow]`), and is imported only by `to_arrow`. The Arrow stream is written by
+pyarrow is optional (`pip install jazmin[arrow]`), and is imported only by `to_arrow` and to write a table of another package. The Arrow stream is written by
 the core itself.
 
 Built into the module, with versions fixed by `Cargo.lock`, and checked against the RustSec advisory database in CI:

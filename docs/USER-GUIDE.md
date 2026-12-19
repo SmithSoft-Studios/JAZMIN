@@ -6099,7 +6099,7 @@ A runnable tour of the same calls is [python/examples/quickstart.py](../python/e
 ```bash
 pip install jazmin            # Python 3.9 or later
 pip install jazmin[pandas]    # with pandas, for to_pandas()
-pip install jazmin[arrow]     # with pyarrow, for to_arrow() (since version 0.3.0)
+pip install jazmin[arrow]     # with pyarrow, for to_arrow() (since version 0.3.0) and to write tables
 ```
 
 There is a ready-built wheel for Linux (x86-64 and arm64; glibc 2.28 or later, or musl as on Alpine), Windows
@@ -6438,6 +6438,29 @@ with jazmin.Writer("payments.jzm", columns, metadata={"title": "Payments"}) as w
 
 jazmin.write("copy.jzm", columns, rows)                      # the same in one call: gives the number of rows
 ```
+
+**Tables of other packages** (in the next release). In place of rows, give a pandas `DataFrame`, a pyarrow `Table`,
+`RecordBatch` or `RecordBatchReader` (read a batch at a time), or another table that gives Arrow data, such as polars'.
+It needs pyarrow 14 or later: `pip install jazmin[arrow]`.
+
+```python
+jazmin.write("people.jzm", rows=frame)                 # the columns are the table's own
+jazmin.write("people.jzm", columns, frame)             # or those you give, found by name
+jazmin.append("people.jzm", insert=more)               # and in append, update and Writer.write_rows
+```
+
+- **Columns left out** come from the table's types: integers are `int`, floating-point numbers `float`, text and
+  categories `string`, timestamps `datetime`, `list` and `struct` a `list` and an `object`. Give the columns for a
+  `json` column, for a column with no values, and when a column may not be null.
+- **Columns given** take what loses nothing: integers in a `float` column, text of digits in a `decimal` one, JSON text
+  of Arrow in a `json` one (of a DataFrame, any values), and floats that are whole numbers in an `int` one, as pandas
+  makes of integers when some are missing. A column the table has not is null; one JAZMIN has not is refused.
+- **pandas:** missing values (`NaN`, `NaT`, `None`) are null. `Decimal` values keep their digits. An index with a name is
+  written as a column, and one without is not. Column names must be text.
+- **Refused, with what to do:** timestamps with no time zone (`frame["at"].dt.tz_localize("UTC")`), dates, times,
+  durations, maps, and integers over 64 bits.
+
+Writing rows:
 
 - A column is a dict, as `reader.columns` gives it: `name`, `type` (`bool`, `int`, `float`, `decimal`, `string`,
   `datetime`, `binary`, `json`, `list` or `object`), and when wanted `nullable` (`True` when left out), `description` and

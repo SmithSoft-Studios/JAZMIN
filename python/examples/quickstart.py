@@ -252,6 +252,18 @@ with tempfile.TemporaryDirectory() as folder:
     with jazmin.open(Path(folder) / "names.jzm") as names:
         print("   in text order:", [row["name"] for row in names], names.sort)
 
+    print("   A table of another package as it is, with its own columns (needs pyarrow: pip install jazmin[arrow])")
+    try:
+        import pandas
+
+        frame = pandas.DataFrame({"id": [1, 2], "town": ["George", None], "paid": [Decimal("120.50"), Decimal("80")]})
+        jazmin.write(Path(folder) / "frame.jzm", rows=frame)
+        jazmin.append(Path(folder) / "frame.jzm", insert=frame.assign(id=[3, 4]))
+        with jazmin.open(Path(folder) / "frame.jzm") as reader:
+            print("  ", [f"{c['name']} ({c['type']})" for c in reader.columns], [tuple(row.values()) for row in reader])
+    except ImportError as error:
+        print("  ", error)
+
     print("17. Update a file in its place: a row inserted, one upserted by its key, one set; the metadata merged")
     done = jazmin.update(Path(folder) / "payments.jzm",
                          insert=[{"id": 3, "name": "Lerato", "paid": Decimal("15.00")}],

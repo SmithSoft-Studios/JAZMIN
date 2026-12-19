@@ -1,7 +1,7 @@
 import os
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime
-from typing import Any, Literal, Optional, TypedDict, Union, final
+from typing import Any, Literal, Optional, Protocol, TypedDict, Union, final
 
 __version__: str
 __all__ = [
@@ -24,6 +24,14 @@ _Row = dict[str, Any]
 _Column = dict[str, Any]
 _RowToWrite = Union[dict[str, Any], Sequence[Any]]
 _Filter = dict[str, Any]
+
+class _ArrowStream(Protocol):
+    def __arrow_c_stream__(self, requested_schema: Any = None) -> Any: ...
+
+class _ArrowArray(Protocol):
+    def __arrow_c_array__(self, requested_schema: Any = None) -> Any: ...
+
+_Table = Union[_ArrowStream, _ArrowArray]
 
 class JazminError(Exception):
     """Any error of this library that is about a file or a request."""
@@ -223,8 +231,10 @@ class Writer:
     def write_row(self, row: _RowToWrite) -> None:
         """Writes one row: a dict by the columns' names (a name left out is null), or a list or tuple of values in
         the order of the columns. A row that is refused (JazminValidationError) is not written."""
-    def write_rows(self, rows: Iterable[_RowToWrite]) -> int:
-        """Writes every row of an iterable, read a row at a time, and gives their number."""
+    def write_rows(self, rows: Union[Iterable[_RowToWrite], _Table]) -> int:
+        """Writes every row of an iterable, read a row at a time, and gives their number. In place of rows it takes
+        a whole table: a pandas DataFrame, a pyarrow Table, RecordBatch or RecordBatchReader, or another that gives
+        Arrow data, such as polars'. Its columns are found by name. Needs pyarrow (`pip install jazmin[arrow]`)."""
     def add_file(
         self,
         path: str,
@@ -253,7 +263,7 @@ class Writer:
 def write(
     file: Union[str, "os.PathLike[str]"],
     columns: Optional[Iterable[_Column]] = None,
-    rows: Union[Iterable[_RowToWrite], dict[str, Iterable[_RowToWrite]], None] = None,
+    rows: Union[Iterable[_RowToWrite], _Table, dict[str, Union[Iterable[_RowToWrite], _Table]], None] = None,
     *,
     metadata: Optional[dict[str, Any]] = None,
     chunk_rows: int = 4096,
@@ -282,7 +292,8 @@ def write(
     between the tables (spec 6.6), each `{"name", "from": {"table", "columns"}, "to": {"table", "columns"}}`,
     checked against them; kept in the metadata as `jazmin.links` (`[]` removes the metadata's). With
     `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
-    row is refused, or the rows fail, no file is left."""
+    row is refused, or the rows fail, no file is left. `rows` may be a whole table, as `Writer.write_rows` takes it:
+    `columns` may then be left out, and are the table's own."""
 
 class _Appended(TypedDict):
     row_count: int
@@ -296,8 +307,8 @@ class _Appended(TypedDict):
 def append(
     file: Union[str, "os.PathLike[str]"],
     *,
-    insert: Optional[Iterable[_RowToWrite]] = None,
-    upsert: Optional[Iterable[_RowToWrite]] = None,
+    insert: Union[Iterable[_RowToWrite], _Table, None] = None,
+    upsert: Union[Iterable[_RowToWrite], _Table, None] = None,
     key_columns: Optional[Iterable[str]] = None,
     delete: Optional[_Filter] = None,
     table: Optional[str] = None,
@@ -419,8 +430,8 @@ class _UpdateResult(_Updated, total=False):
 def update(
     file: Union[str, "os.PathLike[str]"],
     *,
-    insert: Optional[Iterable[_RowToWrite]] = None,
-    upsert: Optional[Iterable[_RowToWrite]] = None,
+    insert: Union[Iterable[_RowToWrite], _Table, None] = None,
+    upsert: Union[Iterable[_RowToWrite], _Table, None] = None,
     key_columns: Optional[Iterable[str]] = None,
     delete: Optional[_Filter] = None,
     set: Optional[dict[str, Any]] = None,

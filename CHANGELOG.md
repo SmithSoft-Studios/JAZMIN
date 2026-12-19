@@ -6,6 +6,12 @@ its releases are under "Python package" headings.
 
 ## Unreleased
 
+- **Python writes a pandas `DataFrame` or an Arrow table as it is** (#337, TASKS H-43): `jazmin.write("people.jzm",
+  rows=frame)` makes the columns from the table's own, and `Writer.write_rows`, `jazmin.append` and `jazmin.update`
+  take one in place of rows. Also pyarrow's `RecordBatch` and `RecordBatchReader`, and polars. Needs pyarrow
+  (`pip install jazmin[arrow]`). Measured with 200,000 rows of seven columns: a DataFrame in 307 to 384 ms, where
+  `frame.to_dict("records")` and its rows took 903 to 966 ms and 48 MB more memory.
+- **The Rust core reads Arrow record batches** (`ArrowSchema`): the columns of a schema, and the rows of a batch.
 - **The READMEs name every library** (npm, NuGet, PyPI and the repository): JavaScript, .NET and Python read and write
   the same files. The Python package no longer calls itself "the start of a writer".
 

@@ -895,6 +895,13 @@ A column that cannot be null is a field that is not nullable; a field of an obje
 A column with more than 2 GB of text or bytes in one batch is `Error::Unsupported`. The streams of two fixtures are
 pinned in the crate's tests, and the Python package's tests have pyarrow read and validate them.
 
+**Writing from Arrow.** `ArrowSchema::read` takes the schema message of such a stream, `columns()` gives the columns
+of a table that holds its data, and `rows(message, &columns)` the rows of a record batch, for `Writer::write_row`, an
+append or an update. It also takes integers of 8 to 64 bits, `FloatingPoint` (single), `LargeUtf8`, `LargeBinary`,
+`LargeList`, `Decimal` (128 bits) and timestamps of any unit that have a time zone. Other types, dictionaries and
+compressed buffers are refused: an Arrow library casts them first, as the Python package has pyarrow do. Every offset
+and length in a message is checked before it is used.
+
 ## Values
 
 | Column type | `Value` |
