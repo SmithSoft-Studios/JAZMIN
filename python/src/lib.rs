@@ -1396,15 +1396,15 @@ fn actions_of(given: &Bound<'_, PyAny>) -> PyResult<FileActions> {
 }
 
 /// Export shapes for the file to keep by name (spec 6.8): a list of dicts as `Reader.shapes` gives them, each with
-/// its `name` and `shape`, and when wanted `description`, `default`, `table` and `groups`.
-fn shapes_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<SaveShape>> {
+/// its `name` and `shape`, and when wanted `description`, `default`, `table` and `groups`. `option`: the argument they are.
+fn shapes_of(option: &str, given: &Bound<'_, PyAny>) -> PyResult<Vec<SaveShape>> {
     let example = "{'name': 'By country', 'shape': {'$groupBy': 'country', '$rows': {...}}}";
     let mut shapes = Vec::new();
-    for (n, given) in setting_items(given, "shapes", &format!("saved shapes, each a dict such as {example}"))?
+    for (n, given) in setting_items(given, option, &format!("saved shapes, each a dict such as {example}"))?
         .iter()
         .enumerate()
     {
-        let place = format!("shapes[{n}]");
+        let place = format!("{option}[{n}]");
         let (mut name, mut shape) = (None, None);
         let mut kept = SaveShape::new("", Json::Null);
         for (member, value) in setting_members(given, &place, example)? {
@@ -2514,7 +2514,11 @@ impl Writer {
             },
             created: None,
             package: package.filter(|given| !given.is_none()).map(package_of).transpose()?,
-            shapes: shapes.filter(|given| !given.is_none()).map(shapes_of).transpose()?.unwrap_or_default(),
+            shapes: shapes
+                .filter(|given| !given.is_none())
+                .map(|given| shapes_of("shapes", given))
+                .transpose()?
+                .unwrap_or_default(),
             locks: locks.filter(|given| !given.is_none()).map(locks_of).transpose()?.unwrap_or_default(),
             indexes: indexes_of(indexes)?,
             sorted_by: order.0,
@@ -2825,9 +2829,14 @@ fn changes_of<'py>(
 ///
 /// The new version is written beside the file and takes its place only when complete: if anything fails, the file
 /// is as it was. Stored files, settings, saved shapes, locks and masked columns stay as they are, and a row added or
-/// changed is masked, or not, by its mask's rule. Not yet: changes to those, or to tables, indexes or the sort order.
+/// changed is masked, or not, by its mask's rule.
+///
+/// `add_files` stores files and `add_shapes` saves export shapes, each a dict as `write` takes them in `files` and
+/// `shapes`: one whose path or name is there already takes its place. `remove_files` are the paths of files to remove
+/// and `remove_shapes` the names of shapes. `package` is the document's settings, as `write` takes them, in place of the
+/// file's: all of them. Not yet: changes to locks, masks, tables, indexes or the sort order.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None))]
 #[allow(clippy::too_many_arguments)]
 fn update<'py>(
     py: Python<'py>,
@@ -2848,6 +2857,11 @@ fn update<'py>(
     level: Option<u8>,
     chunk_rows: Option<usize>,
     chunk_bytes: Option<usize>,
+    add_files: Option<&Bound<'py, PyAny>>,
+    remove_files: Option<&Bound<'py, PyAny>>,
+    package: Option<&Bound<'py, PyAny>>,
+    add_shapes: Option<&Bound<'py, PyAny>>,
+    remove_shapes: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let path: PathBuf = file
         .extract()
@@ -2871,6 +2885,16 @@ fn update<'py>(
         Some(keys) => keys
             .extract::<Vec<String>>()
             .map_err(|_| PyTypeError::new_err("revoke is a list of access keys: ['jza1-...']"))?,
+    };
+    let (add_files, remove_files) = files_to_change(add_files, remove_files)?;
+    let package = package.filter(|package| !package.is_none()).map(package_of).transpose()?;
+    let add_shapes = match add_shapes.filter(|shapes| !shapes.is_none()) {
+        Some(shapes) => shapes_of("add_shapes", shapes)?,
+        None => Vec::new(),
+    };
+    let remove_shapes = match remove_shapes.filter(|names| !names.is_none()) {
+        Some(names) => names_of(names, &|| PyTypeError::new_err("remove_shapes is a list of the names of saved shapes"))?,
+        None => Vec::new(),
     };
     let opened = py.detach(|| core::Updating::open(&path, key.as_deref(), password.as_deref())).map_err(raise)?;
     let values = Values::new(py)?;
@@ -2933,6 +2957,11 @@ fn update<'py>(
     let update = core::Update {
         tables: changes,
         metadata,
+        add_files,
+        remove_files,
+        package,
+        add_shapes,
+        remove_shapes,
         grants,
         revoke,
         codec,
@@ -3071,6 +3100,25 @@ fn each_file(
     Ok(())
 }
 
+/// The stored files that an update or an append adds, and the paths of those it removes.
+fn files_to_change(add: Option<&Bound<'_, PyAny>>, remove: Option<&Bound<'_, PyAny>>) -> PyResult<(Vec<AddFile>, Vec<String>)> {
+    let mut files = Vec::new();
+    if let Some(given) = add.filter(|given| !given.is_none()) {
+        each_file(given, "add_files", |path, content, on_disk, media_type, groups, actions, lock| {
+            files.push(AddFile {
+                file: file_settings(path, media_type, groups, actions, lock)?,
+                content: content_to_store(path, content, on_disk)?,
+            });
+            Ok(())
+        })?;
+    }
+    let remove = match remove.filter(|given| !given.is_none()) {
+        Some(given) => names_of(given, &|| PyTypeError::new_err("remove_files is a list of the paths of stored files"))?,
+        None => Vec::new(),
+    };
+    Ok((files, remove))
+}
+
 /// Appends to a table of a file without writing the file again (spec 11.2), and gives what was done: `row_count`,
 /// `inserted`, `updated`, `deleted`, `append_count`, `deleted_row_count` and `expired_grants_removed`.
 ///
@@ -3139,20 +3187,7 @@ fn append<'py>(
         return Err(invalid(format!("Column '{}': an append gives no column a mask", mask.column)));
     }
     let columns = columns.0;
-    let mut files = Vec::new();
-    if let Some(given) = add_files.filter(|given| !given.is_none()) {
-        each_file(given, "add_files", |path, content, on_disk, media_type, groups, actions, lock| {
-            files.push(AddFile {
-                file: file_settings(path, media_type, groups, actions, lock)?,
-                content: content_to_store(path, content, on_disk)?,
-            });
-            Ok(())
-        })?;
-    }
-    let remove_files = match remove_files.filter(|given| !given.is_none()) {
-        Some(given) => names_of(given, &|| PyTypeError::new_err("remove_files is a list of the paths of stored files"))?,
-        None => Vec::new(),
-    };
+    let (add_files, remove_files) = files_to_change(add_files, remove_files)?;
     let grants = grants.filter(|grants| !grants.is_none()).map_or_else(|| Ok(Vec::new()), grants_of)?;
     // The lock is taken and the file opened once; the rows are turned into values with its columns in between.
     let opened = py.detach(|| core::Appending::open(&path, key.as_deref(), password.as_deref())).map_err(raise)?;
@@ -3170,7 +3205,7 @@ fn append<'py>(
         key_columns: changes.key_columns,
         delete: changes.delete,
         columns,
-        add_files: files,
+        add_files,
         remove_files,
         grants,
         metadata,

@@ -232,6 +232,53 @@ class Refused(Folder):
             self.assertEqual(jazmin.update(path, key=KEYS["key"], delete={})["row_count"], 0)
             self.assertEqual(seen(), before, name)
 
+    def test_stored_files_settings_and_shapes_change(self):
+        path = self.folder / "report.jzm"
+        with jazmin.Writer(path, [{"name": "id", "type": "int"}], package={"entry": "index.html", "title": "Old"},
+                           shapes=[{"name": "Ids", "shape": {"$rows": "id"}, "default": True}]) as writer:
+            writer.write_rows([(1,), (2,)])
+            writer.add_file("index.html", "<h1>Old</h1>")
+            writer.add_file("draft.txt", "draft")
+        terms = self.folder / "terms.txt"
+        terms.write_bytes(b"The terms\n" * 50_000)
+        done = jazmin.update(
+            path, insert=[(3,)],
+            add_files=[{"path": "index.html", "content": "<h1>New</h1>"}, {"path": "terms.txt", "file": terms, "actions": {"save": False}}],
+            remove_files=["draft.txt"],
+            package={"title": "New", "pages": [{"path": "index.html", "title": "All"}]},
+            add_shapes=[{"name": "Rows", "shape": {"$rows": {"n": "id"}}}], remove_shapes=["Ids"],
+        )
+        self.assertEqual(done["row_count"], 3)
+        with jazmin.open(path) as reader:
+            reader.verify()
+            self.assertEqual([file["path"] for file in reader.files], ["index.html", "terms.txt"])
+            self.assertEqual(reader.read_file("index.html"), b"<h1>New</h1>")
+            self.assertEqual(reader.read_file("terms.txt"), terms.read_bytes())
+            self.assertEqual(reader.files[1]["actions"], {"save": False})
+            self.assertEqual(reader.package, {"entry": "index.html", "title": "New", "pages": [{"path": "index.html", "title": "All"}]})
+            self.assertEqual([shape["name"] for shape in reader.shapes], ["Rows"])
+            self.assertEqual(json.loads(reader.to_json("Rows")), [{"n": 1}, {"n": 2}, {"n": 3}])
+        terms.unlink()
+        # None leaves each as it is.
+
+        def seen():
+            with jazmin.open(path) as reader:
+                return reader.files, reader.package, reader.shapes
+
+        before = seen()
+        jazmin.update(path, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None)
+        self.assertEqual(seen(), before)
+        for error, why, change in (
+            (jazmin.JazminValidationError, "no file 'nope'", {"remove_files": ["nope"]}),
+            (jazmin.JazminValidationError, "name 'index.html'", {"remove_files": ["index.html"]}),
+            (jazmin.JazminValidationError, "'no.html' is not one of the stored files", {"package": {"entry": "no.html"}}),
+            (jazmin.JazminValidationError, "no saved shape 'Ids'", {"remove_shapes": ["Ids"]}),
+            (TypeError, "remove_files is a list", {"remove_files": "index.html"}),
+            (TypeError, "remove_shapes is a list", {"remove_shapes": "Rows"}),
+            (TypeError, "add_shapes is a list", {"add_shapes": {"name": "Rows"}}),
+        ):
+            self.assert_refused(error, why, path, **change)
+
 
 
 class SharedFiles(unittest.TestCase):

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jazmin::{
-    append, update, Access, AccessState, Append, Column, Error, FileLock, Grant, Granted, Json, LockKind, Mask, MaskShow, OpenOptions, Query, Reader,
-    StoreFile, TableChanges, Type, Update, Updated, Updating, Value, WriteOptions, WriteTable, Writer,
+    append, update, Access, AccessState, AddFile, Append, Column, EditSettings, Error, FileContent, FileLock, Grant, Granted, Json, LockKind, Mask, MaskShow,
+    OpenOptions, Package, Page, Query, Reader, SaveShape, StoreFile, TableChanges, Type, Update, Updated, Updating, Value, WriteOptions, WriteTable, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -1165,6 +1165,440 @@ fn a_shared_document_keeps_what_each_group_is_told() {
         Err(Error::Validation(message)) => assert!(message.contains("doesn't allow deleting rows"), "{message}"),
         other => panic!("{other:?}"),
     }
+}
+
+// A document changed by an update: its files, its settings and its saved shapes (spec 6.8, 11.1).
+
+/// A file to add: its path, the groups that see it and its bytes.
+fn added(path: &str, groups: &[&str], bytes: &[u8]) -> AddFile {
+    AddFile {
+        file: StoreFile {
+            path: path.into(),
+            groups: groups.iter().map(|group| (*group).to_owned()).collect(),
+            ..StoreFile::default()
+        },
+        content: FileContent::Bytes(bytes.to_vec()),
+    }
+}
+
+fn shape(name: &str, text: &str) -> SaveShape {
+    SaveShape::new(name, Json::parse(text).unwrap())
+}
+
+/// A file with two stored files, settings and a default shape, with no key or with one.
+fn small_document(folder: &Folder, key: Option<&str>) -> PathBuf {
+    let path = folder.0.join(format!("small-{}.jzm", key.unwrap_or("none")));
+    let options = WriteOptions {
+        key: key.map(test_key),
+        package: Some(Package {
+            entry: Some("index.html".into()),
+            title: Some("T".into()),
+            ..Package::default()
+        }),
+        shapes: vec![SaveShape {
+            default: true,
+            ..shape("S", r#"{"$rows":"id"}"#)
+        }],
+        ..WriteOptions::default()
+    };
+    let mut writer = Writer::new(std::fs::File::create(&path).unwrap(), vec![column("id", Type::Int)], &options).unwrap();
+    writer.add_file(&added("index.html", &[], b"").file, b"<p>").unwrap();
+    writer.add_file(&added("a.txt", &[], b"").file, b"a").unwrap();
+    writer.write_row(vec![Value::Int(1)]).unwrap();
+    writer.finish().unwrap();
+    path
+}
+
+/// What a reader is told of a document, short: its settings, its paths with their bytes, its shapes (a star on a default).
+fn told(reader: &Reader) -> (String, String, String) {
+    let files = reader.files().unwrap().into_iter().map(|file| {
+        let bytes = reader.read_file(&file.path).unwrap();
+        format!("{}={}", file.path, String::from_utf8_lossy(&bytes))
+    });
+    let shapes = reader.shapes().unwrap().iter();
+    let shapes = shapes.map(|shape| format!("{}{} {}", shape.name, if shape.default { "*" } else { "" }, shape.shape));
+    (
+        reader.package().unwrap().map_or_else(|| "none".into(), |settings| settings.to_string()),
+        files.collect::<Vec<_>>().join(" "),
+        shapes.collect::<Vec<_>>().join(" "),
+    )
+}
+
+/// Each case's result is the JavaScript library's for the same update.
+#[test]
+fn an_update_changes_files_settings_and_shapes() {
+    let folder = Folder::new();
+    for key in [None, Some("key")] {
+        let after = |change: Update| {
+            let path = small_document(&folder, key);
+            update(
+                &path,
+                &Update {
+                    key: key.map(test_key),
+                    ..change
+                },
+            )
+            .unwrap();
+            let reader = Reader::open_path_with(&path, &key.map_or_else(OpenOptions::default, |key| OpenOptions::key(test_key(key)))).unwrap();
+            reader.verify().unwrap();
+            assert_eq!(reader.table(None).unwrap().row_count(), 1);
+            told(&reader)
+        };
+        let settings = r#"{"entry":"index.html","title":"T"}"#;
+        let one = r#"S* {"$rows":"id"}"#;
+        let same = |files: &str| (settings.to_owned(), files.to_owned(), one.to_owned());
+        let gone = |paths: &[&str]| paths.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>();
+
+        // Files: added, replaced, removed; removed and added in one update is replaced; a path named twice goes once.
+        let add = |files: Vec<AddFile>| Update {
+            add_files: files,
+            ..Update::default()
+        };
+        assert_eq!(after(add(vec![added("b.txt", &[], b"b")])), same("a.txt=a b.txt=b index.html=<p>"));
+        assert_eq!(after(add(vec![added("a.txt", &[], b"new")])), same("a.txt=new index.html=<p>"));
+        assert_eq!(after(add(vec![added("index.html", &[], b"a")])), same("a.txt=a index.html=a"));
+        let remove = |paths: &[&str]| Update {
+            remove_files: gone(paths),
+            ..Update::default()
+        };
+        assert_eq!(after(remove(&["a.txt", "a.txt"])), same("index.html=<p>"));
+        assert_eq!(
+            after(Update {
+                add_files: vec![added("a.txt", &[], b"again")],
+                ..remove(&["a.txt"])
+            }),
+            same("a.txt=again index.html=<p>")
+        );
+
+        // Settings: those given take the place of the file's, all of them.
+        let settle = |package: Package| Update {
+            package: Some(package),
+            ..Update::default()
+        };
+        let titled = || Package {
+            title: Some("N".into()),
+            ..Package::default()
+        };
+        assert_eq!(after(settle(titled())).0, r#"{"title":"N"}"#);
+        assert_eq!(after(settle(Package::default())).0, "{}");
+        // The first page may go with settings that do not name it, and they may name a file that comes.
+        assert_eq!(
+            after(Update {
+                package: Some(titled()),
+                ..remove(&["index.html"])
+            })
+            .1,
+            "a.txt=a"
+        );
+        let moved = Package {
+            pages: vec![Page {
+                path: "new.html".into(),
+                title: "New".into(),
+                ..Page::default()
+            }],
+            files: vec!["img/".into()],
+            ..Package::default()
+        };
+        let files = vec![added("new.html", &[], b"n"), added("img/x.txt", &[], b"x")];
+        assert_eq!(
+            after(Update {
+                add_files: files,
+                ..settle(moved)
+            })
+            .0,
+            r#"{"entry":"new.html","pages":[{"path":"new.html","title":"New"}],"files":["img/"]}"#
+        );
+
+        // Shapes: added after those that stay, one of a name the file has in its place, and removed.
+        let shapes = |add: Vec<SaveShape>, remove: &[&str]| Update {
+            add_shapes: add,
+            remove_shapes: gone(remove),
+            ..Update::default()
+        };
+        let other = r#"{"$rows":{"n":"id"}}"#;
+        assert_eq!(after(shapes(vec![shape("A", other)], &[])).2, format!("A {other} {one}"));
+        assert_eq!(after(shapes(vec![shape("S", other)], &[])).2, format!("S {other}"));
+        assert_eq!(after(shapes(vec![shape("S", other)], &["S"])).2, format!("S {other}"));
+        assert_eq!(
+            after(shapes(Vec::new(), &["S"])),
+            (settings.to_owned(), "a.txt=a index.html=<p>".into(), String::new())
+        );
+    }
+}
+
+/// What is wrong is refused with the file as it was, before a new version is written; only the bytes of the files
+/// added are read while it is.
+#[test]
+fn what_cannot_be_changed_in_a_document_is_refused() {
+    let folder = Folder::new();
+    let path = small_document(&folder, None);
+    let before = std::fs::read(&path).unwrap();
+    let paths = |paths: &[&str]| paths.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>();
+    let entry = |entry: &str| {
+        Some(Package {
+            entry: Some(entry.into()),
+            ..Package::default()
+        })
+    };
+    let default = |name: &str| SaveShape {
+        default: true,
+        ..shape(name, r#"{"$rows":"id"}"#)
+    };
+    let cases = [
+        (
+            Update {
+                remove_files: paths(&["x"]),
+                ..Update::default()
+            },
+            "remove_files: no file 'x'",
+        ),
+        (
+            Update {
+                remove_files: paths(&["index.html"]),
+                ..Update::default()
+            },
+            "the document's settings (package) name 'index.html'",
+        ),
+        (
+            Update {
+                remove_files: paths(&["a.txt"]),
+                package: entry("a.txt"),
+                ..Update::default()
+            },
+            "package.entry 'a.txt' is not one of the stored files",
+        ),
+        (
+            Update {
+                package: entry("no.html"),
+                ..Update::default()
+            },
+            "package.entry 'no.html' is not one of the stored files",
+        ),
+        (
+            Update {
+                add_files: vec![added("n", &[], b"1"), added("n", &[], b"2")],
+                ..Update::default()
+            },
+            "File 'n' is added twice",
+        ),
+        (
+            Update {
+                add_files: vec![added("../n", &[], b"1")],
+                ..Update::default()
+            },
+            "../n",
+        ),
+        (
+            Update {
+                remove_shapes: paths(&["Q"]),
+                ..Update::default()
+            },
+            "remove_shapes: no saved shape 'Q'",
+        ),
+        (
+            Update {
+                add_shapes: vec![default("Z")],
+                ..Update::default()
+            },
+            "both the default",
+        ),
+        (
+            Update {
+                add_shapes: vec![shape("Z", r#"{"$rows":"nothing"}"#)],
+                ..Update::default()
+            },
+            "nothing",
+        ),
+        (
+            Update {
+                package: Some(Package {
+                    edit: Some(EditSettings {
+                        key: vec!["no".into()],
+                        ..EditSettings::default()
+                    }),
+                    ..Package::default()
+                }),
+                ..Update::default()
+            },
+            "no",
+        ),
+    ];
+    for (change, why) in cases {
+        match update(&path, &change) {
+            Err(Error::Validation(message)) => assert!(message.contains(why), "{message}"),
+            other => panic!("{why}: {other:?}"),
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{why}");
+        assert_eq!(folder.names(), ["small-none.jzm"], "{why}");
+    }
+    // A file on disk that is not there. Settings that name no stored file are refused before it is looked for: nothing
+    // of the new version is written by then.
+    let missing = |package: Option<Package>| Update {
+        add_files: vec![AddFile {
+            content: FileContent::Path(folder.0.join("nowhere")),
+            ..added("n", &[], b"")
+        }],
+        package,
+        ..Update::default()
+    };
+    assert!(matches!(update(&path, &missing(None)), Err(Error::Io(_))));
+    assert!(matches!(update(&path, &missing(entry("no.html"))), Err(Error::Validation(_))));
+    assert_eq!(folder.names(), ["small-none.jzm"]);
+}
+
+/// A file added from disk is stored a block at a time, behind a lock when it names one.
+#[test]
+fn files_added_to_a_shared_file_take_its_groups_and_locks() {
+    let folder = Folder::new();
+    let path = folder.copy("js-locks-access.jzm");
+    let bytes: Vec<u8> = (0..600_000u32).map(|n| (n * 7 % 251) as u8).collect();
+    let on_disk = folder.0.join("big.bin");
+    std::fs::write(&on_disk, &bytes).unwrap();
+    let mut locked = AddFile {
+        content: FileContent::Path(on_disk),
+        ..added("contracts/big.bin", &[], b"")
+    };
+    locked.file.lock = Some("contracts".into());
+    update(
+        &path,
+        &owned(Update {
+            add_files: vec![locked],
+            ..Update::default()
+        }),
+    )
+    .unwrap();
+    let erin = open_as(&path, "erin", None).unwrap();
+    assert!(matches!(erin.read_file("contracts/big.bin"), Err(Error::FileLocked(_))));
+    erin.unlock("contracts", Some("open-contracts"), None).unwrap();
+    assert!(erin.read_file("contracts/big.bin").unwrap() == bytes);
+    assert_eq!(erin.read_file("contracts/terms.txt").unwrap(), b"Terms for every reader");
+    // A lock the file has not.
+    let mut other = added("x", &[], b"x");
+    other.file.lock = Some("nothing".into());
+    match update(
+        &path,
+        &owned(Update {
+            add_files: vec![other],
+            ..Update::default()
+        }),
+    ) {
+        Err(Error::Validation(message)) => assert!(message.contains("no lock 'nothing'"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The settings given must fit what only a file group's directory says: a page of its own (spec 6.8).
+#[test]
+fn settings_given_fit_the_pages_of_file_groups() {
+    let folder = Folder::new();
+    let path = folder.0.join("document.jzm");
+    std::fs::copy(fixture("updates/js-document-access.jzm"), &path).unwrap();
+    let edit = EditSettings {
+        key: vec!["id".into()],
+        columns: vec!["amount".into()],
+        ..EditSettings::default()
+    };
+    let listed = Package {
+        pages: vec![Page {
+            path: "board.html".into(),
+            title: "Board".into(),
+            ..Page::default()
+        }],
+        edit: Some(edit.clone()),
+        ..Package::default()
+    };
+    match update(
+        &path,
+        &owned(Update {
+            package: Some(listed),
+            ..Update::default()
+        }),
+    ) {
+        Err(Error::Validation(message)) => assert!(message.contains("'board.html': its page is also in package.pages"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    // A limit a key keeps is stored with the new settings (spec 7.9.1), which allow more than it does.
+    let titled = Package {
+        title: Some("New".into()),
+        edit: Some(EditSettings { add: Some(true), ..edit }),
+        ..Package::default()
+    };
+    update(
+        &path,
+        &owned(Update {
+            package: Some(titled),
+            ..Update::default()
+        }),
+    )
+    .unwrap();
+    let owner = open_as(&path, "key", None).unwrap();
+    assert!(owner.writer_features().iter().any(|feature| feature == "edit-limits"));
+    let bob = document(&open_as(&path, "bob", None).unwrap());
+    assert_eq!(bob.1.unwrap().get("title").and_then(Json::as_str), Some("New"));
+}
+
+/// `spec/fixtures/updates/rust-updated-files-access.jzm`: `js-document-access.jzm` with its files, settings and saved
+/// shapes changed by its owner. The JavaScript library makes the same update in its tests and compares what each key
+/// sees; .NET reads it. `JAZMIN_WRITE_FIXTURES=1` writes it again.
+#[test]
+fn a_shared_documents_files_settings_and_shapes_change_for_its_groups() {
+    let folder = Folder::new();
+    let path = folder.0.join("document.jzm");
+    std::fs::copy(fixture("updates/js-document-access.jzm"), &path).unwrap();
+    let mut terms = added("notes/terms.txt", &["B"], b"Terms for B");
+    terms.file.actions = vec![("save".into(), false)];
+    update(
+        &path,
+        &owned(Update {
+            remove_files: vec!["copy.html".into(), "empty.txt".into()],
+            add_files: vec![
+                added("report.html", &["A", "B"], b"<h1>New report</h1>"),
+                terms,
+                added("again.html", &[], b"<!doctype html><title>Claims</title><h1>Claims</h1>"),
+            ],
+            package: Some(Package {
+                entry: Some("again.html".into()),
+                title: Some("Claims 2026".into()),
+                files: vec!["data/".into()],
+                edit: Some(EditSettings {
+                    key: vec!["id".into()],
+                    columns: vec!["amount".into()],
+                    add: Some(true),
+                    ..EditSettings::default()
+                }),
+                ..Package::default()
+            }),
+            remove_shapes: vec!["Amounts".into()],
+            add_shapes: vec![
+                shape("Notes", r#"{"$rows":{"note":"note"}}"#),
+                SaveShape {
+                    default: true,
+                    groups: vec!["B".into()],
+                    ..shape("Ids", r#"{"$rows":"id"}"#)
+                },
+            ],
+            ..Update::default()
+        }),
+    )
+    .unwrap();
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::copy(&path, fixture("updates/rust-updated-files-access.jzm")).unwrap();
+    }
+    open_as(&path, "key", None).unwrap().verify().unwrap();
+    let seen = |key: &str| {
+        let (files, settings, shapes) = document(&open_as(&path, key, None).unwrap());
+        assert_eq!(settings.unwrap().get("title").and_then(Json::as_str), Some("Claims 2026"), "{key}");
+        let paths: Vec<String> = files.into_iter().map(|(file, _)| file.path).collect();
+        let shapes: Vec<String> = shapes.into_iter().map(|shape| shape.name).collect();
+        (paths.join(" "), shapes.join(" "))
+    };
+    let of = |paths: &str, shapes: &str| (paths.to_owned(), shapes.to_owned());
+    assert_eq!(seen("bob"), of("again.html board.html data/log.txt index.html report.html", "Notes"));
+    assert_eq!(seen("sally"), of("again.html data/log.txt index.html notes/terms.txt report.html", "Ids Notes"));
+    assert_eq!(
+        seen("erin"),
+        of("again.html board.html data/log.txt index.html notes/terms.txt report.html", "Ids Notes")
+    );
 }
 
 // Locks and masked columns (spec 6.8.1, 7.6.8, 11.1).

@@ -72,6 +72,16 @@ pub struct AddFile {
     pub content: FileContent,
 }
 
+impl AddFile {
+    /// Stores the file in a file being written, from memory or a block at a time from the disk.
+    pub(crate) fn store<W: std::io::Write>(&self, writer: &mut Writer<W>) -> Result<()> {
+        match &self.content {
+            FileContent::Bytes(bytes) => writer.add_file(&self.file, bytes),
+            FileContent::Path(path) => writer.add_file_from(&self.file, &mut File::open(path)?),
+        }
+    }
+}
+
 /// The bytes of a file to store.
 #[derive(Clone)]
 pub enum FileContent {
@@ -334,10 +344,7 @@ fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>
             let added = append.add_files.iter().map(|added| &added.file.path);
             writer.continue_files(&added.chain(&append.remove_files).map(String::as_str).collect())?;
             for added in &append.add_files {
-                match &added.content {
-                    FileContent::Bytes(bytes) => writer.add_file(&added.file, bytes)?,
-                    FileContent::Path(path) => writer.add_file_from(&added.file, &mut File::open(path)?)?,
-                }
+                added.store(&mut writer)?;
             }
         }
         for row in incoming {
@@ -499,7 +506,7 @@ fn check_files(reader: &Reader, append: &Append) -> Result<()> {
 }
 
 /// The first path or folder that a document's settings name and that `stored` has not.
-fn missing<'a>(settings: &'a Json, stored: &HashSet<&str>) -> Option<&'a str> {
+pub(crate) fn missing<'a>(settings: &'a Json, stored: &HashSet<&str>) -> Option<&'a str> {
     let list = |name: &str| settings.get(name).and_then(Json::as_array).unwrap_or_default();
     let entry = settings.get("entry").and_then(Json::as_str);
     let pages = list("pages").iter().filter_map(|page| page.get("path").and_then(Json::as_str));
