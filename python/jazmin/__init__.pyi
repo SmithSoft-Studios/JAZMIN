@@ -309,6 +309,8 @@ def append(
     chunk_rows: Optional[int] = None,
     chunk_bytes: Optional[int] = None,
     columns: Optional[Iterable[_Column]] = None,
+    add_files: Optional[Iterable[dict[str, Any]]] = None,
+    remove_files: Optional[Iterable[str]] = None,
 ) -> _Appended:
     """Appends to a table of a file without writing the file again (spec 11.2), and gives what was done:
     `row_count`, `inserted`, `updated`, `deleted`, `append_count`, `deleted_row_count` and `expired_grants_removed`.
@@ -325,7 +327,11 @@ def append(
     rules mask the new rows.
 
     `columns` gives lists and objects new fields (spec 5.4): the whole definition of each, as `write` takes it, with
-    the new fields at the end of its objects; they must allow null, which the rows written before have in them."""
+    the new fields at the end of its objects; they must allow null, which the rows written before have in them.
+
+    `add_files` stores files, each a dict as `write` takes them in `files`; one whose path is stored already takes its
+    place, and bytes the file has already are not stored again. `remove_files` are the paths of stored files to remove:
+    their bytes stay in the file until it is written again whole (`update`)."""
 
 class _Changes(TypedDict, total=False):
     update: Iterable[dict[str, Any]]

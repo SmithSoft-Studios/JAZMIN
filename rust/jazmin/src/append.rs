@@ -16,7 +16,7 @@ use crate::reader::{OpenOptions, Query, Reader, Table};
 use crate::shape::KeyPart;
 use crate::update::{merged_metadata, named_groups, not_kept};
 use crate::value::{Column, Type, Value};
-use crate::writer::{check, AppendDone, AppendEnd, Codec, Continued, WriteOptions, WriteTable, Writer};
+use crate::writer::{check, AppendDone, AppendEnd, Codec, Continued, StoreFile, WriteOptions, WriteTable, Writer};
 
 /// The preamble's flags (spec 4.1): where they are, and the one an append sets before it writes anything else.
 const FLAGS_OFFSET: u64 = 4;
@@ -41,6 +41,12 @@ pub struct Append {
     /// new fields at the end of its objects, which must allow null. `insert` and `upsert` have them; the rows written
     /// before have null in them. No other change to the columns is made by an append.
     pub columns: Vec<Column>,
+    /// Files to store (spec 6.8). One whose path is stored already takes its place. Bytes that the file already stores
+    /// are not stored again.
+    pub add_files: Vec<AddFile>,
+    /// The paths of stored files that the new version does not have. Their bytes stay in the file until it is written
+    /// again whole ([`crate::update`]).
+    pub remove_files: Vec<String>,
     /// Members that replace the metadata's, or are added to it.
     pub metadata: Option<Json>,
     /// The file's key, or its password: the new sections are encrypted with the file's keys.
@@ -51,6 +57,37 @@ pub struct Append {
     pub level: Option<u8>,
     pub chunk_rows: Option<usize>,
     pub chunk_bytes: Option<usize>,
+}
+
+/// A file to store, and where its bytes are.
+#[derive(Debug, Clone, Default)]
+pub struct AddFile {
+    pub file: StoreFile,
+    pub content: FileContent,
+}
+
+/// The bytes of a file to store.
+#[derive(Clone)]
+pub enum FileContent {
+    Bytes(Vec<u8>),
+    /// A file on disk, read a block at a time: whatever its size, one block of it is in memory.
+    Path(PathBuf),
+}
+
+impl Default for FileContent {
+    fn default() -> FileContent {
+        FileContent::Bytes(Vec::new())
+    }
+}
+
+/// Without the bytes, which may be many, or not for a log.
+impl std::fmt::Debug for FileContent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FileContent::Bytes(bytes) => write!(f, "Bytes({} bytes)", bytes.len()),
+            FileContent::Path(path) => write!(f, "Path({})", path.display()),
+        }
+    }
 }
 
 /// What an append did.
@@ -82,8 +119,8 @@ pub struct Appended {
 /// rows go into a partition the file did not have, whose secret the keys that are granted it get, or a grant has
 /// expired: it is left out. Rows added to a table with masked columns are masked by the masks' own rules (spec 7.6.8).
 ///
-/// Not yet in the core: files with writer features the core does not keep (spec 12), grants
-/// given, and stored files added or removed. Files it cannot append to are refused ([`Error::Unsupported`]).
+/// Not yet in the core: files with writer features the core does not keep (spec 12), and grants
+/// given. Files it cannot append to are refused ([`Error::Unsupported`]).
 pub fn append(path: impl AsRef<Path>, append: &Append) -> Result<Appended> {
     Appending::open(path, append.key.as_deref(), append.password.as_deref())?.apply(append)
 }
@@ -166,6 +203,8 @@ fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>
         Some(_) => Some(merged_metadata(reader.metadata(), append.metadata.as_ref())?.map_or_else(|| "{}".to_owned(), |json| json.to_string())),
         None => None,
     };
+
+    check_files(reader, append)?;
 
     // Which rows go: those the delete filter matches, and those an upserted row replaces.
     let mut removed: HashSet<u64> = HashSet::new();
@@ -283,6 +322,16 @@ fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>
         write_flags(&mut file, flags | FLAG_APPENDED)?;
         file.seek(SeekFrom::Start(valid_end))?;
         let mut writer = Writer::continuing(BufWriter::new(&mut file), definition, &write, continued)?;
+        if !append.add_files.is_empty() || !append.remove_files.is_empty() {
+            let added = append.add_files.iter().map(|added| &added.file.path);
+            writer.continue_files(&added.chain(&append.remove_files).map(String::as_str).collect())?;
+            for added in &append.add_files {
+                match &added.content {
+                    FileContent::Bytes(bytes) => writer.add_file(&added.file, bytes)?,
+                    FileContent::Path(path) => writer.add_file_from(&added.file, &mut File::open(path)?)?,
+                }
+            }
+        }
         for row in incoming {
             writer.write_row(row).map_err(|error| match error {
                 Error::Validation(message) if message.contains("out of order") => Error::Validation(format!(
@@ -415,6 +464,42 @@ fn not_grown(column: &Column, grown: &Column, path: &str) -> Option<String> {
         "'{path}.{}': a field added later must allow null (rows written before have none)",
         required.name
     ))
+}
+
+/// The files removed are stored, and the document's settings name none that goes (spec 6.8): its first page, its other
+/// pages and the files it uses itself must stay, or be given anew.
+fn check_files(reader: &Reader, append: &Append) -> Result<()> {
+    if append.remove_files.is_empty() {
+        return Ok(());
+    }
+    let stored = reader.files()?;
+    let is_stored = |path: &str| stored.iter().any(|file| file.path == path);
+    if let Some(path) = append.remove_files.iter().find(|path| !is_stored(path)) {
+        return Err(Error::Validation(format!("remove_files: no file '{path}'")));
+    }
+    let Some(settings) = reader.package()? else { return Ok(()) };
+    let added = append.add_files.iter().map(|added| added.file.path.as_str());
+    let kept = stored
+        .iter()
+        .map(|file| file.path.as_str())
+        .filter(|path| !append.remove_files.iter().any(|gone| gone == path));
+    let after: HashSet<&str> = kept.chain(added).collect();
+    match missing(&settings, &after) {
+        Some(path) => Err(Error::Validation(format!("remove_files: the document's settings (package) name '{path}'"))),
+        None => Ok(()),
+    }
+}
+
+/// The first path or folder that a document's settings name and that `stored` has not.
+fn missing<'a>(settings: &'a Json, stored: &HashSet<&str>) -> Option<&'a str> {
+    let list = |name: &str| settings.get(name).and_then(Json::as_array).unwrap_or_default();
+    let entry = settings.get("entry").and_then(Json::as_str);
+    let pages = list("pages").iter().filter_map(|page| page.get("path").and_then(Json::as_str));
+    let files = list("files").iter().filter_map(Json::as_str);
+    entry.into_iter().chain(pages).chain(files).find(|path| match path.ends_with('/') {
+        true => !stored.iter().any(|file| file.starts_with(path)),
+        false => !stored.contains(path),
+    })
 }
 
 /// The rows to add, checked before the file is touched.
@@ -596,6 +681,118 @@ mod tests {
             assert!(ids.is_sorted(), "{added:?}");
         }
         fs::remove_file(&path).unwrap();
+    }
+
+    /// The settings' first page, pages, own files and own folders must all be there (spec 6.8).
+    #[test]
+    fn what_the_settings_name_must_stay() {
+        let settings =
+            Json::parse(r#"{"entry": "a.html", "pages": [{"path": "a.html", "title": "A"}, {"path": "b.html", "title": "B"}], "files": ["app.js", "img/"]}"#)
+                .unwrap();
+        let all = ["a.html", "b.html", "app.js", "img/1.png", "other.txt"];
+        let without = |gone: &str| all.into_iter().filter(|path| *path != gone).collect::<HashSet<&str>>();
+        for (gone, named) in [
+            ("other.txt", None),
+            ("a.html", Some("a.html")),
+            ("b.html", Some("b.html")),
+            ("app.js", Some("app.js")),
+            ("img/1.png", Some("img/")),
+        ] {
+            assert_eq!(missing(&settings, &without(gone)), named, "{gone} goes");
+        }
+        assert_eq!(missing(&Json::parse("{}").unwrap(), &HashSet::new()), None);
+    }
+
+    /// What each file group's directory says of a file stays: its own actions, and the page only its keys know of. The
+    /// header has one member for the files, and each directory each content once.
+    #[test]
+    fn each_group_is_told_of_the_files_what_it_was_told() {
+        let keys = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/fixtures/keys.json")).unwrap();
+        let key = Json::parse(&keys).unwrap().get("key").and_then(Json::as_str).unwrap().to_owned();
+        let path = std::env::temp_dir().join(format!("jazmin-append-groups-{}.jzm", std::process::id()));
+        fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/fixtures/updates/js-document-access.jzm"),
+            &path,
+        )
+        .unwrap();
+        let told = || {
+            let reader = Reader::open_path_with(&path, &crate::OpenOptions::key(key.clone())).unwrap();
+            let owner = reader.owner_append().unwrap().unwrap();
+            let mut told = Vec::new();
+            for file in reader.kept_files(owner.directory.as_ref()).unwrap().files {
+                for group in file.groups {
+                    let actions = Json::Object(group.actions).to_string();
+                    told.push((file.path.clone(), group.group, actions, group.page.map(|page| page.to_string())));
+                }
+            }
+            told.sort();
+            told
+        };
+        let before = told();
+        assert!(before.iter().any(|(path, _, _, page)| path == "board.html" && page.is_some()));
+        let given = Append {
+            add_files: vec![AddFile {
+                file: StoreFile {
+                    path: "zz.txt".into(),
+                    ..StoreFile::default()
+                },
+                content: FileContent::Bytes(b"new".to_vec()),
+            }],
+            key: Some(key.clone()),
+            ..Append::default()
+        };
+        append(&path, &given).unwrap();
+        let mut after = told();
+        assert_eq!(after.pop().map(|(path, ..)| path).as_deref(), Some("zz.txt"));
+        assert_eq!(after, before);
+        let reader = Reader::open_path_with(&path, &crate::OpenOptions::key(key.clone())).unwrap();
+        let header = reader.header_message().unwrap();
+        let numbers: Vec<u64> = raw_fields(&header).unwrap().iter().map(|field| field.number).collect();
+        assert_eq!(numbers.iter().filter(|number| **number == 9).count(), 1);
+        fs::remove_file(&path).unwrap();
+    }
+
+    /// A content's id is never used again (spec 6.8), also when its file was removed: the sections of its blocks, which
+    /// the file still holds, are named after it.
+    #[test]
+    fn the_id_of_a_removed_content_is_not_used_again() {
+        let keys = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/fixtures/keys.json")).unwrap();
+        let key = Json::parse(&keys).unwrap().get("key").and_then(Json::as_str).unwrap().to_owned();
+        for name in ["js-files-key.jzm", "js-files-access.jzm"] {
+            let path = std::env::temp_dir().join(format!("jazmin-content-ids-{}-{name}", std::process::id()));
+            fs::copy(format!("{}/../../spec/fixtures/{name}", env!("CARGO_MANIFEST_DIR")), &path).unwrap();
+            let open = || Reader::open_path_with(&path, &crate::OpenOptions::key(key.clone())).unwrap();
+            let first = open().header().files.as_ref().unwrap().next_content;
+            assert!(first > 0);
+            for n in 0..3 {
+                let added = AddFile {
+                    file: StoreFile {
+                        path: format!("{n}.txt"),
+                        ..StoreFile::default()
+                    },
+                    content: FileContent::Bytes(format!("file {n}").into_bytes()),
+                };
+                // Removed by an append of its own: the next one finds no trace of it but the header's next id.
+                if n > 0 {
+                    let given = Append {
+                        remove_files: vec![format!("{}.txt", n - 1)],
+                        key: Some(key.clone()),
+                        ..Append::default()
+                    };
+                    append(&path, &given).unwrap();
+                }
+                let given = Append {
+                    add_files: vec![added],
+                    key: Some(key.clone()),
+                    ..Append::default()
+                };
+                append(&path, &given).unwrap();
+                let reader = open();
+                assert_eq!(reader.stored_content(&format!("{n}.txt")).unwrap().0.id, first + n, "{name}");
+                assert_eq!(reader.header().files.as_ref().unwrap().next_content, first + n + 1, "{name}");
+            }
+            fs::remove_file(&path).unwrap();
+        }
     }
 
     /// The new definitions of a restricted column group are in a section of its own (spec 7.6.5): the header, which every

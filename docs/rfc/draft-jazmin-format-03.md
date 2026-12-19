@@ -807,9 +807,17 @@ the groups the key sees, mapped to base64 `F(id)`. A reader opens every
 directory it has a secret for and merges the entries by path.
 
 An append writes new directory sections (with `segment`) listing every
-remaining file; files it keeps refer to their existing contents. A full
-rewrite stores the files again under fresh keys and keeps only referenced
-contents.
+remaining file; files it keeps refer to their existing contents, and a file
+it adds MAY refer to an existing content with the same bytes and the same
+lock (or none). New contents are numbered from `next_content`, and the new
+header's `next_content` is past them. In a file encrypted with a key or a
+password that had no directory, `keyring.files` may still be empty: the
+append then makes that secret, and the new header's keyring has it beside the
+two it had. A file that an append removes or replaces, or whose groups it
+narrows, is no longer listed, but its content stays in the file: a key that
+could read it can still read it in the version before. Only a full rewrite
+takes it out: it stores the files again under fresh keys and keeps only
+referenced contents.
 
 **Saved export shapes.** A directory MAY also list named export shapes
 (`shapes`), which viewers and tools offer by name:
@@ -2337,8 +2345,10 @@ opened.
 6. in access-controlled files: when the file has a chunk map, a section of
    the chunks appended since its last full write (7.6.5); a new owner
    catalog; and new key-slot pages, key-slot list and owner directory only
-   when grants or partitions changed;
-7. a new header with `append_count` = *s*, `modified`, the updated counts,
+   when grants, partitions or file groups changed;
+7. when stored files changed, the new contents' blocks and new file
+   directories (6.8);
+8. a new header with `append_count` = *s*, `modified`, the updated counts,
    indexes, deletes and the deltas; the signature (access-controlled files);
    and a new trailer.
 
@@ -2369,10 +2379,11 @@ still read the new data. Writers MUST refuse to narrow a grant in an append.
 A grant's limit on what its key sends back (7.9.1) is not a narrowing in this
 sense.
 Appends MUST drop expired grants from the key slots. When a grant is added,
-widened or dropped, or the rows go into a partition the file did not have,
-the writer writes the owner directory and every key slot again, with the new
-partition's secret in the slots of the keys that are granted it; otherwise
-the trailer MAY name the key-slot list of the version before.
+widened or dropped, the rows go into a partition the file did not have, or a
+stored file or saved shape is the first of its file group (6.8), the writer
+writes the owner directory and every key slot again, with the new partition's
+or file group's secret in the slots of the keys that are granted it;
+otherwise the trailer MAY name the key-slot list of the version before.
 
 **Durability and recovery.** Writers MUST flush the new sections to stable
 storage before writing the new trailer, and flush again afterwards. If an

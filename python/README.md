@@ -513,7 +513,12 @@ done = jazmin.append(
 - Lists and objects can be given new fields: `columns=[{"name": "tasks", "type": "list", ...}]` has the
   whole definition of each, as `write` takes it, with the new fields at the end of its objects. They must allow null,
   which the rows written before have in them. A whole new column needs the file written again, in every library.
-- Not yet: new grants, and stored files added or removed (TASKS H-49).
+- `add_files=` stores files, each a dict as `write` takes them in `files=`, and `remove_files=` names the paths of those
+  to remove. A file whose path is stored already is replaced. The files that stay are not written again, and bytes the
+  file has already are not stored twice. In a shared file each key sees the files of its groups, also of a group the
+  file did not have until then. A file that the document's settings name can be replaced, not removed. The bytes of a
+  removed or replaced file stay in the file until it is written again whole (`jazmin.update`).
+- Not yet: new grants (TASKS H-49).
 
 Measured (in Docker on one machine, the package copied into the container, a new process each): 200,000 rows of
 9 columns, 1,000 rows inserted, 1,000 upserted by id and the 33,167 rows of NA deleted, all made in Python: 73 to

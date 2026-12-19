@@ -488,6 +488,13 @@ impl FileKeys {
         }
     }
 
+    /// The same file's keys, with no keyring yet: an append that gives the keyring a secret has its own.
+    pub(crate) fn again(&self) -> FileKeys {
+        let mut master = [0u8; KEY_SIZE];
+        master.copy_from_slice(self.master.bytes());
+        FileKeys::new(Secret::new(master), self.salt)
+    }
+
     pub(crate) fn header_key(&self) -> &Secret {
         &self.header
     }

@@ -17,9 +17,9 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, 
 
 use ::jazmin as core;
 use core::{
-    Access, AccessState, Codec, Column, ColumnGroup, Cursor, EditLimit, EditSettings, FileLock, Grant, Granted, Index, Json, Mask, MaskSettings, MaskShow,
-    Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reveal, SaveShape, ShapeOptions, StoreFile, Table, Type, Value, WriteOptions,
-    WriteTable,
+    Access, AccessState, AddFile, Codec, Column, ColumnGroup, Cursor, EditLimit, EditSettings, FileContent, FileLock, Grant, Granted, Index, Json, Mask,
+    MaskSettings, MaskShow, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reveal, SaveShape, ShapeOptions, StoreFile, Table, Type, Value,
+    WriteOptions, WriteTable,
 };
 
 pyo3::create_exception!(
@@ -2519,27 +2519,13 @@ impl Writer {
         actions: Option<&Bound<'_, PyAny>>,
         lock: Option<String>,
     ) -> PyResult<()> {
-        let (listed, pdf) = match actions.filter(|given| !given.is_none()) {
-            Some(actions) => actions_of(actions)?,
-            None => (Vec::new(), None),
-        };
-        let stored = StoreFile {
-            path: path.to_owned(),
-            media_type: r#type,
-            groups: match groups.filter(|given| !given.is_none()) {
-                Some(groups) => names_of(groups, &|| PyTypeError::new_err("groups is a list of group names"))?,
-                None => Vec::new(),
-            },
-            actions: listed,
-            pdf,
-            lock,
-        };
-        let content = content.filter(|given| !given.is_none());
+        let stored = file_settings(path, r#type, groups, actions, lock)?;
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let Writing::Open(writer) = &mut *state else {
             return Err(PyValueError::new_err("The writer is closed"));
         };
-        match (content, file) {
+        // The bytes are read where Python has them: they may be many.
+        match (content.filter(|given| !given.is_none()), file) {
             (Some(content), None) => {
                 if let Ok(text) = content.cast::<PyString>() {
                     writer.add_file(&stored, text.to_cow()?.as_bytes())
@@ -2548,15 +2534,11 @@ impl Writer {
                 } else if let Ok(bytes) = content.cast::<PyByteArray>() {
                     writer.add_file(&stored, &bytes.to_vec())
                 } else {
-                    return Err(PyTypeError::new_err("content is bytes, a bytearray or text"));
+                    return Err(not_content());
                 }
             }
             (None, Some(file)) => writer.add_file_from(&stored, &mut std::fs::File::open(file)?),
-            _ => {
-                return Err(invalid(format!(
-                    "File '{path}': give its content, or file, the path of a file on disk: one of the two"
-                )))
-            }
+            _ => return Err(one_content(path)),
         }
         .map_err(raise)
     }
@@ -2879,6 +2861,116 @@ fn update<'py>(
     Ok(out)
 }
 
+fn not_content() -> PyErr {
+    PyTypeError::new_err("content is bytes, a bytearray or text")
+}
+
+fn one_content(path: &str) -> PyErr {
+    invalid(format!("File '{path}': give its content, or file, the path of a file on disk: one of the two"))
+}
+
+/// What `Writer.add_file` takes of a file besides its bytes.
+fn file_settings(
+    path: &str,
+    media_type: Option<String>,
+    groups: Option<&Bound<'_, PyAny>>,
+    actions: Option<&Bound<'_, PyAny>>,
+    lock: Option<String>,
+) -> PyResult<StoreFile> {
+    let (listed, pdf) = match actions.filter(|given| !given.is_none()) {
+        Some(actions) => actions_of(actions)?,
+        None => (Vec::new(), None),
+    };
+    Ok(StoreFile {
+        path: path.to_owned(),
+        media_type,
+        groups: match groups.filter(|given| !given.is_none()) {
+            Some(groups) => names_of(groups, &|| PyTypeError::new_err("groups is a list of group names"))?,
+            None => Vec::new(),
+        },
+        actions: listed,
+        pdf,
+        lock,
+    })
+}
+
+/// The bytes of a file an append is to store: its content, or a file on disk.
+fn content_to_store(path: &str, content: Option<&Bound<'_, PyAny>>, file: Option<PathBuf>) -> PyResult<FileContent> {
+    Ok(match (content.filter(|given| !given.is_none()), file) {
+        (Some(content), None) => {
+            if let Ok(text) = content.cast::<PyString>() {
+                FileContent::Bytes(text.to_cow()?.as_bytes().to_vec())
+            } else if let Ok(bytes) = content.cast::<PyBytes>() {
+                FileContent::Bytes(bytes.as_bytes().to_vec())
+            } else if let Ok(bytes) = content.cast::<PyByteArray>() {
+                FileContent::Bytes(bytes.to_vec())
+            } else {
+                return Err(not_content());
+            }
+        }
+        (None, Some(file)) => FileContent::Path(file),
+        _ => return Err(one_content(path)),
+    })
+}
+
+/// Gives `store` each of the files to store, dicts with a path, a content or file, and what `Writer.add_file` takes by
+/// name. `option` is the argument they were given in.
+fn each_file(
+    files: &Bound<'_, PyAny>,
+    option: &str,
+    mut store: impl FnMut(
+        &str,
+        Option<&Bound<'_, PyAny>>,
+        Option<PathBuf>,
+        Option<String>,
+        Option<&Bound<'_, PyAny>>,
+        Option<&Bound<'_, PyAny>>,
+        Option<String>,
+    ) -> PyResult<()>,
+) -> PyResult<()> {
+    let unfit = || {
+        PyTypeError::new_err(format!(
+            "{option} is a list of dicts, for example [{{'path': 'index.html', 'content': '<h1>Hello</h1>'}}]"
+        ))
+    };
+    if files.is_instance_of::<PyDict>() || files.is_instance_of::<PyString>() || files.is_instance_of::<PyBytes>() {
+        return Err(unfit());
+    }
+    let text = |value: &Bound<'_, PyAny>, what: &str| -> PyResult<String> {
+        let text = value.cast::<PyString>().map_err(|_| PyTypeError::new_err(format!("{option}: {what}")))?;
+        Ok(text.to_cow()?.into_owned())
+    };
+    for file in files.try_iter().map_err(|_| unfit())? {
+        let file = file?;
+        let file = file.cast::<PyDict>().map_err(|_| unfit())?;
+        let (mut path, mut content, mut on_disk, mut media_type, mut groups, mut actions, mut lock) = (None, None, None, None, None, None, None);
+        for (member, value) in file.iter() {
+            let name = member.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+            match name.as_str() {
+                "path" => path = Some(text(&value, "path is text")?),
+                "content" | "file" | "type" | "groups" | "actions" | "lock" if value.is_none() => {}
+                "content" => content = Some(value),
+                "file" => {
+                    let given = value.extract::<PathBuf>();
+                    on_disk = Some(given.map_err(|_| PyTypeError::new_err(format!("{option}: file is the path of a file on disk (str or os.PathLike)")))?);
+                }
+                "type" => media_type = Some(text(&value, "type is text")?),
+                "groups" => groups = Some(value),
+                "actions" => actions = Some(value),
+                "lock" => lock = Some(text(&value, "lock is the id of one of locks")?),
+                other => {
+                    return Err(invalid(format!(
+                        "{option}: '{other}' is not known: path, content, file, type, groups, actions, lock"
+                    )))
+                }
+            }
+        }
+        let path = path.ok_or_else(|| invalid(format!("{option}: a file has a path")))?;
+        store(&path, content.as_ref(), on_disk, media_type, groups.as_ref(), actions.as_ref(), lock)?;
+    }
+    Ok(())
+}
+
 /// Appends to a table of a file without writing the file again (spec 11.2), and gives what was done: `row_count`,
 /// `inserted`, `updated`, `deleted`, `append_count`, `deleted_row_count` and `expired_grants_removed`.
 ///
@@ -2893,8 +2985,12 @@ fn update<'py>(
 /// for the keys that are granted it, grants that have expired are left out, and the masks' own rules mask the new rows.
 /// `columns` gives lists and objects new fields (spec 5.4): the whole definition of each, as `write` takes it, with
 /// the new fields at the end of its objects; they must allow null, which the rows written before have in them.
+///
+/// `add_files` stores files, each a dict as `write` takes them in `files`; one whose path is stored already takes its
+/// place, and bytes the file has already are not stored again. `remove_files` are the paths of stored files to remove:
+/// their bytes stay in the file until it is written again whole (`update`).
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, columns=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, columns=None, add_files=None, remove_files=None))]
 #[allow(clippy::too_many_arguments)]
 fn append<'py>(
     py: Python<'py>,
@@ -2912,6 +3008,8 @@ fn append<'py>(
     chunk_rows: Option<usize>,
     chunk_bytes: Option<usize>,
     columns: Option<&Bound<'py, PyAny>>,
+    add_files: Option<&Bound<'py, PyAny>>,
+    remove_files: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let path: PathBuf = file
         .extract()
@@ -2935,6 +3033,20 @@ fn append<'py>(
         return Err(invalid(format!("Column '{}': an append gives no column a mask", mask.column)));
     }
     let columns = columns.0;
+    let mut files = Vec::new();
+    if let Some(given) = add_files.filter(|given| !given.is_none()) {
+        each_file(given, "add_files", |path, content, on_disk, media_type, groups, actions, lock| {
+            files.push(AddFile {
+                file: file_settings(path, media_type, groups, actions, lock)?,
+                content: content_to_store(path, content, on_disk)?,
+            });
+            Ok(())
+        })?;
+    }
+    let remove_files = match remove_files.filter(|given| !given.is_none()) {
+        Some(given) => names_of(given, &|| PyTypeError::new_err("remove_files is a list of the paths of stored files"))?,
+        None => Vec::new(),
+    };
     // The lock is taken and the file opened once; the rows are turned into values with its columns in between.
     let opened = py.detach(|| core::Appending::open(&path, key.as_deref(), password.as_deref())).map_err(raise)?;
     let values = Values::new(py)?;
@@ -2951,6 +3063,8 @@ fn append<'py>(
         key_columns: changes.key_columns,
         delete: changes.delete,
         columns,
+        add_files: files,
+        remove_files,
         metadata,
         codec,
         level,
@@ -3246,62 +3360,10 @@ fn write(
     )?;
     let all = || -> PyResult<u64> {
         let mut written = 0;
-        // The files to store: each a dict with its path, its content or file, and what add_file takes by name.
         if let Some(files) = files.filter(|files| !files.is_none()) {
-            let unfit = || PyTypeError::new_err("files is a list of dicts, for example [{'path': 'index.html', 'content': '<h1>Hello</h1>'}]");
-            if files.is_instance_of::<PyDict>() || files.is_instance_of::<PyString>() || files.is_instance_of::<PyBytes>() {
-                return Err(unfit());
-            }
-            for file in files.try_iter().map_err(|_| unfit())? {
-                let file = file?;
-                let file = file.cast::<PyDict>().map_err(|_| unfit())?;
-                let (mut path, mut content, mut on_disk, mut media_type, mut groups, mut actions) = (None, None, None, None, None, None);
-                let mut lock = None;
-                for (member, value) in file.iter() {
-                    let name = member.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
-                    match name.as_str() {
-                        "path" => path = Some(value),
-                        "content" => content = Some(value),
-                        "file" => on_disk = Some(value),
-                        "type" => media_type = Some(value),
-                        "groups" => groups = Some(value),
-                        "actions" => actions = Some(value),
-                        "lock" if value.is_none() => {}
-                        "lock" => {
-                            let id = value
-                                .cast::<PyString>()
-                                .map_err(|_| PyTypeError::new_err("files: lock is the id of one of locks"))?;
-                            lock = Some(id.to_cow()?.into_owned());
-                        }
-                        other => {
-                            return Err(invalid(format!(
-                                "files: '{other}' is not known: path, content, file, type, groups, actions, lock"
-                            )))
-                        }
-                    }
-                }
-                let path = path.ok_or_else(|| invalid("files: a file has a path"))?;
-                let path = path.cast::<PyString>().map_err(|_| PyTypeError::new_err("files: path is text"))?.to_cow()?;
-                let on_disk = match on_disk.filter(|given| !given.is_none()) {
-                    Some(given) => Some(
-                        given
-                            .extract::<PathBuf>()
-                            .map_err(|_| PyTypeError::new_err("files: file is the path of a file on disk (str or os.PathLike)"))?,
-                    ),
-                    None => None,
-                };
-                let media_type = match media_type.filter(|given| !given.is_none()) {
-                    Some(given) => Some(
-                        given
-                            .cast::<PyString>()
-                            .map_err(|_| PyTypeError::new_err("files: type is text"))?
-                            .to_cow()?
-                            .into_owned(),
-                    ),
-                    None => None,
-                };
-                writer.add_file(&path, content.as_ref(), on_disk, media_type, groups.as_ref(), actions.as_ref(), lock)?;
-            }
+            each_file(files, "files", |path, content, on_disk, media_type, groups, actions, lock| {
+                writer.add_file(path, content, on_disk, media_type, groups, actions, lock)
+            })?;
         }
         match (by_table, rows) {
             (Some(by_table), _) => {

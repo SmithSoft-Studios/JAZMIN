@@ -273,6 +273,11 @@ with tempfile.TemporaryDirectory() as folder:
     jazmin.append(Path(folder) / "shared.jzm", key=owner, insert=[{"id": 5, "name": "Thandi", "paid": Decimal("15.00")}])
     with jazmin.open(Path(folder) / "shared.jzm", key=thandi) as hers:
         print("   shared, appended by its owner: Thandi's key reads", [(row["id"], row["name"]) for row in hers], "(not paid: her grant leaves out its group)")
+    # Stored files are added and removed in the same way; those that stay are not written again.
+    jazmin.append(Path(folder) / "shared.jzm", key=owner, remove_files=["readme.txt"],
+                  add_files=[{"path": "notice.txt", "content": "Paid on Friday"}])
+    with jazmin.open(Path(folder) / "shared.jzm", key=thandi) as hers:
+        print("   shared files now: Thandi's key sees", [f["path"] for f in hers.files], "and reads", hers.read_file("notice.txt"))
     # An update of a shared file may also change who opens it: here Sipho's key is granted, and Thandi's revoked, which
     # then opens nothing of the new version.
     team = Path(folder) / "team.jzm"

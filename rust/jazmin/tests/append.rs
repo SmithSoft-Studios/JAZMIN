@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jazmin::{
-    append, write_changes, Access, AccessState, Append, Appended, Appending, Changes, Column, ColumnGroup, Error, Grant, Granted, Json, OpenOptions, Query,
-    Reader, SaveShape, Type, Value, WriteOptions, WriteTable, Writer,
+    append, write_changes, Access, AccessState, AddFile, Append, Appended, Appending, Changes, Column, ColumnGroup, Error, FileContent, Grant, Granted, Json,
+    OpenOptions, Query, Reader, SaveShape, StoreFile, Type, Value, WriteOptions, WriteTable, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -1505,5 +1505,441 @@ fn upserts_find_the_rows_they_replace_by_value() {
                 "{keys:?}: {u:?}"
             );
         }
+    }
+}
+
+/// A file to add: its path, the groups that see it, its lock and its bytes.
+fn file(path: &str, groups: &[&str], lock: Option<&str>, bytes: &[u8]) -> AddFile {
+    AddFile {
+        file: StoreFile {
+            path: path.into(),
+            groups: groups.iter().map(|group| (*group).to_owned()).collect(),
+            lock: lock.map(str::to_owned),
+            ..StoreFile::default()
+        },
+        content: FileContent::Bytes(bytes.to_vec()),
+    }
+}
+
+/// An append of stored files only.
+fn refiled(key: Option<&str>, add_files: Vec<AddFile>, remove_files: &[&str]) -> Append {
+    Append {
+        add_files,
+        remove_files: remove_files.iter().map(|path| (*path).to_owned()).collect(),
+        key: key.map(test_key),
+        ..Append::default()
+    }
+}
+
+/// The paths a reader lists, in their order as text.
+fn paths(reader: &Reader) -> Vec<String> {
+    let mut paths: Vec<String> = reader.files().unwrap().into_iter().map(|file| file.path).collect();
+    paths.sort();
+    paths
+}
+
+type StoredFacts = (String, String, String, Option<String>, String, Option<Vec<u8>>);
+
+/// Every path a reader lists with its type, its actions, its lock and its SHA-256, and its bytes when no lock is in the way.
+fn stored(reader: &Reader) -> Vec<StoredFacts> {
+    let mut files: Vec<_> = reader
+        .files()
+        .unwrap()
+        .into_iter()
+        .map(|file| {
+            let bytes = reader.read_file(&file.path).ok();
+            assert!(bytes.is_some() || file.lock.is_some(), "{} is read", file.path);
+            (file.path, file.media_type, file.actions.to_string(), file.lock, file.sha256, bytes)
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Files are added, replaced and removed in files with no key and in files with one, as every library wrote them:
+/// the rows, the settings and the other files stay, and the bytes the file has already are not stored again.
+#[test]
+fn stored_files_are_added_replaced_and_removed() {
+    for name in ["js-files-key.jzm", "dotnet-files-key.jzm", "rust-files-key.jzm", "browser-files-key.jzm"] {
+        let folder = Folder::new();
+        let path = folder.copy(name);
+        let before = std::fs::read(&path).unwrap();
+        let reader = Reader::open_path_with(&path, &keyed("key")).unwrap();
+        let (was, rows_before, package) = (stored(&reader), seen(&path, "key", None), reader.package().unwrap());
+        let shared = reader.read_file("docs/shared.bin").unwrap();
+        drop(reader);
+        let on_disk = folder.0.join("large.bin");
+        let large: Vec<u8> = (0..700_001u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        std::fs::write(&on_disk, &large).unwrap();
+        let mut new = file("large.bin", &[], None, b"");
+        new.content = FileContent::Path(on_disk);
+        let added = vec![file("copy.bin", &["ZA"], None, &shared), file("empty.txt", &[], None, b"no longer"), new];
+        let done = append(&path, &refiled(Some("key"), added, &["img/logo.svg"])).unwrap();
+        assert_eq!((done.inserted, done.deleted, done.append_count), (0, 0, 1), "{name}");
+        let after = std::fs::read(&path).unwrap();
+        assert_eq!(after[5..before.len()], before[5..], "{name}: the file before it is unchanged but for its flags");
+        assert!(
+            after.len() - before.len() < large.len() + 20_000,
+            "{name}: the bytes of the copy are not stored again"
+        );
+
+        let reader = Reader::open_path_with(&path, &keyed("key")).unwrap();
+        reader.verify().unwrap();
+        assert_eq!(reader.package().unwrap(), package, "{name}");
+        assert_eq!(
+            paths(&reader),
+            ["copy.bin", "docs/shared.bin", "docs/za.bin", "empty.txt", "index.html", "large.bin"],
+            "{name}"
+        );
+        assert_eq!(reader.read_file("copy.bin").unwrap(), shared, "{name}");
+        assert_eq!(reader.read_file("empty.txt").unwrap(), b"no longer", "{name}");
+        assert_eq!(reader.read_file("large.bin").unwrap(), large, "{name}");
+        let kept = |files: Vec<StoredFacts>| -> Vec<_> { files.into_iter().filter(|file| file.0.starts_with("docs/") || file.0 == "index.html").collect() };
+        assert_eq!(kept(stored(&reader)), kept(was), "{name}");
+        assert_eq!(seen(&path, "key", None), rows_before, "{name}");
+
+        // A second append goes on from the first: what was added is kept, and what was removed can be added again.
+        let again = vec![file("img/logo.svg", &[], None, b"<svg/>"), file("last.bin", &[], None, &large)];
+        append(&path, &refiled(Some("key"), again, &["large.bin"])).unwrap();
+        assert!(
+            std::fs::metadata(&path).unwrap().len() - (after.len() as u64) < 20_000,
+            "{name}: known bytes are not stored again"
+        );
+        let reader = Reader::open_path_with(&path, &keyed("key")).unwrap();
+        reader.verify().unwrap();
+        assert_eq!(
+            paths(&reader),
+            [
+                "copy.bin",
+                "docs/shared.bin",
+                "docs/za.bin",
+                "empty.txt",
+                "img/logo.svg",
+                "index.html",
+                "last.bin"
+            ],
+            "{name}"
+        );
+        assert_eq!(reader.read_file("img/logo.svg").unwrap(), b"<svg/>", "{name}");
+        assert_eq!(reader.read_file("last.bin").unwrap(), large, "{name}");
+        assert_eq!(reader.read_file("empty.txt").unwrap(), b"no longer", "{name}");
+
+        // And an append of rows alone keeps the files as they are.
+        append(
+            &path,
+            &Append {
+                delete: filter(r#"{"id": {"lt": 10}}"#),
+                key: Some(test_key("key")),
+                ..Append::default()
+            },
+        )
+        .unwrap();
+        let after_rows = Reader::open_path_with(&path, &keyed("key")).unwrap();
+        assert_eq!(stored(&after_rows), stored(&reader), "{name}");
+    }
+}
+
+/// A file that has never stored a file takes its first from an append, in the same append as rows: with no key, with a
+/// key and with a password, whose keyring has no secret for file directories until then.
+#[test]
+fn the_first_stored_file_can_come_with_an_append() {
+    let (columns, all, options) = dataset();
+    let folder = Folder::new();
+    let key = || Some(test_key("key"));
+    let password = || Some("a long password".to_owned());
+    for (name, key, password) in [("plain", None, None), ("key", key(), None), ("password", None, password())] {
+        let path = folder.0.join(format!("{name}.jzm"));
+        let options = WriteOptions {
+            key: key.clone(),
+            password: password.clone(),
+            kdf_iterations: 1000,
+            ..options.clone()
+        };
+        write(&path, &columns, &all[..400], &options);
+        let given = OpenOptions {
+            key: key.clone(),
+            password: password.clone(),
+            ..OpenOptions::default()
+        };
+        let open = || Reader::open_path_with(&path, &given).unwrap();
+        for n in 0..2 {
+            let append_with = Append {
+                insert: all[400 + 50 * n..450 + 50 * n].to_vec(),
+                add_files: vec![file(&format!("{n}.txt"), &[], None, format!("file {n}").as_bytes())],
+                key: key.clone(),
+                password: password.clone(),
+                ..Append::default()
+            };
+            assert_eq!(append(&path, &append_with).unwrap().inserted, 50, "{name}");
+            open().verify().unwrap();
+        }
+        let reader = open();
+        assert_eq!(paths(&reader), ["0.txt", "1.txt"], "{name}");
+        assert_eq!(reader.read_file("0.txt").unwrap(), b"file 0", "{name}");
+        assert_eq!(reader.read_file("1.txt").unwrap(), b"file 1", "{name}");
+        assert_eq!(
+            rows(&path, None, &given, None),
+            all,
+            "{name}: the rows before it are read with the keyring as it is now"
+        );
+        assert_eq!(rows(&path, None, &given, filter(r#"{"id": 7}"#)).len(), 1, "{name}: and the indexes");
+    }
+}
+
+/// What cannot be done is refused before anything is written, or the file is put back as it was.
+#[test]
+fn what_cannot_be_done_with_stored_files_is_refused() {
+    let folder = Folder::new();
+    let path = folder.copy("js-files-key.jzm");
+    let before = std::fs::read(&path).unwrap();
+    let gone = folder.0.join("gone.bin");
+    let mut missing = file("gone.bin", &[], None, b"");
+    missing.content = FileContent::Path(gone);
+    let twice = vec![file("a.txt", &[], None, b"a"), file("a.txt", &[], None, b"b")];
+    let cases = [
+        (refiled(Some("key"), vec![], &["nope.txt"]), "no file 'nope.txt'"),
+        (refiled(Some("key"), vec![file("a.txt", &[], None, b"a")], &["a.txt"]), "no file 'a.txt'"),
+        (refiled(Some("key"), vec![], &["index.html"]), "name 'index.html'"),
+        (refiled(Some("key"), twice, &[]), "'a.txt' is added twice"),
+        (refiled(Some("key"), vec![file("../a.txt", &[], None, b"a")], &[]), "Invalid file path"),
+        (refiled(Some("key"), vec![file("a.txt", &[], Some("board"), b"a")], &[]), "no lock 'board'"),
+    ];
+    for (given, message) in cases {
+        let error = append(&path, &given).unwrap_err();
+        assert!(matches!(&error, Error::Validation(text) if text.contains(message)), "{message}: {error}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{message}");
+    }
+    let error = append(&path, &refiled(Some("key"), vec![file("a.txt", &[], None, b"a"), missing], &[])).unwrap_err();
+    assert!(matches!(error, Error::Io(_)), "{error}");
+    let reader = Reader::open_path_with(&path, &keyed("key")).unwrap();
+    reader.verify().unwrap();
+    assert_eq!(paths(&reader).len(), 5, "an append that failed changed nothing");
+
+    // The first page may be replaced: the settings name a path that is there.
+    append(
+        &path,
+        &refiled(Some("key"), vec![file("index.html", &[], None, b"<h1>New</h1>")], &["index.html"]),
+    )
+    .unwrap();
+    assert_eq!(
+        Reader::open_path_with(&path, &keyed("key")).unwrap().read_file("index.html").unwrap(),
+        b"<h1>New</h1>"
+    );
+}
+
+/// In a shared file each key sees the files of its groups. Files for a group that the file has leave the key slots as
+/// they are; a group the file did not have gets a secret of its own, which the keys that are granted it receive.
+#[test]
+fn files_added_to_a_shared_file_are_seen_by_their_groups() {
+    for name in ["js-files-access.jzm", "dotnet-files-access.jzm", "rust-files-access.jzm"] {
+        let folder = Folder::new();
+        let path = folder.copy(name);
+        let before: Vec<_> = ["bob", "sally", "erin"]
+            .iter()
+            .map(|key| (seen(&path, key, None), stored(&open_as(&path, key))))
+            .collect();
+        let slots = slots_at(&path);
+        let known = vec![file("za.txt", &["ZA"], None, b"for ZA"), file("all.txt", &[], None, b"for all")];
+        append(&path, &refiled(Some("key"), known, &[])).unwrap();
+        assert_eq!(slots_at(&path), slots, "{name}: no new group, no new key slots");
+        assert_eq!(open_as(&path, "bob").read_file("za.txt").unwrap(), b"for ZA", "{name}");
+        assert!(open_as(&path, "sally").read_file("za.txt").is_err(), "{name}");
+
+        // BW is Sally's and Erin's. The file had a directory for BW already, but none for NM, which nobody but Erin has.
+        let shared = open_as(&path, "key").read_file("docs/shared.bin").unwrap();
+        let new = vec![file("nm.bin", &["NM"], None, &shared), file("bw.txt", &["BW", "ZA"], None, b"for two")];
+        let size = std::fs::metadata(&path).unwrap().len();
+        append(&path, &refiled(Some("key"), new, &["docs/za.bin", "za.txt"])).unwrap();
+        assert!(
+            std::fs::metadata(&path).unwrap().len() - size < 40_000,
+            "{name}: known bytes are not stored again"
+        );
+        open_as(&path, "key").verify().unwrap();
+        assert_eq!(
+            paths(&open_as(&path, "bob")),
+            ["all.txt", "bw.txt", "empty.txt", "img/logo.svg", "index.html"],
+            "{name}"
+        );
+        let sally = paths(&open_as(&path, "sally"));
+        assert_eq!(sally, ["all.txt", "bw.txt", "docs/shared.bin", "empty.txt", "index.html"], "{name}");
+        for (key, (rows, files)) in ["bob", "sally", "erin"].iter().zip(&before) {
+            assert_eq!(seen(&path, key, None), *rows, "{name}: {key} reads the rows it read");
+            let after = stored(&open_as(&path, key));
+            assert!(
+                files.iter().filter(|file| file.0 != "docs/za.bin").all(|file| after.contains(file)),
+                "{name}: {key}"
+            );
+        }
+        assert_eq!(open_as(&path, "key").read_file("nm.bin").unwrap(), shared, "{name}");
+    }
+}
+
+fn open_as(path: &Path, name: &str) -> Reader {
+    Reader::open_path_with(path, &keyed(name)).unwrap()
+}
+
+/// A group named in a grant before the file had a file for it: the append that brings the first one gives the key its
+/// secret, and no other key.
+#[test]
+fn a_new_file_group_opens_for_the_keys_that_are_granted_it() {
+    let (columns, all, options) = dataset();
+    let folder = Folder::new();
+    let path = folder.0.join("groups.jzm");
+    let mut options = shared_options(&options, FIXTURE_EXPIRY);
+    options.access.as_mut().unwrap().grants[0].files = Some(Granted::Named(vec!["reports".into()]));
+    write(&path, &columns, &all, &options);
+    let slots = slots_at(&path);
+    append(
+        &path,
+        &refiled(
+            Some("key"),
+            vec![file("q1.txt", &["reports"], None, b"Q1"), file("us.txt", &["NA"], None, b"NA")],
+            &[],
+        ),
+    )
+    .unwrap();
+    assert_ne!(slots_at(&path), slots, "the keys have the secrets of the new groups");
+    let bob = open_as(&path, "bob");
+    assert_eq!(paths(&bob), ["q1.txt"]);
+    assert_eq!(bob.read_file("q1.txt").unwrap(), b"Q1");
+    assert_eq!(
+        paths(&open_as(&path, "sally")),
+        ["us.txt"],
+        "a file group named as a partition goes to the keys of its rows"
+    );
+    assert_eq!(open_as(&path, "sally").files().unwrap().len(), 1);
+    for key in ["key", "bob", "sally", "erin"] {
+        assert!(!seen(&path, key, None).is_empty(), "{key}");
+    }
+    open_as(&path, "key").verify().unwrap();
+    // The last file of a group goes, and one of it comes back later.
+    append(&path, &refiled(Some("key"), vec![], &["q1.txt"])).unwrap();
+    assert!(paths(&open_as(&path, "bob")).is_empty());
+    append(&path, &refiled(Some("key"), vec![file("q2.txt", &["reports"], None, b"Q2")], &[])).unwrap();
+    assert_eq!(open_as(&path, "bob").read_file("q2.txt").unwrap(), b"Q2");
+    assert_eq!(paths(&open_as(&path, "sally")), ["us.txt"]);
+}
+
+/// Files behind locks stay behind them, opened with the passwords they had, and a file added may be behind a lock that
+/// the file has: the same bytes under a lock and without one are two contents.
+#[test]
+fn locked_files_stay_locked_and_locks_take_new_files() {
+    for name in ["js-locks-access.jzm", "dotnet-locks-access.jzm", "rust-locks-access.jzm"] {
+        let folder = Folder::new();
+        let path = folder.copy(name);
+        let before = stored(&open_as(&path, "key"));
+        let new = vec![
+            file("contracts/new.txt", &["ZA"], Some("contracts"), b"A new contract"),
+            file("open.txt", &[], None, b"Terms for every reader"),
+        ];
+        append(&path, &refiled(Some("key"), new, &["board/minutes.txt"])).unwrap();
+        let owner = open_as(&path, "key");
+        owner.verify().unwrap();
+        let after = stored(&owner);
+        assert!(
+            before.iter().filter(|file| file.0 != "board/minutes.txt").all(|file| after.contains(file)),
+            "{name}"
+        );
+        assert_eq!(after.len(), before.len() + 1, "{name}");
+        let bob = open_as(&path, "bob");
+        assert_eq!(
+            bob.read_file("open.txt").unwrap(),
+            b"Terms for every reader",
+            "{name}: not behind the lock of the same bytes"
+        );
+        assert!(bob.read_file("contracts/new.txt").is_err(), "{name}");
+        assert!(bob.read_file("contracts/terms.txt").is_err(), "{name}");
+        bob.unlock("contracts", Some("open-contracts"), None).unwrap();
+        assert_eq!(bob.read_file("contracts/new.txt").unwrap(), b"A new contract", "{name}");
+        assert_eq!(bob.read_file("contracts/terms.txt").unwrap(), b"Terms for every reader", "{name}");
+        assert_eq!(bob.read_file("contracts/za.txt").unwrap(), b"Contract for ZA", "{name}");
+        // Once more, now that the contents' ids have a gap where the removed one was.
+        append(&path, &refiled(Some("key"), vec![file("more.txt", &[], None, b"more")], &["index.html"])).unwrap_err();
+        append(&path, &refiled(Some("key"), vec![file("more.txt", &[], None, b"more")], &["img/logo.svg"])).unwrap();
+        open_as(&path, "key").verify().unwrap();
+        let bob = open_as(&path, "bob");
+        bob.unlock("contracts", Some("open-contracts"), None).unwrap();
+        assert_eq!(bob.read_file("contracts/new.txt").unwrap(), b"A new contract", "{name}");
+        assert_eq!(bob.read_file("contracts/terms.txt").unwrap(), b"Terms for every reader", "{name}");
+        assert_eq!(bob.read_file("contracts/za.txt").unwrap(), b"Contract for ZA", "{name}");
+        let locks: Vec<String> = bob.locks().unwrap().into_iter().map(|lock| lock.id).collect();
+        assert_eq!(locks, ["contracts"], "{name}: the last file behind the other lock Bob saw is gone");
+    }
+}
+
+/// What viewers may do with the files, the page settings and the saved shapes stay as they are, for each key.
+#[test]
+fn actions_settings_and_saved_shapes_stay_when_files_change() {
+    for (name, keys) in [
+        ("js-document-key.jzm", &["key"][..]),
+        ("dotnet-document-key.jzm", &["key"]),
+        ("js-shapes-key.jzm", &["key"]),
+        ("js-shapes-access.jzm", &["key", "bob", "sally", "erin"]),
+        ("dotnet-shapes-access.jzm", &["key", "bob", "sally", "erin"]),
+        ("rust-shapes-access.jzm", &["key", "bob", "sally", "erin"]),
+    ] {
+        let folder = Folder::new();
+        let path = folder.copy(name);
+        let facts = |key: &str| {
+            let reader = open_as(&path, key);
+            (stored(&reader), reader.shapes().unwrap().to_vec(), reader.package().unwrap())
+        };
+        let before: Vec<_> = keys.iter().map(|key| facts(key)).collect();
+        append(&path, &refiled(Some("key"), vec![file("added.txt", &[], None, b"added")], &[])).unwrap();
+        for (key, before) in keys.iter().zip(&before) {
+            let mut after = facts(key);
+            let at = after.0.iter().position(|file| file.0 == "added.txt").expect("the file is there");
+            after.0.remove(at);
+            assert_eq!(after, *before, "{name}: {key}");
+        }
+    }
+}
+
+/// `spec/fixtures/updates/rust-appended-files-access.jzm`: `js-files-access.jzm` after an append that adds a file for
+/// a new group and one for an old one, replaces a file and removes another. The JavaScript and .NET libraries read it
+/// in their own tests.
+#[test]
+fn the_appended_files_fixture_is_read_by_each_key() {
+    let folder = Folder::new();
+    let path = folder.copy("js-files-access.jzm");
+    let pattern = open_as(&path, "key").read_file("docs/za.bin").unwrap();
+    let added = vec![
+        file("docs/copy.bin", &["ZA"], None, &pattern),
+        file("empty.txt", &[], None, b"not empty now"),
+        file("news/all.txt", &["news", "template"], None, b"news"),
+        file("news/erin.txt", &["news"], None, b"for the keys with every row"),
+    ];
+    append(&path, &refiled(Some("key"), added, &["docs/shared.bin"])).unwrap();
+    let written = fixture("updates/rust-appended-files-access.jzm");
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::copy(&path, &written).unwrap();
+    }
+    for path in [&path, &written] {
+        open_as(path, "key").verify().unwrap();
+        for (key, expected) in [
+            (
+                "key",
+                &[
+                    "docs/copy.bin",
+                    "docs/za.bin",
+                    "empty.txt",
+                    "img/logo.svg",
+                    "index.html",
+                    "news/all.txt",
+                    "news/erin.txt",
+                ][..],
+            ),
+            (
+                "bob",
+                &["docs/copy.bin", "docs/za.bin", "empty.txt", "img/logo.svg", "index.html", "news/all.txt"],
+            ),
+            ("sally", &["empty.txt", "index.html"]),
+        ] {
+            let reader = open_as(path, key);
+            assert_eq!(paths(&reader), expected, "{key}");
+            assert_eq!(reader.read_file("empty.txt").unwrap(), b"not empty now", "{key}");
+        }
+        assert_eq!(open_as(path, "bob").read_file("docs/copy.bin").unwrap(), pattern);
+        assert_eq!(open_as(path, "bob").read_file("news/all.txt").unwrap(), b"news");
     }
 }
