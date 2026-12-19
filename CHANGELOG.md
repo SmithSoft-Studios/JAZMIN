@@ -94,11 +94,11 @@ format. It also brings the format's conformance suite, which the JavaScript, .NE
   whole-file check. No file or library changes.
 
 ### Fixed
-- **All libraries: a table whose columns repeat a name is refused as damaged** (spec 6.1; TASKS H-5). Found by the
+- **All libraries: a table whose columns repeat a name is refused as damaged** (spec 6.2; TASKS H-5). Found by the
   long fuzz run: a damaged catalog with two columns of one name was read by the JavaScript, browser, .NET and core
   readers, each giving one column's values as the other's, and a JavaScript shape stopped with a `TypeError`. Each
   reader now gives a format error ("Catalog: two columns are named '...'"). Writers already refuse such a table, so
-  no file a library wrote is affected. Spec 6.1 now says readers refuse it; two damaged fixtures show it.
+  no file a library wrote is affected. Spec 6.2 now says readers refuse it; two damaged fixtures show it.
 - **JavaScript: an empty key or password given for a file with no key is refused when the file is opened.**
   `open` and `openAsync` given `password: ''` (or `key: ''`) read a file with no key, where a password that is
   not empty was refused (spec 7.5): the caller believes the file is protected. It is now `JazminKeyError` ("A key
@@ -716,11 +716,11 @@ file format is 1.0, as before.
   the JavaScript and .NET libraries are unchanged.
 
 ### Fixed
-- **All libraries: a table whose columns repeat a name is refused as damaged** (spec 6.1; TASKS H-5). Found by the
+- **All libraries: a table whose columns repeat a name is refused as damaged** (spec 6.2; TASKS H-5). Found by the
   long fuzz run: a damaged catalog with two columns of one name was read by the JavaScript, browser, .NET and core
   readers, each giving one column's values as the other's, and a JavaScript shape stopped with a `TypeError`. Each
   reader now gives a format error ("Catalog: two columns are named '...'"). Writers already refuse such a table, so
-  no file a library wrote is affected. Spec 6.1 now says readers refuse it; two damaged fixtures show it.
+  no file a library wrote is affected. Spec 6.2 now says readers refuse it; two damaged fixtures show it.
 - **Python: a writer with a password makes its key once** (#337; TASKS H-44). `jazmin.Writer` and `jazmin.write`
   asked the core to check their options on a writer to nowhere, then made the real one, so a password was made into a
   key twice. The file is now opened first without being emptied, and emptied when the core first writes: the core is

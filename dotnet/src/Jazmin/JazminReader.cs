@@ -1331,7 +1331,7 @@ public sealed class JazminReader : IDisposable, IIndexProvider
             }
             groups[gi] = new GroupInfo(g.Name, visible ? defs.Select(c => c.Position).Order().ToArray() : [], visible);
         }
-        // Spec 6.1: column names are unique. A damaged catalog that repeats one would give one column's values as the
+        // Spec 6.2: column names are unique. A damaged catalog that repeats one would give one column's values as the
         // other's.
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var c in columns)

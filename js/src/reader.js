@@ -1078,7 +1078,7 @@ export class JazminReader {
       }
       return { name: g.name, cols: visible ? defs.map((c) => c.position).sort((a, b) => a - b) : [], visible };
     });
-    // Spec 6.1: column names are unique. A damaged catalog that repeats one would give one column's values as the
+    // Spec 6.2: column names are unique. A damaged catalog that repeats one would give one column's values as the
     // other's.
     const names = new Set();
     for (const c of this.#columns) {

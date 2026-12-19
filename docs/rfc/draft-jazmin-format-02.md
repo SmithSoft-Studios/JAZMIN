@@ -342,9 +342,6 @@ The header section's raw payload is a UTF-8 JSON object [RFC8259]:
   units, display format or maximum length)
 
 Writers MUST reject a null value in a column whose `nullable` is false.
-Readers MUST reject a table in which two of the columns they can read have
-the same name (compared exactly, as text): a reader that took either would give
-one column's values as the other's.
 
 ### 6.2. Metadata
 
