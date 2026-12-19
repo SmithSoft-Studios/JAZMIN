@@ -463,7 +463,7 @@ done = jazmin.update(
   other tables' changes by name (the same names: `insert`, `upsert`, `key_columns`, `delete`, `set`,
   `where`). The result then has `tables`, the counts of each table named there.
 - In a sorted table, inserted and upserted rows go to their place in the order, and so do rows whose sort columns
-  `set` changes (at most 25,000 of them).
+  `set` changes.
 - Indexes, the sort order, column descriptions and metadata carry over. A file with a key or a password needs it
   (`key=` or `password=`), and is written again with it.
 - The new version is written beside the file, flushed to disk, and takes its place only when complete: if a row
@@ -490,7 +490,11 @@ done = jazmin.update(
   not named keep theirs. The first column of the sort order gets no sorted index: the order finds its values.
 - `columns=[...]` (after 0.4.0) gives lists and objects new fields at the end of their objects, as `append` takes them.
   The rows already there have null in them.
-- Not yet (TASKS H-48): changes to locks, masks, tables or the sort order.
+- `sorted_by=[...]` (after 0.4.0) puts every row in a new order, as `write` takes it (`[]` for none). Rows equal in it
+  keep the order they had. Up to 25,000 rows, or about 32 MB of them, are sorted in memory; more go through temporary
+  files in the system's temp folder, each encrypted with a key made for it and never kept. The old first sort column
+  gets a sorted index, unless `indexes` names it.
+- Not yet (TASKS H-48): changes to locks, masks or tables.
 
 Measured with one stored file of 100 MB (1,000 rows, a key, 9 rows deleted, six runs each in Docker on one machine): 541
 to 574 ms for text and 478 to 516 ms for random bytes, with 3.1 to 3.4 MB of memory above the start; the JavaScript

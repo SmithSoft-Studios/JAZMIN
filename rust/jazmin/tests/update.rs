@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jazmin::{
     append, update, Access, AccessState, AddFile, Append, Column, EditSettings, Error, FileContent, FileLock, Grant, Granted, Json, LockKind, Mask, MaskShow,
-    OpenOptions, Package, Page, Query, Reader, SaveShape, StoreFile, TableChanges, Type, Update, Updated, Updating, Value, WriteOptions, WriteTable, Writer,
+    OpenOptions, Package, Page, Query, Reader, SaveShape, SortKey, StoreFile, TableChanges, Type, Update, Updated, Updating, Value, WriteOptions, WriteTable,
+    Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -577,8 +578,8 @@ fn what_cannot_be_updated_is_refused_and_the_file_stays() {
     assert_eq!(folder.names(), ["js-tables.jzm"]);
 }
 
-/// In a sorted table, rows whose sort columns `set` changes move to their new place; more than the core holds are
-/// refused, and the file is left as it was.
+/// In a sorted table, rows whose sort columns `set` changes move to their new place; with more of them than are held, every
+/// row is sorted.
 #[test]
 fn rows_set_in_a_sorted_table_move_to_their_place() {
     let folder = Folder::new();
@@ -599,19 +600,6 @@ fn rows_set_in_a_sorted_table_move_to_their_place() {
         set_where: Json::parse(filter),
         ..TableChanges::default()
     };
-    let bytes = std::fs::read(&path).unwrap();
-    match update(
-        &path,
-        &Update {
-            tables: vec![(String::new(), set("{}", 0))],
-            ..Update::default()
-        },
-    ) {
-        Err(Error::Unsupported(message)) => assert!(message.contains("30000 rows"), "{message}"),
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
-
     let done = update(
         &path,
         &Update {
@@ -645,6 +633,15 @@ fn rows_set_in_a_sorted_table_move_to_their_place() {
         ]
     );
     assert_eq!(int(&after[0][0]), 3);
+
+    // More than are held: each is at its new place, and rows equal in the order stay in the order they were in.
+    let done = update(&path, &first("", set(r#"{"n": {"gte": 1000}}"#, 5))).unwrap();
+    assert_eq!((done[0].1.row_count, done[0].1.updated), (30_000, 29_003));
+    let sorted = rows(&path, "", &OpenOptions::default());
+    let mut expected = after;
+    expected.iter_mut().filter(|row| int(&row[0]) >= 1000).for_each(|row| row[0] = Value::Int(5));
+    expected.sort_by_key(|row| int(&row[0]));
+    assert!(sorted == expected);
 }
 
 // Files shared with access keys (spec 7.6, 11.1).
@@ -1353,6 +1350,7 @@ fn an_update_gives_lists_and_objects_new_fields() {
         set: vec![("head".into(), Value::Object(vec![text("George"), at(12.5), text("set")]))],
         set_where: Json::parse(r#"{"id": {"lt": 3}}"#),
         delete: Json::parse(r#"{"id": {"gte": 140}}"#),
+        ..TableChanges::default()
     };
     let done = update(&path, &first("", changes)).unwrap();
     assert_eq!(
@@ -1456,9 +1454,9 @@ fn filters_of_an_update_see_the_fields_it_adds() {
     }
 }
 
-/// The rows that move in a sorted table are held, so there is a most of them, also when every row is read to find them.
+/// Any number of rows may move in a sorted table, also when the filter may name a new field.
 #[test]
-fn rows_that_move_are_counted_when_a_filter_sees_new_fields() {
+fn many_rows_move_in_a_table_given_new_fields() {
     let folder = Folder::new();
     let path = folder.0.join("many.jzm");
     let mut task = column("task", Type::Object);
@@ -1481,12 +1479,179 @@ fn rows_that_move_are_counted_when_a_filter_sees_new_fields() {
         };
         update(&path, &first("", changes))
     };
-    match moving("{}") {
-        Err(Error::Unsupported(message)) => assert!(message.contains("more than 25000 rows"), "{message}"),
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(
+        moving("{}").unwrap()[0].1,
+        Updated {
+            row_count: 25_001,
+            inserted: 0,
+            updated: 25_001,
+            deleted: 0
+        }
+    );
     assert_eq!(folder.names(), ["many.jzm"]);
-    assert_eq!(moving(r#"{"id": {"gt": 0}}"#).unwrap()[0].1.updated, 25_000);
+}
+
+/// Each case's order, indexes and first rows are those the JavaScript library gives for the same update.
+#[test]
+fn an_update_gives_a_table_a_new_order() {
+    let folder = Folder::new();
+    let nocase = |name: &str| SortKey::new(name).nocase().natural();
+    let key = |name: &str| SortKey::new(name);
+    let all = "name:trigram name:sorted country:sorted joined:sorted active:sorted";
+    // From no order to one, and from that one to others.
+    for (from, to, indexes, after, declared) in [
+        (None, vec![key("id")], vec![], all.to_owned(), "id"),
+        (
+            None,
+            vec![key("name")],
+            vec![],
+            format!("id:sorted {}", all.replace(" name:sorted", "")),
+            "name",
+        ),
+        (None, vec![nocase("name"), key("id")], vec![], format!("id:sorted {all}"), ""),
+        (Some("id"), vec![], vec![], format!("id:sorted {all}"), ""),
+        (
+            Some("id"),
+            vec![key("country"), key("id")],
+            vec![],
+            format!("id:sorted {}", all.replace(" country:sorted", "")),
+            "country id",
+        ),
+        (Some("id"), vec![nocase("name")], vec![], format!("id:sorted {all}"), ""),
+        (Some("id"), vec![key("id"), key("name")], vec![], all.to_owned(), "id name"),
+        (Some("id"), vec![], vec![("id".to_owned(), vec![])], all.to_owned(), ""),
+    ] {
+        let path = folder.copy("js-plain.jzm");
+        let order = |order: Vec<SortKey>, indexes| TableChanges {
+            sorted_by: Some(order),
+            indexes,
+            ..TableChanges::default()
+        };
+        if let Some(from) = from {
+            update(&path, &first("", order(vec![key(from)], Vec::new()))).unwrap();
+        }
+        update(&path, &first("", order(to.clone(), indexes))).unwrap();
+        assert_eq!(indexes_at(&path, &OpenOptions::default()), after, "{to:?}");
+        let reader = Reader::open_path(&path).unwrap();
+        let table = reader.table(None).unwrap();
+        assert_eq!(table.sorted_by().join(" "), declared, "{to:?}");
+        assert_eq!(table.row_count(), 500);
+        assert_eq!(table.sort().len(), if to.iter().any(|key| key.nocase) { to.len() } else { 0 });
+    }
+    let path = folder.copy("js-plain.jzm");
+    let before = std::fs::read(&path).unwrap();
+    for (order, why) in [
+        (vec![key("zz")], "sorted_by: unknown column 'zz'"),
+        (vec![nocase("id")], "nocase and natural are for string columns"),
+        (vec![key("id"), key("id")], "is there twice"),
+        (vec![key("extra")], "cannot be sorted"),
+    ] {
+        match update(
+            &path,
+            &first(
+                "",
+                TableChanges {
+                    sorted_by: Some(order),
+                    ..TableChanges::default()
+                },
+            ),
+        ) {
+            Err(Error::Validation(message)) => assert!(message.contains(why), "{message}"),
+            other => panic!("{why}: {other:?}"),
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{why}");
+    }
+}
+
+/// `spec/fixtures/updates/rust-updated-order.jzm`: `js-plain.jzm` put in an order that compares text by itself (spec
+/// 6.7), with rows inserted, upserted, set and deleted in the same update. The JavaScript library makes the same update in
+/// its tests and compares every row; .NET reads it. `JAZMIN_WRITE_FIXTURES=1` writes it again.
+#[test]
+fn rows_changed_in_the_same_update_are_in_the_new_order() {
+    let folder = Folder::new();
+    let path = folder.copy("js-plain.jzm");
+    let row = |id: i64, name: &str| {
+        let mut row = vec![Value::Null; 9];
+        (row[0], row[1]) = (Value::Int(id), Value::String(name.into()));
+        row
+    };
+    let changes = TableChanges {
+        sorted_by: Some(vec![SortKey::new("name").nocase().natural()]),
+        insert: vec![row(1000, "person 2 ndlovu"), row(1001, "Émile"), row(1002, "emile")],
+        upsert: vec![row(7, "PERSON 10"), row(1003, "person 9")],
+        key_columns: vec!["id".into()],
+        set: vec![("name".into(), Value::String("Person 2 NDLOVU".into()))],
+        set_where: Json::parse(r#"{"id": {"gte": 490}}"#),
+        delete: Json::parse(r#"{"country": "NA"}"#),
+        ..TableChanges::default()
+    };
+    let done = update(&path, &first("", changes)).unwrap()[0].1;
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::copy(&path, fixture("updates/rust-updated-order.jzm")).unwrap();
+    }
+    let reader = Reader::open_path(&path).unwrap();
+    reader.verify().unwrap();
+    let rows = reader.table(None).unwrap().rows(&Query::default()).unwrap().rows;
+    assert_eq!(rows.len() as u64, done.row_count);
+    let at = |id: i64| rows.iter().position(|row| row[0] == Value::Int(id)).unwrap();
+    // Equal in the order: the file's rows, as they were, then those inserted.
+    assert!(at(2) < at(490) && at(490) < at(1000));
+    assert_eq!((at(1001) + 1, at(1003) < at(7)), (at(1002), true));
+}
+
+/// A shared file, in which each partition is a part of its own, takes a new order too: each key's rows are in it.
+#[test]
+fn a_shared_file_gets_a_new_order() {
+    let folder = Folder::new();
+    for name in ["js-access.jzm", "js-masks-access.jzm"] {
+        let path = folder.copy(name);
+        let seen = |key: &str| {
+            let reader = open_as(&path, key, None).unwrap();
+            let table = reader.table(None).unwrap();
+            let at = table.columns().iter().position(|column| column.name == "id").unwrap();
+            let mut rows = table.rows(&Query::default()).unwrap().rows;
+            let ids: Vec<i64> = rows.iter().map(|row| if let Value::Int(id) = row[at] { id } else { panic!() }).collect();
+            rows.sort_by_key(|row| if let Value::Int(id) = row[at] { id } else { panic!() });
+            (ids, rows)
+        };
+        let before = ["key", "bob", "sally", "erin"].map(seen);
+        let order = vec![SortKey::new("country"), SortKey::new("id")];
+        update(
+            &path,
+            &owned(first(
+                "",
+                TableChanges {
+                    sorted_by: Some(order),
+                    ..TableChanges::default()
+                },
+            )),
+        )
+        .unwrap();
+        open_as(&path, "key", None).unwrap().verify().unwrap();
+        for ((_, rows), key) in before.iter().zip(["key", "bob", "sally", "erin"]) {
+            let (ids, after) = seen(key);
+            assert!(*rows == after, "{name}: {key}");
+            let country = open_as(&path, key, None)
+                .unwrap()
+                .table(None)
+                .unwrap()
+                .columns()
+                .iter()
+                .position(|column| column.name == "country")
+                .unwrap();
+            let text = |id: i64| {
+                rows.iter()
+                    .find(|row| row.contains(&Value::Int(id)))
+                    .map(|row| format!("{:?}", row[country]))
+                    .unwrap()
+            };
+            assert!(
+                ids.windows(2)
+                    .all(|two| (text(two[0]), two[0]) < (text(two[1]), two[1]) || text(two[0]) == "Null"),
+                "{name}: {key}"
+            );
+        }
+    }
 }
 
 // A document changed by an update: its files, its settings and its saved shapes (spec 6.8, 11.1).

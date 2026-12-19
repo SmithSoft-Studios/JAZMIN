@@ -90,6 +90,20 @@ impl Comparison {
         !self.nocase && !self.natural
     }
 
+    /// Whether it compares text as its folded form ([`fold`]).
+    pub(crate) fn folds(self) -> bool {
+        self.nocase
+    }
+
+    /// Two texts folded already, for a comparison that folds.
+    pub(crate) fn compare_folded(self, a: &str, b: &str) -> Ordering {
+        if self.natural {
+            natural_order(a, b)
+        } else {
+            text_order(a, b)
+        }
+    }
+
     pub(crate) fn compare(self, a: &Value, b: &Value) -> Ordering {
         match (a, b) {
             (Value::String(a), Value::String(b)) if self.nocase || self.natural => self.compare_text(a, b),

@@ -2830,10 +2830,10 @@ fn indexes_after(given: &Bound<'_, PyAny>) -> PyResult<Vec<(String, Vec<String>)
     Ok(indexes)
 }
 
-/// One table's changes in an update, in the order insert, upsert, key_columns, delete, set, where, indexes, columns. The
-/// rows have the fields that `columns` gives.
-fn table_changes_of<'py>(py: Python<'py>, values: &Values, columns: &[Column], given: [Option<&Bound<'py, PyAny>>; 8]) -> PyResult<core::TableChanges> {
-    let [insert, upsert, key_columns, delete, set, set_where, indexes, new_fields] = given;
+/// One table's changes in an update, in the order insert, upsert, key_columns, delete, set, where, indexes, columns, sorted_by.
+/// The rows have the fields that `columns` gives.
+fn table_changes_of<'py>(py: Python<'py>, values: &Values, columns: &[Column], given: [Option<&Bound<'py, PyAny>>; 9]) -> PyResult<core::TableChanges> {
+    let [insert, upsert, key_columns, delete, set, set_where, indexes, new_fields, sorted_by] = given;
     let new_fields = match new_fields.filter(|columns| !columns.is_none()) {
         Some(columns) => columns_of(columns)?,
         None => Default::default(),
@@ -2847,6 +2847,17 @@ fn table_changes_of<'py>(py: Python<'py>, values: &Values, columns: &[Column], g
         indexes: match indexes.filter(|indexes| !indexes.is_none()) {
             Some(indexes) => indexes_after(indexes)?,
             None => Vec::new(),
+        },
+        sorted_by: match sorted_by.filter(|order| !order.is_none()) {
+            Some(order) => {
+                let (plain, sort) = sorted_by_of(Some(order))?;
+                Some(if sort.is_empty() {
+                    plain.into_iter().map(core::SortKey::new).collect()
+                } else {
+                    sort
+                })
+            }
+            None => None,
         },
         ..changes_of(py, values, &grown, insert, upsert, key_columns, delete, set, set_where)?
     })
@@ -2878,10 +2889,11 @@ fn table_changes_of<'py>(py: Python<'py>, values: &Values, columns: &[Column], g
 /// file's: all of them.
 ///
 /// `indexes` is a dict of the indexes a column has afterwards: `'sorted'`, `'trigram'`, a list of both, or None for none;
-/// columns not named keep theirs. `columns` gives lists and objects new fields (spec 5.4), as `append` takes them. Not
-/// yet: changes to locks, masks, tables or the sort order.
+/// columns not named keep theirs. `columns` gives lists and objects new fields (spec 5.4), as `append` takes them.
+/// `sorted_by` puts the rows in a new order, as `write` takes it, with `[]` for none: a large table is sorted through
+/// temporary files, encrypted. Not yet: changes to locks, masks or tables.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None))]
 #[allow(clippy::too_many_arguments)]
 fn update<'py>(
     py: Python<'py>,
@@ -2909,6 +2921,7 @@ fn update<'py>(
     remove_shapes: Option<&Bound<'py, PyAny>>,
     indexes: Option<&Bound<'py, PyAny>>,
     columns: Option<&Bound<'py, PyAny>>,
+    sorted_by: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let path: PathBuf = file
         .extract()
@@ -2947,7 +2960,7 @@ fn update<'py>(
     let values = Values::new(py)?;
     let first = &opened.tables()[0];
     let mut changes = Vec::new();
-    let top = [insert, upsert, key_columns, delete, set, r#where, indexes, columns];
+    let top = [insert, upsert, key_columns, delete, set, r#where, indexes, columns, sorted_by];
     if top.iter().any(|given| given.is_some_and(|given| !given.is_none())) {
         changes.push((first.name().to_owned(), table_changes_of(py, &values, first.columns(), top)?));
     }
@@ -2967,15 +2980,15 @@ fn update<'py>(
                 )));
             }
             let given = given.cast::<PyDict>().map_err(|_| unfit())?;
-            let mut parts: [Option<Bound<'py, PyAny>>; 8] = Default::default();
+            let mut parts: [Option<Bound<'py, PyAny>>; 9] = Default::default();
             for (member, value) in given.iter() {
                 let member = member.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
-                let at = ["insert", "upsert", "key_columns", "delete", "set", "where", "indexes", "columns"]
+                let at = ["insert", "upsert", "key_columns", "delete", "set", "where", "indexes", "columns", "sorted_by"]
                     .iter()
                     .position(|known| *known == member)
                     .ok_or_else(|| {
                         invalid(format!(
-                            "tables: '{member}' is not a change this version makes: insert, upsert, key_columns, delete, set, where, indexes, columns"
+                            "tables: '{member}' is not a change this version makes: insert, upsert, key_columns, delete, set, where, indexes, columns, sorted_by"
                         ))
                     })?;
                 parts[at] = Some(value);

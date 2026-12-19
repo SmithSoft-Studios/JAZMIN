@@ -311,6 +311,10 @@ with tempfile.TemporaryDirectory() as folder:
     jazmin.update(Path(folder) / "payments.jzm", indexes={"name": ["sorted", "trigram"]})
     with jazmin.open(Path(folder) / "payments.jzm") as updated:
         print("   indexes now:", updated.indexes, "and 'andi' is in", [row["name"] for row in updated.find({"name": {"contains": "andi"}})])
+    # And puts its rows in another order, which readers rely on: the names here, ignoring case.
+    jazmin.update(Path(folder) / "payments.jzm", sorted_by=[{"column": "name", "nocase": True}])
+    with jazmin.open(Path(folder) / "payments.jzm") as updated:
+        print("   in the new order:", [row["name"] for row in updated])
     # An update also changes what a document is made of: its stored files, its settings (all of them) and its saved shapes.
     jazmin.update(Path(folder) / "report.jzm",
                   add_files=[{"path": "index.html", "content": "<h1>Payments, March</h1>"}], remove_files=["img/dot.svg"],

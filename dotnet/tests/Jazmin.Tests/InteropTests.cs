@@ -1590,6 +1590,18 @@ public class InteropTests
     [Fact]
     public void ReadsNestedColumnsGrownByTheRustCore() => AssertNestedGrown(File.ReadAllBytes(Path.Combine(Dir, "rust-nested-grown.jzm")));
 
+    /// <summary>js-plain.jzm put in an order that ignores case and reads numbers by the Rust core's update.</summary>
+    [Fact]
+    public void ReadsTheOrderTheRustCoreGave()
+    {
+        using var reader = JazminReader.Open(Path.Combine(Dir, "updates", "rust-updated-order.jzm"));
+        reader.Verify();
+        var names = reader.Rows().Select(r => r["name"] as string).ToList();
+        Assert.True(names.IndexOf("person 9") < names.IndexOf("PERSON 10"));
+        Assert.Equal(names.IndexOf("Émile") + 1, names.IndexOf("emile"));
+        Assert.Equal(1003L, Assert.Single(reader.Find(JazminFilter.Eq("name", "person 9")))["id"]);
+    }
+
     /// <summary>js-nested.jzm given new fields and an index by the Rust core's update (rust/jazmin, tests/update.rs).</summary>
     [Fact]
     public void ReadsTheFieldsAndTheIndexTheRustCoreAdded()
