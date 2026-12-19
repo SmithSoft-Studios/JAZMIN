@@ -10,7 +10,7 @@
 //! partition, in a part for each column group, and the file ends with its key slots and its owner's signature.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -912,6 +912,22 @@ fn media_type_of(path: &str) -> &'static str {
 /// The bytes of a block of a stored file (spec 6.8).
 const FILE_BLOCK_SIZE: usize = 256 * 1024;
 
+/// Gives `store` the whole blocks of `held` and `block` after it, and holds the rest: a file written again may have
+/// blocks of another size than the core's (spec 6.8).
+fn reblock(held: &mut Vec<u8>, block: Vec<u8>, mut store: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    if held.is_empty() {
+        *held = block;
+    } else {
+        held.extend_from_slice(&block);
+    }
+    let whole = held.len() / FILE_BLOCK_SIZE * FILE_BLOCK_SIZE;
+    for block in held[..whole].chunks(FILE_BLOCK_SIZE) {
+        store(block)?;
+    }
+    held.drain(..whole);
+    Ok(())
+}
+
 /// What a viewer may be told of a file (spec 6.8).
 const FILE_ACTIONS: [&str; 6] = ["open", "save", "print", "pdf", "image", "list"];
 
@@ -922,6 +938,8 @@ struct FileEntry {
     groups: Vec<String>,
     /// As they are stored: each `true` or `false`, and `pdf` may be page settings.
     actions: Vec<(String, Json)>,
+    /// What each group's directory says of it, in a shared file written again: `actions` is then not used.
+    in_groups: Vec<crate::files::InGroup>,
     content: u64,
 }
 
@@ -1000,6 +1018,7 @@ fn file_entry(file: &StoreFile) -> Result<FileEntry> {
         media_type,
         groups,
         actions,
+        in_groups: Vec::new(),
         content: 0,
     })
 }
@@ -1511,7 +1530,10 @@ fn shapes_fit_keys(shapes: &[SaveShape], tables: &[WriteTable], grants: &[&Grant
 /// Whether the grants limit what their keys send back (spec 7.9.1): a limit that narrows the document's settings, or
 /// any limit when the document has none. A limit may only narrow: checked here against the document's settings and the
 /// columns of its table each grant sees.
-fn edit_limits(grants: &[Granting], edit: Option<&EditSettings>, tables: &[WriteTable]) -> Result<bool> {
+///
+/// `carried` are the ids of keys whose limit is the one the file had: it was checked when it was given, and the keys
+/// keep it as it is (spec 7.9.1), also when their grant or the settings have changed since.
+fn edit_limits(grants: &[Granting], edit: Option<&EditSettings>, tables: &[WriteTable], carried: &HashSet<[u8; 8]>) -> Result<bool> {
     if let Some(edit) = edit {
         let table = match &edit.table {
             None => tables.first(),
@@ -1519,6 +1541,9 @@ fn edit_limits(grants: &[Granting], edit: Option<&EditSettings>, tables: &[Write
         };
         for (n, grant) in grants.iter().enumerate() {
             let Some(limit) = &grant.edit else { continue };
+            if !carried.is_empty() && carried.contains(&access::slot_id(&grant.secret)) {
+                continue;
+            }
             for column in limit.columns.iter().flatten() {
                 if !edit.columns.contains(column) {
                     return Err(invalid(format!(
@@ -1757,6 +1782,8 @@ pub struct Writer<W: Write> {
     stored: Stored,
     /// The saved shapes the file keeps, as they are stored.
     shapes: Vec<SaveShape>,
+    /// The document's settings of a file written again, stored as they are: see [`Writer::rewriting`].
+    settings: Option<Json>,
     /// Each table's masked columns (spec 7.6.8): what a row of it needs before it is stored.
     masking: Vec<crate::masks::Masking>,
     /// Set when writing failed: what was written is of no use, and nothing more is.
@@ -2660,9 +2687,80 @@ impl<W: Write> Writer<W> {
     }
 
     fn begin(out: W, tables: Vec<WriteTable>, options: &WriteOptions) -> Result<Writer<W>> {
-        let (mut writer, preamble) = Writer::prepared(out, tables, options)?;
+        Writer::rewriting(out, tables, options, None, &HashSet::new())
+    }
+
+    /// A file written again (spec 11.1): `settings` are the document's settings as the old version has them, stored
+    /// as they are, so that none is lost that the core does not know; `options.package` then has only their `edit`.
+    /// `carried`: see [`edit_limits`]. A single table may have no name.
+    pub(crate) fn rewriting(out: W, tables: Vec<WriteTable>, options: &WriteOptions, settings: Option<Json>, carried: &HashSet<[u8; 8]>) -> Result<Writer<W>> {
+        let (mut writer, preamble) = Writer::prepared(out, tables, options, carried)?;
+        writer.settings = settings;
         writer.put(&preamble)?;
         Ok(writer)
+    }
+
+    /// Stores the files of the file being written again, each content once, with fresh keys. A block of the old
+    /// version and one of the new are in memory, whatever the size of the files. `as_stored`: blocks stay compressed
+    /// (or not) as they are, so that none is compressed again; every byte is checked all the same.
+    pub(crate) fn keep_files(&mut self, reader: &crate::Reader, files: Vec<crate::files::KeptFile>, as_stored: bool) -> Result<()> {
+        for file in files {
+            let (size, sha256, block_size) = reader.file_content_facts(file.content)?;
+            let as_stored = as_stored && block_size == FILE_BLOCK_SIZE as u64;
+            let content = match self.stored.by_hash.get(sha256) {
+                Some(id) => *id,
+                None => {
+                    let sha256 = sha256.to_owned();
+                    let id = self.stored.contents.len() as u64;
+                    let key = match self.sealing.is_some() || self.shared.is_some() {
+                        true => Some(Secret::new(crypto::random_bytes::<32>()?)),
+                        false => None,
+                    };
+                    let mut blocks = Vec::with_capacity(size.div_ceil(FILE_BLOCK_SIZE as u64) as usize);
+                    let mut held: Vec<u8> = Vec::new();
+                    // `packed`: the codec and the payload as they are stored; none to compress the block here.
+                    let mut store = |writer: &mut Writer<W>, block: &[u8], packed: Option<(u8, &[u8])>| -> Result<()> {
+                        let keyed = key.as_ref().map_or(DATA, Keyed::Content);
+                        let name = format!("file/{id}/{}", blocks.len());
+                        blocks.push(match packed {
+                            Some((codec, body)) => writer.packed_section(block.len(), codec, body, &name, keyed)?,
+                            None => writer.section(block, writer.options.codec, &name, keyed)?,
+                        });
+                        Ok(())
+                    };
+                    reader.each_file_block(file.content, |block| {
+                        // Not compressed, or with DEFLATE, which is what the core writes; Brotli blocks are written anew.
+                        if as_stored && block.codec <= 1 {
+                            return store(self, block.bytes(), Some((block.codec, &block.stored)));
+                        }
+                        reblock(&mut held, block.into_bytes(), |block| store(self, block, None))
+                    })?;
+                    if !held.is_empty() {
+                        store(self, &held, None)?;
+                    }
+                    self.stored.by_hash.insert(sha256.clone(), id);
+                    self.stored.contents.push(StoredContent {
+                        size,
+                        sha256,
+                        key,
+                        lock: None,
+                        blocks,
+                    });
+                    id
+                }
+            };
+            let mut groups: Vec<String> = file.groups.iter().map(|known| known.group.clone()).collect();
+            groups.sort_by(|a, b| crate::files::text_order(a, b));
+            self.stored.entries.push(FileEntry {
+                path: file.path,
+                media_type: file.media_type,
+                groups,
+                actions: file.groups.first().map_or_else(Vec::new, |known| known.actions.clone()),
+                in_groups: if self.shared.is_some() { file.groups } else { Vec::new() },
+                content,
+            });
+        }
+        Ok(())
     }
 
     /// An append (spec 11.2): the rows written go to the table `continued` names, after its rows. `out` is where the
@@ -2690,7 +2788,7 @@ impl<W: Write> Writer<W> {
             column_groups: Vec::new(),
             ..table.clone()
         };
-        let (mut writer, _) = Writer::prepared(out, vec![plain], &options)?;
+        let (mut writer, _) = Writer::prepared(out, vec![plain], &options, &HashSet::new())?;
         if let Some((owner, master)) = &continued.owner {
             let keys = AccessKeys::new(
                 owner.salt,
@@ -2758,7 +2856,7 @@ impl<W: Write> Writer<W> {
     }
 
     /// The writer and the preamble of a new file, which is not written yet.
-    fn prepared(out: W, mut tables: Vec<WriteTable>, options: &WriteOptions) -> Result<(Writer<W>, [u8; PREAMBLE_SIZE])> {
+    fn prepared(out: W, mut tables: Vec<WriteTable>, options: &WriteOptions, carried: &HashSet<[u8; 8]>) -> Result<(Writer<W>, [u8; PREAMBLE_SIZE])> {
         if options.chunk_rows < 1 || options.chunk_rows > u32::MAX as usize {
             return Err(invalid("chunk_rows must be a positive integer"));
         }
@@ -2863,7 +2961,7 @@ impl<W: Write> Writer<W> {
                         }
                     }
                 }
-                let edit_limits = edit_limits(&grants, options.package.as_ref().and_then(|package| package.edit.as_ref()), &tables)?;
+                let edit_limits = edit_limits(&grants, options.package.as_ref().and_then(|package| package.edit.as_ref()), &tables, carried)?;
                 let locks = writer_locks(&options.locks, true)?;
                 let masks = masking
                     .iter()
@@ -2994,6 +3092,7 @@ impl<W: Write> Writer<W> {
             sealing,
             shared,
             stored: Stored::default(),
+            settings: None,
             shapes,
             masking,
             failed: false,
@@ -3093,9 +3192,15 @@ impl<W: Write> Writer<W> {
             Codec::Deflate => Some(miniz_oxide::deflate::compress_to_vec(raw, self.options.level)).filter(|body| body.len() < raw.len()),
         };
         let body = compressed.as_deref().unwrap_or(raw);
+        self.packed_section(raw.len(), u8::from(compressed.is_some()), body, id, keyed)
+    }
+
+    /// [`Writer::section`] of a payload that is compressed already: `body`, with the envelope's `codec`, of `raw_length`
+    /// bytes before.
+    fn packed_section(&mut self, raw_length: usize, codec: u8, body: &[u8], id: &str, keyed: Keyed) -> Result<SectionRef> {
         let mut envelope = [0u8; ENVELOPE_SIZE];
-        envelope[0] = u8::from(compressed.is_some());
-        envelope[4..8].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+        envelope[0] = codec;
+        envelope[4..8].copy_from_slice(&(raw_length as u32).to_le_bytes());
         // In a file with a key every section is encrypted (spec 7.5), after it is compressed, with a key of its own
         // from its name; the file's id, the start of its envelope and its name are bound to it (spec 7.4).
         // The keys of a file with a key or a password: this writer's, or in an append the file's own (spec 11.2).
@@ -3280,11 +3385,19 @@ impl<W: Write> Writer<W> {
     /// content, the next content id, and the document's settings. `None` for a file with neither.
     fn files_member(&mut self) -> Result<Option<Message>> {
         let package = self.options.package.clone();
-        if self.stored.entries.is_empty() && package.is_none() && self.shapes.is_empty() {
+        if self.stored.entries.is_empty() && package.is_none() && self.settings.is_none() && self.shapes.is_empty() {
             return Ok(None);
         }
         let mut settings = String::new();
-        if let Some(package) = &package {
+        if let Some(kept) = &self.settings {
+            // Under the name the grants' limits ask for (spec 7.9.1).
+            let by_key = self.shared.as_ref().is_some_and(|shared| shared.edit_limits);
+            let members = kept.as_object().unwrap_or_default().iter().map(|(name, value)| {
+                let name = if by_key && name == "edit" { "editByKey" } else { name };
+                (name.to_owned(), value.clone())
+            });
+            crate::export::json_text(&mut settings, &Json::Object(members.collect()));
+        } else if let Some(package) = &package {
             let paths: Vec<&str> = self.stored.entries.iter().map(|file| file.path.as_str()).collect();
             let tables: Vec<&str> = self.tables.iter().map(|table| table.name.as_str()).collect();
             let by_key = self.shared.as_ref().is_some_and(|shared| shared.edit_limits);
@@ -3379,15 +3492,22 @@ impl<W: Write> Writer<W> {
                 }
                 directory.push(']');
             }
-            if !file.actions.is_empty() {
+            // In a shared file each group's directory has the file's actions, and its page, for that group.
+            let own = group.and_then(|name| file.in_groups.iter().find(|known| known.group == name));
+            let actions = own.map_or(&file.actions, |own| &own.actions);
+            if !actions.is_empty() {
                 directory.push_str(",\"actions\":{");
-                for (n, (name, allowed)) in file.actions.iter().enumerate() {
+                for (n, (name, allowed)) in actions.iter().enumerate() {
                     directory.push_str(if n > 0 { "," } else { "" });
                     crate::export::json_string(&mut directory, name);
                     directory.push(':');
                     crate::export::json_text(&mut directory, allowed);
                 }
                 directory.push('}');
+            }
+            if let Some(page) = own.and_then(|own| own.page.as_ref()) {
+                directory.push_str(",\"page\":");
+                crate::export::json_text(&mut directory, page);
             }
             directory.push('}');
         }
@@ -4754,6 +4874,95 @@ fn type_id(column_type: Type) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Blocks of any size become the core's, with nothing lost or out of place.
+    #[test]
+    fn blocks_of_another_size_become_the_cores() {
+        for size in [1, 100_000, FILE_BLOCK_SIZE - 1, FILE_BLOCK_SIZE, FILE_BLOCK_SIZE + 1, 3 * FILE_BLOCK_SIZE + 7] {
+            let bytes: Vec<u8> = (0..if size == 1 { 1000 } else { 900_000u32 }).map(|n| (n * 7 / 3) as u8).collect();
+            let (mut held, mut stored) = (Vec::new(), Vec::new());
+            for block in bytes.chunks(size) {
+                let store = |block: &[u8]| {
+                    assert_eq!(block.len(), FILE_BLOCK_SIZE);
+                    stored.extend_from_slice(block);
+                    Ok(())
+                };
+                reblock(&mut held, block.to_vec(), store).unwrap();
+                assert!(held.len() < FILE_BLOCK_SIZE);
+            }
+            stored.extend_from_slice(&held);
+            assert!(stored == bytes, "{size}");
+        }
+    }
+
+    /// A file of one table with a stored file of two blocks: `before` may change the writer before it finishes.
+    fn one_stored_file(path: &std::path::Path, settings: &str, before: impl FnOnce(&mut Writer<std::fs::File>)) {
+        let table = WriteTable {
+            columns: vec![Column {
+                name: "id".into(),
+                column_type: Type::Int,
+                nullable: true,
+                description: None,
+                attributes: None,
+                item: None,
+                fields: Vec::new(),
+            }],
+            ..WriteTable::default()
+        };
+        let settings = Json::parse(settings);
+        let out = std::fs::File::create(path).unwrap();
+        let mut writer = Writer::rewriting(out, vec![table], &WriteOptions::default(), settings, &HashSet::new()).unwrap();
+        let file = StoreFile {
+            path: "big.bin".into(),
+            ..StoreFile::default()
+        };
+        writer.add_file(&file, &vec![7; FILE_BLOCK_SIZE + 10]).unwrap();
+        before(&mut writer);
+        writer.finish().unwrap();
+    }
+
+    /// Settings the core does not know are kept as they are, and a stored file whose bytes are not those its
+    /// directory says is refused: a rewrite must not give it a new SHA-256 that fits.
+    #[test]
+    fn an_update_keeps_unknown_settings_and_refuses_a_damaged_file() {
+        let path = std::env::temp_dir().join(format!("jazmin-kept-{}.jzm", std::process::id()));
+        let settings = r#"{"title":"T","later":{"than":[1,2.50]}}"#;
+        one_stored_file(&path, settings, |_| {});
+        crate::update(&path, &crate::Update::default()).unwrap();
+        let reader = crate::Reader::open_path(&path).unwrap();
+        assert_eq!(reader.package().unwrap().unwrap().to_string(), settings);
+        assert_eq!(reader.read_file("big.bin").unwrap(), vec![7; FILE_BLOCK_SIZE + 10]);
+        drop(reader);
+
+        // Its blocks stay compressed as they are, and are compressed anew when that is asked for.
+        let length = || std::fs::metadata(&path).unwrap().len() as usize;
+        assert!(length() < FILE_BLOCK_SIZE);
+        let plain = crate::Update {
+            codec: Some(Codec::None),
+            ..crate::Update::default()
+        };
+        crate::update(&path, &plain).unwrap();
+        assert!(length() > FILE_BLOCK_SIZE);
+        crate::update(&path, &crate::Update::default()).unwrap();
+        assert!(length() > FILE_BLOCK_SIZE);
+        let packed = crate::Update {
+            level: Some(6),
+            ..crate::Update::default()
+        };
+        crate::update(&path, &packed).unwrap();
+        assert!(length() < FILE_BLOCK_SIZE);
+        assert_eq!(
+            crate::Reader::open_path(&path).unwrap().read_file("big.bin").unwrap(),
+            vec![7; FILE_BLOCK_SIZE + 10]
+        );
+
+        one_stored_file(&path, settings, |writer| writer.stored.contents[0].sha256 = "0".repeat(64));
+        let bytes = std::fs::read(&path).unwrap();
+        let error = crate::update(&path, &crate::Update::default()).expect_err("a damaged file was written again");
+        assert!(matches!(&error, Error::Format(text) if text.contains("SHA-256")), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_file(&path).unwrap();
+    }
 
     /// `chunk_bytes` counts text by its UTF-16 units, as the JavaScript and .NET writers count it, so that the three
     /// end chunks at the same rows: these 100 rows make 9 chunks in the JavaScript writer (`chunkBytes: 1000`), where

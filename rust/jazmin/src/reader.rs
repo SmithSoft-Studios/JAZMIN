@@ -15,13 +15,13 @@ use crate::catalog::{
 use crate::columnar::decode_columnar;
 use crate::crypto;
 use crate::error::{bad, Error, Result};
-use crate::files::{self, Content, EmbeddedFile, FileIndex, SavedShape};
+use crate::files::{self, Block, Content, EmbeddedFile, FileIndex, SavedShape};
 use crate::filter::{bound, Bounds, Filter, Key, Narrow};
 use crate::index::{decode_postings, intersect, search_trigrams, SortedIndex};
 use crate::json::Json;
 use crate::keys::{self, AccessKeys, FileKeys, Group, Keys, Scope};
 use crate::locks::{self, LockInfo, MaskedColumn, MaskedGroup, Masks, OwnerDirectory};
-use crate::section::{decode_section, payload_length, Seal, ENVELOPE_SIZE};
+use crate::section::{decode_section, open_section, payload_length, Seal, ENVELOPE_SIZE};
 use crate::shape::ShapeOptions;
 use crate::source::{FileSource, Source};
 use crate::value::{Column, Type, Value};
@@ -303,7 +303,7 @@ impl Inner {
 
     /// Block `b` of a content: the section `file/<id>/<b>`, opened with the content's key and, in an
     /// access-controlled file, checked against the digest its directory gives.
-    fn file_block(&self, content: &Content, content_key: Option<&[u8]>, b: usize) -> Result<Vec<u8>> {
+    fn file_block(&self, content: &Content, content_key: Option<&[u8]>, b: usize) -> Result<Block> {
         let r = content.blocks[b];
         let id = format!("file/{}/{b}", content.id);
         let section = self.stored(r, &id)?;
@@ -316,9 +316,15 @@ impl Inner {
             (Some(_), None) => return Err(bad(format!("Embedded content {} has no key in an encrypted file", content.id))),
         };
         let seal = key.as_ref().map(|key| Seal { key, file_id: &self.file_id });
-        let block = decode_section(&section, &id, seal)?;
+        let opened = open_section(&section, &id, seal)?;
+        let unpacked = opened.unpacked(&id)?;
+        let block = Block {
+            codec: opened.codec,
+            stored: opened.body.into_owned(),
+            unpacked,
+        };
         let expected = content.block_size.min(content.size - b as u64 * content.block_size);
-        if block.len() as u64 != expected {
+        if block.bytes().len() as u64 != expected {
             return Err(bad(format!("Section '{id}' has the wrong length for its embedded file")));
         }
         Ok(block)
@@ -661,6 +667,71 @@ impl Reader {
         }))
     }
 
+    /// The stored files and saved shapes as a rewrite keeps them (spec 11.1): of a file that is not shared, or of a
+    /// shared one opened with its owner key, whose owner directory (`owner`) names the file groups. A file behind a
+    /// lock is refused: the core does not write locks again yet.
+    pub(crate) fn kept_files(&self, owner: Option<&Json>) -> Result<files::KeptFiles> {
+        let inner = &self.inner;
+        let mut kept = files::KeptFiles::default();
+        let Some(member) = &inner.header.files else { return Ok(kept) };
+        // Every directory read and checked, and every path with its content.
+        let index = inner.file_index()?;
+        if let Some((path, _)) = index.entries.iter().find(|(_, entry)| index.contents[&entry.content].lock.is_some()) {
+            return Err(Error::Unsupported(format!(
+                "File '{path}' is behind a lock: the core does not carry locks over in an update yet"
+            )));
+        }
+        // A shared file's directories are listed by their groups' ids, which the owner makes from the names again.
+        let mut names = std::collections::HashMap::new();
+        if let (Some(owner), Some(keys)) = (owner, inner.access_keys()) {
+            for name in owner.get("fileGroups").and_then(Json::as_array).unwrap_or_default() {
+                let name = name.as_str().ok_or_else(|| bad("The owner directory's file groups are malformed"))?;
+                if let Some(id) = keys.partition_id(name) {
+                    names.insert(keys::base64_text(&id), name);
+                }
+            }
+        }
+        for (group, r) in &member.directories {
+            // Without its name a group's files could not be given to the same keys again.
+            let name = match inner.shared {
+                None => None,
+                Some(_) => Some(
+                    *names
+                        .get(group)
+                        .ok_or_else(|| bad("The owner directory does not name a file group of the file"))?,
+                ),
+            };
+            let mut directory = inner.section(*r, &inner.directory_id(group), Scope::Files(group))?;
+            let added = kept.add(&directory, name);
+            // It holds the contents' keys.
+            directory.fill(0);
+            std::hint::black_box(&directory);
+            added?;
+        }
+        Ok(kept)
+    }
+
+    /// Gives the bytes of stored content `id` to `each`, a block at a time, and checks them against its SHA-256.
+    pub(crate) fn each_file_block(&self, id: u64, mut each: impl FnMut(files::Block) -> Result<()>) -> Result<()> {
+        let content = &self.inner.file_index()?.contents[&id];
+        let mut hash = crypto::Sha256::new();
+        for b in 0..content.blocks.len() {
+            let block = self.inner.file_block(content, content.key.as_deref(), b)?;
+            hash.update(block.bytes());
+            each(block)?;
+        }
+        if files::hex(&hash.finish()) != content.sha256 {
+            return Err(bad(format!("Embedded content {id} does not match its SHA-256")));
+        }
+        Ok(())
+    }
+
+    /// The size, the SHA-256 (hex) and the block size of stored content `id`, as its directory gives them.
+    pub(crate) fn file_content_facts(&self, id: u64) -> Result<(u64, &str, u64)> {
+        let content = &self.inner.file_index()?.contents[&id];
+        Ok((content.size, &content.sha256, content.block_size))
+    }
+
     /// In a shared file opened with an access key, what it sends back with (spec 7.8, 7.9.1); `None` with the
     /// owner key and in a file that is not shared.
     pub(crate) fn sender(&self) -> Option<&Sender> {
@@ -875,7 +946,7 @@ impl Reader {
         let (content, key) = self.inner.file_content(path)?;
         let mut bytes = Vec::new();
         for b in 0..content.blocks.len() {
-            bytes.extend_from_slice(&self.inner.file_block(content, key.as_deref(), b)?);
+            bytes.extend_from_slice(self.inner.file_block(content, key.as_deref(), b)?.bytes());
         }
         if files::hex(&crypto::sha256(&[&bytes])) != content.sha256 {
             return Err(bad(format!("File '{path}' does not match its SHA-256")));
@@ -898,8 +969,8 @@ impl Reader {
         while b.saturating_mul(size) < stop {
             let block = self.inner.file_block(content, key.as_deref(), b as usize)?;
             let from = start.saturating_sub(b * size) as usize;
-            let to = (stop - b * size).min(block.len() as u64) as usize;
-            bytes.extend_from_slice(&block[from..to]);
+            let to = (stop - b * size).min(block.bytes().len() as u64) as usize;
+            bytes.extend_from_slice(&block.bytes()[from..to]);
             b += 1;
         }
         Ok(bytes)
@@ -3004,6 +3075,59 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An update writes each file directory again as it was: the same groups with the same files, actions, pages and
+    /// shapes, the same bytes stored once, and the settings under the name the grants' limits ask for.
+    #[test]
+    fn an_update_writes_the_file_directories_as_they_were() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures");
+        let keys = Json::parse(&std::fs::read_to_string(fixtures.join("keys.json")).unwrap()).unwrap();
+        let key = keys.get("key").and_then(Json::as_str).unwrap();
+        for (n, name) in [
+            "updates/js-document-access.jzm",
+            "js-shapes-access.jzm",
+            "js-files-key.jzm",
+            "js-shapes-key.jzm",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let path = std::env::temp_dir().join(format!("jazmin-directories-{}-{n}.jzm", std::process::id()));
+            std::fs::copy(fixtures.join(name), &path).unwrap();
+            let told = || {
+                let reader = Reader::open_path_with(&path, &OpenOptions::key(key)).unwrap();
+                let owner = reader.owner_append().unwrap().and_then(|owner| owner.directory);
+                let mut kept = reader.kept_files(owner.as_ref()).unwrap();
+                kept.files.sort_by(|a, b| a.path.cmp(&b.path));
+                kept.shapes.sort_by(|a, b| a.name.cmp(&b.name));
+                for file in &mut kept.files {
+                    file.content = 0; // its number may be another
+                    file.groups.sort_by(|a, b| a.group.cmp(&b.group));
+                }
+                for shape in &mut kept.shapes {
+                    shape.groups.sort();
+                }
+                if reader.is_shared() && !kept.files.is_empty() {
+                    let nameless = reader.kept_files(Some(&Json::Object(Vec::new())));
+                    assert!(matches!(nameless, Err(Error::Format(text)) if text.contains("does not name a file group")));
+                }
+                let package = &reader.inner.header.files.as_ref().unwrap().package;
+                let by_key = package.contains("\"editByKey\"");
+                (format!("{kept:?}"), reader.inner.file_index().unwrap().contents.len(), by_key)
+            };
+            let before = told();
+            if n == 0 {
+                assert!(before.0.contains("Board pack") && before.2, "the fixture has a group's page and limits");
+            }
+            let update = crate::Update {
+                key: Some(key.to_owned()),
+                ..crate::Update::default()
+            };
+            crate::update(&path, &update).unwrap();
+            assert_eq!(told(), before, "{name}");
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
 
     fn fixture(name: &str) -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)

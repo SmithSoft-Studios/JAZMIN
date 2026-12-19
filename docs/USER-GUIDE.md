@@ -6536,7 +6536,8 @@ done = jazmin.update("people.jzm",
   key that has one **replaces it whole**: `rows` or `columns` left out mean every one. Only its `edit` limit is kept
   unless you give one (`{}` for no limit). Keys not named keep their grants, an online key its unlock token; a grant
   that has expired is dropped. A revoked key opens nothing of the new version, but still opens an old copy.
-- Not yet: files with stored files, document settings, saved shapes, locks or masked columns, and changes to tables,
+- Stored files, the document's settings and saved shapes stay as they are, for the keys that saw them.
+- Not yet: files with locks or masked columns, and changes to tables,
   indexes or the sort order. Use the JavaScript or .NET library for those.
 
 ### 27.9 Appending to a file
@@ -6586,8 +6587,8 @@ done = jazmin.apply_changes("claims.jzm", change)
   (`key_id=` names it when the service that received the file knows it), and its changes are refused outside its
   partitions, column groups and limit, as section 19.5 says. A grant that expires takes a change file written and
   received (`received_at=`, a `datetime` with a time zone; now when not given) at or before it expires.
-- Not yet: in a sorted table, changes to rows that do not sort at its end. Use the JavaScript or .NET library for
-  those.
+- In a sorted table, changes to rows that do not sort at its end write the file again (section 27.8), so not yet in a
+  file with locks or masked columns.
 
 ### 27.11 Good to know
 

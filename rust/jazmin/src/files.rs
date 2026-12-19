@@ -51,39 +51,33 @@ pub(crate) fn text_order(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// A directory's saved shapes: its well-formed entries. A reader ignores the others (spec 6.8).
 fn directory_shapes(directory: &Json) -> Vec<SavedShape> {
-    let Some(entries) = directory.get("shapes").and_then(Json::as_array) else {
-        return Vec::new();
-    };
-    let mut shapes = Vec::new();
-    for entry in entries {
-        let text_or_absent = |name: &str| entry.get(name).is_none_or(|value| value.as_str().is_some());
-        let (Some(name), Some(shape)) = (entry.get("name").and_then(Json::as_str), entry.get("shape")) else {
-            continue;
-        };
-        let groups = entry.get("groups");
-        let well_formed = entry.as_object().is_some()
-            && !name.is_empty()
-            && shape.as_object().is_some()
-            && text_or_absent("description")
-            && text_or_absent("table")
-            && entry.get("default").is_none_or(|value| value.as_bool().is_some())
-            && groups.is_none_or(|g| g.as_array().is_some_and(|g| g.iter().all(|name| name.as_str().is_some())));
-        if !well_formed {
-            continue;
-        }
-        shapes.push(SavedShape {
-            name: name.to_owned(),
-            description: entry
-                .get("description")
-                .and_then(Json::as_str)
-                .filter(|text| !text.is_empty())
-                .map(str::to_owned),
-            default: entry.get("default").and_then(Json::as_bool).unwrap_or(false),
-            table: entry.get("table").and_then(Json::as_str).map(str::to_owned),
-            shape: shape.clone(),
-        });
-    }
-    shapes
+    let entries = directory.get("shapes").and_then(Json::as_array).unwrap_or_default();
+    entries.iter().filter_map(saved_shape).collect()
+}
+
+/// A saved shape as a directory lists it; `None` when it is not well formed.
+fn saved_shape(entry: &Json) -> Option<SavedShape> {
+    let text_or_absent = |name: &str| entry.get(name).is_none_or(|value| value.as_str().is_some());
+    let (name, shape) = (entry.get("name").and_then(Json::as_str)?, entry.get("shape")?);
+    let groups = entry.get("groups");
+    let well_formed = entry.as_object().is_some()
+        && !name.is_empty()
+        && shape.as_object().is_some()
+        && text_or_absent("description")
+        && text_or_absent("table")
+        && entry.get("default").is_none_or(|value| value.as_bool().is_some())
+        && groups.is_none_or(|g| g.as_array().is_some_and(|g| g.iter().all(|name| name.as_str().is_some())));
+    well_formed.then(|| SavedShape {
+        name: name.to_owned(),
+        description: entry
+            .get("description")
+            .and_then(Json::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned),
+        default: entry.get("default").and_then(Json::as_bool).unwrap_or(false),
+        table: entry.get("table").and_then(Json::as_str).map(str::to_owned),
+        shape: shape.clone(),
+    })
 }
 
 /// The actions that are `true` or `false`, in the order a reader gives them; `pdf` follows.
@@ -270,6 +264,117 @@ pub(crate) fn decode_directory(raw: &[u8]) -> Result<Directory> {
     })
 }
 
+/// A block of a stored content, read: its bytes, and as it was stored.
+pub(crate) struct Block {
+    /// The codec of `stored` (spec 4.3): 0 when it is the bytes themselves.
+    pub codec: u8,
+    pub stored: Vec<u8>,
+    /// The bytes, when `stored` is them compressed.
+    pub unpacked: Option<Vec<u8>>,
+}
+
+impl Block {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.unpacked.as_deref().unwrap_or(&self.stored)
+    }
+
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.unpacked.unwrap_or(self.stored)
+    }
+}
+
+/// What one file group's directory says of a file, when the file is written again (spec 11.1).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct InGroup {
+    pub group: String,
+    pub actions: Vec<(String, Json)>,
+    /// The file is a page of the document that only this group's keys know of (spec 6.8), as the directory has it.
+    pub page: Option<Json>,
+}
+
+/// A stored file to be written again: what each group that sees it is told of it.
+#[derive(Debug)]
+pub(crate) struct KeptFile {
+    pub path: String,
+    pub media_type: String,
+    pub content: u64,
+    pub groups: Vec<InGroup>,
+}
+
+/// The stored files and saved shapes of a file, to be written again as its directories have them.
+#[derive(Debug, Default)]
+pub(crate) struct KeptFiles {
+    pub files: Vec<KeptFile>,
+    pub shapes: Vec<crate::writer::SaveShape>,
+}
+
+impl KeptFiles {
+    /// Adds a directory that [`decode_directory`] has checked. `group` is the name of the file group whose directory
+    /// it is; `None` for the one directory of a file that is not shared, which names the groups of each entry.
+    pub(crate) fn add(&mut self, raw: &[u8], group: Option<&str>) -> Result<()> {
+        let directory = std::str::from_utf8(raw)
+            .ok()
+            .and_then(Json::parse_unique)
+            .ok_or_else(|| bad("An embedded-file directory is not valid JSON, or repeats a name in one object"))?;
+        let groups_of = |entry: &Json| -> Vec<String> {
+            if let Some(group) = group {
+                return vec![group.to_owned()];
+            }
+            let named = entry.get("groups").and_then(Json::as_array).unwrap_or_default();
+            let named: Vec<String> = named.iter().filter_map(Json::as_str).map(str::to_owned).collect();
+            if named.is_empty() {
+                vec!["*".to_owned()]
+            } else {
+                named
+            }
+        };
+        let mut known: std::collections::HashMap<String, usize> = self.files.iter().enumerate().map(|(at, file)| (file.path.clone(), at)).collect();
+        for entry in directory.get("files").and_then(Json::as_array).unwrap_or_default() {
+            let text = |name: &str| entry.get(name).and_then(Json::as_str).map(str::to_owned);
+            let (Some(path), Some(media_type), Some(content)) = (text("path"), text("type"), entry.get("content").and_then(Json::as_count)) else {
+                return Err(bad("An embedded-file directory is malformed"));
+            };
+            let actions = read_actions(entry.get("actions"));
+            let at = *known.entry(path.clone()).or_insert_with(|| {
+                self.files.push(KeptFile {
+                    path,
+                    media_type,
+                    content,
+                    groups: Vec::new(),
+                });
+                self.files.len() - 1
+            });
+            let file = &mut self.files[at];
+            for name in groups_of(entry) {
+                if !file.groups.iter().any(|known| known.group == name) {
+                    file.groups.push(InGroup {
+                        group: name,
+                        actions: actions.clone(),
+                        // Only a shared file's directories say which pages their keys know of.
+                        page: group.and_then(|_| entry.get("page").cloned()),
+                    });
+                }
+            }
+        }
+        for entry in directory.get("shapes").and_then(Json::as_array).unwrap_or_default() {
+            let Some(shape) = saved_shape(entry) else { continue };
+            let groups = groups_of(entry);
+            match self.shapes.iter_mut().find(|known| known.name == shape.name) {
+                Some(known) => known.groups.extend(groups),
+                None => self.shapes.push(crate::writer::SaveShape {
+                    name: shape.name,
+                    shape: shape.shape,
+                    description: shape.description,
+                    default: shape.default,
+                    table: shape.table,
+                    groups,
+                }),
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The embedded files of an open file that its key sees: the directories the key opens, joined (spec 6.8).
 #[derive(Debug, Default)]
 pub(crate) struct FileIndex {
@@ -352,6 +457,31 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The groups of a file and of a shape: those its entry names in a file that is not shared, and in a shared file
+    /// each group whose directory lists it.
+    #[test]
+    fn what_is_written_again_keeps_its_groups() {
+        let directory = |groups: &str| {
+            format!(r#"{{"files":[{{"path":"a","type":"t","content":0{groups}}}],"contents":[],"shapes":[{{"name":"s","shape":{{}}{groups}}}]}}"#)
+        };
+        let groups = |kept: &KeptFiles| {
+            let of_file: Vec<String> = kept.files[0].groups.iter().map(|known| known.group.clone()).collect();
+            assert_eq!((kept.files.len(), kept.shapes.len()), (1, 1));
+            assert_eq!(of_file, kept.shapes[0].groups);
+            of_file
+        };
+        let mut one = KeptFiles::default();
+        one.add(directory(r#","groups":["A","B"]"#).as_bytes(), None).unwrap();
+        assert_eq!(groups(&one), ["A", "B"]);
+        let mut everyone = KeptFiles::default();
+        everyone.add(directory("").as_bytes(), None).unwrap();
+        assert_eq!(groups(&everyone), ["*"]);
+        let mut shared = KeptFiles::default();
+        shared.add(directory("").as_bytes(), Some("A")).unwrap();
+        shared.add(directory("").as_bytes(), Some("B")).unwrap();
+        assert_eq!(groups(&shared), ["A", "B"]);
+    }
 
     const ONE: &str = r#"{"files":[{"path":"a.txt","type":"text/plain","content":0}],"contents":[{"id":0,"size":5,"sha256":"00","blockSize":4,"blocks":[{"offset":64,"length":20},{"offset":84,"length":17,"digest":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}]}]}"#;
 

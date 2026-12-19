@@ -450,13 +450,7 @@ fn what_cannot_be_updated_is_refused_and_the_file_stays() {
         Some(Json::String(text)) => text.clone(),
         _ => panic!(),
     };
-    for (name, said) in [
-        ("js-locks-access.jzm", "file-locks"),
-        ("js-masks-access.jzm", "file-locks"),
-        ("js-files-access.jzm", "stored files"),
-        ("js-files-key.jzm", "stored files"),
-        ("js-shapes-key.jzm", "saved export shapes"),
-    ] {
+    for (name, said) in [("js-locks-access.jzm", "file-locks"), ("js-masks-access.jzm", "file-locks")] {
         let path = folder.copy(name);
         let bytes = std::fs::read(&path).unwrap();
         match update(
@@ -599,17 +593,7 @@ fn what_cannot_be_updated_is_refused_and_the_file_stays() {
         update(&path, &Update { key: Some(owner.clone()), password: Some("x".into()), ..Update::default() }),
         Err(Error::Validation(message)) if message.contains("not both")
     ));
-    assert_eq!(
-        folder.names(),
-        [
-            "js-files-access.jzm",
-            "js-files-key.jzm",
-            "js-locks-access.jzm",
-            "js-masks-access.jzm",
-            "js-shapes-key.jzm",
-            "js-tables.jzm"
-        ]
-    );
+    assert_eq!(folder.names(), ["js-locks-access.jzm", "js-masks-access.jzm", "js-tables.jzm"]);
 }
 
 /// In a sorted table, rows whose sort columns `set` changes move to their new place; more than the core holds are
@@ -1033,5 +1017,173 @@ fn an_updates_keys_are_not_printed() {
     let printed = format!("{given:?}");
     for secret in [test_key("key"), test_key("bob"), test_key("sally"), "a secret".into()] {
         assert!(!printed.contains(&secret), "{printed}");
+    }
+}
+
+/// The files, settings and saved shapes a key sees, with every file's bytes.
+#[allow(clippy::type_complexity)]
+fn document(reader: &Reader) -> (Vec<(jazmin::EmbeddedFile, Vec<u8>)>, Option<Json>, Vec<jazmin::SavedShape>) {
+    let files = reader.files().unwrap();
+    (
+        files.into_iter().map(|file| (file.clone(), reader.read_file(&file.path).unwrap())).collect(),
+        reader.package().unwrap(),
+        reader.shapes().unwrap().to_vec(),
+    )
+}
+
+/// An update keeps the stored files with their bytes, types and actions, the document's settings and the saved
+/// shapes, in files of every writer: each key sees of them what it saw.
+#[test]
+fn an_update_keeps_files_settings_and_shapes() {
+    let folder = Folder::new();
+    for name in [
+        "js-files-key.jzm",
+        "dotnet-files-key.jzm",
+        "rust-files-key.jzm",
+        "browser-files-key.jzm",
+        "js-document-key.jzm",
+        "dotnet-document-key.jzm",
+        "rust-document-key.jzm",
+        "js-edit-key.jzm",
+        "dotnet-edit-key.jzm",
+        "rust-edit-key.jzm",
+        "js-shapes-key.jzm",
+        "dotnet-shapes-key.jzm",
+        "rust-shapes-key.jzm",
+        "js-files-access.jzm",
+        "dotnet-files-access.jzm",
+        "rust-files-access.jzm",
+        "js-shapes-access.jzm",
+        "dotnet-shapes-access.jzm",
+        "rust-shapes-access.jzm",
+    ] {
+        let path = folder.copy(name);
+        let keys: &[&str] = if name.contains("-access") {
+            &["key", "bob", "sally", "erin"]
+        } else {
+            &["key"]
+        };
+        let seen = |path: &Path| {
+            let of = |key: &&str| open_as(path, key, None).ok().map(|reader| (document(&reader), view(&reader)));
+            keys.iter().map(of).collect::<Vec<_>>()
+        };
+        let before = seen(&path);
+        let (files, settings, shapes) = &before[0].as_ref().unwrap().0;
+        assert!(!files.is_empty() || settings.is_some() || !shapes.is_empty(), "{name}: nothing to keep");
+
+        update(&path, &owned(Update::default())).unwrap_or_else(|error| panic!("{name}: {error}"));
+
+        open_as(&path, "key", None).unwrap().verify().unwrap_or_else(|error| panic!("{name}: {error}"));
+        for (n, (before, after)) in before.iter().zip(seen(&path)).enumerate() {
+            assert!(*before == after, "{name}: {} sees something else", keys[n]);
+        }
+    }
+}
+
+/// A document whose grants limit what keys send back keeps its settings and every limit: the same change files are
+/// taken, and the same refused, after an update as before it.
+#[test]
+fn an_update_keeps_a_document_with_limits() {
+    let folder = Folder::new();
+    for name in ["js-edit-limits.jzm", "dotnet-edit-limits.jzm", "rust-edit-limits.jzm"] {
+        let path = folder.0.join(name);
+        std::fs::copy(fixture("edit-limits").join(name), &path).unwrap();
+        let before = document(&open_as(&path, "key", None).unwrap());
+        assert!(before.1.as_ref().unwrap().get("edit").is_some(), "{name}");
+        update(&path, &owned(Update::default())).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let reader = open_as(&path, "key", None).unwrap();
+        reader.verify().unwrap();
+        assert!(reader.writer_features().iter().any(|feature| feature == "edit-limits"), "{name}");
+        assert!(document(&reader) == before, "{name}");
+        // An older library finds no settings it knows, so it lets no key send more than its limit (spec 7.9.1).
+        drop(reader);
+        update(&path, &owned(Update::default())).unwrap_or_else(|error| panic!("{name}, again: {error}"));
+    }
+}
+
+/// `spec/fixtures/updates/rust-updated-document-access.jzm`: `js-document-access.jzm` (`js/scripts/make-update-fixture.mjs`)
+/// updated by its owner: rows deleted and added, and Sally granted a second partition. Each file group's keys are told
+/// of a file what they were told before: its actions for that group, and the page only that group knows of. The
+/// JavaScript library makes the same update in its tests and compares; .NET reads it. `JAZMIN_WRITE_FIXTURES=1` writes
+/// it again.
+#[test]
+fn a_shared_document_keeps_what_each_group_is_told() {
+    let folder = Folder::new();
+    let path = folder.0.join("document.jzm");
+    std::fs::copy(fixture("updates/js-document-access.jzm"), &path).unwrap();
+    let seen = |path: &Path, key: &str| document(&open_as(path, key, None).unwrap());
+    let before: Vec<_> = ["key", "bob", "sally", "erin"].map(|key| seen(&path, key)).into();
+    update(
+        &path,
+        &owned(Update {
+            tables: vec![(
+                String::new(),
+                TableChanges {
+                    insert: vec![vec![Value::Int(61), Value::String("ZA".into()), Value::String("added".into()), Value::Int(1)]],
+                    delete: Json::parse(r#"{"id": {"lt": 4}}"#),
+                    ..TableChanges::default()
+                },
+            )],
+            grants: vec![Grant {
+                key: test_key("sally"),
+                rows: named(&["BW", "NA"]),
+                columns: named(&["*"]),
+                files: Some(named(&["B"])),
+                label: Some("Sally".into()),
+                ..Grant::default()
+            }],
+            ..Update::default()
+        }),
+    )
+    .unwrap();
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::copy(&path, fixture("updates/rust-updated-document-access.jzm")).unwrap();
+    }
+    let owner = open_as(&path, "key", None).unwrap();
+    owner.verify().unwrap();
+    for (key, before) in ["key", "bob", "sally", "erin"].iter().zip(&before) {
+        assert!(seen(&path, key) == *before, "{key}");
+    }
+    let actions = |key: &str| {
+        let (files, ..) = seen(&path, key);
+        let report = files.iter().find(|(file, _)| file.path == "report.html").unwrap();
+        report.0.actions.to_string()
+    };
+    assert_eq!(actions("bob"), r#"{"save":false}"#);
+    assert_eq!(actions("sally"), r#"{"print":false,"pdf":{"format":"A5"}}"#);
+    assert_eq!(seen_ids(&path, "sally", None).len(), 38);
+
+    // A key granted fewer columns keeps its limit, also where it names a column the key no longer sees.
+    let fewer = |files: Option<Granted>| {
+        owned(Update {
+            grants: vec![Grant {
+                key: test_key("bob"),
+                columns: named(&["*"]),
+                files,
+                ..Grant::default()
+            }],
+            ..Update::default()
+        })
+    };
+    // But not with a file group whose saved shape names a column that is hidden from the key.
+    match update(&path, &fewer(Some(named(&["A"])))) {
+        Err(Error::Validation(message)) => assert!(message.contains("'Amounts' doesn't fit access key"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    update(&path, &fewer(None)).unwrap();
+    let owner = open_as(&path, "key", None).unwrap();
+    assert!(owner.writer_features().iter().any(|feature| feature == "edit-limits"));
+    let bob = seen(&path, "bob");
+    assert!(!bob.0.iter().any(|(file, _)| file.path == "board.html"));
+    assert_eq!(bob.2.len(), 1);
+    // A limit given is checked against the document's settings.
+    let mut wider = fewer(None);
+    wider.grants[0].edit = Some(jazmin::EditLimit {
+        delete: Some(true),
+        ..jazmin::EditLimit::default()
+    });
+    match update(&path, &wider) {
+        Err(Error::Validation(message)) => assert!(message.contains("doesn't allow deleting rows"), "{message}"),
+        other => panic!("{other:?}"),
     }
 }

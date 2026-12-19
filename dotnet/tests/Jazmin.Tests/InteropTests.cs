@@ -1,5 +1,7 @@
 using Jazmin.Formats;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Jazmin.Query;
 using Jazmin.Serialization;
@@ -1231,6 +1233,27 @@ public class InteropTests
         Assert.Equal(owner.Count(JazminFilter.Eq("country", "BW")), sally.RowCount);
         Assert.Equal(1, sally.Count(JazminFilter.Eq("name", "Replaced")));
         Assert.Equal(1, sally.Count(JazminFilter.Eq("id", 501)));
+    }
+
+    /// <summary>js-document-access.jzm updated by the Rust core as its owner (rust/jazmin, tests/update.rs): each key is
+    /// told of the stored files, shapes and settings what it was told before.</summary>
+    [Fact]
+    public void ReadsTheSharedDocumentTheRustCoreUpdated()
+    {
+        string Seen(string file, string name)
+        {
+            var options = name == "key"
+                ? new JazminReadOptions { Key = JazminKey.Parse((string)Keys[name]!) }
+                : new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys[name]!) };
+            using var reader = JazminReader.Open(Path.Combine(Dir, "updates", file), options);
+            if (name == "key") Assert.Equal("signature", reader.Verify().CheckedBy);
+            var files = reader.Files.Select(f => $"{JsonSerializer.Serialize(f)} {Convert.ToHexString(SHA256.HashData(reader.ReadFile(f.Path)))}");
+            return string.Join("\n", files) + JsonSerializer.Serialize(reader.Package) + JsonSerializer.Serialize(reader.Shapes);
+        }
+        foreach (var name in new[] { "key", "bob", "sally", "erin" })
+            Assert.Equal(Seen("js-document-access.jzm", name), Seen("rust-updated-document-access.jzm", name));
+        Assert.Contains("Board pack", Seen("rust-updated-document-access.jzm", "bob"));
+        Assert.DoesNotContain("Board pack", Seen("rust-updated-document-access.jzm", "sally"));
     }
 
     /// <summary>The indexes the Rust core wrote are used, and give the rows the JavaScript writer's file gives.</summary>

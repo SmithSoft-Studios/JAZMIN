@@ -2743,7 +2743,7 @@ fn changes_of<'py>(
 /// the new version, and a copy of the old one as before.
 ///
 /// The new version is written beside the file and takes its place only when complete: if anything fails, the file
-/// is as it was. Not yet: files with stored files, document settings, saved shapes, locks or masked columns, and
+/// is as it was. Stored files, settings and saved shapes stay as they are. Not yet: files with locks or masked columns, and
 /// changes to tables, indexes or the sort order.
 #[pyfunction]
 #[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None))]
@@ -3055,8 +3055,8 @@ fn key_dict<'py>(py: Python<'py>, convert: &Convert, plain: &Column, key: Vec<(S
 /// whose submission key opens the change file (`key_id`, its access key id in hexadecimal, names it when the
 /// service that received the file knows it), and its changes are refused outside its partitions, its column groups
 /// and its limit. A grant that expires takes a change file written and received (`received_at`, a `datetime` with
-/// a time zone: now when not given) at or before it expires. Not yet: in a sorted table, changes to rows that do not
-/// sort at its end (refused: nothing is written).
+/// a time zone: now when not given) at or before it expires. In a sorted table, changes to rows that do not
+/// sort at its end write the file again.
 #[pyfunction]
 #[pyo3(signature = (file, change, *, key=None, password=None, overwrite=false, dry_run=false, key_id=None, received_at=None))]
 #[allow(clippy::too_many_arguments)]

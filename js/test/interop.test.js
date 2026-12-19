@@ -135,6 +135,39 @@ test('interop: updates/rust-updated-access.jzm is the update this library makes 
   }
 });
 
+// updates/rust-updated-document-access.jzm: js-document-access.jzm updated by the Rust core as its owner. Each key sees the
+// files, actions, pages, settings, shapes and limits that this library's own update of it gives.
+test('interop: updates/rust-updated-document-access.jzm keeps what each key is told of the files, as this library does', () => {
+  const made = path.join(dir, 'updates/rust-updated-document-access.jzm');
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-document-'));
+  try {
+    const ours = path.join(folder, 'ours.jzm');
+    fs.copyFileSync(path.join(dir, 'updates/js-document-access.jzm'), ours);
+    update(ours, {
+      key: keys.key, insert: [{ id: 61, country: 'ZA', note: 'added', amount: 1 }], delete: { id: { lt: 4 } },
+      grant: [{ key: keys.sally, label: 'Sally', rows: ['BW', 'NA'], columns: ['*'], files: ['B'] }],
+    });
+    const seen = (file, key) => {
+      const reader = open(file, { key });
+      try {
+        return {
+          rows: [...reader.rows()], files: reader.files, contents: reader.files.map((f) => reader.readFile(f.path).toString('utf8')),
+          package: reader.package, shapes: reader.shapes, edit: reader.edit, grants: reader.access.grants,
+          ...(key === keys.key ? { verified: reader.verify().checkedBy } : {}), // only the owner key checks a shared file whole
+        };
+      } finally {
+        reader.close();
+      }
+    };
+    for (const name of ['key', 'bob', 'sally', 'erin']) assert.deepEqual(seen(made, keys[name]), seen(ours, keys[name]), name);
+    const pages = (name) => seen(made, keys[name]).files.filter((f) => f.page).map((f) => f.page.title);
+    assert.deepEqual([pages('bob'), pages('sally')], [['Board pack'], []]);
+    assert.deepEqual(seen(made, keys.bob).edit.columns, ['amount']);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test('interop: rust-access.jzm, which the Rust core shared, is signed by its owner and opens with its keys only', () => {
   const full = path.join(dir, 'rust-access.jzm');
   const reader = open(full, { key: keys.key });

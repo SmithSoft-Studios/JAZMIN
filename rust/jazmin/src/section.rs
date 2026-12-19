@@ -25,6 +25,23 @@ pub(crate) struct Seal<'a> {
 ///
 /// A section that its key does not open is a key error: the wrong key or password, or a file that was changed.
 pub(crate) fn decode_section(section: &[u8], id: &str, seal: Option<Seal>) -> Result<Vec<u8>> {
+    let opened = open_section(section, id, seal)?;
+    match opened.unpacked(id)? {
+        Some(raw) => Ok(raw),
+        None => Ok(opened.body.into_owned()),
+    }
+}
+
+/// A section's payload, opened but still compressed as it was stored.
+pub(crate) struct Opened<'a> {
+    /// The envelope's codec: 0 for a payload that is not compressed.
+    pub codec: u8,
+    pub body: std::borrow::Cow<'a, [u8]>,
+    raw_length: usize,
+}
+
+/// A section with its CRC-32 checked, opened with `seal` in an encrypted file: see [`decode_section`].
+pub(crate) fn open_section<'a>(section: &'a [u8], id: &str, seal: Option<Seal>) -> Result<Opened<'a>> {
     if section.len() < ENVELOPE_SIZE {
         return Err(bad(format!("Section '{id}' is truncated")));
     }
@@ -40,7 +57,6 @@ pub(crate) fn decode_section(section: &[u8], id: &str, seal: Option<Seal>) -> Re
     if crc32(body) != u32_at(section, 12) {
         return Err(bad(format!("Section '{id}' failed its CRC-32 check")));
     }
-    let opened;
     let body = match seal {
         Some(seal) => {
             if !encrypted {
@@ -49,31 +65,38 @@ pub(crate) fn decode_section(section: &[u8], id: &str, seal: Option<Seal>) -> Re
             }
             // Spec 7.4: the file, the envelope's codec, flags and raw length, and the section's name.
             let associated = [&seal.file_id[..], &section[..8], id.as_bytes()].concat();
-            opened = crypto::open(seal.key, body, &associated)
-                .ok_or_else(|| Error::Key("Decryption failed - wrong key or password, or the file was changed".into()))?;
-            &opened[..]
+            crypto::open(seal.key, body, &associated)
+                .ok_or_else(|| Error::Key("Decryption failed - wrong key or password, or the file was changed".into()))?
+                .into()
         }
         // All the sections of a file with no key are stored as they are: the flag is damage.
         None if encrypted => return Err(bad(format!("Section '{id}' is marked as encrypted but the file is not"))),
-        None => body,
+        None => body.into(),
     };
-    let failed = || bad(format!("Section '{id}' could not be decompressed"));
-    let raw = match codec {
-        0 => body.to_vec(),
-        1 => miniz_oxide::inflate::decompress_to_vec_with_limit(body, raw_length).map_err(|_| failed())?,
-        2 => {
-            let mut out = Vec::new();
-            // One byte more than expected is enough to know that the payload is too long.
-            brotli_decompressor::Decompressor::new(body, 4096)
-                .take(raw_length as u64 + 1)
-                .read_to_end(&mut out)
-                .map_err(|_| failed())?;
-            out
+    Ok(Opened { codec, body, raw_length })
+}
+
+impl Opened<'_> {
+    /// The raw payload, its length checked; `None` when it is `body` itself, which is not compressed.
+    pub(crate) fn unpacked(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        let failed = || bad(format!("Section '{id}' could not be decompressed"));
+        let raw = match self.codec {
+            0 => None,
+            1 => Some(miniz_oxide::inflate::decompress_to_vec_with_limit(&self.body, self.raw_length).map_err(|_| failed())?),
+            2 => {
+                let mut out = Vec::new();
+                // One byte more than expected is enough to know that the payload is too long.
+                brotli_decompressor::Decompressor::new(&self.body[..], 4096)
+                    .take(self.raw_length as u64 + 1)
+                    .read_to_end(&mut out)
+                    .map_err(|_| failed())?;
+                Some(out)
+            }
+            other => return Err(bad(format!("Section '{id}': unsupported codec id {other}"))),
+        };
+        if raw.as_ref().map_or(self.body.len(), Vec::len) != self.raw_length {
+            return Err(bad(format!("Section '{id}' has the wrong decompressed length")));
         }
-        other => return Err(bad(format!("Section '{id}': unsupported codec id {other}"))),
-    };
-    if raw.len() != raw_length {
-        return Err(bad(format!("Section '{id}' has the wrong decompressed length")));
+        Ok(raw)
     }
-    Ok(raw)
 }

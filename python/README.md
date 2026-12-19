@@ -460,8 +460,14 @@ done = jazmin.update(
   key that has one **replaces it whole**: `rows` or `columns` left out mean every one. Only its `edit` limit is kept
   unless you give one (`{}` for no limit). Keys not named keep their grants, an online key its unlock token; a grant
   that has expired is dropped. A revoked key opens nothing of the new version, but still opens an old copy.
-- Not yet: files with stored files, document settings, saved shapes, locks or masked columns (each refused, with the
-  file left as it was: TASKS H-48), and changes to tables, indexes or the sort order.
+- Stored files, the document's settings and saved shapes stay as they are, for the keys that saw them. Stored files
+  are copied a block at a time and stay compressed as they are unless you give `codec` or `level`.
+- Not yet: files with locks or masked columns (refused, with the file left as it was: TASKS H-48), files added or
+  removed, and changes to settings, shapes, tables, indexes or the sort order.
+
+Measured with one stored file of 100 MB (1,000 rows, a key, 9 rows deleted, six runs each in Docker on one machine): 541
+to 574 ms for text and 478 to 516 ms for random bytes, with 3.1 to 3.4 MB of memory above the start; the JavaScript
+library, the same files: 1.6 s and 1.7 to 1.8 s, with 86 to 103 MB.
 
 Measured (in Docker on one machine, five runs, a new process each): 200,000 rows of 9 columns, with the rows of NA
 deleted, a column set in 20,000 rows, 1,000 rows upserted and 1,000 inserted, all made in Python: 413 to 424 ms, with
@@ -537,8 +543,8 @@ done = jazmin.apply_changes("claims.jzm", change)
   groups, or allows adding or deleting where the document doesn't, is refused (`JazminValidationError`). The file
   then keeps the document's settings as `editByKey` (`Reader.package` gives them as `edit`) and names the writer
   feature `edit-limits`.
-- Not yet: in a sorted table, changes to rows that do not sort at its end (refused, with nothing written: TASKS
-  H-50).
+- In a sorted table, changes to rows that do not sort at its end write the file again, as `jazmin.update` does: a file
+  with locks or masked columns then refuses them, with nothing written (TASKS H-48).
 
 Measured (in Docker on one machine, the package copied into the container, a new process each, five runs): a
 document of 200,000 rows with a sorted index on its key, 1,000 rows updated, 100 added and 100 deleted. The change
