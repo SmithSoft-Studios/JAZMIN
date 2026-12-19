@@ -308,6 +308,7 @@ def append(
     level: Optional[int] = None,
     chunk_rows: Optional[int] = None,
     chunk_bytes: Optional[int] = None,
+    columns: Optional[Iterable[_Column]] = None,
 ) -> _Appended:
     """Appends to a table of a file without writing the file again (spec 11.2), and gives what was done:
     `row_count`, `inserted`, `updated`, `deleted`, `append_count`, `deleted_row_count` and `expired_grants_removed`.
@@ -321,7 +322,10 @@ def append(
     `<file>.lock` is held while it works: another writer at work makes it fail. If anything fails, the file is as
     it was. A file shared with access keys takes appends from its owner key only. Rows of a new
     partition open for the keys that are granted it, grants that have expired are left out, and the masks' own
-    rules mask the new rows. Not yet: new columns."""
+    rules mask the new rows.
+
+    `columns` gives lists and objects new fields (spec 5.4): the whole definition of each, as `write` takes it, with
+    the new fields at the end of its objects; they must allow null, which the rows written before have in them."""
 
 class _Changes(TypedDict, total=False):
     update: Iterable[dict[str, Any]]

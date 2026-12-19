@@ -2671,7 +2671,7 @@ impl Writer {
 fn changes_of<'py>(
     py: Python<'py>,
     values: &Values,
-    table: &Table,
+    columns: &[Column],
     insert: Option<&Bound<'py, PyAny>>,
     upsert: Option<&Bound<'py, PyAny>>,
     key_columns: Option<&Bound<'py, PyAny>>,
@@ -2680,7 +2680,6 @@ fn changes_of<'py>(
     set_where: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<core::TableChanges> {
     let given = |value: Option<&Bound<'py, PyAny>>| value.filter(|value| !value.is_none()).cloned();
-    let columns = table.columns();
     let names: Vec<Py<PyString>> = columns.iter().map(|column| PyString::new(py, &column.name).unbind()).collect();
     let rows = |value: Option<&Bound<'py, PyAny>>, what: &str| match given(value) {
         Some(rows) => values.rows(py, columns, &names, &rows, what),
@@ -2799,7 +2798,7 @@ fn update<'py>(
     if top.iter().any(|given| given.is_some_and(|given| !given.is_none())) {
         changes.push((
             first.name().to_owned(),
-            changes_of(py, &values, first, insert, upsert, key_columns, delete, set, r#where)?,
+            changes_of(py, &values, first.columns(), insert, upsert, key_columns, delete, set, r#where)?,
         ));
     }
     let mut named = Vec::new();
@@ -2836,7 +2835,7 @@ fn update<'py>(
             let table_changes = changes_of(
                 py,
                 &values,
-                table,
+                table.columns(),
                 insert.as_ref(),
                 upsert.as_ref(),
                 key_columns.as_ref(),
@@ -2892,9 +2891,10 @@ fn update<'py>(
 /// `<file>.lock` is held while it works: another writer at work makes it fail. If anything fails, the file is as
 /// it was. A file shared with access keys takes appends from its owner key only. Rows of a new partition open
 /// for the keys that are granted it, grants that have expired are left out, and the masks' own rules mask the new rows.
-/// Not yet: new columns.
+/// `columns` gives lists and objects new fields (spec 5.4): the whole definition of each, as `write` takes it, with
+/// the new fields at the end of its objects; they must allow null, which the rows written before have in them.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, columns=None))]
 #[allow(clippy::too_many_arguments)]
 fn append<'py>(
     py: Python<'py>,
@@ -2911,6 +2911,7 @@ fn append<'py>(
     level: Option<u8>,
     chunk_rows: Option<usize>,
     chunk_bytes: Option<usize>,
+    columns: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let path: PathBuf = file
         .extract()
@@ -2926,12 +2927,22 @@ fn append<'py>(
         Some(_) => return Err(PyTypeError::new_err("metadata is a dict of members, merged into the file's")),
         None => None,
     };
+    let columns = match columns.filter(|columns| !columns.is_none()) {
+        Some(columns) => columns_of(columns)?,
+        None => Default::default(),
+    };
+    if let Some(mask) = columns.1.first() {
+        return Err(invalid(format!("Column '{}': an append gives no column a mask", mask.column)));
+    }
+    let columns = columns.0;
     // The lock is taken and the file opened once; the rows are turned into values with its columns in between.
     let opened = py.detach(|| core::Appending::open(&path, key.as_deref(), password.as_deref())).map_err(raise)?;
     let values = Values::new(py)?;
     let changes = {
         let chosen = opened.reader().table(table.as_deref()).map_err(raise)?;
-        changes_of(py, &values, &chosen, insert, upsert, key_columns, delete, None, None)?
+        // The rows have the fields the append gives the columns.
+        let grown = core::grown_columns(chosen.columns(), &columns).map_err(raise)?;
+        changes_of(py, &values, &grown, insert, upsert, key_columns, delete, None, None)?
     };
     let given = core::Append {
         table,
@@ -2939,6 +2950,7 @@ fn append<'py>(
         upsert: changes.upsert,
         key_columns: changes.key_columns,
         delete: changes.delete,
+        columns,
         metadata,
         codec,
         level,
