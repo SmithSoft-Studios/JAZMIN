@@ -4,7 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use jazmin::{update, Column, Error, Json, OpenOptions, Query, Reader, TableChanges, Type, Update, Updated, Updating, Value, WriteOptions, Writer};
+use jazmin::{
+    update, Access, AccessState, Column, Error, Grant, Granted, Json, OpenOptions, Query, Reader, TableChanges, Type, Update, Updated, Updating, Value,
+    WriteOptions, Writer,
+};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)
@@ -448,7 +451,9 @@ fn what_cannot_be_updated_is_refused_and_the_file_stays() {
         _ => panic!(),
     };
     for (name, said) in [
-        ("js-access.jzm", "shared with access keys"),
+        ("js-locks-access.jzm", "file-locks"),
+        ("js-masks-access.jzm", "file-locks"),
+        ("js-files-access.jzm", "stored files"),
         ("js-files-key.jzm", "stored files"),
         ("js-shapes-key.jzm", "saved export shapes"),
     ] {
@@ -594,7 +599,17 @@ fn what_cannot_be_updated_is_refused_and_the_file_stays() {
         update(&path, &Update { key: Some(owner.clone()), password: Some("x".into()), ..Update::default() }),
         Err(Error::Validation(message)) if message.contains("not both")
     ));
-    assert_eq!(folder.names(), ["js-access.jzm", "js-files-key.jzm", "js-shapes-key.jzm", "js-tables.jzm"]);
+    assert_eq!(
+        folder.names(),
+        [
+            "js-files-access.jzm",
+            "js-files-key.jzm",
+            "js-locks-access.jzm",
+            "js-masks-access.jzm",
+            "js-shapes-key.jzm",
+            "js-tables.jzm"
+        ]
+    );
 }
 
 /// In a sorted table, rows whose sort columns `set` changes move to their new place; more than the core holds are
@@ -665,4 +680,358 @@ fn rows_set_in_a_sorted_table_move_to_their_place() {
         ]
     );
     assert_eq!(int(&after[0][0]), 3);
+}
+
+// Files shared with access keys (spec 7.6, 11.1).
+
+/// A made-up key of `spec/fixtures/keys.json`.
+fn test_key(name: &str) -> String {
+    let keys = Json::parse(&std::fs::read_to_string(fixture("keys.json")).unwrap()).unwrap();
+    match member(&keys, name) {
+        Some(Json::String(text)) => text.clone(),
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+/// Carol's unlock token of a fixture, from `spec/conformance/unlock-tokens.json`.
+fn carol_token(file: &str) -> Option<String> {
+    let tokens = Json::parse(&std::fs::read_to_string(fixture("../conformance/unlock-tokens.json")).unwrap()).unwrap();
+    match member(&tokens, file).and_then(|of| member(of, "carol")) {
+        Some(Json::String(token)) => Some(token.clone()),
+        _ => None,
+    }
+}
+
+/// Opens a file with a key of `keys.json`, keeping no record of its use.
+fn open_as(path: &Path, name: &str, token: Option<&str>) -> Result<Reader, Error> {
+    let options = OpenOptions {
+        access_state: AccessState::Off,
+        unlock_token: token.map(str::to_owned),
+        ..OpenOptions::key(test_key(name))
+    };
+    Reader::open_path_with(path, &options)
+}
+
+/// What a key reads of every table: its name, the columns the key sees, and its rows, in order.
+fn view(reader: &Reader) -> Vec<(String, Vec<String>, Vec<Vec<Value>>)> {
+    reader
+        .tables()
+        .into_iter()
+        .map(|name| {
+            let table = reader.table(Some(name)).unwrap();
+            let columns = table.columns().iter().map(|column| column.name.clone()).collect();
+            (name.to_owned(), columns, table.rows(&Query::default()).unwrap().rows)
+        })
+        .collect()
+}
+
+fn seen_ids(path: &Path, name: &str, token: Option<&str>) -> Vec<i64> {
+    let mut ids: Vec<i64> = view(&open_as(path, name, token).unwrap())[0].2.iter().map(|row| int(&row[0])).collect();
+    ids.sort_unstable();
+    ids
+}
+
+fn named(names: &[&str]) -> Granted {
+    Granted::Named(names.iter().map(|name| (*name).to_owned()).collect())
+}
+
+fn owned(update: Update) -> Update {
+    Update {
+        key: Some(test_key("key")),
+        ..update
+    }
+}
+
+/// An update with no grants given keeps every grant as it was, in files of every writer: each key sees the rows and
+/// columns it saw, an online key with the token it had, and the new version has an id and a salt of its own.
+#[test]
+fn a_shared_file_keeps_its_grants() {
+    let folder = Folder::new();
+    for name in [
+        "js-access.jzm",
+        "dotnet-access.jzm",
+        "rust-access.jzm",
+        "js-tables-access.jzm",
+        "dotnet-tables-access.jzm",
+        "js-many-partitions-access.jzm",
+        "dotnet-many-partitions-access.jzm",
+        "js-appended-access.jzm",
+        "dotnet-appended-access.jzm",
+        "rust-appended-access.jzm",
+        "js-regrouped-access.jzm",
+    ] {
+        let path = folder.copy(name);
+        let token = carol_token(name);
+        let many = name.contains("many-partitions");
+        let keys: &[&str] = if many { &["key", "bob", "sally"] } else { &["key", "bob", "sally", "erin"] };
+        let views = |path: &Path| keys.iter().map(|key| view(&open_as(path, key, None).unwrap())).collect::<Vec<_>>();
+        let online = |path: &Path| token.as_ref().map(|token| view(&open_as(path, "carol", Some(token)).unwrap()));
+        let (before, before_online) = (views(&path), online(&path));
+        let bytes = std::fs::read(&path).unwrap();
+        let indexes = open_as(&path, "key", None).unwrap().table(None).unwrap().indexes();
+
+        update(&path, &owned(Update::default())).unwrap_or_else(|error| panic!("{name}: {error}"));
+
+        let owner = open_as(&path, "key", None).unwrap();
+        owner.verify().unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(owner.table(None).unwrap().indexes(), indexes, "{name}");
+        assert!(views(&path) == before, "{name}: a key sees something else");
+        assert!(online(&path) == before_online, "{name}: the online key sees something else");
+        if !many {
+            match open_as(&path, "carol", None) {
+                Err(Error::UnlockRequired(_)) => {}
+                other => panic!("{name}: an online key opened without its token: {:?}", other.map(|_| ()).err()),
+            }
+        }
+        let after = std::fs::read(&path).unwrap();
+        assert_ne!(after[8..24], bytes[8..24], "{name}: a new version has a new id");
+        assert_ne!(after[24..56], bytes[24..56], "{name}: a new version has a new salt");
+    }
+}
+
+/// `spec/fixtures/updates/rust-updated-access.jzm`: `js-access.jzm` updated by its owner. Bob is revoked, Sally is granted
+/// fewer rows, Carol and Erin keep their grants; rows are changed, deleted, and added, one in a partition that is new.
+/// The JavaScript and .NET libraries read it in their own tests, and JavaScript makes the same update itself.
+/// `JAZMIN_WRITE_FIXTURES=1` writes it again.
+#[test]
+fn the_owner_updates_rows_and_grants_of_a_shared_file() {
+    let folder = Folder::new();
+    let path = folder.copy("js-access.jzm");
+    let columns = open_as(&path, "key", None).unwrap().table(None).unwrap().columns().to_vec();
+    let row = |id: i64, name: &str, country: &str| {
+        let mut row = vec![Value::Null; columns.len()];
+        row[0] = Value::Int(id);
+        for (column, value) in [("name", name), ("country", country)] {
+            row[columns.iter().position(|c| c.name == column).unwrap()] = Value::String(value.into());
+        }
+        row
+    };
+    let bytes = std::fs::read(&path).unwrap();
+    let before = seen_ids(&path, "key", None);
+    let done = update(
+        &path,
+        &owned(Update {
+            tables: vec![(
+                String::new(),
+                TableChanges {
+                    insert: vec![row(501, "Added", "BW"), row(502, "Elsewhere", "XX")],
+                    upsert: vec![row(100, "Replaced", "BW")],
+                    key_columns: vec!["id".into()],
+                    delete: Json::parse(r#"{"id": {"lt": 10}}"#),
+                    ..TableChanges::default()
+                },
+            )],
+            metadata: Json::parse(r#"{"updatedBy": "the Rust core"}"#),
+            revoke: vec![test_key("bob")],
+            grants: vec![Grant {
+                key: test_key("sally"),
+                rows: named(&["BW"]),
+                label: Some("Sally".into()),
+                ..Grant::default()
+            }],
+            ..Update::default()
+        }),
+    )
+    .unwrap();
+    let deleted = before.iter().filter(|id| **id < 10).count() as u64;
+    assert_eq!((done[0].1.inserted, done[0].1.updated, done[0].1.deleted), (2, 1, deleted));
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::copy(&path, fixture("updates/rust-updated-access.jzm")).unwrap();
+    }
+    assert_eq!(folder.names(), ["js-access.jzm"]);
+
+    let owner = open_as(&path, "key", None).unwrap();
+    owner.verify().unwrap();
+    let mut expected: Vec<i64> = before.iter().copied().filter(|id| *id >= 10).collect();
+    expected.extend([501, 502]);
+    expected.sort_unstable();
+    assert_eq!(seen_ids(&path, "key", None), expected);
+    // Revoked: the new version opens nothing for Bob, and the old one, a copy he may have, still does.
+    assert!(matches!(open_as(&path, "bob", None), Err(Error::Key(message)) if message.contains("not been granted")));
+    let old = folder.0.join("old.jzm");
+    std::fs::write(&old, bytes).unwrap();
+    assert!(open_as(&old, "bob", None).is_ok());
+    // Sally sees Botswana's rows only, the ones added and replaced with them, and every column still.
+    let sally = open_as(&path, "sally", None).unwrap();
+    let country = columns.iter().position(|column| column.name == "country").unwrap();
+    let hers = &view(&sally)[0];
+    assert_eq!(hers.1.len(), columns.len());
+    assert!(hers.2.iter().all(|row| row[country] == Value::String("BW".into())));
+    assert!([100, 501].iter().all(|id| hers.2.iter().any(|row| int(&row[0]) == *id)));
+    // Carol and Erin have every partition, the new one too, and not the column group they did not have.
+    let token = carol_token("js-access.jzm");
+    for (key, token) in [("carol", token.as_deref()), ("erin", None)] {
+        assert_eq!(seen_ids(&path, key, token), expected, "{key}");
+        assert!(!view(&open_as(&path, key, token).unwrap())[0].1.contains(&"balance".to_owned()), "{key}");
+    }
+}
+
+#[test]
+fn what_an_update_of_a_shared_file_refuses() {
+    let folder = Folder::new();
+    let path = folder.copy("js-access.jzm");
+    let bytes = std::fs::read(&path).unwrap();
+    let refused = |given: Update| {
+        let error = update(&path, &given).expect_err("it was not refused");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{error}");
+        error
+    };
+    for key in ["bob", "erin"] {
+        let error = refused(Update {
+            key: Some(test_key(key)),
+            ..Update::default()
+        });
+        assert!(
+            matches!(&error, Error::Key(message) if message == "Only the file owner's master key can modify this file"),
+            "{key}: {error}"
+        );
+    }
+    let grant = |name: &str| Grant {
+        key: test_key(name),
+        ..Grant::default()
+    };
+    let not_valid = |given: Update, said: &str| match refused(owned(given)) {
+        Error::Validation(message) => assert!(message.contains(said), "{said}: {message}"),
+        other => panic!("{said}: {other:?}"),
+    };
+    not_valid(
+        Update {
+            revoke: vec![test_key("key")],
+            ..Update::default()
+        },
+        "revoke takes access keys (jza1-...)",
+    );
+    not_valid(
+        Update {
+            grants: vec![grant("bob"), grant("bob")],
+            ..Update::default()
+        },
+        "is granted twice",
+    );
+    not_valid(
+        Update {
+            grants: vec![grant("bob")],
+            revoke: vec![test_key("bob")],
+            ..Update::default()
+        },
+        "is both granted and revoked",
+    );
+    not_valid(
+        Update {
+            grants: vec![Grant {
+                columns: named(&["salaries"]),
+                ..grant("bob")
+            }],
+            ..Update::default()
+        },
+        "unknown column group 'salaries'",
+    );
+    let elsewhere = jazmin::generate_access_key(&jazmin::generate_key().unwrap()).unwrap();
+    not_valid(
+        Update {
+            grants: vec![Grant {
+                key: elsewhere,
+                ..Grant::default()
+            }],
+            ..Update::default()
+        },
+        "was issued by a different owner key",
+    );
+    not_valid(
+        Update {
+            tables: vec![(
+                String::new(),
+                TableChanges {
+                    set: vec![("country".into(), Value::String("ZA".into()))],
+                    set_where: Json::parse(r#"{"id": 12}"#),
+                    ..TableChanges::default()
+                },
+            )],
+            ..Update::default()
+        },
+        "set changes the partition column 'country'",
+    );
+    assert!(matches!(
+        refused(owned(Update {
+            revoke: vec!["jza1-mistyped".into()],
+            ..Update::default()
+        })),
+        Error::Key(_)
+    ));
+    assert_eq!(folder.names(), ["js-access.jzm"]);
+
+    // Grants are of shared files only.
+    let plain = folder.copy("js-key.jzm");
+    for given in [
+        Update {
+            grants: vec![grant("bob")],
+            ..Update::default()
+        },
+        Update {
+            revoke: vec![test_key("bob")],
+            ..Update::default()
+        },
+    ] {
+        match update(&plain, &owned(given)) {
+            Err(Error::Validation(message)) => assert!(message.contains("apply only to files shared with access keys"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// A file of one column shared with these grants.
+fn shared(path: &Path, created: Option<i64>, grants: Vec<Grant>) {
+    let options = WriteOptions {
+        key: Some(test_key("key")),
+        created,
+        access: Some(Access { grants, ..Access::default() }),
+        ..WriteOptions::default()
+    };
+    let mut writer = Writer::new(Vec::new(), vec![column("id", Type::Int), column("note", Type::String)], &options).unwrap();
+    writer.write_row(vec![Value::Int(1), Value::Null]).unwrap();
+    std::fs::write(path, writer.finish().unwrap()).unwrap();
+}
+
+/// A grant whose time has passed is left out of the new version (spec 7.7), and one that has time left keeps it.
+#[test]
+fn an_update_drops_grants_that_have_expired() {
+    let folder = Folder::new();
+    let path = folder.0.join("expiring.jzm");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let day = 86_400_000;
+    let grant = |name: &str, expires: i64| Grant {
+        key: test_key(name),
+        expires: Some(expires),
+        ..Grant::default()
+    };
+    shared(&path, Some(now - 2 * day), vec![grant("bob", now - day), grant("sally", now + day)]);
+    assert!(matches!(open_as(&path, "bob", None), Err(Error::AccessExpired(_))));
+    update(&path, &owned(Update::default())).unwrap();
+    assert!(matches!(open_as(&path, "bob", None), Err(Error::Key(message)) if message.contains("not been granted")));
+    assert_eq!(seen_ids(&path, "sally", None), [1]);
+    // The time itself was kept: a reader whose clock is after it is refused.
+    let later = OpenOptions {
+        access_state: AccessState::Off,
+        now: Some(now + 2 * day),
+        ..OpenOptions::key(test_key("sally"))
+    };
+    assert!(matches!(Reader::open_path_with(&path, &later), Err(Error::AccessExpired(_))));
+}
+
+/// Keys, passwords and tokens are not printed.
+#[test]
+fn an_updates_keys_are_not_printed() {
+    let given = owned(Update {
+        password: Some("a secret".into()),
+        revoke: vec![test_key("bob")],
+        grants: vec![Grant {
+            key: test_key("sally"),
+            ..Grant::default()
+        }],
+        ..Update::default()
+    });
+    let printed = format!("{given:?}");
+    for secret in [test_key("key"), test_key("bob"), test_key("sally"), "a secret".into()] {
+        assert!(!printed.contains(&secret), "{printed}");
+    }
 }

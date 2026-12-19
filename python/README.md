@@ -407,7 +407,7 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
 - **Text orders** (spec 6.7): a key of `sorted_by` may be `{"column": "name", "nocase": True, "natural": True}`,
   a string column sorted ignoring case and accents, with the numbers inside it by value, or either. `Reader.sort`
   reads such an order back (`Reader.sorted_by` keeps its plain leading keys); appends and updates keep it.
-- **Not yet:** appends; rows straight from a pandas DataFrame or an Arrow table
+- **Not yet:** rows straight from a pandas DataFrame or an Arrow table
   (numpy values are not Python values, and are refused). A writer is for one thread at a time.
 
 Measured (in Docker on one machine, five runs, a new process each): 200,000 rows of 9 columns, one of each scalar
@@ -455,9 +455,13 @@ done = jazmin.update(
 - The new version is written beside the file, flushed to disk, and takes its place only when complete: if a row
   is refused or anything fails, the file is as it was and nothing is left beside it. Python's lock is released
   while the file is read and written.
-- Not yet: files shared with access keys, files with stored files, document settings or saved shapes (each refused,
-  with the file left as it was: TASKS H-48),
-  changes to tables, indexes or the sort order.
+- A file shared with access keys is updated with its owner key. `revoke=["jza1-..."]` takes keys' access away, and
+  `grants=[{"key": "jza1-...", "rows": ["ZA"], "label": "Thandi"}]` gives access, as in `jazmin.write`. A grant of a
+  key that has one **replaces it whole**: `rows` or `columns` left out mean every one. Only its `edit` limit is kept
+  unless you give one (`{}` for no limit). Keys not named keep their grants, an online key its unlock token; a grant
+  that has expired is dropped. A revoked key opens nothing of the new version, but still opens an old copy.
+- Not yet: files with stored files, document settings, saved shapes, locks or masked columns (each refused, with the
+  file left as it was: TASKS H-48), and changes to tables, indexes or the sort order.
 
 Measured (in Docker on one machine, five runs, a new process each): 200,000 rows of 9 columns, with the rows of NA
 deleted, a column set in 20,000 rows, 1,000 rows upserted and 1,000 inserted, all made in Python: 413 to 424 ms, with

@@ -191,7 +191,54 @@ class Refused(Folder):
         self.assert_refused(T, "key_columns is a list", path, upsert=[{"id": 1}], key_columns=[1])
 
     def test_a_file_the_core_cannot_write_again_is_left_as_it_was(self):
-        self.assert_refused(jazmin.JazminUnsupportedError, "shared with access keys", self.copy("js-access.jzm"), key=KEYS["key"], delete={})
+        self.assert_refused(jazmin.JazminUnsupportedError, "stored files", self.copy("js-files-access.jzm"), key=KEYS["key"], delete={})
+
+
+
+class SharedFiles(unittest.TestCase):
+    """A file shared with access keys is updated by its owner, with its grants (spec 7.6.7, 11.1)."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "js-access.jzm"
+        shutil.copyfile(FIXTURES / "js-access.jzm", self.path)
+        # The record of a key's last use is kept out of the user's own folder.
+        self.state = str(Path(folder.name) / "state")
+
+    def ids(self, name, **options):
+        with jazmin.open(self.path, key=KEYS[name], access_state=self.state, **options) as reader:
+            return sorted(row["id"] for row in reader)
+
+    def test_rows_and_grants_change_in_one_version(self):
+        erin = self.ids("erin")
+        done = jazmin.update(
+            self.path,
+            key=KEYS["key"],
+            insert=[{"id": 501, "name": "Added", "country": "BW"}],
+            delete={"id": {"lt": 10}},
+            revoke=[KEYS["bob"]],
+            grants=[{"key": KEYS["sally"], "rows": ["BW"], "label": "Sally"}],
+        )
+        self.assertEqual(done["inserted"], 1)
+        with self.assertRaisesRegex(jazmin.JazminKeyError, "not been granted"):
+            self.ids("bob")
+        with jazmin.open(self.path, key=KEYS["sally"], access_state=self.state) as reader:
+            self.assertEqual({row["country"] for row in reader}, {"BW"})
+        self.assertEqual(self.ids("erin"), sorted([id for id in erin if id >= 10] + [501]))
+        with self.assertRaises(jazmin.JazminUnlockRequiredError):
+            self.ids("carol")
+
+    def test_only_the_owner_updates(self):
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(jazmin.JazminKeyError, "Only the file owner's master key"):
+            jazmin.update(self.path, key=KEYS["bob"], delete={"id": 12})
+        for wrong in ({"revoke": KEYS["bob"]}, {"revoke": [1]}, {"grants": {"key": KEYS["bob"]}}, {"grants": KEYS["bob"]}):
+            with self.assertRaises(TypeError, msg=str(list(wrong))):
+                jazmin.update(self.path, key=KEYS["key"], **wrong)
+        with self.assertRaisesRegex(jazmin.JazminValidationError, "both granted and revoked"):
+            jazmin.update(self.path, key=KEYS["key"], revoke=[KEYS["bob"]], grants=[{"key": KEYS["bob"]}])
+        self.assertEqual(self.path.read_bytes(), before)
 
 
 if __name__ == "__main__":

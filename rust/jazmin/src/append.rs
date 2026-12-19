@@ -14,7 +14,7 @@ use crate::json::Json;
 use crate::order::Comparison;
 use crate::reader::{OpenOptions, Query, Reader, Table};
 use crate::shape::KeyPart;
-use crate::update::{merged_metadata, not_kept};
+use crate::update::{merged_metadata, named_groups, not_kept};
 use crate::value::{Type, Value};
 use crate::writer::{check, AppendEnd, Codec, Continued, WriteOptions, WriteTable, Writer};
 
@@ -241,24 +241,14 @@ fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>
         }
         _ => None,
     };
-    let columns = table.columns();
-    let column_groups = table
-        .column_groups()
-        .into_iter()
-        .filter(|(name, _)| name != "*")
-        .map(|(name, places)| crate::writer::ColumnGroup {
-            name,
-            columns: places.iter().map(|at| columns[*at].name.clone()).collect(),
-        })
-        .collect();
     let definition = WriteTable {
         name: table.name().to_owned(),
-        columns: columns.to_vec(),
+        columns: table.columns().to_vec(),
         indexes: table.indexes(),
         sorted_by,
         sort,
         partition_by: table.definition().partition_by.clone().filter(|_| owner.is_some()),
-        column_groups: if owner.is_some() { column_groups } else { Vec::new() },
+        column_groups: if owner.is_some() { named_groups(&table) } else { Vec::new() },
         ..WriteTable::default()
     };
     let partition_segments = table.partition_segments().iter().map(|(id, segments)| (id.clone(), segments.len())).collect();
