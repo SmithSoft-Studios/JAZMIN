@@ -46,7 +46,7 @@ export function checkBrotliDecoder(version = process.versions.node, env = proces
   const safe = major > LAST_FIXED_LINE || (fixed !== undefined && (minor > fixed[1] || (minor === fixed[1] && patch >= fixed[2])));
   if (!safe) {
     throw new JazminValidationError(`This file has Brotli sections, and the Brotli decoder of Node.js ${version} has a security flaw `
-      + '(CVE-2026-111497) that a file made to exploit it can reach. Update Node.js to 22.23.4, 24.22.1 or 26.12.1 or later. '
+      + '(CVE-2026-111497) that a file made to exploit it can reach. Update Node.js to 22.23.4, 24.22.1 or 26.15.1 or later. '
       + 'If your build has the fix backported, set JAZMIN_ALLOW_BROTLI=1');
   }
 }
