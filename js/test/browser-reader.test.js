@@ -286,7 +286,7 @@ test('browser reader: damaged files fail with a JazminError', async () => {
   }
 });
 
-test('browser reader: a table whose columns repeat a name is refused (spec 6.1)', async () => {
+test('browser reader: a table whose columns repeat a name is refused (spec 6.2)', async () => {
   // Found by the long fuzz run: with two columns named alike, one column's values were given as the other's.
   await assert.rejects(JazminBrowser.open(fs.readFileSync(path.join(dir, 'damaged', 'column-duplicate-name.jzm'))).then((r) => r.find().next()),
     (error) => error instanceof JazminBrowser.JazminError && /two columns are named 'name'/.test(error.message));

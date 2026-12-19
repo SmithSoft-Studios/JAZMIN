@@ -477,6 +477,9 @@ partitions (6.3), its indexes (8) and its deleted rows (11.2).
   their `column_count` and a `definitions` section (7.6.5).
 - Writers MUST reject a null value in a `required` column and values that do
   not match the column type.
+- Readers MUST reject a table in which two of the columns they can read have
+  the same name (compared exactly, as text): a reader that took either would
+  give one column's values as the other's.
 
 A file MAY hold several tables. A reader that exposes one table at a time
 MUST let the caller choose the table by name and SHOULD default to the first.
@@ -2728,6 +2731,10 @@ indexes, embedded files) written by both reference implementations.
   Unicode 17.0), .NET by its runtime's, and the Rust core by Unicode 18.0
   (its toolchain's lowercasing, and tables made from `UnicodeData.txt`);
   they fold every code point of Unicode 17.0 alike. No file changes.
+- **Since format 1.0, a clarification (6.2):** readers reject a table that
+  repeats a column name. Column names were always unique; what a reader does
+  with a damaged file that repeats one was not said, and the libraries read
+  it. No file changes.
 
 ## Appendix C. Design Notes (informative)
 

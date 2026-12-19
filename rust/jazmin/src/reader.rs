@@ -1813,7 +1813,7 @@ impl Table {
             }
         }
         let columns = defs.iter().map(public_column).collect::<Result<Vec<_>>>()?;
-        // Spec 6.1: column names are unique. A damaged catalog that repeats one would give one column's values as the
+        // Spec 6.2: column names are unique. A damaged catalog that repeats one would give one column's values as the
         // other's.
         let mut names = std::collections::HashSet::with_capacity(columns.len());
         if let Some(c) = columns.iter().find(|c| !names.insert(c.name.as_str())) {
