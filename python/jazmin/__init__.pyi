@@ -311,6 +311,7 @@ def append(
     columns: Optional[Iterable[_Column]] = None,
     add_files: Optional[Iterable[dict[str, Any]]] = None,
     remove_files: Optional[Iterable[str]] = None,
+    grants: Optional[Iterable[dict[str, Any]]] = None,
 ) -> _Appended:
     """Appends to a table of a file without writing the file again (spec 11.2), and gives what was done:
     `row_count`, `inserted`, `updated`, `deleted`, `append_count`, `deleted_row_count` and `expired_grants_removed`.
@@ -331,7 +332,11 @@ def append(
 
     `add_files` stores files, each a dict as `write` takes them in `files`; one whose path is stored already takes its
     place, and bytes the file has already are not stored again. `remove_files` are the paths of stored files to remove:
-    their bytes stay in the file until it is written again whole (`update`)."""
+    their bytes stay in the file until it is written again whole (`update`).
+
+    `grants`, in a file shared with access keys, grants keys access or more of it, each a dict as `write` takes them in
+    `access`, in place of the key's old grant; a key keeps its limit unless `edit` gives one. A grant that opens less
+    than before is refused: the file keeps its secrets, so narrowing a grant or revoking a key takes `update`."""
 
 class _Changes(TypedDict, total=False):
     update: Iterable[dict[str, Any]]

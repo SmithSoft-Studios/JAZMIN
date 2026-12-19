@@ -1415,6 +1415,91 @@ fn grant_open_groups(grants: &mut [Granting], masking: &[crate::masks::Masking],
     }
 }
 
+/// The grants an append writes key slots from, and what of the file they need: see [`Writer::regrant`].
+struct GrantsAgain {
+    grants: Vec<Granting>,
+    /// The file's tables, for the saved shapes their keys run.
+    tables: Vec<WriteTable>,
+    groups: Vec<String>,
+    masks: Vec<OwnerMask>,
+    locks: Vec<WriterLock>,
+    /// The grants limit what keys send back (spec 7.9.1).
+    limits: bool,
+}
+
+/// An append keeps the file's secrets, so a key goes on reading whatever it could: a grant given again must open all
+/// it did, for as long and with the token it had (spec 11.2). `grants` are those of the new version, checked.
+fn check_not_narrower(directory: &Json, given: &[Grant], grants: &[Granting]) -> Result<()> {
+    let covers = |wider: &Granted, narrower: &Granted| match (wider, narrower) {
+        (Granted::All, _) => true,
+        (Granted::Named(_), Granted::All) => false,
+        (Granted::Named(wider), Granted::Named(narrower)) => {
+            let wider: HashSet<&String> = wider.iter().collect();
+            narrower.iter().all(|name| wider.contains(name))
+        }
+    };
+    let mut ids = HashSet::with_capacity(given.len());
+    for grant in given {
+        if let AnyKey::Access { secret, .. } = keys::parse_any_key(&grant.key)? {
+            ids.insert(access::slot_id(&secret));
+        }
+    }
+    let before = crate::update::grants_before(directory, &ids)?;
+    let none = Granted::Named(Vec::new());
+    for grant in grants {
+        let id = access::slot_id(&grant.secret);
+        let Some(old) = before.get(&id) else { continue };
+        let same_token = match (&grant.share, &old.unlock_token) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(share), Some(token)) => crypto::same(share.bytes(), keys::parse_unlock_token(token)?.bytes()),
+        };
+        let as_long = match (grant.expires, old.expires) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(new), Some(old)) => new >= old,
+        };
+        let wide = covers(&grant.rows, &old.rows)
+            && covers(&grant.columns, &old.columns)
+            && covers(grant.files.as_ref().unwrap_or(&none), old.files.as_ref().unwrap_or(&none));
+        if !(wide && as_long && same_token) {
+            return Err(invalid(format!(
+                "The grant for {} is narrower than before. An append keeps the file's secrets, so that key could still read new data: use update, which writes the file again with new ones",
+                crate::files::hex(&id)
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The header's member for the stored files with the document's edit settings under the name the grants' limits ask
+/// for (spec 7.9.1): `editByKey` with limits, `edit` with none. The rest of it is as it was.
+fn with_edit_named(member: &[u8], by_key: bool) -> Result<Message> {
+    let mut named = Message::default();
+    for field in crate::proto::raw_fields(member)? {
+        let text = field.payload.filter(|text| field.number == 3 && !text.is_empty());
+        let Some(text) = text else {
+            named.0.extend_from_slice(field.stored);
+            continue;
+        };
+        let text = std::str::from_utf8(text).map_err(|_| Error::Format("Package settings are not valid UTF-8".into()))?;
+        let mut settings = crate::reader::package_settings(text)?;
+        // With both, readers take `edit`.
+        if settings.iter().any(|(name, _)| name == "edit") {
+            settings.retain(|(name, _)| name != "editByKey");
+        }
+        for (name, _) in &mut settings {
+            if name == "edit" || name == "editByKey" {
+                *name = if by_key { "editByKey" } else { "edit" }.to_owned();
+            }
+        }
+        let mut text = String::new();
+        crate::export::json_text(&mut text, &Json::Object(settings));
+        named.bytes(3, text.as_bytes());
+    }
+    Ok(named)
+}
+
 /// The number of the table a mask of the owner directory is in (spec 7.6.5).
 fn mask_table(mask: &Json) -> Option<usize> {
     mask.get("table").and_then(Json::as_count).and_then(|at| usize::try_from(at).ok())
@@ -1926,6 +2011,8 @@ pub struct Writer<W: Write> {
     settings: Option<Json>,
     /// In an append that changes the stored files: what it keeps of them.
     files: Option<AppendedFiles>,
+    /// In an append that gives grants: those of the new version.
+    regranted: Option<GrantsAgain>,
     /// Each table's masked columns (spec 7.6.8): what a row of it needs before it is stored.
     masking: Vec<crate::masks::Masking>,
     /// Set when writing failed: what was written is of no use, and nothing more is.
@@ -3346,6 +3433,7 @@ impl<W: Write> Writer<W> {
             stored: Stored::default(),
             settings: None,
             files: None,
+            regranted: None,
             shapes,
             masking,
             failed: false,
@@ -4717,6 +4805,75 @@ impl<W: Write> Writer<W> {
         Ok(groups)
     }
 
+    /// In an append to a shared file: the grants of the new version, the file's with those `given` in their place or
+    /// after them (spec 11.2), and what their key slots are written from. Checked before any row is written.
+    pub(crate) fn regrant(&mut self, given: &[Grant]) -> Result<()> {
+        if self.continued.as_ref().is_none_or(|continued| continued.owner.is_none()) {
+            return Err(invalid("grants apply only to files shared with access keys"));
+        }
+        self.regranted = Some(self.grants_again(given)?);
+        Ok(())
+    }
+
+    fn grants_again(&self, given: &[Grant]) -> Result<GrantsAgain> {
+        let (Some(shared), Some(continued)) = (&self.shared, &self.continued) else {
+            return Err(no_directory());
+        };
+        let directory = continued
+            .owner
+            .as_ref()
+            .and_then(|(owner, _)| owner.directory.as_ref())
+            .ok_or_else(no_directory)?;
+        // The file's tables, whose column groups the grants name; and its masks.
+        let reader = &continued.reader;
+        let locks = kept_locks(directory)?;
+        let lock_ids: Vec<&str> = locks.iter().map(|lock| lock.id.as_str()).collect();
+        let listed_masks = crate::update::listed_masks(directory, reader.writer_features())?;
+        let mut tables = Vec::new();
+        let mut groups: Vec<String> = Vec::new();
+        let mut masking = Vec::new();
+        for (at, name) in reader.tables().into_iter().enumerate() {
+            let table = reader.table(Some(name))?;
+            for (group, _) in table.column_groups() {
+                if !groups.contains(&group) {
+                    groups.push(group);
+                }
+            }
+            let definition = WriteTable {
+                name: name.to_owned(),
+                columns: table.columns().to_vec(),
+                column_groups: crate::update::named_groups(&table),
+                ..WriteTable::default()
+            };
+            let kept: Vec<&Json> = listed_masks.iter().filter(|mask| mask_table(mask) == Some(at)).collect();
+            masking.push(crate::masks::kept_masks(&definition.columns, &definition.column_groups, &kept, &lock_ids)?);
+            tables.push(definition);
+        }
+        if listed_masks.iter().any(|mask| mask_table(mask).is_none_or(|at| at >= tables.len())) {
+            return Err(Error::Format("The owner directory's masked columns are malformed".into()));
+        }
+        let mut limits = reader.has_edit_limits()?;
+        let changes = crate::Update {
+            grants: given.to_vec(),
+            ..crate::Update::default()
+        };
+        let (grants, carried) = crate::update::grants_after(directory, limits, &changes)?;
+        let mut grants = grantings(&grants, &groups, &shared.master)?;
+        if !given.is_empty() {
+            grant_open_groups(&mut grants, &masking, &groups);
+            check_not_narrower(directory, given, &grants)?;
+            limits = edit_limits(&grants, crate::update::edit_settings(reader)?.as_ref(), &tables, &carried)?;
+        }
+        Ok(GrantsAgain {
+            grants,
+            tables,
+            groups,
+            masks: owner_masks(&masking),
+            locks,
+            limits,
+        })
+    }
+
     /// In an append to a shared file (spec 11.2): who opens the file, written again when a grant has expired, which is
     /// then left out, when rows went into a partition the file did not have, or when the file groups are not what they
     /// were: the keys granted a new one get its secret.
@@ -4759,41 +4916,25 @@ impl<W: Write> Writer<W> {
                 file_groups = shared.file_groups.clone();
             }
         }
-        if added.is_empty() && !regrouped && !listed.iter().any(expired) {
+        let given = self.regranted.is_some();
+        if added.is_empty() && !regrouped && !given && !listed.iter().any(expired) {
             return Ok((None, 0));
         }
 
-        // The file's tables, whose column groups the grants name; and its masks.
-        let reader = &continued.reader;
-        let locks = kept_locks(directory)?;
-        let lock_ids: Vec<&str> = locks.iter().map(|lock| lock.id.as_str()).collect();
-        let listed_masks = crate::update::listed_masks(directory, reader.writer_features())?;
-        let mut tables = Vec::new();
-        let mut groups: Vec<String> = Vec::new();
-        let mut masking = Vec::new();
-        for (at, name) in reader.tables().into_iter().enumerate() {
-            let table = reader.table(Some(name))?;
-            for (group, _) in table.column_groups() {
-                if !groups.contains(&group) {
-                    groups.push(group);
-                }
-            }
-            let definition = WriteTable {
-                name: name.to_owned(),
-                columns: table.columns().to_vec(),
-                column_groups: crate::update::named_groups(&table),
-                ..WriteTable::default()
-            };
-            let kept: Vec<&Json> = listed_masks.iter().filter(|mask| mask_table(mask) == Some(at)).collect();
-            masking.push(crate::masks::kept_masks(&definition.columns, &definition.column_groups, &kept, &lock_ids)?);
-            tables.push(definition);
-        }
-        if listed_masks.iter().any(|mask| mask_table(mask).is_none_or(|at| at >= tables.len())) {
-            return Err(Error::Format("The owner directory's masked columns are malformed".into()));
-        }
-        let limits = reader.has_edit_limits()?;
-        let (grants, _) = crate::update::grants_after(directory, limits, &crate::Update::default())?;
-        let mut grants = grantings(&grants, &groups, &shared.master)?;
+        let GrantsAgain {
+            mut grants,
+            tables,
+            groups,
+            masks,
+            locks,
+            limits,
+        } = match self.regranted.take() {
+            Some(again) => again,
+            None => self.grants_again(&[])?,
+        };
+        let (Some(shared), Some(continued)) = (&self.shared, &self.continued) else {
+            return Err(no_directory());
+        };
         let before = grants.len();
         grants.retain(|grant| grant.expires.is_none_or(|expires| expires > now));
         let dropped = before - grants.len();
@@ -4819,16 +4960,17 @@ impl<W: Write> Writer<W> {
             indexes: Vec::new(),
             file_groups,
             locks,
-            masks: owner_masks(&masking),
+            masks,
             edit_limits: limits,
         };
         for name in partitions.iter().map(String::as_str).chain(added.iter().copied()) {
             again.partition(name)?;
         }
         let grants: Vec<&Granting> = again.grants.iter().collect();
-        // A new partition may be named as a file group is: a key that comes to see its saved shapes can run them.
-        if added.iter().any(|name| again.file_groups.iter().any(|group| group == name)) {
-            shapes_fit_keys(&reader.kept_files(Some(directory))?.shapes, &tables, &grants, &again.known)?;
+        // A key may come to see saved shapes, by its new grant or by a new partition named as a file group is: it can run
+        // them.
+        if given || added.iter().any(|name| again.file_groups.iter().any(|group| group == name)) {
+            shapes_fit_keys(&continued.reader.kept_files(Some(directory))?.shapes, &tables, &grants, &again.known)?;
         }
         let directory = Self::owner_directory_text(&again, &grants);
         let slots = Self::key_slots(&again, &grants)?;
@@ -5167,6 +5309,12 @@ impl<W: Write> Writer<W> {
             true => self.files_member()?,
             false => None,
         };
+        // With grants given, whether they limit what keys send back may have changed (spec 7.9.1): the header says so.
+        let limits = self.regranted.as_ref().map(|again| again.limits);
+        let files = match (files, limits) {
+            (Some(files), Some(limits)) => Some(with_edit_named(&files.0, limits)?),
+            (files, _) => files,
+        };
         let (again, expired_grants) = self.slots_again(end.modified)?;
 
         // The header: the file's, with the table, the time, the count of appends, the metadata and the deltas.
@@ -5182,6 +5330,11 @@ impl<W: Write> Writer<W> {
                 6 if end.metadata.is_some() => {}
                 8 if keyring.is_some() => {}
                 9 if files.is_some() => {}
+                2 if limits.is_some() && field.payload == Some(b"edit-limits") => {}
+                9 if limits.is_some() => {
+                    let member = with_edit_named(field.payload.unwrap_or_default(), limits == Some(true))?;
+                    new_header.always(9, &member.0);
+                }
                 7 => {
                     if tables == table {
                         new_header.always(7, &new_table.0);
@@ -5206,6 +5359,9 @@ impl<W: Write> Writer<W> {
                 }
                 _ => new_header.0.extend_from_slice(field.stored),
             }
+        }
+        if limits == Some(true) {
+            new_header.bytes(2, b"edit-limits");
         }
         new_header.uint(4, end.modified as u64);
         new_header.uint(5, append);

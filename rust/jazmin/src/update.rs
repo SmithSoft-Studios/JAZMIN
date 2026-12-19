@@ -234,14 +234,8 @@ fn apply(
 
     // The settings are kept as the file has them; the writer needs to know of what the document may change, for limits.
     let settings = reader.package()?;
-    let package = edit_of(&reader)?.map(|edit| Package {
-        edit: Some(EditSettings {
-            table: edit.table,
-            key: edit.key,
-            columns: edit.columns,
-            add: Some(edit.add),
-            delete: Some(edit.delete),
-        }),
+    let package = edit_settings(&reader)?.map(|edit| Package {
+        edit: Some(edit),
         ..Package::default()
     });
     let mut write = WriteOptions {
@@ -425,6 +419,31 @@ pub(crate) fn grants_after(directory: &Json, limits: bool, update: &Update) -> R
         }
     }
     Ok((grants, carried))
+}
+
+/// The grants the file has of the keys given, by their ids, but for their limits: what an append compares the new ones
+/// with (spec 11.2).
+pub(crate) fn grants_before(directory: &Json, ids: &HashSet<[u8; 8]>) -> Result<HashMap<[u8; 8], Grant>> {
+    let mut grants = HashMap::with_capacity(ids.len());
+    for old in directory.get("grants").and_then(Json::as_array).ok_or_else(malformed_grant)? {
+        let key = old.get("key").and_then(Json::as_str).ok_or_else(malformed_grant)?;
+        let id = access_key_id(key)?.ok_or_else(malformed_grant)?;
+        if ids.contains(&id) {
+            grants.insert(id, kept_grant(old, key)?);
+        }
+    }
+    Ok(grants)
+}
+
+/// What the file's document may change (its package's `edit`), as a writer takes it.
+pub(crate) fn edit_settings(reader: &Reader) -> Result<Option<EditSettings>> {
+    Ok(edit_of(reader)?.map(|edit| EditSettings {
+        table: edit.table,
+        key: edit.key,
+        columns: edit.columns,
+        add: Some(edit.add),
+        delete: Some(edit.delete),
+    }))
 }
 
 fn malformed_grant() -> Error {

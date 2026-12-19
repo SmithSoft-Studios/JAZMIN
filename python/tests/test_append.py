@@ -312,6 +312,54 @@ class StoredFiles(Folder):
             self.assertEqual(len(reader.files), 5)
         self.assertEqual(path.read_bytes()[5:], before[5:])
 
+class Grants(Folder):
+    """Keys granted access by an append (spec 11.2), which keeps the file's secrets: more, never less."""
+
+    def ids(self, path, key, **options):
+        with jazmin.open(path, key=key, access_state=False, **options) as reader:
+            return [row["id"] for row in reader]
+
+    def test_new_keys_and_wider_grants(self):
+        path = self.copy("js-access.jzm")
+        dina, online = (jazmin.generate_access_key(KEYS["key"]) for _ in range(2))
+        token = jazmin.generate_unlock_token()
+        erin = self.ids(path, KEYS["erin"])
+        done = jazmin.append(
+            path,
+            key=KEYS["key"],
+            insert=[{"id": 9000, "country": "XX"}],
+            grants=[
+                {"key": dina, "rows": ["XX"], "label": "Dina"},
+                {"key": online, "rows": ["XX"], "unlock_token": token},
+                {"key": KEYS["bob"], "rows": "*", "label": "Bob"},
+            ],
+        )
+        self.assertEqual((done["inserted"], done["append_count"]), (1, 1))
+        self.assertEqual(self.ids(path, dina), [9000])
+        self.assertEqual(self.ids(path, online, unlock_token=token), [9000])
+        with self.assertRaises(jazmin.JazminError):
+            self.ids(path, online)
+        self.assertEqual(sorted(self.ids(path, KEYS["bob"])), sorted([*erin, 9000]), "every row, those before too")
+        self.assertEqual(sorted(self.ids(path, KEYS["erin"])), sorted([*erin, 9000]))
+
+    def test_less_is_refused(self):
+        path = self.copy("js-access.jzm")
+        before = path.read_bytes()
+        narrower = "narrower than before.*use update"
+        cases = [
+            (jazmin.JazminValidationError, narrower, [{"key": KEYS["sally"], "rows": ["BW"]}]),
+            (jazmin.JazminValidationError, narrower, [{"key": KEYS["sally"], "rows": ["BW", "NA"], "columns": ["*"]}]),
+            (jazmin.JazminValidationError, "unknown column group", [{"key": KEYS["sally"], "columns": ["pay"]}]),
+            (TypeError, "A grant is a dict", {"key": KEYS["sally"]}),
+        ]
+        for kind, message, grants in cases:
+            with self.assertRaisesRegex(kind, message):
+                jazmin.append(path, key=KEYS["key"], grants=grants)
+            self.assertEqual(path.read_bytes(), before)
+        plain = self.people(range(3))
+        with self.assertRaisesRegex(jazmin.JazminValidationError, "only to files shared"):
+            jazmin.append(plain, grants=[{"key": KEYS["sally"]}])
+
 
 if __name__ == "__main__":
     unittest.main()

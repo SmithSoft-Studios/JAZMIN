@@ -428,7 +428,7 @@ pub struct Verified {
 
 /// A file's package settings, read (spec 6.8): a JSON object in which no object repeats a name. Anything else is
 /// damage: the file's rows still read, and asking for the settings or checking the whole file says so.
-fn package_settings(text: &str) -> Result<Vec<(String, Json)>> {
+pub(crate) fn package_settings(text: &str) -> Result<Vec<(String, Json)>> {
     match Json::parse_unique(text) {
         Some(Json::Object(settings)) => Ok(settings),
         Some(_) => Err(bad("Package settings are not a JSON object")),

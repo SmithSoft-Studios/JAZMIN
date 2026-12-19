@@ -31,6 +31,10 @@ its releases are under "Python package" headings.
   `add_files=` and `remove_files=`, as the JavaScript library's `append` does. The files that stay are not written
   again, and bytes the file has already are not stored twice; locks, actions, settings and saved shapes stay. In a
   shared file each key sees the files of its groups, also of a group the file did not have. No change to the file format.
+- **`jazmin.append` grants keys access to a shared file** (#337, TASKS H-49; the Rust core's `append` too) with
+  `grants=`, as the JavaScript library's `append` does: new keys, and more for keys that had a grant, without writing the
+  file again. A grant that opens less than before is refused, as the key could still read the file with what it has:
+  use `jazmin.update`. So is another unlock token for an online key. No change to the file format.
 - **`jazmin.apply_changes` takes changes in the middle of a sorted table** (TASKS H-50), by writing the document again;
   it refused them.
 

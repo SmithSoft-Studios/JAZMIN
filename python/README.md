@@ -518,7 +518,11 @@ done = jazmin.append(
   file has already are not stored twice. In a shared file each key sees the files of its groups, also of a group the
   file did not have until then. A file that the document's settings name can be replaced, not removed. The bytes of a
   removed or replaced file stay in the file until it is written again whole (`jazmin.update`).
-- Not yet: new grants (TASKS H-49).
+- `grants=` grants keys access to a shared file, or more of it: dicts as `write` takes them in `access`, each in place of
+  the key's old grant, whose limit (`edit`) it keeps unless one is given. The rows before are opened too, and nothing is
+  written again but the key slots. The file keeps its secrets, so a grant that opens less in any way (rows, columns,
+  files, an earlier expiry, online where it was not, another unlock token) is refused: `jazmin.update` does that, and
+  revokes keys.
 
 Measured (in Docker on one machine, the package copied into the container, a new process each): 200,000 rows of
 9 columns, 1,000 rows inserted, 1,000 upserted by id and the 33,167 rows of NA deleted, all made in Python: 73 to
