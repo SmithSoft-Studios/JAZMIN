@@ -16,9 +16,12 @@ newest=/opt/python/cp314-cp314/bin/python
 maturin_version=1.16.0
 
 if ! command -v cargo > /dev/null 2>&1; then
-  # The toolchain itself comes from python/rust-toolchain.toml, on the first cargo call.
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
   . "$HOME/.cargo/env"
+  # The toolchain of python/rust-toolchain.toml, in a step of its own and only here. Left to the first cargo call,
+  # two installs could run at the same time, which rustup does not support: "detected conflict: 'bin/cargo-clippy'".
+  (cd python && rustup toolchain install)
+  export RUSTUP_AUTO_INSTALL=0
 fi
 
 cd python
