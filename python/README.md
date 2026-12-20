@@ -508,7 +508,7 @@ done = jazmin.update(
   `remove_locks=["pay"]` removes one: its files stay, unlocked. The old password does not open the new version, but still
   opens copies of the old one. `"online": True` goes on with the unlock token the lock has. A lock that a masked column
   is under cannot be removed.
-- `masks={"phone": {"lock": "pay", "show": {"last": 4}}, "salary": None}` (after 0.5.0) masks columns of a shared file,
+- `masks={"phone": {"lock": "pay", "show": {"last": 4}}, "salary": None}` (since 0.5.0) masks columns of a shared file,
   or changes or takes away (`None`) the masks they have. Every key that had the column gets it masked, or reads it again;
   no other key gets it. Filters, `set` and `key_columns` in the same update name the column itself, and find its values
   in every row.

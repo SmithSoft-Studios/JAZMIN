@@ -6,41 +6,54 @@ its releases are under "Python package" headings.
 
 ## Unreleased
 
+## 1.8.8 - 2026-12-20 (file format 1.0)
+A security fix for masked columns; no change to the file format. It matters to you if you named a column group
+`mask.<column>` or `mask.<column>.open` yourself in a file with masked columns: install it, and check that file as below.
+
+- **Compatibility:** the same file format; every file a library wrote reads as before, and a file that has such a group
+  already can still be updated and appended to. Writing a new file with one, or masking into one, now fails.
+
 ### Security
-- **A mask could give keys a column they were not granted** (JavaScript and .NET, 1.7.0 to 1.8.7; Python, 0.3.0 and
-  0.4.0, new files only). Masking a column `card` uses two column groups, `mask.card` and `mask.card.open`. When the
-  owner had given one of those names to a group of their own with another column in it, such as `note`, the mask took
-  the group's name: every key with the default group could then read `note`, or every key that has `card` masked could.
-  It needs a group with exactly such a name, and only the file's owner can cause it. Such a mask is now refused, in a new
-  file and in an update, in any table, and nothing is written. **If you named a column group `mask.<column>` or
-  `mask.<column>.open` yourself in a file with masked columns,** open the file with each key and look at the columns it
+- **A mask could give keys a column they were not granted** (JavaScript and .NET, 1.7.0 to 1.8.7). Masking a column
+  `card` uses two column groups, `mask.card` and `mask.card.open`. When the owner had given one of those names to a
+  group of their own with another column in it, such as `note`, the mask took the group's name: every key with the
+  default group could then read `note`, or every key that has `card` masked could. It needs a group with exactly such a
+  name, and only the file's owner can cause it. Such a mask is now refused, in a new file and in an update, in any
+  table, and nothing is written. **If you have such a group,** open the file with each key and look at the columns it
   sees (`reader.columns`); write it again with another group name if a key sees too much. Copies already given out stay
-  readable. Files without masked columns, or whose groups have other names, are not affected, and every file still opens.
+  readable. Files without masked columns, or whose groups have other names, are not affected. The spec (7.6.8) says it
+  now. The 1.7 line has the fix in 1.7.11, and Python in 0.5.0.
 
 ### Changes
-- **An update from Python or the Rust core masks columns, and changes and takes away masks** (TASKS H-48):
-  `jazmin.update(..., masks={"card": {"lock": "pay", "show": {"last": 4}}, "salary": None})`, for each table, as the
-  JavaScript library's `update` does. Every key that had a column gets it masked, or reads it again, and no other does.
-  A table added by an update can have masked columns too. New test file
-  `updates/rust-updated-mask-changes-access.jzm`, which JavaScript compares with its own update and .NET reads.
-- **The READMEs name every library** (npm, NuGet and the repository): JavaScript, .NET and Python read and write the
-  same files.
+- **The READMEs and the package descriptions name every library:** JavaScript, .NET and Python read and write the same
+  files.
 
 ## Python package 0.5.0 - 2026-12-20 (file format 1.0)
 
 `pip install --upgrade jazmin`. **It writes pandas and Arrow tables as they are, and an update can now change almost
 everything in a file**: its tables and their links, sort orders, indexes, nested fields, stored files, settings, saved
-shapes and locks. It also fixes text lookups in some files with compact indexes. Section 27 of the
-[user guide](docs/USER-GUIDE.md#27-python-guide) shows each call. The file format is 1.0, as before.
+shapes, locks and masks. It also fixes text lookups in some files with compact indexes, and has a security fix for masked
+columns. Section 27 of the [user guide](docs/USER-GUIDE.md#27-python-guide) shows each call. The file format is 1.0, as
+before.
 
-- **Compatibility:** every file an earlier version wrote reads as before, and calls written for 0.4.0 work unchanged. An
-  update keeps a file's compact indexes, where 0.4.0 wrote them plain. Ctrl+C stops an update; the file is then as it
-  was.
-
+- **Compatibility:** every file an earlier version wrote reads as before, and calls written for 0.4.0 work unchanged, but
+  for the masks refused below. An update keeps a file's compact indexes, where 0.4.0 wrote them plain. Ctrl+C stops an
+  update; the file is then as it was.
+- **Security: a mask could give keys a column they were not granted** (0.3.0 and 0.4.0, in new files). When you named a
+  column group `mask.<column>` or `mask.<column>.open` yourself, with another column in it, every key that has
+  `<column>` masked could read that column too: when the group was in another table, or the mask shows nothing. Such a
+  mask is now refused and nothing is written. If you have such a group, open the file with each key and look at
+  `reader.columns`; write it again with another group name if a key sees too much. JavaScript and .NET have the fix in
+  1.8.8 and 1.7.11.
 - **Fixed: Python could not look up text in some files with compact indexes.** In a file written by the JavaScript or
   .NET library with `compactIndexes`, a filter on an indexed text column could fail with "Unexpected end of data" when
   its values share a long start, such as account numbers. It never gave wrong rows. Python versions 0.1.0 to 0.4.0 have
   this fault; JavaScript and .NET do not. Until you can update, write such files with `compactIndexes: false`.
+- **An update from Python or the Rust core masks columns, and changes and takes away masks** (TASKS H-48):
+  `jazmin.update(..., masks={"card": {"lock": "pay", "show": {"last": 4}}, "salary": None})`, for each table, as the
+  JavaScript library's `update` does. Every key that had a column gets it masked, or reads it again, and no other does.
+  A table added by an update can have masked columns too. New test file
+  `updates/rust-updated-mask-changes-access.jzm`, which JavaScript compares with its own update and .NET reads.
 - **Python writes a pandas `DataFrame` or an Arrow table as it is** (#337, TASKS H-43): `jazmin.write("people.jzm",
   rows=frame)` makes the columns from the table's own, and `Writer.write_rows`, `jazmin.append` and `jazmin.update`
   take one in place of rows. Also pyarrow's `RecordBatch` and `RecordBatchReader`, and polars. Needs pyarrow
