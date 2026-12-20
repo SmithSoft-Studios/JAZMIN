@@ -373,14 +373,11 @@ export function normalizeEditLimit(limit, where) {
 }
 
 /**
- * Whether a limit narrows what the document allows (spec 7.9.1). With no document settings, any limit that says
- * something counts, so that it is kept until the document allows changes again.
+ * Whether a limit can narrow what a document allows (spec 7.9.1), whatever this one allows now: a limit that narrows
+ * nothing for now is kept, so that it holds when the document allows more.
  */
-export function limitNarrows(limit, edit) {
-  if (!limit) return false;
-  if (!edit) return Object.keys(limit).length > 0;
-  return (limit.columns !== undefined && edit.columns.some((c) => !limit.columns.includes(c)))
-    || (limit.add === false && edit.add === true) || (limit.delete === false && edit.delete === true);
+export function limitCanNarrow(limit) {
+  return limit !== undefined && (limit.columns !== undefined || limit.add === false || limit.delete === false);
 }
 
 /**

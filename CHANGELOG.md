@@ -14,6 +14,13 @@ its releases are under "Python package" headings.
   ([how](rust/jazmin-c/README.md)). 200,000 rows of nine columns read in 121 to 130 ms with at most 7.7 MB of memory.
 
 ### Fixes
+- **A key's limit on what it may send back is kept when you allow less for a while** (JavaScript, .NET and Python, TASKS
+  H-60). When you changed a document's settings to allow no more than a key's limit does, the limit was left out of the
+  file. When you then allowed more again, the key could send back all of it. Now the limit stays until you remove it
+  (spec 7.9.1). **If you ever did this**, look at the owner's list of grants and grant those keys again with their limit:
+  a lost limit doesn't come back, and the file can't show that it is gone. **Upgrade every program that writes such
+  files:** releases 1.8.0 to 1.8.8, and Python 0.3.0 to 0.5.0, leave the limit out when they write one. They read the new
+  files and keep keys to their limits; releases before 1.8 read them and take no changes, as for any file with limits.
 - **Removing a mask takes away what keys had by it only** (Python; in JavaScript and .NET, for a mask that shows
   nothing). This is for files with the fault fixed in 1.8.8, where a mask gave keys another column, such as `note`:
   after the mask was taken away or replaced, keys could still read `note`. Now they can't, in any table. If you granted

@@ -420,15 +420,16 @@ export const NESTED_FILTERS = [
 
 /**
  * Limits per key (spec 7.9.1), from spec/fixtures/edit-limits.json: the write options of the access file (`lost`: the
- * limited key's limit lost, as an older release's append leaves it).
+ * limited key's limit lost, as an older release's append leaves it; `kept`: settings that allow no more than the limit).
  */
-export function editLimitsOptions(limits, keys, { lost = false } = {}) {
+export function editLimitsOptions(limits, keys, { lost = false, kept = false } = {}) {
   return {
-    columns: limits.columns, key: keys.key, files: limits.files, package: limits.package,
+    columns: limits.columns, key: keys.key, files: limits.files,
+    package: kept ? { ...limits.package, edit: limits.kept.edit } : limits.package,
     access: {
       partitionBy: limits.partitionBy,
       grants: limits.grants.map(({ key, edit, ...g }) => ({
-        ...g, key: keys[key], ...(lost && key === limits.lost.key ? { editLost: true } : edit ? { edit } : {}),
+        ...g, key: keys[key], ...(lost && key === limits.lost.key ? { editLost: true } : edit && !(kept && limits.kept.unlimited.includes(key)) ? { edit } : {}),
       })),
     },
   };

@@ -91,6 +91,12 @@ write(file('edit-limits.jzm'), rows.map((r) => ({ ...r, status: null, note: null
   });
   sender.close();
 }
+// The same limit in a document that allows no more than it does: kept, though it narrows nothing for now (7.9.1).
+write(file('edit-limits-kept.jzm'), rows.map((r) => ({ ...r, status: null, note: null })), {
+  columns: editColumns, key: owner, files: [{ path: 'index.html', content: '<p>Claims</p>' }],
+  package: { entry: 'index.html', edit: { key: ['id'], columns: ['note'] } },
+  access: { partitionBy: 'region', grants: [{ key: reader, rows: '*', edit: { columns: ['note'], add: false, delete: false } }] },
+});
 fs.writeFileSync(file('keys.json'), JSON.stringify(keys, null, 2));
 
 // ---- the previous release ------------------------------------------------------------------------------------------
@@ -183,6 +189,16 @@ if (previous.applyChanges) {
       ?? (fs.readFileSync(copy).equals(before) ? null : 'the file changed');
   });
 }
+check(knowsLimits ? 'a limit that narrows nothing for now: the key reads every row, sends what it may, and the owner applies it'
+  : 'a limit that narrows nothing for now: the key reads every row; the document takes no changes there', () => {
+  const r = as('edit-limits-kept.jzm', keys.reader);
+  if (!knowsLimits) return same([r.rowCount, r.package?.edit ?? null], [60, null]);
+  const copy = file('edit-limits-kept-apply.jzm');
+  fs.copyFileSync(file('edit-limits-kept.jzm'), copy);
+  const result = previous.applyChanges(copy, previous.writeChanges(r, { update: [{ id: 1, note: 'seen' }] }), { key: keys.owner });
+  return same([r.rowCount, r.edit, r.access.edit, result.updated, result.refused],
+    [60, { key: ['id'], columns: ['note'], add: false, delete: false }, { columns: ['note'], add: false, delete: false }, 1, []]);
+});
 if (knowsLimits) {
   check('limits per key: a rewrite keeps the limit', () => {
     const copy = file('edit-limits-rewrite.jzm');

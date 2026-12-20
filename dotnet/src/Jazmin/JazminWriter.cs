@@ -642,7 +642,7 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Whether the grants limit what keys send back (spec 7.9.1): a grant whose limit narrows the document's settings, or
+    /// Whether the grants limit what keys send back (spec 7.9.1): a grant whose limit can narrow the document's settings, or
     /// whose limit an older release lost. Limits given with a grant (not carried from before) may only narrow: checked
     /// here, against the document's settings and the columns of its table the grant sees.
     /// </summary>
@@ -664,7 +664,7 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
                 Changes.CheckEditLimit(g.Edit, edit, granted, $"grant {n}: edit");
             }
         }
-        var limited = grants.Any(g => g.EditLost || Changes.LimitNarrows(g.Edit, edit));
+        var limited = grants.Any(g => g.EditLost || Changes.LimitCanNarrow(g.Edit));
         _editState = (limited, edit);
         return (limited, edit);
     }

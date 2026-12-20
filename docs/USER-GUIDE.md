@@ -3829,20 +3829,31 @@ to a file that is already written, nor read a key's limit back yet.
   limit. A grant given again for the key without `edit` keeps it; `edit: null`
   removes it. An append may narrow or widen a limit: unlike rows and columns,
   it isn't protected by secrets, so the file needs no re-locking.
+- **Kept when you allow less for a while** (after 1.8.8): a key limited to
+  `ackNote` stays limited when you change the document's settings to allow
+  only `ackNote`, and then more again. Releases 1.8.0 to 1.8.8, and 0.3.0 to
+  0.5.0 of the Python package, leave the limit out when they write a file
+  whose settings allow no more than it does (an append, an update or a
+  compaction too), and the key may then send everything the document allows
+  later. Upgrade every program that writes the file. A limit that was lost this
+  way doesn't come back, and the file can't show that it is gone: if you ever
+  allowed less and then more, look at `reader.access.grants`, and grant the
+  keys again with their `edit`.
 
 **Older releases.** A file with limits takes changes only through 1.8 or
-later. While any grant has a limit, the file stores the document's settings
+later. While any grant has a limit that can narrow something (`columns`, `add:
+false` or `delete: false`), the file stores the document's settings
 under another name (`editByKey`) and names the writer feature `edit-limits`,
-so that releases 1.0 to 1.7.2 can't apply more than you allow:
+so that releases before 1.8 can't apply more than you allow:
 
 | Release | Opens and reads the file | Applies a change file | Rewrites the file |
 |---|---|---|---|
 | 1.0 to 1.3 | yes, every key | (no change files) | yes, but the document then takes no changes |
 | 1.4 to 1.6.2 | yes, every key; the viewer offers no editing | **refuses**: "The file doesn't take changes" | yes, but the document then takes no changes, or the limited keys may send nothing until you grant them again |
-| 1.7.0 to 1.7.2 | yes, every key; the viewer offers no editing | **refuses** | **refuses** (writer feature `edit-limits`), the file unchanged |
+| 1.7 (measured: 1.7.2 and 1.7.11) | yes, every key; the viewer offers no editing | **refuses** | **refuses** (writer feature `edit-limits`), the file unchanged |
 
-Measured with the published npm packages 1.4.0, 1.6.2 and 1.7.2, and the NuGet
-packages 1.4.0, 1.6.2 and 1.7.2, against a file with a limited key and that
+Measured with the published npm packages 1.4.0, 1.6.2, 1.7.2 and 1.7.11, and the NuGet
+packages 1.4.0, 1.6.2, 1.7.2 and 1.7.11, against a file with a limited key and that
 key's change file outside its limit, made by hand (`node
 js/scripts/compat-previous.mjs --version <release> --out <folder>`, then
 `dotnet run -c Release dotnet/scripts/compat-previous.cs -- <folder>`). If an older
@@ -6612,9 +6623,8 @@ done = jazmin.update("people.jzm",
   replaced whole, its groups, actions and lock too. The bytes of a removed or replaced file are gone from the new
   version. `package=` replaces **all** the settings, so give those you want to keep as well; a file they name cannot be
   removed. All of this is checked before the new version is written.
-- **Changing `package["edit"]` in a shared file whose keys have limits:** settings that allow no more than a key's
-  limit does leave the file without that limit (spec 7.9.1). If you allow more again later, grant the key again with its
-  limit; otherwise it may send back everything the settings allow.
+- **Changing `package["edit"]` in a shared file whose keys have limits** keeps the limits, also when the settings allow
+  no more than a limit does (spec 7.9.1). Version 0.5.0 left such a limit out: section 19.5 says what to do.
 - Since version 0.5.0, `indexes={"name": ["sorted", "trigram"], "note": None}` gives the indexes a
   column has afterwards (None or `[]` for none; columns not named keep theirs), and `columns=` gives lists and objects
   new fields, as `jazmin.append` takes them (section 27.9). Both may be given for other tables too, in `tables=`.

@@ -118,6 +118,19 @@ Check(knowsLimits ? "limits per key: the out-of-limit changes are refused with t
     }
     return File.ReadAllBytes(copy).AsSpan().SequenceEqual(before) ? null : "the file changed";
 });
+// The same limit in a document that allows no more than it does: kept, though it narrows nothing for now.
+Check(knowsLimits ? "a limit that narrows nothing for now: the key reads every row, sends what it may, and the owner applies it"
+    : "a limit that narrows nothing for now: the key reads every row; the document takes no changes there", () =>
+{
+    using var r = Open("edit-limits-kept.jzm", keys["reader"]!.GetValue<string>());
+    if (!knowsLimits) return Same(new object?[] { r.RowCount, r.Package?.Edit is null }, new object?[] { 60L, true });
+    var copy = Path.Combine(Path.GetTempPath(), $"jazmin-compat-{Guid.NewGuid():N}.jzm");
+    File.Copy(Path.Combine(folder, "edit-limits-kept.jzm"), copy);
+    var change = JazminFile.WriteChanges(r, new JazminChanges { Update = [new Dictionary<string, object?> { ["id"] = 1L, ["note"] = "seen" }] });
+    var result = JazminFile.ApplyChanges(copy, change, new JazminApplyChangesOptions { Key = JazminKey.Parse(keys["owner"]!.GetValue<string>()) });
+    return Same(new object?[] { r.RowCount, r.Edit?.Columns, r.Access!.Edit?.Columns, r.Access.Edit?.Add, result.Updated, result.Refused.Count },
+        new object?[] { 60L, new[] { "note" }, new[] { "note" }, false, 1L, 0 });
+});
 if (knowsLimits)
     Check("limits per key: a rewrite keeps the limit", () =>
     {

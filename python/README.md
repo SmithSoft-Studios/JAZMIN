@@ -610,7 +610,8 @@ done = jazmin.apply_changes("claims.jzm", change)
   can only narrow: one that names a column the document doesn't let change, or one outside the grant's column
   groups, or allows adding or deleting where the document doesn't, is refused (`JazminValidationError`). The file
   then keeps the document's settings as `editByKey` (`Reader.package` gives them as `edit`) and names the writer
-  feature `edit-limits`.
+  feature `edit-limits`. The limit stays in the file when the document's settings are changed to allow no more than it
+  does, and holds when they allow more again.
 - In a sorted table, changes to rows that do not sort at its end write the file again, as `jazmin.update` does.
 
 Measured (in Docker on one machine, the package copied into the container, a new process each, five runs): a
