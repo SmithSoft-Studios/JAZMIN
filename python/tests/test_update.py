@@ -7,6 +7,7 @@ JavaScript library changes them.
 import json
 import os
 import shutil
+import signal
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -300,6 +301,55 @@ class Refused(Folder):
         with jazmin.Writer(path, columns, indexes=indexes, compact_indexes=True) as writer:
             writer.write_rows(rows)
         check(True, 3000)
+
+    def test_an_update_reports_how_far_it_is_and_stops_when_told(self):
+        path = Path(self.folder) / "long.jzm"
+        columns = [{"name": "id", "type": "int"}, {"name": "n", "type": "int"}]
+        jazmin.write(path, columns, ((1000 - n, n) for n in range(1000)), indexes=[("n", "sorted")])
+        before, beside = path.read_bytes(), sorted(path.parent.iterdir())
+        seen = []
+        changes = {"sorted_by": ["id"], "chunk_rows": 400}
+
+        class Stop(Exception):
+            pass
+
+        def stop(report):
+            seen.append(report)
+            if report["stage"] == "indexes":
+                raise Stop("enough")
+
+        with self.assertRaisesRegex(Stop, "enough"):
+            jazmin.update(path, progress=stop, **changes)
+        expected = [("sort", 1000, 1000), ("write", 400, 1000), ("write", 800, 1000), ("write", 1000, 1000), ("indexes", 1, 1)]
+        self.assertEqual([(report["stage"], report["done"], report["total"]) for report in seen], expected)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(sorted(path.parent.iterdir()), beside)
+        with self.assertRaisesRegex(TypeError, "progress is a function"):
+            jazmin.update(path, progress=3)
+        seen.clear()
+        jazmin.update(path, progress=seen.append, add_tables=[{"name": "b", "columns": [{"name": "n", "type": "int"}], "rows": [(1,)]}], rename_tables={"": "a"})
+        self.assertEqual(seen[-1], {"stage": "write", "done": 1001, "total": None})
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "needs a timer signal")
+    def test_a_signal_such_as_ctrl_c_stops_an_update(self):
+        path = Path(self.folder) / "long.jzm"
+        jazmin.write(path, [{"name": "id", "type": "int"}], ((n * 7919 % 400_000,) for n in range(400_000)))
+        before, beside = path.read_bytes(), sorted(path.parent.iterdir())
+
+        def interrupt(*_):
+            raise KeyboardInterrupt
+
+        old = signal.signal(signal.SIGALRM, interrupt)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 0.02)
+            with self.assertRaises(KeyboardInterrupt):
+                jazmin.update(path, sorted_by=["id"])
+                self.fail("the update ran to its end")
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(sorted(path.parent.iterdir()), beside)
 
     def test_tables_are_added_removed_and_renamed(self):
         path = self.copy("js-tables.jzm")

@@ -501,6 +501,9 @@ done = jazmin.update(
 - `compact_indexes=True` (after 0.4.0), also in `jazmin.write`, makes the sorted indexes much smaller on whole numbers,
   dates and texts that start alike. JAZMIN 1.2 and later read them; older readers refuse the file. An update and an
   append keep them as the file has them. Python 0.4.0 and older can fail to look up text in such a file.
+- `progress=report` (after 0.4.0) calls `report` with `{"stage": "write", "done": 200000, "total": 1000000}` as the update
+  goes; the stages are `sort`, `write` and `indexes`. An exception it raises stops the update, and so does Ctrl+C: the
+  file is then as it was.
 - Not yet (TASKS H-48): changes to locks or masks.
 
 Measured with one stored file of 100 MB (1,000 rows, a key, 9 rows deleted, six runs each in Docker on one machine): 541

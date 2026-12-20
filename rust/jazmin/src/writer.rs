@@ -2059,7 +2059,55 @@ pub struct Writer<W: Write> {
     regroup_limits: (usize, usize),
     /// A page of an index was written compact: the header names the feature.
     compact_pages: bool,
+    /// Who hears how far the writing is, and may stop it: see [`Writer::report_to`].
+    reports: Option<Reports>,
 }
+
+/// How far an update is ([`crate::Updating::on_progress`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    pub stage: Stage,
+    /// The rows sorted or written so far, of all tables; or the indexes built of the table being written.
+    pub done: u64,
+    /// The rows the file's tables have before the update, which is not known when it adds tables; or the table's
+    /// indexes.
+    pub total: Option<u64>,
+}
+
+/// What an update is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Putting rows in a new sort order, when the order changes.
+    Sort,
+    /// Writing rows into the new version: reported for each chunk.
+    Write,
+    /// Building a table's indexes, after its rows.
+    Indexes,
+}
+
+impl Stage {
+    /// Its name in every library: `sort`, `write` or `indexes`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Stage::Sort => "sort",
+            Stage::Write => "write",
+            Stage::Indexes => "indexes",
+        }
+    }
+}
+
+/// Hears each report; an error stops the update.
+pub(crate) type OnProgress = Box<dyn FnMut(Progress) -> Result<()> + Send>;
+
+struct Reports {
+    each: OnProgress,
+    total: Option<u64>,
+    sorted: u64,
+    written: u64,
+}
+
+/// The rows sorted between two reports.
+const SORT_REPORT_ROWS: u64 = 25_000;
 
 /// `WriteOptions::regroup`: the most rows, and estimated bytes (as `estimate` counts them), held back before the
 /// partitions holding the most are written out: the JavaScript and .NET libraries' limits, so that all three keep the
@@ -2971,6 +3019,43 @@ impl<W: Write> Writer<W> {
         Ok(writer)
     }
 
+    /// Reports how far the writing is to `each`; `total` is the rows expected, when known.
+    pub(crate) fn report_to(&mut self, each: OnProgress, total: Option<u64>) {
+        self.reports = Some(Reports {
+            each,
+            total,
+            sorted: 0,
+            written: 0,
+        });
+    }
+
+    /// A row was given to a sorter.
+    pub(crate) fn row_sorted(&mut self) -> Result<()> {
+        let Some(reports) = &mut self.reports else { return Ok(()) };
+        reports.sorted += 1;
+        match reports.sorted % SORT_REPORT_ROWS {
+            0 => self.report_sorted(),
+            _ => Ok(()),
+        }
+    }
+
+    /// A sorter has all its rows.
+    pub(crate) fn all_sorted(&mut self) -> Result<()> {
+        match &self.reports {
+            Some(reports) if reports.sorted % SORT_REPORT_ROWS != 0 => self.report_sorted(),
+            _ => Ok(()),
+        }
+    }
+
+    fn report_sorted(&mut self) -> Result<()> {
+        let Some(reports) = &mut self.reports else { return Ok(()) };
+        (reports.each)(Progress {
+            stage: Stage::Sort,
+            done: reports.sorted,
+            total: reports.total,
+        })
+    }
+
     /// Stores the files of the file being written again, each content once, with fresh keys. A block of the old
     /// version and one of the new are in memory, whatever the size of the files. `as_stored`: blocks stay compressed
     /// (or not) as they are, so that none is compressed again; every byte is checked all the same.
@@ -3477,6 +3562,7 @@ impl<W: Write> Writer<W> {
             held: None,
             regroup_limits: (REGROUP_ROWS, REGROUP_BYTES),
             compact_pages: false,
+            reports: None,
         };
         writer.begin_table(0)?;
         Ok((writer, preamble))
@@ -4170,6 +4256,14 @@ impl<W: Write> Writer<W> {
             return Ok(());
         }
         let rows = self.chunk_rows;
+        if let Some(reports) = &mut self.reports {
+            reports.written += rows as u64;
+            (reports.each)(Progress {
+                stage: Stage::Write,
+                done: reports.written,
+                total: reports.total,
+            })?;
+        }
         let (mut raw, mut body) = (Vec::with_capacity(self.chunk_bytes), Vec::new());
         let mut leaves = Vec::new();
         for (buffer, log) in self.buffers.iter_mut().zip(&mut self.log) {
@@ -4234,6 +4328,7 @@ impl<W: Write> Writer<W> {
         // says where they are. A table with no rows lists its indexes too.
         let codec = self.options.codec;
         let mut index_refs = Vec::with_capacity(self.indexes.len());
+        let count = self.indexes.len() as u64;
         for (at, kind, builder) in std::mem::take(&mut self.indexes) {
             // The names of an index's sections (spec 8): they key them in a file with a key.
             let base = format!("{}/index/{}/{kind}{}", self.table_number(), self.columns[at].name, self.index_suffix());
@@ -4276,6 +4371,13 @@ impl<W: Write> Writer<W> {
             // An append's index covers its rows: the number of the append that wrote it (spec 8.3).
             index.uint(4, self.continued.as_ref().map_or(0, |continued| continued.append));
             index_refs.push(index.0);
+            if let Some(reports) = &mut self.reports {
+                (reports.each)(Progress {
+                    stage: Stage::Indexes,
+                    done: index_refs.len() as u64,
+                    total: Some(count),
+                })?;
+            }
         }
 
         // Statistics (spec 6.4), a section for each column so that a filter reads its own columns' only; then the

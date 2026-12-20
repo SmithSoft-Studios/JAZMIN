@@ -312,8 +312,10 @@ with tempfile.TemporaryDirectory() as folder:
     jazmin.update(Path(folder) / "payments.jzm", indexes={"name": ["sorted", "trigram"]}, compact_indexes=True)
     with jazmin.open(Path(folder) / "payments.jzm") as updated:
         print("   indexes now:", updated.indexes, "and 'andi' is in", [row["name"] for row in updated.find({"name": {"contains": "andi"}})])
-    # And puts its rows in another order, which readers rely on: the names here, ignoring case.
-    jazmin.update(Path(folder) / "payments.jzm", sorted_by=[{"column": "name", "nocase": True}])
+    # And puts its rows in another order, which readers rely on: the names here, ignoring case. It says how far it is.
+    stages = []
+    jazmin.update(Path(folder) / "payments.jzm", sorted_by=[{"column": "name", "nocase": True}], progress=stages.append)
+    print("   reported:", stages[0])
     with jazmin.open(Path(folder) / "payments.jzm") as updated:
         print("   in the new order:", [row["name"] for row in updated])
     # It adds, renames and removes tables too. The new table's rows may come from any iterable, in any order.

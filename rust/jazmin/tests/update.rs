@@ -3476,3 +3476,121 @@ fn compact_indexes_stay_as_the_file_has_them() {
     });
     assert!(grown[0] < grown[1], "{grown:?}");
 }
+
+/// An update reports the rows it sorts and writes and the indexes it builds, as the JavaScript library's does, and stops
+/// where it is told to: the file is then as it was, with nothing left beside it.
+#[test]
+fn an_update_reports_how_far_it_is_and_stops_when_told() {
+    use jazmin::{Progress, Stage};
+    use std::sync::{Arc, Mutex};
+    let folder = Folder::new();
+    let path = folder.copy("js-plain.jzm");
+    let run = |update: &Update, stop: Option<Progress>| {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let heard = seen.clone();
+        let updating = Updating::open(&path, None, None).unwrap().on_progress(move |progress| {
+            heard.lock().unwrap().push(progress);
+            match stop == Some(progress) {
+                true => Err(Error::Validation("stopped here".into())),
+                false => Ok(()),
+            }
+        });
+        let done = updating.apply_with(update, &mut |_, add| (0..70).try_for_each(|n| add(vec![Value::Int(70 - n)])));
+        let seen = seen.lock().unwrap().clone();
+        (done, seen)
+    };
+    let at = |stage, done, total| Progress { stage, done, total };
+    let table = Reader::open_path(&path).unwrap().table(None).unwrap();
+    // The column the rows are put in the order of needs no sorted index: the order is one.
+    let indexes = table.indexes().len() as u64 - 1;
+    let id = table.columns()[0].clone();
+    drop(table);
+    let sorting = Update {
+        tables: vec![(
+            String::new(),
+            TableChanges {
+                sorted_by: Some(vec![SortKey::new("name")]),
+                ..TableChanges::default()
+            },
+        )],
+        chunk_rows: Some(200),
+        ..Update::default()
+    };
+    let mut expected = vec![at(Stage::Sort, 500, Some(500))];
+    expected.extend([200, 400, 500].map(|done| at(Stage::Write, done, Some(500))));
+    expected.extend((1..=indexes).map(|done| at(Stage::Indexes, done, Some(indexes))));
+    let before = std::fs::read(&path).unwrap();
+    let beside = || std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+    let files = beside();
+    for stop in &expected {
+        let (done, seen) = run(&sorting, Some(*stop));
+        assert!(matches!(done, Err(Error::Validation(why)) if why == "stopped here"), "{stop:?}");
+        assert_eq!(seen.last(), Some(stop));
+        assert!(std::fs::read(&path).unwrap() == before, "{stop:?}");
+        assert_eq!(beside(), files, "{stop:?}");
+    }
+    let (done, seen) = run(&sorting, None);
+    done.unwrap();
+    assert_eq!(seen, expected);
+    // A table is added: how many rows it has is not known. Its rows count on from those of the tables before.
+    let adding = Update {
+        add_tables: vec![WriteTable {
+            name: "more".into(),
+            columns: vec![id],
+            sorted_by: vec!["id".into()],
+            ..WriteTable::default()
+        }],
+        rename_tables: vec![(String::new(), "people".into())],
+        ..Update::default()
+    };
+    let (done, seen) = run(&adding, None);
+    done.unwrap();
+    let of = |stage| seen.iter().filter(|progress| progress.stage == stage).copied().collect::<Vec<_>>();
+    assert_eq!(of(Stage::Sort), [at(Stage::Sort, 70, None)]);
+    assert_eq!(of(Stage::Write), [at(Stage::Write, 500, None), at(Stage::Write, 570, None)]);
+}
+
+/// A long sort is reported every 25,000 rows; a table that is removed is not in the total.
+#[test]
+fn a_long_sort_is_reported_and_a_removed_table_is_not_counted() {
+    use jazmin::Stage;
+    use std::sync::{Arc, Mutex};
+    let folder = Folder::new();
+    let path = folder.copy("js-tables.jzm");
+    let run = |update: &Update, rows: i64| {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let heard = seen.clone();
+        let updating = Updating::open(&path, None, None).unwrap().on_progress(move |progress| {
+            heard.lock().unwrap().push(progress);
+            Ok(())
+        });
+        updating
+            .apply_with(update, &mut |_, add| (0..rows).try_for_each(|n| add(vec![Value::Int(rows - n)])))
+            .unwrap();
+        let seen = seen.lock().unwrap().clone();
+        seen
+    };
+    let tables = || Reader::open_path(&path).unwrap().tables().into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let names = tables();
+    let kept = Reader::open_path(&path).unwrap().table(Some(&names[0])).unwrap().row_count();
+    let removing = Update {
+        remove_tables: names[1..].to_vec(),
+        links: Some(Vec::new()),
+        ..Update::default()
+    };
+    let seen = run(&removing, 0);
+    let written = seen.iter().rfind(|progress| progress.stage == Stage::Write).unwrap();
+    assert_eq!((written.done, written.total), (kept, Some(kept)));
+    let adding = Update {
+        add_tables: vec![WriteTable {
+            name: "long".into(),
+            columns: vec![Reader::open_path(fixture("js-plain.jzm")).unwrap().table(None).unwrap().columns()[0].clone()],
+            sorted_by: vec!["id".into()],
+            ..WriteTable::default()
+        }],
+        ..Update::default()
+    };
+    let sorted = run(&adding, 60_000).into_iter().filter(|progress| progress.stage == Stage::Sort);
+    assert_eq!(sorted.map(|progress| progress.done).collect::<Vec<_>>(), [25_000, 50_000, 60_000]);
+    assert_eq!(tables(), [names[0].as_str(), "long"]);
+}

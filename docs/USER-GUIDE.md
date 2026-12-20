@@ -2786,6 +2786,15 @@ JazminFile.Update("orders.jzm", new JazminUpdate
 });
 ```
 
+```python
+# Python (after 0.4.0), for update(); an exception raised in the function stops it, and so does Ctrl+C
+jazmin.update("orders.jzm", key=key, sorted_by=["customer", "date"],
+              progress=lambda at: print(at["stage"], at["done"], "of", at["total"]))
+```
+
+In the Rust core it is `Updating::on_progress`. There and in Python `total` is unknown (`None`) when the update adds
+tables.
+
 In JavaScript a rewrite holds its thread until it finishes, so stop it from `onProgress`, or from another thread that
 sets a flag `onProgress` reads (as JAZMIN Scout does). In .NET, cancel the token from any thread. A .NET writer
 stopped part-way deletes the file it created; on a stream, it leaves the output incomplete.
@@ -6621,6 +6630,8 @@ done = jazmin.update("people.jzm",
   file has it now; the counts it gives use the names afterwards.
 - Also since the next version after 0.4.0, `compact_indexes=True` or `False` writes the sorted indexes compact or not
   (section 3.3). Without it they stay as the file has them; earlier versions always wrote them plain.
+- Also since the next version after 0.4.0, `progress=` takes a function that is told how far the update is, and can stop
+  it (section 16). Ctrl+C stops an update too: the file is then as it was.
 - Not yet: changes to locks or masks. Use the JavaScript or .NET library for those.
 
 ### 27.9 Appending to a file
