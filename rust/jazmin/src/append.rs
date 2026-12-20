@@ -555,7 +555,7 @@ impl Plan {
             }
             keys.push(at);
         }
-        crate::update::keys_are_in_one_column(table, &append.key_columns).map_err(|error| match error {
+        crate::update::keys_are_in_one_column(table, &append.key_columns, |_| false).map_err(|error| match error {
             Error::Validation(message) => invalid(message),
             other => other,
         })?;

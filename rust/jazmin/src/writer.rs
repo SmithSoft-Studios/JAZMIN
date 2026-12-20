@@ -3367,8 +3367,10 @@ impl<W: Write> Writer<W> {
             Error::Validation(message) if !table.name.is_empty() => invalid(format!("Table '{}': {message}", table.name)),
             other => other,
         };
-        let lock_ids: Vec<&str> = options.locks.iter().map(|lock| lock.id.as_str()).collect();
         let kept_ids: Vec<&str> = carried.locks.iter().map(|lock| lock.id.as_str()).collect();
+        let given_ids = options.locks.iter().map(|lock| lock.id.as_str());
+        let mut lock_ids: Vec<&str> = given_ids.collect();
+        lock_ids.extend(kept_ids.iter().filter(|id| !options.locks.iter().any(|lock| lock.id == **id)));
         if carried.masks.iter().any(|mask| mask_table(mask).is_none_or(|at| at >= tables.len())) {
             return Err(Error::Format("The owner directory's masked columns are malformed".into()));
         }
@@ -3381,15 +3383,20 @@ impl<W: Write> Writer<W> {
                 )));
             }
             let kept: Vec<&Json> = carried.masks.iter().filter(|mask| mask_table(mask) == Some(at)).collect();
-            let checked = if kept.is_empty() {
-                let given = std::mem::take(&mut table.masks);
-                let checked = crate::masks::table_masks(&mut table.columns, &mut table.column_groups, &given, &lock_ids);
-                table.masks = given;
-                checked
-            } else {
-                crate::masks::kept_masks(&table.columns, &table.column_groups, &kept, &kept_ids)
+            // The masks the file had come first: the columns that those given add go after the others.
+            let kept = match kept.is_empty() {
+                true => Vec::new(),
+                false => {
+                    let kept = crate::masks::kept_masks(&table.columns, &table.column_groups, &kept, &kept_ids);
+                    kept.map_err(|error| in_table(table, error))?.masks
+                }
             };
-            let checked = checked.map_err(|error| in_table(table, error))?;
+            let given = std::mem::take(&mut table.masks);
+            let checked = crate::masks::table_masks(&mut table.columns, &mut table.column_groups, &given, &lock_ids);
+            table.masks = given;
+            let mut checked = checked.map_err(|error| in_table(table, error))?;
+            checked.masks.extend(kept);
+            checked.masks.sort_by_key(|mask| mask.at);
             for mask in &checked.masks {
                 if masking
                     .iter()

@@ -6,6 +6,11 @@ its releases are under "Python package" headings.
 
 ## Unreleased
 
+- **An update from Python or the Rust core masks columns, and changes and takes away masks** (TASKS H-48):
+  `jazmin.update(..., masks={"card": {"lock": "pay", "show": {"last": 4}}, "salary": None})`, for each table, as the
+  JavaScript library's `update` does. Every key that had a column gets it masked, or reads it again, and no other does.
+  A table added by an update can have masked columns too. New test file
+  `updates/rust-updated-mask-changes-access.jzm`, which JavaScript compares with its own update and .NET reads.
 - **Fixed: Python could not look up text in some files with compact indexes.** In a file written by the JavaScript or
   .NET library with `compactIndexes`, a filter on an indexed text column could fail with "Unexpected end of data" when
   its values share a long start, such as account numbers. It never gave wrong rows. Python versions 0.1.0 to 0.4.0 have

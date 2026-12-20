@@ -3,6 +3,7 @@
 //! the JavaScript and .NET libraries make them, so the three give the same rows in the same order.
 
 use std::cmp::Ordering;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::BufWriter;
@@ -18,6 +19,8 @@ use crate::filter::Filter;
 use crate::json::Json;
 use crate::keys::{self, AnyKey};
 use crate::links::{read_links, Link, LINKS_KEY};
+use crate::mask_plan::{replaces, MaskPlan, Regrouping};
+use crate::masks::Mask;
 use crate::order::{Comparison, SortKey};
 use crate::reader::{Index, OpenOptions, Query, Reader, Table};
 use crate::shape::{ordered, KeyPart};
@@ -66,6 +69,13 @@ pub struct TableChanges {
     /// new fields at the end of its objects, which must allow null. The rows given, and the values `set`, have them; the
     /// rows of the file get null in them. No other change to the columns is made.
     pub columns: Vec<Column>,
+    /// In a file shared with access keys: columns masked from now on (spec 7.6.8), or masked anew in place of the mask they
+    /// have, each under a lock of the file or of [`Update::locks`]. Every grant that had the column gets it masked. The rows
+    /// given have the table's columns as the file has them; filters and the other changes name the columns without
+    /// those made from a mask that goes (`<column>_shown`, `<column>_unmasked`).
+    pub masks: Vec<Mask>,
+    /// Columns whose mask is taken away: the keys that had them masked read them.
+    pub unmask: Vec<String>,
 }
 
 /// Gives the rows of the table of [`Update::add_tables`] at a place in that list, each with a call of the function it is
@@ -83,8 +93,8 @@ pub struct Update {
     pub tables: Vec<(String, TableChanges)>,
     /// New tables, after the file's. [`update_with`] and [`Updating::apply_with`] write rows to them; they are empty
     /// otherwise. Rows of a table with an order may come in any: they are sorted, as for [`TableChanges::sorted_by`].
-    /// In a file shared with access keys, a table partitioned by the same names as another is open to the same keys.
-    /// Masked columns are not taken yet.
+    /// In a file shared with access keys, a table partitioned by the same names as another is open to the same keys. A
+    /// column with a mask is given to the keys whose grants name its group, and to those granted every column.
     pub add_tables: Vec<WriteTable>,
     /// Tables to leave out. One that a saved shape, a link or the document's edits read stays until they go too.
     pub remove_tables: Vec<String>,
@@ -129,7 +139,8 @@ pub struct Update {
     /// place, with a new key, so that its old password no longer opens the new version. What it locks stays locked.
     /// An online lock goes on with its token when [`FileLock::online`] is set. The file's other locks stay as they are.
     pub locks: Vec<FileLock>,
-    /// The ids of locks to remove. Their files stay, unlocked. One that a masked column is under cannot be removed.
+    /// The ids of locks to remove. Their files stay, unlocked. One that a masked column is under afterwards cannot be
+    /// removed.
     pub remove_locks: Vec<String>,
     /// Whether the sorted indexes are compact ([`WriteOptions::compact_indexes`]): as the file's when not given.
     pub compact_indexes: Option<bool>,
@@ -191,7 +202,8 @@ pub struct Updated {
 /// Stored files, the document's settings and saved shapes stay as they are, for the keys that saw them, but for those
 /// the update adds, removes or gives anew. Files are copied a block at a time. Locks stay too, opened by the passwords
 /// and the unlock tokens that opened them, but for those the update changes or removes. So do masked columns (spec
-/// 7.6.8): a row added or changed is masked, or not, by the mask's own rule.
+/// 7.6.8), but for those the update gives another mask or none ([`TableChanges::masks`]): a row added or changed is
+/// masked, or not, by the mask's own rule.
 ///
 /// Files with writer features the core does not keep (spec 12) are refused ([`Error::Unsupported`]), not rewritten
 /// without what the core cannot write.
@@ -299,11 +311,6 @@ impl Updating {
         let names: Vec<String> = tables.iter().map(|table| table.name().to_owned()).collect();
         let mut kept = reader.kept_files(directory.as_ref())?;
         let plan = TablePlan::new(&names, &update.add_tables, &update.remove_tables, &update.rename_tables)?;
-        if let Some((column, table)) = update.add_tables.iter().find_map(|table| Some((&table.masks.first()?.column, &table.name))) {
-            return Err(unsupported(format!(
-                "add_tables: '{table}': column '{column}': this version's update gives no column a mask"
-            )));
-        }
         let after: Vec<String> = (0..names.len())
             .filter_map(|at| plan.after(at).map(str::to_owned))
             .chain(update.add_tables.iter().map(|table| table.name.clone()))
@@ -317,7 +324,11 @@ impl Updating {
         }
         change_document(&mut kept, settings.as_ref(), &after, &plan, package.as_ref(), update)?;
         let (locks, masks) = match &directory {
-            Some(directory) => (kept_locks(directory)?, plan.masks(listed_masks(directory, reader.writer_features())?)),
+            Some(directory) => {
+                let mut masks = listed_masks(directory, reader.writer_features())?;
+                masks.retain(|mask| !is_replaced(mask, &names, update));
+                (kept_locks(directory)?, plan.masks(masks))
+            }
             None => (Vec::new(), Vec::new()),
         };
         let grants = match &directory {
@@ -372,7 +383,7 @@ fn apply(
     names: &[String],
     plan: &TablePlan,
     document: Document,
-    grants: Option<Vec<Grant>>,
+    mut grants: Option<Vec<Grant>>,
     carried: Carried,
     kept: KeptFiles,
     key: Option<String>,
@@ -393,6 +404,12 @@ fn apply(
         }
         if plans[at].is_some() {
             return Err(invalid(format!("{}: its changes are given twice", table_place(name))));
+        }
+        if !(shared || changes.masks.is_empty() && changes.unmask.is_empty()) {
+            return Err(invalid(format!(
+                "{}: masks need a file shared with access keys (spec 7.6.8)",
+                table_place(name)
+            )));
         }
         plans[at] = Some(Plan::new(&tables[at], changes)?);
     }
@@ -416,6 +433,7 @@ fn apply(
         None if in_metadata => None,
         None => plan.links(read_links(reader.metadata()))?,
     };
+    let definitions = definitions(&tables, &plans, plan, grants.as_deref_mut(), update)?;
     let mut write = WriteOptions {
         package,
         links,
@@ -441,35 +459,6 @@ fn apply(
     if let Some(bytes) = update.chunk_bytes {
         write.chunk_bytes = bytes;
     }
-    let definitions: Vec<WriteTable> = tables
-        .iter()
-        .zip(&plans)
-        .enumerate()
-        .filter_map(|(at, (table, changes))| {
-            let name = plan.after(at)?.to_owned();
-            let (columns, indexes, order) = match changes {
-                Some(plan) => (plan.columns.clone(), plan.indexes.clone(), plan.order.clone()),
-                None => (table.columns().to_vec(), table.indexes(), table.order()),
-            };
-            let (sorted_by, sort) = match order.iter().all(SortKey::is_plain) {
-                true => (order.into_iter().map(|key| key.column).collect(), Vec::new()),
-                false => (Vec::new(), order),
-            };
-            Some(WriteTable {
-                name,
-                columns,
-                indexes,
-                sorted_by,
-                sort,
-                // A shared file's table: its partition column and column groups as the file has them (spec 7.6.2).
-                partition_by: table.definition().partition_by.clone().filter(|_| shared),
-                column_groups: if shared { named_groups(table) } else { Vec::new() },
-                ..WriteTable::default()
-            })
-        })
-        .chain(update.add_tables.iter().cloned())
-        .collect();
-
     let temp = temp_path(path)?;
     // A new file only: one of that name that is there already is not ours to overwrite, or to remove on an error.
     let file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
@@ -538,6 +527,49 @@ fn apply(
             Err(error)
         }
     }
+}
+
+/// The tables of the new version: those the file keeps, with their changes, then those added. The `grants` of a shared
+/// file follow the groups of columns whose masks change.
+fn definitions(tables: &[Table], plans: &[Option<Plan>], plan: &TablePlan, grants: Option<&mut [Grant]>, update: &Update) -> Result<Vec<WriteTable>> {
+    let shared = grants.is_some();
+    let mut regrouping = Regrouping::default();
+    let mut definitions = Vec::with_capacity(tables.len() + update.add_tables.len());
+    for (at, (table, changes)) in tables.iter().zip(plans).enumerate() {
+        let Some(name) = plan.after(at) else { continue };
+        let (columns, indexes, order) = match changes {
+            Some(plan) => (plan.columns.clone(), plan.indexes.clone(), plan.order.clone()),
+            None => (table.columns().to_vec(), table.indexes(), table.order()),
+        };
+        let (sorted_by, sort) = match order.iter().all(SortKey::is_plain) {
+            true => (order.into_iter().map(|key| key.column).collect(), Vec::new()),
+            false => (Vec::new(), order),
+        };
+        // A shared file's table: its partition column and column groups as the file has them (spec 7.6.2), but for those
+        // of columns whose masks change.
+        let mut column_groups = if shared { named_groups(table) } else { Vec::new() };
+        let mut masks = Vec::new();
+        if let Some(plan) = changes.as_ref().filter(|plan| plan.changes_masks()) {
+            regrouping.table(&mut column_groups, &columns, &plan.changes.masks);
+            masks.clone_from(&plan.changes.masks);
+        }
+        definitions.push(WriteTable {
+            name: name.to_owned(),
+            columns,
+            indexes,
+            sorted_by,
+            sort,
+            partition_by: table.definition().partition_by.clone().filter(|_| shared),
+            column_groups,
+            masks,
+        });
+    }
+    definitions.extend(update.add_tables.iter().cloned());
+    if let Some(grants) = grants {
+        Regrouping::check(&definitions)?;
+        regrouping.grants(grants, &definitions);
+    }
+    Ok(definitions)
 }
 
 /// Writes the rows of a table the update adds, in its order when it has one, and gives how many there are.
@@ -633,6 +665,19 @@ fn change_document(
     plan.follow(kept)?;
     kept.shapes.extend(update.add_shapes.iter().cloned());
     Ok(())
+}
+
+/// Whether the update gives the column of a mask of the owner directory another mask, or none. `names`: the file's
+/// tables.
+fn is_replaced(mask: &Json, names: &[String], update: &Update) -> bool {
+    let Some(table) = crate::writer::mask_table(mask).and_then(|at| names.get(at)) else {
+        return false;
+    };
+    let Some(column) = mask.get("column").and_then(Json::as_str) else {
+        return false;
+    };
+    let mut changes = update.tables.iter().filter(|(name, _)| name == table);
+    changes.any(|(_, changes)| replaces(&changes.masks, &changes.unmask, column))
 }
 
 /// Takes the locks the update removes out of those the file keeps. One a masked column is under stays: without it the
@@ -883,9 +928,9 @@ fn refuse_what_is_not_kept(reader: &Reader) -> Result<()> {
 }
 
 /// Key columns name no column masked in some rows only (spec 7.6.8): rows would be missed, as their value may be in the
-/// other one.
-pub(crate) fn keys_are_in_one_column(table: &Table, key_columns: &[String]) -> Result<()> {
-    for mask in table.mask_groups()? {
+/// other one. `replaced`: whether a column's mask goes, so that its values are in one again.
+pub(crate) fn keys_are_in_one_column(table: &Table, key_columns: &[String], replaced: impl Fn(&str) -> bool) -> Result<()> {
+    for mask in table.mask_groups()?.filter(|mask| !replaced(&mask.column)) {
         let (masked, Some(open)) = (&mask.column, &mask.unmasked) else { continue };
         if let Some(key) = key_columns.iter().find(|key| *key == masked || *key == open) {
             return Err(invalid(format!(
@@ -945,6 +990,8 @@ struct Plan<'a> {
     sorts: bool,
     /// `set` changes a sort column: the rows it changes move to their new place.
     moves: bool,
+    /// The file's masks that go: its rows are read without the columns made from them.
+    masks: MaskPlan,
     /// Columns `set` empties: those with the values that are not masked of the masked columns it sets.
     emptied: Vec<usize>,
 }
@@ -953,11 +1000,19 @@ impl<'a> Plan<'a> {
     fn new(table: &Table, changes: &'a TableChanges) -> Result<Plan<'a>> {
         let place = table_place(table.name());
         let given = grown_columns(table.columns(), &changes.columns).map_err(|error| invalid(format!("{place}: {}", message(error))))?;
+        let masks = MaskPlan::new(table, &changes.masks, &changes.unmask).map_err(|error| in_place(&place, error))?;
+        let given = masks.columns(given);
         let columns = given.as_slice();
         let grown = (0..columns.len())
             .filter(|at| changes.columns.iter().any(|column| column.name == columns[*at].name))
             .collect();
         let mut indexes = indexes_after(table, &changes.indexes).map_err(|error| invalid(format!("{place}: {}", message(error))))?;
+        // The indexes of the columns that go, go with them.
+        let there = |name: &str| columns.iter().any(|column| column.name == name);
+        if let Some((name, _)) = changes.indexes.iter().find(|(name, _)| !there(name)) {
+            return Err(invalid(format!("{place}: indexes: column '{name}' goes with its mask")));
+        }
+        indexes.retain(|index| there(&index.column));
         let at = |name: &str, what: &str| {
             columns
                 .iter()
@@ -998,17 +1053,18 @@ impl<'a> Plan<'a> {
             }
         }
         for row in changes.insert.iter().chain(&changes.upsert) {
-            if row.len() != columns.len() {
+            if row.len() != table.columns().len() {
                 return Err(invalid(format!(
                     "{place}: a row has {} values and the table {} columns",
                     row.len(),
-                    columns.len()
+                    table.columns().len()
                 )));
             }
         }
         let matches = changes.set_where.as_ref().map(|filter| Filter::compile(filter, columns)).transpose()?;
         let deletes = changes.delete.as_ref().map(|filter| Filter::compile(filter, columns)).transpose()?;
-        let sort = table.order_columns()?;
+        let sort = table.order_columns()?.into_iter();
+        let sort = sort.filter_map(|(at, comparison)| Some((masks.after(at)?, comparison))).collect();
         let order = changes.sorted_by.clone().unwrap_or_else(|| table.order());
         let target = order
             .iter()
@@ -1032,9 +1088,10 @@ impl<'a> Plan<'a> {
                 indexes.sort_by_key(|index| columns.iter().position(|column| column.name == index.column));
             }
         }
-        keys_are_in_one_column(table, &changes.key_columns).map_err(|error| invalid(format!("{place}: {}", message(error))))?;
+        let replaced = |column: &str| replaces(&changes.masks, &changes.unmask, column);
+        keys_are_in_one_column(table, &changes.key_columns, replaced).map_err(|error| invalid(format!("{place}: {}", message(error))))?;
         let mut emptied = Vec::new();
-        for mask in table.mask_groups()? {
+        for mask in table.mask_groups()?.filter(|mask| !replaced(&mask.column)) {
             let (masked, open) = (&mask.column, mask.unmasked.as_ref());
             for made in mask.shown.iter().filter(|_| mask.made).chain(open) {
                 if changes.set.iter().any(|(name, _)| name == made) {
@@ -1055,6 +1112,7 @@ impl<'a> Plan<'a> {
             grown,
             keys,
             set,
+            masks,
             emptied,
             matches,
             deletes,
@@ -1067,9 +1125,22 @@ impl<'a> Plan<'a> {
         })
     }
 
-    /// Gives each row a query selects to `each`, with null in the fields its columns are given.
+    fn changes_masks(&self) -> bool {
+        !(self.changes.masks.is_empty() && self.changes.unmask.is_empty())
+    }
+
+    /// A row given, which has the columns as the file has them.
+    fn given(&self, row: &[Value]) -> Vec<Value> {
+        let mut row = row.to_vec();
+        self.masks.fold(&mut row);
+        row
+    }
+
+    /// Gives each row a query selects to `each`, without the columns that go, and with null in the fields its columns
+    /// are given.
     fn each_row(&self, table: &Table, query: &Query, mut each: impl FnMut(Vec<Value>) -> Result<()>) -> Result<()> {
         each_row(table, query, |mut row| {
+            self.masks.fold(&mut row);
             for at in &self.grown {
                 widen(&mut row[*at], &self.columns[*at]);
             }
@@ -1115,9 +1186,11 @@ impl<'a> Plan<'a> {
     }
 
     /// Whether every row is sorted: for a new order, or when `set` moves more rows than are held. The table as it is does
-    /// not know the fields it is given, which the filter may name, so it cannot count them then.
+    /// not know the fields it is given, which the filter may name, nor the values a mask that goes kept in another column,
+    /// so it cannot count them then.
     fn sorts_all(&self, table: &Table) -> Result<bool> {
-        Ok(self.sorts || (self.moves && (!self.grown.is_empty() || table.count(self.moving_filter())? > MOVED_ROWS)))
+        let unknown = !self.grown.is_empty() || self.masks.joins_values();
+        Ok(self.sorts || (self.moves && (unknown || table.count(self.moving_filter())? > MOVED_ROWS)))
     }
 
     /// Writes the table's rows with the changes made, as the JavaScript library writes them.
@@ -1127,11 +1200,12 @@ impl<'a> Plan<'a> {
         let mut pending: Vec<(Vec<Value>, bool)> = Vec::new();
         let mut by_key: HashMap<Vec<KeyPart>, usize> = HashMap::new();
         for row in &self.changes.upsert {
-            match by_key.get(&self.key_of(row)) {
-                Some(&at) => pending[at].0 = row.clone(),
-                None => {
-                    by_key.insert(self.key_of(row), pending.len());
-                    pending.push((row.clone(), false));
+            let row = self.given(row);
+            match by_key.entry(self.key_of(&row)) {
+                Entry::Occupied(at) => pending[*at.get()].0 = row,
+                Entry::Vacant(new) => {
+                    new.insert(pending.len());
+                    pending.push((row, false));
                 }
             }
         }
@@ -1167,7 +1241,7 @@ impl<'a> Plan<'a> {
                 }
             })?;
             for row in &self.changes.insert {
-                emit(row.clone())?;
+                emit(self.given(row))?;
             }
             for (row, matched) in &pending {
                 if !matched {
@@ -1199,7 +1273,7 @@ impl<'a> Plan<'a> {
                     Ok(())
                 })?;
             }
-            let mut incoming: Vec<Vec<Value>> = self.changes.insert.clone();
+            let mut incoming: Vec<Vec<Value>> = self.changes.insert.iter().map(|row| self.given(row)).collect();
             incoming.extend(pending.iter().map(|(row, _)| row.clone()));
             incoming.append(&mut moved);
             let moving = incoming.len() - self.changes.insert.len() - pending.len();
@@ -1355,6 +1429,14 @@ fn table_place(name: &str) -> String {
         "The table".to_owned()
     } else {
         format!("Table '{name}'")
+    }
+}
+
+/// The error, with the table it is in when it is of what was given.
+fn in_place(place: &str, error: Error) -> Error {
+    match error {
+        Error::Validation(message) => invalid(format!("{place}: {message}")),
+        other => other,
     }
 }
 

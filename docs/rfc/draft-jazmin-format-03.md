@@ -1653,7 +1653,11 @@ token, or both: the locks of 6.8.1.
 - **Changing masks:** a rewrite MAY mask a column that wasn't masked, or
   unmask one, without widening anyone's access. A column masked moves into
   its own masked group, which every grant that covered the group it was in
-  gets (masked); its rows get their shown values, and with a rows filter the
+  gets (masked), a grant given in the same rewrite too; a group left with no
+  column in any table is no longer named by grants, and one that another
+  table still has stays. The masked group MUST hold no other column, of any
+  table: a writer refuses a mask whose group another column is in.
+  With the mask, its rows get their shown values, and with a rows filter the
   value of each row that doesn't match moves to the unmasked column. A column
   unmasked keeps its group, now given plainly to the grants that had it
   masked; the shown column the writer made goes (one the owner fills stays),
@@ -2801,6 +2805,11 @@ indexes, embedded files) written by both reference implementations.
   an append keeps its share. Releases up to 1.8.6 of the reference libraries
   made another one, which did not cancel the old unlock token. No change to
   files.
+- **Since format 1.0, a clarification (7.6.8):** what grants name after a
+  mask changes when a group is in several tables, or a column is masked
+  again after its mask was taken away. Releases up to 1.8.7 of the
+  JavaScript and .NET libraries took the group from grants then, so that
+  keys lost columns; none gained any. No change to files.
 
 ## Appendix C. Design Notes (informative)
 

@@ -508,7 +508,10 @@ done = jazmin.update(
   `remove_locks=["pay"]` removes one: its files stay, unlocked. The old password does not open the new version, but still
   opens copies of the old one. `"online": True` goes on with the unlock token the lock has. A lock that a masked column
   is under cannot be removed.
-- Not yet (TASKS H-48): changes to masks.
+- `masks={"phone": {"lock": "pay", "show": {"last": 4}}, "salary": None}` (after 0.4.0) masks columns of a shared file,
+  or changes or takes away (`None`) the masks they have. Every key that had the column gets it masked, or reads it again;
+  no other key gets it. Filters, `set` and `key_columns` in the same update name the column itself, and find its values
+  in every row.
 
 Measured with one stored file of 100 MB (1,000 rows, a key, 9 rows deleted, six runs each in Docker on one machine): 541
 to 574 ms for text and 478 to 516 ms for random bytes, with 3.1 to 3.4 MB of memory above the start; the JavaScript
