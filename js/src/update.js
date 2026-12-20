@@ -15,7 +15,7 @@ import { RowSorter, SORT_RUN_ROWS } from './sort-rows.js';
 import { normalizeOrder, orderComparer, orderKeyMaker } from './sort-keys.js';
 import { linksAfter } from './links.js';
 import { checkKeyColumns, maskGroupName, openGroupName, partlyMasked } from './masks.js';
-import { JazminWriter, KEPT_LOCKS, KEPT_MASKS, PROGRESS_TOTAL } from './writer.js';
+import { JazminWriter, KEPT_LOCKS, KEPT_MASKS, KEPT_TABLES, PROGRESS_TOTAL } from './writer.js';
 
 /**
  * Atomically replaces `path` with `temp`: readers never see a half-written file. Readers that have the file open keep
@@ -250,6 +250,7 @@ export function updateUnlocked(path, options = {}) {
           // A mask removed or given again goes: an update's masks replace the file's.
           .filter((m) => ![...plans].some(([r, p]) => r.table === m.tableName && p.masks?.replaced.has(m.column)))
           .map((m) => ({ ...m, tableName: finalName(m.tableName) })),
+        [KEPT_TABLES]: new Set(kept.map((r) => finalName(r.table))),
       } : {}),
       package: packageAfter(packageSettings !== undefined ? packageSettings : reader.package, tablePlan),
       shapes: [...keptShapes(reader[FILE_STATE]?.shapes ?? [], addShapes, removeShapes).map((shape) => shapeAfter(shape, tablePlan)), ...addShapes],

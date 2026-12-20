@@ -390,6 +390,84 @@ test('masks are checked', () => {
   r.close();
 });
 
+// A mask's groups with other columns in them gave keys those columns (releases 1.7.0 to 1.8.7): refused, in any table.
+const clashes = [
+  ['mask.card', { t: { 'mask.card': ['note'] } }, { last: 2 }],
+  ['mask.card.open', { t: { 'mask.card.open': ['note'] } }, { last: 2 }],
+  ['mask.card.open', { t: { 'mask.card.open': ['note'] } }, undefined],
+  ['mask.card', { u: { 'mask.card': ['note'] } }, { last: 2 }],
+  ['mask.card', { u: { 'mask.card': ['card'] } }, { last: 2 }],
+  ['mask.card.open', { u: { 'mask.card.open': ['note'] } }, { last: 2 }],
+  ['mask.card.open', { u: { 'mask.card.open': ['note'] } }, undefined],
+];
+const cardColumns = (mask, name = 'card') => [{ name: 'id', type: 'int' }, { name, type: 'string', ...(mask ? { mask } : {}) }, { name: 'note', type: 'string' }];
+const cardRow = { id: 1, card: 'x1111', note: 'private' };
+
+test('a mask is refused when its column groups have other columns: no key is given those with it', () => {
+  const owner = JazminKey.generate();
+  const bob = owner.createAccessKey();
+  const file = path.join(tmpDir(), 'clash.jzm');
+  const base = { key: owner, access: { grants: [{ key: bob, columns: ['*'] }] }, locks: { pay: { password: 'pw', iterations: ITERATIONS } } };
+  const tables = (groups, mask) => ['t', 'u'].map((name) => ({ name, columns: cardColumns(name === 't' ? mask : undefined), columnGroups: groups[name] }));
+  const sees = (table) => {
+    const r = open(fs.readFileSync(file), { key: bob.toString(), table, accessState: false });
+    try {
+      return [...r.rows()];
+    } finally {
+      r.close();
+    }
+  };
+  const given = { t: [cardRow], u: [cardRow] };
+  for (const [group, groups, show] of clashes) {
+    const mask = { lock: 'pay', ...(show ? { show } : {}) };
+    const [where] = Object.keys(groups);
+    const refused = { name: 'JazminValidationError', message: `Column 'card': mask: the column group '${group}' that it needs has other columns, in table '${where}': give that group another name` };
+    assert.throws(() => write(null, given, { ...base, tables: tables(groups, mask) }), refused);
+    // In an update the file stays as it was, also when the group comes with a table added beside a masked column.
+    write(file, given, { ...base, tables: tables(groups) });
+    const before = fs.readFileSync(file);
+    assert.throws(() => update(file, { key: owner, tables: { t: { masks: { card: mask } } } }), refused);
+    assert.deepEqual(fs.readFileSync(file), before);
+    if (where === 'u') {
+      write(file, { t: [cardRow] }, { ...base, tables: tables(groups, mask).slice(0, 1) });
+      assert.throws(() => update(file, { key: owner, addTables: [{ ...tables(groups)[1], rows: [cardRow] }] }), refused);
+    }
+  }
+  // A file of one table, which has no name.
+  assert.throws(() => write(null, [cardRow], { ...base, columns: cardColumns({ lock: 'pay' }), access: { ...base.access, columnGroups: { 'mask.card': ['note'] } } }),
+    /the column group 'mask.card' that it needs has other columns: give/);
+  // Another mask's group: the column 'card.open' would share that of what 'card' shows.
+  for (const show of [{ last: 2 }, 'none']) {
+    const both = [...cardColumns({ lock: 'pay', show }), { name: 'card.open', type: 'string', mask: { lock: 'pay' } }];
+    assert.throws(() => write(null, [], { ...base, columns: both }), /the column group 'mask.card.open' that it needs has other columns/);
+    assert.throws(() => write(null, { t: [], u: [] }, { ...base, tables: [{ name: 't', columns: cardColumns({ lock: 'pay', show }) }, { name: 'u', columns: cardColumns({ lock: 'pay' }, 'card.open') }] }),
+      /the column group 'mask.card.open' that it needs has other columns, in table/);
+  }
+  // Other names are no matter, nor a masked group given with only the masked column in it.
+  write(file, given, { ...base, tables: tables({ t: { 'mask.card': ['card'], cards: ['note'] }, u: { 'mask.note': ['note'] } }, { lock: 'pay', show: { last: 2 } }) });
+  assert.deepEqual([sees('t'), sees('u')], [[{ id: 1 }], [{ id: 1, card: 'x1111' }]]);
+});
+
+test('a file of an earlier release whose mask shares a column group is still updated and appended to', () => {
+  const keys = JSON.parse(fs.readFileSync(new URL('../../spec/fixtures/keys.json', import.meta.url), 'utf8'));
+  const file = path.join(tmpDir(), 'old.jzm');
+  fs.copyFileSync(new URL('../../spec/fixtures/updates/js-1.8.7-mask-group-clash.jzm', import.meta.url), file);
+  const sees = (table) => {
+    const r = open(fs.readFileSync(file), { key: keys.bob, table, accessState: false });
+    try {
+      return [...r.rows()].map((x) => Object.values(x).join(' '));
+    } finally {
+      r.close();
+    }
+  };
+  update(file, { key: keys.key, table: 't', insert: [{ ...cardRow, id: 2 }] });
+  append(file, { key: keys.key, table: 'u', insert: [{ ...cardRow, id: 2 }] });
+  compact(file, { key: keys.key });
+  assert.deepEqual([sees('t'), sees('u')], [['1 t ••••11', '2 private ••••11'], ['1 x1111 u', '2 x1111 private']]);
+  // Its mask given again is checked.
+  assert.throws(() => update(file, { key: keys.key, tables: { t: { masks: { card: { lock: 'cards' } } } } }), /'mask.card.open' that it needs has other columns, in table 'u'/);
+});
+
 test("an unlock reaches the readers of the file's other tables, opened before it", () => {
   const owner = JazminKey.generate();
   const key = owner.createAccessKey();

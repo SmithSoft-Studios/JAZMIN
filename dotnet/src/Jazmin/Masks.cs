@@ -125,7 +125,7 @@ public sealed record JazminMaskView
 }
 
 /// <summary>A masked column as the writer keeps it: its group, lock, shown rule, added columns and rows filter (JSON).</summary>
-internal sealed record MaskSpec(string Column, string Group, string Lock, JazminMaskShow Show, string? Shown, string? Unmasked, JsonNode? Rows);
+internal sealed record MaskSpec(string Column, string Group, string Lock, JazminMaskShow Show, string? Shown, string? Unmasked, JsonNode? Rows, bool Given = true);
 
 /// <summary>
 /// Masked columns (spec 7.6.8): a column of a shared file shown masked until its lock (6.8.1) opens. The writer keeps it
@@ -339,9 +339,38 @@ internal static class Masks
             // granted with it. A shown column the owner fills (FromColumn) stays where the owner put it.
             string[] made = [.. new[] { show.Kind == JazminMaskShowKind.Column ? null : shown, unmasked }.OfType<string>()];
             if (made.Length > 0) groups[OpenGroupName(group)] = made;
-            masks.Add(new MaskSpec(name, group, mask.Lock, show, shown, unmasked, rows));
+            masks.Add(new MaskSpec(name, group, mask.Lock, show, shown, unmasked, rows, isGiven));
         }
         return ([.. output], masks, groups);
+    }
+
+    /// <summary>
+    /// Refuses a mask whose column groups have other columns, of any table (spec 7.6.8): keys would be given those columns
+    /// with the mask, or they would be locked with it. <paramref name="tables"/>: each with its masks, its column groups as
+    /// given (without the masks') and whether a rewrite or an append has it from the file. What a file has already stays, so
+    /// that files of earlier releases can still be changed.
+    /// </summary>
+    public static void CheckGroups(IReadOnlyList<(string Name, List<MaskSpec> Masks, Dictionary<string, string[]>? Groups, bool Kept)> tables)
+    {
+        var all = tables.SelectMany((t, i) => t.Masks.Select(m => (Mask: m, Table: i, Names: new[] { m.Group, OpenGroupName(m.Group) }))).ToList();
+        foreach (var (mask, table, names) in all)
+        {
+            string?[][] own = [[mask.Column], [mask.Show.Kind == JazminMaskShowKind.Column ? null : mask.Shown, mask.Unmasked]];
+            JazminValidationException Refused(string group, int other) => new($"Column '{mask.Column}': mask: the column group '{group}' that it needs has other columns" +
+                $"{(tables[other].Name.Length > 0 ? $", in table '{tables[other].Name}'" : "")}: give that group another name");
+            for (var other = 0; other < tables.Count; other++)
+                for (var i = 0; i < names.Length; i++)
+                {
+                    if (tables[other].Groups?.TryGetValue(names[i], out var columns) is not true) continue;
+                    if (other == table && columns!.All(own[i].Contains)) continue;
+                    // Beside a mask the file has, only what is new: but never in a group the mask's own columns would replace.
+                    if (mask.Given || !tables[other].Kept || (other == table && own[i].Any(c => c is not null))) throw Refused(names[i], other);
+                }
+            // Another mask's groups: a column 'a.open' would have the group of what 'a' shows.
+            if (mask.Given)
+                foreach (var other in all)
+                    if (!ReferenceEquals(other.Mask, mask) && names.FirstOrDefault(other.Names.Contains) is { } shared) throw Refused(shared, other.Table);
+        }
     }
 
     /// <summary>The masks as the owner directory keeps them (spec 7.6.8), for table <paramref name="table"/>: with each column's position and type.</summary>
