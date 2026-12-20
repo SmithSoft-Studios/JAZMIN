@@ -413,3 +413,23 @@ test('sortedBy and package.edit: another table of the file is kept, and the edit
   main.close();
   other.close();
 });
+
+test('applying takes the lock before it reads the file: another writer at work refuses it; a dry run needs none (TASKS H-65)', () => {
+  const file = path.join(tmp(), 'claims.jzm');
+  write(file, claims, { columns, files: [doc], package: { entry: 'index.html', edit: EDIT } });
+  const source = open(file);
+  const change = writeChanges(source, { update: [{ claim: 'C-1', status: 'paid' }] });
+  source.close();
+  const lock = `${file}.lock`;
+  fs.writeFileSync(lock, '');
+  // Refused before the file or the change file is looked at: rows compared now could change before the write.
+  assert.throws(() => applyChanges(file, change), /^JazminError: Another writer is changing/);
+  assert.throws(() => applyChanges(file, Buffer.from('not a change file')), /^JazminError: Another writer is changing/);
+  assert.equal(applyChanges(file, change, { dryRun: true }).updated, 1);
+  assert.ok(fs.existsSync(lock), "another writer's lock stays");
+  fs.rmSync(lock);
+  // The lock is given back, also when applying fails.
+  assert.throws(() => applyChanges(file, Buffer.from('not a change file')));
+  assert.equal(applyChanges(file, change).updated, 1);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ['claims.jzm']);
+});

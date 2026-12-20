@@ -507,6 +507,7 @@ internal static class Changes
         throw new JazminValidationException("The change file doesn't open with the submission key of any key granted this file: it was made by a revoked key, for another file, or changed");
     }
 
+    /// <summary>Applies a change file. The caller holds the file's lock, unless it is a dry run.</summary>
     public static JazminChangesResult Apply(string path, byte[] change, JazminApplyChangesOptions options)
     {
         JazminEditSettings edit;
@@ -535,7 +536,7 @@ internal static class Changes
         {
             try
             {
-                JazminFile.Append(path, new JazminAppend
+                JazminFile.AppendUnlocked(path, new JazminAppend
                 {
                     Key = options.Key,
                     Password = options.Password,
@@ -548,7 +549,7 @@ internal static class Changes
             catch (JazminValidationException e) when (e.Data.Contains(JazminFile.SortOrderKey))
             {
                 // A sorted table can't take an edited row at its end. The refused append wrote nothing: rewrite the file in order.
-                JazminFile.Update(path, new JazminUpdate
+                JazminFile.UpdateUnlocked(path, new JazminUpdate
                 {
                     Key = options.Key,
                     Password = options.Password,

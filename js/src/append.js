@@ -43,7 +43,8 @@ export function append(path, options = {}) {
   return withLock(path, () => appendUnlocked(path, options));
 }
 
-function appendUnlocked(path, options) {
+/** An append by a caller that holds the file's lock. */
+export function appendUnlocked(path, options) {
   const { insert = [], upsert = [], delete: deleteWhere } = options;
   return appendCalls(path, options, [{ insert, upsert, delete: deleteWhere }]).result;
 }

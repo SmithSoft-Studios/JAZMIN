@@ -149,15 +149,20 @@ pub struct Appending {
     reader: Reader,
     /// The owner key of a shared file: it signs the new version.
     master: Option<crate::crypto::Secret>,
-    _lock: WriterLock,
+    /// `None`: the caller holds it.
+    _lock: Option<WriterLock>,
 }
 
 impl Appending {
     /// Takes `<path>.lock` and opens the file with its key or its password (a shared file with its owner key).
     /// Refuses files with writer features the core does not keep.
     pub fn open(path: impl AsRef<Path>, key: Option<&str>, password: Option<&str>) -> Result<Appending> {
-        let path = path.as_ref();
-        let lock = WriterLock::take(path)?;
+        let lock = WriterLock::take(path.as_ref())?;
+        Appending::open_holding(path.as_ref(), key, password, Some(lock))
+    }
+
+    /// As [`Appending::open`], with the lock taken already: given here, or held by the caller (`None`).
+    pub(crate) fn open_holding(path: &Path, key: Option<&str>, password: Option<&str>, lock: Option<WriterLock>) -> Result<Appending> {
         let reader = opened(path, key, password)?;
         let master = match key.filter(|_| reader.is_shared()) {
             Some(key) => Some(crate::keys::parse_key(key)?),
