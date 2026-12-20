@@ -498,6 +498,9 @@ done = jazmin.update(
   `rename_tables={"tx": "transactions"}` (after 0.4.0) change the file's tables, and `links=[...]` the links between
   them. `rows` is any iterable, or a pandas or Arrow table, read while the table is written, so the rows need not all
   be in memory. Saved shapes, links and the document's settings follow a new name, and a table they read is not removed.
+- `compact_indexes=True` (after 0.4.0), also in `jazmin.write`, makes the sorted indexes much smaller on whole numbers,
+  dates and texts that start alike. JAZMIN 1.2 and later read them; older readers refuse the file. An update and an
+  append keep them as the file has them. Python 0.4.0 and older can fail to look up text in such a file.
 - Not yet (TASKS H-48): changes to locks or masks.
 
 Measured with one stored file of 100 MB (1,000 rows, a key, 9 rows deleted, six runs each in Docker on one machine): 541

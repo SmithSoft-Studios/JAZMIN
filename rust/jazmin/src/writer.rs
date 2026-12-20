@@ -43,6 +43,8 @@ const NESTED: u8 = 5;
 const MAX_NESTING_DEPTH: usize = 64;
 /// The reader feature of a file with a list or an object column (spec 12).
 const NESTED_COLUMNS: &str = "nested-columns";
+/// The reader feature of a file with compact sorted indexes (spec 8.1, encoding 1).
+pub(crate) const INDEX_DELTAS: &str = "index-deltas";
 /// The most digits after the point a float is written with as a scaled integer; and the largest such integer.
 const MAX_WRITE_SCALE: usize = 15;
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
@@ -106,6 +108,10 @@ pub struct WriteOptions {
     /// The table's indexes (spec 8): `sorted` on a column that has an order (bool, int, float, decimal, string,
     /// datetime), `trigram` on a string column, for filters that look for text inside it.
     pub indexes: Vec<Index>,
+    /// Sorted indexes with their keys as differences from the key before (spec 8.1, encoding 1): much smaller on whole
+    /// numbers and dates. Readers from JAZMIN 1.2 on read them; older ones refuse the file, which names the reader
+    /// feature `index-deltas`.
+    pub compact_indexes: bool,
     /// The columns the rows come sorted by (spec 6.7), nulls first: a row that breaks the order is refused. A
     /// reader finds the first column's values from the chunks' statistics, so a sorted index on it is not written.
     pub sorted_by: Vec<String>,
@@ -1280,6 +1286,7 @@ impl Default for WriteOptions {
             password: None,
             kdf_iterations: 600_000,
             indexes: Vec::new(),
+            compact_indexes: false,
             sorted_by: Vec::new(),
             sort: Vec::new(),
             access: None,
@@ -1307,6 +1314,7 @@ impl std::fmt::Debug for WriteOptions {
             .field("password", &hidden(&self.password))
             .field("kdf_iterations", &self.kdf_iterations)
             .field("indexes", &self.indexes)
+            .field("compact_indexes", &self.compact_indexes)
             .field("sorted_by", &self.sorted_by)
             .field("sort", &self.sort)
             .field("access", &self.access)
@@ -2049,6 +2057,8 @@ pub struct Writer<W: Write> {
     held: Option<Held>,
     /// `WriteOptions::regroup`: the most rows and estimated bytes held back before partitions are written out.
     regroup_limits: (usize, usize),
+    /// A page of an index was written compact: the header names the feature.
+    compact_pages: bool,
 }
 
 /// `WriteOptions::regroup`: the most rows, and estimated bytes (as `estimate` counts them), held back before the
@@ -2175,7 +2185,7 @@ pub(crate) fn put_var_uint(out: &mut Vec<u8>, mut v: u64) {
     out.push(v as u8);
 }
 
-fn zigzag(v: i64) -> u64 {
+pub(crate) fn zigzag(v: i64) -> u64 {
     ((v << 1) ^ (v >> 63)) as u64
 }
 
@@ -2183,7 +2193,7 @@ pub(crate) fn put_var_int(out: &mut Vec<u8>, v: i64) {
     put_var_uint(out, zigzag(v));
 }
 
-fn var_uint_size(mut v: u64) -> usize {
+pub(crate) fn var_uint_size(mut v: u64) -> usize {
     let mut n = 1;
     while v >= 0x80 {
         v >>= 7;
@@ -3133,6 +3143,8 @@ impl<W: Write> Writer<W> {
             package: None,
             shapes: Vec::new(),
             locks: Vec::new(),
+            // As the file's are: the header keeps the features it names.
+            compact_indexes: continued.reader.has_compact_indexes(),
             ..options.clone()
         };
         // A shared file's partition column and column groups are laid out once its secrets are the writer's.
@@ -3464,6 +3476,7 @@ impl<W: Write> Writer<W> {
             appended_partitions: Vec::new(),
             held: None,
             regroup_limits: (REGROUP_ROWS, REGROUP_BYTES),
+            compact_pages: false,
         };
         writer.begin_table(0)?;
         Ok((writer, preamble))
@@ -4229,7 +4242,9 @@ impl<W: Write> Writer<W> {
                 IndexBuilder::Sorted(mut builder) => {
                     let nulls = std::mem::take(&mut builder.nulls);
                     let mut pages = Vec::new();
-                    builder.pages(PAGE_BYTES, |page| {
+                    let compact = self.options.compact_indexes;
+                    builder.pages(PAGE_BYTES, compact, |page| {
+                        self.compact_pages |= compact;
                         let section = self.section(&page.raw, codec, &format!("{base}/page/{}", pages.len()), INDEX)?;
                         pages.push((page.first, page.count, section));
                         Ok::<(), Error>(())
@@ -5035,6 +5050,9 @@ impl<W: Write> Writer<W> {
         let nested = |column: &Column| matches!(column.column_type, Type::List | Type::Object);
         if self.tables.iter().any(|table| table.columns.iter().any(nested)) {
             header.bytes(1, NESTED_COLUMNS.as_bytes());
+        }
+        if self.compact_pages {
+            header.bytes(1, INDEX_DELTAS.as_bytes());
         }
         // A file with locks: a writer that rewrote it without them would lose the locked contents' keys (spec 12).
         if self.shared.as_ref().is_some_and(|shared| !shared.locks.is_empty()) {

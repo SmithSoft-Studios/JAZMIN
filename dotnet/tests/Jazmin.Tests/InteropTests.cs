@@ -1135,9 +1135,12 @@ public class InteropTests
     [InlineData("browser-password.jzm")]
     public void ReadsFilesWrittenByJavaScript(string file) => AssertMatchesDataset(file);
 
-    /// <summary>Written by the Rust core (rust/jazmin, tests/writer.rs), with the indexes js-plain.jzm has.</summary>
-    [Fact]
-    public void ReadsTheFileWrittenByTheRustCore() => AssertMatchesDataset("rust-plain.jzm");
+    /// <summary>Written by the Rust core (rust/jazmin, tests/writer.rs), with the indexes js-plain.jzm has and with
+    /// the compact ones of js-paged-compact.jzm.</summary>
+    [Theory]
+    [InlineData("rust-plain.jzm")]
+    [InlineData("rust-paged-compact.jzm")]
+    public void ReadsTheFileWrittenByTheRustCore(string file) => AssertMatchesDataset(file);
 
     /// <summary>Written by the Rust core (rust/jazmin, tests/append.rs): 400 rows, the rest appended and ids &lt; 10
     /// deleted, as js-appended.jzm was made.</summary>

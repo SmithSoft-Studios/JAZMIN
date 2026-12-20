@@ -185,6 +185,9 @@ class Writer:
     stored grouped by partition with `regroup=True`, in the order the JavaScript and .NET libraries' `regroup`
     keeps (a table sorted by anything but its partition column first is refused).
 
+    `compact_indexes=True` writes the sorted indexes with their keys as differences (spec 8.1): much smaller on whole
+    numbers, dates and texts that start alike. Readers before JAZMIN 1.2 refuse the file.
+
     In a shared file, `locks` are the locks of its stored files and masked columns: dicts with `id`, and
     `password`, `unlock_token` (`jzf1-...`, from `generate_file_unlock_token`) or both, and when wanted
     `iterations` and `key_service`. A column's `mask` (a dict with `lock`, and when wanted `show` and `rows`)
@@ -215,6 +218,7 @@ class Writer:
         locks: Optional[Iterable[dict[str, Any]]] = None,
         links: Optional[Iterable[dict[str, Any]]] = None,
         regroup: bool = False,
+        compact_indexes: bool = False,
     ) -> None: ...
     @property
     def table(self) -> str:
@@ -283,6 +287,7 @@ def write(
     locks: Optional[Iterable[dict[str, Any]]] = None,
     links: Optional[Iterable[dict[str, Any]]] = None,
     regroup: bool = False,
+    compact_indexes: bool = False,
 ) -> int:
     """Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`, and
     `files`: the files to store in it, each a dict with its `path`, its `content` or `file`, and when wanted its
@@ -458,6 +463,7 @@ def update(
     remove_tables: Optional[Iterable[str]] = None,
     rename_tables: Optional[dict[str, str]] = None,
     links: Optional[Iterable[dict[str, Any]]] = None,
+    compact_indexes: Optional[bool] = None,
 ) -> _UpdateResult:
     """Changes the rows and metadata of a file and writes it again in its place (spec 11.1), and gives what was
     done: `row_count`, `inserted`, `updated` and `deleted` of its first table, and with `tables` a dict of the
@@ -496,6 +502,9 @@ def update(
     has (`''` for a file's single unnamed table). `tables` names them as they are now, and the result by their names
     afterwards. Saved shapes, links and the document's settings follow a new name, and a table they read is not
     removed. `links` are the links between the tables, as `write` takes them, in place of the file's (`[]` for none).
+
+    `compact_indexes` is True or False to write the sorted indexes compact or not, as `write` takes it; without it they
+    stay as the file has them.
 
     Not yet: changes to locks or masks."""
 

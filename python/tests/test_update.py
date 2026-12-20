@@ -271,6 +271,36 @@ class Refused(Folder):
         for error, why, change in terms:
             self.assert_refused(error, why, path, **change)
 
+    def test_compact_indexes_stay_until_told_otherwise(self):
+        path = Path(self.folder) / "accounts.jzm"
+        columns = [{"name": "id", "type": "int"}, {"name": "account", "type": "string"}]
+        rows = [(n * 7 % 3000, f"ZA{n:010d}") for n in range(3000)]
+        indexes = [("id", "sorted"), ("account", "sorted")]
+        sizes = []
+
+        def check(compact, count):
+            with jazmin.open(path) as reader:
+                reader.verify()
+                self.assertEqual("index-deltas" in reader.reader_features, compact)
+                for n in range(0, 3000, 250):
+                    self.assertEqual(reader.count({"account": f"ZA{n:010d}"}), 1)
+                    self.assertEqual(reader.count({"id": n}), 1)
+                self.assertEqual(reader.row_count, count)
+            sizes.append(path.stat().st_size)
+
+        jazmin.write(path, columns, rows, indexes=indexes, compact_indexes=True)
+        check(True, 3000)
+        jazmin.update(path, insert=[(3000, "ZA-new")])
+        check(True, 3001)
+        jazmin.append(path, insert=[(3001, "ZA-newer")])
+        check(True, 3002)
+        jazmin.update(path, compact_indexes=False)
+        check(False, 3002)
+        self.assertGreater(sizes[3], sizes[1])
+        with jazmin.Writer(path, columns, indexes=indexes, compact_indexes=True) as writer:
+            writer.write_rows(rows)
+        check(True, 3000)
+
     def test_tables_are_added_removed_and_renamed(self):
         path = self.copy("js-tables.jzm")
         columns = [{"name": "country", "type": "string"}, {"name": "day", "type": "int"}]

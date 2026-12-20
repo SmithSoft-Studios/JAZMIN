@@ -184,6 +184,10 @@ write('accounts.jzm', rows, { columns, compactIndexes: true });
 update('accounts.jzm', { compactIndexes: false }); // back to what every reader reads
 ```
 
+```python
+jazmin.write("accounts.jzm", columns, rows, indexes=[("account", "sorted")], compact_indexes=True)  # after 0.4.0
+```
+
 ```csharp
 using var writer = JazminWriter.Create(path, columns, new JazminWriteOptions { CompactIndexes = true });
 JazminFile.Update(path, new JazminUpdate { CompactIndexes = false });
@@ -1202,7 +1206,7 @@ again on 7 October 2026.
 | `chunkRows` | 4096 | Lower (e.g. 512) for many single-row lookups; higher for whole-file reads |
 | `select` (query option) | every column | List only the columns you need. Only those, and the columns the filter uses, are decoded, on every kind of query: scans, index lookups and access-controlled files. In access-controlled files, a column group none of whose columns is needed is not read at all. A one-column read through an index took 45% of the time of reading every column |
 | indexes | none | Add `sorted` to columns used in `eq` / range filters, and `trigram` to text searched with `contains`. A `sorted` index on the first `sortedBy` column is not written, because chunk statistics already find its values; readers never used it. Large sorted indexes are paged automatically |
-| `compactIndexes` (JS) / `CompactIndexes` (.NET) | off | Turn on for much smaller indexes on whole numbers and dates, once every reader of the file is on 1.2 or later (3.3) |
+| `compactIndexes` (JS) / `CompactIndexes` (.NET) / `compact_indexes` (Python, Rust) | off | Turn on for much smaller indexes on whole numbers and dates, once every reader of the file is on 1.2 or later (3.3) |
 | `regroup` (JS, Python, Rust) / `Regroup` (.NET) | off | Access-controlled files whose rows arrive with partitions mixed: rows are stored grouped by partition (a different row order), so chunks stay full instead of one per row (15.5) |
 | `kdfIterations` | 600,000 | Do not lower it in production. It only affects password-based files. Allowed: 1,000 to 10,000,000; readers refuse files outside that range |
 | `maxDegreeOfParallelism` (JS) / `MaxDegreeOfParallelism` (.NET writer) | By `priority` (20.4). Balanced: JS up to 2 worker threads; .NET one thread per core, up to 16 | Set 1, or `priority` memory, for the lowest memory. Raise it in .NET for faster writes. In JS, more than 2 gains little, because preparing rows on the main thread is the limit. JS compaction of a shared file is the exception: 2 threads made it only about 5% faster than 1, for about 35 MB more (250,000 records); for other files they made it about twice as fast |
@@ -6615,6 +6619,8 @@ done = jazmin.update("people.jzm",
   `rows` is any iterable, such as a generator, or a pandas or Arrow table. It is read while the table is written, so
   the rows need not all be in memory, and with `sorted_by` they may come in any order. `tables` names a table as the
   file has it now; the counts it gives use the names afterwards.
+- Also since the next version after 0.4.0, `compact_indexes=True` or `False` writes the sorted indexes compact or not
+  (section 3.3). Without it they stay as the file has them; earlier versions always wrote them plain.
 - Not yet: changes to locks or masks. Use the JavaScript or .NET library for those.
 
 ### 27.9 Appending to a file

@@ -15,6 +15,11 @@ its releases are under "Python package" headings.
   take one in place of rows. Also pyarrow's `RecordBatch` and `RecordBatchReader`, and polars. Needs pyarrow
   (`pip install jazmin[arrow]`). Measured with 200,000 rows of seven columns: a DataFrame in 307 to 384 ms, where
   `frame.to_dict("records")` and its rows took 903 to 966 ms and 48 MB more memory.
+- **Python and the Rust core write compact indexes** (TASKS H-48): `compact_indexes=True` in `jazmin.write`,
+  `jazmin.Writer` and `jazmin.update`, as the JavaScript library's `compactIndexes`. Until now an update turned a file's
+  compact indexes into plain ones; now an update and an append keep them. Measured with 1,000,000 rows and three
+  indexes: 4.3 MB instead of 17.8 MB, written in 1.2 s instead of 1.9 s. New test file `rust-paged-compact.jzm`, which
+  JavaScript and .NET search.
 - **An update from Python or the Rust core adds, removes and renames tables** (TASKS H-48): `jazmin.update(...,
   add_tables=[...], remove_tables=[...], rename_tables={...}, links=[...])`, as the JavaScript library's `update` does.
   The rows of a new table are read while it is written, so they need not all be in memory. Saved shapes, links, masked

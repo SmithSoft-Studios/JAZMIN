@@ -2436,7 +2436,7 @@ impl Writer {
 #[pymethods]
 impl Writer {
     #[new]
-    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, package=None, shapes=None, locks=None, links=None, regroup=false))]
+    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, package=None, shapes=None, locks=None, links=None, regroup=false, compact_indexes=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -2459,6 +2459,7 @@ impl Writer {
         locks: Option<&Bound<'_, PyAny>>,
         links: Option<&Bound<'_, PyAny>>,
         regroup: bool,
+        compact_indexes: bool,
     ) -> PyResult<Writer> {
         let unfit = || PyTypeError::new_err("A writer takes the path of the file to make (str or os.PathLike)");
         if file.is_instance_of::<PyBytes>() || file.is_instance_of::<PyByteArray>() {
@@ -2522,6 +2523,7 @@ impl Writer {
             kdf_iterations,
             access: access.filter(|given| !given.is_none()).map(access_of).transpose()?,
             regroup,
+            compact_indexes,
         };
         // The masks of a file of one table are the access's (a file of tables has them in each table).
         if !named && !tables[0].masks.is_empty() {
@@ -2967,9 +2969,12 @@ fn links_of(links: &Bound<'_, PyAny>) -> PyResult<Option<Vec<core::Link>>> {
 /// afterwards. Saved shapes, links and the document's settings follow a new name, and a table they read is not removed.
 /// `links` are the links between the tables, as `write` takes them, in place of the file's (`[]` for none).
 ///
+/// `compact_indexes` is True or False to write the sorted indexes compact or not, as `write` takes it; without it they
+/// stay as the file has them.
+///
 /// Not yet: changes to locks or masks.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, add_tables=None, remove_tables=None, rename_tables=None, links=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, add_tables=None, remove_tables=None, rename_tables=None, links=None, compact_indexes=None))]
 #[allow(clippy::too_many_arguments)]
 fn update<'py>(
     py: Python<'py>,
@@ -3002,6 +3007,7 @@ fn update<'py>(
     remove_tables: Option<&Bound<'py, PyAny>>,
     rename_tables: Option<&Bound<'py, PyAny>>,
     links: Option<&Bound<'py, PyAny>>,
+    compact_indexes: Option<bool>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let path: PathBuf = file
         .extract()
@@ -3124,6 +3130,7 @@ fn update<'py>(
         level,
         chunk_rows,
         chunk_bytes,
+        compact_indexes,
         ..core::Update::default()
     };
     // Reading the rows of a table may raise an error of the caller's own: it is given on as it is.
@@ -3614,7 +3621,7 @@ fn apply_changes<'py>(
 /// `rows` may be a whole table: a pandas `DataFrame`, a pyarrow `Table`, or another that gives Arrow data (see
 /// `Writer.write_rows`). `columns` may then be left out, and are the table's own.
 #[pyfunction]
-#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, files=None, package=None, shapes=None, locks=None, links=None, regroup=false))]
+#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, files=None, package=None, shapes=None, locks=None, links=None, regroup=false, compact_indexes=false))]
 #[allow(clippy::too_many_arguments)]
 fn write(
     py: Python<'_>,
@@ -3639,6 +3646,7 @@ fn write(
     locks: Option<&Bound<'_, PyAny>>,
     links: Option<&Bound<'_, PyAny>>,
     regroup: bool,
+    compact_indexes: bool,
 ) -> PyResult<u64> {
     let rows = rows.filter(|rows| !rows.is_none());
     let by_table = match (tables.filter(|tables| !tables.is_none()), rows) {
@@ -3690,6 +3698,7 @@ fn write(
         locks,
         links,
         regroup,
+        compact_indexes,
     )?;
     let all = || -> PyResult<u64> {
         let mut written = 0;
