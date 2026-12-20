@@ -11,12 +11,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::access;
-use crate::append::{append, Append};
+use crate::append::{Append, Appending, WriterLock};
 use crate::error::{Error, Result};
 use crate::json::Json;
 use crate::reader::{find_key, OpenOptions, Query, Reader, Table};
 use crate::shape::KeyPart;
-use crate::update::{update, TableChanges, Update};
+use crate::update::{TableChanges, Update, Updating};
 use crate::value::{datetime_text, Column, Type, Value};
 use crate::writer::{WriteOptions, Writer};
 
@@ -516,8 +516,15 @@ pub fn write_changes(source: &Reader, changes: &Changes, key: Option<&str>, pass
 /// whose submission key opens the change file (`key_id` names it, else each grant's is tried on the change file's
 /// header), its expiry is checked against when the change file was written and when it arrived (`received_at`),
 /// and each change is refused outside the grant's partitions, its column groups and its limit (7.9.1).
+///
+/// One writer at a time: `<path>.lock` is held from before the file is read until the changes are written, so that no
+/// other writer changes a row between the comparison and the write. A dry run writes nothing and takes no lock.
 pub fn apply_changes(path: impl AsRef<Path>, change: &[u8], options: &ApplyOptions) -> Result<Applied> {
     let path = path.as_ref();
+    let _lock = match options.dry_run {
+        true => None,
+        false => Some(WriterLock::take(path)?),
+    };
     let open = match (&options.key, &options.password) {
         (Some(_), Some(_)) => return Err(invalid("Give the file's key or its password, not both")),
         (Some(key), None) => OpenOptions::key(key.as_str()),
@@ -563,7 +570,8 @@ pub fn apply_changes(path: impl AsRef<Path>, change: &[u8], options: &ApplyOptio
         password: options.password.clone(),
         ..Append::default()
     };
-    match append(path, &appended) {
+    let (key, password) = (options.key.as_deref(), options.password.as_deref());
+    match Appending::open_holding(path, key, password, None).and_then(|file| file.apply(&appended)) {
         Ok(_) => {}
         // A sorted table takes appended rows only at its end, and some files the core does not append to yet. The
         // refused append wrote nothing: the file is written again, with the rows in their place.
@@ -574,15 +582,13 @@ pub fn apply_changes(path: impl AsRef<Path>, change: &[u8], options: &ApplyOptio
                 delete,
                 ..TableChanges::default()
             };
-            let rewritten = update(
-                path,
-                &Update {
-                    tables: vec![(table_name, changes)],
-                    key: options.key.clone(),
-                    password: options.password.clone(),
-                    ..Update::default()
-                },
-            );
+            let update = Update {
+                tables: vec![(table_name, changes)],
+                key: options.key.clone(),
+                password: options.password.clone(),
+                ..Update::default()
+            };
+            let rewritten = Updating::open_holding(path, key, password, None).and_then(|file| file.apply(&update));
             if let Err(Error::Unsupported(why)) = rewritten {
                 return Err(Error::Unsupported(format!(
                     "The changes take writing the file again: {why} (TASKS H-48). Nothing was written"

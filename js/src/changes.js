@@ -2,11 +2,12 @@
 // from an open file, as its document's viewer does; applyChanges writes one into the file, checking every change again
 // and holding those whose rows changed since the sender's copy.
 import { isDeepStrictEqual } from 'node:util';
-import { SORT_ORDER, append } from './append.js';
+import { SORT_ORDER, appendUnlocked } from './append.js';
 import { JazminKeyError, JazminValidationError } from './errors.js';
 import { effectiveEdit } from './files.js';
 import { open, write } from './index.js';
-import { update } from './update.js';
+import { withLock } from './lock.js';
+import { updateUnlocked } from './update.js';
 import { NO_BROTLI, findKey } from './reader.js';
 import { JazminKey } from './keys.js';
 import { partlyMasked } from './masks.js';
@@ -210,8 +211,15 @@ const sameType = (a, b) => isDeepStrictEqual(definition({ ...a, name: '', nullab
  *   options: { key | password, keyId, overwrite, dryRun, receivedAt (ms; default now: when the file arrived) }
  * Returns { sender, fileChanged, updated, added, deleted, conflicts: [{ op, key, kind ('changed' | 'exists' |
  * 'missing'), columns?: [{ name, before, wanted, now }] }], refused: [{ op, key, reason }] }.
+ *
+ * The file's lock (`<path>.lock`) is held from before the file is read until the changes are written, so that no other
+ * writer changes a row between the comparison and the write. A dry run writes nothing and takes no lock.
  */
 export function applyChanges(path, change, options = {}) {
+  return options.dryRun ? applyUnlocked(path, change, options) : withLock(path, () => applyUnlocked(path, change, options));
+}
+
+function applyUnlocked(path, change, options) {
   const { key, password, keyId = null, overwrite = false, dryRun = false, receivedAt = Date.now() } = options;
   const target = open(path, { ...(key ? { key } : {}), ...(password ? { password } : {}) });
   let plan;
@@ -246,11 +254,11 @@ export function applyChanges(path, change, options = {}) {
       ...(upsert.length ? { upsert, keyColumns: edit.key } : {}), ...(filter ? { delete: filter } : {}),
     };
     try {
-      append(path, changes);
+      appendUnlocked(path, changes);
     } catch (error) {
       // A sorted table can't take an edited row at its end. The refused append wrote nothing: rewrite the file in order.
       if (!error?.[SORT_ORDER]) throw error;
-      update(path, changes);
+      updateUnlocked(path, changes);
     }
   }
   return result;

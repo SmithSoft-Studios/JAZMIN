@@ -2940,8 +2940,9 @@ JazminFile.Compact("visits.jzm", owner, regroup: true);         // each partitio
   only that last row has to sort after the existing rows. Releases up to
   1.7.2 stored every row from `append()`: a file written then keeps those
   rows, also after `compact()`, until that key is upserted again.
-- **One writer at a time.** `append`, `update` and `compact` take a lock file
-  (`statements.jzm.lock`) while they work. A second writer gets *"Another
+- **One writer at a time.** `append`, `update`, `compact` and `applyChanges`
+  take a lock file (`statements.jzm.lock`) while they work, from before they
+  read the file. A second writer gets *"Another
   writer is changing ..."*. If a writer process was killed, delete the stale
   lock file.
 - **Readers see the version they opened.** Open a new reader to see the
