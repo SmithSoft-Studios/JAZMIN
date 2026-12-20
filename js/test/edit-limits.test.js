@@ -1,6 +1,6 @@
 // Per-key limits on what a key may send back (spec 7.9.1, docs/design/per-key-edit-limits.md): a grant's edit narrows
 // the document's package.edit for its key; writers store the document's settings as editByKey and name the writer
-// feature edit-limits while any limit narrows something; writeChanges and applyChanges keep each key to its limit; a
+// feature edit-limits while any key has a limit that can narrow something; writeChanges and applyChanges keep each key to its limit; a
 // limit an older release lost allows nothing.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -103,11 +103,55 @@ test('a file without limits is written as before: package.edit, no edit members,
   const r = openAs(file, ipc);
   assert.deepEqual([r.access.edit, r.access.editLost, r.package.edit, r.edit], [undefined, undefined, EDIT, EDIT]);
   r.close();
-  // A limit that narrows nothing (every column, add and delete allowed) is not kept.
-  const same = hospital({ grants: (d, i) => [{ key: d, rows: '*' }, { key: i, rows: '*', label: 'ipc', edit: { columns: EDIT.columns, add: true, delete: true } }] });
-  assert.deepEqual(featuresOf(same.file, same.owner), []);
-  assert.equal(grantsOf(same.file, same.owner).ipc.edit, undefined);
+  // A limit that can never narrow anything (no columns, add and delete allowed) is none.
+  for (const edit of [{}, { add: true }, { add: true, delete: true }]) {
+    const same = hospital({ grants: (d, i) => [{ key: d, rows: '*' }, { key: i, rows: '*', label: 'ipc', edit }] });
+    assert.deepEqual(featuresOf(same.file, same.owner), []);
+    assert.equal(grantsOf(same.file, same.owner).ipc.edit, undefined);
+  }
   void doctor;
+});
+
+test('a limit that can narrow is kept, also one that narrows nothing for now (TASKS H-60)', () => {
+  const limits = [[{ columns: EDIT.columns, add: true, delete: true }, EDIT], [{ add: false }, { key: ['ack'], columns: ['ackNote'] }], [{ delete: false }, { key: ['ack'], columns: ['ackNote'] }], [{ columns: [] }, { key: ['ack'], columns: [], add: true }]];
+  for (const [limit, edit] of limits) {
+    const { file, owner, doctor, ipc } = hospital({ edit, grants: (d, i) => [{ key: d, rows: '*', label: 'Doctor' }, { key: i, rows: '*', label: 'ipc', edit: limit }] });
+    assert.deepEqual(featuresOf(file, owner), ['edit-limits']);
+    assert.deepEqual([grantsOf(file, owner).ipc.edit, grantsOf(file, owner).Doctor.edit], [limit, undefined]);
+    for (const key of [doctor, ipc]) {
+      const r = openAs(file, key);
+      assert.deepEqual(r.edit, { key: ['ack'], columns: edit.columns, add: edit.add === true, delete: edit.delete === true });
+      r.close();
+    }
+  }
+});
+
+test('settings narrowed and then widened again: the limit holds through every way of writing the file (TASKS H-60)', () => {
+  const { file, owner, ipc, doctor } = hospital();
+  const limitOf = (key = owner) => grantsOf(file, key)['Infection control'].edit;
+  update(file, { key: owner, package: { entry: 'index.html', edit: { key: ['ack'], columns: ['ackNote'] } } });
+  assert.deepEqual([limitOf(), featuresOf(file, owner)], [IPC_LIMIT, ['edit-limits']]);
+  append(file, { key: owner, insert: [{ ack: 'A-4', ward: 'W1', result: 'x', ackAction: null, ackNote: null }] });
+  assert.deepEqual([limitOf(), featuresOf(file, owner)], [IPC_LIMIT, ['edit-limits']]);
+  append(file, { key: owner, grant: [{ key: doctor, rows: '*', label: 'Doctor' }] });
+  assert.deepEqual([limitOf(), featuresOf(file, owner)], [IPC_LIMIT, ['edit-limits']]);
+  compact(file, { key: owner });
+  grantAccess(file, owner, ipc, { rows: ['W1', 'W2', 'W3'] });
+  assert.deepEqual([limitOf(), featuresOf(file, owner)], [IPC_LIMIT, ['edit-limits']]);
+  // The limited key still sends what both allow.
+  let asIpc = openAs(file, ipc);
+  const note = writeChanges(asIpc, { update: [{ ack: 'A-1', ackNote: 'seen' }] });
+  asIpc.close();
+  assert.equal(applyChanges(file, note, { key: owner }).updated, 1);
+  const { ownerKey, accessKeys } = rotateOwnerKey(file, { key: owner });
+  assert.deepEqual(limitOf(ownerKey), IPC_LIMIT);
+  update(file, { key: ownerKey, package: { entry: 'index.html', edit: EDIT } });
+  const newIpc = accessKeys.find((k) => k.label === 'Infection control').key;
+  asIpc = openAs(file, newIpc);
+  assert.deepEqual(asIpc.edit, { key: ['ack'], columns: ['ackNote'], add: false, delete: false });
+  asIpc.close();
+  const change = forged(file, newIpc, [{ 'jazmin.op': 'delete', 'jazmin.set': null, ack: 'A-2' }]);
+  assert.deepEqual(applyChanges(file, change, { key: ownerKey }).refused, [{ op: 'delete', key: { ack: 'A-2' }, reason: "this sender's grant doesn't allow deleting rows" }]);
 });
 
 test('a limit narrows the document for its key: the feature, the grants list, the key holder and reader.edit', () => {

@@ -1269,17 +1269,10 @@ impl EditLimit {
         out
     }
 
-    /// Whether it narrows what the document allows (spec 7.9.1). With no document settings, any limit that says
-    /// something does: it is kept until the document allows changes again.
-    fn narrows(&self, edit: Option<&EditSettings>) -> bool {
-        let Some(edit) = edit else {
-            return self.columns.is_some() || self.add.is_some() || self.delete.is_some();
-        };
-        self.columns
-            .as_ref()
-            .is_some_and(|columns| edit.columns.iter().any(|column| !columns.contains(column)))
-            || (self.add == Some(false) && edit.add == Some(true))
-            || (self.delete == Some(false) && edit.delete == Some(true))
+    /// Whether it can narrow what a document allows (spec 7.9.1), whatever this one allows now: a limit that narrows
+    /// nothing for now is kept, so that it holds when the document allows more.
+    fn can_narrow(&self) -> bool {
+        self.columns.is_some() || self.add == Some(false) || self.delete == Some(false)
     }
 }
 
@@ -1813,9 +1806,9 @@ fn shapes_fit_keys(shapes: &[SaveShape], tables: &[WriteTable], grants: &[&Grant
     Ok(())
 }
 
-/// Whether the grants limit what their keys send back (spec 7.9.1): a limit that narrows the document's settings, or
-/// any limit when the document has none. A limit may only narrow: checked here against the document's settings and the
-/// columns of its table each grant sees.
+/// Whether the grants limit what their keys send back (spec 7.9.1): a limit that can narrow the document's
+/// settings, whatever they are now. A limit may only narrow: checked here against the document's settings and the columns
+/// of its table each grant sees.
 ///
 /// `carried`: see [`Carried::limits`].
 fn edit_limits(grants: &[Granting], edit: Option<&EditSettings>, tables: &[WriteTable], carried: &HashSet<[u8; 8]>) -> Result<bool> {
@@ -1857,7 +1850,7 @@ fn edit_limits(grants: &[Granting], edit: Option<&EditSettings>, tables: &[Write
             }
         }
     }
-    Ok(grants.iter().any(|grant| grant.edit.as_ref().is_some_and(|limit| limit.narrows(edit))))
+    Ok(grants.iter().any(|grant| grant.edit.as_ref().is_some_and(|limit| limit.can_narrow())))
 }
 
 fn grantings(grants: &[Grant], groups: &[String], owner: &Secret) -> Result<Vec<Granting>> {

@@ -2770,10 +2770,10 @@ indexes, embedded files) written by both reference implementations.
 - **Since format 1.0, limits per key (7.9.1):** a grant's `edit`, in the owner
   directory and the access bundle; the document's settings stored as
   `package.editByKey` in a file with limits; the writer feature
-  `edit-limits`. Readers of releases 1.0 to 1.7.2 read such files (they
+  `edit-limits`. Readers of releases before 1.8 read such files (they
   ignore the bundle member) and find no `edit`, so they treat the document as
   one that takes no changes: their `applyChanges` refuses, and their viewers
-  offer no editing. Releases 1.7.0 to 1.7.2 refuse to modify such files (the
+  offer no editing. The 1.7 releases refuse to modify such files (the
   writer feature). Releases 1.0 to 1.6.2 rewrite them without the limits and
   the settings, or, when appending, without the limits, which later releases
   then treat as keys that may send nothing. Files without limits are

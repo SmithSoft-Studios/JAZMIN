@@ -136,10 +136,62 @@ public class EditLimitsTests
             Assert.False(r.Access.EditLost);
             Assert.Equal(Show(Edit), Show(r.Edit));
         }
-        // A limit that narrows nothing is not kept.
-        var same = Make((d, i) => [new JazminGrant(d), new JazminGrant(i) { Label = "ipc", Edit = new JazminEditLimit { Columns = Edit.Columns, Add = true, Delete = true } }]);
-        Assert.Empty(FeaturesOf(same.File, same.Owner));
-        Assert.Null(GrantsOf(same.File, same.Owner)["ipc"].Edit);
+        // A limit that can never narrow anything (no columns, add and delete allowed) is none.
+        foreach (var limit in new[] { new JazminEditLimit { Add = true }, new JazminEditLimit { Add = true, Delete = true } })
+        {
+            var same = Make((d, i) => [new JazminGrant(d), new JazminGrant(i) { Label = "ipc", Edit = limit }]);
+            Assert.Empty(FeaturesOf(same.File, same.Owner));
+            Assert.Null(GrantsOf(same.File, same.Owner)["ipc"].Edit);
+        }
+    }
+
+    [Fact]
+    public void ALimitThatCanNarrow_IsKept_AlsoWhenItNarrowsNothingForNow()
+    {
+        var notes = new JazminEditSettings { Key = ["ack"], Columns = ["ackNote"] };
+        foreach (var (limit, edit) in new[]
+        {
+            (new JazminEditLimit { Columns = Edit.Columns, Add = true, Delete = true }, Edit),
+            (new JazminEditLimit { Add = false }, notes), (new JazminEditLimit { Delete = false }, notes),
+            (new JazminEditLimit { Columns = [] }, new JazminEditSettings { Key = ["ack"], Columns = [], Add = true }),
+        })
+        {
+            var h = Make((d, i) => [new JazminGrant(d) { Label = "Doctor" }, new JazminGrant(i) { Label = "ipc", Edit = limit }], edit);
+            Assert.Equal(["edit-limits"], FeaturesOf(h.File, h.Owner));
+            Assert.Equal((Show(limit), "none"), (Show(GrantsOf(h.File, h.Owner)["ipc"].Edit), Show(GrantsOf(h.File, h.Owner)["Doctor"].Edit)));
+            foreach (var key in new[] { h.Doctor, h.Ipc })
+            {
+                using var r = As(h.File, key);
+                Assert.Equal(Show(edit), Show(r.Edit));
+            }
+        }
+    }
+
+    [Fact]
+    public void SettingsNarrowedAndThenWidened_KeepTheLimit_ThroughEveryWayOfWritingTheFile()
+    {
+        var h = Make();
+        void Kept(JazminKey owner)
+        {
+            Assert.Equal(Show(IpcLimit), Show(GrantsOf(h.File, owner)["Infection control"].Edit));
+            Assert.Equal(["edit-limits"], FeaturesOf(h.File, owner));
+        }
+        JazminFile.Update(h.File, new JazminUpdate { Key = h.Owner, Package = new JazminPackage { Entry = "index.html", Edit = new JazminEditSettings { Key = ["ack"], Columns = ["ackNote"] } } });
+        Kept(h.Owner);
+        JazminFile.Append(h.File, new JazminAppend { Key = h.Owner, Insert = [Row("A-4", "W1", "x")] });
+        Kept(h.Owner);
+        JazminFile.Append(h.File, new JazminAppend { Key = h.Owner, Grant = [new JazminGrant(h.Doctor) { Label = "Doctor" }] });
+        Kept(h.Owner);
+        JazminFile.Compact(h.File, h.Owner);
+        JazminFile.GrantAccess(h.File, h.Owner, new JazminGrant(h.Ipc) { Rows = ["W1", "W2", "W3"], Label = "Infection control" });
+        Kept(h.Owner);
+        var rotated = JazminFile.RotateOwnerKey(h.File, h.Owner);
+        Kept(rotated.OwnerKey);
+        JazminFile.Update(h.File, new JazminUpdate { Key = rotated.OwnerKey, Package = new JazminPackage { Entry = "index.html", Edit = Edit } });
+        var newIpc = rotated.AccessKeys.Single(k => k.Label == "Infection control").Key;
+        using (var ipc = As(h.File, newIpc)) Assert.Equal("ack|ackNote|False|False", Show(ipc.Edit));
+        var refused = JazminFile.ApplyChanges(h.File, Forged(h.File, newIpc, Change("delete", "A-2", null)), new JazminApplyChangesOptions { Key = rotated.OwnerKey }).Refused;
+        Assert.Equal("this sender's grant doesn't allow deleting rows", Assert.Single(refused).Reason);
     }
 
     [Fact]

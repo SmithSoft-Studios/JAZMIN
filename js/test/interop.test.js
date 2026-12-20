@@ -665,6 +665,25 @@ for (const writer of ['js', 'dotnet', 'rust']) {
   });
 }
 
+// A limit that narrows nothing for now is in the file, and holds when the document allows more again (spec 7.9.1).
+for (const writer of ['js', 'dotnet', 'rust']) {
+  test(`interop: ${writer}-edit-limits-kept.jzm: a limit the document's settings allow no more than is kept`, () => {
+    const copy = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-edit-limits-')), 'acks.jzm');
+    fs.copyFileSync(path.join(limitsDir, `${writer}-edit-limits-kept.jzm`), copy);
+    const sally = limits.grants.find((g) => g.key === 'sally');
+    const owner = open(copy, { key: keys.key });
+    assert.deepEqual([owner.writerFeatures, owner.package.edit], [limits.writerFeatures, limits.kept.edit]);
+    assert.deepEqual(owner.access.grants.map((g) => [g.label, g.edit, g.editLost]), limits.grants.map((g) => [g.label, g === sally ? g.edit : undefined, undefined]));
+    owner.close();
+    update(copy, { key: keys.key, package: limits.package });
+    for (const [name, edit] of Object.entries(limits.kept.again)) {
+      const r = open(copy, { key: keys[name], accessState: false });
+      assert.deepEqual(r.edit, edit, name);
+      r.close();
+    }
+  });
+}
+
 // edit-limits/rust-edit-limits-granted.jzm: js-edit-limits.jzm after an append by the Rust core (rust/jazmin/tests/append.rs)
 // that grants erin a ward with a limit, and carol a second ward, with the limit she had. This library makes the same append,
 // and each key is told the same in both.

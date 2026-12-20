@@ -290,8 +290,18 @@ class Limits(Folder):
         self.assertEqual([r["reason"] for r in done["refused"]], [r["reason"] for r in limits["applied"]["refused"]])
         self.assertEqual((done["updated"], done["added"], done["deleted"]), tuple(limits["applied"][n] for n in ("updated", "added", "deleted")))
 
-    def test_limits_that_narrow_nothing_are_not_written(self):
-        wide = {"columns": ["ward", "ackAction", "ackNote"], "add": True}
+    def test_a_limit_is_kept_when_the_settings_are_narrowed_and_widened_again(self):
+        path, limits = self.write()
+        for edit in (limits["kept"]["edit"], limits["package"]["edit"]):
+            jazmin.update(path, key=KEY, package={"entry": "index.html", "edit": edit})
+            with jazmin.open(path, key=KEY) as owner:
+                self.assertEqual((owner.writer_features, owner.package["edit"]), (["edit-limits"], edit))
+        with jazmin.open(path, key=KEYS["sally"], access_state=False) as sally:
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "^This key can't delete rows$"):
+                jazmin.write_changes(sally, {"delete": [{"ack": "A-2"}]})
+
+    def test_limits_that_can_never_narrow_are_not_written(self):
+        wide = {"add": True, "delete": True}
         path, _ = self.write(lambda grants: [{**g, "edit": wide} for g in grants])
         with jazmin.open(path, key=KEY) as owner:
             self.assertEqual(owner.writer_features, [])

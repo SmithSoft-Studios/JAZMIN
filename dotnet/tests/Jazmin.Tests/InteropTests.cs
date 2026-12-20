@@ -598,6 +598,37 @@ public class InteropTests
     public void ReadsLimitsPerKeyWrittenByJavaScript() => AssertLimits(
         Path.Combine(LimitsDir, "js-edit-limits.jzm"), Path.Combine(LimitsDir, "js-edit-limits-changes.jzm"), Path.Combine(LimitsDir, "js-edit-limits-lost.jzm"));
 
+    /// <summary>A limit that narrows nothing for now is in the file, and holds when the document allows more again (spec 7.9.1).</summary>
+    private static void AssertLimitKept(string file)
+    {
+        var owner = JazminKey.Parse((string)Keys["key"]!);
+        var copy = Path.Combine(Directory.CreateTempSubdirectory("jazmin-edit-limits-").FullName, "acks.jzm");
+        File.Copy(file, copy);
+        using (var asOwner = JazminReader.Open(copy, new JazminReadOptions { Key = owner }))
+        {
+            Assert.Equal(new[] { "edit-limits" }, asOwner.WriterFeatures);
+            Assert.Equal(Show(EditSettingsFrom(Limits["kept"]!["edit"])), Show(asOwner.Package!.Edit));
+            Assert.Equal(
+                Limits["grants"]!.AsArray().Select(g => $"{g!["label"]}: {((string)g["key"]! == "sally" ? Show(LimitFrom(g["edit"])) : "null")}").ToList(),
+                asOwner.Access!.Grants!.Select(g => $"{g.Label}: {Show(g.Edit)}").ToList());
+        }
+        JazminFile.Update(copy, new JazminUpdate
+        {
+            Key = owner, Package = new JazminPackage { Entry = (string)Limits["package"]!["entry"]!, Edit = EditSettingsFrom(Limits["package"]!["edit"]) },
+        });
+        foreach (var (name, edit) in Limits["kept"]!["again"]!.AsObject())
+        {
+            using var r = JazminReader.Open(copy, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys[name]!), AccessState = null });
+            Assert.Equal(Show(EditSettingsFrom(edit)), Show(r.Edit));
+        }
+    }
+
+    [Theory]
+    [InlineData("js")]
+    [InlineData("rust")]
+    public void ALimitThatNarrowsNothingForNow_IsKeptByTheOtherLibraries(string writer) =>
+        AssertLimitKept(Path.Combine(LimitsDir, $"{writer}-edit-limits-kept.jzm"));
+
     [Fact]
     public void WritesLimitsPerKeyForJavaScript()
     {
@@ -606,13 +637,13 @@ public class InteropTests
         var owner = JazminKey.Parse((string)Keys["key"]!);
         var columns = Limits["columns"]!.AsArray().Select(c => new JazminColumn((string)c!["name"]!, TypeNames.Parse((string)c["type"]!)) { Nullable = (bool?)c["nullable"] ?? true }).ToArray();
         var rows = Limits["rows"]!.AsArray().Select(r => r!.AsObject().ToDictionary(kv => kv.Key, kv => (object?)(string?)kv.Value)).ToList();
-        void Write(string name, bool lost)
+        void Write(string name, bool lost = false, bool kept = false)
         {
             using var writer = JazminWriter.Create(Path.Combine(outDir, name), columns, new JazminWriteOptions
             {
                 Key = owner,
                 Files = Limits["files"]!.AsArray().Select(f => new JazminFileInput((string)f!["path"]!, System.Text.Encoding.UTF8.GetBytes((string)f["content"]!))).ToList(),
-                Package = new JazminPackage { Entry = (string)Limits["package"]!["entry"]!, Edit = EditSettingsFrom(Limits["package"]!["edit"]) },
+                Package = new JazminPackage { Entry = (string)Limits["package"]!["entry"]!, Edit = EditSettingsFrom((kept ? Limits["kept"] : Limits["package"])!["edit"]) },
                 Access = new JazminAccessOptions
                 {
                     PartitionBy = (string)Limits["partitionBy"]!,
@@ -620,18 +651,21 @@ public class InteropTests
                     {
                         var key = (string)g!["key"]!;
                         var isLost = lost && key == (string)Limits["lost"]!["key"]!;
+                        var none = isLost || (kept && Limits["kept"]!["unlimited"]!.AsArray().Any(n => (string)n! == key));
                         return new JazminGrant(JazminAccessKey.Parse((string)Keys[key]!))
                         {
                             Rows = JazminReader.ListOrAll(g["rows"]), Label = (string?)g["label"],
-                            Edit = isLost ? null : LimitFrom(g["edit"]), EditLost = isLost,
+                            Edit = none ? null : LimitFrom(g["edit"]), EditLost = isLost,
                         };
                     }).ToList(),
                 },
             });
             foreach (var row in rows) writer.WriteRow(row);
         }
-        Write("dotnet-edit-limits.jzm", lost: false);
+        Write("dotnet-edit-limits.jzm");
         Write("dotnet-edit-limits-lost.jzm", lost: true);
+        Write("dotnet-edit-limits-kept.jzm", kept: true);
+        AssertLimitKept(Path.Combine(outDir, "dotnet-edit-limits-kept.jzm"));
         // The limited key's change file outside its limit, made by hand with its submission key.
         using (var sender = JazminReader.Open(Path.Combine(outDir, "dotnet-edit-limits.jzm"), new JazminReadOptions
         {

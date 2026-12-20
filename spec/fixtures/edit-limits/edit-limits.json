@@ -1,5 +1,5 @@
 {
-  "description": "Limits per key (spec 7.9.1): a shared file whose grants limit what keys send back. Keys from keys.json (made up). Each library writes <writer>-edit-limits.jzm, <writer>-edit-limits-changes.jzm (sally's change file outside her limit, made by hand with her submission key) and <writer>-edit-limits-lost.jzm (the same file with sally's limit lost, as an older release's append leaves it); both read and apply each other's.",
+  "description": "Limits per key (spec 7.9.1): a shared file whose grants limit what keys send back. Keys from keys.json (made up). Each library writes <writer>-edit-limits.jzm, <writer>-edit-limits-changes.jzm (sally's change file outside her limit, made by hand with her submission key) and <writer>-edit-limits-lost.jzm (the same file with sally's limit lost, as an older release's append leaves it); both read and apply each other's. <writer>-edit-limits-kept.jzm: the file with kept.edit as the document's settings, which allow no more than sally's limit, and no limit for the keys of kept.unlimited: no limit narrows anything, and sally's is kept, so that it holds when the document allows package.edit again (kept.again).",
   "columns": [
     { "name": "ack", "type": "string", "nullable": false },
     { "name": "ward", "type": "string", "nullable": false },
@@ -51,5 +51,13 @@
   "lost": {
     "key": "sally",
     "refused": "this sender's limits were lost when an older release rewrote the file: grant the key again"
+  },
+  "kept": {
+    "edit": { "key": ["ack"], "columns": ["ackNote"] },
+    "unlimited": ["carol"],
+    "again": {
+      "bob": { "key": ["ack"], "columns": ["ward", "ackAction", "ackNote"], "add": true, "delete": true },
+      "sally": { "key": ["ack"], "columns": ["ackNote"], "add": false, "delete": false }
+    }
   }
 }

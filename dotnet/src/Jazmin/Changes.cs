@@ -192,16 +192,11 @@ internal static class Changes
     }
 
     /// <summary>
-    /// Whether a limit narrows what the document allows. With no document settings, any limit that says something
-    /// counts, so that it is kept until the document allows changes again.
+    /// Whether a limit can narrow what a document allows (spec 7.9.1), whatever this one allows now: a limit that narrows
+    /// nothing for now is kept, so that it holds when the document allows more.
     /// </summary>
-    public static bool LimitNarrows(JazminEditLimit? limit, JazminEditSettings? edit)
-    {
-        if (limit is null || limit.IsEmpty) return false;
-        if (edit is null) return true;
-        return (limit.Columns is { } columns && edit.Columns.Any(c => !columns.Contains(c, StringComparer.Ordinal)))
-            || (limit.Add == false && edit.Add) || (limit.Delete == false && edit.Delete);
-    }
+    public static bool LimitCanNarrow(JazminEditLimit? limit) =>
+        limit is not null && (limit.Columns is not null || limit.Add == false || limit.Delete == false);
 
     /// <summary>
     /// What a key may send back: the document's settings narrowed by its limit and the columns it sees (null: every

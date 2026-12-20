@@ -96,13 +96,14 @@ write(path.join(dir, 'js-edit-key.jzm'), EDIT_ROWS, {
 }
 
 // Limits per key (spec 7.9.1, spec/fixtures/edit-limits/edit-limits.json), in a folder of their own (opened with
-// their own keys, not as the other fixtures are): the file, the same with one limit lost, and the limited
-// key's change file outside its limit, made by hand with its submission key (as a sender bypassing writeChanges would).
+// their own keys, not as the other fixtures are): the file, the same with one limit lost, one whose settings allow no
+// more than its limit, and the limited key's change file outside its limit, made by hand with its submission key (as a sender bypassing writeChanges would).
 {
   const limitsDir = path.join(dir, 'edit-limits');
   const limits = JSON.parse(fs.readFileSync(path.join(limitsDir, 'edit-limits.json'), 'utf8'));
   write(path.join(limitsDir, 'js-edit-limits.jzm'), limits.rows, editLimitsOptions(limits, keys));
   write(path.join(limitsDir, 'js-edit-limits-lost.jzm'), limits.rows, editLimitsOptions(limits, keys, { lost: true }));
+  write(path.join(limitsDir, 'js-edit-limits-kept.jzm'), limits.rows, editLimitsOptions(limits, keys, { kept: true }));
   const sender = open(path.join(limitsDir, 'js-edit-limits.jzm'), { key: keys[limits.change.sender], accessState: false });
   write(path.join(limitsDir, 'js-edit-limits-changes.jzm'), editLimitsChangeRows(limits), {
     columns: editLimitsChangeColumns(limits), key: sender.submissionKey,
