@@ -2414,13 +2414,23 @@ recent valid trailer (4.2) and uses that version. The next append MUST
 truncate the file to the end of that trailer first. A writer that abandons
 an append MUST restore the previous length and flags.
 
-**Concurrency (informative).** The reference implementations allow one
-writer at a time, enforced with a lock file named `<path>.lock`. A writer
-that appends to the file or replaces it makes the lock file before it reads
-the file, fails if it is there already, and removes it once the new version
-is in place. Other software that writes the same files needs to do the same:
-without it, what one writer adds while another works is lost. Readers are
-never blocked.
+**One writer at a time.** A file at a path has one writer at a time, kept
+by a lock file beside it, named `<path>.lock`. Software that appends to a
+file at a path, or puts a new version in its place (11.1; compaction; applying
+a change file, 7.9), MUST:
+
+- create the lock file before it reads anything of the file that its changes
+  depend on, in a way that fails if the lock file is there already;
+- stop, changing nothing, if the lock file is there already. It MUST NOT
+  remove a lock file it did not create: after a writer that was stopped
+  half-way, a person removes it;
+- remove the lock file once the new version is in place, or once it has given
+  up.
+
+The lock file's content has no meaning. Without the lock, what one writer
+adds while another works is lost, and nothing reports it. Readers do not use
+the lock, and are never blocked. Writing a new file to a path, and reading
+without writing (a dry run), need no lock.
 
 **Compaction** is a full rewrite with no changes. It drops deleted rows and
 unused bytes, merges segments, and re-locks access-controlled files with
@@ -2782,6 +2792,12 @@ indexes, embedded files) written by both reference implementations.
   the settings, or, when appending, without the limits, which later releases
   then treat as keys that may send nothing. Files without limits are
   unchanged.
+- **Since format 1.0, one writer at a time is a rule (11.2):** the lock file
+  `<path>.lock` was described as what the reference implementations do. It is
+  now required of all software that changes a file at a path, with when it is
+  made and removed. Found when the Rust core's update was seen to take no
+  lock, and to lose what another writer appended meanwhile. No file is
+  affected.
 - **Since format 1.0, a limit is kept when it narrows nothing for now
   (7.9.1):** writers left the limits out when no limit narrowed the
   document's settings of that moment. An owner who allowed less for a while,
