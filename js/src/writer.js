@@ -23,7 +23,7 @@ import { LINKS_KEY, checkLinkDefinitions, normalizeLinks } from './links.js';
 import { INDEX_BUILDERS, INDEX_PAGE_BYTES, INDEX_SPILL_ENTRIES, encodePostingsSection } from './indexes.js';
 import { JazminKey, KeySchedule, deriveFromPassword, fingerprint, hkdf, parseAnyKey } from './keys.js';
 import { ownerLockList, readOwnerLocks, sealContentKey, sealGroupSecret, writerLocks } from './locks.js';
-import { MASKED_COLUMNS, openGroupName, ownerMasks, rowMasker, tableMasks } from './masks.js';
+import { MASKED_COLUMNS, checkMaskGroups, openGroupName, ownerMasks, rowMasker, tableMasks } from './masks.js';
 import { checkPriority, writeThreads } from './priority.js';
 import { checkShapeList, checkShapes, normalizeShapes } from './saved-shapes.js';
 import { normalizeColumns } from './schema.js';
@@ -155,6 +155,9 @@ export const KEPT_LOCKS = Symbol('jazmin.keptLocks');
 
 /** Internal: the masked columns a rewrite keeps, as the owner directory has them, each with its table's `tableName`. */
 export const KEPT_MASKS = Symbol('jazmin.keptMasks');
+
+/** Internal: the names of the tables a rewrite has from the file, as a Set (the others are new). */
+export const KEPT_TABLES = Symbol('jazmin.keptTables');
 
 /** Where the writer keeps a stored content: by its bytes and its lock. */
 const contentSlot = (c) => (c.lock === undefined ? c.sha256 : `${c.sha256}/${c.lock}`);
@@ -379,6 +382,11 @@ export class JazminWriter {
     for (const m of this.#tableDefs.flatMap((t) => t.masks)) {
       if (maskGroups.has(m.group)) throw new JazminValidationError(`Column '${m.column}': a masked column group is of one table ('${m.group}' is in two)`);
       maskGroups.add(m.group);
+    }
+    if (maskGroups.size) {
+      checkMaskGroups(this.#tableDefs.map((t, i) => ({
+        name: t.name, masks: t.masks, groups: definitions[i].columnGroups, kept: Boolean(cont) || Boolean(options[KEPT_TABLES]?.has(t.name)),
+      })));
     }
     const names = new Set();
     for (const t of tables ? this.#tableDefs : []) {

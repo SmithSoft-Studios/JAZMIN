@@ -4,7 +4,7 @@
 
 **Javascript Secure Zipped Multi Index Notation** is a compact, indexed,
 optionally encrypted file format for lists of records, with libraries for
-**JavaScript/TypeScript** and **.NET** that read and write the same files.
+**JavaScript/TypeScript**, **.NET** and **Python** that read and write the same files.
 
 ```js
 // JavaScript
@@ -59,6 +59,7 @@ payloads. The user guide shows the trade-offs.
 npm install @smithsoft-studios/jazmin   # Node.js 22.23.4, 24.22.1 or 26.15.1 and later; TypeScript
 dotnet add package Jazmin               # .NET 10
 dotnet add package Jazmin.AspNetCore    # .NET: serve embedded files from ASP.NET Core
+pip install jazmin                      # Python 3.9 and later (has its own version numbers)
 ```
 
 ## Documentation

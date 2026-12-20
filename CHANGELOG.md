@@ -3,6 +3,21 @@
 Both libraries share a version number. File format versions are listed separately and
 are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
 
+## 1.7.11 - 2026-12-20 (file format 1.0)
+A security patch for 1.7: the fix for masks whose column group has other columns, that is also in 1.8.8. It matters to you
+if you named a column group `mask.<column>` or `mask.<column>.open` yourself in a file with masked columns.
+
+- **Security: a mask could give keys a column they were not granted** (JavaScript and .NET, 1.7.0 to 1.7.10). Masking a
+  column `card` uses two column groups, `mask.card` and `mask.card.open`. When the owner had given one of those names to
+  a group of their own with another column in it, such as `note`, the mask took the group's name: every key with the
+  default group could then read `note`, or every key that has `card` masked could. Only the file's owner can cause it.
+  Such a mask is now refused, in a new file and in an update, in any table, and nothing is written. **If you have such a
+  group,** open the file with each key and look at the columns it sees (`reader.columns`); write it again with another
+  group name if a key sees too much. Copies already given out stay readable.
+- **The READMEs and package descriptions name every library:** JavaScript, .NET and Python read and write the same files.
+- **Compatibility:** the same file format; every file a library wrote reads as before, and a file that has such a group
+  already can still be updated and appended to.
+
 ## 1.7.10 - 2026-12-19 (file format 1.0)
 A security patch for 1.7: the fix for unlock tokens that is also in 1.8.7. If you replaced an online key's unlock token
 with `append`, install it and run `compact` or `update` on those files once.

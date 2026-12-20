@@ -189,11 +189,39 @@ export function tableMasks(columns, kept = []) {
     const open = made.length ? openGroupName(group) : undefined;
     if (open) groups[open] = made;
     return {
-      column: m.column, group, lock: m.lock, show, shown, unmasked, ...(open ? { open } : {}),
+      column: m.column, group, lock: m.lock, show, shown, unmasked, given: m.given, ...(open ? { open } : {}),
       ...(m.rows !== undefined ? { rows: m.rows } : {}),
     };
   });
   return { columns: out, masks: checked, groups };
+}
+
+/**
+ * Refuses a mask whose column groups have other columns, of any table (spec 7.6.8): keys would be given those columns
+ * with the mask, or they would be locked with it. `tables`: each { name, masks (tableMasks), groups (its column groups
+ * as given, without the masks'), kept (a rewrite or an append has it from the file) }. What a file has already stays, so
+ * that files of earlier releases can still be changed.
+ */
+export function checkMaskGroups(tables) {
+  const all = tables.flatMap((t) => t.masks.map((mask) => ({ mask, table: t, names: [mask.group, openGroupName(mask.group)] })));
+  for (const { mask, table, names } of all) {
+    const own = [[mask.column], [mask.show.kind === 'column' ? undefined : mask.shown, mask.unmasked]];
+    const refuse = (name, other) => {
+      throw new JazminValidationError(`Column '${mask.column}': mask: the column group '${name}' that it needs has other columns`
+        + `${other.name ? `, in table '${other.name}'` : ''}: give that group another name`);
+    };
+    for (const other of tables) {
+      names.forEach((name, i) => {
+        if (!other.groups || !Object.hasOwn(other.groups, name)) return;
+        const columns = other.groups[name];
+        if (other === table && Array.isArray(columns) && columns.every((c) => own[i].includes(c))) return;
+        // Beside a mask the file has, only what is new: but never in a group the mask's own columns would replace.
+        if (mask.given || !other.kept || (other === table && own[i].some(Boolean))) refuse(name, other);
+      });
+    }
+    // Another mask's groups: a column 'a.open' would have the group of what 'a' shows.
+    if (mask.given) for (const o of all) if (o.mask !== mask) for (const name of names) if (o.names.includes(name)) refuse(name, o.table);
+  }
 }
 
 /**

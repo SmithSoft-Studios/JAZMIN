@@ -2375,7 +2375,11 @@ column.
   A grant of every column (`columns: '*'`) includes it, masked; a grant that
   lists groups gets it only if it lists that group. Its shown and unmasked
   columns go with it (a group of their own, `mask.<column>.open`): a key
-  without the masked column sees nothing of it.
+  without the masked column sees nothing of it. Don't give these two names to
+  a column group of your own with other columns in it, in any table: the mask
+  is refused then. (Releases 1.7.0 to 1.7.10 took the group for the mask, and
+  keys could read its other columns. If you have such a group, check what each
+  key sees, and write the file again with another group name.)
 - **The owner** sees every value. `update()`, `compact()` and `append()` keep
   the masks, make the shown values of new rows, and put new rows in the
   masked or the unmasked column by `rows`. Both libraries read and change
