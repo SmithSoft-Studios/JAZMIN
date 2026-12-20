@@ -616,12 +616,12 @@ impl Plan {
 
 /// The file `<path>.lock`, held while one writer changes the file (spec 11.2): another finds it there and stops.
 /// Removed when dropped.
-struct WriterLock {
+pub(crate) struct WriterLock {
     path: PathBuf,
 }
 
 impl WriterLock {
-    fn take(path: &Path) -> Result<WriterLock> {
+    pub(crate) fn take(path: &Path) -> Result<WriterLock> {
         let mut name = path.as_os_str().to_os_string();
         name.push(".lock");
         let lock = PathBuf::from(name);

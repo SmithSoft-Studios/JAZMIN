@@ -4445,3 +4445,47 @@ fn the_fixture_with_masks_changed_that_the_other_libraries_read() {
         }
     }
 }
+
+/// One writer at a time (spec 11.2): the lock is held from before the file is read until the new version is in its
+/// place, so an append in between is refused, where its rows would have been lost.
+#[test]
+fn another_writer_is_refused_while_an_update_is_at_work() {
+    let folder = Folder::new();
+    let path = folder.copy("js-plain.jzm");
+    let another = |result: Result<(), Error>| match result {
+        Err(Error::Io(error)) => assert!(error.to_string().contains("Another writer"), "{error}"),
+        other => panic!("{other:?}"),
+    };
+    let (held, report) = (path.clone(), std::sync::Arc::new(AtomicUsize::new(0)));
+    let heard = report.clone();
+    let updating = Updating::open(&path, None, None).unwrap();
+    another(append(&path, &Append::default()).map(drop));
+    another(update(&path, &Update::default()).map(drop));
+    let updating = updating.on_progress(move |_| {
+        assert!(matches!(append(&held, &Append::default()), Err(Error::Io(_))), "an append during the update");
+        heard.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    });
+    updating.apply(&Update::default()).unwrap();
+    assert!(report.load(Ordering::Relaxed) > 0);
+    assert_eq!(folder.names(), ["js-plain.jzm"], "the lock is given back");
+
+    // Opened and not applied, or refused: the lock is given back and the file is as it was.
+    let before = std::fs::read(&path).unwrap();
+    drop(Updating::open(&path, None, None).unwrap());
+    let unknown = Update {
+        remove_files: vec!["nothing.txt".into()],
+        ..Update::default()
+    };
+    assert!(matches!(update(&path, &unknown), Err(Error::Validation(_))));
+    assert!(Updating::open(fixture("js-key.jzm"), Some("jzk1-x"), None).is_err());
+    assert!(!fixture("js-key.jzm.lock").exists());
+    assert_eq!(folder.names(), ["js-plain.jzm"]);
+
+    // Another writer's lock stays.
+    let lock = folder.0.join("js-plain.jzm.lock");
+    std::fs::write(&lock, b"").unwrap();
+    another(update(&path, &Update::default()).map(drop));
+    assert!(lock.exists());
+    assert!(std::fs::read(&path).unwrap() == before);
+}

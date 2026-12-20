@@ -597,5 +597,30 @@ class SharedFiles(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), before)
 
 
+class OneWriter(Folder):
+    """One writer at a time (spec 11.2): an append while an update is at work would have been lost."""
+
+    def test_another_writer_is_refused_while_an_update_is_at_work(self):
+        path = self.folder / "people.jzm"
+        jazmin.write(path, [{"name": "id", "type": "int"}], [{"id": n} for n in range(10)])
+        seen = []
+
+        def meanwhile(_progress):
+            with self.assertRaisesRegex(OSError, "Another writer"):
+                jazmin.append(path, insert=[{"id": -1}])
+            seen.append(1)
+
+        jazmin.update(path, insert=[{"id": 10}], progress=meanwhile)
+        self.assertTrue(seen)
+        self.assertEqual(os.listdir(self.folder), ["people.jzm"], "no lock file is left")
+        lock = self.folder / "people.jzm.lock"
+        lock.write_bytes(b"")
+        with self.assertRaisesRegex(OSError, "Another writer"):
+            jazmin.update(path, insert=[{"id": 11}])
+        self.assertTrue(lock.exists(), "another writer's lock stays")
+        with jazmin.open(path) as file:
+            self.assertEqual(file.row_count, 11)
+
+
 if __name__ == "__main__":
     unittest.main()

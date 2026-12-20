@@ -32,6 +32,11 @@ its releases are under "Python package" headings.
   happened.
 - **An update that takes away or replaces a mask with `rows` can set a sort column by the masked column's values**
   (JavaScript and .NET). It failed with "rows to move were found", and the file stayed as it was.
+- **An update no longer loses what another program appends meanwhile** (Python 0.3.0 to 0.5.0, and the Rust core).
+  `jazmin.update` did not take the file's lock (`<file>.lock`), as `jazmin.append` and the JavaScript and .NET
+  libraries do. An append by another program during an update said it was done, and its rows were not in the new version;
+  of two updates at the same time, one was lost. Now the second writer is refused with `OSError` ("Another writer is
+  changing ..."). If you run several writers on one file, try again after that error.
 - **Sorting a large table in the same update that changes its masks** (.NET). It failed with "expected 3 values, got 5"
   or another such message when the table has more rows than are sorted in memory, and the file stayed as it was.
 
