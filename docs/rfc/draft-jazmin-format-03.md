@@ -1928,16 +1928,19 @@ has them. A limit MUST NOT have other members.
   groups, or that allows adding or deleting where the document doesn't. A
   limit kept from before that names more than the document now allows is
   valid; the intersection applies.
-- **editByKey:** when at least one grant has a limit that narrows something,
-  writers MUST store the document's settings as `package.editByKey` and
-  leave out `package.edit`, MUST write a limit on every grant in both places
-  (`{}` for a key without one), and MUST name the writer feature
-  `edit-limits` (12). When no grant's limit narrows anything, writers MUST
-  store the settings as `package.edit` and leave out `editByKey`, the limits
-  and the feature. Writers MUST keep the limits when the document has no
-  settings, and use `editByKey` again when it has them. (Readers that don't
-  know `editByKey` find no `edit`, and so treat the document as one that
-  takes no changes.)
+- **editByKey:** a limit *can narrow* when it has `columns`, or `add` or
+  `delete` that is `false`, whatever the document allows now. When at least
+  one grant has a limit that can narrow, or a limit that was lost or cannot
+  be read, writers MUST store the document's settings as
+  `package.editByKey` and leave out `package.edit`, MUST write a limit on
+  every grant in both places (`{}` for a key without one; none for a lost
+  one, see below), and MUST name the writer feature `edit-limits` (12).
+  Otherwise writers MUST store the settings as `package.edit` and leave out
+  `editByKey`, the limits and the feature. So a limit stays until the owner
+  removes it or the grant ends: it is kept when the document has no settings,
+  and when they allow no more than the limit does, and it holds again when
+  the document allows more. (Readers that don't know `editByKey` find no
+  `edit`, and so treat the document as one that takes no changes.)
 - **Fail closed:** in a file with `editByKey` or the writer feature
   `edit-limits`, a grant without a limit, or with a limit that isn't well
   formed, allows nothing: software that applies change files MUST refuse each
@@ -2775,6 +2778,16 @@ indexes, embedded files) written by both reference implementations.
   the settings, or, when appending, without the limits, which later releases
   then treat as keys that may send nothing. Files without limits are
   unchanged.
+- **Since format 1.0, a limit is kept when it narrows nothing for now
+  (7.9.1):** writers left the limits out when no limit narrowed the
+  document's settings of that moment. An owner who allowed less for a while,
+  and then more, so gave the limited keys all of it. Whether limits are
+  written now depends on the grants only. No new member and no new feature:
+  software that reads files with limits reads these. A file whose limits all
+  allow what the document does was written with `package.edit` before and has
+  `editByKey` now, so releases 1.0 to 1.7.2 treat its document as one that
+  takes no changes. Files already written stay as they are, and a limit that
+  was left out before does not come back: the key is granted again with it.
 - **Since format 1.0, a clarification (7.9), found by building the Rust
   core's applier:** how a shared file's change file is checked: the sender
   among the owner directory's grants, optionally named by its key id; expiry
