@@ -637,6 +637,7 @@ let done = update("people.jzm", &Update { tables: vec![("people".into(), changes
 - In a sorted table, the rows given are merged in at their place in the order, after the rows equal to them, and
   so are rows whose sort columns `set` changes. `sorted_by` gives a table a new order; a large one is sorted through
   encrypted temporary files.
+- Sorted indexes stay compact (spec 8.1, encoding 1) when the file's are; `compact_indexes` changes that.
 - Tables are added, removed and renamed (`add_tables`, `remove_tables`, `rename_tables`), and their links changed
   (`links`). `update_with` asks for the rows of an added table as it writes them, so they need not all be in memory.
   Saved shapes, links and the document's settings follow a new name; a table they read is not removed.

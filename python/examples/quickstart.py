@@ -308,7 +308,8 @@ with tempfile.TemporaryDirectory() as folder:
     except jazmin.JazminKeyError as refused:
         print("   and Thandi's is refused:", refused)
     # An update gives columns other indexes: text is then found inside the names without reading every row.
-    jazmin.update(Path(folder) / "payments.jzm", indexes={"name": ["sorted", "trigram"]})
+    # Compact indexes take less room; JAZMIN 1.2 and later read them.
+    jazmin.update(Path(folder) / "payments.jzm", indexes={"name": ["sorted", "trigram"]}, compact_indexes=True)
     with jazmin.open(Path(folder) / "payments.jzm") as updated:
         print("   indexes now:", updated.indexes, "and 'andi' is in", [row["name"] for row in updated.find({"name": {"contains": "andi"}})])
     # And puts its rows in another order, which readers rely on: the names here, ignoring case.

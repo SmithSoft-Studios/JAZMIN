@@ -610,6 +610,11 @@ impl Reader {
         &self.inner.header.reader_features
     }
 
+    /// Whether its sorted indexes may be compact (spec 8.1).
+    pub(crate) fn has_compact_indexes(&self) -> bool {
+        self.reader_features().iter().any(|feature| feature == crate::writer::INDEX_DELTAS)
+    }
+
     /// The writer features the file uses (spec 12), as the header lists them.
     pub fn writer_features(&self) -> &[String] {
         &self.inner.header.writer_features

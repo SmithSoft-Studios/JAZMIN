@@ -13,7 +13,7 @@ use std::hash::BuildHasher;
 
 use crate::decimal::compare_text;
 use crate::value::{Type, Value};
-use crate::writer::{put_blob, put_decimal_key, put_var_int, put_var_uint, text_order};
+use crate::writer::{put_blob, put_decimal_key, put_var_int, put_var_uint, text_order, var_uint_size, zigzag};
 
 /// A page of a sorted index is ended once its entries are this many bytes (spec 8.1, informative).
 pub(crate) const PAGE_BYTES: usize = 64 * 1024;
@@ -23,6 +23,7 @@ pub(crate) const PAGE_BYTES: usize = 64 * 1024;
 pub(crate) struct Postings {
     bytes: Vec<u8>,
     count: u64,
+    first: u64,
     last: u64,
 }
 
@@ -32,9 +33,18 @@ impl Postings {
         if self.count > 0 && row == self.last {
             return;
         }
+        if self.count == 0 {
+            self.first = row;
+        }
         put_var_uint(&mut self.bytes, row - self.last);
         self.count += 1;
         self.last = row;
+    }
+
+    /// As new, with the memory it has.
+    fn clear(&mut self) {
+        self.bytes.clear();
+        (self.count, self.first, self.last) = (0, 0, 0);
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -201,41 +211,10 @@ impl SortedBuilder {
     }
 
     /// The index's pages, in order, each given to `emit` as it is made: the distinct keys in rising order, each with
-    /// its rows. An index of no keys has no page.
-    pub(crate) fn pages<E>(self, page_bytes: usize, mut emit: impl FnMut(Page) -> Result<(), E>) -> Result<(), E> {
-        let column_type = self.column_type;
-        let mut body: Vec<u8> = Vec::new();
-        let mut first: Vec<u8> = Vec::new();
-        let mut count = 0u64;
-        // An entry: the key as a page holds it (text with its length), then its rows.
-        let mut entry = |key: &dyn Fn(&mut Vec<u8>, bool), rows: &mut dyn Iterator<Item = u64>, emit: &mut dyn FnMut(Page) -> Result<(), E>| {
-            if count == 0 {
-                first.clear();
-                key(&mut first, true);
-            }
-            key(&mut body, false);
-            let mut postings = Postings::default();
-            for row in rows {
-                postings.add(row);
-            }
-            postings.write(&mut body);
-            count += 1;
-            if body.len() >= page_bytes {
-                let mut raw = Vec::with_capacity(body.len() + 11);
-                raw.push(0);
-                put_var_uint(&mut raw, count);
-                raw.extend_from_slice(&body);
-                let page = Page {
-                    first: std::mem::take(&mut first),
-                    count,
-                    raw,
-                };
-                body.clear();
-                count = 0;
-                return emit(page);
-            }
-            Ok(())
-        };
+    /// its rows. An index of no keys has no page. `compact`: encoding 1, for a file with the reader feature
+    /// `index-deltas`, in which keys and first rows are differences from the entry before.
+    pub(crate) fn pages<E>(self, page_bytes: usize, compact: bool, mut emit: impl FnMut(Page) -> Result<(), E>) -> Result<(), E> {
+        let mut pages = Pages::new(self.column_type, page_bytes, compact);
         match self.keys {
             Keys::Fixed(mut pairs) => {
                 pairs.sort_unstable();
@@ -243,17 +222,14 @@ impl SortedBuilder {
                 while at < pairs.len() {
                     let key = pairs[at].0;
                     let end = at + pairs[at..].partition_point(|pair| pair.0 == key);
-                    let put = |out: &mut Vec<u8>, _bound: bool| match column_type {
-                        Type::Bool => out.push(key as u8),
-                        Type::Float => out.extend_from_slice(&key_float(key).to_le_bytes()),
-                        _ => put_var_int(out, key),
-                    };
-                    entry(&put, &mut pairs[at..end].iter().map(|pair| pair.1), &mut emit)?;
+                    if let Some(page) = pages.add(&EntryKey::Fixed(key), pairs[at..end].iter().map(|pair| pair.1)) {
+                        emit(page)?;
+                    }
                     at = end;
                 }
             }
             Keys::Text { texts: known, mut pairs } => {
-                let decimal = column_type == Type::Decimal;
+                let decimal = self.column_type == Type::Decimal;
                 // The table that found the texts is done with. They were each text, so together they are text.
                 let Texts { bytes, ends, .. } = known;
                 let all = String::from_utf8(bytes).unwrap_or_default();
@@ -279,28 +255,150 @@ impl SortedBuilder {
                     let place = pairs[at].0;
                     let end = at + pairs[at..].partition_point(|pair| pair.0 == place);
                     let text = texts[place as usize].0;
-                    let put = |out: &mut Vec<u8>, bound: bool| {
-                        if decimal {
-                            put_decimal_key(out, text);
-                        } else if bound {
-                            out.extend_from_slice(text.as_bytes());
-                        } else {
-                            put_blob(out, text.as_bytes());
-                        }
-                    };
-                    entry(&put, &mut pairs[at..end].iter().map(|pair| pair.1), &mut emit)?;
+                    if let Some(page) = pages.add(&EntryKey::Text(text), pairs[at..end].iter().map(|pair| pair.1)) {
+                        emit(page)?;
+                    }
                     at = end;
                 }
             }
         }
-        if count > 0 {
-            let mut raw = Vec::with_capacity(body.len() + 11);
-            raw.push(0);
-            put_var_uint(&mut raw, count);
-            raw.extend_from_slice(&body);
-            emit(Page { first, count, raw })?;
+        pages.last().map_or(Ok(()), emit)
+    }
+}
+
+/// A key of a sorted index, as its builder holds it.
+enum EntryKey<'a> {
+    Fixed(i64),
+    Text(&'a str),
+}
+
+/// The entries of a sorted index cut into pages (spec 8.1).
+struct Pages {
+    column_type: Type,
+    page_bytes: usize,
+    compact: bool,
+    /// The page being filled: its first key in key form, its entries, how many they are, and the bytes they take, or in
+    /// encoding 1 would take in encoding 0: both are cut at the same entries, so that a lookup decodes as many.
+    first: Vec<u8>,
+    body: Vec<u8>,
+    count: u64,
+    plain: usize,
+    /// In encoding 1, the entry before: its key and its first row.
+    before: i64,
+    text_before: Vec<u8>,
+    row_before: u64,
+    rows: Postings,
+}
+
+impl Pages {
+    fn new(column_type: Type, page_bytes: usize, compact: bool) -> Pages {
+        Pages {
+            column_type,
+            page_bytes,
+            compact,
+            first: Vec::new(),
+            body: Vec::new(),
+            count: 0,
+            plain: 0,
+            before: 0,
+            text_before: Vec::new(),
+            row_before: 0,
+            rows: Postings::default(),
         }
-        Ok(())
+    }
+
+    /// Adds a key and its rows, and gives the page when they fill it.
+    fn add(&mut self, key: &EntryKey, rows: impl Iterator<Item = u64>) -> Option<Page> {
+        if self.count == 0 {
+            match key {
+                EntryKey::Text(text) if self.column_type == Type::String => self.first.extend_from_slice(text.as_bytes()),
+                key => put_key(&mut self.first, self.column_type, key),
+            }
+        }
+        self.rows.clear();
+        for row in rows {
+            self.rows.add(row);
+        }
+        let start = self.body.len();
+        if self.compact {
+            self.put_compact(key);
+        } else {
+            put_key(&mut self.body, self.column_type, key);
+            self.rows.write(&mut self.body);
+            self.plain += self.body.len() - start;
+        }
+        self.count += 1;
+        if self.plain >= self.page_bytes {
+            return self.last();
+        }
+        None
+    }
+
+    fn put_compact(&mut self, key: &EntryKey) {
+        let body = &mut self.body;
+        match (key, self.column_type) {
+            (EntryKey::Fixed(key), Type::Int | Type::DateTime) => {
+                // Keys rise: the difference is at least 1, and fits 64 bits without a sign.
+                match self.count {
+                    0 => put_var_int(body, *key),
+                    _ => put_var_uint(body, key.wrapping_sub(self.before) as u64),
+                }
+                self.before = *key;
+                self.plain += var_uint_size(zigzag(*key));
+            }
+            (EntryKey::Text(text), Type::String) => {
+                let bytes = text.as_bytes();
+                let shared = bytes.iter().zip(&self.text_before).take_while(|(a, b)| a == b).count();
+                put_var_uint(body, shared as u64);
+                put_blob(body, &bytes[shared..]);
+                self.text_before.truncate(shared);
+                self.text_before.extend_from_slice(&bytes[shared..]);
+                self.plain += var_uint_size(bytes.len() as u64) + bytes.len();
+            }
+            (key, column_type) => {
+                let start = body.len();
+                put_key(body, column_type, key);
+                self.plain += body.len() - start;
+            }
+        }
+        // The first row as its difference from the first row before; the others as they are.
+        let first = self.rows.first;
+        put_var_uint(body, self.rows.count);
+        put_var_int(body, first as i64 - self.row_before as i64);
+        body.extend_from_slice(&self.rows.bytes[var_uint_size(first)..]);
+        self.row_before = first;
+        self.plain += var_uint_size(self.rows.count) + self.rows.bytes.len();
+    }
+
+    /// The page as it is, when it has an entry; the next starts afresh, so that each decodes on its own.
+    fn last(&mut self) -> Option<Page> {
+        if self.count == 0 {
+            return None;
+        }
+        let mut raw = Vec::with_capacity(self.body.len() + 11);
+        raw.push(u8::from(self.compact));
+        put_var_uint(&mut raw, self.count);
+        raw.extend_from_slice(&self.body);
+        let page = Page {
+            first: std::mem::take(&mut self.first),
+            count: self.count,
+            raw,
+        };
+        self.body.clear();
+        self.text_before.clear();
+        (self.count, self.plain, self.row_before) = (0, 0, 0);
+        Some(page)
+    }
+}
+
+/// A key as a page in encoding 0 holds it: text with its length.
+fn put_key(out: &mut Vec<u8>, column_type: Type, key: &EntryKey) {
+    match (key, column_type) {
+        (EntryKey::Fixed(key), Type::Bool) => out.push(*key as u8),
+        (EntryKey::Fixed(key), Type::Float) => out.extend_from_slice(&key_float(*key).to_le_bytes()),
+        (EntryKey::Fixed(key), _) => put_var_int(out, *key),
+        (EntryKey::Text(text), Type::Decimal) => put_decimal_key(out, text),
+        (EntryKey::Text(text), _) => put_blob(out, text.as_bytes()),
     }
 }
 
@@ -435,16 +533,17 @@ mod tests {
 
     #[test]
     fn a_sorted_index_is_cut_into_pages_of_distinct_keys() {
-        let pages = |builder: SortedBuilder, page_bytes: usize| {
+        let cut = |builder: SortedBuilder, page_bytes: usize, compact: bool| {
             let mut pages = Vec::new();
             builder
-                .pages(page_bytes, |page| {
+                .pages(page_bytes, compact, |page| {
                     pages.push((page.first, page.count, page.raw));
                     Ok::<(), ()>(())
                 })
                 .unwrap();
             pages
         };
+        let pages = |builder, page_bytes| cut(builder, page_bytes, false);
         // Keys 5, 5, 7, -1 in rows 0 to 3, and a null: -1 [3], 5 [0, 1], 7 [2], in pages of two entries.
         let mut builder = SortedBuilder::new(Type::Int);
         for (row, value) in [Value::Int(5), Value::Int(5), Value::Int(7), Value::Int(-1), Value::Null].iter().enumerate() {
@@ -455,6 +554,42 @@ mod tests {
             pages(builder, 5),
             [(vec![1], 2, vec![0, 2, 1, 1, 3, 10, 2, 0, 1]), (vec![14], 1, vec![0, 1, 14, 1, 2])]
         );
+        // Compact: 5 as 6 more than -1, its first row as 3 less; cut at the same entries, and each page starts afresh.
+        let numbers = |column_type, value: fn(i64) -> Value| {
+            let mut builder = SortedBuilder::new(column_type);
+            for (row, v) in [5, 5, 7, -1].iter().enumerate() {
+                builder.add(row as u64, &value(*v));
+            }
+            builder
+        };
+        let compact = [(vec![1], 2, vec![1, 2, 1, 1, 6, 6, 2, 5, 1]), (vec![14], 1, vec![1, 1, 14, 1, 4])];
+        assert_eq!(cut(numbers(Type::Int, Value::Int), 5, true), compact);
+        assert_eq!(cut(numbers(Type::DateTime, Value::DateTime), 5, true), compact);
+        let mut ends = SortedBuilder::new(Type::Int);
+        ends.add(0, &Value::Int(i64::MIN));
+        ends.add(1, &Value::Int(i64::MAX));
+        let whole = [vec![0xff; 9], vec![1]].concat();
+        let expected = [&[1, 2][..], &whole, &[1, 0], &whole, &[1, 2]].concat();
+        assert_eq!(cut(ends, PAGE_BYTES, true), [(whole, 2, expected)]);
+        // Text: what it shares with the text before, in bytes, also inside a character; other keys as they are.
+        let mut builder = SortedBuilder::new(Type::String);
+        for (row, text) in ["añ", "ab", "aò"].iter().enumerate() {
+            builder.add(row as u64, &Value::String((*text).into()));
+        }
+        let shared = vec![1, 3, 0, 2, b'a', b'b', 1, 2, 1, 2, 0xc3, 0xb1, 1, 1, 2, 1, 0xb2, 1, 4];
+        assert_eq!(cut(builder, PAGE_BYTES, true), [(b"ab".to_vec(), 3, shared)]);
+        // Cut where encoding 0 would be, whose entries take 7 bytes here; a page shares nothing with the one before.
+        let mut builder = SortedBuilder::new(Type::String);
+        for (row, text) in [(3, "aaaa"), (5, "aaab"), (6, "aaac")] {
+            builder.add(row, &Value::String(text.into()));
+        }
+        let first = [&[1, 2, 0, 4][..], b"aaaa", &[1, 6, 3, 1, b'b', 1, 4]].concat();
+        let second = [&[1, 1, 0, 4][..], b"aaac", &[1, 12]].concat();
+        assert_eq!(cut(builder, 14, true), [(b"aaaa".to_vec(), 2, first), (b"aaac".to_vec(), 1, second)]);
+        let mut builder = SortedBuilder::new(Type::Bool);
+        builder.add(4, &Value::Bool(false));
+        builder.add(2, &Value::Bool(true));
+        assert_eq!(cut(builder, PAGE_BYTES, true), [(vec![0], 2, vec![1, 2, 0, 1, 8, 1, 1, 3])]);
         // One page when there is room; none for no keys.
         let mut builder = SortedBuilder::new(Type::Int);
         builder.add(0, &Value::Int(2));

@@ -3403,3 +3403,76 @@ fn a_limit_is_checked_against_the_renamed_table() {
     assert!(owner.package().unwrap().unwrap().to_string().contains(r#""table":"salaries""#));
     assert_eq!(owner.links(), [given]);
 }
+
+/// An update and an append write sorted indexes as the file has them, compact (spec 8.1) or not, and an update changes
+/// them when told to.
+#[test]
+fn compact_indexes_stay_as_the_file_has_them() {
+    let folder = Folder::new();
+    for name in ["js-paged-compact.jzm", "dotnet-paged-compact.jzm", "js-plain.jzm"] {
+        let path = folder.copy(name);
+        let mut compact = name.contains("compact");
+        let check = |compact: bool, rows: u64| {
+            let reader = Reader::open_path(&path).unwrap();
+            reader.verify().unwrap();
+            assert_eq!(reader.reader_features().iter().any(|feature| feature == "index-deltas"), compact, "{name}");
+            let table = reader.table(None).unwrap();
+            assert_eq!(table.row_count(), rows);
+            for (filter, found) in [(r#"{"id": 900}"#, u64::from(rows > 500)), (r#"{"id": {"lt": 100}}"#, 100)] {
+                assert_eq!(table.count(Json::parse(filter).as_ref()).unwrap(), found, "{name} {filter}");
+            }
+        };
+        update(&path, &Update::default()).unwrap();
+        check(compact, 500);
+        let size = std::fs::metadata(&path).unwrap().len();
+        compact = !compact;
+        update(
+            &path,
+            &Update {
+                compact_indexes: Some(compact),
+                ..Update::default()
+            },
+        )
+        .unwrap();
+        check(compact, 500);
+        assert_eq!(std::fs::metadata(&path).unwrap().len() < size, compact, "{name}");
+        let table = Reader::open_path(&path).unwrap().table(None).unwrap();
+        let mut row = table.get(1).unwrap();
+        row[0] = Value::Int(900);
+        append(
+            &path,
+            &Append {
+                insert: vec![row],
+                ..Append::default()
+            },
+        )
+        .unwrap();
+        check(compact, 501);
+    }
+    // The index of appended rows is compact too, and so takes less.
+    let grown = [true, false].map(|compact| {
+        let path = folder.copy("js-paged-compact.jzm");
+        let only = Update {
+            compact_indexes: Some(compact),
+            ..Update::default()
+        };
+        update(&path, &only).unwrap();
+        let size = std::fs::metadata(&path).unwrap().len();
+        let row = Reader::open_path(&path).unwrap().table(None).unwrap().get(1).unwrap();
+        let rows = (0..3000).map(|n| {
+            let mut row = row.clone();
+            row[0] = Value::Int(1_000_000 + n);
+            row
+        });
+        append(
+            &path,
+            &Append {
+                insert: rows.collect(),
+                ..Append::default()
+            },
+        )
+        .unwrap();
+        std::fs::metadata(&path).unwrap().len() - size
+    });
+    assert!(grown[0] < grown[1], "{grown:?}");
+}

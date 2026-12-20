@@ -1195,6 +1195,60 @@ fn the_nested_fixture_that_the_other_libraries_read() {
     reader.verify().unwrap();
 }
 
+/// `spec/fixtures/rust-paged-compact.jzm`: the rows of `js-paged-compact.jzm` with compact indexes (spec 8.1, encoding 1),
+/// which the other libraries' tests search. `JAZMIN_WRITE_FIXTURES=1` writes it again.
+#[test]
+fn compact_indexes_find_what_plain_ones_do() {
+    let source = Reader::open_path(fixture("js-paged-compact.jzm")).unwrap();
+    let table = source.table(None).unwrap();
+    let rows = table.rows(&Query::default()).unwrap().rows;
+    let options = |compact_indexes| WriteOptions {
+        metadata: Some(source.metadata().clone()),
+        indexes: table.indexes(),
+        compact_indexes,
+        ..WriteOptions::default()
+    };
+    let compact = write(table.columns(), &rows, &options(true));
+    let plain = write(table.columns(), &rows, &options(false));
+    assert!(compact.len() < plain.len());
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::write(fixture("rust-paged-compact.jzm"), &compact).unwrap();
+    }
+    let (compact, plain) = (Reader::open(compact).unwrap(), Reader::open(plain).unwrap());
+    assert_eq!(compact.reader_features(), ["index-deltas"]);
+    assert!(plain.reader_features().is_empty());
+    compact.verify().unwrap();
+    for filter in [
+        r#"{"id": 7}"#,
+        r#"{"id": {"gte": 490}}"#,
+        r#"{"country": "NA"}"#,
+        r#"{"name": {"startsWith": "Person 4"}}"#,
+        r#"{"name": null}"#,
+        r#"{"joined": {"lt": "2016-01-01T00:00:00Z"}}"#,
+        r#"{"active": true}"#,
+    ] {
+        let found = |reader: &Reader| {
+            reader
+                .table(None)
+                .unwrap()
+                .rows(&Query {
+                    filter: Json::parse(filter),
+                    ..Query::default()
+                })
+                .unwrap()
+                .rows
+        };
+        assert!(!found(&plain).is_empty(), "{filter}");
+        assert!(found(&compact) == found(&plain), "{filter}");
+    }
+    // A file with no sorted index does not need the feature, and does not name it.
+    let none = WriteOptions {
+        indexes: Vec::new(),
+        ..options(true)
+    };
+    assert!(Reader::open(write(table.columns(), &rows, &none)).unwrap().reader_features().is_empty());
+}
+
 /// `spec/fixtures/rust-plain.jzm`: the rows of the shared dataset, written by this writer. The JavaScript and .NET
 /// libraries read it in their own tests, as they read each other's files. `JAZMIN_WRITE_FIXTURES=1` writes it again
 /// (its bytes change each time: a file's id is random).

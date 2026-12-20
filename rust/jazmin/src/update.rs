@@ -125,6 +125,8 @@ pub struct Update {
     pub level: Option<u8>,
     pub chunk_rows: Option<usize>,
     pub chunk_bytes: Option<usize>,
+    /// Whether the sorted indexes are compact ([`WriteOptions::compact_indexes`]): as the file's when not given.
+    pub compact_indexes: Option<bool>,
 }
 
 /// Keys, passwords and unlock tokens are not printed.
@@ -151,6 +153,7 @@ impl std::fmt::Debug for Update {
             .field("level", &self.level)
             .field("chunk_rows", &self.chunk_rows)
             .field("chunk_bytes", &self.chunk_bytes)
+            .field("compact_indexes", &self.compact_indexes)
             .finish()
     }
 }
@@ -373,6 +376,7 @@ fn apply(
         key,
         password,
         kdf_iterations: reader.password_iterations().unwrap_or(600_000),
+        compact_indexes: update.compact_indexes.unwrap_or_else(|| reader.has_compact_indexes()),
         access: grants.map(|grants| Access { grants, ..Access::default() }),
         ..WriteOptions::default()
     };
