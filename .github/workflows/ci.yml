@@ -206,7 +206,7 @@ jobs:
           flags="-Wall -Wextra -Wpedantic -Werror -g -Iinclude"
           link="-L../target/release -ljazmin_c -Wl,-rpath,$PWD/../target/release"
           cc -std=c11 $flags tests/every_function.c -o "$RUNNER_TEMP/from-c" $link
-          c++ -std=c++17 $flags -x c++ tests/every_function.c -x none -o "$RUNNER_TEMP/from-cpp" $link
+          c++ -std=c++17 $flags -x c++ tests/every_function.c -o "$RUNNER_TEMP/from-cpp" $link
           cc -std=c11 $flags examples/read.c -o "$RUNNER_TEMP/read" $link
           "$RUNNER_TEMP/from-c" ../../spec/fixtures
           "$RUNNER_TEMP/from-cpp" ../../spec/fixtures

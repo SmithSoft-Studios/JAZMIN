@@ -9,11 +9,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* Ends the program with the library's message when a call failed. */
-static void check(jazmin_status status, jazmin_error *error) {
+/* Ends the program with the library's message when a call failed. It takes the address of the error: C may work out
+ * the arguments in any order, so the error itself could be read before the call has set it. */
+static void check(jazmin_status status, jazmin_error **error) {
     if (status != JAZMIN_OK) {
-        fprintf(stderr, "Error %d: %s\n", (int)status, jazmin_error_message(error));
-        jazmin_error_free(error);
+        fprintf(stderr, "Error %d: %s\n", (int)status, jazmin_error_message(*error));
+        jazmin_error_free(*error);
         exit(1);
     }
 }
@@ -29,14 +30,14 @@ int main(int count, char **arguments) {
         fprintf(stderr, "usage: read <file.jzm> [<rows.arrows>]\n");
         return 2;
     }
-    check(jazmin_open_path(arguments[1], getenv("JAZMIN_KEY"), NULL, NULL, NULL, &reader, &error), error);
+    check(jazmin_open_path(arguments[1], getenv("JAZMIN_KEY"), NULL, NULL, NULL, &reader, &error), &error);
 
     /* What is in the file, as JSON. */
-    check(jazmin_describe(reader, "file", &buffer, &error), error);
+    check(jazmin_describe(reader, "file", &buffer, &error), &error);
     printf("%s\n", (const char *)buffer.data);
     jazmin_buffer_free(&buffer);
 
-    check(jazmin_count(reader, NULL, NULL, &rows, &error), error);
+    check(jazmin_count(reader, NULL, NULL, &rows, &error), &error);
     printf("%llu rows in the first table\n", (unsigned long long)rows);
 
     /* Rows as an Arrow stream, a piece at a time: however large the table, one piece is in memory. A query can give
@@ -48,9 +49,9 @@ int main(int count, char **arguments) {
             perror(arguments[2]);
             return 1;
         }
-        check(jazmin_query(reader, NULL, NULL, &stream, &error), error);
+        check(jazmin_query(reader, NULL, NULL, &stream, &error), &error);
         for (;;) {
-            check(jazmin_stream_next(stream, &buffer, &error), error);
+            check(jazmin_stream_next(stream, &buffer, &error), &error);
             if (buffer.len == 0) {
                 break;
             }

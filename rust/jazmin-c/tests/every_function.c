@@ -25,16 +25,17 @@ static const char *fixture(const char *name) {
     return path;
 }
 
-/* A call that has to work: its message, when it does not. */
-static int good(jazmin_status status, jazmin_error *error, int line) {
+/* A call that has to work: its message, when it does not. (The address of the error: C may read an argument before the
+ * call in another one is made.) */
+static int good(jazmin_status status, jazmin_error **error, int line) {
     if (status != JAZMIN_OK) {
-        printf("line %d: status %d: %s\n", line, (int)status, jazmin_error_message(error));
-        jazmin_error_free(error);
+        printf("line %d: status %d: %s\n", line, (int)status, jazmin_error_message(*error));
+        jazmin_error_free(*error);
         failures++;
     }
     return status == JAZMIN_OK;
 }
-#define GOOD(call) good((call), error, __LINE__)
+#define GOOD(call) good((call), &error, __LINE__)
 
 /* Whether a buffer's text holds some other text (a zero byte follows every buffer); the buffer is freed. */
 static int holds(jazmin_buffer *buffer, const char *text) {

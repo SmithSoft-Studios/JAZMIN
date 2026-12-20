@@ -21,9 +21,9 @@ static long peak_kb(void) {
     return usage.ru_maxrss;
 }
 
-static void check(jazmin_status status, jazmin_error *error) {
+static void check(jazmin_status status, jazmin_error **error) {
     if (status != JAZMIN_OK) {
-        fprintf(stderr, "Error %d: %s\n", (int)status, jazmin_error_message(error));
+        fprintf(stderr, "Error %d: %s\n", (int)status, jazmin_error_message(*error));
         exit(1);
     }
 }
@@ -38,10 +38,10 @@ int main(int count, char **arguments) {
         jazmin_error *error;
         unsigned long long bytes = 0, pieces = 0;
         double start = now();
-        check(jazmin_open_path(arguments[1], getenv("JAZMIN_KEY"), NULL, NULL, NULL, &reader, &error), error);
-        check(jazmin_query(reader, NULL, NULL, &stream, &error), error);
+        check(jazmin_open_path(arguments[1], getenv("JAZMIN_KEY"), NULL, NULL, NULL, &reader, &error), &error);
+        check(jazmin_query(reader, NULL, NULL, &stream, &error), &error);
         for (;;) {
-            check(jazmin_stream_next(stream, &piece, &error), error);
+            check(jazmin_stream_next(stream, &piece, &error), &error);
             if (piece.len == 0) {
                 break;
             }
