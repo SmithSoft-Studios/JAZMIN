@@ -11,6 +11,20 @@ its releases are under "Python package" headings.
   JavaScript library's `update` does. Every key that had a column gets it masked, or reads it again, and no other does.
   A table added by an update can have masked columns too. New test file
   `updates/rust-updated-mask-changes-access.jzm`, which JavaScript compares with its own update and .NET reads.
+- **The READMEs name every library** (npm, NuGet and the repository): JavaScript, .NET and Python read and write the
+  same files.
+
+## Python package 0.5.0 - 2026-12-20 (file format 1.0)
+
+`pip install --upgrade jazmin`. **It writes pandas and Arrow tables as they are, and an update can now change almost
+everything in a file**: its tables and their links, sort orders, indexes, nested fields, stored files, settings, saved
+shapes and locks. It also fixes text lookups in some files with compact indexes. Section 27 of the
+[user guide](docs/USER-GUIDE.md#27-python-guide) shows each call. The file format is 1.0, as before.
+
+- **Compatibility:** every file an earlier version wrote reads as before, and calls written for 0.4.0 work unchanged. An
+  update keeps a file's compact indexes, where 0.4.0 wrote them plain. Ctrl+C stops an update; the file is then as it
+  was.
+
 - **Fixed: Python could not look up text in some files with compact indexes.** In a file written by the JavaScript or
   .NET library with `compactIndexes`, a filter on an indexed text column could fail with "Unexpected end of data" when
   its values share a long start, such as account numbers. It never gave wrong rows. Python versions 0.1.0 to 0.4.0 have
@@ -52,8 +66,6 @@ its releases are under "Python package" headings.
   `update` does. New test file `updates/rust-updated-files-access.jzm`, which JavaScript compares with its own update
   and .NET reads.
 - **The Rust core reads Arrow record batches** (`ArrowSchema`): the columns of a schema, and the rows of a batch.
-- **The READMEs name every library** (npm, NuGet, PyPI and the repository): JavaScript, .NET and Python read and write
-  the same files. The Python package no longer calls itself "the start of a writer".
 
 ## Python package 0.4.0 - 2026-12-19 (file format 1.0)
 

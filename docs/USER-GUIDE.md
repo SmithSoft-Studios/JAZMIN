@@ -185,7 +185,7 @@ update('accounts.jzm', { compactIndexes: false }); // back to what every reader 
 ```
 
 ```python
-jazmin.write("accounts.jzm", columns, rows, indexes=[("account", "sorted")], compact_indexes=True)  # after 0.4.0
+jazmin.write("accounts.jzm", columns, rows, indexes=[("account", "sorted")], compact_indexes=True)  # since 0.5.0
 ```
 
 ```csharp
@@ -2787,7 +2787,7 @@ JazminFile.Update("orders.jzm", new JazminUpdate
 ```
 
 ```python
-# Python (after 0.4.0), for update(); an exception raised in the function stops it, and so does Ctrl+C
+# Python (since 0.5.0), for update(); an exception raised in the function stops it, and so does Ctrl+C
 jazmin.update("orders.jzm", key=key, sorted_by=["customer", "date"],
               progress=lambda at: print(at["stage"], at["done"], "of", at["total"]))
 ```
@@ -6102,7 +6102,8 @@ files** (section 27.7), with a key or a password when one is given, or shared wi
 place (sections 27.8 to 27.10); reads files behind locks, masked columns, package settings and export shapes (all
 below); and checks publisher signatures (section 26) with `jazmin.verify_publisher`, with the same results as the
 other libraries. Since version 0.4.0 updates also take files shared with access keys, and grant and revoke keys; appends
-grant keys too; and both keep stored files, locks and masked columns.
+grant keys too; and both keep stored files, locks and masked columns. Since version 0.5.0 it writes pandas and Arrow
+tables as they are, and an update also changes tables, sort orders, indexes, files, settings and locks.
 
 The reading is done by a Rust core in this repository, behind a Python module, so no JavaScript or .NET is needed.
 A runnable tour of the same calls is [python/examples/quickstart.py](../python/examples/quickstart.py).
@@ -6452,7 +6453,7 @@ with jazmin.Writer("payments.jzm", columns, metadata={"title": "Payments"}) as w
 jazmin.write("copy.jzm", columns, rows)                      # the same in one call: gives the number of rows
 ```
 
-**Tables of other packages** (in the next release). In place of rows, give a pandas `DataFrame`, a pyarrow `Table`,
+**Tables of other packages** (since version 0.5.0). In place of rows, give a pandas `DataFrame`, a pyarrow `Table`,
 `RecordBatch` or `RecordBatchReader` (read a batch at a time), or another table that gives Arrow data, such as polars'.
 It needs pyarrow 14 or later: `pip install jazmin[arrow]`.
 
@@ -6590,7 +6591,7 @@ done = jazmin.update("people.jzm",
   added or changed is masked, or not, by the mask's `rows`. Set the masked column itself: the columns made from it
   (`<column>_shown`, `<column>_unmasked`) are refused in `set`. A column masked in some rows only cannot be one of the
   `key_columns`.
-- Since the next version after 0.4.0, `add_files=` and `remove_files=` change the stored files, `add_shapes=` and
+- Since version 0.5.0, `add_files=` and `remove_files=` change the stored files, `add_shapes=` and
   `remove_shapes=` the saved shapes, and `package=` the document's settings:
 
   ```python
@@ -6607,15 +6608,15 @@ done = jazmin.update("people.jzm",
 - **Changing `package["edit"]` in a shared file whose keys have limits:** settings that allow no more than a key's
   limit does leave the file without that limit (spec 7.9.1). If you allow more again later, grant the key again with its
   limit; otherwise it may send back everything the settings allow.
-- Also since the next version after 0.4.0, `indexes={"name": ["sorted", "trigram"], "note": None}` gives the indexes a
+- Since version 0.5.0, `indexes={"name": ["sorted", "trigram"], "note": None}` gives the indexes a
   column has afterwards (None or `[]` for none; columns not named keep theirs), and `columns=` gives lists and objects
   new fields, as `jazmin.append` takes them (section 27.9). Both may be given for other tables too, in `tables=`.
-- Also since the next version after 0.4.0, `sorted_by=["country", {"column": "name", "nocase": True}]` puts every row in a
+- Since version 0.5.0, `sorted_by=["country", {"column": "name", "nocase": True}]` puts every row in a
   new order (`[]` for none), as `jazmin.write` takes it. Rows equal in it keep the order they had. Up to 25,000 rows, or
   about 32 MB of them, are sorted in memory; a larger table goes through temporary files in the system's temp folder,
   each encrypted with a key made for it and never kept, and deleted afterwards. The old first sort column gets a sorted
   index, unless `indexes` names it.
-- Also since the next version after 0.4.0, tables are added, removed and renamed, and the links between them (23.6)
+- Since version 0.5.0, tables are added, removed and renamed, and the links between them (23.6)
   changed, by the rules of 23.5:
 
   ```python
@@ -6628,14 +6629,14 @@ done = jazmin.update("people.jzm",
   `rows` is any iterable, such as a generator, or a pandas or Arrow table. It is read while the table is written, so
   the rows need not all be in memory, and with `sorted_by` they may come in any order. `tables` names a table as the
   file has it now; the counts it gives use the names afterwards.
-- Also since the next version after 0.4.0, `compact_indexes=True` or `False` writes the sorted indexes compact or not
+- Since version 0.5.0, `compact_indexes=True` or `False` writes the sorted indexes compact or not
   (section 3.3). Without it they stay as the file has them; earlier versions always wrote them plain.
-- Also since the next version after 0.4.0, `progress=` takes a function that is told how far the update is, and can stop
+- Since version 0.5.0, `progress=` takes a function that is told how far the update is, and can stop
   it (section 16). Ctrl+C stops an update too: the file is then as it was.
-- Also since the next version after 0.4.0, `locks=[...]` and `remove_locks=[...]` add, change and remove the locks of a
+- Since version 0.5.0, `locks=[...]` and `remove_locks=[...]` add, change and remove the locks of a
   shared file (section 19.6). A lock with a new password no longer opens with the old one; `"online": True` goes on with
   the unlock token it has.
-- Also since the next version after 0.4.0, `masks=` masks columns of a shared file, or changes or takes away the masks
+- Since the next version after 0.5.0, `masks=` masks columns of a shared file, or changes or takes away the masks
   they have (section 15.7), for other tables in `tables=`:
 
   ```python
