@@ -2817,9 +2817,10 @@ indexes, embedded files) written by both reference implementations.
   the one an update or add names, both checked; an added row without its
   partition column filled only for a grant of one partition and a `string`
   column; the columns of `maskedColumns` and `allColumns` covered. The
-  JavaScript and .NET libraries name a null partition value `"null"` and
-  `"\u0000"` when they apply change files, so a grant of that partition
-  does not cover its rows there yet. No file changes.
+  JavaScript and .NET libraries named a null partition value `"null"` and
+  `"\u0000"` when they applied change files, in releases up to 1.8.8, so a
+  grant of that partition did not cover its rows there; later releases
+  name it as 7.6.2 says. No file changes.
 - **Since format 1.0, a clarification (6.7):** the Unicode version of the
   `nocase` order is the implementation's, and an order of text holding code
   points assigned since an older version is the order of the version that
