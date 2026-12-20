@@ -6,6 +6,10 @@ first. The spec text is in [Appendix A](#appendix-a-proposed-spec-text-draft-not
 `docs/rfc/draft-jazmin-format-03.md`, so that merging this note changes nothing normative. It moves into the spec only
 after approval.
 
+**Changed on 2026-12-20 (TASKS H-60):** sections 1 and 2 and the appendix say that limits are stored only while one of
+them narrows something. Now a limit is stored for as long as its key has it, so that it holds again when the document
+allows more. The rule is in the spec, 7.9.1.
+
 ## The idea in plain words
 
 A shared file's owner already decides what each key **sees**: which rows (partitions), which columns (column groups),
