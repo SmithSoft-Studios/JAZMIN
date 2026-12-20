@@ -2975,7 +2975,8 @@ fn links_of(links: &Bound<'_, PyAny>) -> PyResult<Option<Vec<core::Link>>> {
 /// the new version, and a copy of the old one as before.
 ///
 /// The new version is written beside the file and takes its place only when complete: if anything fails, the file
-/// is as it was. Stored files, settings, saved shapes, locks and masked columns stay as they are, and a row added or
+/// is as it was. `<file>.lock` is held meanwhile: another writer at work makes it fail.
+/// Stored files, settings, saved shapes, locks and masked columns stay as they are, and a row added or
 /// changed is masked, or not, by its mask's rule.
 ///
 /// `add_files` stores files and `add_shapes` saves export shapes, each a dict as `write` takes them in `files` and

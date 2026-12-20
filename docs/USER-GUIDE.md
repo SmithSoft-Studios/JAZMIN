@@ -2940,8 +2940,9 @@ JazminFile.Compact("visits.jzm", owner, regroup: true);         // each partitio
   only that last row has to sort after the existing rows. Releases up to
   1.7.2 stored every row from `append()`: a file written then keeps those
   rows, also after `compact()`, until that key is upserted again.
-- **One writer at a time.** `append`, `update` and `compact` take a lock file
-  (`statements.jzm.lock`) while they work. A second writer gets *"Another
+- **One writer at a time.** `append`, `update`, `compact` and `applyChanges`
+  take a lock file (`statements.jzm.lock`) while they work, from before they
+  read the file. A second writer gets *"Another
   writer is changing ..."*. If a writer process was killed, delete the stale
   lock file.
 - **Readers see the version they opened.** Open a new reader to see the
@@ -6681,7 +6682,8 @@ done = jazmin.append("people.jzm",
   `updated`, `deleted`, `append_count` and `deleted_row_count`. `table=` names the table (the first when not given).
 - In a sorted table, the rows must sort at or after its last row; use `jazmin.update` for rows in the middle.
 - A file with a key or a password needs it; the new rows are encrypted with the file's own keys. `<file>.lock`
-  is held while it works. If anything fails, the file is as it was.
+  is held while it works, and by `jazmin.update` too (after version 0.5.0): a second writer gets an `OSError`. If
+  anything fails, the file is as it was.
 - A file shared with access keys (section 15) takes appends from its owner key: the new rows go to their
   partitions, each access key sees what its grant opens of them, and every grant, with its limits, stays as it
   was. An access key is refused with `JazminKeyError`.

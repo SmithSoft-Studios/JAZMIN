@@ -6,9 +6,9 @@
   "required": ["level", "about", "cases"],
   "additionalProperties": false,
   "properties": {
-    "level": { "enum": ["plain", "query", "encrypted", "shared", "files", "signed", "write"] },
+    "level": { "enum": ["plain", "query", "encrypted", "shared", "files", "signed", "write", "sequences"] },
     "about": { "type": "string", "minLength": 1 },
-    "cases": { "type": "array", "minItems": 1, "items": { "anyOf": [{ "$ref": "#/$defs/case" }, { "$ref": "#/$defs/writeCase" }] } }
+    "cases": { "type": "array", "minItems": 1, "items": { "anyOf": [{ "$ref": "#/$defs/case" }, { "$ref": "#/$defs/writeCase" }, { "$ref": "#/$defs/sequenceCase" }] } }
   },
   "$defs": {
     "reference": {
@@ -52,7 +52,10 @@
           "required": ["op"],
           "additionalProperties": false,
           "properties": {
-            "op": { "enum": ["open", "describe", "rows", "find", "count", "get", "verify", "read-all", "files", "read-file", "read-file-range", "locks", "masked", "package", "actions", "shapes", "shape", "verify-publisher"] },
+            "op": { "enum": ["open", "describe", "rows", "find", "count", "get", "verify", "read-all", "files", "read-file", "read-file-range", "locks", "masked", "package", "actions", "shapes", "shape", "verify-publisher", "send"] },
+            "update": { "$ref": "#/$defs/changedRows" },
+            "add": { "$ref": "#/$defs/changedRows" },
+            "delete": { "$ref": "#/$defs/changedRows" },
             "filter": { "type": "object" },
             "select": { "type": "array", "items": { "type": "string" } },
             "offset": { "type": "integer", "minimum": 0 },
@@ -248,6 +251,101 @@
           "required": ["error"],
           "additionalProperties": false,
           "properties": { "error": { "$ref": "#/$defs/errorKind" } }
+        }
+      }
+    },
+    "changedRows": { "description": "Rows of a change file (spec 7.9): each the key, and the columns it sets.", "type": "array", "items": { "type": "object" } },
+    "grant": {
+      "description": "A grant of a shared file. rows and columns left out: all. edit: the key's limit (spec 7.9.1); {} is no limit.",
+      "type": "object",
+      "required": ["key"],
+      "additionalProperties": false,
+      "properties": {
+        "key": { "$ref": "#/$defs/secret" },
+        "rows": { "type": "array", "items": { "type": "string" } },
+        "columns": { "type": "array", "items": { "type": "string" } },
+        "label": { "type": "string" },
+        "edit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "columns": { "type": "array", "items": { "type": "string" } }, "add": { "type": "boolean" }, "delete": { "type": "boolean" } }
+        }
+      }
+    },
+    "editSettings": {
+      "description": "What the document lets keys send back (spec 7.9). null: nothing.",
+      "anyOf": [{ "type": "null" }, {
+        "type": "object",
+        "required": ["key"],
+        "additionalProperties": false,
+        "properties": { "key": { "type": "array", "items": { "type": "string" } }, "columns": { "type": "array", "items": { "type": "string" } }, "add": { "type": "boolean" }, "delete": { "type": "boolean" } }
+      }]
+    },
+    "sequenceCase": {
+      "description": "A case of the sequences level: a shared file to write, the owner's steps on it in order, and then the reads and sends that check it, each with a key.",
+      "type": "object",
+      "required": ["id", "spec", "write", "steps", "checks"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^sequences(/[A-Za-z0-9-]+){2}$" },
+        "spec": { "$ref": "#/$defs/case/properties/spec" },
+        "write": {
+          "type": "object",
+          "required": ["columns", "rows", "key", "access"],
+          "additionalProperties": false,
+          "properties": {
+            "columns": { "$ref": "#/$defs/writeColumns" },
+            "rows": { "$ref": "#/$defs/writeRows" },
+            "key": { "$ref": "#/$defs/secret" },
+            "access": {
+              "type": "object",
+              "required": ["partitionBy", "grants"],
+              "additionalProperties": false,
+              "properties": { "partitionBy": { "type": "string" }, "grants": { "type": "array", "items": { "$ref": "#/$defs/grant" } } }
+            },
+            "edit": { "$ref": "#/$defs/editSettings" }
+          }
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "append": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": { "insert": { "$ref": "#/$defs/writeRows" }, "grants": { "type": "array", "items": { "$ref": "#/$defs/grant" } } }
+              },
+              "update": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "insert": { "$ref": "#/$defs/writeRows" },
+                  "delete": { "type": "object" },
+                  "grants": { "type": "array", "items": { "$ref": "#/$defs/grant" } },
+                  "revoke": { "type": "array", "items": { "$ref": "#/$defs/secret" } },
+                  "edit": { "$ref": "#/$defs/editSettings" }
+                }
+              }
+            }
+          }
+        },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["open", "do", "expect"],
+            "additionalProperties": false,
+            "properties": {
+              "open": { "type": "object", "required": ["key"], "additionalProperties": false, "properties": { "key": { "$ref": "#/$defs/secret" } } },
+              "do": { "$ref": "#/$defs/case/properties/do" },
+              "expect": { "$ref": "#/$defs/case/properties/expect" }
+            }
+          }
         }
       }
     },

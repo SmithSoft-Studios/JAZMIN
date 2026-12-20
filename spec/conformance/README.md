@@ -3,10 +3,14 @@
 Cases that any implementation of the format can run to prove it reads JAZMIN files correctly. A case names a file in
 [`../fixtures`](../fixtures), how to open it, one thing to do, and the result that must come back. The cases are JSON,
 so every language reads them with its own test tools. The `write` level proves a writer the same way: a case gives
-what to write, and the reads that check the file (below, "Writing").
+what to write, and the reads that check the file (below, "Writing"). The `sequences` level proves what a file is
+after several changes: a case gives a file to write, the owner's changes to it one after another, and what each key
+then reads and may send back (below, "Sequences").
 
 The JavaScript and .NET libraries both pass every case, on every build
 (`js/test/conformance.test.js` and `conformance-write.test.js`, `dotnet/tests/Jazmin.Tests/ConformanceTests.cs`).
+The Rust core and the Python package pass every case too (`rust/jazmin/tests/conformance.rs`,
+`python/tests/test_conformance.py`).
 
 The format itself is specified in [`docs/rfc`](../../docs/rfc/draft-jazmin-format-03.md). The `spec` member of each
 case lists the sections it proves.
@@ -35,8 +39,10 @@ An implementation claims levels. It passes a level when it passes every case in 
 | `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. The package settings, what viewers may do with a file, the saved export shapes a key can use, and an export shape run to JSON and to XML, with its links to other tables. Files behind locks: opened by a password, by an unlock token, by both, and by the owner key | 6.8, 6.8.1, 10.1, 10.3, 10.4 |
 | `signed` | Publisher signatures: what a reader concludes about each file of `fixtures/publisher`, as its `expected.json` says, with no key and with each of the file's keys; keys that do not read the facts; a revocation list, an online status answer, or neither; other roots than the test root, and none | 6.9 |
 | `write` | Writing a file with no key: every type, nested columns, chunks of any size, no rows, metadata, indexes, several tables, a declared order (text that ignores case, numbers by value), and what a writer must refuse. The case form is below, "Writing" | 5, 6.1-6.4, 6.6, 6.7, 8 |
+| `sequences` | A shared file after a series of the owner's changes: updates, appends, grants given, changed and revoked, and the document's settings changed. What each key reads afterwards, and what it may send back: a key's limit holds until the owner takes it away. The case form is below, "Sequences" | 7.6, 7.9, 7.9.1, 11.1, 11.2 |
 
-Levels to come: writing with a key or a password, writing for access keys, appending, and change files.
+Levels to come: writing with a key or a password, and applying change files. The `sequences` level is to grow:
+masked columns and their locks, stored files, and a writer that finds another at work (spec 11.2).
 
 ## A case file
 
@@ -105,6 +111,7 @@ filter's. The messages of the libraries here have the form `Shape at <place>: <m
 | `get` | `row`: a row number, from 0 | `row`: that row |
 | `verify` | | `verify.checkedBy`: how the whole file was checked: `checksum` (a file with no key), `encryption`, or `signature` (an access-controlled file, by its owner). With an access key it is a `validation` error: only the owner can open every section |
 | `read-all` | | `{}`: every table was described and read to its last row, and the whole file was checked |
+| `send` | `update`, `add`, `delete`: rows of a change file (spec 7.9), each the key and the columns it sets, with values in the forms of "Values" | `{}`: the key may send these changes, and a change file was made (its bytes are not compared). `{ "error": "validation" }`: the document or the key's limit (spec 7.9.1) does not allow them. Used by the `sequences` level |
 | `files` | | `files`: the embedded files the key sees (spec 6.8), sorted by `path` as text: each `path`, `type` (its media type), `size` in bytes and `sha256` (lower-case hex), and for a file behind a lock `lock`, the lock's id |
 | `masked` | | `masked`: the table's masked columns that the key was granted (spec 7.6.8), in the order of the table's columns, whether their locks are open or not: each `column`, `type` (as text, spec 5.1), `group` (its column group), `lock` (as in `locks`), `shown` and `unmasked` (the names of those columns, when it has them) and `at`, its place among the columns the key reads, now or once unlocked. For the owner key: every masked column of the table. How the owner masked a column (the rule, the rows) is not part of the result |
 | `locks` | | `locks`: the locks of the embedded files the key sees (spec 6.8.1) and of the masked columns it was granted (spec 7.6.8), sorted by `id` as text: each `id`, `kind` (`password`, `online` or `both`), `unlocked` (whether it is open: always for the owner key) and, for a lock that needs an unlock token and a file that names a key service (the lock's own, else the file's, spec 6.8.2), `keyService` |
@@ -254,6 +261,60 @@ it (`js`, `dotnet`, `rust`, `python`), and the JavaScript and .NET tests run eve
 folder there; a case with no file in a folder fails. CI does this in the job "Core writes, JavaScript and .NET read":
 the core writes, then JavaScript (reading the core's files), then .NET (reading both).
 
+## Sequences
+
+Most faults in who reads or changes what do not show in a file that was written once. They show after the second
+or third change: a grant given again, settings narrowed and widened, an append after an update. A case of the
+`sequences` level is such a history, and every implementation that writes must leave the same file at its end.
+
+A case has `write` (a shared file), `steps` (the owner's changes, in order; `[]` for none) and `checks`. Each check
+has `open` with the key to read the file with, a `do` and its `expect`, as in the other levels.
+
+```json
+{
+  "id": "sequences/limits/settings-narrowed-then-widened",
+  "spec": ["7.9.1"],
+  "write": {
+    "columns": [{ "name": "ack", "type": "string", "nullable": false }, { "name": "ward", "type": "string", "nullable": false }, { "name": "ackNote", "type": "string" }],
+    "rows": [{ "ack": "A-1", "ward": "W1" }],
+    "key": { "$ref": "fixtures/keys.json#/key" },
+    "access": { "partitionBy": "ward", "grants": [{ "key": { "$ref": "fixtures/keys.json#/sally" }, "edit": { "columns": ["ackNote"], "delete": false } }] },
+    "edit": { "key": ["ack"], "columns": ["ward", "ackNote"], "delete": true }
+  },
+  "steps": [
+    { "update": { "edit": { "key": ["ack"], "columns": ["ackNote"] } } },
+    { "update": { "edit": { "key": ["ack"], "columns": ["ward", "ackNote"], "delete": true } } }
+  ],
+  "checks": [
+    { "open": { "key": { "$ref": "fixtures/keys.json#/sally" } }, "do": { "op": "send", "delete": [{ "ack": "A-1" }] }, "expect": { "error": "validation" } }
+  ]
+}
+```
+
+| Member of `write` | Meaning |
+|---|---|
+| `columns`, `rows` | As in "Writing" |
+| `key` | The owner key the file is written with, and every step is done with |
+| `access` | `partitionBy`, the column whose values are the partitions (spec 7.6.2), and `grants` |
+| `edit` | What the document lets keys send back (spec 7.9): `key`, `columns`, `add`, `delete`. Left out: nothing |
+
+A grant has `key` (an access key), `rows` (the partitions; left out: all), `columns` (the column groups; left out:
+all), `label`, and `edit`, the key's limit (spec 7.9.1): `columns`, `add`, `delete`, each when wanted. An `edit` of
+`{}` is no limit: it takes a limit away. A grant with no `edit`, given to a key that has a limit, keeps the limit.
+
+| Step | Members | Meaning |
+|---|---|---|
+| `update` | `insert` (rows), `delete` (a filter, spec 9), `grants`, `revoke` (access keys), `edit` (the document's settings anew; `null` for none) | The file is written again (spec 11.1) |
+| `append` | `insert` (rows), `grants` | The file is appended to (spec 11.2) |
+
+No step is refused: a case whose step fails, fails. A check is `describe` (compared by the members it lists), `rows`,
+`find`, `count`, `get` or `send`; a key that no longer opens the file gives `{ "error": "key" }`.
+
+**How it is proven.** As the `write` level: each implementation writes the file, does the steps and runs the checks
+with its own reader; with `JAZMIN_WRITTEN` set, the file it is left with is kept, and the JavaScript and .NET
+libraries run the same checks on every implementation's file. An implementation with no call for a step (it cannot
+append, say) does not pass the level.
+
 ## Results
 
 Exactly one of these is in `expect`:
@@ -345,7 +406,7 @@ The files are written by `js/scripts/make-chunk-map-fixtures.mjs` (with `--check
 1. Read the case files with your language's JSON parser. Resolve each `$ref`.
 2. For each case and each of its `files`: open the file, do the operation, put the result in the forms above, and
    compare it with `expect`. Map your library's errors to the kinds.
-3. A case with an `op` your runner does not know fails: do not skip it.
+3. A case with an `op` your runner does not know fails: do not skip it. Nor a step of a `sequences` case.
 4. Say in your README which levels you pass.
 
 The existing runners are short and can be used as a model: `js/test/conformance-helpers.js` (about 150 lines),

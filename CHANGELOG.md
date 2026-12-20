@@ -7,6 +7,13 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### New
+- **The conformance suite checks a file after a series of changes** (TASKS H-66): a new level, `sequences`, of 22
+  cases. Each writes a shared file, changes it step by step as its owner (updates, appends, grants given, changed
+  and revoked, the document's settings changed), and then says what each key reads and may send back. The
+  JavaScript and .NET libraries, the Rust core and the Python package each run every case, and JavaScript and .NET
+  also check the files the others are left with. The faults fixed below in limits per key did not show in a file
+  written once: this level finds them, and was run against the libraries as they were before the fix to prove it.
+  See [spec/conformance](spec/conformance/README.md), "Sequences". No change to the libraries or the format.
 - **JAZMIN files can be read from C** (TASKS L-1, issue #337): a C header,
   [rust/jazmin-c/include/jazmin.h](rust/jazmin-c/include/jazmin.h), on the Rust core, for languages that can call a C
   library. Rows come as an Arrow stream, a piece at a time; queries, options and descriptions are JSON text. It reads
@@ -32,6 +39,16 @@ its releases are under "Python package" headings.
   happened.
 - **An update that takes away or replaces a mask with `rows` can set a sort column by the masked column's values**
   (JavaScript and .NET). It failed with "rows to move were found", and the file stayed as it was.
+- **Applying a change file holds the file's lock from before it reads the file** (JavaScript, .NET and Python, TASKS
+  H-65). It compared the rows first and took the lock only to write. A row another program changed in between was
+  overwritten, where it should have been held as a conflict. While another writer is at work, `applyChanges` is now
+  refused at once ("Another writer is changing ..."), also when it would have had nothing to write. A dry run takes no
+  lock, as before.
+- **An update no longer loses what another program appends meanwhile** (Python 0.3.0 to 0.5.0, and the Rust core).
+  `jazmin.update` did not take the file's lock (`<file>.lock`), as `jazmin.append` and the JavaScript and .NET
+  libraries do. An append by another program during an update said it was done, and its rows were not in the new version;
+  of two updates at the same time, one was lost. Now the second writer is refused with `OSError` ("Another writer is
+  changing ..."). If you run several writers on one file, try again after that error.
 - **Sorting a large table in the same update that changes its masks** (.NET). It failed with "expected 3 values, got 5"
   or another such message when the table has more rows than are sorted in memory, and the file stayed as it was.
 

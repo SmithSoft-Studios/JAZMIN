@@ -10,7 +10,7 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use crate::access;
-use crate::append::{grown_columns, missing, AddFile};
+use crate::append::{grown_columns, missing, AddFile, WriterLock};
 use crate::changes::{edit_of, read_limit};
 use crate::crypto::{Secret, KEY_SIZE};
 use crate::error::{Error, Result};
@@ -205,6 +205,9 @@ pub struct Updated {
 /// 7.6.8), but for those the update gives another mask or none ([`TableChanges::masks`]): a row added or changed is
 /// masked, or not, by the mask's own rule.
 ///
+/// One writer at a time, as for [`append`](crate::append()): the file `<path>.lock` is held while it works, and an update
+/// finds it there if another writer is at work.
+///
 /// Files with writer features the core does not keep (spec 12) are refused ([`Error::Unsupported`]), not rewritten
 /// without what the core cannot write.
 pub fn update(path: impl AsRef<Path>, update: &Update) -> Result<Vec<(String, Updated)>> {
@@ -238,19 +241,28 @@ pub struct Updating {
     key: Option<String>,
     password: Option<String>,
     on_progress: Option<OnProgress>,
+    /// `None`: the caller holds it.
+    lock: Option<WriterLock>,
 }
 
 impl Updating {
-    /// Opens the file at `path` with its key or its password (or neither), and refuses it if the core cannot write
-    /// it again (see [`update`]).
+    /// Takes `<path>.lock`, opens the file with its key or its password (or neither), and refuses it if the core cannot
+    /// write it again (see [`update`]). Dropped without being applied, it gives the lock back and changes nothing.
     pub fn open(path: impl AsRef<Path>, key: Option<&str>, password: Option<&str>) -> Result<Updating> {
+        // Before the file is read: what another writer adds after that would not be in the new version.
+        let lock = WriterLock::take(path.as_ref())?;
+        Updating::open_holding(path.as_ref(), key, password, Some(lock))
+    }
+
+    /// As [`Updating::open`], with the lock taken already: given here, or held by the caller (`None`).
+    pub(crate) fn open_holding(path: &Path, key: Option<&str>, password: Option<&str>, lock: Option<WriterLock>) -> Result<Updating> {
         let options = match (key, password) {
             (Some(_), Some(_)) => return Err(invalid("Give the file's key or its password, not both")),
             (Some(key), None) => OpenOptions::key(key),
             (None, Some(password)) => OpenOptions::password(password),
             (None, None) => OpenOptions::default(),
         };
-        let path = path.as_ref().to_path_buf();
+        let path = path.to_path_buf();
         let reader = Reader::open_path_with(&path, &options)?;
         let directory = owner_directory(&reader)?;
         refuse_what_is_not_kept(&reader)?;
@@ -264,6 +276,7 @@ impl Updating {
             key: key.map(str::to_owned),
             password: password.map(str::to_owned),
             on_progress: None,
+            lock,
         })
     }
 
@@ -306,6 +319,8 @@ impl Updating {
             key,
             password,
             on_progress,
+            // Held until the new version is in the file's place.
+            lock: _lock,
         } = self;
         let path = path.as_path();
         let names: Vec<String> = tables.iter().map(|table| table.name().to_owned()).collect();

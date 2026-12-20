@@ -1518,3 +1518,39 @@ fn a_limit_may_not_allow_what_the_document_does_not() {
         }
     }
 }
+
+/// Applying takes `<path>.lock` before it reads the file (spec 11.2): rows compared now could change before the write.
+/// Another writer at work refuses it; a dry run writes nothing and needs no lock (TASKS H-65).
+#[test]
+fn applying_takes_the_lock_before_it_reads_the_file() {
+    let folder = Folder::new();
+    for sorted in [false, true] {
+        let path = folder.0.join("people.jzm");
+        people(&path, everything(), sorted);
+        let changes = Changes {
+            update: vec![named(&[("id", Value::Int(10)), ("name", text("ten"))])],
+            ..Changes::default()
+        };
+        let change = write_changes(&open(&path), &changes, None, None).unwrap();
+        let lock = folder.0.join("people.jzm.lock");
+        std::fs::write(&lock, b"").unwrap();
+        for bytes in [&change[..], b"not a change file"] {
+            match apply_changes(&path, bytes, &ApplyOptions::default()) {
+                Err(Error::Io(error)) => assert!(error.to_string().contains("Another writer"), "{error}"),
+                other => panic!("{other:?}"),
+            }
+        }
+        let dry = ApplyOptions {
+            dry_run: true,
+            ..ApplyOptions::default()
+        };
+        assert_eq!(apply_changes(&path, &change, &dry).unwrap().updated, 1);
+        assert!(lock.exists(), "another writer's lock stays");
+        std::fs::remove_file(&lock).unwrap();
+        // The lock is given back, also when applying fails; a sorted table is written again under the same lock.
+        assert!(apply_changes(&path, b"not a change file", &ApplyOptions::default()).is_err());
+        assert_eq!(apply_changes(&path, &change, &ApplyOptions::default()).unwrap().updated, 1);
+        assert_eq!(folder_names(&folder), ["people.jzm"]);
+        assert_eq!(ids_and_names(&path)[0], (10, "ten".to_owned()));
+    }
+}
