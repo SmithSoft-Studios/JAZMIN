@@ -551,7 +551,7 @@ fn definitions(tables: &[Table], plans: &[Option<Plan>], plan: &TablePlan, grant
         let mut column_groups = if shared { named_groups(table) } else { Vec::new() };
         let mut masks = Vec::new();
         if let Some(plan) = changes.as_ref().filter(|plan| plan.changes_masks()) {
-            regrouping.table(&mut column_groups, &columns, &plan.changes.masks);
+            regrouping.table(&mut column_groups, &columns, &plan.changes.masks, &plan.masks);
             masks.clone_from(&plan.changes.masks);
         }
         definitions.push(WriteTable {

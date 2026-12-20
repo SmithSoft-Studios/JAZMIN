@@ -197,6 +197,7 @@ export function updateUnlocked(path, options = {}) {
     // A column masked moves into a masked group of its own, which every grant that had its group gets (spec 7.6.8).
     const groupMoves = [...plans].flatMap(([r, p]) => p.masks?.moves(r[OWNER_GRANTS].columnGroups) ?? []);
     // A mask folded back drops the group of its shown and unmasked columns (the writer makes it again for a new mask).
+    const openGroups = [...plans.values()].flatMap((p) => [...(p.masks?.openGroups ?? [])]);
     const droppedGroups = [...plans].flatMap(([r, p]) => [...(p.masks?.dropGroups ?? [])].map((group) => ({ reader: r, group })));
     const layoutOf = (r) => {
       const layout = tableLayout(r[OWNER_GRANTS]);
@@ -206,13 +207,13 @@ export function updateUnlocked(path, options = {}) {
       if (drop.size) groups = Object.fromEntries(Object.entries(groups).filter(([name]) => !drop.has(name)));
       return { ...layout, columnGroups: groups };
     };
-    if (access && (groupMoves.length || droppedGroups.length)) {
+    if (access && (groupMoves.length || openGroups.length)) {
       // A group that columns masked anew leave is gone when no table has it afterwards: grants no longer name it. The
-      // group of a folded mask's shown and unmasked columns always goes: keys may have it by the mask only.
+      // open group of a folded mask always goes, also when the mask made no columns: keys may have it by the mask only.
       const after = new Set([...kept.map((r) => layoutOf(r).columnGroups), ...addTables.map((t) => t.columnGroups ?? {})].flatMap(Object.keys));
       for (const m of groupMoves) after.add(m.to);
       const left = groupMoves.map((m) => m.from).filter((name) => name !== '*' && !after.has(name));
-      const gone = new Set([...left, ...droppedGroups.map((d) => d.group)]);
+      const gone = new Set([...left, ...openGroups]);
       access = { ...access, grants: access.grants.map((g) => grantAfterMoves(g, groupMoves, gone)) };
       if (access.columnGroups) access = { ...access, columnGroups: layoutOf(reader).columnGroups };
     }
@@ -518,6 +519,7 @@ function planMasks(reader, given, owner, where) {
   const made = new Set(fold.flatMap((f) => [f.shown, f.unmasked]).filter(Boolean));
   return {
     replaced: new Set(fold.map((f) => f.column)),
+    openGroups: new Set(fold.map((f) => openGroupName(f.group))),
     // The groups of the folded masks' shown and unmasked columns, which go with those columns.
     dropGroups: new Set(fold.filter((f) => f.shown || f.unmasked).map((f) => openGroupName(f.group))),
     columns: (columns) => {

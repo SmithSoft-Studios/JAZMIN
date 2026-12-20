@@ -563,15 +563,15 @@ public static class JazminFile
             var moves = rewrites.SelectMany(w => w.Value.MaskedAnew.Select(c => new GroupMove(w.Key, c,
                 w.Key.AccessLayout.ColumnGroups.FirstOrDefault(g => g.Columns.Contains(c)).Name ?? FormatConstants.DefaultColumnGroup, Masks.GroupName(c)))).ToList();
             // A mask folded back drops the group of its shown and unmasked columns (the writer makes it again for a new mask).
-            var dropped = rewrites.Values.SelectMany(w => w.DroppedGroups).ToList();
+            var open = rewrites.Values.SelectMany(w => w.OpenGroups).ToList();
             Dictionary<string, string[]> GroupsOf(JazminReader r) => GroupsAfter(r, moves, rewrites.TryGetValue(r, out var w) ? w.DroppedGroups : null);
-            if (access is not null && (moves.Count > 0 || dropped.Count > 0))
+            if (access is not null && (moves.Count > 0 || open.Count > 0))
             {
                 // A group that columns masked anew leave is gone when no table has it afterwards: grants no longer name it.
-                // The group of a folded mask's shown and unmasked columns always goes: keys may have it by the mask only.
+                // The open group of a folded mask always goes, also when the mask made no columns: keys may have it by the mask only.
                 var after = kept.SelectMany(r => GroupsOf(r).Keys).Concat(update.AddTables.SelectMany(a => a.Table.ColumnGroups.Keys))
                     .Concat(moves.Select(m => m.To)).ToHashSet(StringComparer.Ordinal);
-                var gone = moves.Select(m => m.From).Where(g => g != FormatConstants.DefaultColumnGroup && !after.Contains(g)).Concat(dropped).ToHashSet(StringComparer.Ordinal);
+                var gone = moves.Select(m => m.From).Where(g => g != FormatConstants.DefaultColumnGroup && !after.Contains(g)).Concat(open).ToHashSet(StringComparer.Ordinal);
                 access.Grants = access.Grants.Select(g => GrantAfterMoves(g, moves, gone)).ToList();
                 access.ColumnGroups = GroupsOf(reader);
             }
@@ -792,6 +792,9 @@ public static class JazminFile
         /// <summary>The groups of the folded masks' shown and unmasked columns, which go with those columns.</summary>
         public HashSet<string> DroppedGroups { get; } = new(StringComparer.Ordinal);
 
+        /// <summary>The open groups of the folded masks, with columns of their own or not.</summary>
+        public HashSet<string> OpenGroups { get; } = new(StringComparer.Ordinal);
+
         private Func<object?[], object?[]>? _fold; // a row with the masks removed or given again folded back
         private readonly List<(int Column, int Unmasked)> _folds = []; // their columns, each with its unmasked values' column
 
@@ -829,6 +832,7 @@ public static class JazminFile
                 if (was is not null)
                 {
                     MasksReplaced.Add(column);
+                    OpenGroups.Add(Masks.OpenGroupName((string)was["group"]!));
                     // The shown column the writer made goes; one the owner fills (show: { column }) stays.
                     var madeShown = (was["show"] is not JsonObject { } show || show["column"] is null) && (string?)was["shown"] is not null;
                     if (madeShown) made.Add((string)was["shown"]!);

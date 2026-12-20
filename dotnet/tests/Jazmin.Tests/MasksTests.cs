@@ -744,6 +744,18 @@ public class MasksTests
     }
 
     [Fact]
+    public void Removing_a_mask_that_shows_nothing_takes_its_open_group_from_keys_too_in_every_table()
+    {
+        var keys = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(System.IO.Path.Combine(InteropTests.Dir, "keys.json")))!;
+        var (owner, bob) = (JazminKey.Parse((string)keys["key"]!), JazminAccessKey.Parse((string)keys["bob"]!));
+        var path = System.IO.Path.Combine(Directory.CreateTempSubdirectory("jazmin-clash-").FullName, "old.jzm");
+        File.Copy(System.IO.Path.Combine(InteropTests.Dir, "updates", "js-1.8.7-mask-group-clash-bare.jzm"), path);
+        Assert.Equal(("id note card*", "id card note"), (Seen(path, bob, "t"), Seen(path, bob, "u"))); // note of u was never granted
+        JazminFile.Update(path, new JazminUpdate { Key = owner, Tables = MasksOfT(null) });
+        Assert.Equal(("id card note", "id card"), (Seen(path, bob, "t"), Seen(path, bob, "u")));
+    }
+
+    [Fact]
     public void An_unlock_reaches_the_readers_of_the_files_other_tables_opened_before_it()
     {
         var owner = JazminKey.Generate();

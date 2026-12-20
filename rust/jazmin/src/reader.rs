@@ -2477,8 +2477,13 @@ impl Table {
 
     /// The table's masked columns as its key is told of them (spec 7.6.8).
     pub(crate) fn mask_groups(&self) -> Result<impl Iterator<Item = &MaskedGroup>> {
-        let here = self.inner.masked_groups()?.iter().map(|(_, group)| group);
-        Ok(here.filter(|group| group.table == self.index as u64))
+        Ok(self.named_mask_groups()?.map(|(_, group)| group))
+    }
+
+    /// The table's masked columns, each with the name of its group.
+    pub(crate) fn named_mask_groups(&self) -> Result<impl Iterator<Item = &(String, MaskedGroup)>> {
+        let all = self.inner.masked_groups()?.iter();
+        Ok(all.filter(|(_, group)| group.table == self.index as u64))
     }
 
     /// The table's order compares text in other ways (spec 6.7).

@@ -4349,6 +4349,41 @@ fn a_file_whose_mask_shares_a_column_group_still_changes() {
     assert!(refused.contains("'mask.card.open' that it needs has other columns, in table 'u'"), "{refused}");
 }
 
+/// With a mask, keys lose its open group, in every table: in a file of an earlier release they may have been given it by
+/// the mask only. Also when the mask shows nothing, so that the group has no column of its own.
+#[test]
+fn a_mask_taken_away_takes_its_open_group_from_grants() {
+    for (name, before, t, u) in [
+        (
+            "js-1.8.7-mask-group-clash.jzm",
+            "id card note|1 x1111 u []",
+            "id card note|1 x1111 t []",
+            "id card|1 x1111 []",
+        ),
+        (
+            "js-1.8.7-mask-group-clash-bare.jzm",
+            "id card note|1 x1111 u []",
+            "id card note|1 x1111 t []",
+            "id card|1 x1111 []",
+        ),
+    ] {
+        let folder = Folder::new();
+        let path = folder.0.join("old.jzm");
+        std::fs::copy(fixture(&format!("updates/{name}")), &path).unwrap();
+        assert_eq!(read_as(&path, "bob", Some("u")), before, "{name}");
+        let unmask = TableChanges {
+            unmask: vec!["card".into()],
+            ..TableChanges::default()
+        };
+        let given = owned(Update {
+            tables: vec![("t".into(), unmask)],
+            ..Update::default()
+        });
+        update(&path, &given).unwrap();
+        assert_eq!([read_as(&path, "bob", Some("t")), read_as(&path, "bob", Some("u"))], [t, u], "{name}");
+    }
+}
+
 /// `spec/fixtures/updates/rust-updated-mask-changes-access.jzm`: `js-masks-access.jzm` with one mask changed, one taken
 /// away, two given and one kept, by its owner. The JavaScript library makes the same update in its tests and compares
 /// what each key sees; .NET reads it. `JAZMIN_WRITE_FIXTURES=1` writes it again.
