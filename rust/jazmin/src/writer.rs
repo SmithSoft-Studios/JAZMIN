@@ -170,10 +170,14 @@ pub struct FileLock {
     /// opens it: the lock is then an online one, whose secret is not in the file. Keep it: a file written again
     /// with the same token is opened by the tokens already given out.
     pub unlock_token: Option<String>,
+    /// An unlock token opens it. Given with `unlock_token` by itself; in an update, set it without one to go on with
+    /// the token the lock has, so that those already given out still open it.
+    pub online: bool,
     /// The PBKDF2 rounds for the password: 1000 to 10,000,000.
     pub iterations: u32,
     /// The key service where viewers get the unlock token (spec 6.8.2), when it is not the file's
-    /// ([`Package::key_service`]): an https address. Only for a lock that takes an unlock token.
+    /// ([`Package::key_service`]): an https address. Only for a lock that takes an unlock token. In an update a lock
+    /// given again keeps the one it had when this is `None`; empty text takes it away.
     pub key_service: Option<String>,
 }
 
@@ -184,6 +188,7 @@ impl FileLock {
             id: id.to_owned(),
             password: None,
             unlock_token: None,
+            online: false,
             iterations: 600_000,
             key_service: None,
         }
@@ -198,6 +203,7 @@ impl std::fmt::Debug for FileLock {
             .field("id", &self.id)
             .field("password", &hidden(&self.password))
             .field("unlock_token", &hidden(&self.unlock_token))
+            .field("online", &self.online)
             .field("iterations", &self.iterations)
             .field("key_service", &self.key_service)
             .finish()
@@ -214,6 +220,12 @@ pub(crate) struct WriterLock {
     key: Secret,
     secret: Option<Secret>,
     key_service: Option<String>,
+}
+
+impl WriterLock {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 /// The locks the owner directory of a file written again lists (spec 6.8.1), each as it is: its salt, its key and, for
@@ -261,7 +273,10 @@ pub(crate) struct Carried {
     /// The ids of the keys whose limit is the one the file had: it was checked when it was given, and the keys keep it
     /// as it is (spec 7.9.1), also when their grant or the settings have changed since.
     pub limits: HashSet<[u8; 8]>,
+    /// Its locks, without those the update removes.
     pub locks: Vec<WriterLock>,
+    /// The ids of the locks the update removes: what they locked is stored again without one.
+    pub unlocked: HashSet<String>,
     /// The masked columns, as the owner directory lists them.
     pub masks: Vec<Json>,
 }
@@ -275,11 +290,12 @@ fn key_service(text: &str, place: &str) -> Result<String> {
     })
 }
 
-/// Checks the locks given, and makes each one's key with a new salt: in the order of their ids.
-fn writer_locks(given: &[FileLock], shared: bool) -> Result<Vec<WriterLock>> {
+/// Checks the locks given, and makes each one's key with a new salt. One with the id of a lock the file has (`kept`)
+/// takes its place; it goes on with its secret and its key service when it says so. Gives all, in the order of their ids.
+fn writer_locks(given: &[FileLock], shared: bool, mut kept: Vec<WriterLock>) -> Result<Vec<WriterLock>> {
     use crate::locks::LockKind;
     if given.is_empty() {
-        return Ok(Vec::new());
+        return Ok(kept);
     }
     if !shared {
         return Err(invalid(
@@ -297,12 +313,20 @@ fn writer_locks(given: &[FileLock], shared: bool) -> Result<Vec<WriterLock>> {
             return Err(invalid(format!("Lock '{id}' is given twice")));
         }
         let place = format!("Lock '{id}'");
-        let kind = match (&lock.password, &lock.unlock_token) {
+        let mut had = kept.iter().position(|known| known.id == *id).map(|at| kept.swap_remove(at));
+        let had_secret = had.as_mut().and_then(|had| had.secret.take());
+        if lock.online && lock.unlock_token.is_none() && had_secret.is_none() {
+            return Err(invalid(format!(
+                "{place}: it has no unlock token to go on with: give one (generate_file_unlock_token)"
+            )));
+        }
+        let takes_token = lock.online || lock.unlock_token.is_some();
+        let kind = match (&lock.password, takes_token) {
             (Some(password), _) if password.is_empty() => return Err(invalid(format!("{place}: the password is empty"))),
-            (Some(_), None) => LockKind::Password,
-            (None, Some(_)) => LockKind::Online,
-            (Some(_), Some(_)) => LockKind::Both,
-            (None, None) => return Err(invalid(format!("{place}: give a password, an unlock token, or both"))),
+            (Some(_), false) => LockKind::Password,
+            (None, true) => LockKind::Online,
+            (Some(_), true) => LockKind::Both,
+            (None, false) => return Err(invalid(format!("{place}: give a password, an unlock token, or both"))),
         };
         let iterations = match &lock.password {
             Some(_) if !KDF_ITERATIONS.contains(&lock.iterations) => {
@@ -325,9 +349,12 @@ fn writer_locks(given: &[FileLock], shared: bool) -> Result<Vec<WriterLock>> {
                 raw.fill(0);
                 Some(Secret::new(secret))
             }
+            None if lock.online => had_secret,
             None => None,
         };
         let key_service = match &lock.key_service {
+            Some(none) if none.is_empty() && had.is_some() => None,
+            None if secret.is_some() => had.and_then(|had| had.key_service),
             Some(_) if secret.is_none() => return Err(invalid(format!("{place}: keyService is for locks that take an unlock token"))),
             Some(address) => Some(key_service(address, &format!("{place}: keyService"))?),
             None => None,
@@ -348,6 +375,7 @@ fn writer_locks(given: &[FileLock], shared: bool) -> Result<Vec<WriterLock>> {
             key_service,
         });
     }
+    locks.append(&mut kept);
     locks.sort_by(|a, b| crate::files::text_order(&a.id, &b.id));
     Ok(locks)
 }
@@ -3058,10 +3086,12 @@ impl<W: Write> Writer<W> {
 
     /// Stores the files of the file being written again, each content once, with fresh keys. A block of the old
     /// version and one of the new are in memory, whatever the size of the files. `as_stored`: blocks stay compressed
-    /// (or not) as they are, so that none is compressed again; every byte is checked all the same.
-    pub(crate) fn keep_files(&mut self, reader: &crate::Reader, files: Vec<crate::files::KeptFile>, as_stored: bool) -> Result<()> {
+    /// (or not) as they are, so that none is compressed again; every byte is checked all the same. What a lock in
+    /// `unlocked` locked is stored without one.
+    pub(crate) fn keep_files(&mut self, reader: &crate::Reader, files: Vec<crate::files::KeptFile>, as_stored: bool, unlocked: &HashSet<String>) -> Result<()> {
         for file in files {
-            let content = reader.file_content_facts(&file.path)?;
+            let mut content = reader.file_content_facts(&file.path)?;
+            content.lock = content.lock.filter(|lock| !unlocked.contains(*lock));
             let as_stored = as_stored && content.block_size == FILE_BLOCK_SIZE as u64;
             let slot = content_slot(content.sha256, content.lock);
             if let Some(lock) = content.lock {
@@ -3415,7 +3445,7 @@ impl<W: Write> Writer<W> {
         }
         // Locks only in a shared file: with one key or password, that key would open every lock.
         if options.access.is_none() {
-            writer_locks(&options.locks, false)?;
+            writer_locks(&options.locks, false, Vec::new())?;
         }
         let shared = match &options.access {
             None => None,
@@ -3435,9 +3465,7 @@ impl<W: Write> Writer<W> {
                     &tables,
                     &carried.limits,
                 )?;
-                let mut locks = writer_locks(&options.locks, true)?;
-                locks.extend(carried.locks);
-                locks.sort_by(|a, b| crate::files::text_order(&a.id, &b.id));
+                let locks = writer_locks(&options.locks, true, carried.locks)?;
                 let masks = owner_masks(&masking);
                 // A saved shape that a key certainly sees and cannot run is refused now; what depends on the
                 // partitions the file comes to have, and on the time it is written, when it is finished.
@@ -6630,7 +6658,7 @@ mod tests {
             groups: Vec::new(),
         }];
         let mut writer = Writer::rewriting(Vec::new(), vec![table()], &options, None, Carried::default()).unwrap();
-        match writer.keep_files(&reader, files, true) {
+        match writer.keep_files(&reader, files, true, &HashSet::new()) {
             Err(Error::Format(message)) => assert!(message.contains("lock 'board'"), "{message}"),
             other => panic!("{other:?}"),
         }

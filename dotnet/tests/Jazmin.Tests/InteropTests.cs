@@ -1320,6 +1320,26 @@ public class InteropTests
         Assert.Equal(7.25, Row(150)["score"]);
     }
 
+    /// <summary>js-locks-access.jzm with its locks changed by the Rust core as its owner (rust/jazmin, tests/update.rs): a
+    /// new password, a password beside a token, one lock removed and one added.</summary>
+    [Fact]
+    public void ReadsTheLocksTheRustCoreChanged()
+    {
+        var file = Path.Combine(Dir, "updates", "rust-updated-lock-changes-access.jzm");
+        using var sally = JazminReader.Open(file, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys["sally"]!), CheckClockRollback = false });
+        Assert.Equal(["contracts", "extra", "payroll"], sally.Locks.Select(l => l.Id));
+        Assert.Equal("https://pay.example/unlock", sally.Locks[2].KeyService);
+        Assert.Equal("Minutes of the board", System.Text.Encoding.UTF8.GetString(sally.ReadFile("board/minutes.txt")));
+        Assert.Throws<JazminFileLockedException>(() => sally.ReadFile("contracts/terms.txt"));
+        Assert.Throws<JazminKeyException>(() => sally.Unlock("contracts", password: "open-contracts"));
+        sally.Unlock("contracts", password: "changed-contracts");
+        sally.Unlock("extra", password: "open-extra");
+        sally.Unlock("payroll", password: "pay-password", unlockToken: JazminFile.IssueFileUnlockToken(Path.Combine(Dir, "js-locks-access.jzm"), JazminKey.Parse((string)Keys["key"]!), "payroll"));
+        Assert.Equal("Terms for every reader", System.Text.Encoding.UTF8.GetString(sally.ReadFile("contracts/terms.txt")));
+        Assert.Equal("Behind a new lock", System.Text.Encoding.UTF8.GetString(sally.ReadFile("extra.txt")));
+        Assert.Equal(600_000, sally.ReadFile("pay/slips.bin").Length);
+    }
+
     /// <summary>js-edit-limits.jzm after an append by the Rust core that grants erin a ward with a limit of her own, and
     /// carol a second ward with the limit she had (rust/jazmin, tests/append.rs).</summary>
     [Fact]

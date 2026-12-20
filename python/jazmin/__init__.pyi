@@ -463,6 +463,8 @@ def update(
     remove_tables: Optional[Iterable[str]] = None,
     rename_tables: Optional[dict[str, str]] = None,
     links: Optional[Iterable[dict[str, Any]]] = None,
+    locks: Optional[Iterable[dict[str, Any]]] = None,
+    remove_locks: Optional[Iterable[str]] = None,
     compact_indexes: Optional[bool] = None,
     progress: Optional[Callable[[dict[str, Any]], object]] = None,
 ) -> _UpdateResult:
@@ -512,7 +514,12 @@ def update(
     the file's tables had, or None when tables are added. An exception it raises stops the update, and so does Ctrl+C,
     with or without `progress`: the file is left as it was.
 
-    Not yet: changes to locks or masks."""
+    `locks` adds locks or changes them, each a dict as `write` takes it: one with the id of a lock the file has takes its
+    place, and its old password no longer opens the new version. `online=True` in it goes on with the unlock token the lock has,
+    and `key_service=''` takes its service away. `remove_locks` are the ids of locks to remove: their files stay, unlocked.
+    Locks not named stay as they are.
+
+    Not yet: changes to masks."""
 
 class _PublisherIdentity(TypedDict):
     name: Optional[str]

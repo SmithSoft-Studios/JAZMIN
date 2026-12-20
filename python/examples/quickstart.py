@@ -231,6 +231,12 @@ with tempfile.TemporaryDirectory() as folder:
         print("   updated, still masked:", [(row["name"], row["paid_shown"]) for row in hers])
         hers.unlock("money", password="a long passphrase of yours")
         print("   and unlocked:", [(row["name"], row["paid"]) for row in hers])
+    # The lock gets another password: the old one does not open the new version.
+    changed = [{"id": "money", "password": "another long passphrase"}]
+    jazmin.update(Path(folder) / "locked.jzm", key=owner, locks=changed)
+    with jazmin.open(Path(folder) / "locked.jzm", key=thandi) as hers:
+        hers.unlock("money", password="another long passphrase")
+        print("   with a new password:", hers.read_file("contract.txt"))
     # A file that stores other files: a page that opens first, and an image that viewers offer no "save" for.
     with jazmin.Writer(Path(folder) / "report.jzm", columns[:4], package={"title": "Payments", "pages": [{"path": "index.html", "title": "All"}], "pdf": {"format": "A4", "landscape": True}, "files": ["img/"]},
                        shapes=[{"name": "Names", "shape": {"$rows": "name"}, "default": True}]) as writer:

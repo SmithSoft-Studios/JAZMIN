@@ -25,8 +25,8 @@ use crate::sort_rows::RowSorter;
 use crate::table_plan::TablePlan;
 use crate::value::{Column, Type, Value};
 use crate::writer::{
-    kept_locks, order_of, package_json, Access, Carried, Codec, ColumnGroup, EditLimit, EditSettings, Grant, Granted, OnProgress, Package, Progress, SaveShape,
-    WriteOptions, WriteTable, Writer,
+    kept_locks, order_of, package_json, Access, Carried, Codec, ColumnGroup, EditLimit, EditSettings, FileLock, Grant, Granted, OnProgress, Package, Progress,
+    SaveShape, WriteOptions, WriteTable, Writer,
 };
 
 /// The rows of a sorted table whose sort columns `set` changes are held while the table is copied, to be written at
@@ -125,6 +125,12 @@ pub struct Update {
     pub level: Option<u8>,
     pub chunk_rows: Option<usize>,
     pub chunk_bytes: Option<usize>,
+    /// In a file shared with access keys, locks to add, or to change: one with the id of a lock the file has takes its
+    /// place, with a new key, so that its old password no longer opens the new version. What it locks stays locked.
+    /// An online lock goes on with its token when [`FileLock::online`] is set. The file's other locks stay as they are.
+    pub locks: Vec<FileLock>,
+    /// The ids of locks to remove. Their files stay, unlocked. One that a masked column is under cannot be removed.
+    pub remove_locks: Vec<String>,
     /// Whether the sorted indexes are compact ([`WriteOptions::compact_indexes`]): as the file's when not given.
     pub compact_indexes: Option<bool>,
 }
@@ -153,6 +159,8 @@ impl std::fmt::Debug for Update {
             .field("level", &self.level)
             .field("chunk_rows", &self.chunk_rows)
             .field("chunk_bytes", &self.chunk_bytes)
+            .field("locks", &self.locks)
+            .field("remove_locks", &self.remove_locks)
             .field("compact_indexes", &self.compact_indexes)
             .finish()
     }
@@ -182,8 +190,8 @@ pub struct Updated {
 ///
 /// Stored files, the document's settings and saved shapes stay as they are, for the keys that saw them, but for those
 /// the update adds, removes or gives anew. Files are copied a block at a time. Locks stay too, opened by the passwords
-/// and the unlock tokens that opened them, and so do masked columns (spec 7.6.8): a row added or changed is masked, or
-/// not, by the mask's own rule.
+/// and the unlock tokens that opened them, but for those the update changes or removes. So do masked columns (spec
+/// 7.6.8): a row added or changed is masked, or not, by the mask's own rule.
 ///
 /// Files with writer features the core does not keep (spec 12) are refused ([`Error::Unsupported`]), not rewritten
 /// without what the core cannot write.
@@ -321,7 +329,13 @@ impl Updating {
             Some((grants, limits)) => (Some(grants), limits),
             None => (None, HashSet::new()),
         };
-        let carried = Carried { limits, locks, masks };
+        let mut carried = Carried {
+            limits,
+            locks,
+            unlocked: HashSet::new(),
+            masks,
+        };
+        remove_locks(&mut carried, update)?;
         let document = Document { settings, package };
         apply(
             path,
@@ -406,6 +420,7 @@ fn apply(
         package,
         links,
         shapes: kept.shapes,
+        locks: update.locks.clone(),
         metadata: merged_metadata(reader.metadata(), update.metadata.as_ref())?,
         key,
         password,
@@ -460,13 +475,14 @@ fn apply(
     let file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
     let done = (|| -> Result<Vec<(String, Updated)>> {
         let out = BufWriter::new(file);
+        let unlocked = carried.unlocked.clone();
         let mut writer = Writer::rewriting(out, definitions, &write, settings, carried)?;
         if let Some(each) = on_progress {
             let kept = tables.iter().enumerate().filter(|(at, _)| plan.after(*at).is_some());
             let total = update.add_tables.is_empty().then(|| kept.map(|(_, table)| table.row_count()).sum());
             writer.report_to(each, total);
         }
-        writer.keep_files(&reader, kept.files, update.codec.is_none() && update.level.is_none())?;
+        writer.keep_files(&reader, kept.files, update.codec.is_none() && update.level.is_none(), &unlocked)?;
         for added in &update.add_files {
             added.store(&mut writer)?;
         }
@@ -616,6 +632,26 @@ fn change_document(
     kept.shapes.retain(|shape| !gone.contains(shape.name.as_str()));
     plan.follow(kept)?;
     kept.shapes.extend(update.add_shapes.iter().cloned());
+    Ok(())
+}
+
+/// Takes the locks the update removes out of those the file keeps. One a masked column is under stays: without it the
+/// column would be open to every key that was given it masked.
+fn remove_locks(carried: &mut Carried, update: &Update) -> Result<()> {
+    for id in &update.remove_locks {
+        if update.locks.iter().any(|lock| lock.id == *id) {
+            return Err(invalid(format!("remove_locks: lock '{id}' is also in locks")));
+        }
+        let text = |mask: &Json, name: &str| mask.get(name).and_then(Json::as_str).map(str::to_owned);
+        if let Some(mask) = carried.masks.iter().find(|mask| text(mask, "lock").as_ref() == Some(id)) {
+            let column = text(mask, "column").unwrap_or_default();
+            return Err(invalid(format!("remove_locks: column '{column}' is masked under lock '{id}'")));
+        }
+        let at = carried.locks.iter().position(|lock| lock.id() == id);
+        let at = at.ok_or_else(|| invalid(format!("remove_locks: no lock '{id}' to remove")))?;
+        carried.locks.remove(at);
+        carried.unlocked.insert(id.clone());
+    }
     Ok(())
 }
 
