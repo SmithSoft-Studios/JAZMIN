@@ -7,6 +7,10 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### Fixes
+- **Removing a mask takes away what keys had by it only** (Python; in JavaScript and .NET, for a mask that shows
+  nothing). This is for files with the fault fixed in 1.8.8, where a mask gave keys another column, such as `note`:
+  after the mask was taken away or replaced, keys could still read `note`. Now they can't, in any table. If you granted
+  that group to a key yourself, grant it again.
 - **A column masked, unmasked and masked again stays with the keys that had it** (JavaScript and .NET). A key whose
   grant names column groups lost the column the second time. Grant such keys again if you have a file where it happened.
 - **Masking every column of a group in one table leaves the group in other tables alone** (JavaScript and .NET). Keys

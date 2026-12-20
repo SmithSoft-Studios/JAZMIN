@@ -570,6 +570,15 @@ test('a file of an earlier release whose mask shares a column group is still upd
   assert.deepEqual([sees('t'), sees('u')], [['1 x1111 t', '2 x1111 private'], ['1 x1111', '2 x1111']]);
 });
 
+test('removing a mask that shows nothing takes its open group from keys too, in every table', () => {
+  const keys = JSON.parse(fs.readFileSync(new URL('../../spec/fixtures/keys.json', import.meta.url), 'utf8'));
+  const file = path.join(tmpDir(), 'old.jzm');
+  fs.copyFileSync(new URL('../../spec/fixtures/updates/js-1.8.7-mask-group-clash-bare.jzm', import.meta.url), file);
+  assert.deepEqual(seen(file, keys.bob), { t: 'id note card*', u: 'id card note' }, 'note of u was never granted');
+  update(file, { key: keys.key, tables: { t: { masks: { card: null } } } });
+  assert.deepEqual(seen(file, keys.bob), { t: 'id card note', u: 'id card' });
+});
+
 test("an unlock reaches the readers of the file's other tables, opened before it", () => {
   const owner = JazminKey.generate();
   const key = owner.createAccessKey();

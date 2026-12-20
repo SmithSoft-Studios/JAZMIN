@@ -1663,7 +1663,9 @@ token, or both: the locks of 6.8.1.
   its own masked group, which every grant that covered the group it was in
   gets (masked), a grant given in the same rewrite too; a group left with no
   column in any table is no longer named by grants, and one that another
-  table still has stays.
+  table still has stays. When a mask goes, its open group MUST be taken from
+  every grant, also when another table has a group of that name (as files
+  of earlier releases can, see Appendix B): keys may have it by the mask only.
   With the mask, its rows get their shown values, and with a rows filter the
   value of each row that doesn't match moves to the unmasked column. A column
   unmasked keeps its group, now given plainly to the grants that had it
@@ -2814,13 +2816,18 @@ indexes, embedded files) written by both reference implementations.
   files.
 - **Since format 1.0, a clarification (7.6.8):** what grants name after a
   mask changes when a group is in several tables, or a column is masked
-  again after its mask was taken away. Releases up to 1.8.7 of the
+  again after its mask was taken away. Releases up to 1.8.8 of the
   JavaScript and .NET libraries took the group from grants then, so that
   keys lost columns; none gained any. No change to files.
 - **Since format 1.0, a clarification (7.6.8):** a mask is refused when its
   masked or open group has other columns. Releases 1.7.0 to 1.8.7 of the
   JavaScript and .NET libraries gave those columns to keys not granted them.
   No change to files.
+- **Since format 1.0, a clarification (7.6.8):** the open group of a mask
+  that goes is taken from every grant, in every table. In a file with such
+  groups, release 1.8.8 and earlier kept it when the mask had no shown or
+  unmasked column, and Python 0.5.0 and earlier always did. No change to
+  files.
 
 ## Appendix C. Design Notes (informative)
 

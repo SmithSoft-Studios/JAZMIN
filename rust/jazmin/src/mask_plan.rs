@@ -22,6 +22,8 @@ pub(crate) struct MaskPlan {
     gone: Vec<usize>,
     /// Columns masked in some rows only, each with the column of its other values: their places in the file.
     split: Vec<(usize, usize)>,
+    /// The open groups of the masks folded back, which go from the grants.
+    open_groups: Vec<String>,
 }
 
 impl MaskPlan {
@@ -34,15 +36,16 @@ impl MaskPlan {
             return Err(invalid(format!("masks: column '{}' is both masked and unmasked", mask.column)));
         }
         let columns = table.columns();
-        let known: Vec<_> = table.mask_groups()?.collect();
-        if let Some(name) = unmask.iter().find(|name| !known.iter().any(|mask| mask.column == **name)) {
+        let known: Vec<_> = table.named_mask_groups()?.collect();
+        if let Some(name) = unmask.iter().find(|name| !known.iter().any(|(_, mask)| mask.column == **name)) {
             return Err(invalid(format!("unmask: column '{name}' is not masked")));
         }
         let place = |name: &str| {
             let at = columns.iter().position(|column| column.name == name);
             at.ok_or_else(|| Error::Format(format!("The masked columns name a column the table does not have: '{name}'")))
         };
-        for mask in known.into_iter().filter(|mask| replaces(given, unmask, &mask.column)) {
+        for (group, mask) in known.into_iter().filter(|(_, mask)| replaces(given, unmask, &mask.column)) {
+            plan.open_groups.push(open_group_name(group));
             // Shown values that the owner fills are the owner's: their column stays.
             if let Some(shown) = mask.shown.as_ref().filter(|_| mask.made) {
                 plan.gone.push(place(shown)?);
@@ -103,13 +106,17 @@ pub(crate) struct Regrouping {
     moves: Vec<(String, String)>,
     /// The groups of the tables whose masks change, as the file has them.
     before: HashSet<String>,
+    /// The open groups of the masks folded back: keys may have them by the mask only, so they go from every grant, also
+    /// when another table has a group of that name (which files of earlier releases can have).
+    open: HashSet<String>,
 }
 
 impl Regrouping {
     /// Takes the columns that go, and those masked now, out of a table's `groups`; an emptied one goes. `columns`: the
     /// table's columns afterwards. The writer makes the groups of the masks given. A column unmasked stays in its
     /// group, which is an ordinary one then.
-    pub(crate) fn table(&mut self, groups: &mut Vec<ColumnGroup>, columns: &[Column], given: &[Mask]) {
+    pub(crate) fn table(&mut self, groups: &mut Vec<ColumnGroup>, columns: &[Column], given: &[Mask], plan: &MaskPlan) {
+        self.open.extend(plan.open_groups.iter().cloned());
         self.before.extend(groups.iter().map(|group| group.name.clone()));
         for mask in given {
             let from = groups.iter().find(|group| group.columns.contains(&mask.column));
@@ -136,7 +143,7 @@ impl Regrouping {
                     names.push(to.clone());
                 }
             }
-            names.retain(|name| !self.before.contains(name) || after.contains(name.as_str()));
+            names.retain(|name| !self.open.contains(name) && (!self.before.contains(name) || after.contains(name.as_str())));
         }
     }
 }
@@ -209,6 +216,7 @@ mod tests {
         let plan = MaskPlan {
             gone: vec![1, 3],
             split: vec![(2, 3)],
+            ..MaskPlan::default()
         };
         assert_eq!([0, 1, 2, 3, 4].map(|at| plan.after(at)), [Some(0), None, Some(1), None, Some(2)]);
         for (masked, open, kept) in [(0, 7, 7), (7, 0, 7), (7, 8, 7), (0, 0, 0)] {
