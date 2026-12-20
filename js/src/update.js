@@ -206,16 +206,14 @@ export function updateUnlocked(path, options = {}) {
       if (drop.size) groups = Object.fromEntries(Object.entries(groups).filter(([name]) => !drop.has(name)));
       return { ...layout, columnGroups: groups };
     };
-    if (access && droppedGroups.length) {
-      const drop = new Set(droppedGroups.map((d) => d.group));
-      access = { ...access, grants: access.grants.map((g) => (Array.isArray(g.columns) ? { ...g, columns: g.columns.filter((c) => !drop.has(c)) } : g)) };
-      if (access.columnGroups) access = { ...access, columnGroups: layoutOf(reader).columnGroups };
-    }
-    if (access && groupMoves.length) {
-      // A group whose every column is masked anew is gone: grants no longer name it.
-      const emptied = new Set(groupMoves.filter((m) => m.from !== '*' && m.reader[OWNER_GRANTS].columnGroups[m.from]
-        .every((c) => groupMoves.some((n) => n.reader === m.reader && n.column === c))).map((m) => m.from));
-      access = { ...access, grants: access.grants.map((g) => grantAfterMoves(g, groupMoves, emptied)) };
+    if (access && (groupMoves.length || droppedGroups.length)) {
+      // A group that columns masked anew leave is gone when no table has it afterwards: grants no longer name it. The
+      // group of a folded mask's shown and unmasked columns always goes: keys may have it by the mask only.
+      const after = new Set([...kept.map((r) => layoutOf(r).columnGroups), ...addTables.map((t) => t.columnGroups ?? {})].flatMap(Object.keys));
+      for (const m of groupMoves) after.add(m.to);
+      const left = groupMoves.map((m) => m.from).filter((name) => name !== '*' && !after.has(name));
+      const gone = new Set([...left, ...droppedGroups.map((d) => d.group)]);
+      access = { ...access, grants: access.grants.map((g) => grantAfterMoves(g, groupMoves, gone)) };
       if (access.columnGroups) access = { ...access, columnGroups: layoutOf(reader).columnGroups };
     }
     // Named tables (several, or one with a name) are written as tables, which keeps their names.
@@ -412,11 +410,17 @@ function planTableChanges(reader, changes, context) {
   const write = (writer) => {
     const stats = { inserted: 0, updated: 0, deleted: 0 };
     let moved = null; // the rows whose sort columns are set, changed, when few enough to hold
-    // Counted first (by the indexes, or the filter's columns only), so too many are never gathered.
-    if (setsOrder && !resortAsked && !regroup && reader.count(where) <= runRows) {
+    // Counted first (by the indexes, or the filter's columns only), so too many are never gathered. The file's own
+    // filters don't know the values a mask's rows left unmasked, when that mask goes: every row is read then.
+    const scan = Boolean(masks?.joins);
+    if (setsOrder && !resortAsked && !regroup && (scan || reader.count(where) <= runRows)) {
       moved = [];
-      for (const row of folded(reader.find(where))) {
-        if ((pending.size && pending.has(keyOf(row))) || isDeleted?.(row)) continue; // upserted or deleted instead
+      for (const row of folded(scan ? reader.rows() : reader.find(where))) {
+        if ((scan && !matches(row)) || (pending.size && pending.has(keyOf(row))) || isDeleted?.(row)) continue; // upserted or deleted instead
+        if (moved.length === runRows) { // only when scanning: the sorter takes them
+          moved = null;
+          break;
+        }
         moved.push({ ...row, ...values });
       }
     }
@@ -492,7 +496,7 @@ function planTableChanges(reader, changes, context) {
 
 /**
  * An update's masks for a table (spec 7.6.8): { column: { lock, show, rows } } masks a column (again), { column: null }
- * unmasks one. Returns null without them, else { columns(columns), withMasks(columns), fold(row), replaced, moves() }:
+ * unmasks one. Returns null without them, else { columns(columns), withMasks(columns), fold(row), joins, replaced, moves() }:
  * the columns without the folded masks' made columns, the columns with the masks given, a row folded back, the columns
  * whose file mask goes, and the group moves of columns masked anew.
  */
@@ -520,6 +524,7 @@ function planMasks(reader, given, owner, where) {
       for (const column of add.keys()) if (!columns.some((c) => c.name === column)) throw new JazminValidationError(`${where}: masks: no column '${column}'`);
       return columns.filter((c) => !made.has(c.name));
     },
+    joins: fold.some((f) => f.unmasked), // rows get values back from the unmasked column
     withMasks: (columns) => columns.map((c) => (add.has(c.name) ? { ...c, mask: add.get(c.name) } : c)),
     fold: fold.length ? (row) => {
       const out = { ...row };
@@ -551,11 +556,11 @@ function moveColumns(groups, moves) {
 }
 
 /** A grant after columns are masked anew: every grant that had a column's group gets its masked group too. */
-function grantAfterMoves(g, moves, emptied) {
+function grantAfterMoves(g, moves, gone) {
   if (!Array.isArray(g.columns)) return g; // every group: the masked ones too
   const columns = new Set(g.columns);
   for (const m of moves) if (columns.has(m.from)) columns.add(m.to);
-  for (const name of emptied) columns.delete(name);
+  for (const name of gone) columns.delete(name);
   return { ...g, columns: [...columns] };
 }
 

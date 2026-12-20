@@ -458,6 +458,133 @@ public class MasksTests
             JazminFile.Update(path, new JazminUpdate { Key = owner, Masks = new Dictionary<string, JazminMask?> { ["nope"] = new("pay") } })).Message);
     }
 
+    // What a key sees of a table: its columns, then its masked ones, marked.
+    private static string Seen(string path, JazminAccessKey key, string table)
+    {
+        using var reader = AsKey(path, key);
+        using var t = reader.OpenTable(table);
+        return string.Join(" ", t.Columns.Select(c => c.Name).Concat(t.Masked.Select(m => m.Column + "*")));
+    }
+
+    // Two tables with cards, for a key with the given column groups.
+    private static (JazminKey Owner, JazminAccessKey Bob, string Path) WriteTwoTables(string[]? t, string[]? u, params string[] granted)
+    {
+        var owner = JazminKey.Generate();
+        var bob = owner.CreateAccessKey();
+        var path = System.IO.Path.Combine(Directory.CreateTempSubdirectory("jazmin-two-").FullName, "two.jzm");
+        JazminTable Table(string name, string[]? group) => new(name, [new JazminColumn("id", JazminType.Int), new JazminColumn("card", JazminType.String), new JazminColumn("note", JazminType.String)])
+        {
+            ColumnGroups = group is null ? [] : new() { ["priv"] = group },
+        };
+        using (var writer = JazminWriter.Create(path, new JazminWriteOptions
+        {
+            Tables = [Table("t", t), Table("u", u)],
+            Key = owner, Access = new JazminAccessOptions { Grants = [new JazminGrant(bob) { Columns = granted }] },
+            Locks = new Dictionary<string, JazminLockOptions?> { ["cards"] = new() { Password = "pw", Iterations = Iterations } },
+        }))
+        {
+            writer.WriteRow(CardRow(1));
+            writer.StartTable("u");
+            writer.WriteRow(CardRow(1));
+        }
+        return (owner, bob, path);
+    }
+
+    private static Dictionary<string, JazminTableChanges> MasksOfT(JazminMask? card) =>
+        new() { ["t"] = new() { Masks = new Dictionary<string, JazminMask?> { ["card"] = card } } };
+
+    [Fact]
+    public void A_column_masked_unmasked_and_masked_again_stays_with_the_keys_that_had_it()
+    {
+        var (owner, bob, path) = WriteTwoTables(null, null, "*");
+        var mask = new JazminMask("cards") { Show = JazminMaskShow.LastOf(2) };
+        const string plain = "id card note", masked = "id note card_shown card*"; // until its lock opens, it is listed as masked only
+        foreach (var (card, expected) in new (JazminMask?, string)[] { (mask, masked), (null, plain), (mask, masked), (new("cards"), "id note card*"), (null, plain), (mask, masked) })
+        {
+            JazminFile.Update(path, new JazminUpdate { Key = owner, Tables = MasksOfT(card) });
+            Assert.Equal((expected, plain), (Seen(path, bob, "t"), Seen(path, bob, "u")));
+        }
+    }
+
+    [Fact]
+    public void Masking_every_column_of_a_group_in_one_table_leaves_the_group_of_the_other_table_to_its_keys()
+    {
+        var mask = new JazminMask("cards") { Show = JazminMaskShow.LastOf(2) };
+        var (owner, bob, path) = WriteTwoTables(["card"], ["card", "note"], "*", "priv");
+        JazminFile.Update(path, new JazminUpdate { Key = owner, Tables = MasksOfT(mask) });
+        Assert.Equal(("id note card_shown card*", "id card note"), (Seen(path, bob, "t"), Seen(path, bob, "u")));
+        // Gone from the only table that has it, it is no longer named.
+        var last = WriteTwoTables(["card"], null, "*", "priv");
+        JazminFile.Update(last.Path, new JazminUpdate { Key = last.Owner, Tables = MasksOfT(mask) });
+        using (var reader = JazminReader.Open(File.ReadAllBytes(last.Path), new JazminReadOptions { Key = last.Owner }))
+            Assert.DoesNotContain("priv", reader.Access!.Grants![0].Columns!);
+        Assert.Equal("id note card_shown card*", Seen(last.Path, last.Bob, "t"));
+        // A table added in the same update that has the group keeps it named.
+        var added = WriteTwoTables(["card"], null, "*", "priv");
+        var pins = new JazminTable("v", [new JazminColumn("id", JazminType.Int), new JazminColumn("pin", JazminType.String)]) { ColumnGroups = new() { ["priv"] = ["pin"] } };
+        JazminFile.Update(added.Path, new JazminUpdate
+        {
+            Key = added.Owner, Tables = MasksOfT(mask), AddTables = [new(pins, [new Dictionary<string, object?> { ["id"] = 1L, ["pin"] = "1" }])],
+        });
+        Assert.Equal("id pin", Seen(added.Path, added.Bob, "v"));
+    }
+
+    private sealed class Reports(Action<JazminWriteProgress> report) : IProgress<JazminWriteProgress>
+    {
+        public void Report(JazminWriteProgress value) => report(value);
+    }
+
+    [Fact]
+    public void An_update_that_unmasks_a_column_sets_a_sort_column_by_its_values_masked_or_not()
+    {
+        var both = JazminFilter.Or(JazminFilter.Eq("card", "x1111"), JazminFilter.Eq("card", "x2222"));
+        foreach (var runRows in new int?[] { null, 1 })
+            foreach (var (where, ids) in new (JazminFilter, long[])[]
+            {
+                (JazminFilter.Eq("card", "x1111"), [2, 9]), (JazminFilter.Eq("card", "x2222"), [1, 9]), (both, [9, 9]), (JazminFilter.Eq("card", "none"), [1, 2]),
+            })
+                foreach (var card in new JazminMask?[] { null, new("cards") { Show = JazminMaskShow.LastOf(2) } })
+                {
+                    var (owner, _, path) = WriteCards(sorted: true);
+                    var sorted = false;
+                    var done = JazminFile.Update(path, new JazminUpdate
+                    {
+                        Progress = new Reports(p => sorted |= p.Stage == JazminWriteStage.Sort),
+                        Key = owner, Set = new Dictionary<string, object?> { ["id"] = 9L }, Where = where, SortRunRows = runRows,
+                        Masks = new Dictionary<string, JazminMask?> { ["card"] = card },
+                    });
+                    using var reader = JazminReader.Open(File.ReadAllBytes(path), new JazminReadOptions { Key = owner });
+                    Assert.Equal(ids, reader.Rows().Select(r => (long)r["id"]!));
+                    Assert.Equal(["x1111", "x2222"], reader.Rows().Select(r => (string?)r["card"]).Order());
+                    Assert.Equal(ids.Count(id => id == 9), done.Updated);
+                    Assert.Equal(done.Updated > (runRows ?? 2), sorted); // more rows than are held in memory are sorted
+                }
+        // A new sort order in the same update, for a mask that goes, is given again or is new; in memory and in runs on disk.
+        var last2 = new JazminMask("cards") { Show = JazminMaskShow.LastOf(2) };
+        foreach (var runRows in new int?[] { null, 1 })
+            foreach (var (column, mask) in new (string, JazminMask?)[] { ("card", null), ("card", last2), ("kind", last2) })
+            {
+                var (owner, _, path) = WriteCards();
+                JazminFile.Update(path, new JazminUpdate
+                {
+                    Key = owner, SortedBy = ["id"], SortRunRows = runRows, Insert = [Card(0, "x3333", "open")], Masks = new Dictionary<string, JazminMask?> { [column] = mask },
+                });
+                using var reader = JazminReader.Open(File.ReadAllBytes(path), new JazminReadOptions { Key = owner });
+                var card = column == "card" ? "card" : "card_unmasked"; // a mask of the file that stays keeps its columns
+                Assert.Equal([(0L, "x3333", "open"), (1L, column == "card" ? "x1111" : null, "secret"), (2L, "x2222", "open")],
+                    reader.Rows().Select(r => ((long)r["id"]!, (string?)r[card], (string?)r["kind"])));
+            }
+        // A row that matches and is deleted or given again in the same update is not moved.
+        var cards = WriteCards(sorted: true);
+        JazminFile.Update(cards.Path, new JazminUpdate
+        {
+            Key = cards.Owner, Set = new Dictionary<string, object?> { ["id"] = 9L }, Where = both, Delete = JazminFilter.Eq("card", "x2222"),
+            Upsert = [Card(1, "x5555", "open")], KeyColumns = ["id"], Masks = new Dictionary<string, JazminMask?> { ["card"] = null },
+        });
+        using var after = JazminReader.Open(File.ReadAllBytes(cards.Path), new JazminReadOptions { Key = cards.Owner });
+        Assert.Equal([(1L, "x5555")], after.Rows().Select(r => ((long)r["id"]!, (string?)r["card"])));
+    }
+
     [Fact]
     public void Exports_give_each_masked_column_as_one_column_what_it_shows_until_unlocked_and_revealed_then_its_values()
     {
@@ -611,6 +738,9 @@ public class MasksTests
         {
             Key = owner, Tables = new Dictionary<string, JazminTableChanges> { ["t"] = new() { Masks = new Dictionary<string, JazminMask?> { ["card"] = new("cards") } } },
         })).Message);
+        // With the mask, keys lose its open group, in every table: they may have been given it by the mask only.
+        JazminFile.Update(path, new JazminUpdate { Key = owner, Tables = MasksOfT(null) });
+        Assert.Equal(("1 x1111 t | 2 x1111 private", "1 x1111 | 2 x1111"), (RowsSeen(path, bob, "t"), RowsSeen(path, bob, "u")));
     }
 
     [Fact]
