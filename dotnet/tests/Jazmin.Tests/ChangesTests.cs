@@ -391,4 +391,57 @@ public class ChangesTests
         Assert.Equal(1, JazminFile.ApplyChanges(path, change, new JazminApplyChangesOptions()).Updated);
         Assert.Equal(["claims.jzm"], Directory.GetFiles(Path.GetDirectoryName(path)!).Select(Path.GetFileName));
     }
+
+    /// <summary>Spec 7.6.2, 7.9; TASKS H-51: a null partition value is the partition named by the empty text when changes are applied.</summary>
+    [Fact]
+    public void ANullPartitionValue_IsThePartitionNamedByTheEmptyText_WhenChangesAreApplied()
+    {
+        var path = Path.Combine(Temp(), "wards.jzm");
+        var owner = JazminKey.Generate();
+        var (empty, named) = (owner.CreateAccessKey(), owner.CreateAccessKey());
+        // A ward that is null, and a ward whose name is the text "null": two partitions, "" and "null".
+        var access = new JazminAccessOptions { PartitionBy = "ward" };
+        access.Grants.Add(new JazminGrant(empty) { Rows = [""] });
+        access.Grants.Add(new JazminGrant(named) { Rows = ["null"] });
+        JazminColumn[] columns = [new("ack", JazminType.String) { Nullable = false }, new("ward", JazminType.String), new("note", JazminType.String)];
+        var options = new JazminWriteOptions
+        {
+            Key = owner, Access = access,
+            Package = new JazminPackage { Edit = new JazminEditSettings { Key = ["ack"], Columns = ["ward", "note"], Add = true } },
+        };
+        using (var writer = JazminWriter.Create(path, columns, options))
+        {
+            writer.WriteRow(Row(("ack", "A-1"), ("ward", null), ("note", null)));
+            writer.WriteRow(Row(("ack", "A-2"), ("ward", "W1"), ("note", null)));
+            writer.WriteRow(Row(("ack", "A-3"), ("ward", "null"), ("note", null)));
+        }
+        JazminChangesResult Apply(JazminAccessKey key, JazminChanges changes)
+        {
+            byte[] change;
+            using (var source = JazminReader.Open(path, new JazminReadOptions { AccessKey = key, CheckClockRollback = false }))
+                change = JazminFile.WriteChanges(source, changes);
+            return JazminFile.ApplyChanges(path, change, new JazminApplyChangesOptions { Key = owner });
+        }
+        Dictionary<string, JazminRow> Acks()
+        {
+            using var reader = JazminReader.Open(path, new JazminReadOptions { Key = owner });
+            return reader.Rows().ToDictionary(r => (string)r["ack"]!);
+        }
+
+        // The key granted the text "null" is not granted the null ward: it can neither move a row there nor add one.
+        var moved = Apply(named, new JazminChanges { Update = [Row(("ack", "A-3"), ("ward", null))] });
+        Assert.Equal(["partition '' isn't granted to this sender"], moved.Refused.Select(r => r.Reason));
+        Assert.Equal("null", Acks()["A-3"]["ward"]);
+        var added = Apply(named, new JazminChanges { Add = [Row(("ack", "A-9"), ("ward", null))] });
+        Assert.Equal(["partition '' isn't granted to this sender"], added.Refused.Select(r => r.Reason));
+        Assert.False(Acks().ContainsKey("A-9"));
+
+        // The key granted the empty text is granted the null ward: its change to A-1 is applied.
+        var done = Apply(empty, new JazminChanges { Update = [Row(("ack", "A-1"), ("note", "seen"))] });
+        Assert.Equal((1, 0), (done.Updated, done.Refused.Count));
+        Assert.Equal("seen", Acks()["A-1"]["note"]);
+        // And it may not move the row to the ward named "null".
+        var moveOut = Apply(empty, new JazminChanges { Update = [Row(("ack", "A-1"), ("ward", "null"))] });
+        Assert.Equal(["partition 'null' isn't granted to this sender"], moveOut.Refused.Select(r => r.Reason));
+    }
 }

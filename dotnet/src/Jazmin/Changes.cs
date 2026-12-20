@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Globalization;
 using System.Text.Json.Nodes;
+using Jazmin.Format;
 using Jazmin.Query;
 
 namespace Jazmin;
@@ -588,7 +589,9 @@ internal static class Changes
         var limit = grant?.Edit; // what the sender's grant allows it to send back (spec 7.9.1)
         bool MayWrite(string name) => edit.Columns.Contains(name, StringComparer.Ordinal) && changeColumns.ContainsKey(name) && (covered is null || covered.Contains(name))
             && (limit?.Columns is null || limit.Columns.Contains(name, StringComparer.Ordinal));
-        bool OwnsPartition(IReadOnlyDictionary<string, object?> row) => partitionBy is null || own is null || own.Contains(Canonical(row[partitionBy]));
+        // A row's partition by its name (spec 7.6.2): the empty text for null, as the writer names it.
+        string PartitionOf(IReadOnlyDictionary<string, object?> row) => AccessCrypto.PartitionName(row[partitionBy!]);
+        bool OwnsPartition(IReadOnlyDictionary<string, object?> row) => partitionBy is null || own is null || own.Contains(PartitionOf(row));
 
         var partly = PartlyMasked.Of(table);
         var list = changes.Rows().Select(r => (IReadOnlyDictionary<string, object?>)r).ToList();
@@ -618,8 +621,8 @@ internal static class Changes
             var notAllowed = set.FirstOrDefault(n => !MayWrite(n));
             if (notAllowed is not null) { Refuse($"column '{notAllowed}' can't be changed by this sender"); continue; }
             state.TryGetValue(text, out var now);
-            if (now is not null && !OwnsPartition(now)) { Refuse($"the row is in partition '{Canonical(now[partitionBy!])}', which this sender isn't granted"); continue; }
-            if (partitionBy is not null && set.Contains(partitionBy) && own is not null && !own.Contains(Canonical(row[partitionBy]))) { Refuse($"partition '{Canonical(row[partitionBy])}' isn't granted to this sender"); continue; }
+            if (now is not null && !OwnsPartition(now)) { Refuse($"the row is in partition '{PartitionOf(now)}', which this sender isn't granted"); continue; }
+            if (partitionBy is not null && set.Contains(partitionBy) && own is not null && !own.Contains(PartitionOf(row))) { Refuse($"partition '{PartitionOf(row)}' isn't granted to this sender"); continue; }
             List<JazminChangedColumn> ChangedSince(IEnumerable<string> names) => names
                 .Where(n => !Same(now![n], row[Before + n]))
                 .Select(n => new JazminChangedColumn(n, row[Before + n], op == "delete" ? null : row[n], now![n])).ToList();
@@ -655,7 +658,7 @@ internal static class Changes
                     if (own is { Count: 1 } && columns[partitionBy].Type == JazminType.String) next[partitionBy] = own.First(); // a grant of one partition
                     else { Refuse($"an added row must name its partition ({partitionBy})"); continue; }
                 }
-                if (!OwnsPartition(next)) { Refuse($"partition '{Canonical(next[partitionBy!])}' isn't granted to this sender"); continue; }
+                if (!OwnsPartition(next)) { Refuse($"partition '{PartitionOf(next)}' isn't granted to this sender"); continue; }
                 var empty = table.Columns.FirstOrDefault(c => !c.Nullable && next[c.Name] is null);
                 if (empty is not null) { Refuse($"column '{empty.Name}' can't be empty"); continue; }
                 state[text] = next;
