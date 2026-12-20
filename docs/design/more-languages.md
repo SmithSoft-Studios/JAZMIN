@@ -263,7 +263,7 @@ Each step has its own issue and pull requests, and its own go-ahead.
 | 3 | Python package 0.1, read-only | Installs from a wheel into an empty environment on the three systems and runs a quickstart; guide section and sample added |
 | 4 | `shared`, `files`, `signed` | Passes those levels |
 | 5 | Writing: the `write` levels, then `append` and `changes` | The JavaScript and .NET libraries read every file it writes |
-| 6 | A C header on the core, then Java | Each binding passes the levels it claims |
+| 6 | A C header on the core ([c-header.md](c-header.md), decided 2026-12-20), then Java | Each binding passes the levels it claims |
 
 Step 1 is useful by itself, even if no new language follows: it removes the expectations that are written twice,
 and it tests the spec.
