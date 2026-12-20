@@ -887,6 +887,46 @@ test('interop: updates/rust-updated-columns.jzm has the fields, the index and th
   }
 });
 
+// updates/rust-updated-tables-access.jzm: js-tables-access.jzm, shared with access keys, with a table renamed and one added
+// by the Rust core (rust/jazmin/tests/update.rs). This library's own update gives every key the same tables and rows.
+test('interop: updates/rust-updated-tables-access.jzm has the tables this library\'s own update gives each key', () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-update-'));
+  try {
+    const ours = path.join(work, 'tables.jzm');
+    fs.copyFileSync(path.join(dir, 'js-tables-access.jzm'), ours);
+    const countries = ['ZA', 'NA', 'BW', 'ZW', 'Côte d’Ivoire'];
+    update(ours, {
+      key: keys.key,
+      renameTables: { countries: 'lands' },
+      addTables: [{
+        name: 'visits', partitionBy: 'country', sortedBy: [{ column: 'note', nocase: true, natural: true }],
+        columns: [{ name: 'country', type: 'string' }, { name: 'day', type: 'int', index: 'sorted' }, { name: 'note', type: 'string' }],
+        rows: Array.from({ length: 60 }, (_, n) => ({ country: countries[n % 5], day: n, note: `${n % 2 ? 'note' : 'Note'} ${60 - n}` })),
+      }],
+      links: [{ name: 'land', from: { table: 'visits', columns: ['country'] }, to: { table: 'lands', columns: ['country'] } }],
+      addShapes: [{ name: 'Visits', table: 'lands', shape: { $rows: { country: 'country', visits: { $from: 'visits', $on: { country: 'country' }, $rows: 'note' } } } }],
+    });
+    const seen = (file, key) => {
+      const first = open(file, { key });
+      const { tables, links, shapes } = first;
+      first.close();
+      return { tables, links, shapes, seen: tables.map((table) => {
+        const reader = open(file, { key, table });
+        try {
+          if (key === keys.key) reader.verify();
+          return { columns: reader.columns, sort: reader.sort, sortedBy: reader.sortedBy, indexes: reader.indexes, rows: [...reader.rows()] };
+        } finally {
+          reader.close();
+        }
+      }) };
+    };
+    const made = path.join(dir, 'updates/rust-updated-tables-access.jzm');
+    for (const name of ['key', 'bob', 'sally', 'erin']) assert.deepEqual(seen(made, keys[name]), seen(ours, keys[name]), name);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
 // updates/rust-updated-order.jzm: js-plain.jzm put in a new order by the Rust core, with rows inserted, upserted, set and
 // deleted (rust/jazmin/tests/update.rs). This library's own update gives the same rows in the same places.
 test('interop: updates/rust-updated-order.jzm has the order this library\'s own update gives', () => {

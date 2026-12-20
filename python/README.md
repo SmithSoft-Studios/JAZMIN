@@ -494,7 +494,11 @@ done = jazmin.update(
   keep the order they had. Up to 25,000 rows, or about 32 MB of them, are sorted in memory; more go through temporary
   files in the system's temp folder, each encrypted with a key made for it and never kept. The old first sort column
   gets a sorted index, unless `indexes` names it.
-- Not yet (TASKS H-48): changes to locks, masks or tables.
+- `add_tables=[{"name": "visits", "columns": [...], "rows": visits}]`, `remove_tables=["old"]` and
+  `rename_tables={"tx": "transactions"}` (after 0.4.0) change the file's tables, and `links=[...]` the links between
+  them. `rows` is any iterable, or a pandas or Arrow table, read while the table is written, so the rows need not all
+  be in memory. Saved shapes, links and the document's settings follow a new name, and a table they read is not removed.
+- Not yet (TASKS H-48): changes to locks or masks.
 
 Measured with one stored file of 100 MB (1,000 rows, a key, 9 rows deleted, six runs each in Docker on one machine): 541
 to 574 ms for text and 478 to 516 ms for random bytes, with 3.1 to 3.4 MB of memory above the start; the JavaScript

@@ -1523,7 +1523,7 @@ fn with_edit_named(member: &[u8], by_key: bool) -> Result<Message> {
 }
 
 /// The number of the table a mask of the owner directory is in (spec 7.6.5).
-fn mask_table(mask: &Json) -> Option<usize> {
+pub(crate) fn mask_table(mask: &Json) -> Option<usize> {
     mask.get("table").and_then(Json::as_count).and_then(|at| usize::try_from(at).ok())
 }
 
