@@ -2785,7 +2785,7 @@ indexes, embedded files) written by both reference implementations.
   written now depends on the grants only. No new member and no new feature:
   software that reads files with limits reads these. A file whose limits all
   allow what the document does was written with `package.edit` before and has
-  `editByKey` now, so releases 1.0 to 1.7.2 treat its document as one that
+  `editByKey` now, so releases before 1.8 treat its document as one that
   takes no changes. Files already written stay as they are, and a limit that
   was left out before does not come back: the key is granted again with it.
 - **Since format 1.0, a clarification (7.9), found by building the Rust
