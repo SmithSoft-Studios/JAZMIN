@@ -17,7 +17,7 @@ test('conformance: the suite has cases, each with an id of its own', () => {
 });
 
 // The cases of the write level are written first: conformance-write.test.js.
-for (const group of suite.filter((g) => g.level !== 'write')) {
+for (const group of suite.filter((g) => g.level !== 'write' && g.level !== 'sequences')) {
   test(`conformance: ${group.path}`, () => {
     for (const testCase of group.cases) {
       const want = expected(testCase);

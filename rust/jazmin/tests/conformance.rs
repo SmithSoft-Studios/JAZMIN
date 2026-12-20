@@ -5,8 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use jazmin::{
-    datetime_text, verify_publisher_trusting, AccessState, Codec, Column, Error, FileSource, Json, OpenOptions, PublisherIdentity, PublisherOptions, Query,
-    Reader, SortKey, StatusAnswer, Table, Type, Value, WriteOptions, WriteTable, Writer,
+    append, datetime_text, update, verify_publisher_trusting, write_changes, Access, AccessState, Append, Changes, Codec, Column, EditLimit, EditSettings,
+    Error, FileSource, Grant, Granted, Json, OpenOptions, Package, PublisherIdentity, PublisherOptions, Query, Reader, SortKey, StatusAnswer, Table,
+    TableChanges, Type, Update, Value, WriteOptions, WriteTable, Writer,
 };
 
 /// The levels of the suite this library passes. `the_levels_this_library_passes` fails if any of their cases fails.
@@ -528,6 +529,28 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
         "count" => result("count", Json::Number(table.count(action.get("filter"))?.to_string())),
         "get" => result("row", row_of(table.columns(), &table.get(count_of(action, "row").expect("get has a row"))?)),
         "verify" => result("verify", result("checkedBy", text(reader.verify()?.checked_by.name()))),
+        "send" => {
+            // A change file made with this key (spec 7.9): {} when the key may send these changes, else the refusal.
+            let changed = |name: &str| -> Vec<Vec<(String, Value)>> {
+                let rows = action.get(name).and_then(Json::as_array).into_iter().flatten();
+                rows.map(|row| {
+                    let Json::Object(members) = row else { panic!("a changed row is an object") };
+                    let value = |name: &str, value: &Json| {
+                        let column = table.columns().iter().find(|c| c.name == name).expect("a column of the table");
+                        native(column, value)
+                    };
+                    members.iter().map(|(name, given)| (name.clone(), value(name, given))).collect()
+                })
+                .collect()
+            };
+            let changes = Changes {
+                update: changed("update"),
+                add: changed("add"),
+                delete: changed("delete"),
+            };
+            write_changes(&reader, &changes, None, None)?;
+            Json::Object(Vec::new())
+        }
         "read-all" => {
             // Everything a reader can be asked of a file: each table's description and rows, then the whole-file check.
             for name in reader.tables() {
@@ -731,8 +754,11 @@ fn progress_on_the_other_levels() {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     levels.sort();
-    // The write level has a test of its own: `the_write_level`.
-    for level in levels.iter().filter(|level| !LEVELS.contains(&level.as_str()) && *level != "write") {
+    // The write and sequences levels have a test of their own: `the_write_level`.
+    for level in levels
+        .iter()
+        .filter(|level| !LEVELS.contains(&level.as_str()) && *level != "write" && *level != "sequences")
+    {
         let (cases, failures) = run_level(level);
         println!(
             "level {level}: {} of {cases} cases pass",
@@ -893,9 +919,93 @@ fn table_from(given: &Json) -> (WriteTable, Vec<Vec<Value>>) {
     )
 }
 
-/// Writes a `write` case to `path`; an error is the writer's refusal.
-fn write_case(given: &Json, path: &Path) -> Result<(), Error> {
+fn names(list: &Json) -> Vec<String> {
+    let names = list.as_array().expect("a list of names").iter();
+    names.map(|name| name.as_str().expect("a name").to_owned()).collect()
+}
+
+fn flag(given: Option<&Json>) -> Option<bool> {
+    match given {
+        Some(Json::Bool(flag)) => Some(*flag),
+        _ => None,
+    }
+}
+
+/// A grant of a shared file (README, "Sequences"). `rows` and `columns` left out: all.
+fn grant_from(given: &Json) -> Grant {
+    let granted = |name: &str| given.get(name).filter(|list| list.as_array().is_some()).map(names);
+    Grant {
+        key: resolve(given.get("key").expect("a grant has a key")).as_str().expect("a key").to_owned(),
+        rows: granted("rows").map_or(Granted::All, Granted::Named),
+        columns: granted("columns").map_or(Granted::All, Granted::Named),
+        label: given.get("label").and_then(Json::as_str).map(str::to_owned),
+        // {}: no limit.
+        edit: given.get("edit").map(|limit| EditLimit {
+            columns: limit.get("columns").map(names),
+            add: flag(limit.get("add")),
+            delete: flag(limit.get("delete")),
+        }),
+        ..Grant::default()
+    }
+}
+
+/// The document's settings with what keys may send back (spec 7.9); `null`: nothing.
+fn settings_from(edit: &Json) -> Package {
+    let edit = edit.get("key").map(|key| EditSettings {
+        key: names(key),
+        columns: edit.get("columns").map(names).unwrap_or_default(),
+        add: flag(edit.get("add")),
+        delete: flag(edit.get("delete")),
+        ..EditSettings::default()
+    });
+    Package { edit, ..Package::default() }
+}
+
+/// One step of a `sequences` case, by the file's owner.
+fn step(kind: &str, given: &Json, columns: &[Column], key: Option<String>, path: &Path) -> Result<(), Error> {
+    let rows = given.get("insert").and_then(Json::as_array).into_iter().flatten();
+    let row = |row: &Json| columns.iter().map(|c| native(c, row.get(&c.name).unwrap_or(&Json::Null))).collect();
+    let insert: Vec<Vec<Value>> = rows.map(row).collect();
+    let grants: Vec<Grant> = given.get("grants").and_then(Json::as_array).into_iter().flatten().map(grant_from).collect();
+    if kind == "append" {
+        let changes = Append {
+            key,
+            insert,
+            grants,
+            ..Append::default()
+        };
+        return append(path, &changes).map(|_| ());
+    }
+    let table = TableChanges {
+        insert,
+        delete: given.get("delete").cloned(),
+        ..TableChanges::default()
+    };
+    let changes = Update {
+        key,
+        tables: vec![(String::new(), table)],
+        grants,
+        revoke: given
+            .get("revoke")
+            .map(|keys| names(&Json::Array(keys.as_array().expect("keys").iter().map(resolve).collect())))
+            .unwrap_or_default(),
+        package: given.get("edit").map(settings_from),
+        ..Update::default()
+    };
+    update(path, &changes).map(|_| ())
+}
+
+/// Writes a `write` case to `path`, and then does the steps of a `sequences` case; an error is the writer's refusal.
+fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Error> {
+    let key = given.get("key").map(|key| resolve(key).as_str().expect("a key").to_owned());
     let options = WriteOptions {
+        key: key.clone(),
+        access: given.get("access").map(|access| Access {
+            partition_by: access.get("partitionBy").and_then(Json::as_str).map(str::to_owned),
+            grants: access.get("grants").and_then(Json::as_array).into_iter().flatten().map(grant_from).collect(),
+            ..Access::default()
+        }),
+        package: given.get("edit").map(settings_from),
         chunk_rows: given
             .get("chunkRows")
             .and_then(Json::as_f64)
@@ -933,6 +1043,11 @@ fn write_case(given: &Json, path: &Path) -> Result<(), Error> {
         }
     }
     writer.finish()?;
+    for each in steps.and_then(Json::as_array).into_iter().flatten() {
+        let Json::Object(members) = each else { panic!("a step is an object") };
+        let (kind, given) = &members[0];
+        step(kind, given, &tables[0].0.columns, key.clone(), path)?;
+    }
     Ok(())
 }
 
@@ -945,8 +1060,13 @@ fn the_write_level() {
         None => std::env::temp_dir().join(format!("jazmin-conformance-write-{}", std::process::id())),
     };
     fs::create_dir_all(&dir).unwrap();
-    let root = spec().join("conformance/cases/write");
-    let mut paths: Vec<PathBuf> = fs::read_dir(&root).unwrap().map(|entry| entry.unwrap().path()).collect();
+    // The sequences level is written the same way, and then changed step by step (README, "Sequences").
+    let cases_in = |level: &str| {
+        fs::read_dir(spec().join("conformance/cases").join(level))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+    };
+    let mut paths: Vec<PathBuf> = cases_in("write").chain(cases_in("sequences")).collect();
     paths.sort();
     let (mut cases, mut failures) = (0, Vec::new());
     for path in paths {
@@ -955,7 +1075,7 @@ fn the_write_level() {
             cases += 1;
             let id = case.get("id").and_then(Json::as_str).expect("a case has an id");
             let file = dir.join(format!("{}.jzm", id.replace('/', "--")));
-            let written = write_case(case.get("write").expect("a write case has 'write'"), &file);
+            let written = write_case(case.get("write").expect("a write case has 'write'"), case.get("steps"), &file);
             match (written, case.get("expect")) {
                 (Err(e), Some(expect)) => {
                     let _ = fs::remove_file(&file);
@@ -983,7 +1103,7 @@ fn the_write_level() {
     if std::env::var_os("JAZMIN_WRITTEN").is_none() {
         let _ = fs::remove_dir_all(&dir);
     }
-    assert!(cases >= 15, "{cases} cases");
+    assert!(cases >= 37, "{cases} cases");
     assert!(
         failures.is_empty(),
         "level write: {} failures in its {cases} cases:\n{}",

@@ -227,6 +227,12 @@ def perform(case, file):
             return {"row": rows_of(reader, [reader.get(action["row"])])[0]}
         if op == "verify":
             return {"verify": {"checkedBy": reader.verify()["checked_by"]}}
+        if op == "send":
+            # A change file made with this key (spec 7.9): {} when the key may send these changes, else the refusal.
+            columns = {column["name"]: column for column in reader.columns}
+            changed = {name: [{c: native(columns[c], v) for c, v in row.items()} for row in action.get(name, [])] for name in ("update", "add", "delete")}
+            jazmin.write_changes(reader, changed)
+            return {}
         if op == "read-all":
             # Everything a reader can be asked of a file: each table's description and rows, then the whole-file check.
             for name in reader.tables:
@@ -377,9 +383,45 @@ def table_of(given):
     return given.get("name", ""), table, rows
 
 
-def write_case(given, path):
-    """Writes a write case to path: None when it was written, else the kind of error that refused it."""
+def grant_of(given):
+    """A grant of a shared file (README, "Sequences"). `rows` and `columns` left out: all. An `edit` of {}: no limit."""
+    grant = {"key": resolve(given["key"]), "rows": given.get("rows", "*"), "columns": given.get("columns", "*")}
+    return {**grant, **{name: given[name] for name in ("label", "edit") if name in given}}
+
+
+def settings_of(edit):
+    """The document's settings with what keys may send back (spec 7.9); None: nothing."""
+    return {"edit": edit} if edit else {}
+
+
+def step(kind, given, columns, key, path):
+    """One step of a sequences case, by the file's owner."""
+    changes = {"key": key}
+    if "insert" in given:
+        changes["insert"] = [{c["name"]: native(c, row[c["name"]]) for c in columns if c["name"] in row} for row in given["insert"]]
+    if "grants" in given:
+        changes["grants"] = [grant_of(grant) for grant in given["grants"]]
+    if kind == "append":
+        jazmin.append(path, **changes)
+        return
+    if "revoke" in given:
+        changes["revoke"] = [resolve(k) for k in given["revoke"]]
+    if "edit" in given:
+        changes["package"] = settings_of(given["edit"])
+    jazmin.update(path, delete=given.get("delete"), **changes)
+
+
+def write_case(given, path, steps=()):
+    """Writes a write case to path, and then does the steps of a sequences case: None when it was written, else the
+    kind of error that refused it."""
     options = {"metadata": resolve(given.get("metadata")), "codec": given.get("codec", "deflate")}
+    key = resolve(given.get("key"))
+    if key:
+        options["key"] = key
+    if "access" in given:
+        options["access"] = {"partition_by": given["access"].get("partitionBy"), "grants": [grant_of(g) for g in given["access"]["grants"]]}
+    if "edit" in given:
+        options["package"] = settings_of(given["edit"])
     if "chunkRows" in given:
         options["chunk_rows"] = given["chunkRows"]
     try:
@@ -395,6 +437,9 @@ def write_case(given, path):
                 if n:
                     writer.start_table(name)
                 writer.write_rows(rows)
+        for each in steps:
+            ((kind, changes),) = each.items()
+            step(kind, changes, tables[0][1]["columns"], key, path)
         return None
     except jazmin.JazminError as error:
         if path.exists():
@@ -434,11 +479,13 @@ class Conformance(unittest.TestCase):
         folder.mkdir(parents=True, exist_ok=True)
         cases, failures = 0, []
         try:
-            for path in sorted((SPEC / "conformance" / "cases" / "write").glob("*.json")):
+            # The sequences level is written the same way, and then changed step by step (README, "Sequences").
+            cases_of = SPEC / "conformance" / "cases"
+            for path in sorted(cases_of.glob("write/*.json")) + sorted(cases_of.glob("sequences/*.json")):
                 for case in read_json(path)["cases"]:
                     cases += 1
                     file = folder / (case["id"].replace("/", "--") + ".jzm")
-                    written = write_case(case["write"], file)
+                    written = write_case(case["write"], file, case.get("steps", ()))
                     if "expect" in case:
                         if written != case["expect"].get("error"):
                             failures.append(f"{case['id']}: {written or 'written'}, not refused")
@@ -456,14 +503,14 @@ class Conformance(unittest.TestCase):
                 for file in folder.iterdir():
                     file.unlink()
                 folder.rmdir()
-        self.assertGreaterEqual(cases, 15)
+        self.assertGreaterEqual(cases, 37)
         self.assertEqual(failures, [], f"level write: {len(failures)} failures in its {cases} cases:\n" + "\n".join(failures))
         print(f"level write: {cases} cases pass")
 
     def test_every_level_of_the_suite_is_known(self):
         # A new level in the suite must be claimed here or named as not passed yet: none goes unnoticed.
         levels = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
-        self.assertEqual(levels, sorted(LEVELS + NOT_YET + ["write"]))
+        self.assertEqual(levels, sorted(LEVELS + NOT_YET + ["write", "sequences"]))
 
 
 if __name__ == "__main__":
