@@ -673,27 +673,36 @@ fn shared_change_file(target: &Reader, table: &Table, change: &[u8], options: &A
     let (grant, _, key_id) = &candidates[found];
     let changes = Reader::open_with(change.to_vec(), &OpenOptions::key(crate::keys::key_text(&submission[found])))?;
     // A grant that expires: the change file must have been written, and have arrived, at or before it expires.
-    if let Some(expires) = grant.get("expires").and_then(Json::as_str) {
-        let received = options.received_at.unwrap_or_else(crate::reader::now_ms);
-        let written = if changes.modified() != 0 { changes.modified() } else { changes.created() };
-        let problem = match crate::filter::parse_datetime(expires) {
-            None => Some(format!("its expiry '{expires}' isn't a date")),
-            Some(at) if received > at => Some(format!(
-                "it arrived at {}, after the key's access expired at {expires}",
-                datetime_text(received)
-            )),
-            Some(at) if written > at => Some(format!(
-                "it was written at {}, after the key's access expired at {expires}",
-                datetime_text(written)
-            )),
-            Some(_) => None,
-        };
-        if let Some(problem) = problem {
-            return Err(invalid(format!("Key {key_id}'s change file can't be applied: {problem}")));
-        }
+    let received = options.received_at.unwrap_or_else(crate::reader::now_ms);
+    let written = if changes.modified() != 0 { changes.modified() } else { changes.created() };
+    if let Some(problem) = expiry_problem(grant.get("expires"), received, written) {
+        return Err(invalid(format!("Key {key_id}'s change file can't be applied: {problem}")));
     }
     let sender = sender_grant(grant, key_id.clone(), table, target.has_edit_limits()?);
     Ok((changes, sender))
+}
+
+/// Why a grant with this `expires` does not let a change file be applied (spec 7.9), or `None` when it does: the
+/// change file must have been written, and have arrived, at or before the time. An `expires` that isn't a date
+/// allows nothing, and one that isn't text is no date. `null` or none: the grant does not expire.
+fn expiry_problem(expires: Option<&Json>, received: i64, written: i64) -> Option<String> {
+    let expires = match expires {
+        None | Some(Json::Null) => return None,
+        Some(Json::String(text)) => text.as_str(),
+        Some(other) => return Some(format!("its expiry {other} isn't a date")),
+    };
+    match crate::filter::parse_datetime(expires) {
+        None => Some(format!("its expiry '{expires}' isn't a date")),
+        Some(at) if received > at => Some(format!(
+            "it arrived at {}, after the key's access expired at {expires}",
+            datetime_text(received)
+        )),
+        Some(at) if written > at => Some(format!(
+            "it was written at {}, after the key's access expired at {expires}",
+            datetime_text(written)
+        )),
+        Some(_) => None,
+    }
 }
 
 /// A grant of the owner directory (spec 7.6.5), read for the table the document edits: its partitions, the columns of
@@ -1354,6 +1363,21 @@ mod tests {
         .unwrap();
         assert_eq!((done.sender, done.updated), (Some(erin), 1));
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// An `expires` of the owner directory that isn't a date allows nothing (spec 7.9), whatever its JSON type.
+    #[test]
+    fn an_expiry_that_is_not_a_date_allows_nothing() {
+        let problem = |text: &str| expiry_problem(Json::parse(text).as_ref(), 10, 5);
+        assert_eq!(expiry_problem(None, 10, 5), None);
+        assert_eq!(problem("null"), None);
+        assert_eq!(problem(r#""2099-01-01T00:00:00.000Z""#), None);
+        for bad in ["1700000000000", "4070908800000", "true", "false", "0", "[]", "{}", r#""soon""#, r#""""#] {
+            assert!(problem(bad).is_some_and(|why| why.contains("isn't a date")), "{bad}");
+        }
+        assert!(problem(r#""1970-01-01T00:00:00.007Z""#).unwrap().starts_with("it arrived at "));
+        let written_late = expiry_problem(Json::parse(r#""1970-01-01T00:00:00.007Z""#).as_ref(), 6, 8);
+        assert!(written_late.unwrap().starts_with("it was written at "));
     }
 
     /// A row whose partition column is null is in the partition named by the empty text (spec 7.6.2, 7.9): a grant

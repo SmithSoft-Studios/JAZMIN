@@ -3,6 +3,7 @@
 // and holding those whose rows changed since the sender's copy.
 import { isDeepStrictEqual } from 'node:util';
 import { SORT_ORDER, appendUnlocked } from './append.js';
+import { partitionName } from './access.js';
 import { JazminKeyError, JazminValidationError } from './errors.js';
 import { effectiveEdit } from './files.js';
 import { open, write } from './index.js';
@@ -289,7 +290,9 @@ function planChanges(target, table, changes, grant, edit, overwrite) {
   const limit = grant?.edit; // what the sender's grant allows it to send back (spec 7.9.1)
   const mayWrite = (name) => edit.columns.includes(name) && changeColumns.has(name) && (!covered || covered.has(name))
     && (!limit?.columns || limit.columns.includes(name));
-  const ownsPartition = (row) => !partitionBy || !own || own.has(String(row[partitionBy]));
+  // A row's partition by its name (spec 7.6.2): the empty text for null, as the writer names it.
+  const partitionOf = (row) => partitionName(row[partitionBy]);
+  const ownsPartition = (row) => !partitionBy || !own || own.has(partitionOf(row));
 
   // A value set in a column masked in some rows only replaces the row's value in either of its columns (spec 7.6.8).
   const partly = partlyMasked(table);
@@ -323,8 +326,8 @@ function planChanges(target, table, changes, grant, edit, overwrite) {
     const notAllowed = set.find((n) => !mayWrite(n));
     if (notAllowed !== undefined) { refuse(`column '${notAllowed}' can't be changed by this sender`); continue; }
     const now = state.get(text) ?? null;
-    if (now && !ownsPartition(now)) { refuse(`the row is in partition '${now[partitionBy]}', which this sender isn't granted`); continue; }
-    if (partitionBy && set.includes(partitionBy) && own && !own.has(String(row[partitionBy]))) { refuse(`partition '${row[partitionBy]}' isn't granted to this sender`); continue; }
+    if (now && !ownsPartition(now)) { refuse(`the row is in partition '${partitionOf(now)}', which this sender isn't granted`); continue; }
+    if (partitionBy && set.includes(partitionBy) && own && !own.has(partitionOf(row))) { refuse(`partition '${partitionOf(row)}' isn't granted to this sender`); continue; }
     const changedSince = (names) => names.filter((n) => !isDeepStrictEqual(now[n], row[BEFORE + n]))
       .map((n) => ({ name: n, before: row[BEFORE + n], wanted: op === 'delete' ? undefined : row[n], now: now[n] }));
 
@@ -349,7 +352,7 @@ function planChanges(target, table, changes, grant, edit, overwrite) {
         if (own?.size === 1 && columns.get(partitionBy).type === 'string') next[partitionBy] = [...own][0]; // a grant of one partition: rows go there
         else { refuse(`an added row must name its partition (${partitionBy})`); continue; }
       }
-      if (!ownsPartition(next)) { refuse(`partition '${next[partitionBy]}' isn't granted to this sender`); continue; }
+      if (!ownsPartition(next)) { refuse(`partition '${partitionOf(next)}' isn't granted to this sender`); continue; }
       const empty = table.columns.find((c) => c.nullable === false && next[c.name] === null);
       if (empty) { refuse(`column '${empty.name}' can't be empty`); continue; }
       state.set(text, next);

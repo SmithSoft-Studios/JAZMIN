@@ -433,3 +433,52 @@ test('applying takes the lock before it reads the file: another writer at work r
   assert.equal(applyChanges(file, change).updated, 1);
   assert.deepEqual(fs.readdirSync(path.dirname(file)), ['claims.jzm']);
 });
+
+test('a null partition value is the partition named by the empty text when changes are applied (spec 7.6.2, 7.9; TASKS H-51)', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'wards.jzm');
+  const owner = JazminKey.generate();
+  const [empty, w1, named] = [owner.createAccessKey(), owner.createAccessKey(), owner.createAccessKey()];
+  const wards = [{ ack: 'A-1', ward: null, note: null }, { ack: 'A-2', ward: 'W1', note: null }, { ack: 'A-3', ward: 'null', note: null }];
+  write(file, wards, {
+    columns: [{ name: 'ack', type: 'string', nullable: false }, { name: 'ward', type: 'string' }, { name: 'note', type: 'string' }],
+    key: owner,
+    package: { edit: { key: ['ack'], columns: ['ward', 'note'], add: true } },
+    // A ward that is null, and a ward whose name is the text "null": two partitions, "" and "null".
+    access: { partitionBy: 'ward', grants: [{ key: empty, rows: [''] }, { key: w1, rows: ['W1'] }, { key: named, rows: ['null'] }] },
+  });
+  const send = (key, changes) => {
+    const reader = open(file, { key: key.export(), accessState: false });
+    try {
+      return writeChanges(reader, changes);
+    } finally {
+      reader.close();
+    }
+  };
+  const wardOf = (ack) => acks(file, { key: owner })[ack]?.ward;
+  const acks = (target, options) => {
+    const reader = open(target, options);
+    try {
+      return Object.fromEntries([...reader.rows()].map((row) => [row.ack, row]));
+    } finally {
+      reader.close();
+    }
+  };
+
+  // The key granted the text "null" is not granted the null ward: it can neither move a row there nor add one.
+  const moved = applyChanges(file, send(named, { update: [{ ack: 'A-3', ward: null }] }), { key: owner });
+  assert.deepEqual(moved.refused.map((r) => r.reason), ["partition '' isn't granted to this sender"]);
+  assert.equal(wardOf('A-3'), 'null');
+  const added = applyChanges(file, send(named, { add: [{ ack: 'A-9', ward: null }] }), { key: owner });
+  assert.deepEqual(added.refused.map((r) => r.reason), ["partition '' isn't granted to this sender"]);
+  assert.equal(wardOf('A-9'), undefined);
+
+  // The key granted the empty text is granted the null ward: its change to A-1 is applied.
+  const done = applyChanges(file, send(empty, { update: [{ ack: 'A-1', note: 'seen' }] }), { key: owner });
+  assert.deepEqual([done.updated, done.refused], [1, []]);
+  assert.equal(acks(file, { key: owner })['A-1'].note, 'seen');
+  // And it may not move the row to the ward named "null".
+  const out = applyChanges(file, send(empty, { update: [{ ack: 'A-1', ward: 'null' }] }), { key: owner });
+  assert.deepEqual(out.refused.map((r) => r.reason), ["partition 'null' isn't granted to this sender"]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
