@@ -1,0 +1,639 @@
+//! The C interface of JAZMIN (docs/design/c-header.md): the Rust core behind `include/jazmin.h`, which cbindgen makes
+//! from this file. The comments on what is exported are the header's.
+//!
+//! This crate reads the text and the bytes a caller points to, hands out and takes back readers, streams and buffers,
+//! and calls the core. It decodes no file and has no cryptography: the core does, with no `unsafe` code.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+// The names are C's. What each pointer has to be is the same for every function: the header says it once, at its top.
+#![allow(non_camel_case_types, clippy::missing_safety_doc)]
+
+mod describe;
+mod request;
+
+use std::collections::HashMap;
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use jazmin::{ArrowCursor, Error, Json, Reader, Table};
+
+/// What a function gives: JAZMIN_OK, or the kind of error.
+pub type jazmin_status = i32;
+
+/// All went well.
+pub const JAZMIN_OK: jazmin_status = 0;
+/// The file is damaged, or is not a JAZMIN file.
+pub const JAZMIN_FORMAT: jazmin_status = 1;
+/// No key, the wrong key, or a row the key cannot see.
+pub const JAZMIN_KEY: jazmin_status = 2;
+/// The key is an online key, and needs an unlock token.
+pub const JAZMIN_UNLOCK_REQUIRED: jazmin_status = 3;
+/// The key has expired.
+pub const JAZMIN_ACCESS_EXPIRED: jazmin_status = 4;
+/// The stored file is behind a lock that is not open: see jazmin_unlock.
+pub const JAZMIN_FILE_LOCKED: jazmin_status = 5;
+/// The request is wrong: an unknown column or table, a bad filter, text that is not UTF-8, a NULL where none may be.
+pub const JAZMIN_VALIDATION: jazmin_status = 6;
+/// The file has something this version does not read yet.
+pub const JAZMIN_UNSUPPORTED: jazmin_status = 7;
+/// The file could not be read from where it is stored.
+pub const JAZMIN_IO: jazmin_status = 8;
+/// A fault in the library itself.
+pub const JAZMIN_INTERNAL: jazmin_status = 99;
+
+/// The version of this interface. It is raised when a program made for the one before would no longer work.
+pub const JAZMIN_ABI_VERSION: u32 = 1;
+
+/// An open file.
+pub struct jazmin_reader {
+    reader: Reader,
+    /// The tables asked for so far, by name: a table keeps what it read of itself.
+    tables: Mutex<HashMap<String, Arc<Table>>>,
+}
+
+/// The rows of a query, as an Arrow IPC stream.
+pub struct jazmin_stream {
+    table: Arc<Table>,
+    cursor: ArrowCursor,
+}
+
+/// What went wrong.
+pub struct jazmin_error {
+    message: CString,
+}
+
+/// Bytes the library gives. Text is UTF-8. A zero byte follows the bytes, which len does not count.
+#[repr(C)]
+pub struct jazmin_buffer {
+    pub data: *const u8,
+    pub len: usize,
+    /// For the library: what jazmin_buffer_free frees.
+    pub owner: *mut c_void,
+}
+
+const EMPTY: jazmin_buffer = jazmin_buffer {
+    data: std::ptr::null(),
+    len: 0,
+    owner: std::ptr::null_mut(),
+};
+
+// A reader is used from several threads, and a stream may go from one to another: this fails to compile if the core's
+// types ever stop allowing it.
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    const fn sent<T: Send>() {}
+    shared::<jazmin_reader>();
+    sent::<jazmin_stream>();
+    sent::<jazmin_error>();
+};
+
+/// The kind of one of the core's errors.
+fn status_of(error: &Error) -> jazmin_status {
+    match error {
+        Error::Format(_) => JAZMIN_FORMAT,
+        Error::Key(_) => JAZMIN_KEY,
+        Error::UnlockRequired(_) => JAZMIN_UNLOCK_REQUIRED,
+        Error::AccessExpired(_) => JAZMIN_ACCESS_EXPIRED,
+        Error::FileLocked(_) => JAZMIN_FILE_LOCKED,
+        Error::Validation(_) => JAZMIN_VALIDATION,
+        Error::Unsupported(_) => JAZMIN_UNSUPPORTED,
+        Error::Io(_) => JAZMIN_IO,
+    }
+}
+
+fn invalid(message: impl Into<String>) -> Error {
+    Error::Validation(message.into())
+}
+
+/// Runs a call: its error, when it has one, goes to `error` (unless that is NULL) and its kind is given back. A panic
+/// stops here as JAZMIN_INTERNAL: it must not run on into the caller's code.
+///
+/// Safety: `error` is NULL or a place for a pointer.
+unsafe fn call(error: *mut *mut jazmin_error, run: impl FnOnce() -> Result<(), Error>) -> jazmin_status {
+    let (status, message) = match catch_unwind(AssertUnwindSafe(run)) {
+        Ok(Ok(())) => (JAZMIN_OK, None),
+        Ok(Err(failed)) => (status_of(&failed), Some(failed.to_string())),
+        Err(_) => (JAZMIN_INTERNAL, Some("A fault in the JAZMIN library: please report it".to_owned())),
+    };
+    if !error.is_null() {
+        let given = message.map_or(std::ptr::null_mut(), |message| {
+            // A zero byte would end the message early for C.
+            let message = CString::new(message.replace('\0', "\u{fffd}")).unwrap_or_default();
+            Box::into_raw(Box::new(jazmin_error { message }))
+        });
+        // SAFETY: the caller gives a place for a pointer.
+        unsafe { error.write(given) };
+    }
+    status
+}
+
+/// The text an argument points to; `None` for NULL.
+///
+/// Safety: `text` is NULL or points to bytes that end with a zero byte, which stay as they are during the call.
+unsafe fn text_or_none<'a>(name: &str, text: *const c_char) -> Result<Option<&'a str>, Error> {
+    if text.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: as above.
+    let text = unsafe { CStr::from_ptr(text) };
+    // The argument's name only: the text may be a key or a password.
+    text.to_str().map(Some).map_err(|_| invalid(format!("{name} is not UTF-8 text")))
+}
+
+/// The text an argument points to, which may not be NULL. Safety: as `text_or_none`.
+unsafe fn text<'a>(name: &str, given: *const c_char) -> Result<&'a str, Error> {
+    // SAFETY: as this function's own.
+    unsafe { text_or_none(name, given) }?.ok_or_else(|| invalid(format!("{name} is NULL")))
+}
+
+/// The reader an argument points to. Safety: NULL, or a reader the library gave that was not freed.
+unsafe fn open<'a>(reader: *const jazmin_reader) -> Result<&'a jazmin_reader, Error> {
+    // SAFETY: as above.
+    unsafe { reader.as_ref() }.ok_or_else(|| invalid("reader is NULL"))
+}
+
+/// The place for a result, with `empty` put in it first, so that it holds nothing to free when the call fails.
+///
+/// Safety: `out` is NULL or a place for a `T`, the caller's for the whole call.
+unsafe fn place<T>(out: *mut T, empty: T) -> Result<impl FnOnce(T), Error> {
+    if out.is_null() {
+        return Err(invalid("out is NULL"));
+    }
+    // SAFETY: as above. `write` reads nothing that was there.
+    unsafe { out.write(empty) };
+    // SAFETY: as above.
+    Ok(move |value| unsafe { out.write(value) })
+}
+
+/// Bytes for the caller, with a zero byte after them.
+fn buffer(mut bytes: Vec<u8>) -> jazmin_buffer {
+    let len = bytes.len();
+    bytes.reserve_exact(1);
+    bytes.push(0);
+    let data = bytes.as_ptr(); // on the heap: the bytes stay where they are when the Vec is moved
+    jazmin_buffer {
+        data,
+        len,
+        owner: Box::into_raw(Box::new(bytes)).cast(),
+    }
+}
+
+impl jazmin_reader {
+    fn new(reader: Reader) -> *mut jazmin_reader {
+        Box::into_raw(Box::new(jazmin_reader {
+            reader,
+            tables: Mutex::default(),
+        }))
+    }
+
+    /// A table by name, or the first. It is kept for the next call, until a lock is opened.
+    fn table(&self, name: Option<&str>) -> Result<Arc<Table>, Error> {
+        let name = name.map_or_else(|| self.reader.tables().first().map(|n| (*n).to_owned()).unwrap_or_default(), str::to_owned);
+        // Held while the table is opened, so that a table opened before an unlock is never kept after it.
+        let mut tables = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(table) = tables.get(&name) {
+            return Ok(Arc::clone(table));
+        }
+        let table = Arc::new(self.reader.table(Some(&name))?);
+        tables.insert(name, Arc::clone(&table));
+        Ok(table)
+    }
+}
+
+/// The library's version, such as "0.1.0". Not to be freed.
+#[no_mangle]
+pub extern "C" fn jazmin_version() -> *const c_char {
+    concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast()
+}
+
+/// The JAZMIN_ABI_VERSION of the library that runs, which may not be the one the program was compiled with.
+#[no_mangle]
+pub extern "C" fn jazmin_abi_version() -> u32 {
+    JAZMIN_ABI_VERSION
+}
+
+/// The message of an error, for people to read. It lives as long as the error. NULL gives an empty text.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_error_message(error: *const jazmin_error) -> *const c_char {
+    // SAFETY: NULL, or an error the library gave that was not freed.
+    unsafe { error.as_ref() }.map_or(c"".as_ptr(), |error| error.message.as_ptr())
+}
+
+/// Frees an error.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_error_free(error: *mut jazmin_error) {
+    if !error.is_null() {
+        // SAFETY: an error the library gave, made by Box::into_raw, and not freed before.
+        drop(unsafe { Box::from_raw(error) });
+    }
+}
+
+/// Frees a buffer's bytes and empties it. The struct itself is the caller's. Freeing it again does nothing.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_buffer_free(buffer: *mut jazmin_buffer) {
+    // SAFETY: NULL, or a buffer the library filled in or emptied.
+    let Some(buffer) = (unsafe { buffer.as_mut() }) else { return };
+    let owner = std::mem::replace(buffer, EMPTY).owner;
+    if !owner.is_null() {
+        // SAFETY: `owner` is the Vec<u8> that `buffer()` boxed, and this struct no longer names it.
+        drop(unsafe { Box::from_raw(owner.cast::<Vec<u8>>()) });
+    }
+}
+
+// In every function below the `unsafe` block rests on what the header asks of the caller: each pointer is NULL or what
+// its type says, and stays so during the call.
+
+/// Opens a file. key, password, unlock_token and options_json may each be NULL: give what the file was written with.
+/// The key is the file's key ("jzk1-...") or an access key ("jza1-...").
+///
+/// options_json: {"now": 1766232000000, "accessState": "folder"}, each optional. now is the time a key that expires is
+/// checked against, in milliseconds since 1970 (the clock, without it). accessState is the folder for the record of a
+/// key's last use (one of the user's own, without it), or false to keep none. Never put a key or a password in it.
+///
+/// Rows that are added to the file later are seen by opening it again.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_open_path(
+    path: *const c_char,
+    key: *const c_char,
+    password: *const c_char,
+    unlock_token: *const c_char,
+    options_json: *const c_char,
+    out: *mut *mut jazmin_reader,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, std::ptr::null_mut())?;
+            let path = text("path", path)?;
+            let options = request::open_options(
+                text_or_none("key", key)?,
+                text_or_none("password", password)?,
+                text_or_none("unlock_token", unlock_token)?,
+                text_or_none("options_json", options_json)?,
+            )?;
+            give(jazmin_reader::new(Reader::open_path_with(path, &options)?));
+            Ok(())
+        })
+    }
+}
+
+/// Opens a file from its bytes, which are copied. See jazmin_open_path for the rest.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_open_memory(
+    data: *const u8,
+    len: usize,
+    key: *const c_char,
+    password: *const c_char,
+    unlock_token: *const c_char,
+    options_json: *const c_char,
+    out: *mut *mut jazmin_reader,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, std::ptr::null_mut())?;
+            let options = request::open_options(
+                text_or_none("key", key)?,
+                text_or_none("password", password)?,
+                text_or_none("unlock_token", unlock_token)?,
+                text_or_none("options_json", options_json)?,
+            )?;
+            if data.is_null() {
+                return Err(invalid("data is NULL"));
+            }
+            if len > isize::MAX as usize {
+                return Err(invalid("len is more than memory can hold"));
+            }
+            let bytes = std::slice::from_raw_parts(data, len).to_vec();
+            give(jazmin_reader::new(Reader::open_with(bytes, &options)?));
+            Ok(())
+        })
+    }
+}
+
+/// Closes a file. Streams of its rows still work, and are freed on their own.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_free(reader: *mut jazmin_reader) {
+    if !reader.is_null() {
+        // SAFETY: a reader the library gave, made by Box::into_raw, and not freed before.
+        drop(unsafe { Box::from_raw(reader) });
+    }
+}
+
+/// What the file says, as JSON text. what is one of:
+///
+/// "file": {"tables": [{"name", "columns", "rowCount", "sortedBy", "sort", "indexes"}], "metadata", "links",
+/// "encrypted", "readerFeatures", "writerFeatures", "created", "modified"}, with what this key can see. A file's only
+/// table may have no name: its name is then "".
+///
+/// "files": the stored files, [{"path", "type", "size", "sha256", "lock", "actions"}].
+///
+/// "locks": [{"id", "kind", "unlocked", "keyService"}].
+///
+/// "masked": the masked columns, [{"table", "column", "type", "group", "lock", "shown", "unmasked", "at"}].
+///
+/// "package": the settings for viewers, an object, or null.
+///
+/// "shapes": the saved export shapes, [{"name", "description", "default", "table", "shape"}].
+///
+/// A member that has nothing to say is left out. Programs must allow members they do not know.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_describe(
+    reader: *const jazmin_reader,
+    what: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let described = describe::describe(open(reader)?, text("what", what)?)?;
+            give(buffer(described.to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// The rows a query selects, as an Arrow IPC stream: read it with jazmin_stream_next. table may be NULL for the first.
+///
+/// query_json: {"filter": {"country": "ZA"}, "select": ["id", "name"], "offset": 0, "limit": 10, "reverse": false},
+/// each optional; NULL for every row and column. The filter is JAZMIN's filter language, as in every other library.
+/// reverse gives the last row first, and then offset and limit count from the end.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_query(
+    reader: *const jazmin_reader,
+    table: *const c_char,
+    query_json: *const c_char,
+    out: *mut *mut jazmin_stream,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, std::ptr::null_mut())?;
+            let table = open(reader)?.table(text_or_none("table", table)?)?;
+            let query = request::query(text_or_none("query_json", query_json)?)?;
+            let cursor = table.arrow_cursor(&query)?;
+            give(Box::into_raw(Box::new(jazmin_stream { table, cursor })));
+            Ok(())
+        })
+    }
+}
+
+/// The next piece of the stream: first the schema, then a batch of rows each time, then the mark that ends the stream.
+/// After that mark len is 0. The pieces one after another are a whole Arrow IPC stream, which Arrow's libraries read.
+/// Free each piece.
+///
+/// int is a 64-bit integer, float a double, datetime a timestamp in milliseconds (UTC), list a list and object a
+/// struct. A decimal is its text ("12.50"), and a json value its JSON text.
+///
+/// A stream that gave an error gives only errors after it: it is not whole.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_stream_next(stream: *mut jazmin_stream, out: *mut jazmin_buffer, error: *mut *mut jazmin_error) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let stream = stream.as_mut().ok_or_else(|| invalid("stream is NULL"))?;
+            give(match stream.table.next_arrow(&mut stream.cursor)? {
+                Some(piece) => buffer(piece),
+                None => EMPTY,
+            });
+            Ok(())
+        })
+    }
+}
+
+/// Frees a stream, at its end or before.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_stream_free(stream: *mut jazmin_stream) {
+    if !stream.is_null() {
+        // SAFETY: a stream the library gave, made by Box::into_raw, and not freed before.
+        drop(unsafe { Box::from_raw(stream) });
+    }
+}
+
+/// How many rows a filter selects; every row with NULL. table may be NULL for the first.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_count(
+    reader: *const jazmin_reader,
+    table: *const c_char,
+    filter_json: *const c_char,
+    out: *mut u64,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, 0)?;
+            let table = open(reader)?.table(text_or_none("table", table)?)?;
+            let filter = text_or_none("filter_json", filter_json)?;
+            let filter = filter.map(|text| request::json("filter_json", text)).transpose()?;
+            give(table.count(filter.as_ref())?);
+            Ok(())
+        })
+    }
+}
+
+/// One row by its number, from 0, as a whole Arrow IPC stream of one row. table may be NULL for the first.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_get_row(
+    reader: *const jazmin_reader,
+    table: *const c_char,
+    row: u64,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let table = open(reader)?.table(text_or_none("table", table)?)?;
+            give(buffer(table.arrow_row(row)?));
+            Ok(())
+        })
+    }
+}
+
+/// Runs an export shape over a table's rows, and gives its JSON or XML as text. table may be NULL for the first.
+/// shape_json is the shape, an object; or the name of a saved shape as a JSON string ("\"invoice\""), which reads the
+/// table it was saved for: table is then NULL.
+///
+/// options_json: {"filter": {...}, "format": "json" or "xml", "pretty": false, "root": "export"}, each optional, or
+/// NULL. pretty is for JSON; root is the name of the outermost XML element.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_export(
+    reader: *const jazmin_reader,
+    table: *const c_char,
+    shape_json: *const c_char,
+    options_json: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let file = open(reader)?;
+            let table = text_or_none("table", table)?;
+            let shape = request::json("shape_json", text("shape_json", shape_json)?)?;
+            let (options, root) = request::export_options(text_or_none("options_json", options_json)?)?;
+            let exported = match (&shape, root) {
+                (Json::String(_), _) if table.is_some() => {
+                    return Err(invalid("A saved shape reads the table it was saved for: give no table with it"));
+                }
+                (Json::String(name), Some(root)) => file.reader.saved_shape_xml(name, &options, &root)?,
+                (Json::String(name), None) => file.reader.saved_shape_json(name, &options)?,
+                (shape, Some(root)) => file.table(table)?.shape_xml(shape, &options, &root)?,
+                (shape, None) => file.table(table)?.shape_json(shape, &options)?,
+            };
+            give(buffer(exported.into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// The bytes of a stored file from start up to, not including, end; UINT64_MAX is its end. A whole file (start 0, end
+/// UINT64_MAX) is checked against its SHA-256. A path this key does not see is JAZMIN_VALIDATION.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_read_file(
+    reader: *const jazmin_reader,
+    path: *const c_char,
+    start: u64,
+    end: u64,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let reader = &open(reader)?.reader;
+            let path = text("path", path)?;
+            give(buffer(match (start, end) {
+                (0, u64::MAX) => reader.read_file(path)?,
+                (start, end) => reader.read_file_range(path, start, (end != u64::MAX).then_some(end))?,
+            }));
+            Ok(())
+        })
+    }
+}
+
+/// Opens a lock, for as long as the reader is open: with a password, an unlock token ("jzf1-..."), or both, as its kind
+/// in jazmin_describe's "locks" asks. The stored files behind it can then be read, and its masked columns are columns
+/// of their tables. Streams that were open keep the columns they started with.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_unlock(
+    reader: *const jazmin_reader,
+    lock: *const c_char,
+    password: *const c_char,
+    unlock_token: *const c_char,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let file = open(reader)?;
+            let lock = text("lock", lock)?;
+            let (password, token) = (text_or_none("password", password)?, text_or_none("unlock_token", unlock_token)?);
+            file.reader.unlock(lock, password, token)?;
+            // The tables are opened again when they are next asked for, with the columns that were masked.
+            file.tables.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            Ok(())
+        })
+    }
+}
+
+/// Reads and checks every part of the file: JAZMIN_FORMAT when any of it was changed or damaged. Gives JSON text:
+/// {"checkedBy": "checksum", "encryption" or "signature", "sections", "bytes", "unusedBytes", "publisherBytes"}.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_verify(reader: *const jazmin_reader, out: *mut jazmin_buffer, error: *mut *mut jazmin_error) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let verified = open(reader)?.reader.verify()?;
+            give(buffer(describe::verified(&verified).to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// Checks the links between the file's tables against the rows this key sees. Gives JSON text: [{"name", "from", "to",
+/// "rows", "empty", "missing", "examples", "duplicateTargets", "duplicateExamples", "method"}], with at most limit
+/// examples of each kind.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_check_links(reader: *const jazmin_reader, limit: u64, out: *mut jazmin_buffer, error: *mut *mut jazmin_error) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let checked = describe::links_checked(open(reader)?, limit)?;
+            give(buffer(checked.to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// Checks who published a file. An unsigned file, a bad signature and a damaged file are answers, not errors. key and
+/// password may be NULL: they are only used to read the signed facts of an encrypted file.
+///
+/// options_json: {"revocationList": "...", "statusAnswer": {"answer": "...", "nonce": "..."}}, each optional, or NULL.
+///
+/// Gives JSON text: {"status": "certified", "withdrawn", "superseded", "signed", "none", "invalid", "changed" or
+/// "not-verified", "reason", "publisher", "code", "documentKind", "credential", "signedAt", "timestamp", "cosigners",
+/// "facts", "factsNeedKey", "statusAnswer", "checkedAt"}. Who signed is given for a certified result only.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_verify_publisher(
+    path: *const c_char,
+    key: *const c_char,
+    password: *const c_char,
+    options_json: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let path = text("path", path)?;
+            let options = request::publisher_options(
+                text_or_none("key", key)?,
+                text_or_none("password", password)?,
+                text_or_none("options_json", options_json)?,
+            )?;
+            let result = jazmin::verify_publisher(path, &options)?;
+            give(buffer(describe::publisher(&result).to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// For this repository's tests only, in no header and in no library that is given out (the feature `test-roots` is off):
+/// jazmin_verify_publisher trusting the certificates in `roots` (the test PKI of spec/fixtures/publisher), with the
+/// identifiers under `arc`, at `at` in milliseconds since 1970.
+#[cfg(feature = "test-roots")]
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_test_verify_publisher(
+    path: *const c_char,
+    key: *const c_char,
+    password: *const c_char,
+    options_json: *const c_char,
+    roots: *const jazmin_buffer,
+    roots_len: usize,
+    arc: *const c_char,
+    at: i64,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let options = request::publisher_options(
+                text_or_none("key", key)?,
+                text_or_none("password", password)?,
+                text_or_none("options_json", options_json)?,
+            )?;
+            let roots = std::slice::from_raw_parts(roots, roots_len).iter();
+            let roots: Vec<Vec<u8>> = roots.map(|root| std::slice::from_raw_parts(root.data, root.len).to_vec()).collect();
+            let source = std::fs::read(text("path", path)?)?;
+            let result = jazmin::verify_publisher_trusting(&source, &options, &roots, text("arc", arc)?, at)?;
+            give(buffer(describe::publisher(&result).to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

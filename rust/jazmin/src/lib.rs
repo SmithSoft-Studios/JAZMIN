@@ -67,6 +67,7 @@ pub use append::{append, grown_columns, AddFile, Append, Appended, Appending, Fi
 pub use arrow_read::{ArrowRows, ArrowSchema};
 pub use changes::{apply_changes, write_changes, Applied, ApplyOptions, ChangedColumn, Changes, Conflict, ConflictKind, Refusal};
 pub use error::{Error, Result};
+pub use export::value_text;
 pub use files::{EmbeddedFile, SavedShape};
 pub use json::Json;
 pub use keys::{generate_access_key, generate_key, generate_unlock_token};
@@ -78,7 +79,7 @@ pub use publisher::{
     verify_publisher, verify_publisher_source, verify_publisher_trusting, PublisherIdentity, PublisherOptions, PublisherResult, PublisherStatus, StatusAnswer,
     StoredStatus,
 };
-pub use reader::{CheckedBy, Cursor, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
+pub use reader::{ArrowCursor, CheckedBy, Cursor, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
 pub use shape::ShapeOptions;
 pub use source::{FileSource, Source};
 pub use update::{update, update_with, AddRow, RowsOf, TableChanges, Update, Updated, Updating};

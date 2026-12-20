@@ -1,0 +1,212 @@
+/* Every function of jazmin.h, from C and (the same file) from C++, with the fixtures of the repository:
+ *   every_function <path of spec/fixtures>
+ * CI also runs it under a memory checker: nothing may be read that was freed, and nothing may be left unfreed. */
+#include "jazmin.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int failures = 0;
+
+#define CHECK(condition)                                                       \
+    do {                                                                       \
+        if (!(condition)) {                                                    \
+            printf("line %d: %s\n", __LINE__, #condition);                     \
+            failures++;                                                        \
+        }                                                                      \
+    } while (0)
+
+static const char *folder;
+static char path[2048];
+
+static const char *fixture(const char *name) {
+    snprintf(path, sizeof path, "%s/%s", folder, name);
+    return path;
+}
+
+/* A call that has to work: its message, when it does not. */
+static int good(jazmin_status status, jazmin_error *error, int line) {
+    if (status != JAZMIN_OK) {
+        printf("line %d: status %d: %s\n", line, (int)status, jazmin_error_message(error));
+        jazmin_error_free(error);
+        failures++;
+    }
+    return status == JAZMIN_OK;
+}
+#define GOOD(call) good((call), error, __LINE__)
+
+/* Whether a buffer's text holds some other text (a zero byte follows every buffer); the buffer is freed. */
+static int holds(jazmin_buffer *buffer, const char *text) {
+    int found = buffer->data != NULL && strstr((const char *)buffer->data, text) != NULL;
+    if (!found) {
+        printf("not in it: %s\n", text);
+    }
+    jazmin_buffer_free(buffer);
+    return found;
+}
+
+/* A test key of keys.json, by name. */
+static void key_of(const char *name, char *key, size_t size) {
+    char text[4096], wanted[64];
+    size_t length;
+    const char *at, *end;
+    FILE *file = fopen(fixture("keys.json"), "rb");
+    key[0] = 0;
+    if (file == NULL) {
+        failures++;
+        return;
+    }
+    length = fread(text, 1, sizeof text - 1, file);
+    text[length] = 0;
+    fclose(file);
+    snprintf(wanted, sizeof wanted, "\"%s\": \"", name);
+    at = strstr(text, wanted);
+    end = at == NULL ? NULL : strchr(at + strlen(wanted), '"');
+    CHECK(end != NULL);
+    if (end != NULL) {
+        snprintf(key, size, "%.*s", (int)(end - at - (long)strlen(wanted)), at + strlen(wanted));
+    }
+}
+
+static jazmin_reader *open_file(const char *name, const char *key) {
+    jazmin_reader *reader = NULL;
+    jazmin_error *error = NULL;
+    GOOD(jazmin_open_path(fixture(name), key, NULL, NULL, "{\"accessState\": false}", &reader, &error));
+    return reader;
+}
+
+/* Reads a stream to its end and frees it: how many pieces it had. */
+static int pieces_of(jazmin_stream *stream) {
+    int pieces = 0;
+    jazmin_error *error = NULL;
+    for (;;) {
+        jazmin_buffer piece;
+        if (!GOOD(jazmin_stream_next(stream, &piece, &error)) || piece.len == 0) {
+            break;
+        }
+        CHECK(piece.len % 8 == 0 && piece.data[0] == 0xff); /* an Arrow message */
+        jazmin_buffer_free(&piece);
+        pieces++;
+    }
+    jazmin_stream_free(stream);
+    return pieces;
+}
+
+static void rows(void) {
+    jazmin_reader *reader = open_file("js-plain.jzm", NULL);
+    jazmin_stream *stream = NULL;
+    jazmin_buffer buffer;
+    jazmin_error *error = NULL;
+    uint64_t count = 0;
+
+    CHECK(GOOD(jazmin_describe(reader, "file", &buffer, &error)) && holds(&buffer, "\"rowCount\":500"));
+    CHECK(GOOD(jazmin_count(reader, NULL, NULL, &count, &error)) && count == 500);
+    CHECK(GOOD(jazmin_count(reader, NULL, "{\"id\": {\"lt\": 7}}", &count, &error)) && count < 500);
+    if (GOOD(jazmin_query(reader, NULL, "{\"filter\": {\"id\": {\"lt\": 7}}, \"select\": [\"id\"]}", &stream, &error))) {
+        CHECK(pieces_of(stream) == 3); /* the schema, one batch, the end */
+    }
+    CHECK(GOOD(jazmin_get_row(reader, NULL, 3, &buffer, &error)) && buffer.len > 0);
+    jazmin_buffer_free(&buffer);
+    CHECK(GOOD(jazmin_export(reader, NULL, "{\"$rows\": {\"id\": \"id\"}, \"$limit\": 2}", NULL, &buffer, &error)) && holds(&buffer, "[{\"id\":"));
+    CHECK(GOOD(jazmin_export(reader, NULL, "{\"$rows\": {\"id\": \"id\"}, \"$limit\": 2}", "{\"format\": \"xml\", \"root\": \"people\"}", &buffer, &error)) &&
+          holds(&buffer, "</people>"));
+    CHECK(GOOD(jazmin_verify(reader, &buffer, &error)) && holds(&buffer, "\"checkedBy\":\"checksum\""));
+
+    /* A stream works on after its reader is freed, and may be freed before its end. */
+    if (GOOD(jazmin_query(reader, NULL, NULL, &stream, &error))) {
+        jazmin_stream *left = NULL;
+        CHECK(GOOD(jazmin_query(reader, "", NULL, &left, &error)));
+        CHECK(GOOD(jazmin_stream_next(left, &buffer, &error)));
+        jazmin_reader_free(reader);
+        CHECK(pieces_of(stream) == 3);
+        jazmin_stream_free(left);
+        jazmin_buffer_free(&buffer);
+    }
+}
+
+static void memory(void) {
+    FILE *file = fopen(fixture("js-password.jzm"), "rb");
+    unsigned char *bytes = (unsigned char *)malloc(1 << 20);
+    size_t length = file == NULL || bytes == NULL ? 0 : fread(bytes, 1, 1 << 20, file);
+    jazmin_reader *reader = NULL;
+    jazmin_error *error = NULL;
+    uint64_t count = 0;
+    if (file != NULL) {
+        fclose(file);
+    }
+    CHECK(GOOD(jazmin_open_memory(bytes, length, NULL, "jazmin-interop", NULL, NULL, &reader, &error)));
+    free(bytes); /* the reader has a copy */
+    CHECK(GOOD(jazmin_count(reader, NULL, NULL, &count, &error)) && count > 0);
+    jazmin_reader_free(reader);
+}
+
+static void stored_files_and_locks(void) {
+    char key[256];
+    jazmin_reader *reader;
+    jazmin_buffer buffer;
+    jazmin_error *error = NULL;
+
+    key_of("key", key, sizeof key);
+    reader = open_file("js-files-key.jzm", key);
+    CHECK(GOOD(jazmin_describe(reader, "files", &buffer, &error)) && holds(&buffer, "\"path\":\"index.html\""));
+    CHECK(GOOD(jazmin_describe(reader, "package", &buffer, &error)) && holds(&buffer, "\"entry\":\"index.html\""));
+    CHECK(GOOD(jazmin_read_file(reader, "index.html", 0, UINT64_MAX, &buffer, &error)) && buffer.len > 4);
+    jazmin_buffer_free(&buffer);
+    CHECK(GOOD(jazmin_read_file(reader, "index.html", 1, 4, &buffer, &error)) && buffer.len == 3);
+    jazmin_buffer_free(&buffer);
+    jazmin_reader_free(reader);
+
+    reader = open_file("js-shapes-key.jzm", key);
+    CHECK(GOOD(jazmin_describe(reader, "shapes", &buffer, &error)) && holds(&buffer, "\"name\":\"Countries\""));
+    CHECK(GOOD(jazmin_export(reader, NULL, "\"Countries\"", "{\"pretty\": true}", &buffer, &error)) && holds(&buffer, "\"code\": "));
+    jazmin_reader_free(reader);
+
+    key_of("bob", key, sizeof key);
+    reader = open_file("js-masks-access.jzm", key);
+    CHECK(GOOD(jazmin_describe(reader, "locks", &buffer, &error)) && holds(&buffer, "\"id\":\"scores\",\"kind\":\"password\",\"unlocked\":false"));
+    CHECK(GOOD(jazmin_describe(reader, "masked", &buffer, &error)) && holds(&buffer, "\"column\":\"score\""));
+    CHECK(GOOD(jazmin_unlock(reader, "scores", "see-scores", NULL, &error)));
+    CHECK(GOOD(jazmin_describe(reader, "file", &buffer, &error)) && holds(&buffer, "{\"name\":\"score\",\"type\":\"float\""));
+    jazmin_reader_free(reader);
+}
+
+static void links_and_publisher(void) {
+    jazmin_reader *reader = open_file("links/js-links.jzm", NULL);
+    jazmin_buffer buffer;
+    jazmin_error *error = NULL;
+    CHECK(GOOD(jazmin_check_links(reader, 10, &buffer, &error)) && holds(&buffer, "\"name\":\"client\""));
+    jazmin_reader_free(reader);
+    CHECK(GOOD(jazmin_verify_publisher(fixture("js-plain.jzm"), NULL, NULL, NULL, &buffer, &error)) && holds(&buffer, "\"status\":\"none\""));
+}
+
+static void errors(void) {
+    jazmin_reader *reader = NULL;
+    jazmin_buffer buffer = {NULL, 0, NULL};
+    jazmin_error *error = NULL;
+    CHECK(jazmin_open_path(fixture("js-key.jzm"), NULL, NULL, NULL, NULL, &reader, &error) == JAZMIN_KEY);
+    CHECK(reader == NULL && error != NULL && strlen(jazmin_error_message(error)) > 0);
+    jazmin_error_free(error);
+    CHECK(jazmin_open_path(fixture("no-such-file.jzm"), NULL, NULL, NULL, NULL, &reader, NULL) == JAZMIN_IO);
+    CHECK(jazmin_describe(NULL, "file", &buffer, NULL) == JAZMIN_VALIDATION);
+    /* Nothing to free is freed without harm. */
+    jazmin_buffer_free(&buffer);
+    jazmin_buffer_free(NULL);
+    jazmin_error_free(NULL);
+    jazmin_reader_free(NULL);
+    jazmin_stream_free(NULL);
+    CHECK(strcmp(jazmin_error_message(NULL), "") == 0);
+}
+
+int main(int count, char **arguments) {
+    folder = count > 1 ? arguments[1] : "../../spec/fixtures";
+    CHECK(jazmin_abi_version() == JAZMIN_ABI_VERSION);
+    CHECK(strlen(jazmin_version()) >= 5);
+    rows();
+    memory();
+    stored_files_and_locks();
+    links_and_publisher();
+    errors();
+    printf(failures == 0 ? "every function works, version %s\n" : "there are failures, version %s\n", jazmin_version());
+    return failures == 0 ? 0 : 1;
+}

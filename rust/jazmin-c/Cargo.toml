@@ -1,0 +1,21 @@
+[package]
+name = "jazmin-c"
+version = "0.1.0"
+edition = "2021"
+description = "The C interface of JAZMIN: the Rust core (rust/jazmin) behind a C header."
+license = "MIT"
+publish = false # built from the repository until the first package uses it (docs/design/c-header.md)
+
+# The library's files are called jazmin_c: jazmin is the core's own name.
+[lib]
+name = "jazmin_c"
+crate-type = ["cdylib", "staticlib"]
+
+[features]
+# For this repository's tests only: verifies publisher signatures against the test PKI of spec/fixtures/publisher.
+# Never on in a library that is given out, and not in the header.
+test-roots = []
+
+# The core is all it needs. cbindgen, which makes include/jazmin.h, is a tool that CI runs and not a dependency.
+[dependencies]
+jazmin = { path = "../jazmin" }

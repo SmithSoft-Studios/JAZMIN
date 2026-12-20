@@ -1,7 +1,8 @@
 # A C header on the Rust core
 
 Status: **decided on 2026-12-20** (the decisions are at the end). Step 6 of [more-languages.md](more-languages.md),
-issue #337. No change to the file format. No code is written yet.
+issue #337. No change to the file format. **Reading is built:** [rust/jazmin-c](../../rust/jazmin-c/README.md), whose
+[jazmin.h](../../rust/jazmin-c/include/jazmin.h) is the header now; the one below is the draft that was approved.
 
 ## What it is for
 

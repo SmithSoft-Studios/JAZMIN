@@ -115,6 +115,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "jazmin-c"
+version = "0.1.0"
+dependencies = [
+ "jazmin",
+]
+
+[[package]]
 name = "jobserver"
 version = "0.1.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
