@@ -7,6 +7,13 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### New
+- **The conformance suite checks a file after a series of changes** (TASKS H-66): a new level, `sequences`, of 22
+  cases. Each writes a shared file, changes it step by step as its owner (updates, appends, grants given, changed
+  and revoked, the document's settings changed), and then says what each key reads and may send back. The
+  JavaScript and .NET libraries, the Rust core and the Python package each run every case, and JavaScript and .NET
+  also check the files the others are left with. The faults fixed below in limits per key did not show in a file
+  written once: this level finds them, and was run against the libraries as they were before the fix to prove it.
+  See [spec/conformance](spec/conformance/README.md), "Sequences". No change to the libraries or the format.
 - **JAZMIN files can be read from C** (TASKS L-1, issue #337): a C header,
   [rust/jazmin-c/include/jazmin.h](rust/jazmin-c/include/jazmin.h), on the Rust core, for languages that can call a C
   library. Rows come as an Arrow stream, a piece at a time; queries, options and descriptions are JSON text. It reads

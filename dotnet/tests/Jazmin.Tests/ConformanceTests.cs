@@ -58,7 +58,7 @@ public sealed class ConformanceTests
     public void EveryCaseGivesItsExpectedResult(string caseFile)
     {
         // The cases of the write level are written first: TheWriteLevel.
-        if (caseFile.StartsWith("write/", StringComparison.Ordinal)) return;
+        if (caseFile.StartsWith("write/", StringComparison.Ordinal) || caseFile.StartsWith("sequences/", StringComparison.Ordinal)) return;
         var failures = new List<string>();
         foreach (var testCase in Load(caseFile)["cases"]!.AsArray().Select(c => c!.AsObject()))
         {
@@ -306,6 +306,14 @@ public sealed class ConformanceTests
             }
             case "read-file-range":
                 return new JsonObject { ["bytes"] = Convert.ToBase64String(reader.ReadFileRange((string)action["path"]!, (long)action["start"]!, (long?)action["end"])) };
+            case "send":
+            {
+                // A change file made with this key (spec 7.9): {} when the key may send these changes, else the refusal.
+                IReadOnlyList<IReadOnlyDictionary<string, object?>> Changed(string name) => action[name]?.AsArray().Select(row =>
+                    (IReadOnlyDictionary<string, object?>)row!.AsObject().ToDictionary(m => m.Key, m => Native(columns.First(c => c.Name == m.Key), m.Value))).ToList() ?? [];
+                JazminFile.WriteChanges(reader, new JazminChanges { Update = Changed("update"), Add = Changed("add"), Delete = Changed("delete") });
+                return new JsonObject();
+            }
             case "read-all":
                 // Everything a reader can be asked of a file: each table's description and rows, then the whole-file check.
                 foreach (var name in reader.Tables)
@@ -517,16 +525,17 @@ public sealed class ConformanceTests
         var dir = root is null ? Directory.CreateTempSubdirectory("jazmin-conformance-write-").FullName : Path.Combine(root, "dotnet");
         Directory.CreateDirectory(dir);
         var failures = new List<string>();
-        var cases = CaseFileNames().Where(f => f.StartsWith("write/", StringComparison.Ordinal))
+        // The sequences level is written the same way, and then changed step by step (README, "Sequences").
+        var cases = CaseFileNames().Where(f => f.StartsWith("write/", StringComparison.Ordinal) || f.StartsWith("sequences/", StringComparison.Ordinal))
             .SelectMany(f => Load(f)["cases"]!.AsArray().Select(c => c!.AsObject())).ToList();
-        Assert.True(cases.Count >= 15, $"{cases.Count} cases");
+        Assert.True(cases.Count >= 37, $"{cases.Count} cases");
         try
         {
             foreach (var testCase in cases)
             {
                 var id = (string)testCase["id"]!;
                 var file = Path.Combine(dir, id.Replace("/", "--") + ".jzm");
-                var written = WriteCase(testCase["write"]!.AsObject(), file);
+                var written = WriteCase(testCase["write"]!.AsObject(), file, testCase["steps"]?.AsArray());
                 if (testCase["expect"] is JsonObject expect)
                 {
                     if (written != (string?)expect["error"]) failures.Add($"{id}: {(written is null ? "written" : $"a {written} error")}, not refused as {expect["error"]}");
@@ -621,8 +630,24 @@ public sealed class ConformanceTests
     }
 
     /// <summary>Writes a write case to <paramref name="path"/>: null when it was written, else the kind of error that refused it.</summary>
-    private static string? WriteCase(JsonObject given, string path)
+    private static string? WriteCase(JsonObject given, string path, JsonArray? steps = null)
     {
+        // A shared file (README, "Sequences"): its owner key, its grants, and what its document lets keys send back.
+        var key = Resolve(given["key"]) is { } text ? JazminKey.Parse((string)text!) : null;
+        static string[]? Names(JsonNode? list) => list is JsonArray names ? names.Select(n => (string)n!).ToArray() : null; // "*" or left out: all
+        static JazminGrant GrantOf(JsonNode g) => new(JazminAccessKey.Parse((string)Resolve(g["key"])!))
+        {
+            Rows = Names(g["rows"]), Columns = Names(g["columns"]), Label = (string?)g["label"],
+            Edit = g["edit"] is not JsonObject limit ? null : limit.Count == 0 ? JazminEditLimit.None // {}: no limit
+                : new JazminEditLimit { Columns = Names(limit["columns"]), Add = (bool?)limit["add"], Delete = (bool?)limit["delete"] },
+        };
+        static JazminPackage Settings(JsonNode? edit) => new()
+        {
+            Edit = edit is null ? null : new JazminEditSettings
+            {
+                Key = Names(edit["key"])!, Columns = Names(edit["columns"]) ?? [], Add = (bool?)edit["add"] ?? false, Delete = (bool?)edit["delete"] ?? false,
+            },
+        };
         try
         {
             var tables = given["tables"] is JsonArray list ? list.Select(t => TableFrom(t!.AsObject())).ToList() : [TableFrom(given)];
@@ -631,6 +656,12 @@ public sealed class ConformanceTests
                 ChunkRows = (int?)given["chunkRows"] ?? new JazminWriteOptions().ChunkRows,
                 Codec = (string?)given["codec"] == "none" ? JazminCodec.None : JazminCodec.Deflate,
                 Metadata = Resolve(given["metadata"])?.DeepClone().AsObject(),
+                Key = key,
+                Access = given["access"] is { } access ? new JazminAccessOptions
+                {
+                    PartitionBy = (string?)access["partitionBy"], Grants = access["grants"]!.AsArray().Select(g => GrantOf(g!)).ToList(),
+                } : null,
+                Package = given["edit"] is { } settings ? Settings(settings) : null,
             };
             JazminWriter writer;
             if (given["tables"] is not null)
@@ -652,6 +683,24 @@ public sealed class ConformanceTests
                     foreach (var row in tables[n].Rows) writer.WriteRow(row);
                 }
                 writer.Finish();
+            }
+            // The steps of a sequences case, one after another, each by the file's owner.
+            foreach (var step in steps ?? [])
+            {
+                var (kind, s) = step!.AsObject().Single();
+                var columns = tables[0].Table.Columns;
+                var insert = s!["insert"]?.AsArray().Select(row => (IReadOnlyDictionary<string, object?>)columns.Where(c => row!.AsObject().ContainsKey(c.Name))
+                    .ToDictionary(c => c.Name, c => Native(c, row![c.Name]))).ToList() ?? [];
+                var grants = s["grants"]?.AsArray().Select(g => GrantOf(g!)).ToList() ?? [];
+                if (kind == "append") JazminFile.Append(path, new JazminAppend { Key = key, Insert = insert, Grant = grants });
+                else
+                    JazminFile.Update(path, new JazminUpdate
+                    {
+                        Key = key, Insert = insert, Grant = grants,
+                        Delete = s["delete"] is { } filter ? JazminFilter.Parse(filter.ToJsonString()) : null,
+                        Revoke = s["revoke"]?.AsArray().Select(k => JazminAccessKey.Parse((string)Resolve(k)!)).ToList() ?? [],
+                        Package = s.AsObject().ContainsKey("edit") ? Settings(s["edit"]) : null,
+                    });
             }
             return null;
         }

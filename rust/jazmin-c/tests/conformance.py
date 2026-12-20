@@ -404,7 +404,7 @@ def failure(case, file, from_memory):
 
 def main():
     known = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
-    assert known == sorted([*LEVELS, "write"]), f"a level this does not know: {known}"
+    assert known == sorted([*LEVELS, "write", "sequences"]), f"a level this does not know: {known}"
     failures = 0
     for level in LEVELS:
         cases = [case for path in sorted((SPEC / "conformance" / "cases" / level).glob("*.json")) for case in read_json(path)["cases"]]

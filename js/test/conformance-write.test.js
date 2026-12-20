@@ -9,14 +9,15 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { expected, loadSuite, run, writeCase, writtenName } from './conformance-helpers.js';
 
-const groups = loadSuite().filter((g) => g.level === 'write');
+// The sequences level is written the same way, and then changed step by step (README, "Sequences").
+const groups = loadSuite().filter((g) => g.level === 'write' || g.level === 'sequences');
 const written = process.env.JAZMIN_WRITTEN;
 
 /** The checks of a case on a file one implementation wrote. */
 function checkFile(testCase, file, who) {
-  for (const { table, do: action, expect } of testCase.checks) {
+  for (const { table, open, do: action, expect } of testCase.checks) {
     const want = expected({ expect });
-    const got = run({ file, table, do: action });
+    const got = run({ file, table, open, do: action });
     // A description is compared member by member: a case leaves out what depends on the writer.
     if (want.describe && got.describe) got.describe = Object.fromEntries(Object.entries(got.describe).filter(([name]) => name in want.describe));
     assert.deepEqual(got, want, `${testCase.id}, written by ${who}: ${JSON.stringify(action)}`);
@@ -25,7 +26,7 @@ function checkFile(testCase, file, who) {
 
 test('conformance write: the level has cases, each written or refused', () => {
   const cases = groups.flatMap((g) => g.cases);
-  assert.ok(cases.length >= 15, `${cases.length} cases`);
+  assert.ok(cases.length >= 37, `${cases.length} cases`);
   for (const c of cases) assert.ok(Array.isArray(c.checks) !== ('expect' in c), c.id);
 });
 

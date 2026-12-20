@@ -1020,6 +1020,16 @@ function writeGroup(name, about, build) {
   writeGroups.push({ level: 'write', name, about, cases });
 }
 
+/**
+ * A group of `sequences` cases: a shared file written, then changed step by step by its owner, then read and sent to
+ * with its keys. A check may say what it must give (`want`): this library must agree, or the script stops.
+ */
+function sequenceGroup(name, about, build) {
+  const cases = [];
+  build((id, spec, given, steps, checks) => cases.push({ id: `sequences/${name}/${id}`, spec, write: given, steps, checks }));
+  writeGroups.push({ level: 'sequences', name, about, cases });
+}
+
 const DATASET = { columns: { $ref: 'fixtures/dataset.json#/columns' }, rows: { $ref: 'fixtures/dataset.json#/rows' } };
 const DATASET_META = { $ref: 'fixtures/dataset.json#/metadata' };
 const COUNTRY_COLUMNS = [{ name: 'country', type: 'string', nullable: false }, { name: 'people', type: 'int' }, { name: 'firstId', type: 'int' }];
@@ -1102,13 +1112,94 @@ for (const g of groups) {
   files.set(`cases/${g.level}/${g.name}.json`, { level: g.level, about: g.about, cases });
 }
 
+// ---- level: sequences (a shared file written, changed step by step, then read and sent to with its keys) ----
+
+const ACKS = {
+  columns: ['ack', 'ward', 'result', 'ackAction', 'ackNote'].map((name, n) => ({ name, type: 'string', ...(n < 2 ? { nullable: false } : {}) })),
+  rows: [['A-1', 'W1', 'K+ 6.9'], ['A-2', 'W1', 'Hb 6.1'], ['A-3', 'W2', 'Na 118']].map(([ack, ward, result]) => ({ ack, ward, result })),
+};
+const ack = (id, ward) => ({ ack: id, ward, result: 'x' });
+const as = (key, action, want) => ({ open: { key }, do: action, ...(want === undefined ? {} : { want }) });
+const [SENT, NOT_SENT] = [{}, { error: 'validation' }];
+const features = (...names) => as(KEY, { op: 'describe' }, { describe: { writerFeatures: names } });
+const count = (key, n) => as(key, { op: 'count' }, { count: n });
+
+sequenceGroup('limits', 'What a key may send back (spec 7.9, 7.9.1), after the owner changes the document\'s settings and the grants. '
+  + 'The file is the hospital\'s of spec/fixtures/edit-limits: bob has no limit, sally may only set ackNote, and neither add nor delete. '
+  + 'Her limit stays until the owner takes it away: through settings that allow no more than it does, appends, and grants given again.', (add) => {
+  const EDIT = { key: ['ack'], columns: ['ward', 'ackAction', 'ackNote'], add: true, delete: true };
+  const NOTES = { key: ['ack'], columns: ['ackNote'] };
+  const LIMIT = { columns: ['ackNote'], add: false, delete: false };
+  const DOCTOR = { key: BOB, label: 'Doctor' };
+  const IPC = { key: SALLY, label: 'Infection control' };
+  const shared = (grants = [DOCTOR, { ...IPC, edit: LIMIT }], settings = EDIT) => ({ ...ACKS, key: KEY, access: { partitionBy: 'ward', grants }, edit: settings });
+  const note = { op: 'send', update: [{ ack: 'A-1', ackNote: 'seen' }] };
+  const action = { op: 'send', update: [{ ack: 'A-1', ackAction: 'acknowledged' }] };
+  const remove = { op: 'send', delete: [{ ack: 'A-2' }] };
+  const added = { op: 'send', add: [{ ack: 'A-9', ward: 'W1', ackNote: 'new' }] };
+  // The document allows everything, and sally's limit holds.
+  const LIMITED = [
+    as(SALLY, note, SENT), as(SALLY, action, NOT_SENT), as(SALLY, remove, NOT_SENT), as(SALLY, added, NOT_SENT),
+    as(BOB, action, SENT), as(BOB, remove, SENT), as(BOB, added, SENT), features('edit-limits'),
+  ];
+  add('as-written', ['7.9.1'], shared(), [], LIMITED);
+  add('settings-that-allow-no-more-than-the-limit', ['7.9.1'], shared(), [{ update: { edit: NOTES } }], [
+    as(SALLY, note, SENT), as(SALLY, action, NOT_SENT), as(BOB, note, SENT), as(BOB, action, NOT_SENT), as(BOB, remove, NOT_SENT), features('edit-limits'),
+  ]);
+  add('settings-narrowed-then-widened', ['7.9.1'], shared(), [{ update: { edit: NOTES } }, { update: { edit: EDIT } }], LIMITED);
+  add('narrowed-appended-to-and-widened', ['7.9.1', '11.2'], shared(), [
+    { update: { edit: NOTES } }, { append: { insert: [ack('A-4', 'W1')] } }, { append: { grants: [DOCTOR] } }, { update: { edit: EDIT } },
+  ], LIMITED);
+  add('written-narrow-then-widened', ['7.9.1'], shared(undefined, NOTES), [{ update: { edit: EDIT } }], LIMITED);
+  add('no-settings-then-settings', ['7.9.1'], shared(), [{ update: { edit: null } }, { update: { edit: EDIT } }], LIMITED);
+  add('while-the-document-takes-no-changes', ['7.9', '7.9.1'], shared(), [{ update: { edit: null } }], [as(SALLY, note, NOT_SENT), as(BOB, note, NOT_SENT), features('edit-limits')]);
+  add('granted-again-without-a-limit', ['7.9.1'], shared(), [{ update: { grants: [IPC] } }], LIMITED);
+  add('granted-again-by-an-append', ['7.9.1', '11.2'], shared(), [{ append: { grants: [IPC] } }], LIMITED);
+  add('a-limit-given-by-an-append', ['7.9.1', '11.2'], shared([DOCTOR, IPC]), [{ append: { grants: [{ ...IPC, edit: LIMIT }] } }], LIMITED);
+  add('a-limit-taken-away', ['7.9.1'], shared(), [{ update: { grants: [{ ...IPC, edit: {} }] } }], [as(SALLY, action, SENT), as(SALLY, remove, SENT), as(SALLY, added, SENT), features()]);
+  add('taken-away-and-given-again', ['7.9.1'], shared(), [{ update: { grants: [{ ...IPC, edit: {} }] } }, { update: { grants: [{ ...IPC, edit: LIMIT }] } }], LIMITED);
+});
+
+sequenceGroup('grants', 'The rows each key reads (spec 7.6) after the owner updates the file, appends to it, and gives and takes grants (spec 11.1, 11.2). '
+  + 'Bob is granted ward W1 and sally every ward. A key that was revoked opens nothing of the new version.', (add) => {
+  const shared = { ...ACKS, key: KEY, access: { partitionBy: 'ward', grants: [{ key: BOB, rows: ['W1'] }, { key: SALLY }] } };
+  const NO_KEY = { error: 'key' };
+  add('as-written', ['7.6'], shared, [], [count(BOB, 2), count(SALLY, 3), count(KEY, 3), as(ERIN, { op: 'count' }, NO_KEY)]);
+  add('revoked', ['7.6', '11.1'], shared, [{ update: { revoke: [BOB] } }], [as(BOB, { op: 'count' }, NO_KEY), count(SALLY, 3)]);
+  add('revoked-then-appended-to', ['7.6', '11.2'], shared, [{ update: { revoke: [BOB] } }, { append: { insert: [ack('A-4', 'W1')] } }], [as(BOB, { op: 'count' }, NO_KEY), count(SALLY, 4)]);
+  add('revoked-then-granted-another-ward', ['7.6', '11.1'], shared, [{ update: { revoke: [BOB] } }, { update: { grants: [{ key: BOB, rows: ['W2'] }] } }], [
+    count(BOB, 1), as(BOB, { op: 'rows', select: ['ack'] }, { rows: [{ ack: 'A-3' }] }),
+  ]);
+  add('granted-less-by-an-update', ['7.6', '11.1'], shared, [{ update: { grants: [{ key: SALLY, rows: ['W2'] }] } }], [count(SALLY, 1), count(BOB, 2)]);
+  add('granted-more-by-an-append', ['7.6', '11.2'], shared, [{ append: { grants: [{ key: BOB, rows: ['W1', 'W2'] }] } }], [count(BOB, 3)]);
+  add('a-key-granted-by-an-append', ['7.6', '11.2'], shared, [{ append: { insert: [ack('A-4', 'W2')] } }, { append: { grants: [{ key: ERIN, rows: ['W2'] }] } }], [count(ERIN, 2), count(BOB, 2)]);
+  add('rows-of-a-new-ward', ['7.6.2', '11.2'], shared, [{ append: { insert: [ack('A-4', 'W3'), ack('A-5', 'W1')] } }], [count(BOB, 3), count(SALLY, 5)]);
+  add('a-new-ward-granted-before-it-has-rows', ['7.6.2', '11.2'], shared, [{ update: { grants: [{ key: BOB, rows: ['W1', 'W3'] }] } }, { append: { insert: [ack('A-4', 'W3')] } }], [count(BOB, 3)]);
+  add('updated-then-appended-to', ['11.1', '11.2'], shared, [{ update: { insert: [ack('A-4', 'W1')], delete: { ack: 'A-3' } } }, { append: { insert: [ack('A-5', 'W2')] } }], [
+    count(BOB, 3), count(SALLY, 4), as(SALLY, { op: 'rows', select: ['ack'] }),
+  ]);
+});
+
 // A `write` case's checks are what this library reads from the file it wrote; a refused case, the error.
 const writeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-conformance-write-'));
 try {
   for (const g of writeGroups) {
-    const cases = g.cases.map(({ id, spec, write: given, checks }) => {
+    const cases = g.cases.map(({ id, spec, write: given, steps, checks }) => {
       const file = path.join(writeDir, writtenName(id));
-      const written = writeCase({ write: given }, file);
+      const written = writeCase({ write: given, steps }, file);
+      if (steps) {
+        assert.deepEqual(written, {}, `${id}: refused`);
+        return {
+          id, spec, write: given, steps,
+          checks: checks.map(({ open, do: action, want }) => {
+            const expect = run({ file, open, do: action });
+            // A description is compared by the members a case gives: here only those the check asks for.
+            if (want?.describe && expect.describe) expect.describe = Object.fromEntries(Object.keys(want.describe).map((name) => [name, expect.describe[name]]));
+            if (want !== undefined) assert.deepEqual(expect, want, `${id}: ${JSON.stringify(open)} ${JSON.stringify(action)}`);
+            return { ...(open ? { open } : {}), do: action, expect };
+          }),
+        };
+      }
       if (checks === 'refused') {
         assert.deepEqual(written, { error: 'validation' }, `${id}: not refused`);
         return { id, spec, write: given, expect: written };
