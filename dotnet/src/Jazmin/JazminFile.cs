@@ -605,6 +605,7 @@ public static class JazminFile
                 KeptMasks = ownerGrants is not null
                     ? KeptMasks(reader, plan.Removed, FinalName, (table, column) => rewrites.Any(w => w.Key.TableName == table && w.Value.MasksReplaced.Contains(column)))
                     : null,
+                KeptTables = kept.Select(r => FinalName(r.TableName)).ToHashSet(StringComparer.Ordinal),
                 Now = update.Now, // expired grants are dropped; the new version's fresh secrets lock them out
                 Priority = update.Priority,
                 CompactIndexes = update.CompactIndexes ?? reader.CompactIndexes,

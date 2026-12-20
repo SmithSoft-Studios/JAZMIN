@@ -5,10 +5,11 @@
 use std::collections::HashSet;
 
 use crate::error::{Error, Result};
+use crate::json::Json;
 use crate::masks::{group_name, open_group_name, Mask};
 use crate::reader::Table;
 use crate::value::{Column, Value};
-use crate::writer::{ColumnGroup, Grant, Granted, WriteTable};
+use crate::writer::{mask_table, ColumnGroup, Grant, Granted, WriteTable};
 
 fn invalid(message: impl Into<String>) -> Error {
     Error::Validation(message.into())
@@ -122,29 +123,6 @@ impl Regrouping {
         groups.retain(|group| !group.columns.is_empty());
     }
 
-    /// Refuses a mask whose groups have other columns, in any table: they would be locked with it, or given with it.
-    pub(crate) fn check(tables: &[WriteTable]) -> Result<()> {
-        for mask in tables.iter().flat_map(|table| &table.masks) {
-            let group = group_name(&mask.column);
-            let open = open_group_name(&group);
-            for table in tables {
-                if let Some(taken) = table.column_groups.iter().find(|known| known.name == group || known.name == open) {
-                    return Err(invalid(format!(
-                        "masks: column '{}': the column group '{}' that its mask needs is another one's, in {}",
-                        mask.column,
-                        taken.name,
-                        if table.name.is_empty() {
-                            "the table".to_owned()
-                        } else {
-                            format!("table '{}'", table.name)
-                        }
-                    )));
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Every grant that had the group of a column masked now gets the column, masked; groups that are gone are no
     /// longer named. `tables`: those of the new version.
     pub(crate) fn grants(&self, grants: &mut [Grant], tables: &[WriteTable]) {
@@ -161,6 +139,64 @@ impl Regrouping {
             names.retain(|name| !self.before.contains(name) || after.contains(name.as_str()));
         }
     }
+}
+
+/// Refuses a mask whose column groups have other columns, of any table (spec 7.6.8): keys would be given those columns
+/// with the mask, or they would be locked with it. `tables`: those to write, before the masks' groups are added; the
+/// first `from_file` of them are the file's, with the masks in `kept` (as the owner directory lists them). What a file
+/// has already stays, so that files of earlier releases can still be changed.
+pub(crate) fn check_groups(tables: &[WriteTable], kept: &[Json], from_file: usize) -> Result<()> {
+    struct Needs<'a> {
+        column: &'a str,
+        table: usize,
+        names: [String; 2],
+        given: bool,
+    }
+    let needs = |column, table, group: String, given| Needs {
+        column,
+        table,
+        names: [open_group_name(&group), group],
+        given,
+    };
+    let text = |mask: &'_ Json, name| mask.get(name).and_then(Json::as_str).map(str::to_owned);
+    let mut all: Vec<Needs> = Vec::new();
+    for (at, table) in tables.iter().enumerate() {
+        all.extend(table.masks.iter().map(|mask| needs(&mask.column, at, group_name(&mask.column), true)));
+    }
+    // One that is malformed is refused where the kept masks are read.
+    for mask in kept {
+        if let (Some(at), Some(group), Some(column)) = (mask_table(mask), text(mask, "group"), mask.get("column").and_then(Json::as_str)) {
+            all.push(needs(column, at, group, false));
+        }
+    }
+    for mask in &all {
+        let refused = |name: &str, table: usize| {
+            let table = match tables.get(table) {
+                Some(table) if !table.name.is_empty() => format!(", in table '{}'", table.name),
+                _ => String::new(),
+            };
+            Err(invalid(format!(
+                "Column '{}': mask: the column group '{name}' that it needs has other columns{table}: give that group another name",
+                mask.column
+            )))
+        };
+        // Beside a mask the file has, only what is new.
+        let from = if mask.given { 0 } else { from_file };
+        for (at, table) in tables.iter().enumerate().skip(from) {
+            if let Some(taken) = table.column_groups.iter().find(|group| mask.names.contains(&group.name)) {
+                return refused(&taken.name, at);
+            }
+        }
+        // Another mask's groups: a column 'a.open' would have the group of what 'a' shows. One group for two columns of
+        // one name is refused with the masks themselves.
+        let others = all.iter().filter(|other| mask.given && other.names != mask.names);
+        for other in others {
+            if let Some(shared) = mask.names.iter().find(|name| other.names.contains(name)) {
+                return refused(shared, other.table);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

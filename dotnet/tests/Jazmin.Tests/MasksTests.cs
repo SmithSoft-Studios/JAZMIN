@@ -512,6 +512,107 @@ public class MasksTests
         Assert.Equal("label", r.Masked[0].Shown);
     }
 
+    private static JazminColumn[] CardColumns(JazminMask? mask, string name = "card") =>
+        [new("id", JazminType.Int), new(name, JazminType.String) { Mask = mask }, new("note", JazminType.String)];
+
+    private static Dictionary<string, object?> CardRow(long id) => new() { ["id"] = id, ["card"] = "x1111", ["note"] = "private" };
+
+    private static string RowsSeen(string path, JazminAccessKey key, string table)
+    {
+        using var r = JazminReader.Open(File.ReadAllBytes(path), new JazminReadOptions { AccessKey = key, Table = table, CheckClockRollback = false });
+        return string.Join(" | ", r.Rows().Select(x => string.Join(" ", r.Columns.Select(c => x[c.Name]))));
+    }
+
+    // A mask's groups with other columns in them gave keys those columns (releases 1.7.0 to 1.8.7): refused, in any table.
+    [Theory]
+    [InlineData("t", "mask.card", "note", true)]
+    [InlineData("t", "mask.card.open", "note", true)]
+    [InlineData("t", "mask.card.open", "note", false)]
+    [InlineData("u", "mask.card", "note", true)]
+    [InlineData("u", "mask.card", "card", true)]
+    [InlineData("u", "mask.card.open", "note", true)]
+    [InlineData("u", "mask.card.open", "note", false)]
+    public void A_mask_is_refused_when_its_column_groups_have_other_columns(string where, string group, string column, bool shows)
+    {
+        var owner = JazminKey.Generate();
+        var path = System.IO.Path.Combine(Directory.CreateTempSubdirectory("jazmin-clash-").FullName, "clash.jzm");
+        var mask = shows ? new JazminMask("pay") { Show = JazminMaskShow.LastOf(2) } : new JazminMask("pay");
+        JazminTable Table(string name, JazminMask? m) =>
+            new(name, CardColumns(name == "t" ? m : null)) { ColumnGroups = name == where ? new() { [group] = [column] } : new() };
+        void Create(params JazminTable[] tables)
+        {
+            using var writer = JazminWriter.Create(path, new JazminWriteOptions
+            {
+                Key = owner, Tables = tables, Access = new JazminAccessOptions { Grants = [new JazminGrant(owner.CreateAccessKey()) { Columns = ["*"] }] },
+                Locks = new Dictionary<string, JazminLockOptions?> { ["pay"] = new() { Password = "pw", Iterations = Iterations } },
+            });
+            for (var i = 0; i < tables.Length; i++)
+            {
+                if (i > 0) writer.StartTable(tables[i].Name);
+                writer.WriteRow(CardRow(1));
+            }
+            writer.Finish();
+        }
+        void Refused(Action action) => Assert.Equal(
+            $"Column 'card': mask: the column group '{group}' that it needs has other columns, in table '{where}': give that group another name",
+            Assert.Throws<JazminValidationException>(action).Message);
+
+        Refused(() => Create(Table("t", mask), Table("u", null)));
+        // In an update the file stays as it was, also when the group comes with a table added beside a masked column.
+        Create(Table("t", null), Table("u", null));
+        var before = File.ReadAllBytes(path);
+        Refused(() => JazminFile.Update(path, new JazminUpdate
+        {
+            Key = owner, Tables = new Dictionary<string, JazminTableChanges> { ["t"] = new() { Masks = new Dictionary<string, JazminMask?> { ["card"] = mask } } },
+        }));
+        Assert.Equal(before, File.ReadAllBytes(path));
+        if (where != "u") return;
+        Create(Table("t", mask));
+        Refused(() => JazminFile.Update(path, new JazminUpdate { Key = owner, AddTables = [new(Table("u", null), [CardRow(1)])] }));
+    }
+
+    [Fact]
+    public void A_mask_is_refused_when_its_group_is_another_masks()
+    {
+        var owner = JazminKey.Generate();
+        var options = new JazminWriteOptions
+        {
+            Key = owner, Access = new JazminAccessOptions { Grants = [new JazminGrant(owner.CreateAccessKey())] },
+            Locks = new Dictionary<string, JazminLockOptions?> { ["pay"] = new() { Password = "pw", Iterations = Iterations } },
+        };
+        foreach (var mask in new[] { new JazminMask("pay"), new JazminMask("pay") { Show = JazminMaskShow.LastOf(2) } })
+            Assert.Contains("the column group 'mask.card.open' that it needs has other columns: give", Assert.Throws<JazminValidationException>(
+                () => Write([.. CardColumns(mask), new("card.open", JazminType.String) { Mask = new("pay") }], [], options)).Message);
+        // Other names are no matter, nor a masked group given with only the masked column in it.
+        var bob = owner.CreateAccessKey();
+        var fine = Write(CardColumns(new JazminMask("pay") { Show = JazminMaskShow.LastOf(2) }), [CardRow(1)], new JazminWriteOptions
+        {
+            Key = owner, Locks = options.Locks,
+            Access = new JazminAccessOptions { ColumnGroups = new() { ["mask.card"] = ["card"], ["cards"] = ["note"] }, Grants = [new JazminGrant(bob) { Columns = ["*"] }] },
+        });
+        using var r = JazminReader.Open(fine, new JazminReadOptions { AccessKey = bob });
+        Assert.Equal(["id"], r.Columns.Select(c => c.Name));
+    }
+
+    [Fact]
+    public void A_file_of_an_earlier_release_whose_mask_shares_a_column_group_is_still_updated_and_appended_to()
+    {
+        var keys = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(System.IO.Path.Combine(InteropTests.Dir, "keys.json")))!;
+        var (owner, bob) = (JazminKey.Parse((string)keys["key"]!), JazminAccessKey.Parse((string)keys["bob"]!));
+        var path = System.IO.Path.Combine(Directory.CreateTempSubdirectory("jazmin-clash-").FullName, "old.jzm");
+        File.Copy(System.IO.Path.Combine(InteropTests.Dir, "updates", "js-1.8.7-mask-group-clash.jzm"), path);
+        JazminFile.Update(path, new JazminUpdate { Key = owner, Table = "t", Insert = [CardRow(2)] });
+        JazminFile.Append(path, new JazminAppend { Key = owner, Table = "u", Insert = [CardRow(2)] });
+        JazminFile.Compact(path, owner);
+        Assert.Equal("1 t ••••11 | 2 private ••••11", RowsSeen(path, bob, "t"));
+        Assert.Equal("1 x1111 u | 2 x1111 private", RowsSeen(path, bob, "u"));
+        // Its mask given again is checked.
+        Assert.Contains("'mask.card.open' that it needs has other columns, in table 'u'", Assert.Throws<JazminValidationException>(() => JazminFile.Update(path, new JazminUpdate
+        {
+            Key = owner, Tables = new Dictionary<string, JazminTableChanges> { ["t"] = new() { Masks = new Dictionary<string, JazminMask?> { ["card"] = new("cards") } } },
+        })).Message);
+    }
+
     [Fact]
     public void An_unlock_reaches_the_readers_of_the_files_other_tables_opened_before_it()
     {
