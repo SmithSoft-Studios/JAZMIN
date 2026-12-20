@@ -2415,7 +2415,11 @@ truncate the file to the end of that trailer first. A writer that abandons
 an append MUST restore the previous length and flags.
 
 **Concurrency (informative).** The reference implementations allow one
-writer at a time, enforced with a lock file named `<path>.lock`. Readers are
+writer at a time, enforced with a lock file named `<path>.lock`. A writer
+that appends to the file or replaces it makes the lock file before it reads
+the file, fails if it is there already, and removes it once the new version
+is in place. Other software that writes the same files needs to do the same:
+without it, what one writer adds while another works is lost. Readers are
 never blocked.
 
 **Compaction** is a full rewrite with no changes. It drops deleted rows and

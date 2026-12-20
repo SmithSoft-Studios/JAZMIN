@@ -6671,7 +6671,8 @@ done = jazmin.append("people.jzm",
   `updated`, `deleted`, `append_count` and `deleted_row_count`. `table=` names the table (the first when not given).
 - In a sorted table, the rows must sort at or after its last row; use `jazmin.update` for rows in the middle.
 - A file with a key or a password needs it; the new rows are encrypted with the file's own keys. `<file>.lock`
-  is held while it works. If anything fails, the file is as it was.
+  is held while it works, and by `jazmin.update` too (after version 0.5.0): a second writer gets an `OSError`. If
+  anything fails, the file is as it was.
 - A file shared with access keys (section 15) takes appends from its owner key: the new rows go to their
   partitions, each access key sees what its grant opens of them, and every grant, with its limits, stays as it
   was. An access key is refused with `JazminKeyError`.

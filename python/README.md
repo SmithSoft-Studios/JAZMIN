@@ -469,6 +469,9 @@ done = jazmin.update(
 - The new version is written beside the file, flushed to disk, and takes its place only when complete: if a row
   is refused or anything fails, the file is as it was and nothing is left beside it. Python's lock is released
   while the file is read and written.
+- One writer at a time (after 0.5.0): `<file>.lock` is held while it works, as for `jazmin.append`, and an update or
+  an append that finds another writer's lock fails with `OSError`. If a program was killed while it wrote, delete the
+  lock file. In 0.3.0 to 0.5.0 an update took no lock: rows another program appended meanwhile were lost.
 - A file shared with access keys is updated with its owner key (since 0.4.0). `revoke=["jza1-..."]` takes keys' access away, and
   `grants=[{"key": "jza1-...", "rows": ["ZA"], "label": "Thandi"}]` gives access, as in `jazmin.write`. A grant of a
   key that has one **replaces it whole**: `rows` or `columns` left out mean every one. Only its `edit` limit is kept
