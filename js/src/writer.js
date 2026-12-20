@@ -15,7 +15,7 @@ import {
 import { columnBuffer, encodeColumnBuffers, heldStage, holdStage, nestedStage } from './columnar.js';
 import { isNested } from './nested.js';
 import {
-  EVERYONE, FILE_BLOCK_SIZE, FILE_SOURCE, checkEdit, checkEditLimit, checkPages, fileSource, limitNarrows, normalizeEdit, normalizePackage,
+  EVERYONE, FILE_BLOCK_SIZE, FILE_SOURCE, checkEdit, checkEditLimit, checkPages, fileSource, limitCanNarrow, normalizeEdit, normalizePackage,
 } from './files.js';
 import {
   DEFAULTS, DEFAULT_COLUMN_GROUP, EDIT_LIMITS, FILE_ID_SIZE, FILE_LOCKS, FLAG_ACCESS, FLAG_APPENDED, FLAG_ENCRYPTED, FLAG_PASSWORD, INDEX_DELTAS, INLINE_PARTITIONS, NESTED_COLUMNS,
@@ -1561,8 +1561,8 @@ export class JazminWriter {
   }
 
   /**
-   * Whether the grants limit what keys send back (spec 7.9.1): a grant whose limit narrows the document's settings, or
-   * whose limit an older release lost. Limits given with a grant (not carried from before) may only narrow: checked here,
+   * Whether the grants limit what keys send back (spec 7.9.1): a grant whose limit can narrow the document's settings,
+   * or whose limit an older release lost. Limits given with a grant (not carried from before) may only narrow: checked here,
    * against the document's settings and the columns of its table the grant sees.
    */
   #editLimits() {
@@ -1580,7 +1580,7 @@ export class JazminWriter {
         checkEditLimit(g.edit, edit, granted, `grant ${n}: edit`);
       });
     }
-    const limited = grants.some((g) => g.editLost || limitNarrows(g.edit, edit));
+    const limited = grants.some((g) => g.editLost || limitCanNarrow(g.edit));
     return (this.#editState = { limited, edit });
   }
 

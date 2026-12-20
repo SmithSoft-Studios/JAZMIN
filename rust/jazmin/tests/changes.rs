@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jazmin::{
-    apply_changes, write_changes, Access, Applied, ApplyOptions, ChangedColumn, Changes, Column, ColumnGroup, ConflictKind, EditLimit, EditSettings, Error,
-    FileLock, Grant, Granted, Json, Mask, OpenOptions, Package, Query, Reader, StoreFile, Type, Value, WriteOptions, Writer,
+    append, apply_changes, update, write_changes, Access, Append, Applied, ApplyOptions, ChangedColumn, Changes, Column, ColumnGroup, ConflictKind, EditLimit,
+    EditSettings, Error, FileLock, Grant, Granted, Json, Mask, OpenOptions, Package, Query, Reader, StoreFile, Type, Update, Value, WriteOptions, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -1218,10 +1218,104 @@ fn the_core_writes_limits_per_key() {
     assert_eq!(done.refused.len(), wanted, "{done:?}");
 }
 
-/// Limits that narrow nothing are not written: the file is one without limits (spec 7.9.1). With no document
-/// settings, a limit that says something is kept, and the file has limits.
+/// `edit-limits/rust-edit-limits-kept.jzm`: the document's settings allow no more than sally's limit, so it narrows
+/// nothing for now, and it is written all the same (spec 7.9.1). In each library's file it holds when an update lets the
+/// document allow more again (TASKS H-60).
 #[test]
-fn limits_are_written_only_when_they_narrow() {
+fn a_limit_that_narrows_nothing_for_now_is_kept() {
+    let folder = Folder::new();
+    let path = folder.0.join("limits.jzm");
+    let narrowed = |settings: EditSettings| EditSettings {
+        columns: vec!["ackNote".into()],
+        add: None,
+        delete: None,
+        ..settings
+    };
+    write_limits_with(&path, Some(&narrowed), Vec::new(), |name, grant| Grant {
+        edit: grant.edit.filter(|_| name != "carol"),
+        ..grant
+    })
+    .unwrap();
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::copy(&path, fixture("edit-limits/rust-edit-limits-kept.jzm")).unwrap();
+    }
+    let others = ["js", "dotnet", "rust"].map(|writer| fixture(&format!("edit-limits/{writer}-edit-limits-kept.jzm")));
+    let limits = Json::parse(&std::fs::read_to_string(fixture("edit-limits/edit-limits.json")).unwrap()).unwrap();
+    let kept = limits.get("kept").unwrap();
+    for made in std::iter::once(&path).chain(&others) {
+        let path = folder.0.join("widened.jzm");
+        std::fs::copy(made, &path).unwrap();
+        let features = || {
+            Reader::open_path_with(&path, &OpenOptions::key(access_key("key")))
+                .unwrap()
+                .writer_features()
+                .to_vec()
+        };
+        assert_eq!(features(), ["edit-limits"], "{made:?}");
+        let owner = Reader::open_path_with(&path, &OpenOptions::key(access_key("key"))).unwrap();
+        assert_eq!(owner.package().unwrap().unwrap().get("edit"), kept.get("edit"), "{made:?}");
+        drop(owner);
+        let widened = Package {
+            entry: Some("index.html".into()),
+            edit: Some(EditSettings {
+                key: vec!["ack".into()],
+                columns: ["ward", "ackAction", "ackNote"].map(String::from).into(),
+                add: Some(true),
+                delete: Some(true),
+                ..EditSettings::default()
+            }),
+            ..Package::default()
+        };
+        // An append and an update that change neither, then one that widens the settings.
+        let key = Some(access_key("key"));
+        let row = ["A-4", "W1", "x"].map(text).into_iter().chain([Value::Null, Value::Null]).collect();
+        append(
+            &path,
+            &Append {
+                key: key.clone(),
+                insert: vec![row],
+                ..Append::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(features(), ["edit-limits"], "{made:?}");
+        for package in [None, Some(widened)] {
+            update(
+                &path,
+                &Update {
+                    key: key.clone(),
+                    package,
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(features(), ["edit-limits"], "{made:?}");
+        }
+        let sends = |key: &str, changes: Changes| {
+            let reader = Reader::open_path_with(&path, &OpenOptions::key(access_key(key))).unwrap();
+            write_changes(&reader, &changes, None, None)
+        };
+        let delete = || Changes {
+            delete: vec![acks(&[("ack", "A-2")])],
+            ..Changes::default()
+        };
+        let note = Changes {
+            update: vec![acks(&[("ack", "A-1"), ("ackNote", "x")])],
+            ..Changes::default()
+        };
+        assert!(sends("sally", note).is_ok(), "{made:?}");
+        assert!(sends("bob", delete()).is_ok() && sends("carol", delete()).is_ok(), "{made:?}");
+        match sends("sally", delete()) {
+            Err(Error::Validation(message)) => assert_eq!(message, "This key can't delete rows", "{made:?}"),
+            other => panic!("{made:?}: {other:?}"),
+        }
+    }
+}
+
+/// Limits that can never narrow anything are not written: the file is one without limits. One that can is, whatever
+/// the document allows (spec 7.9.1).
+#[test]
+fn limits_are_written_only_when_they_can_narrow() {
     let folder = Folder::new();
     let path = folder.0.join("limits.jzm");
     let features = |path: &Path| {
@@ -1230,9 +1324,35 @@ fn limits_are_written_only_when_they_narrow() {
             .writer_features()
             .to_vec()
     };
+    // Each would narrow settings that allow more, so it is written: every column the document allows, named; and no
+    // adding or no deleting, where the document allows neither.
+    let neither = |settings: EditSettings| EditSettings {
+        add: None,
+        delete: None,
+        ..settings
+    };
+    for limit in [
+        limit_of_columns(&["ward", "ackAction", "ackNote"]),
+        EditLimit {
+            add: Some(false),
+            ..EditLimit::default()
+        },
+        EditLimit {
+            delete: Some(false),
+            ..EditLimit::default()
+        },
+    ] {
+        write_limits_with(&path, Some(&neither), Vec::new(), |_, grant| Grant {
+            edit: Some(limit.clone()),
+            ..grant
+        })
+        .unwrap();
+        assert_eq!(features(&path), ["edit-limits"], "{limit:?}");
+    }
     let wide = EditLimit {
         add: Some(true),
-        ..limit_of_columns(&["ward", "ackAction", "ackNote"])
+        delete: Some(true),
+        columns: None,
     };
     write_limits(&path, true, Vec::new(), |_, grant| Grant {
         edit: Some(wide.clone()),
