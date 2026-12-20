@@ -410,7 +410,7 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
 - **Text orders** (spec 6.7): a key of `sorted_by` may be `{"column": "name", "nocase": True, "natural": True}`,
   a string column sorted ignoring case and accents, with the numbers inside it by value, or either. `Reader.sort`
   reads such an order back (`Reader.sorted_by` keeps its plain leading keys); appends and updates keep it.
-- **Tables of other packages** (in the next release): `jazmin.write("people.jzm", rows=frame)` writes a pandas
+- **Tables of other packages** (since 0.5.0): `jazmin.write("people.jzm", rows=frame)` writes a pandas
   `DataFrame`, a pyarrow `Table`, `RecordBatch` or `RecordBatchReader`, or a polars `DataFrame`, with the table's own
   columns, or those you give. `Writer.write_rows`, `append` and `update` take one in place of rows too. Needs pyarrow 14 or later.
   Section 27.7 of the [user guide](https://github.com/SmithSoft-Studios/JAZMIN/blob/main/docs/USER-GUIDE.md#27-python-guide)
@@ -480,31 +480,31 @@ done = jazmin.update(
   added or changed is masked, or not, by the mask's `rows`. Set the masked column itself: the columns made from it
   (`<column>_shown`, `<column>_unmasked`) are refused in `set`. A column masked in some rows only cannot be one of the
   `key_columns`.
-- `add_files=` and `remove_files=` (after 0.4.0) change the stored files, `add_shapes=` and `remove_shapes=` the saved
+- `add_files=` and `remove_files=` (since 0.5.0) change the stored files, `add_shapes=` and `remove_shapes=` the saved
   shapes, as `write` takes them in `files` and `shapes`: one whose path or name is there already is replaced whole.
   `package=` is the document's settings, in place of all the file has; a file they name cannot be removed. Wrong paths,
   names and settings are refused before the new version is written.
 - Settings that allow no more than a key's limit does (`edit`, spec 7.9.1) leave a shared file without that limit. If
   you allow more again later, grant the key again with its limit.
-- `indexes={"name": ["sorted", "trigram"], "note": None}` (after 0.4.0) gives the indexes a column has afterwards; columns
+- `indexes={"name": ["sorted", "trigram"], "note": None}` (since 0.5.0) gives the indexes a column has afterwards; columns
   not named keep theirs. The first column of the sort order gets no sorted index: the order finds its values.
-- `columns=[...]` (after 0.4.0) gives lists and objects new fields at the end of their objects, as `append` takes them.
+- `columns=[...]` (since 0.5.0) gives lists and objects new fields at the end of their objects, as `append` takes them.
   The rows already there have null in them.
-- `sorted_by=[...]` (after 0.4.0) puts every row in a new order, as `write` takes it (`[]` for none). Rows equal in it
+- `sorted_by=[...]` (since 0.5.0) puts every row in a new order, as `write` takes it (`[]` for none). Rows equal in it
   keep the order they had. Up to 25,000 rows, or about 32 MB of them, are sorted in memory; more go through temporary
   files in the system's temp folder, each encrypted with a key made for it and never kept. The old first sort column
   gets a sorted index, unless `indexes` names it.
 - `add_tables=[{"name": "visits", "columns": [...], "rows": visits}]`, `remove_tables=["old"]` and
-  `rename_tables={"tx": "transactions"}` (after 0.4.0) change the file's tables, and `links=[...]` the links between
+  `rename_tables={"tx": "transactions"}` (since 0.5.0) change the file's tables, and `links=[...]` the links between
   them. `rows` is any iterable, or a pandas or Arrow table, read while the table is written, so the rows need not all
   be in memory. Saved shapes, links and the document's settings follow a new name, and a table they read is not removed.
-- `compact_indexes=True` (after 0.4.0), also in `jazmin.write`, makes the sorted indexes much smaller on whole numbers,
+- `compact_indexes=True` (since 0.5.0), also in `jazmin.write`, makes the sorted indexes much smaller on whole numbers,
   dates and texts that start alike. JAZMIN 1.2 and later read them; older readers refuse the file. An update and an
   append keep them as the file has them. Python 0.4.0 and older can fail to look up text in such a file.
-- `progress=report` (after 0.4.0) calls `report` with `{"stage": "write", "done": 200000, "total": 1000000}` as the update
+- `progress=report` (since 0.5.0) calls `report` with `{"stage": "write", "done": 200000, "total": 1000000}` as the update
   goes; the stages are `sort`, `write` and `indexes`. An exception it raises stops the update, and so does Ctrl+C: the
   file is then as it was.
-- `locks=[{"id": "contracts", "password": "a new passphrase"}]` (after 0.4.0) adds a lock or changes one, and
+- `locks=[{"id": "contracts", "password": "a new passphrase"}]` (since 0.5.0) adds a lock or changes one, and
   `remove_locks=["pay"]` removes one: its files stay, unlocked. The old password does not open the new version, but still
   opens copies of the old one. `"online": True` goes on with the unlock token the lock has. A lock that a masked column
   is under cannot be removed.
