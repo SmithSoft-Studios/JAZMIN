@@ -454,6 +454,10 @@ def update(
     indexes: Optional[dict[str, Union[str, Iterable[str], None]]] = None,
     columns: Optional[Iterable[_Column]] = None,
     sorted_by: Optional[Iterable[Union[str, dict[str, Any]]]] = None,
+    add_tables: Optional[Iterable[dict[str, Any]]] = None,
+    remove_tables: Optional[Iterable[str]] = None,
+    rename_tables: Optional[dict[str, str]] = None,
+    links: Optional[Iterable[dict[str, Any]]] = None,
 ) -> _UpdateResult:
     """Changes the rows and metadata of a file and writes it again in its place (spec 11.1), and gives what was
     done: `row_count`, `inserted`, `updated` and `deleted` of its first table, and with `tables` a dict of the
@@ -484,7 +488,16 @@ def update(
     `indexes` is a dict of the indexes a column has afterwards: `'sorted'`, `'trigram'`, a list of both, or None for
     none; columns not named keep theirs. `columns` gives lists and objects new fields (spec 5.4), as `append` takes
     them. `sorted_by` puts the rows in a new order, as `write` takes it, with `[]` for none: a large table is sorted
-    through temporary files, encrypted. Not yet: changes to locks, masks or tables."""
+    through temporary files, encrypted.
+
+    `add_tables` are new tables, each a dict as `write` takes them in `tables`, with its `rows`: any iterable, read
+    as the table is written, so that the rows need not all be in memory. With `sorted_by` they may come in any order.
+    `remove_tables` are the names of tables to leave out, and `rename_tables` a dict of new names by the name a table
+    has (`''` for a file's single unnamed table). `tables` names them as they are now, and the result by their names
+    afterwards. Saved shapes, links and the document's settings follow a new name, and a table they read is not
+    removed. `links` are the links between the tables, as `write` takes them, in place of the file's (`[]` for none).
+
+    Not yet: changes to locks or masks."""
 
 class _PublisherIdentity(TypedDict):
     name: Optional[str]

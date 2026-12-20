@@ -315,6 +315,11 @@ with tempfile.TemporaryDirectory() as folder:
     jazmin.update(Path(folder) / "payments.jzm", sorted_by=[{"column": "name", "nocase": True}])
     with jazmin.open(Path(folder) / "payments.jzm") as updated:
         print("   in the new order:", [row["name"] for row in updated])
+    # It adds, renames and removes tables too. The new table's rows may come from any iterable, in any order.
+    jazmin.update(Path(folder) / "payments.jzm", rename_tables={"": "payments"}, add_tables=[
+        {"name": "towns", "columns": [{"name": "town", "type": "string"}], "sorted_by": ["town"], "rows": ((town,) for town in ["Paarl", "Knysna"])}])
+    with jazmin.open(Path(folder) / "payments.jzm", table="towns") as towns:
+        print("   its tables:", towns.tables, "and the towns:", [row["town"] for row in towns])
     # An update also changes what a document is made of: its stored files, its settings (all of them) and its saved shapes.
     jazmin.update(Path(folder) / "report.jzm",
                   add_files=[{"path": "index.html", "content": "<h1>Payments, March</h1>"}], remove_files=["img/dot.svg"],

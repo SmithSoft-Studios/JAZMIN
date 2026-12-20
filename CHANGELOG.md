@@ -11,6 +11,11 @@ its releases are under "Python package" headings.
   take one in place of rows. Also pyarrow's `RecordBatch` and `RecordBatchReader`, and polars. Needs pyarrow
   (`pip install jazmin[arrow]`). Measured with 200,000 rows of seven columns: a DataFrame in 307 to 384 ms, where
   `frame.to_dict("records")` and its rows took 903 to 966 ms and 48 MB more memory.
+- **An update from Python or the Rust core adds, removes and renames tables** (TASKS H-48): `jazmin.update(...,
+  add_tables=[...], remove_tables=[...], rename_tables={...}, links=[...])`, as the JavaScript library's `update` does.
+  The rows of a new table are read while it is written, so they need not all be in memory. Saved shapes, links, masked
+  columns and the document's settings follow a new name, and a table they read is not removed. New test file
+  `updates/rust-updated-tables-access.jzm`, which JavaScript compares with its own update and .NET reads.
 - **An update from Python or the Rust core gives a table a new sort order** (TASKS H-48): `jazmin.update(...,
   sorted_by=[...])`, as the JavaScript library's `update` does. A table too large to sort in memory goes through
   encrypted temporary files, with the same small amount of memory whatever its size. An update that sets a sort column

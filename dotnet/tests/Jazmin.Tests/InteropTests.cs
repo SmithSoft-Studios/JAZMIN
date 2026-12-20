@@ -1590,6 +1590,23 @@ public class InteropTests
     [Fact]
     public void ReadsNestedColumnsGrownByTheRustCore() => AssertNestedGrown(File.ReadAllBytes(Path.Combine(Dir, "rust-nested-grown.jzm")));
 
+    /// <summary>js-tables-access.jzm with a table renamed and one added by the Rust core's update, as each key sees it.</summary>
+    [Fact]
+    public void ReadsTheTablesTheRustCoreAddedAndRenamed()
+    {
+        var file = Path.Combine(Dir, "updates", "rust-updated-tables-access.jzm");
+        JazminReader Table(string table) => JazminReader.Open(file, new JazminReadOptions { Key = JazminKey.Parse((string)Keys["key"]!), Table = table });
+        using var owner = Table("visits");
+        owner.Verify();
+        Assert.Equal(["people", "lands", "visits"], owner.Tables);
+        Assert.Equal(60, owner.RowCount);
+        Assert.Equal("land", Assert.Single(owner.Links).Name);
+        using var lands = Table("lands");
+        Assert.Equal(5, lands.RowCount);
+        using var bob = JazminReader.Open(file, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys["bob"]!), Table = "visits" });
+        Assert.Equal(12, bob.RowCount); // one country of the five
+    }
+
     /// <summary>js-plain.jzm put in an order that ignores case and reads numbers by the Rust core's update.</summary>
     [Fact]
     public void ReadsTheOrderTheRustCoreGave()

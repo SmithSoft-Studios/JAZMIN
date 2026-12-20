@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jazmin::{
-    append, update, Access, AccessState, AddFile, Append, Column, EditSettings, Error, FileContent, FileLock, Grant, Granted, Json, LockKind, Mask, MaskShow,
-    OpenOptions, Package, Page, Query, Reader, SaveShape, SortKey, StoreFile, TableChanges, Type, Update, Updated, Updating, Value, WriteOptions, WriteTable,
-    Writer,
+    append, update, update_with, Access, AccessState, AddFile, Append, Column, ColumnGroup, EditSettings, Error, FileContent, FileLock, Grant, Granted, Index,
+    Json, Link, LinkSide, LockKind, Mask, MaskShow, OpenOptions, Package, Page, Query, Reader, SaveShape, SortKey, StoreFile, TableChanges, Type, Update,
+    Updated, Updating, Value, WriteOptions, WriteTable, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -2737,4 +2737,669 @@ fn locks_and_masks_stay_apart() {
     bob.unlock("phones", Some("open the phones"), None).unwrap();
     assert_eq!(first("phones"), [Value::Int(1), text("phones 1"), text("secret"), Value::Null]);
     assert_eq!(bob.read_file("phones.txt").unwrap(), b"the same bytes");
+}
+
+// Tables added, removed and renamed (spec 11.1).
+
+fn rename(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs.iter().map(|(from, to)| ((*from).to_owned(), (*to).to_owned())).collect()
+}
+
+fn link(name: &str, from: (&str, &str), to: (&str, &str)) -> Link {
+    let side = |(table, column): (&str, &str)| LinkSide {
+        table: table.into(),
+        columns: vec![column.into()],
+    };
+    Link {
+        name: name.into(),
+        from: side(from),
+        to: side(to),
+    }
+}
+
+fn table_names(path: &Path, options: &OpenOptions) -> Vec<String> {
+    let reader = Reader::open_path_with(path, options).unwrap();
+    reader.verify().unwrap();
+    reader.tables().into_iter().map(str::to_owned).collect()
+}
+
+/// `spec/fixtures/updates/rust-updated-tables-access.jzm`: `js-tables-access.jzm`, shared with access keys, with a table
+/// renamed and one added, put in an order that its rows do not come in, with a link and a saved shape over both. Each
+/// key sees of the new table the partitions it was granted already. The JavaScript library makes the same update in its
+/// tests and compares every key's view; .NET reads it. `JAZMIN_WRITE_FIXTURES=1` writes it again.
+#[test]
+fn a_table_added_to_a_shared_file_is_seen_by_the_grants_it_has() {
+    let folder = Folder::new();
+    let path = folder.copy("js-tables-access.jzm");
+    let keys = ["key", "bob", "sally", "erin"];
+    let before = keys.map(|key| view(&open_as(&path, key, None).unwrap()));
+    let visits = WriteTable {
+        name: "visits".into(),
+        columns: vec![column("country", Type::String), column("day", Type::Int), column("note", Type::String)],
+        indexes: vec![Index {
+            column: "day".into(),
+            kind: "sorted".into(),
+        }],
+        sort: vec![SortKey::new("note").nocase().natural()],
+        partition_by: Some("country".into()),
+        ..WriteTable::default()
+    };
+    let countries = ["ZA", "NA", "BW", "ZW", "Côte d’Ivoire"];
+    let shape = Json::parse(r#"{"$rows": {"country": "country", "visits": {"$from": "visits", "$on": {"country": "country"}, "$rows": "note"}}}"#).unwrap();
+    let changes = Update {
+        add_tables: vec![visits],
+        rename_tables: rename(&[("countries", "lands")]),
+        links: Some(vec![link("land", ("visits", "country"), ("lands", "country"))]),
+        add_shapes: vec![SaveShape {
+            table: Some("lands".into()),
+            ..SaveShape::new("Visits", shape)
+        }],
+        ..Update::default()
+    };
+    let mut asked = Vec::new();
+    let done = update_with(&path, &owned(changes), &mut |table, add| {
+        asked.push(table);
+        (0..60i64).try_for_each(|n| {
+            let country = countries[(n % 5) as usize];
+            let note = if n % 2 == 0 { format!("Note {}", 60 - n) } else { format!("note {}", 60 - n) };
+            add(vec![Value::String(country.into()), Value::Int(n), Value::String(note)])
+        })
+    })
+    .unwrap();
+    assert_eq!(asked, [0]);
+    assert_eq!(done.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["people", "lands", "visits"]);
+    assert_eq!(
+        done[2].1,
+        Updated {
+            row_count: 60,
+            inserted: 60,
+            updated: 0,
+            deleted: 0
+        }
+    );
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::copy(&path, fixture("updates/rust-updated-tables-access.jzm")).unwrap();
+    }
+    for (key, before) in keys.iter().zip(before) {
+        let reader = open_as(&path, key, None).unwrap();
+        let after = view(&reader);
+        // The tables there were: what the key saw, under the new name.
+        assert_eq!((&after[0].2, &after[1].2), (&before[0].2, &before[1].2), "{key}");
+        assert_eq!(after[1].0, "lands");
+        // The table added: the countries the key sees in the others, in order.
+        let lands: Vec<&str> = after[1].2.iter().map(|row| text(&row[0])).collect();
+        let visits = &after[2].2;
+        assert_eq!(visits.len(), 12 * lands.len(), "{key}");
+        assert!(visits.iter().all(|row| lands.contains(&text(&row[0]))), "{key}");
+        let order: Vec<i64> = visits.iter().map(|row| 60 - int(&row[1])).collect();
+        assert!(order.is_sorted(), "{key}: {order:?}");
+        assert_eq!(reader.links(), [link("land", ("visits", "country"), ("lands", "country"))]);
+    }
+}
+
+/// What reads a table follows its new name: a shape, the document's edits and pages, and links. And a table that one of
+/// them reads is not removed: the error names what reads it, and the file stays as it was.
+#[test]
+fn what_reads_a_table_follows_its_name() {
+    let folder = Folder::new();
+    let path = folder.0.join("document.jzm");
+    let table = |name: &str| WriteTable {
+        name: name.into(),
+        columns: vec![column("id", Type::Int), column("of", Type::Int)],
+        ..WriteTable::default()
+    };
+    let lines = Json::parse(r#"{"$rows": {"id": "id", "lines": {"$from": "tx", "$on": {"of": "id"}, "$rows": "id"}}}"#).unwrap();
+    let edit = |table: Option<&str>| EditSettings {
+        table: table.map(str::to_owned),
+        key: vec!["id".into()],
+        columns: vec!["of".into()],
+        ..EditSettings::default()
+    };
+    let page = |path: &str, table: &str| Page {
+        path: path.into(),
+        title: path.into(),
+        table: Some(table.into()),
+        ..Page::default()
+    };
+    let write = || {
+        let options = WriteOptions {
+            package: Some(Package {
+                entry: Some("index.html".into()),
+                pages: vec![page("index.html", "clients"), page("lines.html", "tx")],
+                edit: Some(edit(None)),
+                ..Package::default()
+            }),
+            shapes: vec![
+                SaveShape::new("Ids", Json::parse(r#"{"$rows": "id"}"#).unwrap()),
+                SaveShape {
+                    table: Some("clients".into()),
+                    ..SaveShape::new("Lines", lines.clone())
+                },
+            ],
+            links: Some(vec![link("client", ("tx", "of"), ("clients", "id"))]),
+            ..WriteOptions::default()
+        };
+        let mut writer = Writer::with_tables(
+            std::fs::File::create(&path).unwrap(),
+            vec![table("clients"), table("tx"), table("notes")],
+            &options,
+        )
+        .unwrap();
+        for path in ["index.html", "lines.html"] {
+            writer
+                .add_file(
+                    &StoreFile {
+                        path: path.into(),
+                        ..StoreFile::default()
+                    },
+                    b"<p>x",
+                )
+                .unwrap();
+        }
+        writer.write_row(vec![Value::Int(1), Value::Null]).unwrap();
+        writer.start_table("tx").unwrap();
+        writer.write_row(vec![Value::Int(7), Value::Int(1)]).unwrap();
+        writer.start_table("notes").unwrap();
+        writer.finish().unwrap();
+    };
+    write();
+    let names = rename(&[("clients", "people"), ("tx", "lines")]);
+    update(
+        &path,
+        &Update {
+            rename_tables: names.clone(),
+            ..Update::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(table_names(&path, &OpenOptions::default()), ["people", "lines", "notes"]);
+    let reader = Reader::open_path(&path).unwrap();
+    let settings = reader.package().unwrap().unwrap().to_string();
+    assert!(
+        settings.contains(r#""table":"people""#) && settings.contains(r#""table":"lines""#) && !settings.contains("clients"),
+        "{settings}"
+    );
+    let shapes = reader.shapes().unwrap();
+    // They read the first table, which a file does not name again.
+    assert!(shapes.iter().all(|shape| shape.table.is_none()), "{shapes:?}");
+    assert!(shapes.iter().any(|shape| shape.shape.to_string().contains(r#""$from":"lines""#)), "{shapes:?}");
+    assert_eq!(reader.links(), [link("client", ("lines", "of"), ("people", "id"))]);
+    assert!(reader.check_links(5).unwrap().iter().all(|link| link.missing == 0 && link.rows == 1));
+    drop(reader);
+
+    // Settings given name tables by either name, and two tables may change names.
+    write();
+    let package = Package {
+        entry: Some("index.html".into()),
+        edit: Some(edit(Some("people"))),
+        ..Package::default()
+    };
+    update(
+        &path,
+        &Update {
+            rename_tables: names,
+            package: Some(package),
+            ..Update::default()
+        },
+    )
+    .unwrap();
+    assert!(Reader::open_path(&path)
+        .unwrap()
+        .package()
+        .unwrap()
+        .unwrap()
+        .to_string()
+        .contains(r#""table":"people""#));
+    write();
+    update(
+        &path,
+        &Update {
+            rename_tables: rename(&[("clients", "tx"), ("tx", "clients")]),
+            ..Update::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(Reader::open_path(&path).unwrap().links(), [link("client", ("clients", "of"), ("tx", "id"))]);
+
+    write();
+    let bytes = std::fs::read(&path).unwrap();
+    let remove = |name: &str| Update {
+        remove_tables: vec![name.into()],
+        ..Update::default()
+    };
+    let bare = || {
+        Some(Package {
+            entry: Some("index.html".into()),
+            ..Package::default()
+        })
+    };
+    let shapes = || vec!["Ids".to_owned(), "Lines".to_owned()];
+    for (changes, why) in [
+        (remove("clients"), "The document's edits change table 'clients', which is being removed"),
+        (remove("tx"), "table 'tx' is being removed: change the page first"),
+        (
+            Update {
+                package: bare(),
+                ..remove("clients")
+            },
+            "Saved shape 'Ids' reads table 'clients', which is being removed",
+        ),
+        (
+            Update {
+                package: bare(),
+                ..remove("tx")
+            },
+            "Saved shape 'Lines' reads table 'tx', which is being removed",
+        ),
+        (
+            Update {
+                package: bare(),
+                remove_shapes: shapes(),
+                ..remove("tx")
+            },
+            "Link 'client' uses table 'tx', which is being removed",
+        ),
+        (
+            Update {
+                package: Some(Package {
+                    pages: vec![page("index.html", "tx")],
+                    ..Package::default()
+                }),
+                ..remove("tx")
+            },
+            "table 'tx' is not a table of the file",
+        ),
+        (remove("nope"), "remove_tables: the file has no table 'nope'"),
+        (
+            Update {
+                rename_tables: rename(&[("nope", "x")]),
+                ..Update::default()
+            },
+            "rename_tables: the file has no table 'nope'",
+        ),
+        (
+            Update {
+                rename_tables: rename(&[("notes", "")]),
+                ..Update::default()
+            },
+            "'notes' needs a non-empty new name",
+        ),
+        (
+            Update {
+                rename_tables: rename(&[("notes", "a"), ("notes", "b")]),
+                ..Update::default()
+            },
+            "'notes' is given two names",
+        ),
+        (
+            Update {
+                rename_tables: rename(&[("notes", "tx")]),
+                ..Update::default()
+            },
+            "Table 'tx' would be in the file twice",
+        ),
+        (
+            Update {
+                rename_tables: rename(&[("notes", "x")]),
+                ..remove("notes")
+            },
+            "table 'notes' is being removed",
+        ),
+        (
+            Update {
+                add_tables: vec![table("notes")],
+                ..Update::default()
+            },
+            "Table 'notes' would be in the file twice",
+        ),
+        (
+            Update {
+                add_tables: vec![table("")],
+                ..Update::default()
+            },
+            "each table needs a name",
+        ),
+        (
+            Update {
+                add_tables: vec![WriteTable {
+                    partition_by: Some("id".into()),
+                    ..table("p")
+                }],
+                ..Update::default()
+            },
+            "partition",
+        ),
+        (
+            Update {
+                links: Some(vec![link("x", ("notes", "nope"), ("tx", "id"))]),
+                ..Update::default()
+            },
+            "has no column 'nope'",
+        ),
+        (
+            Update {
+                remove_tables: vec!["clients".into(), "tx".into(), "notes".into()],
+                ..Update::default()
+            },
+            "A file needs at least one table",
+        ),
+        (
+            Update {
+                remove_tables: vec!["notes".into()],
+                ..first("notes", TableChanges::default())
+            },
+            "Table 'notes' is being removed: its rows can't change too",
+        ),
+    ] {
+        match update(&path, &changes) {
+            Err(Error::Validation(message)) => assert!(message.contains(why), "{why}: {message}"),
+            other => panic!("{why}: {other:?}"),
+        }
+        assert!(std::fs::read(&path).unwrap() == bytes, "{why}");
+    }
+    assert_eq!(folder.names(), ["document.jzm"]);
+    update(
+        &path,
+        &Update {
+            package: bare(),
+            remove_shapes: shapes(),
+            links: Some(Vec::new()),
+            ..remove("clients")
+        },
+    )
+    .unwrap();
+    assert_eq!(table_names(&path, &OpenOptions::default()), ["tx", "notes"]);
+    let reader = Reader::open_path(&path).unwrap();
+    assert!(reader.links().is_empty() && reader.metadata().get("jazmin.links").is_none());
+    assert_eq!(rows(&path, "tx", &OpenOptions::default()), [[Value::Int(7), Value::Int(1)]]);
+}
+
+/// A file's single unnamed table is named before another joins it; and a file may change all its tables.
+#[test]
+fn a_table_with_no_name_gets_one() {
+    let folder = Folder::new();
+    let path = folder.copy("js-plain.jzm");
+    let added = || WriteTable {
+        name: "added".into(),
+        columns: vec![column("n", Type::Int)],
+        sorted_by: vec!["n".into()],
+        ..WriteTable::default()
+    };
+    let before = rows(&path, "", &OpenOptions::default());
+    match update(
+        &path,
+        &Update {
+            add_tables: vec![added()],
+            ..Update::default()
+        },
+    ) {
+        Err(Error::Validation(message)) => assert!(message.contains("name it first"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    let changes = Update {
+        add_tables: vec![added()],
+        rename_tables: rename(&[("", "people")]),
+        ..first(
+            "",
+            TableChanges {
+                delete: Json::parse(r#"{"id": 0}"#),
+                ..TableChanges::default()
+            },
+        )
+    };
+    let numbers = [3i64, 1, 2];
+    let done = update_with(&path, &changes, &mut |_, add| numbers.iter().try_for_each(|n| add(vec![Value::Int(*n)]))).unwrap();
+    assert_eq!((done[0].0.as_str(), done[0].1.deleted, done[1].1.row_count), ("people", 1, 3));
+    assert_eq!(rows(&path, "people", &OpenOptions::default()), before[1..]);
+    let sorted: Vec<i64> = rows(&path, "added", &OpenOptions::default()).iter().map(|row| int(&row[0])).collect();
+    assert_eq!(sorted, [1, 2, 3]);
+
+    // Rows that do not fit, and an error from the caller, leave the file as it was.
+    let bytes = std::fs::read(&path).unwrap();
+    let more = |name: &str| Update {
+        add_tables: vec![WriteTable { name: name.into(), ..added() }],
+        ..Update::default()
+    };
+    for (row, why) in [
+        (vec![], "a row has 0 values and the table 1 columns"),
+        (vec![Value::String("x".into())], "add_tables: 'more'"),
+    ] {
+        match update_with(&path, &more("more"), &mut |_, add| add(row.clone())) {
+            Err(Error::Validation(message)) => assert!(message.contains(why), "{message}"),
+            other => panic!("{why}: {other:?}"),
+        }
+    }
+    assert!(update_with(&path, &more("more"), &mut |_, _| Err(Error::Validation("stop".into()))).is_err());
+    assert!(std::fs::read(&path).unwrap() == bytes);
+    assert_eq!(folder.names(), ["js-plain.jzm"]);
+
+    // Every table removed, and one in their place: it is the first.
+    let all = Update {
+        remove_tables: vec!["people".into(), "added".into()],
+        ..more("only")
+    };
+    update_with(&path, &all, &mut |_, add| add(vec![Value::Int(5)])).unwrap();
+    assert_eq!(table_names(&path, &OpenOptions::default()), ["only"]);
+    assert_eq!(rows(&path, "only", &OpenOptions::default()), [[Value::Int(5)]]);
+}
+
+/// A table with a masked column (spec 7.6.8) stays masked when the table before it goes and it is renamed, and a masked
+/// column of a table that goes is gone with it. A grant of a column group the file no longer has is refused, as the
+/// JavaScript library does.
+#[test]
+fn masks_stay_with_their_table() {
+    let folder = Folder::new();
+    let path = folder.0.join("masks.jzm");
+    let access_key = test_key("bob");
+    let table = |name: &str| WriteTable {
+        name: name.into(),
+        columns: vec![column("id", Type::Int), column("name", Type::String)],
+        ..WriteTable::default()
+    };
+    let write = || {
+        let options = WriteOptions {
+            key: Some(test_key("key")),
+            locks: vec![FileLock {
+                password: Some("open the pay".into()),
+                iterations: 1000,
+                ..FileLock::new("pay")
+            }],
+            access: Some(Access {
+                grants: vec![Grant {
+                    columns: named(&["*"]),
+                    key: access_key.clone(),
+                    ..Grant::default()
+                }],
+                ..Access::default()
+            }),
+            ..WriteOptions::default()
+        };
+        let masked = WriteTable {
+            masks: vec![Mask {
+                show: MaskShow::Last(2),
+                ..Mask::new("name", "pay")
+            }],
+            ..table("staff")
+        };
+        let mut writer = Writer::with_tables(std::fs::File::create(&path).unwrap(), vec![table("first"), masked], &options).unwrap();
+        writer.write_row(vec![Value::Int(1), Value::String("open".into())]).unwrap();
+        writer.start_table("staff").unwrap();
+        writer.write_row(vec![Value::Int(2), Value::String("hidden name".into())]).unwrap();
+        writer.finish().unwrap();
+    };
+    write();
+    let before = view(&open_as(&path, "bob", None).unwrap()).remove(1);
+    assert!(!format!("{before:?}").contains("hidden name"));
+    let gone = |name: &str| {
+        owned(Update {
+            remove_tables: vec![name.into()],
+            ..Update::default()
+        })
+    };
+    update(
+        &path,
+        &Update {
+            rename_tables: rename(&[("staff", "team")]),
+            ..gone("first")
+        },
+    )
+    .unwrap();
+    let after = view(&open_as(&path, "bob", None).unwrap());
+    assert_eq!(after, [("team".to_owned(), before.1, before.2)]);
+    // Once more: the mask is found at its new place.
+    update(&path, &owned(Update::default())).unwrap();
+    assert_eq!(view(&open_as(&path, "bob", None).unwrap()), after);
+
+    write();
+    update(&path, &gone("staff")).unwrap();
+    assert_eq!(
+        view(&open_as(&path, "bob", None).unwrap())[0].2,
+        [[Value::Int(1), Value::String("open".into())]]
+    );
+    let masked = WriteTable {
+        masks: vec![Mask {
+            show: MaskShow::Last(2),
+            ..Mask::new("name", "pay")
+        }],
+        ..table("new")
+    };
+    match update(
+        &path,
+        &owned(Update {
+            add_tables: vec![masked],
+            ..Update::default()
+        }),
+    ) {
+        Err(Error::Unsupported(message)) => assert!(message.contains("gives no column a mask"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A key keeps no group of a table that is gone: the update is refused until the key is granted again, or revoked.
+#[test]
+fn a_grant_of_a_removed_tables_group_is_refused() {
+    let folder = Folder::new();
+    let path = folder.0.join("groups.jzm");
+    let bob = test_key("bob");
+    let table = |name: &str| WriteTable {
+        name: name.into(),
+        columns: vec![column("id", Type::Int), column("pay", Type::Int)],
+        ..WriteTable::default()
+    };
+    let grouped = WriteTable {
+        column_groups: vec![ColumnGroup {
+            name: "money".into(),
+            columns: vec!["pay".into()],
+        }],
+        ..table("pays")
+    };
+    let options = WriteOptions {
+        key: Some(test_key("key")),
+        access: Some(Access {
+            grants: vec![Grant {
+                columns: named(&["*", "money"]),
+                key: bob.clone(),
+                ..Grant::default()
+            }],
+            ..Access::default()
+        }),
+        ..WriteOptions::default()
+    };
+    let mut writer = Writer::with_tables(std::fs::File::create(&path).unwrap(), vec![table("people"), grouped], &options).unwrap();
+    writer.start_table("pays").unwrap();
+    writer.finish().unwrap();
+    let remove = |grants: Vec<Grant>| {
+        owned(Update {
+            remove_tables: vec!["pays".into()],
+            grants,
+            ..Update::default()
+        })
+    };
+    match update(&path, &remove(Vec::new())) {
+        Err(Error::Validation(message)) => assert!(message.contains("unknown column group 'money'"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    update(
+        &path,
+        &remove(vec![Grant {
+            columns: named(&["*"]),
+            key: bob.clone(),
+            ..Grant::default()
+        }]),
+    )
+    .unwrap();
+    assert_eq!(view(&open_as(&path, "bob", None).unwrap()).len(), 1);
+}
+
+/// A limit granted as the table it is for gets a new name is checked against that table, and a limit a key has stays.
+/// Links given in the metadata itself are written as they are given.
+#[test]
+fn a_limit_is_checked_against_the_renamed_table() {
+    let folder = Folder::new();
+    let path = folder.0.join("limits.jzm");
+    let table = |name: &str, groups: Vec<ColumnGroup>| WriteTable {
+        name: name.into(),
+        columns: vec![column("id", Type::Int), column("pay", Type::Int)],
+        column_groups: groups,
+        ..WriteTable::default()
+    };
+    let money = ColumnGroup {
+        name: "money".into(),
+        columns: vec!["pay".into()],
+    };
+    // It sees the group of the column it may set, and not the columns of no group.
+    let granted = |key: &str| Grant {
+        key: test_key(key),
+        columns: named(&["money"]),
+        edit: Some(jazmin::EditLimit {
+            columns: Some(vec!["pay".into()]),
+            add: Some(false),
+            ..jazmin::EditLimit::default()
+        }),
+        ..Grant::default()
+    };
+    let edit = EditSettings {
+        table: Some("pays".into()),
+        key: vec!["id".into()],
+        columns: vec!["pay".into()],
+        add: Some(true),
+        ..EditSettings::default()
+    };
+    let options = WriteOptions {
+        key: Some(test_key("key")),
+        access: Some(Access {
+            grants: vec![granted("bob")],
+            ..Access::default()
+        }),
+        package: Some(Package {
+            edit: Some(edit),
+            ..Package::default()
+        }),
+        links: Some(vec![link("pay", ("pays", "id"), ("people", "id"))]),
+        ..WriteOptions::default()
+    };
+    let mut writer = Writer::with_tables(
+        std::fs::File::create(&path).unwrap(),
+        vec![table("people", Vec::new()), table("pays", vec![money])],
+        &options,
+    )
+    .unwrap();
+    writer.start_table("pays").unwrap();
+    writer.finish().unwrap();
+    let given = link("given", ("salaries", "id"), ("people", "id"));
+    let metadata = Json::Object(vec![("jazmin.links".into(), Link::list_json(std::slice::from_ref(&given)))]);
+    update(
+        &path,
+        &owned(Update {
+            rename_tables: rename(&[("pays", "salaries")]),
+            grants: vec![granted("sally")],
+            metadata: Some(metadata),
+            ..Update::default()
+        }),
+    )
+    .unwrap();
+    let owner = open_as(&path, "key", None).unwrap();
+    assert!(owner.writer_features().iter().any(|feature| feature == "edit-limits"));
+    assert!(owner.package().unwrap().unwrap().to_string().contains(r#""table":"salaries""#));
+    assert_eq!(owner.links(), [given]);
 }

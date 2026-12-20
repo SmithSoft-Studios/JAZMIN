@@ -5,7 +5,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::BufWriter;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -2505,13 +2505,7 @@ impl Writer {
                 Some(metadata) if !metadata.is_none() => Some(json_of(metadata, 0).map_err(|why| invalid(format!("The metadata: {why}")))?),
                 _ => None,
             },
-            links: match links {
-                Some(links) if !links.is_none() => {
-                    let json = json_of(links, 0).map_err(|why| invalid(format!("The links: {why}")))?;
-                    Some(core::Link::list_from_json(&json).map_err(raise)?)
-                }
-                _ => None,
-            },
+            links: links.map_or(Ok(None), links_of)?,
             created: None,
             package: package.filter(|given| !given.is_none()).map(package_of).transpose()?,
             shapes: shapes
@@ -2863,6 +2857,79 @@ fn table_changes_of<'py>(py: Python<'py>, values: &Values, columns: &[Column], g
     })
 }
 
+/// A table `update` adds, with where its rows come from.
+struct AddedTable {
+    table: WriteTable,
+    names: Vec<Py<PyString>>,
+    rows: Option<Py<PyAny>>,
+}
+
+impl AddedTable {
+    fn new(py: Python<'_>, given: &Bound<'_, PyAny>) -> PyResult<AddedTable> {
+        let unfit = || PyTypeError::new_err("add_tables: a table is a dict, for example {'name': 'visits', 'columns': [...], 'rows': [...]}");
+        let given = given.cast::<PyDict>().map_err(|_| unfit())?.copy()?;
+        let rows = given.get_item("rows")?.filter(|rows| !rows.is_none());
+        if given.contains("rows")? {
+            given.del_item("rows")?;
+        }
+        let table = table_of(given.as_any()).map_err(|error| prefixed(py, error, "add_tables"))?;
+        if let Some(rows) = &rows {
+            if rows.is_instance_of::<PyDict>() || rows.is_instance_of::<PyString>() || rows.is_instance_of::<PyBytes>() {
+                return Err(PyTypeError::new_err(format!(
+                    "add_tables: '{}': rows are dicts by the columns' names, or tuples, in a list or another iterable",
+                    table.name
+                )));
+            }
+        }
+        Ok(AddedTable {
+            names: table.columns.iter().map(|column| PyString::new(py, &column.name).unbind()).collect(),
+            rows: rows.map(Bound::unbind),
+            table,
+        })
+    }
+
+    /// Gives the rows to `add`, a part of them at a time, while other Python threads run.
+    fn write(&mut self, py: Python<'_>, values: &Values, add: &mut core::AddRow) -> PyResult<()> {
+        const PART: usize = 512;
+        let Some(rows) = self.rows.take() else { return Ok(()) };
+        let rows = rows.into_bound(py);
+        let columns = &self.table.columns;
+        let place = format!("add_tables: '{}'", self.table.name);
+        let placed = |error| prefixed(py, error, &place);
+        if is_table(&rows)? {
+            let source = Source::open(py, &rows, Some(columns)).map_err(placed)?;
+            return source
+                .rows(py, values, columns, |rows| {
+                    for row in rows {
+                        row.and_then(&mut *add).map_err(raise)?;
+                    }
+                    Ok(())
+                })
+                .map_err(placed);
+        }
+        let mut part = Vec::with_capacity(PART);
+        let mut rows = rows.try_iter()?;
+        loop {
+            for row in rows.by_ref().take(PART) {
+                part.push(values.row(py, columns, &self.names, &row?).map_err(placed)?);
+            }
+            if part.is_empty() {
+                return Ok(());
+            }
+            py.detach(|| part.drain(..).try_for_each(&mut *add)).map_err(raise)?;
+        }
+    }
+}
+
+/// Links between tables, as a writer takes them; `None` when none are given.
+fn links_of(links: &Bound<'_, PyAny>) -> PyResult<Option<Vec<core::Link>>> {
+    if links.is_none() {
+        return Ok(None);
+    }
+    let json = json_of(links, 0).map_err(|why| invalid(format!("The links: {why}")))?;
+    core::Link::list_from_json(&json).map(Some).map_err(raise)
+}
+
 /// Changes the rows and metadata of a file and writes it again in its place (spec 11.1), and gives what was done:
 /// `row_count`, `inserted`, `updated` and `deleted` of its first table, and with `tables` a dict of the same for
 /// each table named there.
@@ -2891,9 +2958,18 @@ fn table_changes_of<'py>(py: Python<'py>, values: &Values, columns: &[Column], g
 /// `indexes` is a dict of the indexes a column has afterwards: `'sorted'`, `'trigram'`, a list of both, or None for none;
 /// columns not named keep theirs. `columns` gives lists and objects new fields (spec 5.4), as `append` takes them.
 /// `sorted_by` puts the rows in a new order, as `write` takes it, with `[]` for none: a large table is sorted through
-/// temporary files, encrypted. Not yet: changes to locks, masks or tables.
+/// temporary files, encrypted.
+///
+/// `add_tables` are new tables, each a dict as `write` takes them in `tables`, with its `rows`: any iterable, read as
+/// the table is written, so that the rows need not all be in memory. With `sorted_by` they may come in any order.
+/// `remove_tables` are the names of tables to leave out, and `rename_tables` a dict of new names by the name a table has
+/// (`''` for a file's single unnamed table). `tables` names them as they are now, and the result by their names
+/// afterwards. Saved shapes, links and the document's settings follow a new name, and a table they read is not removed.
+/// `links` are the links between the tables, as `write` takes them, in place of the file's (`[]` for none).
+///
+/// Not yet: changes to locks or masks.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, add_tables=None, remove_tables=None, rename_tables=None, links=None))]
 #[allow(clippy::too_many_arguments)]
 fn update<'py>(
     py: Python<'py>,
@@ -2922,6 +2998,10 @@ fn update<'py>(
     indexes: Option<&Bound<'py, PyAny>>,
     columns: Option<&Bound<'py, PyAny>>,
     sorted_by: Option<&Bound<'py, PyAny>>,
+    add_tables: Option<&Bound<'py, PyAny>>,
+    remove_tables: Option<&Bound<'py, PyAny>>,
+    rename_tables: Option<&Bound<'py, PyAny>>,
+    links: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let path: PathBuf = file
         .extract()
@@ -2956,6 +3036,26 @@ fn update<'py>(
         Some(names) => names_of(names, &|| PyTypeError::new_err("remove_shapes is a list of the names of saved shapes"))?,
         None => Vec::new(),
     };
+    let mut added = match add_tables.filter(|tables| !tables.is_none()) {
+        Some(tables) => setting_items(tables, "add_tables", "dicts, each with its name, columns and rows")?
+            .iter()
+            .map(|table| AddedTable::new(py, table))
+            .collect::<PyResult<Vec<_>>>()?,
+        None => Vec::new(),
+    };
+    let remove_tables = match remove_tables.filter(|names| !names.is_none()) {
+        Some(names) => names_of(names, &|| PyTypeError::new_err("remove_tables is a list of the names of tables"))?,
+        None => Vec::new(),
+    };
+    let rename_tables = match rename_tables.filter(|names| !names.is_none()) {
+        Some(names) => names
+            .extract::<BTreeMap<String, String>>()
+            .map_err(|_| PyTypeError::new_err("rename_tables is a dict of new names by the name a table has: {'tx': 'transactions'}"))?
+            .into_iter()
+            .collect(),
+        None => Vec::new(),
+    };
+    let links = links.map_or(Ok(None), links_of)?;
     let opened = py.detach(|| core::Updating::open(&path, key.as_deref(), password.as_deref())).map_err(raise)?;
     let values = Values::new(py)?;
     let first = &opened.tables()[0];
@@ -3000,8 +3100,18 @@ fn update<'py>(
             named.push(name);
         }
     }
+    let after = |name: &str| {
+        let renamed = rename_tables.iter().find(|(from, _): &&(String, String)| from == name);
+        renamed.map_or(name, |(_, to)| to).to_owned()
+    };
+    let main = (!remove_tables.iter().any(|name| name == first.name())).then(|| after(first.name()));
+    named.iter_mut().for_each(|name: &mut String| *name = after(name));
     let update = core::Update {
         tables: changes,
+        add_tables: added.iter().map(|added| added.table.clone()).collect(),
+        remove_tables,
+        rename_tables,
+        links,
         metadata,
         add_files,
         remove_files,
@@ -3016,7 +3126,17 @@ fn update<'py>(
         chunk_bytes,
         ..core::Update::default()
     };
-    let done = py.detach(|| opened.apply(&update)).map_err(raise)?;
+    // Reading the rows of a table may raise an error of the caller's own: it is given on as it is.
+    let mut raised = None;
+    let done = py.detach(|| {
+        opened.apply_with(&update, &mut |at, add| {
+            Python::attach(|py| added[at].write(py, &values, add)).map_err(|error| {
+                raised = Some(error);
+                core::Error::Validation("The rows of a table could not be read".into())
+            })
+        })
+    });
+    let done = done.map_err(|error| raised.take().unwrap_or_else(|| raise(error)))?;
     let counts = |updated: &core::Updated| -> PyResult<Bound<'py, PyDict>> {
         let out = PyDict::new(py);
         out.set_item("row_count", updated.row_count)?;
@@ -3025,7 +3145,8 @@ fn update<'py>(
         out.set_item("deleted", updated.deleted)?;
         Ok(out)
     };
-    let out = counts(&done[0].1)?;
+    let first = done.iter().find(|(name, _)| main.as_ref() == Some(name));
+    let out = counts(&first.map(|(_, updated)| *updated).unwrap_or_default())?;
     if tables.is_some_and(|tables| !tables.is_none()) {
         let by_name = PyDict::new(py);
         for (name, updated) in done.iter().filter(|(name, _)| named.contains(name)) {

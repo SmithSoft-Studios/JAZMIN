@@ -6602,7 +6602,20 @@ done = jazmin.update("people.jzm",
   about 32 MB of them, are sorted in memory; a larger table goes through temporary files in the system's temp folder,
   each encrypted with a key made for it and never kept, and deleted afterwards. The old first sort column gets a sorted
   index, unless `indexes` names it.
-- Not yet: changes to locks, masks or tables. Use the JavaScript or .NET library for those.
+- Also since the next version after 0.4.0, tables are added, removed and renamed, and the links between them (23.6)
+  changed, by the rules of 23.5:
+
+  ```python
+  jazmin.update("statements.jzm", key=owner,
+                add_tables=[{"name": "payments", "columns": payment_columns, "sorted_by": ["client_id", "date"],
+                             "partition_by": "client_id", "rows": payments}],
+                remove_tables=["old"], rename_tables={"tx": "transactions"}, links=[...])
+  ```
+
+  `rows` is any iterable, such as a generator, or a pandas or Arrow table. It is read while the table is written, so
+  the rows need not all be in memory, and with `sorted_by` they may come in any order. `tables` names a table as the
+  file has it now; the counts it gives use the names afterwards.
+- Not yet: changes to locks or masks. Use the JavaScript or .NET library for those.
 
 ### 27.9 Appending to a file
 

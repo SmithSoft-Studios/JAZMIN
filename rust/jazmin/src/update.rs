@@ -17,14 +17,16 @@ use crate::files::KeptFiles;
 use crate::filter::Filter;
 use crate::json::Json;
 use crate::keys::{self, AnyKey};
+use crate::links::{read_links, Link, LINKS_KEY};
 use crate::order::{Comparison, SortKey};
 use crate::reader::{Index, OpenOptions, Query, Reader, Table};
 use crate::shape::{ordered, KeyPart};
 use crate::sort_rows::RowSorter;
+use crate::table_plan::TablePlan;
 use crate::value::{Column, Type, Value};
 use crate::writer::{
-    kept_locks, package_json, Access, Carried, Codec, ColumnGroup, EditLimit, EditSettings, Grant, Granted, Package, SaveShape, WriteOptions, WriteTable,
-    Writer,
+    kept_locks, order_of, package_json, Access, Carried, Codec, ColumnGroup, EditLimit, EditSettings, Grant, Granted, Package, SaveShape, WriteOptions,
+    WriteTable, Writer,
 };
 
 /// The rows of a sorted table whose sort columns `set` changes are held while the table is copied, to be written at
@@ -66,12 +68,32 @@ pub struct TableChanges {
     pub columns: Vec<Column>,
 }
 
+/// Gives the rows of the table of [`Update::add_tables`] at a place in that list, each with a call of the function it is
+/// given.
+pub type RowsOf<'a> = dyn FnMut(usize, &mut AddRow) -> Result<()> + 'a;
+
+/// Takes the next row of a table being added.
+pub type AddRow<'a> = dyn FnMut(Vec<Value>) -> Result<()> + Send + 'a;
+
 /// A file's update: each table's changes, its metadata, and how the new version is written.
 #[derive(Clone, Default)]
 pub struct Update {
-    /// The changes of each table, by its name (`""` for the single unnamed table of a file). Tables not named are
-    /// copied as they are.
+    /// The changes of each table, by its name (`""` for the single unnamed table of a file), as the file has it now.
+    /// Tables not named are copied as they are.
     pub tables: Vec<(String, TableChanges)>,
+    /// New tables, after the file's. [`update_with`] and [`Updating::apply_with`] write rows to them; they are empty
+    /// otherwise. Rows of a table with an order may come in any: they are sorted, as for [`TableChanges::sorted_by`].
+    /// In a file shared with access keys, a table partitioned by the same names as another is open to the same keys.
+    /// Masked columns are not taken yet.
+    pub add_tables: Vec<WriteTable>,
+    /// Tables to leave out. One that a saved shape, a link or the document's edits read stays until they go too.
+    pub remove_tables: Vec<String>,
+    /// New names, each after the name the file has now. Saved shapes, links and the document's settings follow. The
+    /// single unnamed table of a file is renamed from `""`, before others can join it.
+    pub rename_tables: Vec<(String, String)>,
+    /// The links between the tables (spec 6.6), in place of the file's: an empty list for none, and `None` to keep
+    /// them. They name tables as they are afterwards.
+    pub links: Option<Vec<Link>>,
     /// Members that replace the metadata's, or are added to it; a member set to null stays, as null.
     pub metadata: Option<Json>,
     /// Files to store (spec 6.8). One whose path is stored already takes its place, with its own groups, actions and
@@ -111,6 +133,10 @@ impl std::fmt::Debug for Update {
         let hidden = |secret: &Option<String>| secret.as_ref().map(|_| "(not shown)");
         f.debug_struct("Update")
             .field("tables", &self.tables)
+            .field("add_tables", &self.add_tables)
+            .field("remove_tables", &self.remove_tables)
+            .field("rename_tables", &self.rename_tables)
+            .field("links", &self.links)
             .field("metadata", &self.metadata)
             .field("add_files", &self.add_files)
             .field("remove_files", &self.remove_files)
@@ -162,6 +188,21 @@ pub fn update(path: impl AsRef<Path>, update: &Update) -> Result<Vec<(String, Up
     Updating::open(path, update.key.as_deref(), update.password.as_deref())?.apply(update)
 }
 
+/// As [`update`], with the rows of the tables it adds: `rows` is asked for those of each of [`Update::add_tables`] in
+/// turn, as the table is written, so that they need not all be in memory. An error it gives leaves the file as it was.
+///
+/// ```no_run
+/// use jazmin::{update_with, Column, Type, Update, Value, WriteTable};
+/// # let id = jazmin::Reader::open_path("people.jzm")?.table(None)?.columns()[0].clone();
+/// let years = WriteTable { name: "years".into(), columns: vec![id], ..WriteTable::default() };
+/// let changes = Update { add_tables: vec![years], ..Update::default() };
+/// update_with("people.jzm", &changes, &mut |_table, add| (2000..2030).try_for_each(|year| add(vec![Value::Int(year)])))?;
+/// # Ok::<(), jazmin::Error>(())
+/// ```
+pub fn update_with(path: impl AsRef<Path>, update: &Update, rows: &mut RowsOf) -> Result<Vec<(String, Updated)>> {
+    Updating::open(path, update.key.as_deref(), update.password.as_deref())?.apply_with(update, rows)
+}
+
 /// A file opened to be updated, in two steps: [`Updating::open`], then [`Updating::apply`]. Between them its
 /// tables and their columns are known, which a binding needs to turn its own values into rows; the file is opened,
 /// and a password's key derived, once. [`update`] does both.
@@ -210,6 +251,11 @@ impl Updating {
     /// Makes the changes and puts the new version in the file's place, as [`update`] does. It is written with the
     /// key or the password the file was opened with: `update.key` and `update.password` are not read here.
     pub fn apply(self, update: &Update) -> Result<Vec<(String, Updated)>> {
+        self.apply_with(update, &mut |_, _| Ok(()))
+    }
+
+    /// As [`Updating::apply`], with the rows of the tables it adds, as [`update_with`] takes them.
+    pub fn apply_with(self, update: &Update, rows: &mut RowsOf) -> Result<Vec<(String, Updated)>> {
         let Updating {
             path,
             reader,
@@ -221,10 +267,26 @@ impl Updating {
         let path = path.as_path();
         let names: Vec<String> = tables.iter().map(|table| table.name().to_owned()).collect();
         let mut kept = reader.kept_files(directory.as_ref())?;
-        let settings = reader.package()?;
-        change_document(&mut kept, settings.as_ref(), &names, update)?;
+        let plan = TablePlan::new(&names, &update.add_tables, &update.remove_tables, &update.rename_tables)?;
+        if let Some((column, table)) = update.add_tables.iter().find_map(|table| Some((&table.masks.first()?.column, &table.name))) {
+            return Err(unsupported(format!(
+                "add_tables: '{table}': column '{column}': this version's update gives no column a mask"
+            )));
+        }
+        let after: Vec<String> = (0..names.len())
+            .filter_map(|at| plan.after(at).map(str::to_owned))
+            .chain(update.add_tables.iter().map(|table| table.name.clone()))
+            .collect();
+        let mut settings = reader.package()?;
+        let mut package = update.package.clone();
+        match (&mut package, &mut settings) {
+            (Some(package), _) => plan.follow_package(package)?,
+            (None, Some(settings)) => plan.follow_settings(settings)?,
+            (None, None) => {}
+        }
+        change_document(&mut kept, settings.as_ref(), &after, &plan, package.as_ref(), update)?;
         let (locks, masks) = match &directory {
-            Some(directory) => (kept_locks(directory)?, listed_masks(directory, reader.writer_features())?),
+            Some(directory) => (kept_locks(directory)?, plan.masks(listed_masks(directory, reader.writer_features())?)),
             None => (Vec::new(), Vec::new()),
         };
         let grants = match &directory {
@@ -237,8 +299,17 @@ impl Updating {
             None => (None, HashSet::new()),
         };
         let carried = Carried { limits, locks, masks };
-        apply(path, reader, tables, &names, grants, carried, kept, key, password, update)
+        let document = Document { settings, package };
+        apply(
+            path, reader, tables, &names, &plan, document, grants, carried, kept, key, password, update, rows,
+        )
     }
+}
+
+/// The document's settings afterwards: the file's, or in their place those given.
+struct Document {
+    settings: Option<Json>,
+    package: Option<Package>,
 }
 
 /// `grants` are those of the new version, for a file shared with access keys, and `carried` what it keeps of the old
@@ -249,12 +320,15 @@ fn apply(
     reader: Reader,
     tables: Vec<Table>,
     names: &[String],
+    plan: &TablePlan,
+    document: Document,
     grants: Option<Vec<Grant>>,
     carried: Carried,
     kept: KeptFiles,
     key: Option<String>,
     password: Option<String>,
     update: &Update,
+    rows: &mut RowsOf,
 ) -> Result<Vec<(String, Updated)>> {
     let shared = grants.is_some();
     let mut plans: Vec<Option<Plan>> = (0..tables.len()).map(|_| None).collect();
@@ -263,6 +337,9 @@ fn apply(
             .iter()
             .position(|known| known == name)
             .ok_or_else(|| invalid(format!("The file has no table '{name}'")))?;
+        if plan.after(at).is_none() {
+            return Err(invalid(format!("{} is being removed: its rows can't change too", table_place(name))));
+        }
         if plans[at].is_some() {
             return Err(invalid(format!("{}: its changes are given twice", table_place(name))));
         }
@@ -270,18 +347,27 @@ fn apply(
     }
 
     // Settings not given are kept as the file has them; the writer needs to know of what the document may change, for limits.
-    let (settings, package) = match &update.package {
-        Some(package) => (None, Some(package.clone())),
+    let (settings, package) = match document.package {
+        Some(package) => (None, Some(package)),
         None => {
-            let edit = edit_settings(&reader)?.map(|edit| Package {
+            let mut edit = edit_settings(&reader)?.map(|edit| Package {
                 edit: Some(edit),
                 ..Package::default()
             });
-            (reader.package()?, edit)
+            edit.iter_mut().try_for_each(|edit| plan.follow_package(edit))?;
+            (document.settings, edit)
         }
+    };
+    // Links given in the metadata itself are the metadata's: they replace the file's as they are.
+    let in_metadata = update.metadata.as_ref().is_some_and(|given| given.get(LINKS_KEY).is_some());
+    let links = match &update.links {
+        Some(links) => Some(links.clone()),
+        None if in_metadata => None,
+        None => plan.links(read_links(reader.metadata()))?,
     };
     let mut write = WriteOptions {
         package,
+        links,
         shapes: kept.shapes,
         metadata: merged_metadata(reader.metadata(), update.metadata.as_ref())?,
         key,
@@ -305,8 +391,10 @@ fn apply(
     let definitions: Vec<WriteTable> = tables
         .iter()
         .zip(&plans)
-        .map(|(table, plan)| {
-            let (columns, indexes, order) = match plan {
+        .enumerate()
+        .filter_map(|(at, (table, changes))| {
+            let name = plan.after(at)?.to_owned();
+            let (columns, indexes, order) = match changes {
                 Some(plan) => (plan.columns.clone(), plan.indexes.clone(), plan.order.clone()),
                 None => (table.columns().to_vec(), table.indexes(), table.order()),
             };
@@ -314,8 +402,8 @@ fn apply(
                 true => (order.into_iter().map(|key| key.column).collect(), Vec::new()),
                 false => (Vec::new(), order),
             };
-            WriteTable {
-                name: table.name().to_owned(),
+            Some(WriteTable {
+                name,
                 columns,
                 indexes,
                 sorted_by,
@@ -324,8 +412,9 @@ fn apply(
                 partition_by: table.definition().partition_by.clone().filter(|_| shared),
                 column_groups: if shared { named_groups(table) } else { Vec::new() },
                 ..WriteTable::default()
-            }
+            })
         })
+        .chain(update.add_tables.iter().cloned())
         .collect();
 
     let temp = temp_path(path)?;
@@ -338,10 +427,11 @@ fn apply(
         for added in &update.add_files {
             added.store(&mut writer)?;
         }
-        let mut done = Vec::with_capacity(tables.len());
+        let mut done = Vec::with_capacity(tables.len() + update.add_tables.len());
         for (n, table) in tables.iter().enumerate() {
-            if n > 0 {
-                writer.start_table(table.name())?;
+            let Some(name) = plan.after(n) else { continue };
+            if !done.is_empty() {
+                writer.start_table(name)?;
             }
             let updated = match &plans[n] {
                 Some(plan) => plan.write(table, &mut writer)?,
@@ -355,7 +445,19 @@ fn apply(
                     copied
                 }
             };
-            done.push((table.name().to_owned(), updated));
+            done.push((name.to_owned(), updated));
+        }
+        for (n, table) in update.add_tables.iter().enumerate() {
+            if !done.is_empty() {
+                writer.start_table(&table.name)?;
+            }
+            let row_count = write_added(table, &mut writer, |add| rows(n, add))?;
+            let updated = Updated {
+                row_count,
+                inserted: row_count,
+                ..Updated::default()
+            };
+            done.push((table.name.clone(), updated));
         }
         let out = writer.finish()?;
         out.into_inner().map_err(|error| Error::Io(error.into_error()))?.sync_all()?;
@@ -379,10 +481,49 @@ fn apply(
     }
 }
 
+/// Writes the rows of a table the update adds, in its order when it has one, and gives how many there are.
+fn write_added<W: std::io::Write + Send>(table: &WriteTable, writer: &mut Writer<W>, rows: impl FnOnce(&mut AddRow) -> Result<()>) -> Result<u64> {
+    let in_table = |error| invalid(format!("add_tables: '{}': {}", table.name, message(error)));
+    let order = order_of(table);
+    let mut count = 0;
+    if order.is_empty() {
+        rows(&mut |row| {
+            count += 1;
+            writer.write_row(row)
+        })?;
+        return Ok(count);
+    }
+    let columns = &table.columns;
+    let place = |name: &str| columns.iter().position(|column| column.name == name).expect("the writer has checked the order");
+    let mut sorter = RowSorter::new(columns, order.iter().map(|key| (place(&key.column), key.comparison())).collect());
+    rows(&mut |row| {
+        if row.len() != columns.len() {
+            return Err(in_table(invalid(format!(
+                "a row has {} values and the table {} columns",
+                row.len(),
+                columns.len()
+            ))));
+        }
+        let mut values = columns.iter().zip(&row);
+        values.try_for_each(|(column, value)| crate::writer::check(column, value)).map_err(in_table)?;
+        count += 1;
+        sorter.add(row)
+    })?;
+    sorter.finish(|row| writer.write_row(row))?;
+    Ok(count)
+}
+
 /// The stored files and saved shapes of the new version: `kept` without those removed or given anew, and the shapes
 /// added. The settings it will have, the file's (`settings`) or those given, must name only files that it stores: that is
 /// checked here, before any of the new version is written.
-fn change_document(kept: &mut KeptFiles, settings: Option<&Json>, tables: &[String], update: &Update) -> Result<()> {
+fn change_document(
+    kept: &mut KeptFiles,
+    settings: Option<&Json>,
+    tables: &[String],
+    plan: &TablePlan,
+    package: Option<&Package>,
+    update: &Update,
+) -> Result<()> {
     let known: HashSet<&str> = kept.files.iter().map(|file| file.path.as_str()).collect();
     if let Some(path) = update.remove_files.iter().find(|path| !known.contains(path.as_str())) {
         return Err(invalid(format!("remove_files: no file '{path}'")));
@@ -391,7 +532,7 @@ fn change_document(kept: &mut KeptFiles, settings: Option<&Json>, tables: &[Stri
     let gone: HashSet<&str> = update.remove_files.iter().map(String::as_str).chain(added.clone()).collect();
     kept.files.retain(|file| !gone.contains(file.path.as_str()));
     let stored: HashSet<&str> = kept.files.iter().map(|file| file.path.as_str()).chain(added).collect();
-    match (&update.package, settings) {
+    match (package, settings) {
         (Some(package), _) => {
             let stored: Vec<&str> = stored.into_iter().collect();
             let tables: Vec<&str> = tables.iter().map(String::as_str).collect();
@@ -428,6 +569,7 @@ fn change_document(kept: &mut KeptFiles, settings: Option<&Json>, tables: &[Stri
         .map(String::as_str)
         .collect();
     kept.shapes.retain(|shape| !gone.contains(shape.name.as_str()));
+    plan.follow(kept)?;
     kept.shapes.extend(update.add_shapes.iter().cloned());
     Ok(())
 }
@@ -1174,7 +1316,11 @@ mod tests {
                 package: Some(package),
                 ..Update::default()
             };
-            change_document(&mut kept, None, &[String::new()], &update)
+            {
+                let names = [String::new()];
+                let plan = TablePlan::new(&names, &[], &[], &[]).unwrap();
+                change_document(&mut kept, None, &names, &plan, update.package.as_ref(), &update)
+            }
         };
         assert!(matches!(change(&[]), Err(Error::Validation(message)) if message.contains("page.online needs allowedOrigins")));
         change(&["https://api.example.com"]).unwrap();

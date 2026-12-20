@@ -271,6 +271,57 @@ class Refused(Folder):
         for error, why, change in terms:
             self.assert_refused(error, why, path, **change)
 
+    def test_tables_are_added_removed_and_renamed(self):
+        path = self.copy("js-tables.jzm")
+        columns = [{"name": "country", "type": "string"}, {"name": "day", "type": "int"}]
+        pulled = []
+
+        def visits():
+            for day in range(2000, 0, -1):
+                pulled.append(day)
+                yield {"country": "ZA", "day": day} if day % 2 else ("NA", day)
+
+        link = {"name": "land", "from": {"table": "visits", "columns": ["country"]},
+                "to": {"table": "lands", "columns": ["country"]}}
+        done = jazmin.update(
+            path, rename_tables={"countries": "lands"}, links=[link], delete={"id": 1},
+            add_tables=[{"name": "visits", "columns": columns, "sorted_by": ["day"], "rows": visits()},
+                        {"name": "empty", "columns": columns}],
+            tables={"countries": {"delete": {"country": "BW"}}})
+        self.assertEqual((done["deleted"], done["tables"]["lands"]["deleted"]), (1, 1))
+        self.assertEqual(len(pulled), 2000)
+        with jazmin.open(path) as reader:
+            reader.verify()
+            self.assertEqual(reader.tables, ["people", "lands", "visits", "empty"])
+            self.assertEqual(reader.links, [link])
+        with jazmin.open(path, table="visits") as reader:
+            self.assertEqual([row["day"] for row in reader], list(range(1, 2001)))
+        # The first table removed: nothing was done to it, and the counts are of no table.
+        done = jazmin.update(path, remove_tables=["people", "empty"])
+        self.assertEqual(done, {"row_count": 0, "inserted": 0, "updated": 0, "deleted": 0})
+        with jazmin.open(path) as reader:
+            self.assertEqual(reader.tables, ["lands", "visits"])
+
+        V, T = jazmin.JazminValidationError, TypeError
+
+        def broken():
+            yield ("ZA", 1)
+            raise KeyError("mine")
+
+        more = {"name": "more", "columns": columns}
+        self.assert_refused(V, "Link 'land' uses table 'visits', which is being removed", path, remove_tables=["visits"])
+        self.assert_refused(V, "remove_tables: the file has no table 'nope'", path, remove_tables=["nope"])
+        self.assert_refused(V, "Table 'lands' would be in the file twice", path, rename_tables={"visits": "lands"})
+        self.assert_refused(V, "add_tables: 'more': Column 'day' is int", path, add_tables=[{**more, "rows": [("ZA", "x")]}])
+        self.assert_refused(KeyError, "mine", path, add_tables=[{**more, "rows": broken()}])
+        self.assert_refused(V, "add_tables: A table has its name", path, add_tables=[{**more, "row": []}])
+        self.assert_refused(T, "add_tables: 'more': rows are", path, add_tables=[{**more, "rows": "ab"}])
+        self.assert_refused(T, "add_tables is a list", path, add_tables="more")
+        self.assert_refused(T, "remove_tables is a list", path, remove_tables="lands")
+        self.assert_refused(T, "rename_tables is a dict", path, rename_tables=["lands"])
+        mask = {"name": "card", "type": "string", "mask": {"lock": "pay"}}
+        self.assert_refused(jazmin.JazminUnsupportedError, "gives no column a mask", path, add_tables=[{"name": "c", "columns": [mask]}])
+
     def test_the_sort_order_changes(self):
         path = self.copy("js-tables.jzm")
         with jazmin.open(path) as reader:

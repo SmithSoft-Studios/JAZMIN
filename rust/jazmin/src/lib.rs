@@ -54,6 +54,7 @@ mod section;
 mod shape;
 mod sort_rows;
 mod source;
+mod table_plan;
 mod unicode_tables;
 mod update;
 mod value;
@@ -79,7 +80,7 @@ pub use publisher::{
 pub use reader::{CheckedBy, Cursor, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
 pub use shape::ShapeOptions;
 pub use source::{FileSource, Source};
-pub use update::{update, TableChanges, Update, Updated, Updating};
+pub use update::{update, update_with, AddRow, RowsOf, TableChanges, Update, Updated, Updating};
 pub use value::{datetime_text, Column, Type, Value};
 pub use writer::{
     Access, Codec, ColumnGroup, EditLimit, EditSettings, FileLock, Grant, Granted, MaskSettings, Online, Package, Page, PdfMargin, PdfSettings, Reveal,
