@@ -563,21 +563,17 @@ public static class JazminFile
             var moves = rewrites.SelectMany(w => w.Value.MaskedAnew.Select(c => new GroupMove(w.Key, c,
                 w.Key.AccessLayout.ColumnGroups.FirstOrDefault(g => g.Columns.Contains(c)).Name ?? FormatConstants.DefaultColumnGroup, Masks.GroupName(c)))).ToList();
             // A mask folded back drops the group of its shown and unmasked columns (the writer makes it again for a new mask).
-            var dropped = rewrites.SelectMany(w => w.Value.DroppedGroups.Select(g => (Reader: w.Key, Group: g))).ToList();
-            if (access is not null && dropped.Count > 0)
+            var dropped = rewrites.Values.SelectMany(w => w.DroppedGroups).ToList();
+            Dictionary<string, string[]> GroupsOf(JazminReader r) => GroupsAfter(r, moves, rewrites.TryGetValue(r, out var w) ? w.DroppedGroups : null);
+            if (access is not null && (moves.Count > 0 || dropped.Count > 0))
             {
-                var names = dropped.Select(d => d.Group).ToHashSet(StringComparer.Ordinal);
-                access.Grants = access.Grants.Select(g => g.Columns is null ? g : WithColumns(g, g.Columns.Where(c => !names.Contains(c)).ToList())).ToList();
-                access.ColumnGroups = access.ColumnGroups.Where(kv => !dropped.Any(d => d.Reader == reader && d.Group == kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
-            }
-            if (access is not null && moves.Count > 0)
-            {
-                // A group whose every column is masked anew is gone: grants no longer name it.
-                var emptied = moves.Where(m => m.From != FormatConstants.DefaultColumnGroup
-                        && m.Reader.AccessLayout.ColumnGroups.First(g => g.Name == m.From).Columns.All(c => moves.Any(n => n.Reader == m.Reader && n.Column == c)))
-                    .Select(m => m.From).ToHashSet(StringComparer.Ordinal);
-                access.Grants = access.Grants.Select(g => GrantAfterMoves(g, moves, emptied)).ToList();
-                access.ColumnGroups = MoveColumns(access.ColumnGroups, moves.Where(m => m.Reader == reader));
+                // A group that columns masked anew leave is gone when no table has it afterwards: grants no longer name it.
+                // The group of a folded mask's shown and unmasked columns always goes: keys may have it by the mask only.
+                var after = kept.SelectMany(r => GroupsOf(r).Keys).Concat(update.AddTables.SelectMany(a => a.Table.ColumnGroups.Keys))
+                    .Concat(moves.Select(m => m.To)).ToHashSet(StringComparer.Ordinal);
+                var gone = moves.Select(m => m.From).Where(g => g != FormatConstants.DefaultColumnGroup && !after.Contains(g)).Concat(dropped).ToHashSet(StringComparer.Ordinal);
+                access.Grants = access.Grants.Select(g => GrantAfterMoves(g, moves, gone)).ToList();
+                access.ColumnGroups = GroupsOf(reader);
             }
             if (access is not null && newOwner is { } change) access.Grants = change.Grants(access.Grants);
             // Named tables (several, or one with a name) are written as tables, which keeps their names.
@@ -781,8 +777,11 @@ public static class JazminFile
             _setsOrder = Target is not null && changes.Set is not null && changes.Set.Keys.Any(c => Target.Any(k => k.Column == c));
             _whereFilter = changes.Where;
             Columns = Grown(_shape.Columns, changes.Insert.Concat(changes.Upsert).Select(_shape.ValuesOf).Append(_setValues).Where(v => v.Length > 0).ToList(), changes.Columns);
+            _rowColumns = Columns;
             if (changes.Masks is { } masks) PlanMasks(masks, name);
         }
+
+        private readonly IReadOnlyList<JazminColumn> _rowColumns; // the rows' columns until WriteOut: the file's, masks as they were
 
         /// <summary>The columns whose file mask goes: removed, or given again (spec 7.6.8).</summary>
         public HashSet<string> MasksReplaced { get; } = new(StringComparer.Ordinal);
@@ -876,15 +875,24 @@ public static class JazminFile
         {
             long inserted, updated = 0, deleted = 0;
             List<object?[]>? moved = null; // the rows whose sort columns are set, changed, when few enough to hold
-            // Counted first (by the indexes, or the filter's columns only), so too many are never gathered.
-            if (_setsOrder && !_resortAsked && !_regroup && _reader.Count(_whereFilter) <= (_update.SortRunRows ?? RowSorter.RunRows(_update.Priority)))
+            // Counted first (by the indexes, or the filter's columns only), so too many are never gathered. The file's own
+            // filters don't know the values a mask's rows left unmasked, when that mask goes: every row is read then.
+            var scan = _folds.Count > 0;
+            var runRows = _update.SortRunRows ?? RowSorter.RunRows(_update.Priority);
+            if (_setsOrder && !_resortAsked && !_regroup && (scan || _reader.Count(_whereFilter) <= runRows))
             {
                 moved = [];
-                foreach (var row in _reader.Find(_whereFilter))
+                foreach (var row in scan ? _reader.Rows() : _reader.Find(_whereFilter))
                 {
                     var values = ValuesOf(row);
+                    if (scan && !FilterEngine.Evaluate(_where!, values)) continue;
                     if ((_pending.Count > 0 && _pending.ContainsKey(_shape.KeyText(values, _keyCols))) || (_delete is not null && FilterEngine.Evaluate(_delete, values)))
                         continue; // upserted or deleted instead
+                    if (moved.Count == runRows) // only when scanning: the sorter takes them
+                    {
+                        moved = null;
+                        break;
+                    }
                     var copy = (object?[])values.Clone();
                     foreach (var i in _setCols) copy[i] = _setValues[i];
                     moved.Add(copy);
@@ -896,7 +904,7 @@ public static class JazminFile
             {
                 var targetCols = Target.Select(k => _shape.Ordinal(k.Column)).ToArray();
                 var targetKeys = Target.ToArray();
-                sorter = new RowSorter(Columns, values => _shape.KeyTuple(values, targetCols, targetKeys),
+                sorter = new RowSorter(_rowColumns, values => _shape.KeyTuple(values, targetCols, targetKeys),
                     _update.SortRunRows ?? RowSorter.RunRows(_update.Priority, _reader.RowCount + _changes.Insert.Count + _changes.Upsert.Count), _update.Codec, _onSorted);
                 _sorters.Add(sorter);
             }
@@ -1159,14 +1167,20 @@ public static class JazminFile
     private static JazminTable TableFor(JazminReader reader, IReadOnlyList<JazminColumn>? columns, IReadOnlyList<JazminSortKey>? order, string name,
         IReadOnlyList<GroupMove>? moves = null, IReadOnlySet<string>? dropped = null)
     {
-        var (partitionBy, groups) = reader.AccessLayout;
-        var named = groups.Where(g => g.Name != FormatConstants.DefaultColumnGroup && !(dropped?.Contains(g.Name) ?? false)).ToDictionary(g => g.Name, g => g.Columns.ToArray());
         return new JazminTable(name, columns ?? ColumnsWithIndexes(reader))
         {
             Sort = order,
-            PartitionBy = partitionBy,
-            ColumnGroups = moves is null ? named : MoveColumns(named, moves.Where(m => m.Reader == reader)),
+            PartitionBy = reader.AccessLayout.PartitionBy,
+            ColumnGroups = GroupsAfter(reader, moves ?? [], dropped),
         };
+    }
+
+    /// <summary>A table's named column groups in a rewrite: without those dropped, and the columns masked anew.</summary>
+    private static Dictionary<string, string[]> GroupsAfter(JazminReader reader, IReadOnlyList<GroupMove> moves, IReadOnlySet<string>? dropped)
+    {
+        var named = reader.AccessLayout.ColumnGroups.Where(g => g.Name != FormatConstants.DefaultColumnGroup && !(dropped?.Contains(g.Name) ?? false))
+            .ToDictionary(g => g.Name, g => g.Columns.ToArray(), StringComparer.Ordinal);
+        return MoveColumns(named, moves.Where(m => m.Reader == reader));
     }
 
     /// <summary>A column masked anew (spec 7.6.8): of a table's reader, from its column group to its masked one.</summary>
@@ -1181,12 +1195,12 @@ public static class JazminFile
     }
 
     /// <summary>A grant after columns are masked anew: every grant that had a column's group gets its masked group too.</summary>
-    private static JazminGrant GrantAfterMoves(JazminGrant g, IReadOnlyList<GroupMove> moves, HashSet<string> emptied)
+    private static JazminGrant GrantAfterMoves(JazminGrant g, IReadOnlyList<GroupMove> moves, HashSet<string> gone)
     {
         if (g.Columns is null) return g; // every group: the masked ones too
         var columns = g.Columns.ToList();
         foreach (var m in moves) if (columns.Contains(m.From) && !columns.Contains(m.To)) columns.Add(m.To);
-        columns.RemoveAll(emptied.Contains);
+        columns.RemoveAll(gone.Contains);
         return WithColumns(g, columns);
     }
 

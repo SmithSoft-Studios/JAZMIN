@@ -341,6 +341,105 @@ test('an update masks a column anew for the keys that saw it, in a named group o
   assert.throws(() => update(plain, { masks: {} }), /masks need a shared file/);
 });
 
+// What a key sees of each table: its columns, then its masked ones, marked.
+function seen(file, key) {
+  const reader = asKey(file, key);
+  try {
+    return Object.fromEntries(reader.tables.map((table) => {
+      const r = reader.openTable(table);
+      return [table, [...r.columns.map((c) => c.name), ...r.masked.map((m) => `${m.column}*`)].join(' ')];
+    }));
+  } finally {
+    reader.close();
+  }
+}
+
+// Two tables with cards, for a key with the given column groups.
+function twoTables(groups, granted) {
+  const owner = JazminKey.generate();
+  const bob = owner.createAccessKey();
+  const file = path.join(tmpDir(), 'two.jzm');
+  const cols = [{ name: 'id', type: 'int' }, { name: 'card', type: 'string' }, { name: 'note', type: 'string' }];
+  const row = { id: 1, card: 'x1111', note: 'n' };
+  write(file, { t: [row], u: [row] }, {
+    tables: ['t', 'u'].map((name) => ({ name, columns: cols, columnGroups: groups[name] })),
+    key: owner, access: { grants: [{ key: bob, columns: granted }] }, locks: { cards: { password: 'pw', iterations: ITERATIONS } },
+  });
+  return { owner, bob, file };
+}
+
+test('a column masked, unmasked and masked again stays with the keys that had it', () => {
+  const { owner, bob, file } = twoTables({}, ['*']);
+  const mask = { lock: 'cards', show: { last: 2 } };
+  const plain = 'id card note';
+  const masked = 'id note card_shown card*'; // until its lock opens, the column is listed as masked only
+  const steps = [[mask, masked], [null, plain], [mask, masked], [{ lock: 'cards' }, 'id note card*'], [null, plain], [mask, masked]];
+  for (const [card, t] of steps) {
+    update(file, { key: owner, tables: { t: { masks: { card } } } });
+    const now = seen(file, bob);
+    assert.deepEqual([now.t, now.u], [t, plain], JSON.stringify(card));
+  }
+});
+
+test('masking every column of a group in one table leaves the group of the other table to its keys', () => {
+  const mask = { lock: 'cards', show: { last: 2 } };
+  const { owner, bob, file } = twoTables({ t: { priv: ['card'] }, u: { priv: ['card', 'note'] } }, ['*', 'priv']);
+  update(file, { key: owner, tables: { t: { masks: { card: mask } } } });
+  assert.deepEqual(seen(file, bob).u, 'id card note');
+  assert.match(seen(file, bob).t, /card\*/);
+  // Gone from the only table that has it, it is no longer named.
+  const { owner: own, bob: key, file: last } = twoTables({ t: { priv: ['card'] } }, ['*', 'priv']);
+  update(last, { key: own, tables: { t: { masks: { card: mask } } } });
+  const reader = open(last, { key: own });
+  assert.deepEqual(reader.access.grants[0].columns.includes('priv'), false);
+  reader.close();
+  assert.match(seen(last, key).t, /card\*/);
+  // A table added in the same update that has the group keeps it named.
+  const added = twoTables({ t: { priv: ['card'] } }, ['*', 'priv']);
+  update(added.file, {
+    key: added.owner, tables: { t: { masks: { card: mask } } },
+    addTables: [{ name: 'v', columns: [{ name: 'id', type: 'int' }, { name: 'pin', type: 'string' }], columnGroups: { priv: ['pin'] }, rows: [{ id: 1, pin: '1' }] }],
+  });
+  assert.equal(seen(added.file, added.bob).v, 'id pin');
+});
+
+test('an update that unmasks a column sets a sort column by its values, masked or not', () => {
+  for (const sortRunRows of [undefined, 1]) {
+    for (const [where, ids] of [[{ card: 'x1111' }, [2, 9]], [{ card: 'x2222' }, [1, 9]], [{ card: { in: ['x1111', 'x2222'] } }, [9, 9]], [{ card: 'none' }, [1, 2]]]) {
+      for (const card of [null, { lock: 'cards', show: { last: 2 } }]) {
+        const { owner, file } = cardsFile(['id']);
+        const stages = new Set();
+        const done = update(file, { key: owner, set: { id: 9 }, where, masks: { card }, sortRunRows, onProgress: (p) => stages.add(p.stage) });
+        const reader = open(file, { key: owner });
+        const what = JSON.stringify([where, card, sortRunRows]);
+        assert.deepEqual([...reader.rows()].map((r) => Number(r.id)), ids, what);
+        assert.deepEqual([...reader.rows()].map((r) => r.card).sort(), ['x1111', 'x2222'], what);
+        const moved = ids.filter((id) => id === 9).length;
+        assert.equal(done.updated, moved, what);
+        assert.equal(stages.has('sort'), moved > (sortRunRows ?? 2), `more rows than are held in memory are sorted: ${what}`);
+        reader.close();
+      }
+    }
+  }
+  // A new sort order in the same update, for a mask that goes, is given again or is new; in memory and in runs on disk.
+  const mask = { lock: 'cards', show: { last: 2 } };
+  for (const [masks, sortRunRows] of [{ card: null }, { card: mask }, { kind: mask }].flatMap((m) => [[m], [m, 1]])) {
+    const { owner, file } = cardsFile();
+    update(file, { key: owner, sortedBy: ['id'], insert: [{ id: 0, card: 'x3333', kind: 'open' }], masks, sortRunRows });
+    const reader = open(file, { key: owner });
+    const card = masks.kind ? 'card_unmasked' : 'card'; // a mask of the file that stays keeps its columns
+    assert.deepEqual([...reader.rows()].map((r) => [Number(r.id), r[card], r.kind]), [[0, 'x3333', 'open'], [1, masks.kind ? null : 'x1111', 'secret'], [2, 'x2222', 'open']]);
+    reader.close();
+  }
+  // A row that matches and is deleted or given again in the same update is not moved.
+  const { owner, file } = cardsFile(['id']);
+  const both = { card: { in: ['x1111', 'x2222'] } };
+  update(file, { key: owner, set: { id: 9 }, where: both, delete: { card: 'x2222' }, upsert: [{ id: 1, card: 'x5555', kind: 'open' }], keyColumns: ['id'], masks: { card: null } });
+  const reader = open(file, { key: owner });
+  assert.deepEqual([...reader.rows()].map((r) => [Number(r.id), r.card]), [[1, 'x5555']]);
+  reader.close();
+});
+
 test('exports give each masked column as one column: what it shows until unlocked and revealed, then its values', () => {
   const { keys, file } = staffFile();
   const r = asKey(file, keys.staff);
@@ -466,6 +565,9 @@ test('a file of an earlier release whose mask shares a column group is still upd
   assert.deepEqual([sees('t'), sees('u')], [['1 t ••••11', '2 private ••••11'], ['1 x1111 u', '2 x1111 private']]);
   // Its mask given again is checked.
   assert.throws(() => update(file, { key: keys.key, tables: { t: { masks: { card: { lock: 'cards' } } } } }), /'mask.card.open' that it needs has other columns, in table 'u'/);
+  // With the mask, keys lose its open group, in every table: they may have been given it by the mask only.
+  update(file, { key: keys.key, tables: { t: { masks: { card: null } } } });
+  assert.deepEqual([sees('t'), sees('u')], [['1 x1111 t', '2 x1111 private'], ['1 x1111', '2 x1111']]);
 });
 
 test("an unlock reaches the readers of the file's other tables, opened before it", () => {

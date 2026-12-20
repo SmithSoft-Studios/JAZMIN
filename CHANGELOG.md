@@ -6,6 +6,17 @@ its releases are under "Python package" headings.
 
 ## Unreleased
 
+### Fixes
+- **A column masked, unmasked and masked again stays with the keys that had it** (JavaScript and .NET). A key whose
+  grant names column groups lost the column the second time. Grant such keys again if you have a file where it happened.
+- **Masking every column of a group in one table leaves the group in other tables alone** (JavaScript and .NET). Keys
+  lost a group of the same name in the file's other tables too. Grant such keys again if you have a file where it
+  happened.
+- **An update that takes away or replaces a mask with `rows` can set a sort column by the masked column's values**
+  (JavaScript and .NET). It failed with "rows to move were found", and the file stayed as it was.
+- **Sorting a large table in the same update that changes its masks** (.NET). It failed with "expected 3 values, got 5"
+  or another such message when the table has more rows than are sorted in memory, and the file stayed as it was.
+
 ## 1.8.8 - 2026-12-20 (file format 1.0)
 A security fix for masked columns; no change to the file format. It matters to you if you named a column group
 `mask.<column>` or `mask.<column>.open` yourself in a file with masked columns: install it, and check that file as below.
@@ -20,8 +31,8 @@ A security fix for masked columns; no change to the file format. It matters to y
   default group could then read `note`, or every key that has `card` masked could. It needs a group with exactly such a
   name, and only the file's owner can cause it. Such a mask is now refused, in a new file and in an update, in any
   table, and nothing is written. **If you have such a group,** open the file with each key and look at the columns it
-  sees (`reader.columns`); write it again with another group name if a key sees too much. Copies already given out stay
-  readable. Files without masked columns, or whose groups have other names, are not affected. The spec (7.6.8) says it
+  sees (`reader.columns`), before and after opening the mask's lock; write it again with another group name if a key
+  sees too much. Copies already given out stay readable. Files without masked columns, or whose groups have other names, are not affected. The spec (7.6.8) says it
   now. The 1.7 line has the fix in 1.7.11, and Python in 0.5.0.
 
 ### Changes
@@ -43,7 +54,8 @@ before.
   column group `mask.<column>` or `mask.<column>.open` yourself, with another column in it, every key that has
   `<column>` masked could read that column too: when the group was in another table, or the mask shows nothing. Such a
   mask is now refused and nothing is written. If you have such a group, open the file with each key and look at
-  `reader.columns`; write it again with another group name if a key sees too much. JavaScript and .NET have the fix in
+  `reader.columns`, before and after opening the mask's lock; write it again with another group name if a key sees
+  too much. JavaScript and .NET have the fix in
   1.8.8 and 1.7.11.
 - **Fixed: Python could not look up text in some files with compact indexes.** In a file written by the JavaScript or
   .NET library with `compactIndexes`, a filter on an indexed text column could fail with "Unexpected end of data" when
