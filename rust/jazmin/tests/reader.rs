@@ -1889,3 +1889,51 @@ fn a_cursor_is_refused_by_a_table_that_did_not_make_it() {
         assert!(!rows.is_empty());
     }
 }
+
+/// The Arrow stream a piece at a time: the same bytes, and a stream that gave an error never looks whole.
+#[test]
+fn an_arrow_stream_in_pieces() {
+    for name in ["js-plain.jzm", "js-nested.jzm"] {
+        let table = Reader::open_path(fixture(name)).unwrap().table(None).unwrap();
+        for limit in [None, Some(0), Some(7)] {
+            let query = Query { limit, ..Query::default() };
+            let mut cursor = table.arrow_cursor(&query).unwrap();
+            let mut pieces = Vec::new();
+            while let Some(piece) = table.next_arrow(&mut cursor).unwrap() {
+                pieces.push(piece);
+            }
+            // The schema, one batch (the tables are small) unless there are no rows, and the end.
+            assert_eq!(pieces.len(), if limit == Some(0) { 2 } else { 3 }, "{name} {limit:?}");
+            assert_eq!(pieces.concat(), table.arrow(&query).unwrap(), "{name} {limit:?}");
+            assert_eq!(table.next_arrow(&mut cursor).unwrap(), None, "{name}: nothing after the end");
+        }
+        let one = Query {
+            offset: 3,
+            limit: Some(1),
+            ..Query::default()
+        };
+        assert_eq!(table.arrow_row(3).unwrap(), table.arrow(&one).unwrap(), "{name}");
+        assert_eq!(table.arrow_row(1 << 40).unwrap_err().kind(), "validation");
+    }
+    // Damaged where the rows are: an error, and after it never the end that would make the stream look whole.
+    let whole = std::fs::read(fixture("js-plain.jzm")).unwrap();
+    let mut failed = 0;
+    for at in (64..whole.len()).step_by(499) {
+        let mut damaged = whole.clone();
+        damaged[at] ^= 0x55;
+        let Ok(table) = Reader::open(damaged).and_then(|reader| reader.table(None)) else {
+            continue;
+        };
+        let Ok(mut cursor) = table.arrow_cursor(&Query::default()) else {
+            continue;
+        };
+        while let Some(piece) = table.next_arrow(&mut cursor).transpose() {
+            let Err(error) = piece else { continue };
+            assert_eq!(error.kind(), "format", "{at}");
+            assert!(table.next_arrow(&mut cursor).is_err(), "{at}: whole after an error");
+            failed += 1;
+            break;
+        }
+    }
+    assert!(failed > 3, "{failed} streams failed");
+}

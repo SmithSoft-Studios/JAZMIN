@@ -129,6 +129,14 @@ pub(crate) fn value_xml(out: &mut String, column: &Column, value: &Value) -> boo
     true
 }
 
+/// A column's value as JSON text (spec 10.1): an `int` and a `decimal` with all their digits, a `datetime` as text in
+/// UTC, `binary` as base64.
+pub fn value_text(column: &Column, value: &Value) -> String {
+    let mut out = String::new();
+    value_json(&mut out, column, value);
+    out
+}
+
 /// A column's value as JSON text (spec 10.1). A list's items and an object's fields are written in the forms of
 /// their types, every field in order, a null one as `null`.
 pub(crate) fn value_json(out: &mut String, column: &Column, value: &Value) {

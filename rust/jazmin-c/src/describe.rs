@@ -1,0 +1,252 @@
+//! What a file says about itself, as JSON. A member with nothing to say is left out.
+
+use jazmin::{datetime_text, value_text, Column, Error, Json, LinkSide, LockInfo, PublisherIdentity, PublisherResult, SortKey, Table, Type, Value, Verified};
+
+use crate::{invalid, jazmin_reader};
+
+/// An object of the members that are there.
+fn object<const N: usize>(members: [(&str, Option<Json>); N]) -> Json {
+    let given = members.into_iter().filter_map(|(name, value)| Some((name.to_owned(), value?)));
+    Json::Object(given.collect())
+}
+
+fn text(value: &str) -> Option<Json> {
+    Some(Json::String(value.to_owned()))
+}
+
+fn maybe(value: &Option<String>) -> Option<Json> {
+    value.as_deref().and_then(text)
+}
+
+fn number(value: impl ToString) -> Option<Json> {
+    Some(Json::Number(value.to_string()))
+}
+
+fn flag(value: bool) -> Option<Json> {
+    Some(Json::Bool(value))
+}
+
+fn time(ms: Option<i64>) -> Option<Json> {
+    ms.map(|ms| Json::String(datetime_text(ms)))
+}
+
+fn list<T>(items: &[T], each: impl Fn(&T) -> Json) -> Option<Json> {
+    Some(Json::Array(items.iter().map(each).collect()))
+}
+
+fn texts(values: &[String]) -> Option<Json> {
+    list(values, |value| Json::String(value.clone()))
+}
+
+/// What `jazmin_describe` gives.
+pub fn describe(file: &jazmin_reader, what: &str) -> Result<Json, Error> {
+    let reader = &file.reader;
+    Ok(match what {
+        "file" => {
+            let mut tables = Vec::new();
+            for name in reader.tables() {
+                tables.push(table(name, &*file.table(Some(name))?));
+            }
+            object([
+                ("tables", Some(Json::Array(tables))),
+                ("metadata", Some(reader.metadata().clone())),
+                (
+                    "links",
+                    list(&reader.links(), |link| {
+                        object([("name", text(&link.name)), ("from", side(&link.from)), ("to", side(&link.to))])
+                    }),
+                ),
+                ("encrypted", flag(reader.is_encrypted())),
+                ("readerFeatures", texts(reader.reader_features())),
+                ("writerFeatures", texts(reader.writer_features())),
+                ("created", time(Some(reader.created()))),
+                ("modified", time(Some(reader.modified()))),
+            ])
+        }
+        "files" => {
+            let files = reader.files()?.into_iter().map(|f| {
+                object([
+                    ("path", text(&f.path)),
+                    ("type", text(&f.media_type)),
+                    ("size", number(f.size)),
+                    ("sha256", text(&f.sha256)),
+                    ("lock", maybe(&f.lock)),
+                    ("actions", Some(f.actions)),
+                ])
+            });
+            Json::Array(files.collect())
+        }
+        "locks" => Json::Array(reader.locks()?.iter().map(lock).collect()),
+        "masked" => {
+            let mut all = Vec::new();
+            for name in reader.tables() {
+                all.extend(file.table(Some(name))?.masked()?.iter().map(|m| {
+                    object([
+                        ("table", text(name)),
+                        ("column", text(&m.column)),
+                        ("type", text(&m.type_name)),
+                        ("group", text(&m.group)),
+                        ("lock", Some(lock(&m.lock))),
+                        ("shown", maybe(&m.shown)),
+                        ("unmasked", maybe(&m.unmasked)),
+                        ("at", number(m.at)),
+                    ])
+                }));
+            }
+            Json::Array(all)
+        }
+        "package" => reader.package()?.unwrap_or(Json::Null),
+        "shapes" => {
+            let shapes = reader.shapes()?.iter().map(|s| {
+                object([
+                    ("name", text(&s.name)),
+                    ("description", maybe(&s.description)),
+                    ("default", s.default.then_some(Json::Bool(true))),
+                    ("table", maybe(&s.table)),
+                    ("shape", Some(s.shape.clone())),
+                ])
+            });
+            Json::Array(shapes.collect())
+        }
+        _ => {
+            return Err(invalid(format!(
+                "what is '{what}', and not one of file, files, locks, masked, package and shapes"
+            )))
+        }
+    })
+}
+
+fn table(name: &str, table: &Table) -> Json {
+    object([
+        ("name", text(name)),
+        ("columns", list(table.columns(), column)),
+        ("rowCount", number(table.row_count())),
+        ("sortedBy", texts(table.sorted_by())),
+        // The whole order, only when a key compares text in another way (spec 6.7).
+        ("sort", list(table.sort(), sort_key).filter(|_| !table.sort().is_empty())),
+        (
+            "indexes",
+            list(&table.indexes(), |index| object([("column", text(&index.column)), ("kind", text(&index.kind))])),
+        ),
+    ])
+}
+
+fn sort_key(key: &SortKey) -> Json {
+    object([
+        ("column", text(&key.column)),
+        ("nocase", key.nocase.then_some(Json::Bool(true))),
+        ("natural", key.natural.then_some(Json::Bool(true))),
+    ])
+}
+
+fn column(def: &Column) -> Json {
+    object([
+        ("name", text(&def.name)),
+        ("type", text(def.column_type.name())),
+        ("nullable", flag(def.nullable)),
+        ("description", maybe(&def.description)),
+        ("attributes", def.attributes.clone()),
+        ("item", def.item.as_deref().map(column)),
+        ("fields", list(&def.fields, column).filter(|_| def.column_type == Type::Object)),
+    ])
+}
+
+fn lock(lock: &LockInfo) -> Json {
+    object([
+        ("id", text(&lock.id)),
+        ("kind", text(lock.kind.name())),
+        ("unlocked", flag(lock.unlocked)),
+        ("keyService", maybe(&lock.key_service)),
+    ])
+}
+
+fn side(side: &LinkSide) -> Option<Json> {
+    Some(object([("table", text(&side.table)), ("columns", texts(&side.columns))]))
+}
+
+/// What `jazmin_verify` gives.
+pub fn verified(verified: &Verified) -> Json {
+    object([
+        ("checkedBy", text(verified.checked_by.name())),
+        ("sections", number(verified.sections)),
+        ("bytes", number(verified.bytes)),
+        ("unusedBytes", number(verified.unused_bytes)),
+        ("publisherBytes", number(verified.publisher_bytes)),
+    ])
+}
+
+/// What `jazmin_check_links` gives.
+pub fn links_checked(file: &jazmin_reader, limit: u64) -> Result<Json, Error> {
+    let mut all = Vec::new();
+    for check in file.reader.check_links(usize::try_from(limit).unwrap_or(usize::MAX))? {
+        all.push(object([
+            ("name", text(&check.link.name)),
+            ("from", side(&check.link.from)),
+            ("to", side(&check.link.to)),
+            ("rows", number(check.rows)),
+            ("empty", number(check.empty)),
+            ("missing", number(check.missing)),
+            ("examples", Some(keys(file, &check.link.from, &check.examples)?)),
+            ("duplicateTargets", number(check.duplicate_targets)),
+            ("duplicateExamples", Some(keys(file, &check.link.to, &check.duplicate_examples)?)),
+            ("method", text(check.method.name())),
+        ]));
+    }
+    Ok(Json::Array(all))
+}
+
+/// Values of the columns of a link's side, as JSON.
+fn keys(file: &jazmin_reader, side: &LinkSide, rows: &[Vec<Value>]) -> Result<Json, Error> {
+    let table = file.table(Some(&side.table))?;
+    let columns: Vec<&Column> = side
+        .columns
+        .iter()
+        .filter_map(|name| table.columns().iter().find(|c| c.name == *name))
+        .collect();
+    let value = |(column, value): (&&Column, &Value)| Json::parse(&value_text(column, value)).unwrap_or(Json::Null);
+    let rows = rows.iter().map(|row| Json::Array(columns.iter().zip(row).map(value).collect()));
+    Ok(Json::Array(rows.collect()))
+}
+
+/// What `jazmin_verify_publisher` gives.
+pub fn publisher(result: &PublisherResult) -> Json {
+    let facts = result.facts.as_ref().map(|facts| {
+        let members = facts.iter().map(|(name, value)| (name.clone(), Json::String(value.clone())));
+        Json::Object(members.collect())
+    });
+    object([
+        ("status", text(result.status.name())),
+        ("reason", result.reason.and_then(text)),
+        (
+            "publisher",
+            (result.publisher != PublisherIdentity::default()).then(|| identity(&result.publisher)),
+        ),
+        ("code", maybe(&result.code)),
+        ("documentKind", maybe(&result.document_kind)),
+        ("credential", maybe(&result.credential)),
+        ("signedAt", time(result.signed_at)),
+        ("timestamp", time(result.timestamp)),
+        ("cosigners", list(&result.cosigners, identity)),
+        ("facts", facts),
+        ("factsNeedKey", flag(result.facts_need_key)),
+        (
+            "statusAnswer",
+            result
+                .status_answer
+                .as_ref()
+                .map(|s| object([("status", text(&s.status)), ("from", time(s.from))])),
+        ),
+        ("checkedAt", time(result.checked_at)),
+    ])
+}
+
+fn identity(who: &PublisherIdentity) -> Json {
+    object([
+        ("name", maybe(&who.name)),
+        ("organization", maybe(&who.organization)),
+        ("registration", maybe(&who.registration)),
+        ("country", maybe(&who.country)),
+        ("domain", maybe(&who.domain)),
+        ("kind", maybe(&who.kind)),
+    ])
+}

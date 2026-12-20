@@ -19,6 +19,7 @@ dotnet/tests/      xUnit tests (InteropTests reads AND writes spec/fixtures)
 dotnet/samples/    Runnable .NET examples used in the guide
 dotnet/bench/      Benchmark vs Newtonsoft.Json and System.Text.Json
 rust/jazmin/       Rust core for more languages: reads files, with or without a key (see its README)
+rust/jazmin-c/     The C interface on the Rust core: include/jazmin.h (see its README)
 python/            Python package: the Rust core behind `import jazmin` (see its README)
 ```
 
@@ -46,6 +47,10 @@ dotnet run --project samples/Jazmin.Samples
 cargo test --locked            # its tests and the conformance suite's levels it passes
 JAZMIN_WRITE_FIXTURES=1 cargo test --locked --test writer   # also write spec/fixtures/rust-*.jzm again (CI does, and has the other libraries read them)
 cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
+
+# C interface (in rust/): after changing rust/jazmin-c/src/lib.rs, make its header again (rust/jazmin-c/README.md)
+cargo build --release --locked --package jazmin-c --features test-roots   # test-roots: only for the suite, never in a library given out
+python jazmin-c/tests/conformance.py target/release/libjazmin_c.so        # the suite through the built library; needs pyarrow
 
 # Python package (in python/, in a virtual environment with maturin)
 maturin develop --release      # builds the module into python/jazmin

@@ -1,0 +1,29 @@
+# How include/jazmin.h is made from src/lib.rs, in this folder:
+#   cbindgen --config cbindgen.toml --output include/jazmin.h
+# CI makes it again, with the version of cbindgen named in .github/workflows/ci.yml, and fails when it differs.
+language = "C"
+cpp_compat = true
+include_guard = "JAZMIN_H"
+no_includes = true
+sys_includes = ["stddef.h", "stdint.h"]
+documentation = true
+documentation_style = "c"
+style = "both"
+usize_is_size_t = true
+line_length = 120
+header = """/*
+ * JAZMIN for C: reads JAZMIN files, a compact, indexed, optionally encrypted file format for tables of data.
+ * https://jazmin.smithsoft.co.za/    MIT license
+ *
+ * Made from rust/jazmin-c/src/lib.rs by cbindgen: change that file, not this one.
+ *
+ * - Every function that can fail gives its kind of error, or JAZMIN_OK. When "error" is not NULL it also gives the
+ *   message: free it with jazmin_error_free.
+ * - What the library gives, the caller gives back with the matching _free function. Freeing NULL does nothing.
+ * - Text is UTF-8 that ends with a zero byte, paths on Windows too.
+ * - One reader may be used from several threads at once; one stream by one thread at a time. Nothing may use a reader
+ *   or a stream while it is freed, or after.
+ */"""
+
+[export]
+exclude = ["jazmin_test_verify_publisher"] # for this repository's tests (the feature test-roots)

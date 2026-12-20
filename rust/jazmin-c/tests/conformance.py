@@ -1,0 +1,425 @@
+"""The conformance suite (spec/conformance) through the C interface: every reading level, with each call made to the
+built library as a C program makes it. The rows are read from the Arrow streams by pyarrow, so it also shows that an
+Arrow library reads them.
+
+    cargo build --release --package jazmin-c --features test-roots
+    python rust/jazmin-c/tests/conformance.py <the built library>
+
+Needs pyarrow. The feature adds the one function for the suite's test certificates, which no header has.
+"""
+
+import base64
+import ctypes
+import hashlib
+import json
+import math
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pyarrow as pa
+
+SPEC = Path(__file__).resolve().parents[3] / "spec"
+LEVELS = ["plain", "query", "encrypted", "shared", "files", "signed"]
+KINDS = {
+    1: "format",
+    2: "key",
+    3: "unlock-required",
+    4: "access-expired",
+    5: "file-locked",
+    6: "validation",
+    7: "unsupported",
+    8: "io",
+    99: "internal",
+}
+END = 2**64 - 1
+
+
+class Buffer(ctypes.Structure):
+    _fields_ = [("data", ctypes.c_void_p), ("len", ctypes.c_size_t), ("owner", ctypes.c_void_p)]
+
+
+class Failed(Exception):
+    def __init__(self, kind, message):
+        super().__init__(message)
+        self.kind = kind
+
+
+lib = ctypes.CDLL(str(Path(sys.argv[1]).resolve()))
+TEXT, POINTER, U64 = ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint64
+OUT, ERROR = ctypes.POINTER(Buffer), ctypes.POINTER(ctypes.c_void_p)
+for name, arguments in {
+    "jazmin_open_path": [TEXT, TEXT, TEXT, TEXT, TEXT, ERROR],
+    "jazmin_open_memory": [TEXT, ctypes.c_size_t, TEXT, TEXT, TEXT, TEXT, ERROR],
+    "jazmin_describe": [POINTER, TEXT, OUT],
+    "jazmin_query": [POINTER, TEXT, TEXT, ERROR],
+    "jazmin_stream_next": [POINTER, OUT],
+    "jazmin_count": [POINTER, TEXT, TEXT, ctypes.POINTER(U64)],
+    "jazmin_get_row": [POINTER, TEXT, U64, OUT],
+    "jazmin_export": [POINTER, TEXT, TEXT, TEXT, OUT],
+    "jazmin_read_file": [POINTER, TEXT, U64, U64, OUT],
+    "jazmin_unlock": [POINTER, TEXT, TEXT, TEXT],
+    "jazmin_verify": [POINTER, OUT],
+    "jazmin_test_verify_publisher": [TEXT, TEXT, TEXT, TEXT, OUT, ctypes.c_size_t, TEXT, ctypes.c_int64, OUT],
+}.items():
+    function = getattr(lib, name)
+    function.argtypes, function.restype = [*arguments, ERROR], ctypes.c_int32
+for name in ["jazmin_error_free", "jazmin_reader_free", "jazmin_stream_free"]:
+    getattr(lib, name).argtypes, getattr(lib, name).restype = [POINTER], None
+lib.jazmin_buffer_free.argtypes, lib.jazmin_buffer_free.restype = [OUT], None
+lib.jazmin_error_message.argtypes, lib.jazmin_error_message.restype = [POINTER], TEXT
+
+
+def call(function, *arguments):
+    error = ctypes.c_void_p()
+    status = function(*arguments, ctypes.byref(error))
+    if status:
+        message = lib.jazmin_error_message(error).decode("utf-8")
+        lib.jazmin_error_free(error)
+        raise Failed(KINDS[status], message)
+
+
+def given(function, *arguments):
+    """The bytes a function gives, which are then freed."""
+    out = Buffer()
+    call(function, *arguments, ctypes.byref(out))
+    data = ctypes.string_at(out.data, out.len) if out.data else b""
+    lib.jazmin_buffer_free(ctypes.byref(out))
+    return data
+
+
+def text(value):
+    return None if value is None else value.encode("utf-8")
+
+
+def as_json(value):
+    return None if value is None else json.dumps(value).encode("utf-8")
+
+
+def milliseconds(moment):
+    return (datetime.strptime(moment, "%Y-%m-%dT%H:%M:%S.%f%z") - EPOCH) // timedelta(milliseconds=1)
+
+
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+class Reader:
+    def __init__(self, path, options, from_memory):
+        self.handle = ctypes.c_void_p()
+        members = {"accessState": False}  # the suite only reads: no record of a key's last use (README, "The clock")
+        if "now" in options:
+            members["now"] = milliseconds(options["now"])
+        secrets = [text(options.get(name)) for name in ("key", "password", "unlockToken")]
+        rest = [*secrets, as_json(members), ctypes.byref(self.handle)]
+        if from_memory:
+            data = path.read_bytes()
+            call(lib.jazmin_open_memory, data, len(data), *rest)
+        else:
+            call(lib.jazmin_open_path, text(str(path)), *rest)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error):
+        lib.jazmin_reader_free(self.handle)
+
+    def describe(self, what):
+        return json.loads(given(lib.jazmin_describe, self.handle, text(what)))
+
+    def table(self, name):
+        """A table's description. Asking for its rows first: the library says that there is no such table, not this runner."""
+        call(lib.jazmin_count, self.handle, text(name), None, ctypes.byref(U64()))
+        tables = self.describe("file")["tables"]
+        return tables[0] if name is None else next(t for t in tables if t["name"] == name)
+
+    def rows(self, table, query):
+        stream = ctypes.c_void_p()
+        call(lib.jazmin_query, self.handle, text(table), as_json(query), ctypes.byref(stream))
+        try:
+            pieces = list(iter(lambda: given(lib.jazmin_stream_next, stream), b""))
+            assert given(lib.jazmin_stream_next, stream) == b"", "nothing after the end"
+        finally:
+            lib.jazmin_stream_free(stream)
+        assert len(pieces) >= 2, "a schema and an end"
+        return self.canonical(table, b"".join(pieces))
+
+    def canonical(self, table, stream):
+        """The rows of an Arrow stream as the suite writes them (README, "Values")."""
+        read = pa.ipc.open_stream(stream).read_all()
+        read.validate(full=True)
+        columns = {column["name"]: column for column in self.table(table)["columns"]}
+        names = read.column_names
+        cells = [[cell(columns[name], value) for value in read.column(i)] for i, name in enumerate(names)]
+        return [dict(zip(names, row)) for row in zip(*cells)] if names else []
+
+
+def moment_text(ms):
+    moment = EPOCH + timedelta(milliseconds=ms)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
+
+
+def cell(column, scalar):
+    if not scalar.is_valid:
+        return None
+    kind = column["type"]
+    if kind == "datetime":
+        assert scalar.type == pa.timestamp("ms", tz="UTC"), scalar.type
+        return moment_text(scalar.value)
+    if kind == "list":
+        return [cell(column["item"], item) for item in scalar.values]
+    if kind == "object":
+        return {field["name"]: cell(field, scalar[i]) for i, field in enumerate(column["fields"])}
+    if kind == "json":  # the extension type arrow.json, or its text where pyarrow does not know it
+        return json.loads(scalar.as_py())
+    value = scalar.as_py()
+    if kind == "int":
+        assert scalar.type == pa.int64(), scalar.type
+        return str(value)
+    if kind == "float":
+        if math.isnan(value):
+            return "NaN"
+        if math.isinf(value):
+            return "Infinity" if value > 0 else "-Infinity"
+        return value
+    if kind == "binary":
+        return base64.b64encode(value).decode("ascii")
+    return value  # bool, string, and a decimal, which is its text
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def resolve(value):
+    """Replaces {"$ref": "<file>#<pointer>"} by the value it stands for (RFC 6901)."""
+    if isinstance(value, dict):
+        if list(value) == ["$ref"]:
+            file, _, pointer = value["$ref"].partition("#")
+            found = read_json(SPEC / file)
+            for token in pointer.split("/")[1:]:
+                token = token.replace("~1", "/").replace("~0", "~")
+                found = found[int(token)] if isinstance(found, list) else found[token]
+            return found
+        return {name: resolve(member) for name, member in value.items()}
+    return [resolve(item) for item in value] if isinstance(value, list) else value
+
+
+def column_of(column):
+    out = {name: column[name] for name in ("name", "type", "nullable")}
+    if "item" in column:
+        out["item"] = column_of(column["item"])
+    if "fields" in column:
+        out["fields"] = [column_of(field) for field in column["fields"]]
+    return out
+
+
+def describe(reader, name):
+    file = reader.describe("file")
+    table = reader.table(name)
+    sort = [{"column": k["column"], "nocase": k.get("nocase", False), "natural": k.get("natural", False)} for k in table.get("sort", [])]
+    return {
+        "tables": [t["name"] for t in file["tables"]],
+        "table": table["name"],
+        "columns": [column_of(column) for column in table["columns"]],
+        "indexes": sorted(f"{index['column']}:{index['kind']}" for index in table["indexes"]),
+        "sortedBy": table["sortedBy"],
+        **({"sort": sort} if sort else {}),
+        "rowCount": table["rowCount"],
+        "metadata": file["metadata"],
+        "readerFeatures": sorted(file["readerFeatures"]),
+        "writerFeatures": sorted(file["writerFeatures"]),
+        "encrypted": file["encrypted"],
+    }
+
+
+def comparable_xml(xml):
+    """XML text in the form cases compare (README, "The XML of a shape"): no declaration, no whitespace between
+    elements, an empty element as a start tag and an end tag, and no character reference but the four escapes."""
+    named = {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'"}
+
+    def decode(match):
+        entity = match.group(1)
+        if entity[0] != "#":
+            return named[entity]
+        return chr(int(entity[2:], 16) if entity[1] == "x" else int(entity[1:]))
+
+    def encode(part):
+        part = re.sub(r"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);", decode, part)
+        return part.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+    out = []
+    for token in re.findall(r'<\?[^>]*\?>|<[^>"]*(?:"[^"]*"[^>"]*)*>|[^<]+', xml):
+        if token.startswith("<?"):
+            continue
+        if token[0] != "<":
+            if token.strip(" \t\r\n"):
+                out.append(encode(token))
+        elif token[1] == "/":
+            out.append("</" + token[2:-1].strip(" \t\r\n") + ">")
+        else:
+            empty = token.endswith("/>")
+            inner = token[1 : -2 if empty else -1]
+            name = re.match(r"[^ \t\r\n]+", inner).group(0)
+            attributes = "".join(f' {n}="{encode(v)}"' for n, v in re.findall(r'[ \t\r\n]([^ \t\r\n=]+)[ \t\r\n]*=[ \t\r\n]*"([^"]*)"', inner))
+            out.append(f"<{name}{attributes}>" + (f"</{name}>" if empty else ""))
+    return "".join(out)
+
+
+def verify_publisher(case, path):
+    """`verify-publisher` (README, "Publisher signatures"), trusting the roots the case names."""
+    action, secrets, options = case["do"], resolve(case.get("open", {})), {}
+    if "revocationList" in action:
+        options["revocationList"] = (SPEC / action["revocationList"]).read_text(encoding="utf-8").strip()
+    if "statusAnswer" in action:
+        answer = (SPEC / action["statusAnswer"]["file"]).read_text(encoding="utf-8").strip()
+        options["statusAnswer"] = {"answer": answer, "nonce": action["statusAnswer"]["nonce"]}
+    held = [(SPEC / root).read_bytes() for root in action["roots"]]
+    roots = (Buffer * len(held))()
+    for root, data in zip(roots, held):
+        root.data, root.len = ctypes.cast(ctypes.c_char_p(data), ctypes.c_void_p), len(data)
+    r = json.loads(
+        given(
+            lib.jazmin_test_verify_publisher,
+            text(str(path)),
+            text(secrets.get("key")),
+            text(secrets.get("password")),
+            as_json(options),
+            roots,
+            len(held),
+            text(action["arc"]),
+            milliseconds(action["at"]),
+        )
+    )
+    who = lambda p: {name: p.get(name) for name in ("name", "organization", "registration", "country", "domain", "kind")}
+    stored = r.get("statusAnswer")
+    # The suite writes what is not there as null; this interface leaves it out.
+    return {
+        "publisher": {
+            **{name: r.get(name) for name in ("status", "reason", "code", "documentKind", "credential", "signedAt", "timestamp", "facts", "checkedAt")},
+            **who(r.get("publisher", {})),
+            "cosigners": [who(c) for c in r["cosigners"]],
+            "factsNeedKey": r["factsNeedKey"],
+            "statusAnswer": stored and {"status": stored["status"], "from": stored.get("from")},
+        }
+    }
+
+
+def perform(case, path, from_memory):
+    """Opens the file and does the case's one operation: the result as the suite writes it."""
+    action, name = case["do"], case.get("table")
+    op = action["op"]
+    if op == "verify-publisher":
+        return verify_publisher(case, path)
+    options = resolve(case.get("open", {}))
+    query = {member: action[member] for member in ("filter", "select", "offset", "limit", "reverse") if member in action}
+    with Reader(path, options, from_memory) as reader:
+        for unlock in options.get("unlock", []):
+            call(lib.jazmin_unlock, reader.handle, text(unlock["lock"]), text(unlock.get("password")), text(unlock.get("unlockToken")))
+        if op == "open":
+            return {}
+        if op == "describe":
+            return {"describe": describe(reader, name)}
+        if op in ("rows", "find"):
+            return {"rows": reader.rows(name, query or None)}
+        if op == "count":
+            count = ctypes.c_uint64()
+            call(lib.jazmin_count, reader.handle, text(name), as_json(action.get("filter")), ctypes.byref(count))
+            return {"count": count.value}
+        if op == "get":
+            row = given(lib.jazmin_get_row, reader.handle, text(name), action["row"])
+            return {"row": reader.canonical(name, row)[0]}
+        if op == "verify":
+            return {"verify": {"checkedBy": json.loads(given(lib.jazmin_verify, reader.handle))["checkedBy"]}}
+        if op == "read-all":
+            for table in reader.describe("file")["tables"]:
+                reader.rows(table["name"], None)
+            given(lib.jazmin_verify, reader.handle)
+            return {}
+        if op == "files":
+            return {"files": [{n: f[n] for n in ("path", "type", "size", "sha256", "lock") if n in f} for f in reader.describe("files")]}
+        if op == "actions":
+            found = [f for f in reader.describe("files") if f["path"] == action["path"]]
+            if not found:  # a path that is not in the list is the caller's mistake
+                raise Failed("validation", "no such file")
+            return {"actions": found[0]["actions"]}
+        if op == "masked":
+            table = reader.table(name)["name"]
+            return {"masked": [{n: v for n, v in m.items() if n != "table"} for m in reader.describe("masked") if m["table"] == table]}
+        if op in ("locks", "shapes", "package"):
+            return {op: reader.describe(op)}
+        if op == "shape":
+            xml = action.get("format") == "xml"
+            members = {n: action[n] for n in ("filter", "format", "root", "pretty") if n in action and not (xml and n == "pretty")}
+            table = None if isinstance(action["shape"], str) else text(name)
+            out = given(lib.jazmin_export, reader.handle, table, as_json(action["shape"]), as_json(members)).decode("utf-8")
+            if xml:
+                return {"xml": comparable_xml(out)}
+            return {"json": re.sub(r'"(?:[^"\\]|\\.)*"|\s+', lambda token: token.group(0) if token.group(0)[0] == '"' else "", out)}
+        if op == "read-file":
+            data = given(lib.jazmin_read_file, reader.handle, text(action["path"]), 0, END)
+            return {"file": {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}}
+        if op == "read-file-range":
+            end = action.get("end")
+            data = given(lib.jazmin_read_file, reader.handle, text(action["path"]), action.get("start", 0), END if end is None else end)
+            return {"bytes": base64.b64encode(data).decode("ascii")}
+        raise AssertionError(f"Unknown op {op}")
+
+
+def same(expected, actual):
+    """Whether two values are the same: numbers by value (never a bool for a number), objects by name."""
+    if isinstance(expected, bool) or isinstance(actual, bool) or expected is None or actual is None:
+        return expected is actual
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and expected.keys() == actual.keys() and all(same(v, actual[k]) for k, v in expected.items())
+    if isinstance(expected, list):
+        return isinstance(actual, list) and len(expected) == len(actual) and all(same(x, y) for x, y in zip(expected, actual))
+    if isinstance(expected, (int, float)):
+        return isinstance(actual, (int, float)) and expected == actual
+    return type(expected) is type(actual) and expected == actual
+
+
+def short(value):
+    return json.dumps(value, default=str)[:600]
+
+
+def failure(case, file, from_memory):
+    """Why a case fails for one file, or None when it passes."""
+    expected = resolve(case["expect"])
+    kind = expected.get("error", expected.get("errorIfAny"))
+    try:
+        actual = perform(case, SPEC / "fixtures" / file, from_memory)
+    except Failed as error:
+        return None if error.kind == kind else f"{error.kind} error: {error}" + (f" (expected a {kind} error)" if kind else "")
+    if "errorIfAny" in expected:
+        return None
+    if kind:
+        return f"expected a {kind} error, got {short(actual)}"
+    if "describe" in expected:  # compared on the members the case lists
+        matches = all(same(value, actual["describe"].get(name)) for name, value in expected["describe"].items())
+    else:
+        matches = same(expected, actual)
+    return None if matches else f"expected {short(expected)}, got {short(actual)}"
+
+
+def main():
+    known = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
+    assert known == sorted([*LEVELS, "write"]), f"a level this does not know: {known}"
+    failures = 0
+    for level in LEVELS:
+        cases = [case for path in sorted((SPEC / "conformance" / "cases" / level).glob("*.json")) for case in read_json(path)["cases"]]
+        assert cases, level
+        wrong = []
+        for case in cases:
+            for i, file in enumerate(case["files"]):
+                why = failure(case, file, from_memory=i % 2 == 1)  # by path, and from memory, in turn
+                if why:
+                    wrong.append(f"{case['id']} [{file}]: {why}")
+        print(f"level {level}: {len(cases) - len({w.split(' ')[0] for w in wrong})} of {len(cases)} cases pass")
+        print("\n".join(wrong), end="\n" if wrong else "")
+        failures += len(wrong)
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,156 @@
+//! What a caller asks for, as JSON text, made into what the core takes. A member that is not known is refused by name:
+//! a misspelt option, or one of a later version, is never passed over.
+
+use std::path::PathBuf;
+
+use jazmin::{AccessState, Error, Json, OpenOptions, PublisherOptions, Query, ShapeOptions, StatusAnswer};
+
+use crate::invalid;
+
+/// JSON text, in which no object may repeat a name.
+pub fn json(name: &str, text: &str) -> Result<Json, Error> {
+    Json::parse_unique(text).ok_or_else(|| invalid(format!("{name} is not valid JSON, or repeats a name in one object")))
+}
+
+/// The members of an object of options, without those that are null. `known`: the names there are.
+fn members(name: &str, text: Option<&str>, known: &[&str]) -> Result<Vec<(String, Json)>, Error> {
+    match text {
+        Some(text) => object(name, json(name, text)?, known),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn object(name: &str, given: Json, known: &[&str]) -> Result<Vec<(String, Json)>, Error> {
+    let Json::Object(mut members) = given else {
+        return Err(invalid(format!("{name} is not a JSON object")));
+    };
+    // The member's name and never its value, which may be a secret that was put here by mistake.
+    if let Some((member, _)) = members.iter().find(|(member, _)| !known.contains(&member.as_str())) {
+        return Err(invalid(format!("{name} has no option '{member}': the options are {}", known.join(", "))));
+    }
+    members.retain(|(_, value)| *value != Json::Null);
+    Ok(members)
+}
+
+fn wrong(name: &str, member: &str, wanted: &str) -> Error {
+    invalid(format!("{name}: {member} is not {wanted}"))
+}
+
+fn whole(name: &str, member: &str, value: &Json) -> Result<u64, Error> {
+    let number = match value {
+        Json::Number(text) => text.parse().ok(),
+        _ => None,
+    };
+    number.ok_or_else(|| wrong(name, member, "a whole number from 0"))
+}
+
+fn flag(name: &str, member: &str, value: &Json) -> Result<bool, Error> {
+    value.as_bool().ok_or_else(|| wrong(name, member, "true or false"))
+}
+
+fn string(name: &str, member: &str, value: Json) -> Result<String, Error> {
+    match value {
+        Json::String(text) => Ok(text),
+        _ => Err(wrong(name, member, "text")),
+    }
+}
+
+pub fn open_options(key: Option<&str>, password: Option<&str>, unlock_token: Option<&str>, options: Option<&str>) -> Result<OpenOptions, Error> {
+    const NAME: &str = "options_json";
+    let mut out = OpenOptions {
+        key: key.map(str::to_owned),
+        password: password.map(str::to_owned),
+        unlock_token: unlock_token.map(str::to_owned),
+        ..OpenOptions::default()
+    };
+    for (member, value) in members(NAME, options, &["now", "accessState"])? {
+        match (member.as_str(), value) {
+            ("now", value) => {
+                let now = match value {
+                    Json::Number(text) => text.parse().ok(),
+                    _ => None,
+                };
+                out.now = Some(now.ok_or_else(|| wrong(NAME, "now", "a whole number of milliseconds since 1970"))?);
+            }
+            (_, Json::Bool(false)) => out.access_state = AccessState::Off,
+            (_, Json::String(folder)) if !folder.is_empty() => out.access_state = AccessState::Directory(PathBuf::from(folder)),
+            _ => return Err(wrong(NAME, "accessState", "a folder, or false to keep no record")),
+        }
+    }
+    Ok(out)
+}
+
+pub fn query(text: Option<&str>) -> Result<Query, Error> {
+    const NAME: &str = "query_json";
+    let mut out = Query::default();
+    for (member, value) in members(NAME, text, &["filter", "select", "offset", "limit", "reverse"])? {
+        match member.as_str() {
+            "filter" => out.filter = Some(value),
+            "select" => {
+                let names = value.as_array().and_then(|names| names.iter().map(|n| n.as_str().map(str::to_owned)).collect());
+                out.select = Some(names.ok_or_else(|| wrong(NAME, "select", "a list of column names"))?);
+            }
+            "offset" => out.offset = whole(NAME, "offset", &value)?,
+            "limit" => out.limit = Some(whole(NAME, "limit", &value)?),
+            _ => out.reverse = flag(NAME, "reverse", &value)?,
+        }
+    }
+    Ok(out)
+}
+
+/// The options of an export, and the XML's root element; `None` for JSON.
+pub fn export_options(text: Option<&str>) -> Result<(ShapeOptions, Option<String>), Error> {
+    const NAME: &str = "options_json";
+    let mut out = ShapeOptions::default();
+    let (mut xml, mut root) = (false, None);
+    for (member, value) in members(NAME, text, &["filter", "format", "pretty", "root"])? {
+        match member.as_str() {
+            "filter" => out.filter = Some(value),
+            "format" => {
+                xml = match value.as_str() {
+                    Some("json") => false,
+                    Some("xml") => true,
+                    _ => return Err(wrong(NAME, "format", "\"json\" or \"xml\"")),
+                }
+            }
+            "pretty" => out.pretty = flag(NAME, "pretty", &value)?,
+            _ => root = Some(string(NAME, "root", value)?),
+        }
+    }
+    if xml && out.pretty {
+        return Err(invalid("options_json: pretty is for JSON, not for XML"));
+    }
+    if !xml && root.is_some() {
+        return Err(invalid("options_json: root is for XML: give \"format\": \"xml\" too"));
+    }
+    Ok((out, xml.then(|| root.unwrap_or_else(|| "export".to_owned()))))
+}
+
+pub fn publisher_options(key: Option<&str>, password: Option<&str>, options: Option<&str>) -> Result<PublisherOptions, Error> {
+    const NAME: &str = "options_json";
+    let mut out = PublisherOptions {
+        key: key.map(str::to_owned),
+        password: password.map(str::to_owned),
+        ..PublisherOptions::default()
+    };
+    for (member, value) in members(NAME, options, &["revocationList", "statusAnswer"])? {
+        if member == "revocationList" {
+            out.revocation_list = Some(string(NAME, "revocationList", value)?);
+            continue;
+        }
+        let (mut answer, mut nonce) = (None, None);
+        for (member, value) in object("statusAnswer", value, &["answer", "nonce"])? {
+            let text = Some(string("statusAnswer", &member, value)?);
+            if member == "answer" {
+                answer = text;
+            } else {
+                nonce = text;
+            }
+        }
+        let (Some(answer), Some(nonce)) = (answer, nonce) else {
+            return Err(invalid("statusAnswer needs its answer and its nonce"));
+        };
+        out.status_answer = Some(StatusAnswer { answer, nonce });
+    }
+    Ok(out)
+}

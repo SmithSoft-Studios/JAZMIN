@@ -1716,6 +1716,27 @@ impl Cursor {
     }
 }
 
+/// A place in an Arrow IPC stream of the rows a query selects: see [`Table::arrow_cursor`].
+#[derive(Debug)]
+pub struct ArrowCursor {
+    cursor: Cursor,
+    next: ArrowPiece,
+    /// The rows given so far.
+    written: u64,
+}
+
+/// What an Arrow stream gives next.
+#[derive(Debug)]
+enum ArrowPiece {
+    Schema,
+    /// A batch of rows, or the mark that ends the stream when there are no more.
+    Rows,
+    /// Nothing: it is whole.
+    None,
+    /// Nothing: it gave an error, so it is not whole.
+    Failed,
+}
+
 /// One table of an open file.
 pub struct Table {
     /// This table's own number, given to its cursors: another table, even of the same name taken again (perhaps
@@ -2697,30 +2718,69 @@ impl Table {
     /// because each value has its own number of digits after the point; its field has the metadata
     /// `jazmin:type` = `decimal`. A `json` value is its JSON text, as the extension type `arrow.json`.
     pub fn write_arrow(&self, query: &Query, out: &mut dyn std::io::Write) -> Result<u64> {
-        let mut cursor = self.cursor(query)?;
-        let columns = cursor.columns().to_vec();
-        crate::arrow::write_schema(&columns, out)?;
-        let mut written = 0u64;
-        // Chunks that give few rows (a filter, a file with many partitions) are gathered into one batch.
-        let mut gathered: Vec<Vec<Value>> = Vec::new();
-        while let Some(mut rows) = self.next_rows(&mut cursor)? {
-            if gathered.is_empty() {
-                gathered = rows;
-            } else {
-                gathered.append(&mut rows);
+        let mut cursor = self.arrow_cursor(query)?;
+        while self.arrow_piece(&mut cursor, out)? {}
+        Ok(cursor.written)
+    }
+
+    /// A place in the rows a query selects, to read them as an Arrow IPC stream a piece at a time with
+    /// [`Table::next_arrow`]: for a caller that pulls the stream where [`Table::write_arrow`] pushes it.
+    pub fn arrow_cursor(&self, query: &Query) -> Result<ArrowCursor> {
+        Ok(ArrowCursor {
+            cursor: self.cursor(query)?,
+            next: ArrowPiece::Schema,
+            written: 0,
+        })
+    }
+
+    /// The next piece of the stream of a cursor made by this table's [`Table::arrow_cursor`]: the schema, then a
+    /// record batch each time, then the end-of-stream mark; `None` after it. The pieces one after another are the
+    /// bytes [`Table::write_arrow`] writes. A stream that gave an error gives no more rows: it is never taken for whole.
+    pub fn next_arrow(&self, cursor: &mut ArrowCursor) -> Result<Option<Vec<u8>>> {
+        let mut piece = Vec::new();
+        Ok(self.arrow_piece(cursor, &mut piece)?.then_some(piece))
+    }
+
+    /// Writes the next piece of a stream; `false` when there is none left.
+    fn arrow_piece(&self, arrow: &mut ArrowCursor, out: &mut dyn std::io::Write) -> Result<bool> {
+        match std::mem::replace(&mut arrow.next, ArrowPiece::Failed) {
+            ArrowPiece::Schema => crate::arrow::write_schema(arrow.cursor.columns(), out)?,
+            ArrowPiece::Rows => {
+                // Chunks that give few rows (a filter, a file with many partitions) are gathered into one batch.
+                let mut gathered: Vec<Vec<Value>> = Vec::new();
+                while gathered.len() < ARROW_BATCH_ROWS {
+                    match self.next_rows(&mut arrow.cursor)? {
+                        Some(rows) if gathered.is_empty() => gathered = rows,
+                        Some(mut rows) => gathered.append(&mut rows),
+                        None => break,
+                    }
+                }
+                if gathered.is_empty() {
+                    crate::arrow::write_end(out)?;
+                    arrow.next = ArrowPiece::None;
+                    return Ok(true);
+                }
+                crate::arrow::write_batch(arrow.cursor.columns(), &gathered, out)?;
+                arrow.written += gathered.len() as u64;
             }
-            if gathered.len() >= ARROW_BATCH_ROWS {
-                crate::arrow::write_batch(&columns, &gathered, out)?;
-                written += gathered.len() as u64;
-                gathered.clear();
+            ArrowPiece::None => {
+                arrow.next = ArrowPiece::None;
+                return Ok(false);
             }
+            ArrowPiece::Failed => return Err(Error::Validation("This stream of rows gave an error: it has no more to give".into())),
         }
-        if !gathered.is_empty() {
-            crate::arrow::write_batch(&columns, &gathered, out)?;
-            written += gathered.len() as u64;
-        }
-        crate::arrow::write_end(out)?;
-        Ok(written)
+        arrow.next = ArrowPiece::Rows;
+        Ok(true)
+    }
+
+    /// One row by its number, as [`Table::get`] gives it, as a whole Arrow IPC stream of one row.
+    pub fn arrow_row(&self, row: u64) -> Result<Vec<u8>> {
+        let rows = [self.get(row)?];
+        let mut out = Vec::new();
+        crate::arrow::write_schema(&self.columns, &mut out)?;
+        crate::arrow::write_batch(&self.columns, &rows, &mut out)?;
+        crate::arrow::write_end(&mut out)?;
+        Ok(out)
     }
 
     /// The rows a query selects as an Arrow IPC stream, in memory: see [`Table::write_arrow`].

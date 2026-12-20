@@ -50,6 +50,7 @@ They read and write exactly the same files. A **Python** package reads and write
 25. [The command-line tool](#25-the-command-line-tool)
 26. [Publisher signatures: who published a file](#26-publisher-signatures-who-published-a-file)
 27. [Python guide](#27-python-guide)
+28. [Reading from C](#28-reading-from-c)
 
 ---
 
@@ -6726,3 +6727,22 @@ done = jazmin.apply_changes("claims.jzm", change)
 - **Versions:** the Python package has its own version numbers (0.1.0 is the first), separate from the JavaScript
   and .NET libraries'. All of them read file format 1.0.
 - **Measured speed and memory** are in [python/README.md](../python/README.md), with how they were measured.
+
+## 28. Reading from C
+
+For C, and for languages that can call a C library, the repository has a C header on the Rust core:
+[rust/jazmin-c](../rust/jazmin-c/README.md). It reads files: rows, filters, export shapes, stored files, locks, masked
+columns, links and publisher signatures. It is not published yet and does not write files yet: you build the library
+from the repository, as its README says.
+
+```c
+jazmin_query(reader, NULL, "{\"filter\": {\"country\": \"ZA\"}, \"limit\": 10}", &stream, &error);
+while (jazmin_stream_next(stream, &piece, &error) == JAZMIN_OK && piece.len > 0) {
+    /* the next bytes of an Arrow IPC stream: for your language's Arrow library */
+    jazmin_buffer_free(&piece);
+}
+```
+
+- Rows come as an Arrow stream, a piece at a time, so a large table does not have to fit in memory.
+- Queries, options and descriptions are JSON text. The filters are those of section 8.
+- A key, a password or an unlock token has a parameter of its own. Never put one in the JSON.

@@ -114,6 +114,9 @@ viewer.
   deleted, set, upserted and inserted): [`rust/jazmin/examples/update_rows.rs`](../rust/jazmin/examples/update_rows.rs). Appending to
   it (rows inserted, upserted by id and deleted, after the file's last trailer):
   [`rust/jazmin/examples/append_rows.rs`](../rust/jazmin/examples/append_rows.rs) (a file shared with access keys too, appended to by its owner). A document whose rows change, with a change file made and applied (1,000 rows updated, 100 added, 100 deleted): [`rust/jazmin/examples/change_rows.rs`](../rust/jazmin/examples/change_rows.rs).
+- **C (reading, on the Rust core):** [`rust/jazmin-c/examples/read.c`](../rust/jazmin-c/examples/read.c): what is in a
+  file, as JSON, and its rows as an Arrow stream in a file. How to build it:
+  [`rust/jazmin-c/README.md`](../rust/jazmin-c/README.md).
 - **The browser reader in .NET (Blazor):** [`dotnet/samples/Jazmin.Blazor`](../dotnet/samples/Jazmin.Blazor).
 - **A key service with 2FA:** [`dotnet/samples/Jazmin.KeyService`](../dotnet/samples/Jazmin.KeyService).
 - **The command-line tool:** USER-GUIDE section 25.

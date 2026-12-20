@@ -6,6 +6,13 @@ its releases are under "Python package" headings.
 
 ## Unreleased
 
+### New
+- **JAZMIN files can be read from C** (TASKS L-1, issue #337): a C header,
+  [rust/jazmin-c/include/jazmin.h](rust/jazmin-c/include/jazmin.h), on the Rust core, for languages that can call a C
+  library. Rows come as an Arrow stream, a piece at a time; queries, options and descriptions are JSON text. It reads
+  everything the other libraries read; writing comes later. It is not published: you build it from this repository
+  ([how](rust/jazmin-c/README.md)). 200,000 rows of nine columns read in 121 to 130 ms with at most 7.7 MB of memory.
+
 ### Fixes
 - **Removing a mask takes away what keys had by it only** (Python; in JavaScript and .NET, for a mask that shows
   nothing). This is for files with the fault fixed in 1.8.8, where a mask gave keys another column, such as `note`:
