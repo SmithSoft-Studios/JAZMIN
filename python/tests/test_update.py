@@ -6,9 +6,11 @@ JavaScript library changes them.
 
 import json
 import os
+import queue
 import shutil
 import signal
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -330,24 +332,32 @@ class Refused(Folder):
         jazmin.update(path, progress=seen.append, add_tables=[{"name": "b", "columns": [{"name": "n", "type": "int"}], "rows": [(1,)]}], rename_tables={"": "a"})
         self.assertEqual(seen[-1], {"stage": "write", "done": 1001, "total": None})
 
-    @unittest.skipUnless(hasattr(signal, "setitimer"), "needs a timer signal")
+    @unittest.skipIf(os.name == "nt", "os.kill ends the process on Windows")
     def test_a_signal_such_as_ctrl_c_stops_an_update(self):
         path = Path(self.folder) / "long.jzm"
         jazmin.write(path, [{"name": "id", "type": "int"}], ((n * 7919 % 400_000,) for n in range(400_000)))
         before, beside = path.read_bytes(), sorted(path.parent.iterdir())
+        # The first report wakes a thread, which sends the signal: most of the update is still to come. The queue's put
+        # is not Python code, so nothing but the update itself can notice the signal before the update ends.
+        reports = queue.SimpleQueue()
 
         def interrupt(*_):
             raise KeyboardInterrupt
 
-        old = signal.signal(signal.SIGALRM, interrupt)
+        def send():
+            reports.get()
+            os.kill(os.getpid(), signal.SIGUSR1)
+
+        old = signal.signal(signal.SIGUSR1, interrupt)
+        sender = threading.Thread(target=send)
+        sender.start()
         try:
-            signal.setitimer(signal.ITIMER_REAL, 0.02)
             with self.assertRaises(KeyboardInterrupt):
-                jazmin.update(path, sorted_by=["id"])
-                self.fail("the update ran to its end")
+                jazmin.update(path, sorted_by=["id"], progress=reports.put)
         finally:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-            signal.signal(signal.SIGALRM, old)
+            reports.put(None)
+            sender.join()
+            signal.signal(signal.SIGUSR1, old)
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(sorted(path.parent.iterdir()), beside)
 
