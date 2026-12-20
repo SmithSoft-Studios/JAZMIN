@@ -72,6 +72,12 @@ writeTemplate(write, path.join(temp, 'template.jzm'), { key: templateKey }); // 
 // asks for a font and an audio file from the allowed origin and from another, and reports what the policy refused.
 // Both origins are made up, so the requests fail: Firefox logs those failures, which are not page errors.
 const ORIGINS_TEST = /fonts\.example\.com|other\.example\.org/;
+// The dashboard example takes its font from a real font server. When that download fails (the network of the test
+// machine), Firefox logs it as an error: the page falls back to another font, and nothing of the viewer is at fault.
+// Only that server's failed downloads are left out; a font of the package that fails to load is still a problem.
+const OUTSIDE_FONT = /^downloadable font: download failed .*\bsource: https:\/\/fonts\.gstatic\.com\//s;
+/** Whether an error Firefox logged is a problem of the page, and not a request this test knows may fail. */
+const isPageProblem = (text) => !ORIGINS_TEST.test(text) && !OUTSIDE_FONT.test(text);
 write(path.join(temp, 'origins.jzm'), [{ n: 1 }], {
   key: templateKey,
   files: [
@@ -601,7 +607,7 @@ async function launchFirefox(exe) {
     if (msg.id && pending.has(msg.id)) {
       pending.get(msg.id)(msg);
       pending.delete(msg.id);
-    } else if (msg.method === 'log.entryAdded' && msg.params.level === 'error' && !ORIGINS_TEST.test(msg.params.text)) {
+    } else if (msg.method === 'log.entryAdded' && msg.params.level === 'error' && isPageProblem(msg.params.text)) {
       problems.push(msg.params.text);
     }
   });
