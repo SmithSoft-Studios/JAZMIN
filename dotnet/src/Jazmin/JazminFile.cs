@@ -498,7 +498,7 @@ public static class JazminFile
     }
 
     // newOwner (RotateOwnerKey): the new owner key, and the grants it writes instead of the file's.
-    private static JazminUpdateResult UpdateUnlocked(string path, JazminUpdate update, bool regroup = false,
+    internal static JazminUpdateResult UpdateUnlocked(string path, JazminUpdate update, bool regroup = false,
         (JazminKey Key, Func<List<JazminGrant>, List<JazminGrant>> Grants)? newOwner = null)
     {
         ArgumentNullException.ThrowIfNull(update);
@@ -1253,9 +1253,11 @@ public static class JazminFile
     /// is changed with its owner key; the sender is the grant whose submission key opens the change file, and may change
     /// only that grant's rows and columns. Rows changed since the sender's copy are held as conflicts unless
     /// <see cref="JazminApplyChangesOptions.Overwrite"/>; refused changes are reported. One append writes the rest.
+    /// The file's lock is held from before the file is read until the changes are written, so that no other writer
+    /// changes a row between the comparison and the write. A dry run writes nothing and takes no lock.
     /// </summary>
     public static JazminChangesResult ApplyChanges(string path, byte[] change, JazminApplyChangesOptions options) =>
-        Changes.Apply(path, change, options);
+        options.DryRun ? Changes.Apply(path, change, options) : WithLock(path, () => Changes.Apply(path, change, options));
 
     /// <summary>The kinds of file <see cref="FileSubmission"/> accepts unless told otherwise: PDF, JPEG, PNG and WebP.</summary>
     public static IReadOnlyList<string> SubmissionFileTypes => Submissions.FileTypes;
@@ -1270,7 +1272,7 @@ public static class JazminFile
     public static JazminSubmissionResult FileSubmission(string path, byte[] batch, JazminFileSubmissionOptions options) =>
         Submissions.File(path, batch, options);
 
-    private static JazminAppendResult AppendUnlocked(string path, JazminAppend append)
+    internal static JazminAppendResult AppendUnlocked(string path, JazminAppend append)
     {
         ArgumentNullException.ThrowIfNull(append);
         return AppendCalls(path, append, [new AppendCall(append.Insert, append.Upsert, append.Delete)], split: false).Result;

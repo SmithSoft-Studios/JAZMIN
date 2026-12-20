@@ -32,6 +32,11 @@ its releases are under "Python package" headings.
   happened.
 - **An update that takes away or replaces a mask with `rows` can set a sort column by the masked column's values**
   (JavaScript and .NET). It failed with "rows to move were found", and the file stayed as it was.
+- **Applying a change file holds the file's lock from before it reads the file** (JavaScript, .NET and Python, TASKS
+  H-65). It compared the rows first and took the lock only to write. A row another program changed in between was
+  overwritten, where it should have been held as a conflict. While another writer is at work, `applyChanges` is now
+  refused at once ("Another writer is changing ..."), also when it would have had nothing to write. A dry run takes no
+  lock, as before.
 - **An update no longer loses what another program appends meanwhile** (Python 0.3.0 to 0.5.0, and the Rust core).
   `jazmin.update` did not take the file's lock (`<file>.lock`), as `jazmin.append` and the JavaScript and .NET
   libraries do. An append by another program during an update said it was done, and its rows were not in the new version;

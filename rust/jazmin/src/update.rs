@@ -241,22 +241,28 @@ pub struct Updating {
     key: Option<String>,
     password: Option<String>,
     on_progress: Option<OnProgress>,
-    lock: WriterLock,
+    /// `None`: the caller holds it.
+    lock: Option<WriterLock>,
 }
 
 impl Updating {
     /// Takes `<path>.lock`, opens the file with its key or its password (or neither), and refuses it if the core cannot
     /// write it again (see [`update`]). Dropped without being applied, it gives the lock back and changes nothing.
     pub fn open(path: impl AsRef<Path>, key: Option<&str>, password: Option<&str>) -> Result<Updating> {
+        // Before the file is read: what another writer adds after that would not be in the new version.
+        let lock = WriterLock::take(path.as_ref())?;
+        Updating::open_holding(path.as_ref(), key, password, Some(lock))
+    }
+
+    /// As [`Updating::open`], with the lock taken already: given here, or held by the caller (`None`).
+    pub(crate) fn open_holding(path: &Path, key: Option<&str>, password: Option<&str>, lock: Option<WriterLock>) -> Result<Updating> {
         let options = match (key, password) {
             (Some(_), Some(_)) => return Err(invalid("Give the file's key or its password, not both")),
             (Some(key), None) => OpenOptions::key(key),
             (None, Some(password)) => OpenOptions::password(password),
             (None, None) => OpenOptions::default(),
         };
-        let path = path.as_ref().to_path_buf();
-        // Before the file is read: what another writer adds after that would not be in the new version.
-        let lock = WriterLock::take(&path)?;
+        let path = path.to_path_buf();
         let reader = Reader::open_path_with(&path, &options)?;
         let directory = owner_directory(&reader)?;
         refuse_what_is_not_kept(&reader)?;

@@ -368,4 +368,27 @@ public class ChangesTests
         Assert.Equal(1, reader.AppendCount); // appended, not rewritten
         Assert.Equal("C-9", (string)reader.Rows().Last()["claim"]!);
     }
+
+    [Fact]
+    public void Applying_TakesTheLockBeforeItReadsTheFile_ADryRunNeedsNone()
+    {
+        var path = Path.Combine(Temp(), "claims.jzm");
+        WriteFile(path, new JazminWriteOptions { Files = [Doc], Package = new JazminPackage { Entry = "index.html", Edit = Edit } });
+        byte[] change;
+        using (var source = JazminReader.Open(path))
+            change = JazminFile.WriteChanges(source, new JazminChanges { Update = [Row(("claim", "C-1"), ("status", "paid"))] });
+        var garbage = Encoding.UTF8.GetBytes("not a change file");
+        var lockPath = path + ".lock";
+        File.WriteAllBytes(lockPath, []);
+        // Refused before the file or the change file is looked at: rows compared now could change before the write.
+        Assert.StartsWith("Another writer is changing", Assert.Throws<JazminException>(() => JazminFile.ApplyChanges(path, change, new JazminApplyChangesOptions())).Message);
+        Assert.StartsWith("Another writer is changing", Assert.Throws<JazminException>(() => JazminFile.ApplyChanges(path, garbage, new JazminApplyChangesOptions())).Message);
+        Assert.Equal(1, JazminFile.ApplyChanges(path, change, new JazminApplyChangesOptions { DryRun = true }).Updated);
+        Assert.True(File.Exists(lockPath));
+        File.Delete(lockPath);
+        // The lock is given back, also when applying fails.
+        Assert.ThrowsAny<Exception>(() => JazminFile.ApplyChanges(path, garbage, new JazminApplyChangesOptions()));
+        Assert.Equal(1, JazminFile.ApplyChanges(path, change, new JazminApplyChangesOptions()).Updated);
+        Assert.Equal(["claims.jzm"], Directory.GetFiles(Path.GetDirectoryName(path)!).Select(Path.GetFileName));
+    }
 }
