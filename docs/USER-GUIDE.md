@@ -2545,9 +2545,10 @@ column.
   columns go with it (a group of their own, `mask.<column>.open`): a key
   without the masked column sees nothing of it. Don't give these two names to
   a column group of your own with other columns in it, in any table: the mask
-  is refused then. (Releases 1.7.0 to 1.8.7 took the group for the mask, and
-  keys could read its other columns. If you have such a group, check what each
-  key sees, and write the file again with another group name.)
+  is refused then. (Releases 1.7.0 to 1.7.10 and 1.8.0 to 1.8.7 took the group
+  for the mask, and keys could read its other columns. If you have such a
+  group, check what each key sees, and write the file again with another group
+  name.)
 - **The owner** sees every value. `update()`, `compact()` and `append()` keep
   the masks, make the shown values of new rows, and put new rows in the
   masked or the unmasked column by `rows`. Both libraries read and change
@@ -6641,7 +6642,7 @@ done = jazmin.update("people.jzm",
 - Since version 0.5.0, `locks=[...]` and `remove_locks=[...]` add, change and remove the locks of a
   shared file (section 19.6). A lock with a new password no longer opens with the old one; `"online": True` goes on with
   the unlock token it has.
-- Since the next version after 0.5.0, `masks=` masks columns of a shared file, or changes or takes away the masks
+- Since version 0.5.0, `masks=` masks columns of a shared file, or changes or takes away the masks
   they have (section 15.7), for other tables in `tables=`:
 
   ```python
