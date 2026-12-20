@@ -207,6 +207,33 @@ class Refused(Folder):
             self.assertEqual(bob.read_file("contracts/terms.txt"), b"Terms for every reader")
             self.assertEqual(bob.read_file("board/minutes.txt"), b"Minutes of the board")
 
+    def test_locks_are_changed_added_and_removed(self):
+        path = self.copy("js-locks-access.jzm")
+        token = json.loads((FIXTURES.parent / "conformance" / "unlock-tokens.json").read_text(encoding="utf-8"))["js-locks-access.jzm"]["lock-payroll"]
+        locks = [
+            {"id": "contracts", "password": "changed", "iterations": 1000},
+            {"id": "payroll", "password": "pay", "online": True, "iterations": 1000},
+            {"id": "extra", "password": "more", "iterations": 1000},
+        ]
+        extra = {"path": "extra.txt", "content": b"new", "lock": "extra"}
+        jazmin.update(path, key=KEYS["key"], locks=locks, remove_locks=["board"], add_files=[extra])
+        with jazmin.open(path, key=KEYS["sally"], access_state=False) as sally:
+            self.assertEqual([(lock["id"], lock["kind"]) for lock in sally.locks], [("contracts", "password"), ("extra", "password"), ("payroll", "both")])
+            self.assertEqual(sally.read_file("board/minutes.txt"), b"Minutes of the board")
+            with self.assertRaises(jazmin.JazminKeyError):
+                sally.unlock("contracts", password="open-contracts")
+            sally.unlock("contracts", password="changed")
+            sally.unlock("payroll", password="pay", unlock_token=token)
+            sally.unlock("extra", password="more")
+            self.assertEqual(sally.read_file("contracts/terms.txt"), b"Terms for every reader")
+            self.assertEqual(len(sally.read_file("pay/slips.bin")), 600_000)
+            self.assertEqual(sally.read_file("extra.txt"), b"new")
+        refused = jazmin.JazminValidationError
+        self.assert_refused(refused, "no lock 'gone' to remove", path, key=KEYS["key"], remove_locks=["gone"])
+        self.assert_refused(refused, "no unlock token to go on with", path, key=KEYS["key"], locks=[{"id": "new", "online": True}])
+        self.assert_refused(TypeError, "remove_locks is a list", path, key=KEYS["key"], remove_locks="extra")
+        self.assert_refused(TypeError, "online is True or False", path, key=KEYS["key"], locks=[{"id": "new", "online": "yes"}])
+
     def test_rows_added_or_changed_are_masked_by_the_rule(self):
         path = self.copy("js-masks-access.jzm")
         jazmin.update(path, key=KEYS["key"], insert=[{"id": 1000, "name": "Person 1000 Okafor", "country": "ZA"}],

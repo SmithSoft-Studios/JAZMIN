@@ -637,6 +637,7 @@ let done = update("people.jzm", &Update { tables: vec![("people".into(), changes
 - In a sorted table, the rows given are merged in at their place in the order, after the rows equal to them, and
   so are rows whose sort columns `set` changes. `sorted_by` gives a table a new order; a large one is sorted through
   encrypted temporary files.
+- Locks are added, changed and removed (`locks`, `remove_locks`); those not named stay.
 - `Updating::on_progress` is told how far an update is, and can stop it: the file is then as it was.
 - Sorted indexes stay compact (spec 8.1, encoding 1) when the file's are; `compact_indexes` changes that.
 - Tables are added, removed and renamed (`add_tables`, `remove_tables`, `rename_tables`), and their links changed

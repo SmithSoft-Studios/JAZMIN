@@ -1876,6 +1876,10 @@ fn locks_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<FileLock>> {
                 "password" => made.password = Some(text("password")?),
                 "unlock_token" if value.is_none() => {}
                 "unlock_token" => made.unlock_token = Some(text("unlock_token ('jzf1-...', from jazmin.generate_file_unlock_token())")?),
+                "online" if value.is_none() => {}
+                "online" => {
+                    made.online = value.extract::<bool>().map_err(|_| PyTypeError::new_err("A lock's online is True or False"))?;
+                }
                 "iterations" if value.is_none() => {}
                 "iterations" => {
                     if !value.is_exact_instance_of::<PyInt>() {
@@ -1888,7 +1892,7 @@ fn locks_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<FileLock>> {
                 "key_service" => made.key_service = Some(text("key_service (an https address)")?),
                 other => {
                     return Err(invalid(format!(
-                        "A lock has its id, password, unlock_token, iterations and key_service: '{other}' is not known"
+                        "A lock has its id, password, unlock_token, online, iterations and key_service: '{other}' is not known"
                     )))
                 }
             }
@@ -2977,9 +2981,14 @@ fn links_of(links: &Bound<'_, PyAny>) -> PyResult<Option<Vec<core::Link>>> {
 /// the file's tables had, or None when tables are added. An exception it raises stops the update, and so does Ctrl+C,
 /// with or without `progress`: the file is left as it was.
 ///
-/// Not yet: changes to locks or masks.
+/// `locks` adds locks or changes them, each a dict as `write` takes it: one with the id of a lock the file has takes its
+/// place, and its old password no longer opens the new version. `online=True` in it goes on with the unlock token the lock has,
+/// and `key_service=''` takes its service away. `remove_locks` are the ids of locks to remove: their files stay, unlocked.
+/// Locks not named stay as they are.
+///
+/// Not yet: changes to masks.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, add_tables=None, remove_tables=None, rename_tables=None, links=None, compact_indexes=None, progress=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, add_tables=None, remove_tables=None, rename_tables=None, links=None, locks=None, remove_locks=None, compact_indexes=None, progress=None))]
 #[allow(clippy::too_many_arguments)]
 fn update<'py>(
     py: Python<'py>,
@@ -3012,6 +3021,8 @@ fn update<'py>(
     remove_tables: Option<&Bound<'py, PyAny>>,
     rename_tables: Option<&Bound<'py, PyAny>>,
     links: Option<&Bound<'py, PyAny>>,
+    locks: Option<&Bound<'py, PyAny>>,
+    remove_locks: Option<&Bound<'py, PyAny>>,
     compact_indexes: Option<bool>,
     progress: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
@@ -3068,6 +3079,11 @@ fn update<'py>(
         None => Vec::new(),
     };
     let links = links.map_or(Ok(None), links_of)?;
+    let locks = locks.filter(|locks| !locks.is_none()).map_or_else(|| Ok(Vec::new()), locks_of)?;
+    let remove_locks = match remove_locks.filter(|ids| !ids.is_none()) {
+        Some(ids) => names_of(ids, &|| PyTypeError::new_err("remove_locks is a list of the ids of locks"))?,
+        None => Vec::new(),
+    };
     let opened = py.detach(|| core::Updating::open(&path, key.as_deref(), password.as_deref())).map_err(raise)?;
     let values = Values::new(py)?;
     let first = &opened.tables()[0];
@@ -3124,6 +3140,8 @@ fn update<'py>(
         remove_tables,
         rename_tables,
         links,
+        locks,
+        remove_locks,
         metadata,
         add_files,
         remove_files,

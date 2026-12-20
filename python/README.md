@@ -504,7 +504,11 @@ done = jazmin.update(
 - `progress=report` (after 0.4.0) calls `report` with `{"stage": "write", "done": 200000, "total": 1000000}` as the update
   goes; the stages are `sort`, `write` and `indexes`. An exception it raises stops the update, and so does Ctrl+C: the
   file is then as it was.
-- Not yet (TASKS H-48): changes to locks or masks.
+- `locks=[{"id": "contracts", "password": "a new passphrase"}]` (after 0.4.0) adds a lock or changes one, and
+  `remove_locks=["pay"]` removes one: its files stay, unlocked. The old password does not open the new version, but still
+  opens copies of the old one. `"online": True` goes on with the unlock token the lock has. A lock that a masked column
+  is under cannot be removed.
+- Not yet (TASKS H-48): changes to masks.
 
 Measured with one stored file of 100 MB (1,000 rows, a key, 9 rows deleted, six runs each in Docker on one machine): 541
 to 574 ms for text and 478 to 516 ms for random bytes, with 3.1 to 3.4 MB of memory above the start; the JavaScript

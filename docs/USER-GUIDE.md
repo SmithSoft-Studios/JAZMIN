@@ -6632,7 +6632,10 @@ done = jazmin.update("people.jzm",
   (section 3.3). Without it they stay as the file has them; earlier versions always wrote them plain.
 - Also since the next version after 0.4.0, `progress=` takes a function that is told how far the update is, and can stop
   it (section 16). Ctrl+C stops an update too: the file is then as it was.
-- Not yet: changes to locks or masks. Use the JavaScript or .NET library for those.
+- Also since the next version after 0.4.0, `locks=[...]` and `remove_locks=[...]` add, change and remove the locks of a
+  shared file (section 19.6). A lock with a new password no longer opens with the old one; `"online": True` goes on with
+  the unlock token it has.
+- Not yet: changes to masks. Use the JavaScript or .NET library for those.
 
 ### 27.9 Appending to a file
 

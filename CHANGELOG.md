@@ -15,6 +15,10 @@ its releases are under "Python package" headings.
   take one in place of rows. Also pyarrow's `RecordBatch` and `RecordBatchReader`, and polars. Needs pyarrow
   (`pip install jazmin[arrow]`). Measured with 200,000 rows of seven columns: a DataFrame in 307 to 384 ms, where
   `frame.to_dict("records")` and its rows took 903 to 966 ms and 48 MB more memory.
+- **An update from Python or the Rust core adds, changes and removes locks** (TASKS H-48): `jazmin.update(..., locks=[...],
+  remove_locks=[...])`, as the JavaScript library's `update` does. A lock with a new password no longer opens with the
+  old one; an online lock can go on with its unlock token. A lock that a masked column is under is not removed. New test
+  file `updates/rust-updated-lock-changes-access.jzm`, which JavaScript compares with its own update and .NET reads.
 - **An update from Python or the Rust core says how far it is, and can be stopped** (TASKS H-48):
   `jazmin.update(..., progress=report)`, with the stages the JavaScript library's `onProgress` has. An exception raised in
   the function stops the update and leaves the file as it was. Ctrl+C now does the same, with or without `progress`;

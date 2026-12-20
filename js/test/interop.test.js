@@ -850,6 +850,55 @@ test('interop: this library appends to rust-appended.jzm', (t) => {
   }
 });
 
+// updates/rust-updated-lock-changes-access.jzm: js-locks-access.jzm with a lock's password changed, one given a password
+// beside its token, one removed and one added, by the Rust core as its owner (rust/jazmin/tests/update.rs). This library
+// makes the same update, and each key is told of the same locks and files and reads the same, closed and open.
+test('interop: updates/rust-updated-lock-changes-access.jzm has the locks this library\'s own update gives', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-rust-locks-'));
+  try {
+    const made = path.join(dir, 'updates/rust-updated-lock-changes-access.jzm');
+    const source = path.join(dir, 'js-locks-access.jzm');
+    const mine = path.join(tmp, 'mine.jzm');
+    fs.copyFileSync(source, mine);
+    const iterations = 1000;
+    update(mine, {
+      key: keys.key,
+      locks: {
+        contracts: { password: 'changed-contracts', iterations }, payroll: { password: 'pay-password', online: true, iterations },
+        extra: { password: 'open-extra', iterations }, board: null,
+      },
+      addFiles: [{ path: 'extra.txt', content: 'Behind a new lock', lock: 'extra' }],
+    });
+    const payroll = (file) => listFileUnlockTokens(file, JazminKey.parse(keys.key)).find((t) => t.lockId === 'payroll').token;
+    const unlockToken = payroll(source);
+    assert.equal(payroll(made), unlockToken);
+    const opens = { contracts: { password: 'changed-contracts' }, payroll: { password: 'pay-password', unlockToken }, extra: { password: 'open-extra' } };
+    const seen = (file, name) => {
+      const reader = open(file, { key: keys[name], accessState: false });
+      try {
+        if (name === 'key') reader.verify();
+        const now = () => ({
+          locks: reader.locks, features: reader.writerFeatures,
+          files: reader.files.map((f) => ({ ...f, bytes: reader.locks.some((l) => l.id === f.lock?.id && !l.unlocked) ? null : reader.readFile(f.path).toString('base64') })),
+        });
+        const closed = now();
+        if (name !== 'key') assert.throws(() => reader.unlock('contracts', { password: 'open-contracts' }), JazminKeyError);
+        for (const lock of reader.locks.filter((l) => !l.unlocked)) reader.unlock(lock.id, opens[lock.id]);
+        return { closed, open: now() };
+      } finally {
+        reader.close();
+      }
+    };
+    for (const name of ['key', 'bob', 'sally', 'erin']) {
+      const theirs = seen(made, name);
+      assert.deepEqual(theirs, seen(mine, name), name);
+      assert.ok(theirs.open.files.every((f) => f.bytes !== null), name);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 // updates/rust-updated-columns.jzm: js-nested.jzm with new fields in its lists and objects and an index, changed by the Rust
 // core (rust/jazmin/tests/update.rs). This library's own update gives the same columns, indexes and rows.
 test('interop: updates/rust-updated-columns.jzm has the fields, the index and the rows this library\'s own update gives', () => {

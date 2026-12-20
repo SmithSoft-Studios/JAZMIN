@@ -3594,3 +3594,198 @@ fn a_long_sort_is_reported_and_a_removed_table_is_not_counted() {
     assert_eq!(sorted.map(|progress| progress.done).collect::<Vec<_>>(), [25_000, 50_000, 60_000]);
     assert_eq!(tables(), [names[0].as_str(), "long"]);
 }
+
+/// `spec/fixtures/updates/rust-updated-lock-changes-access.jzm`: `js-locks-access.jzm` with its locks changed by the
+/// owner: one given another password, one a password beside its token, one removed and one added. The JavaScript library
+/// makes the same update in its tests and compares what each key sees; .NET reads it. `JAZMIN_WRITE_FIXTURES=1`
+/// writes it again.
+#[test]
+fn locks_are_added_changed_and_removed() {
+    let folder = Folder::new();
+    let path = folder.copy("js-locks-access.jzm");
+    let token = token_of("js-locks-access.jzm", "lock-payroll");
+    let lock = |id: &str, password: &str| FileLock {
+        password: Some(password.into()),
+        iterations: 1000,
+        ..FileLock::new(id)
+    };
+    let changes = owned(Update {
+        locks: vec![
+            lock("contracts", "changed-contracts"),
+            FileLock {
+                online: true,
+                ..lock("payroll", "pay-password")
+            },
+            lock("extra", "open-extra"),
+        ],
+        remove_locks: vec!["board".into()],
+        add_files: vec![AddFile {
+            file: StoreFile {
+                path: "extra.txt".into(),
+                lock: Some("extra".into()),
+                ..StoreFile::default()
+            },
+            content: FileContent::Bytes(b"Behind a new lock".to_vec()),
+        }],
+        ..Update::default()
+    });
+    update(&path, &changes).unwrap();
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::copy(&path, fixture("updates/rust-updated-lock-changes-access.jzm")).unwrap();
+    }
+    for path in [path.clone(), fixture("updates/rust-updated-lock-changes-access.jzm")] {
+        let owner = open_as(&path, "key", None).unwrap();
+        owner.verify().unwrap();
+        let sally = open_as(&path, "sally", None).unwrap();
+        let read = |name: &str| sally.read_file(name).map(|bytes| bytes.len());
+        for (name, size) in [("contracts/terms.txt", 22), ("pay/slips.bin", 600_000), ("extra.txt", 17)] {
+            assert!(matches!(read(name), Err(Error::FileLocked { .. })), "{name}");
+            assert_eq!(owner.read_file(name).unwrap().len(), size, "{name}");
+        }
+        assert_eq!(read("board/minutes.txt").unwrap(), 20); // its lock is gone
+        let locks: Vec<(String, LockKind, Option<String>)> = sally.locks().unwrap().into_iter().map(|lock| (lock.id, lock.kind, lock.key_service)).collect();
+        let service = Some("https://pay.example/unlock".to_owned());
+        let expected = [
+            ("contracts", LockKind::Password, None),
+            ("extra", LockKind::Password, None),
+            ("payroll", LockKind::Both, service),
+        ];
+        assert_eq!(locks, expected.map(|(id, kind, service)| (id.to_owned(), kind, service)));
+        // The old password opens nothing, and neither does the token without the password it now needs too.
+        assert!(matches!(sally.unlock("contracts", Some("open-contracts"), None), Err(Error::Key(_))));
+        assert!(sally.unlock("payroll", None, token.as_deref()).is_err());
+        sally.unlock("contracts", Some("changed-contracts"), None).unwrap();
+        sally.unlock("payroll", Some("pay-password"), token.as_deref()).unwrap();
+        sally.unlock("extra", Some("open-extra"), None).unwrap();
+        assert_eq!(
+            (read("contracts/terms.txt").unwrap(), read("pay/slips.bin").unwrap(), read("extra.txt").unwrap()),
+            (22, 600_000, 17)
+        );
+    }
+
+    // The service of a lock given again stays, or goes when it is given empty; a token given anew takes the old one's place.
+    let change = |lock: FileLock| {
+        update(
+            &path,
+            &owned(Update {
+                locks: vec![lock],
+                ..Update::default()
+            }),
+        )
+    };
+    let service = || {
+        let locks = open_as(&path, "sally", None).unwrap().locks().unwrap();
+        locks.into_iter().find(|lock| lock.id == "payroll").unwrap().key_service
+    };
+    let online = || FileLock {
+        online: true,
+        ..FileLock::new("payroll")
+    };
+    change(online()).unwrap();
+    assert_eq!(service().as_deref(), Some("https://pay.example/unlock"));
+    // A lock that takes a password only forgets its service, also for when it takes a token again.
+    let other = jazmin::generate_file_unlock_token().unwrap();
+    let with_other = |key_service: Option<&str>| FileLock {
+        unlock_token: Some(other.clone()),
+        key_service: key_service.map(str::to_owned),
+        ..FileLock::new("payroll")
+    };
+    change(lock("payroll", "pay-password")).unwrap();
+    change(with_other(None)).unwrap();
+    assert_eq!(service().as_deref(), Some("https://keys.example/jazmin")); // the file's
+    change(with_other(Some("https://pay.example/again"))).unwrap();
+    assert_eq!(service().as_deref(), Some("https://pay.example/again"));
+    change(FileLock {
+        key_service: Some(String::new()),
+        ..online()
+    })
+    .unwrap();
+    assert_eq!(service().as_deref(), Some("https://keys.example/jazmin")); // the file's
+    let sally = open_as(&path, "sally", None).unwrap();
+    assert!(sally.unlock("payroll", None, token.as_deref()).is_err());
+    sally.unlock("payroll", None, Some(&other)).unwrap();
+    // Every lock removed: the file no longer names the feature.
+    let ids = ["contracts", "extra", "payroll"].map(str::to_owned).to_vec();
+    update(
+        &path,
+        &owned(Update {
+            remove_locks: ids,
+            ..Update::default()
+        }),
+    )
+    .unwrap();
+    let owner = open_as(&path, "key", None).unwrap();
+    assert!(owner.locks().unwrap().is_empty() && !owner.writer_features().iter().any(|feature| feature == "file-locks"));
+}
+
+/// A masked column's lock is changed as a file's is, and cannot be removed: the column would be open to every key that
+/// was given it masked.
+#[test]
+fn a_lock_of_a_masked_column_is_changed_and_not_removed() {
+    let folder = Folder::new();
+    let path = folder.copy("js-masks-access.jzm");
+    let sees = |reader: &Reader| reader.table(None).unwrap().columns().iter().any(|column| column.name == "score");
+    let scores = FileLock {
+        password: Some("changed".into()),
+        iterations: 1000,
+        ..FileLock::new("scores")
+    };
+    update(
+        &path,
+        &owned(Update {
+            locks: vec![scores.clone()],
+            ..Update::default()
+        }),
+    )
+    .unwrap();
+    let bob = open_as(&path, "bob", None).unwrap();
+    assert!(!sees(&bob));
+    assert!(matches!(bob.unlock("scores", Some("see-scores"), None), Err(Error::Key(_))));
+    bob.unlock("scores", Some("changed"), None).unwrap();
+    assert!(sees(&bob));
+    drop(bob);
+
+    let before = std::fs::read(&path).unwrap();
+    let remove = |id: &str| Update {
+        remove_locks: vec![id.into()],
+        ..Update::default()
+    };
+    let change = |lock: FileLock| Update {
+        locks: vec![lock],
+        ..Update::default()
+    };
+    for (given, why) in [
+        (remove("scores"), "column 'score' is masked under lock 'scores'"),
+        (remove("gone"), "no lock 'gone' to remove"),
+        (
+            Update {
+                locks: vec![scores.clone()],
+                ..remove("scores")
+            },
+            "lock 'scores' is also in locks",
+        ),
+        (
+            change(FileLock {
+                online: true,
+                ..scores.clone()
+            }),
+            "it has no unlock token to go on with",
+        ),
+        (change(FileLock::new("scores")), "give a password, an unlock token, or both"),
+        (
+            change(FileLock {
+                key_service: Some("https://keys.example/a".into()),
+                ..scores.clone()
+            }),
+            "keyService is for locks",
+        ),
+    ] {
+        let refused = update(&path, &owned(given)).unwrap_err().to_string();
+        assert!(refused.contains(why), "{refused}");
+        assert!(std::fs::read(&path).unwrap() == before, "{why}");
+    }
+    let plain = folder.copy("js-plain.jzm");
+    for given in [remove("scores"), change(scores)] {
+        assert!(matches!(update(&plain, &given), Err(Error::Validation(_))));
+    }
+}
