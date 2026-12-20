@@ -4197,13 +4197,13 @@ fn the_keys_of_a_column_stay_when_its_mask_changes() {
     let before = std::fs::read(&path).unwrap();
     let refused = update(&path, &mask("u", &["card"])).unwrap_err().to_string();
     assert!(
-        refused.contains("the column group 'mask.card' that its mask needs is another one's, in table 't'"),
+        refused.contains("the column group 'mask.card' that it needs has other columns, in table 't'"),
         "{refused}"
     );
     assert!(std::fs::read(&path).unwrap() == before);
     update(&path, &unmask("t")).unwrap();
     let refused = update(&path, &mask("u", &["card"])).unwrap_err().to_string();
-    assert!(refused.contains("'mask.card' that its mask needs"), "{refused}");
+    assert!(refused.contains("'mask.card' that it needs"), "{refused}");
     let both = Update {
         tables: ["t", "u"].iter().flat_map(|table| mask(table, &["card"]).tables).collect(),
         ..mask("t", &[])
@@ -4225,6 +4225,128 @@ fn the_keys_of_a_column_stay_when_its_mask_changes() {
     update(&path, &granted).unwrap();
     assert_eq!(read_as(&path, "carol", Some("t")), "id card_shown note_shown|1 ••••1 •••• [card note]");
     assert!(matches!(open_as(&path, "erin", None), Err(Error::Key(_))));
+}
+
+/// A mask's column groups with other columns in them would give keys those columns: refused in a new file, in an update
+/// that masks a column and in one that adds the table they are in. The file stays as it was.
+#[test]
+fn a_mask_whose_groups_have_other_columns_is_refused() {
+    let folder = Folder::new();
+    let path = folder.0.join("clash.jzm");
+    let mask = |column: &str, show: MaskShow| Mask {
+        show,
+        ..Mask::new(column, "cards")
+    };
+    let table = |name: &str, masks: Vec<Mask>, groups: &[(&str, &str)]| WriteTable {
+        name: name.into(),
+        columns: ["id", "card", "note", "card.open"].map(|name| column(name, Type::String)).to_vec(),
+        column_groups: groups
+            .iter()
+            .map(|(name, column)| ColumnGroup {
+                name: (*name).into(),
+                columns: vec![(*column).into()],
+            })
+            .collect(),
+        masks,
+        ..WriteTable::default()
+    };
+    let options = WriteOptions {
+        key: Some(test_key("key")),
+        locks: vec![FileLock {
+            password: Some("open".into()),
+            iterations: 1000,
+            ..FileLock::new("cards")
+        }],
+        access: Some(Access {
+            grants: vec![Grant {
+                key: test_key("bob"),
+                columns: named(&["*"]),
+                ..Grant::default()
+            }],
+            ..Access::default()
+        }),
+        ..WriteOptions::default()
+    };
+    let write = |tables: Vec<WriteTable>| Writer::with_tables(Vec::new(), tables, &options).and_then(Writer::finish);
+    let expect = |error: Error, group: &str, table: &str| {
+        let expected =
+            format!("Column 'card': mask: the column group '{group}' that it needs has other columns, in table '{table}': give that group another name");
+        assert!(matches!(&error, Error::Validation(message) if *message == expected), "{error}");
+    };
+    for show in [MaskShow::Last(2), MaskShow::None] {
+        for (place, group) in [("t", "mask.card"), ("t", "mask.card.open"), ("u", "mask.card"), ("u", "mask.card.open")] {
+            let groups = |name: &str| if name == place { vec![(group, "note")] } else { Vec::new() };
+            let tables = |masks: Vec<Mask>| vec![table("t", masks, &groups("t")), table("u", Vec::new(), &groups("u"))];
+            expect(write(tables(vec![mask("card", show.clone())])).unwrap_err(), group, place);
+
+            std::fs::write(&path, write(tables(Vec::new())).unwrap()).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let changes = TableChanges {
+                masks: vec![mask("card", show.clone())],
+                ..TableChanges::default()
+            };
+            let masked = owned(Update {
+                tables: vec![("t".into(), changes)],
+                ..Update::default()
+            });
+            expect(update(&path, &masked).unwrap_err(), group, place);
+            assert!(std::fs::read(&path).unwrap() == before);
+
+            if place == "u" {
+                std::fs::write(
+                    &path,
+                    write(vec![table("t", vec![mask("card", show.clone())], &[]), table("old", Vec::new(), &[])]).unwrap(),
+                )
+                .unwrap();
+                let added = owned(Update {
+                    remove_tables: vec!["old".into()],
+                    add_tables: vec![table("u", Vec::new(), &groups("u"))],
+                    ..Update::default()
+                });
+                expect(update(&path, &added).unwrap_err(), group, place);
+            }
+        }
+        // Another mask's group: the column 'card.open' would share that of what 'card' shows.
+        let other = || mask("card.open", MaskShow::None);
+        let one = vec![table("t", vec![mask("card", show.clone()), other()], &[])];
+        expect(write(one).unwrap_err(), "mask.card.open", "t");
+        let two = vec![table("t", vec![mask("card", show.clone())], &[]), table("u", vec![other()], &[])];
+        expect(write(two).unwrap_err(), "mask.card.open", "u");
+    }
+}
+
+/// A file of an earlier release whose mask shares a column group (JavaScript 1.8.7 wrote it) is still updated and
+/// appended to; its mask given again is checked.
+#[test]
+fn a_file_whose_mask_shares_a_column_group_still_changes() {
+    let folder = Folder::new();
+    let path = folder.0.join("old.jzm");
+    std::fs::copy(fixture("updates/js-1.8.7-mask-group-clash.jzm"), &path).unwrap();
+    let row = vec![vec![Value::Int(2), Value::String("x1111".into()), Value::String("private".into())]];
+    let changes = TableChanges {
+        insert: row,
+        ..TableChanges::default()
+    };
+    let given = owned(Update {
+        tables: vec![("u".into(), changes)],
+        ..Update::default()
+    });
+    update(&path, &given).unwrap();
+    assert_eq!(read_as(&path, "bob", Some("u")), "id card note|1 x1111 u|2 x1111 private []");
+    assert_eq!(read_as(&path, "bob", Some("t")), "id note card_shown|1 t ••••11 [card]");
+    let again = TableChanges {
+        masks: vec![Mask::new("card", "cards")],
+        ..TableChanges::default()
+    };
+    let refused = update(
+        &path,
+        &owned(Update {
+            tables: vec![("t".into(), again)],
+            ..Update::default()
+        }),
+    );
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("'mask.card.open' that it needs has other columns, in table 'u'"), "{refused}");
 }
 
 /// `spec/fixtures/updates/rust-updated-mask-changes-access.jzm`: `js-masks-access.jzm` with one mask changed, one taken

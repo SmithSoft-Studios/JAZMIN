@@ -345,6 +345,7 @@ impl Updating {
             locks,
             unlocked: HashSet::new(),
             masks,
+            tables: (0..tables.len()).filter(|at| plan.after(*at).is_some()).count(),
         };
         remove_locks(&mut carried, update)?;
         let document = Document { settings, package };
@@ -566,7 +567,6 @@ fn definitions(tables: &[Table], plans: &[Option<Plan>], plan: &TablePlan, grant
     }
     definitions.extend(update.add_tables.iter().cloned());
     if let Some(grants) = grants {
-        Regrouping::check(&definitions)?;
         regrouping.grants(grants, &definitions);
     }
     Ok(definitions)

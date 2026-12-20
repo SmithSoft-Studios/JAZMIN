@@ -2543,7 +2543,11 @@ column.
   A grant of every column (`columns: '*'`) includes it, masked; a grant that
   lists groups gets it only if it lists that group. Its shown and unmasked
   columns go with it (a group of their own, `mask.<column>.open`): a key
-  without the masked column sees nothing of it.
+  without the masked column sees nothing of it. Don't give these two names to
+  a column group of your own with other columns in it, in any table: the mask
+  is refused then. (Releases 1.7.0 to 1.8.7 took the group for the mask, and
+  keys could read its other columns. If you have such a group, check what each
+  key sees, and write the file again with another group name.)
 - **The owner** sees every value. `update()`, `compact()` and `append()` keep
   the masks, make the shown values of new rows, and put new rows in the
   masked or the unmasked column by `rows`. Both libraries read and change
@@ -6538,7 +6542,8 @@ Writing rows:
   masks it: `show` is `"none"`, `{"last": n}`, `{"first": n, "last": n}`, `{"keep_format": True, "last": n}`
   or `{"column": name}` (spelled `keepFormat` in JavaScript and `KeepFormat` in .NET), and `rows` a filter of
   the rows that are masked. Grants name `mask.<column>` to give a key the column, masked; `"columns": "*"`
-  includes it. Only in a file shared with access keys. Measured, 200,000 rows of 9 columns, seven runs: 570 to
+  includes it. A column group of your own cannot have that name, nor `mask.<column>.open`, with other columns in it.
+  Only in a file shared with access keys. Measured, 200,000 rows of 9 columns, seven runs: 570 to
   586 ms with two masked columns, against 472 to 491 ms with none.
 - Embedded files (section 19): `writer.add_file("index.html", "<h1>Report</h1>")` stores text (as UTF-8) or
   bytes under a path, and `writer.add_file("video/intro.mp4", file="intro.mp4")` stores a file from disk, read

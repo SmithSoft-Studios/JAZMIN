@@ -1783,6 +1783,21 @@ class Masks(Folder):
             notes.unlock("scores", password="scores")
             self.assertEqual(list(bob.table("notes")), [{"id": 1, "note": "a secret", "note_shown": "••••ret"}])
 
+    def test_a_mask_whose_column_group_has_other_columns_is_refused(self):
+        columns = lambda **card: [{"name": "id", "type": "int"}, {"name": "card", "type": "string", **card}, {"name": "note", "type": "string"}]
+        access = {"grants": [{"key": self.KEYS["bob"], "columns": ["*"]}]}
+        rows = {"t": [(1, "x1111", "private")], "u": [(1, "x1111", "private")]}
+        for where in ("t", "u"):
+            for group in ("mask.card", "mask.card.open"):
+                for show in ("none", {"last": 2}):
+                    with self.subTest(where=where, group=group, show=show):
+                        groups = lambda name: {"column_groups": {group: ["note"]}} if name == where else {}
+                        tables = [{"name": "t", "columns": columns(mask={"lock": "scores", "show": show}), **groups("t")}, {"name": "u", "columns": columns(), **groups("u")}]
+                        with self.assertRaises(jazmin.JazminValidationError) as raised:
+                            jazmin.write(self.path, tables=tables, rows=rows, key=self.KEYS["key"], access=access, locks=self.locks())
+                        self.assertIn(f"the column group '{group}' that it needs has other columns, in table '{where}'", str(raised.exception))
+                        self.assertFalse(self.path.exists())
+
     def test_a_masked_column_can_show_a_column_the_owner_fills(self):
         columns = [
             {"name": "id", "type": "int"},

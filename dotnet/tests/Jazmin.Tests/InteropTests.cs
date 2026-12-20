@@ -16,7 +16,7 @@ namespace Jazmin.Tests;
 [Collection("Fixture files")] // writes the dotnet-*.jzm fixtures that StorageTests reads: not at the same time (Windows refuses)
 public class InteropTests
 {
-    private static readonly string Dir = FindFixtures();
+    internal static readonly string Dir = FindFixtures();
 
     /// <summary>
     /// Where the dotnet-*.jzm files are written. Only when JAZMIN_WRITE_FIXTURES=1 (as in CI, or when

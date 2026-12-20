@@ -279,6 +279,8 @@ pub(crate) struct Carried {
     pub unlocked: HashSet<String>,
     /// The masked columns, as the owner directory lists them.
     pub masks: Vec<Json>,
+    /// How many of the tables are the file's: the first ones. Those after them are new.
+    pub tables: usize,
 }
 
 /// An address a viewer may contact for unlock tokens (spec 6.8.2): https, or http on a loopback host.
@@ -3374,6 +3376,7 @@ impl<W: Write> Writer<W> {
         if carried.masks.iter().any(|mask| mask_table(mask).is_none_or(|at| at >= tables.len())) {
             return Err(Error::Format("The owner directory's masked columns are malformed".into()));
         }
+        crate::mask_plan::check_groups(&tables, &carried.masks, carried.tables)?;
         let mut masking = Vec::with_capacity(tables.len());
         for (at, table) in tables.iter_mut().enumerate() {
             if let (Some(mask), None) = (table.masks.first(), &options.access) {

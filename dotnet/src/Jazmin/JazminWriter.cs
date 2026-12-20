@@ -92,6 +92,9 @@ public sealed class JazminWriteOptions
     /// <summary>The masked columns a rewrite keeps, as the owner directory has them, each with its table's "tableName" afterwards (spec 7.6.8).</summary>
     internal IReadOnlyList<JsonObject>? KeptMasks { get; init; }
 
+    /// <summary>The names of the tables a rewrite has from the file (the others are new).</summary>
+    internal IReadOnlySet<string>? KeptTables { get; init; }
+
     /// <summary>
     /// Export shapes saved in the file, offered by name. In a shared file each key that sees one (its groups) must see
     /// every column it uses, or the file is refused.
@@ -362,6 +365,9 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
         var maskGroups = _otherMasks.Select(m => (string?)m["group"]).ToHashSet(StringComparer.Ordinal);
         foreach (var m in _tables.SelectMany(t => t.Masks))
             if (!maskGroups.Add(m.Group)) throw new JazminValidationException($"Column '{m.Column}': a masked column group is of one table ('{m.Group}' is in two)");
+        if (maskGroups.Count > 0)
+            Masks.CheckGroups(_tables.Select((t, i) => (t.Name, t.Masks, _options.Tables is { } all ? all[i].ColumnGroups : access?.ColumnGroups,
+                cont is not null || _options.KeptTables?.Contains(t.Name) == true)).ToList());
         // Links between the tables: checked against them, kept in the metadata (names only).
         if (_options.Links is { } links)
         {

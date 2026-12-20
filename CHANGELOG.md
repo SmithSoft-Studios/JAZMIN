@@ -6,6 +6,18 @@ its releases are under "Python package" headings.
 
 ## Unreleased
 
+### Security
+- **A mask could give keys a column they were not granted** (JavaScript and .NET, 1.7.0 to 1.8.7; Python, 0.3.0 and
+  0.4.0, new files only). Masking a column `card` uses two column groups, `mask.card` and `mask.card.open`. When the
+  owner had given one of those names to a group of their own with another column in it, such as `note`, the mask took
+  the group's name: every key with the default group could then read `note`, or every key that has `card` masked could.
+  It needs a group with exactly such a name, and only the file's owner can cause it. Such a mask is now refused, in a new
+  file and in an update, in any table, and nothing is written. **If you named a column group `mask.<column>` or
+  `mask.<column>.open` yourself in a file with masked columns,** open the file with each key and look at the columns it
+  sees (`reader.columns`); write it again with another group name if a key sees too much. Copies already given out stay
+  readable. Files without masked columns, or whose groups have other names, are not affected, and every file still opens.
+
+### Changes
 - **An update from Python or the Rust core masks columns, and changes and takes away masks** (TASKS H-48):
   `jazmin.update(..., masks={"card": {"lock": "pay", "show": {"last": 4}}, "salary": None})`, for each table, as the
   JavaScript library's `update` does. Every key that had a column gets it masked, or reads it again, and no other does.

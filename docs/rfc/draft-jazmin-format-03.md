@@ -1650,13 +1650,20 @@ token, or both: the locks of 6.8.1.
   the shown column is made by; `rows`: the filter (9) of the rows masked, for
   rows added later; both writer conventions); its `locks` holds the locks
   (6.8.1).
+- **Nothing else in these groups:** the masked group and its open group MUST
+  hold no other column, of any table: those columns would be given to keys
+  with the mask, or be locked with it. A writer MUST refuse, in a new file and
+  in a rewrite, a mask that needs a group with another column in it, and a
+  table that adds such a group; it MUST NOT take the group's name and leave
+  its columns to another group. The name of the open group is kept free also
+  when the mask has no shown or unmasked column. A file that has such groups
+  already (see Appendix B) MAY be rewritten as it is.
 - **Changing masks:** a rewrite MAY mask a column that wasn't masked, or
   unmask one, without widening anyone's access. A column masked moves into
   its own masked group, which every grant that covered the group it was in
   gets (masked), a grant given in the same rewrite too; a group left with no
   column in any table is no longer named by grants, and one that another
-  table still has stays. The masked group MUST hold no other column, of any
-  table: a writer refuses a mask whose group another column is in.
+  table still has stays.
   With the mask, its rows get their shown values, and with a rows filter the
   value of each row that doesn't match moves to the unmasked column. A column
   unmasked keeps its group, now given plainly to the grants that had it
@@ -2810,6 +2817,10 @@ indexes, embedded files) written by both reference implementations.
   again after its mask was taken away. Releases up to 1.8.7 of the
   JavaScript and .NET libraries took the group from grants then, so that
   keys lost columns; none gained any. No change to files.
+- **Since format 1.0, a clarification (7.6.8):** a mask is refused when its
+  masked or open group has other columns. Releases 1.7.0 to 1.8.7 of the
+  JavaScript and .NET libraries gave those columns to keys not granted them.
+  No change to files.
 
 ## Appendix C. Design Notes (informative)
 
