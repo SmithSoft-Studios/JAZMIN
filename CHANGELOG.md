@@ -21,6 +21,15 @@ its releases are under "Python package" headings.
   ([how](rust/jazmin-c/README.md)). 200,000 rows of nine columns read in 121 to 130 ms with at most 7.7 MB of memory.
 
 ### Fixes
+- **A row with no partition value, when a change file is applied** (JavaScript and .NET, TASKS H-51). In a shared
+  file, a row whose partition column is null is in the partition named by the empty text (spec 7.6.2). When they
+  applied a change file, the JavaScript library named it `null` and .NET by another name. So a key granted that
+  partition (`rows: ['']`) had its changes to those rows refused; and in JavaScript, in a file that also has a
+  partition whose name is the text `null`, a key granted only that one could move a row to the partition of null
+  values, or add one there. Both now name it as the spec and their writers do. Python was right.
+- **A grant whose expiry is not a date lets no change file be applied** (Python and the Rust core, TASKS H-55). An
+  `expires` in the owner's list that was not text (a number, say) was taken as no expiry. No library writes such a
+  value: this is for a file that other software wrote wrongly.
 - **A key's limit on what it may send back is kept when you allow less for a while** (JavaScript, .NET and Python, TASKS
   H-60). When you changed a document's settings to allow no more than a key's limit does, the limit was left out of the
   file. When you then allowed more again, the key could send back all of it. Now the limit stays until you remove it
