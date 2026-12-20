@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   JazminAccessExpiredError, JazminAccessKey, JazminError, JazminFileLockedError, JazminFormatError, JazminKey, JazminKeyError,
-  JazminSubmissionRejectedError, JazminUnlockRequiredError, JazminValidationError, open, toJSON, toXML, write,
+  JazminSubmissionRejectedError, JazminUnlockRequiredError, JazminValidationError, append, open, toJSON, toXML, update, write, writeChanges,
 } from '../src/index.js';
 import { verifyPublisher } from '../src/publisher.js'; // the one that takes the roots to trust: the public one has them built in
 
@@ -188,6 +188,15 @@ function perform(reader, action) {
       return { file: { size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') } };
     }
     case 'read-file-range': return { bytes: Buffer.from(reader.readFileRange(action.path, action.start, action.end)).toString('base64') };
+    case 'send': {
+      // A change file made with this key (spec 7.9): `{}` when the key may send these changes, else the refusal.
+      const rows = (list = []) => list.map((row) => Object.fromEntries(Object.entries(row).map(([name, value]) => {
+        const column = columns.find((c) => c.name === name);
+        return [name, column ? native(column, value) : value];
+      })));
+      writeChanges(reader, { update: rows(action.update), add: rows(action.add), delete: rows(action.delete) });
+      return {};
+    }
     case 'read-all': {
       // Everything a reader can be asked of a file: each table's description and rows, then the whole-file check.
       for (const name of reader.tables) {
@@ -276,7 +285,18 @@ export function writeCase(testCase, target) {
     const columns = resolve(t.columns);
     return { name: t.name, columns, sortedBy: t.sortedBy, rows: resolve(t.rows).map((row) => Object.fromEntries(columns.filter((c) => c.name in row).map((c) => [c.name, native(c, row[c.name])]))) };
   });
-  const options = Object.fromEntries(Object.entries({ chunkRows: given.chunkRows, codec: given.codec, metadata: resolve(given.metadata) }).filter(([, v]) => v !== undefined));
+  // A shared file (README, "Sequences"): its owner key, its grants, and what its document lets keys send back.
+  const key = given.key === undefined ? undefined : JazminKey.parse(resolve(given.key));
+  const grantOf = ({ key: accessKey, rows = '*', columns = '*', label, edit }) => ({
+    key: JazminAccessKey.parse(resolve(accessKey)), rows, columns, ...(label === undefined ? {} : { label }),
+    ...(edit === undefined ? {} : { edit: Object.keys(edit).length ? edit : null }), // {}: no limit
+  });
+  const settings = (edit) => (edit ? { edit } : {});
+  const access = given.access && { ...given.access, grants: given.access.grants.map(grantOf) };
+  const options = Object.fromEntries(Object.entries({
+    chunkRows: given.chunkRows, codec: given.codec, metadata: resolve(given.metadata), key, access, package: given.edit && settings(given.edit),
+  }).filter(([, v]) => v !== undefined));
+  const rowsOf = (columns, rows) => resolve(rows).map((row) => Object.fromEntries(columns.filter((c) => c.name in row).map((c) => [c.name, native(c, row[c.name])])));
   try {
     if (given.tables) {
       const declared = tables.map(({ name, columns, sortedBy }) => ({ name, columns, ...(sortedBy ? { sortedBy } : {}) }));
@@ -284,6 +304,20 @@ export function writeCase(testCase, target) {
     } else {
       const [{ columns, sortedBy, rows }] = tables;
       write(target, rows, { ...options, columns, ...(sortedBy ? { sortedBy } : {}) });
+    }
+    // The steps of a `sequences` case, one after another, each by the file's owner.
+    for (const step of testCase.steps ?? []) {
+      const [[kind, s]] = Object.entries(step);
+      const changes = {
+        ...(key ? { key } : {}), ...(s.insert ? { insert: rowsOf(tables[0].columns, s.insert) } : {}), ...(s.grants ? { grant: s.grants.map(grantOf) } : {}),
+      };
+      if (kind === 'append') append(target, changes);
+      else {
+        update(target, {
+          ...changes, ...(s.delete ? { delete: s.delete } : {}), ...(s.revoke ? { revoke: s.revoke.map((k) => JazminAccessKey.parse(resolve(k))) } : {}),
+          ...('edit' in s ? { package: settings(s.edit) } : {}),
+        });
+      }
     }
     return {};
   } catch (error) {
