@@ -45,6 +45,7 @@ mod json;
 mod keys;
 mod links;
 mod locks;
+mod mask_plan;
 mod masks;
 mod order;
 mod proto;

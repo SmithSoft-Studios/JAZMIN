@@ -1340,6 +1340,27 @@ public class InteropTests
         Assert.Equal(600_000, sally.ReadFile("pay/slips.bin").Length);
     }
 
+    /// <summary>js-masks-access.jzm with its masks changed by the Rust core as its owner (rust/jazmin, tests/update.rs):
+    /// one changed, one taken away, two given and one kept.</summary>
+    [Fact]
+    public void ReadsTheMasksTheRustCoreChanged()
+    {
+        var file = Path.Combine(Dir, "updates", "rust-updated-mask-changes-access.jzm");
+        using var sally = JazminReader.Open(file, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys["sally"]!), CheckClockRollback = false });
+        Assert.Equal(["name scores", "balance extra", "joined dates", "active names"], sally.Masked.Select(m => $"{m.Column} {m.Lock.Id}"));
+        Assert.Equal(["id", "country", "score", "blob", "extra", "name_shown", "name_unmasked", "balance_shown"], sally.Columns.Select(c => c.Name));
+        sally.Unlock("extra", password: "open-extra");
+        sally.Unlock("scores", password: "see-scores");
+        Assert.Contains("balance", sally.Columns.Select(c => c.Name));
+        Assert.Contains("name", sally.Columns.Select(c => c.Name));
+        using var erin = JazminReader.Open(file, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys["erin"]!), CheckClockRollback = false });
+        Assert.Equal(["active"], erin.Masked.Select(m => m.Column));
+        Assert.Equal(["id", "country", "extra"], erin.Columns.Select(c => c.Name));
+        using var owner = JazminReader.Open(file, new JazminReadOptions { Key = JazminKey.Parse((string)Keys["key"]!) });
+        Assert.Equal("signature", owner.Verify().CheckedBy);
+        Assert.Equal(499, owner.RowCount);
+    }
+
     /// <summary>js-edit-limits.jzm after an append by the Rust core that grants erin a ward with a limit of her own, and
     /// carol a second ward with the limit she had (rust/jazmin, tests/append.rs).</summary>
     [Fact]

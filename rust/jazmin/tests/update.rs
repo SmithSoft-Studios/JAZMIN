@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jazmin::{
-    append, update, update_with, Access, AccessState, AddFile, Append, Column, ColumnGroup, EditSettings, Error, FileContent, FileLock, Grant, Granted, Index,
-    Json, Link, LinkSide, LockKind, Mask, MaskShow, OpenOptions, Package, Page, Query, Reader, SaveShape, SortKey, StoreFile, TableChanges, Type, Update,
-    Updated, Updating, Value, WriteOptions, WriteTable, Writer,
+    append, update, update_with, Access, AccessState, AddFile, AddRow, Append, Column, ColumnGroup, EditSettings, Error, FileContent, FileLock, Grant, Granted,
+    Index, Json, Link, LinkSide, LockKind, Mask, MaskShow, OpenOptions, Package, Page, Query, Reader, SaveShape, SortKey, StoreFile, TableChanges, Type,
+    Update, Updated, Updating, Value, WriteOptions, WriteTable, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -3263,16 +3263,29 @@ fn masks_stay_with_their_table() {
         }],
         ..table("new")
     };
-    match update(
-        &path,
-        &owned(Update {
-            add_tables: vec![masked],
+    // A table added with a mask: its column goes to the keys whose grants name its group. Bob's names only the others.
+    let add = |grants: Vec<Grant>| {
+        owned(Update {
+            add_tables: vec![masked.clone()],
+            grants,
             ..Update::default()
-        }),
-    ) {
-        Err(Error::Unsupported(message)) => assert!(message.contains("gives no column a mask"), "{message}"),
-        other => panic!("{other:?}"),
-    }
+        })
+    };
+    let mut row = |_: usize, add: &mut AddRow| add(vec![Value::Int(3), Value::String("hidden name".into())]);
+    update_with(&path, &add(Vec::new()), &mut row).unwrap();
+    assert_eq!(view(&open_as(&path, "bob", None).unwrap())[1].1, ["id"]);
+    write();
+    update(&path, &gone("staff")).unwrap();
+    let given = Grant {
+        key: access_key.clone(),
+        columns: named(&["*", "mask.name"]),
+        ..Grant::default()
+    };
+    update_with(&path, &add(vec![given]), &mut row).unwrap();
+    let bob = open_as(&path, "bob", None).unwrap();
+    assert_eq!(view(&bob)[1].2, [[Value::Int(3), Value::String("••••me".into())]]);
+    bob.unlock("pay", Some("open the pay"), None).unwrap();
+    assert_eq!(view(&bob)[1].2[0][1], Value::String("hidden name".into()));
 }
 
 /// A key keeps no group of a table that is gone: the update is refused until the key is granted again, or revoked.
@@ -3787,5 +3800,491 @@ fn a_lock_of_a_masked_column_is_changed_and_not_removed() {
     let plain = folder.copy("js-plain.jzm");
     for given in [remove("scores"), change(scores)] {
         assert!(matches!(update(&plain, &given), Err(Error::Validation(_))));
+    }
+}
+
+/// The columns and the rows a key reads of a table, as text: "-" for null.
+fn read_as(path: &Path, name: &str, table: Option<&str>) -> String {
+    let reader = open_as(path, name, None).unwrap();
+    let table = reader.table(table).unwrap();
+    let word = |value: &Value| match value {
+        Value::Null => "-".to_owned(),
+        Value::Int(n) => n.to_string(),
+        other => text(other).to_owned(),
+    };
+    let columns: Vec<&str> = table.columns().iter().map(|column| column.name.as_str()).collect();
+    let mut lines = vec![columns.join(" ")];
+    let rows = table.rows(&Query::default()).unwrap().rows;
+    lines.extend(rows.iter().map(|row| row.iter().map(word).collect::<Vec<_>>().join(" ")));
+    let masked: Vec<String> = table.masked().unwrap().into_iter().map(|mask| mask.column).collect();
+    format!("{} [{}]", lines.join("|"), masked.join(" "))
+}
+
+fn changes(given: TableChanges) -> Update {
+    owned(Update {
+        tables: vec![(String::new(), given)],
+        ..Update::default()
+    })
+}
+
+/// A mask given, changed or taken away (spec 7.6.8), with the rows changed in the same update: filters, keys and values
+/// set name the column, wherever the old mask kept its values.
+#[test]
+fn a_tables_masks_change() {
+    let folder = Folder::new();
+    let path = folder.0.join("cards.jzm");
+    let text = |text: &str| Value::String(text.into());
+    let last = |column: &str, last: u32, rows: Option<&str>| Mask {
+        show: MaskShow::Last(last),
+        rows: rows.and_then(Json::parse),
+        ..Mask::new(column, "cards")
+    };
+    let masked = |masks: Vec<Mask>| TableChanges {
+        masks,
+        ..TableChanges::default()
+    };
+    let unmasked = || TableChanges {
+        unmask: vec!["card".into()],
+        ..TableChanges::default()
+    };
+    let where_card = |card: &str| Json::parse(&format!(r#"{{"card": "{card}"}}"#));
+    // As the file has them: id, card, kind, card_shown, card_unmasked.
+    let row = |id: i64, card: Value, open: Value| vec![Value::Int(id), card, text("open"), text("not used"), open];
+    for sorted in [None, Some("id")] {
+        for (what, given, owner, bob) in [
+            (
+                "unmasked",
+                unmasked(),
+                "id card kind|1 x1111 secret|2 x2222 open []",
+                "id card kind|1 x1111 secret|2 x2222 open []",
+            ),
+            (
+                "every row masked",
+                masked(vec![last("card", 1, None)]),
+                "id card kind card_shown|1 x1111 secret ••••1|2 x2222 open ••••2 [card]",
+                "id kind card_shown|1 secret ••••1|2 open ••••2 [card]",
+            ),
+            (
+                "other rows masked",
+                masked(vec![last("card", 1, Some(r#"{"kind": "open"}"#))]),
+                "id card kind card_shown card_unmasked|1 - secret - x1111|2 x2222 open ••••2 - [card]",
+                "id kind card_shown card_unmasked|1 secret - x1111|2 open ••••2 - [card]",
+            ),
+            (
+                "another column masked too",
+                masked(vec![last("kind", 1, None)]),
+                "id card kind card_shown card_unmasked kind_shown|1 x1111 secret ••••11 - ••••t|2 - open - x2222 ••••n [card kind]",
+                "id card_shown card_unmasked kind_shown|1 ••••11 - ••••t|2 - x2222 ••••n [card kind]",
+            ),
+            (
+                "deleted by a value that was not masked",
+                TableChanges {
+                    delete: where_card("x2222"),
+                    ..unmasked()
+                },
+                "id card kind|1 x1111 secret []",
+                "id card kind|1 x1111 secret []",
+            ),
+            (
+                "set where a value was not masked",
+                TableChanges {
+                    set: vec![("kind".into(), text("set"))],
+                    set_where: where_card("x2222"),
+                    ..unmasked()
+                },
+                "id card kind|1 x1111 secret|2 x2222 set []",
+                "id card kind|1 x1111 secret|2 x2222 set []",
+            ),
+            (
+                "moved where a value was not masked",
+                TableChanges {
+                    set: vec![("id".into(), Value::Int(0))],
+                    set_where: where_card("x2222"),
+                    ..unmasked()
+                },
+                if sorted.is_some() {
+                    "id card kind|0 x2222 open|1 x1111 secret []"
+                } else {
+                    "id card kind|1 x1111 secret|0 x2222 open []"
+                },
+                if sorted.is_some() {
+                    "id card kind|0 x2222 open|1 x1111 secret []"
+                } else {
+                    "id card kind|1 x1111 secret|0 x2222 open []"
+                },
+            ),
+            (
+                "the column itself set",
+                TableChanges {
+                    set: vec![("card".into(), text("y3333"))],
+                    set_where: Json::parse("{}"),
+                    ..masked(vec![last("card", 1, None)])
+                },
+                "id card kind card_shown|1 y3333 secret ••••3|2 y3333 open ••••3 [card]",
+                "id kind card_shown|1 secret ••••3|2 open ••••3 [card]",
+            ),
+            (
+                "rows given, in either column",
+                TableChanges {
+                    insert: vec![row(3, Value::Null, text("z4444")), row(4, text("z5555"), text("lost"))],
+                    ..unmasked()
+                },
+                "id card kind|1 x1111 secret|2 x2222 open|3 z4444 open|4 z5555 open []",
+                "id card kind|1 x1111 secret|2 x2222 open|3 z4444 open|4 z5555 open []",
+            ),
+            (
+                "rows found by the column",
+                TableChanges {
+                    upsert: vec![
+                        row(2, text("x2222"), Value::Null),
+                        row(2, Value::Null, text("x2222")),
+                        row(3, text("z"), Value::Null),
+                    ],
+                    key_columns: vec!["card".into()],
+                    ..masked(vec![last("card", 1, None)])
+                },
+                "id card kind card_shown|1 x1111 secret ••••1|2 x2222 open ••••2|3 z open •••• [card]",
+                "id kind card_shown|1 secret ••••1|2 open ••••2|3 open •••• [card]",
+            ),
+            (
+                "in a new order",
+                TableChanges {
+                    sorted_by: Some(vec![SortKey::new("kind")]),
+                    ..unmasked()
+                },
+                "id card kind|2 x2222 open|1 x1111 secret []",
+                "id card kind|2 x2222 open|1 x1111 secret []",
+            ),
+        ] {
+            cards(&path, MaskShow::Last(2), sorted);
+            update(&path, &changes(given)).unwrap_or_else(|error| panic!("{what}: {error}"));
+            assert_eq!(read_as(&path, "key", None), owner, "{what}, sorted by {sorted:?}");
+            assert_eq!(read_as(&path, "bob", None), bob, "{what}, sorted by {sorted:?}");
+            open_as(&path, "key", None).unwrap().verify().unwrap();
+        }
+    }
+    // Shown values that the owner fills stay when the mask goes.
+    cards(&path, MaskShow::Column("kind".into()), None);
+    update(&path, &changes(unmasked())).unwrap();
+    assert_eq!(read_as(&path, "bob", None), "id card kind|1 x1111 secret|2 x2222 open []");
+
+    // A column that goes takes its index with it.
+    cards(&path, MaskShow::Last(2), None);
+    let indexed = TableChanges {
+        indexes: vec![("card_unmasked".into(), vec!["sorted".into()]), ("id".into(), vec!["sorted".into()])],
+        ..TableChanges::default()
+    };
+    update(&path, &changes(indexed)).unwrap();
+    update(&path, &changes(unmasked())).unwrap();
+    let indexes = open_as(&path, "key", None).unwrap().table(None).unwrap().indexes();
+    assert_eq!(indexes.iter().map(|index| index.column.as_str()).collect::<Vec<_>>(), ["id"]);
+
+    // The lock can go with its last mask, or be changed with it.
+    cards(&path, MaskShow::Last(2), None);
+    let gone = Update {
+        remove_locks: vec!["cards".into()],
+        ..changes(unmasked())
+    };
+    update(&path, &gone).unwrap();
+    assert!(open_as(&path, "key", None).unwrap().locks().unwrap().is_empty());
+    let new = FileLock {
+        password: Some("another".into()),
+        iterations: 1000,
+        ..FileLock::new("new")
+    };
+    let under_new = Update {
+        locks: vec![new],
+        ..changes(masked(vec![Mask::new("card", "new")]))
+    };
+    update(&path, &under_new).unwrap();
+    let bob = open_as(&path, "bob", None).unwrap();
+    assert_eq!(bob.table(None).unwrap().columns().len(), 2);
+    bob.unlock("new", Some("another"), None).unwrap();
+    assert_eq!(bob.table(None).unwrap().columns().len(), 3);
+    drop(bob);
+
+    // What cannot be done is refused, and the file stays.
+    cards(&path, MaskShow::Last(2), None);
+    let before = std::fs::read(&path).unwrap();
+    let index = |name: &str| vec![(name.to_owned(), vec!["sorted".to_owned()])];
+    for (given, why) in [
+        (changes(masked(vec![Mask::new("gone", "cards")])), "no column 'gone'"),
+        (
+            changes(masked(vec![Mask::new("card_shown", "cards"), Mask::new("card", "cards")])),
+            "no column 'card_shown'",
+        ),
+        (changes(masked(vec![Mask::new("card", "other")])), "no lock 'other' (locks: cards)"),
+        (changes(masked(vec![Mask::new("kind", "cards"), Mask::new("kind", "cards")])), "masked twice"),
+        (
+            changes(TableChanges {
+                masks: vec![Mask::new("card", "cards")],
+                ..unmasked()
+            }),
+            "'card' is both masked and unmasked",
+        ),
+        (
+            changes(TableChanges {
+                unmask: vec!["kind".into()],
+                ..TableChanges::default()
+            }),
+            "column 'kind' is not masked",
+        ),
+        (
+            changes(TableChanges {
+                indexes: index("card_unmasked"),
+                ..unmasked()
+            }),
+            "'card_unmasked' goes with its mask",
+        ),
+        (
+            changes(TableChanges {
+                set: vec![("card_shown".into(), text("x"))],
+                set_where: Json::parse("{}"),
+                ..unmasked()
+            }),
+            "unknown column 'card_shown'",
+        ),
+        (
+            changes(TableChanges {
+                insert: vec![vec![Value::Int(1)]],
+                ..unmasked()
+            }),
+            "a row has 1 values and the table 5 columns",
+        ),
+        (
+            Update {
+                remove_locks: vec!["cards".into()],
+                ..changes(masked(vec![Mask::new("card", "cards")]))
+            },
+            "no lock 'cards'",
+        ),
+        (
+            Update {
+                remove_locks: vec!["cards".into()],
+                ..changes(masked(vec![Mask::new("kind", "cards")]))
+            },
+            "'card' is masked under lock 'cards'",
+        ),
+    ] {
+        let refused = update(&path, &given).unwrap_err().to_string();
+        assert!(refused.contains(why), "{refused}");
+        assert!(std::fs::read(&path).unwrap() == before, "{why}");
+    }
+    let plain = folder.copy("js-plain.jzm");
+    for given in [
+        masked(vec![Mask::new("name", "x")]),
+        TableChanges {
+            unmask: vec!["name".into()],
+            ..TableChanges::default()
+        },
+    ] {
+        let given = Update {
+            tables: vec![(String::new(), given)],
+            ..Update::default()
+        };
+        let refused = update(&plain, &given).unwrap_err().to_string();
+        assert!(refused.contains("masks need a file shared with access keys"), "{refused}");
+    }
+}
+
+/// Who reads a column whose mask changes: every key that had the column, and no other; and nothing else is lost or given.
+#[test]
+fn the_keys_of_a_column_stay_when_its_mask_changes() {
+    let folder = Folder::new();
+    let path = folder.0.join("groups.jzm");
+    type Groups<'a> = &'a [(&'a str, &'a [&'a str])];
+    let write = |tables: &[(&str, Groups)], bob: &[&str]| {
+        let tables: Vec<WriteTable> = tables
+            .iter()
+            .map(|(name, groups)| WriteTable {
+                name: (*name).into(),
+                columns: vec![column("id", Type::Int), column("card", Type::String), column("note", Type::String)],
+                column_groups: groups
+                    .iter()
+                    .map(|(name, columns)| ColumnGroup {
+                        name: (*name).into(),
+                        columns: columns.iter().map(|name| (*name).to_owned()).collect(),
+                    })
+                    .collect(),
+                ..WriteTable::default()
+            })
+            .collect();
+        let grant = |key: &str, columns: Granted| Grant {
+            key: test_key(key),
+            columns,
+            ..Grant::default()
+        };
+        let options = WriteOptions {
+            key: Some(test_key("key")),
+            locks: vec![FileLock {
+                password: Some("open".into()),
+                iterations: 1000,
+                ..FileLock::new("cards")
+            }],
+            access: Some(Access {
+                grants: vec![grant("sally", Granted::All), grant("bob", named(bob)), grant("erin", named(&["*"]))],
+                ..Access::default()
+            }),
+            ..WriteOptions::default()
+        };
+        let names: Vec<String> = tables.iter().map(|table| table.name.clone()).collect();
+        let mut writer = Writer::with_tables(Vec::new(), tables, &options).unwrap();
+        for (at, name) in names.iter().enumerate() {
+            if at > 0 {
+                writer.start_table(name).unwrap();
+            }
+            writer
+                .write_row(vec![Value::Int(1), Value::String("x1111".into()), Value::String("n".into())])
+                .unwrap();
+        }
+        std::fs::write(&path, writer.finish().unwrap()).unwrap();
+    };
+    let mask = |table: &str, columns: &[&str]| {
+        let masks = columns.iter().map(|column| Mask {
+            show: MaskShow::Last(1),
+            ..Mask::new(column, "cards")
+        });
+        let given = TableChanges {
+            masks: masks.collect(),
+            ..TableChanges::default()
+        };
+        owned(Update {
+            tables: vec![(table.into(), given)],
+            ..Update::default()
+        })
+    };
+    let unmask = |table: &str| {
+        let given = TableChanges {
+            unmask: vec!["card".into()],
+            ..TableChanges::default()
+        };
+        owned(Update {
+            tables: vec![(table.into(), given)],
+            ..Update::default()
+        })
+    };
+    let sees = |table: &str| ["sally", "bob", "erin"].map(|name| read_as(&path, name, Some(table)));
+    let plain = "id card note|1 x1111 n []".to_owned();
+    let masked = "id note card_shown|1 n ••••1 [card]".to_owned();
+
+    // Masked, unmasked and masked again: each key that had the column has it each time.
+    write(&[("t", &[])], &["*"]);
+    for _ in 0..2 {
+        update(&path, &mask("t", &["card"])).unwrap();
+        assert_eq!(sees("t"), [masked.clone(), masked.clone(), masked.clone()]);
+        update(&path, &unmask("t")).unwrap();
+        assert_eq!(sees("t"), [plain.clone(), plain.clone(), plain.clone()]);
+    }
+
+    // From a group of its own, and from one it shares: only the keys granted the group. An emptied group goes.
+    for group in [&["card"][..], &["card", "note"]] {
+        write(&[("t", &[("private", group)])], &["*", "private"]);
+        let before = read_as(&path, "erin", Some("t"));
+        update(&path, &mask("t", &["card"])).unwrap();
+        assert_eq!(sees("t"), [masked.clone(), masked.clone(), before.clone()]);
+        update(&path, &unmask("t")).unwrap();
+        assert_eq!(sees("t"), [plain.clone(), plain.clone(), before]);
+    }
+
+    // A group that another table has too stays granted for that one.
+    write(&[("t", &[("private", &["card"])]), ("u", &[("private", &["card", "note"])])], &["*", "private"]);
+    let erin = "id|1 []".to_owned();
+    update(&path, &mask("t", &["card"])).unwrap();
+    assert_eq!(sees("u"), [plain.clone(), plain.clone(), erin.clone()]);
+    assert_eq!(sees("t")[1], masked);
+    // Two tables' columns are not put in one masked group, nor with columns that are not masked: neither is given with
+    // the other, or locked with it.
+    let before = std::fs::read(&path).unwrap();
+    let refused = update(&path, &mask("u", &["card"])).unwrap_err().to_string();
+    assert!(
+        refused.contains("the column group 'mask.card' that its mask needs is another one's, in table 't'"),
+        "{refused}"
+    );
+    assert!(std::fs::read(&path).unwrap() == before);
+    update(&path, &unmask("t")).unwrap();
+    let refused = update(&path, &mask("u", &["card"])).unwrap_err().to_string();
+    assert!(refused.contains("'mask.card' that its mask needs"), "{refused}");
+    let both = Update {
+        tables: ["t", "u"].iter().flat_map(|table| mask(table, &["card"]).tables).collect(),
+        ..mask("t", &[])
+    };
+    let refused = update(&path, &both).unwrap_err().to_string();
+    assert!(refused.contains("a masked column group is of one table"), "{refused}");
+
+    // A key granted in the same update gets the column masked, as every key that has its group does; one revoked gets nothing.
+    write(&[("t", &[])], &["*"]);
+    let granted = Update {
+        grants: vec![Grant {
+            key: test_key("carol"),
+            columns: named(&["*"]),
+            ..Grant::default()
+        }],
+        revoke: vec![test_key("erin")],
+        ..mask("t", &["card", "note"])
+    };
+    update(&path, &granted).unwrap();
+    assert_eq!(read_as(&path, "carol", Some("t")), "id card_shown note_shown|1 ••••1 •••• [card note]");
+    assert!(matches!(open_as(&path, "erin", None), Err(Error::Key(_))));
+}
+
+/// `spec/fixtures/updates/rust-updated-mask-changes-access.jzm`: `js-masks-access.jzm` with one mask changed, one taken
+/// away, two given and one kept, by its owner. The JavaScript library makes the same update in its tests and compares
+/// what each key sees; .NET reads it. `JAZMIN_WRITE_FIXTURES=1` writes it again.
+#[test]
+fn the_fixture_with_masks_changed_that_the_other_libraries_read() {
+    let folder = Folder::new();
+    let path = folder.copy("js-masks-access.jzm");
+    let given = TableChanges {
+        masks: vec![
+            Mask {
+                show: MaskShow::Last(3),
+                rows: Json::parse(r#"{"id": {"lt": 200}}"#),
+                ..Mask::new("name", "scores")
+            },
+            Mask {
+                show: MaskShow::KeepFormat { last: 2 },
+                ..Mask::new("balance", "extra")
+            },
+            Mask::new("active", "names"),
+        ],
+        unmask: vec!["score".into()],
+        delete: Json::parse(r#"{"name": "Person 1 Smith"}"#),
+        set: vec![("name".into(), Value::String("Renamed Person".into()))],
+        set_where: Json::parse(r#"{"id": {"in": [5, 250]}}"#),
+        ..TableChanges::default()
+    };
+    let extra = FileLock {
+        password: Some("open-extra".into()),
+        iterations: 1000,
+        ..FileLock::new("extra")
+    };
+    let update_given = Update {
+        locks: vec![extra],
+        ..changes(given)
+    };
+    let done = update(&path, &update_given).unwrap();
+    assert_eq!((done[0].1.row_count, done[0].1.updated, done[0].1.deleted), (499, 2, 1));
+    let made = fixture("updates/rust-updated-mask-changes-access.jzm");
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::copy(&path, &made).unwrap();
+    }
+    for path in [path, made] {
+        open_as(&path, "key", None).unwrap().verify().unwrap();
+        for (name, columns, masked) in [
+            ("bob", "id country score extra name_shown name_unmasked", "name active"),
+            ("erin", "id country extra", "active"),
+            (
+                "sally",
+                "id country score blob extra name_shown name_unmasked balance_shown",
+                "name balance joined active",
+            ),
+        ] {
+            let seen = open_as(&path, name, None).unwrap();
+            let table = seen.table(None).unwrap();
+            let names: Vec<&str> = table.columns().iter().map(|column| column.name.as_str()).collect();
+            assert_eq!(names.join(" "), columns, "{name}");
+            let told: Vec<String> = table.masked().unwrap().into_iter().map(|mask| mask.column).collect();
+            assert_eq!(told.join(" "), masked, "{name}");
+        }
     }
 }

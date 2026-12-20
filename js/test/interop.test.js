@@ -899,6 +899,59 @@ test('interop: updates/rust-updated-lock-changes-access.jzm has the locks this l
   }
 });
 
+// updates/rust-updated-mask-changes-access.jzm: js-masks-access.jzm with one mask changed, one taken away, two given and one
+// kept, by the Rust core as its owner (rust/jazmin/tests/update.rs). This library makes the same update, and each key is
+// told of the same masked columns and locks and reads the same, closed and open.
+test('interop: updates/rust-updated-mask-changes-access.jzm has the masks this library\'s own update gives', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-rust-masks-'));
+  try {
+    const made = path.join(dir, 'updates/rust-updated-mask-changes-access.jzm');
+    const source = path.join(dir, 'js-masks-access.jzm');
+    const mine = path.join(tmp, 'mine.jzm');
+    fs.copyFileSync(source, mine);
+    update(mine, {
+      key: keys.key,
+      masks: {
+        name: { lock: 'scores', show: { last: 3 }, rows: { id: { lt: 200 } } }, balance: { lock: 'extra', show: { keepFormat: true, last: 2 } },
+        active: { lock: 'names' }, score: null,
+      },
+      locks: { extra: { password: 'open-extra', iterations: 1000 } },
+      delete: { name: 'Person 1 Smith' }, set: { name: 'Renamed Person' }, where: { id: { in: [5, 250] } },
+    });
+    const tokens = Object.fromEntries(listFileUnlockTokens(source, JazminKey.parse(keys.key)).map((t) => [t.lockId, t.token]));
+    const passwords = { scores: 'see-scores', dates: 'see-dates', extra: 'open-extra' };
+    const seen = (file, name) => {
+      const reader = open(file, { key: keys[name], accessState: false });
+      try {
+        if (name === 'key') reader.verify();
+        const { keyId, ...access } = reader.access;
+        const now = () => ({ columns: reader.columns, masked: reader.masked, locks: reader.locks, rows: [...reader.rows()], features: reader.writerFeatures });
+        const closed = now();
+        for (const lock of reader.locks.filter((l) => !l.unlocked)) {
+          reader.unlock(lock.id, { ...(passwords[lock.id] ? { password: passwords[lock.id] } : {}), ...(tokens[lock.id] ? { unlockToken: tokens[lock.id] } : {}) });
+        }
+        return { access, closed, open: now() };
+      } finally {
+        reader.close();
+      }
+    };
+    // The same column groups, in any order: a column masked again goes to the end there, and keeps its place here.
+    const sorted = (s) => {
+      for (const names of [s.access.columnGroups, s.access.visibleColumnGroups]) names?.sort();
+      for (const g of s.access.grants ?? []) if (Array.isArray(g.columns)) g.columns.sort();
+      return s;
+    };
+    for (const name of ['key', 'bob', 'sally', 'erin']) {
+      const theirs = sorted(seen(made, name));
+      assert.deepEqual(theirs, sorted(seen(mine, name)), name);
+      assert.deepEqual(theirs.open.masked.map((m) => m.column),
+        { key: ['name', 'balance', 'joined', 'active'], sally: ['name', 'balance', 'joined', 'active'], bob: ['name', 'active'], erin: ['active'] }[name], name);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 // updates/rust-updated-columns.jzm: js-nested.jzm with new fields in its lists and objects and an index, changed by the Rust
 // core (rust/jazmin/tests/update.rs). This library's own update gives the same columns, indexes and rows.
 test('interop: updates/rust-updated-columns.jzm has the fields, the index and the rows this library\'s own update gives', () => {

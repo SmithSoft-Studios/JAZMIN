@@ -2830,20 +2830,42 @@ fn indexes_after(given: &Bound<'_, PyAny>) -> PyResult<Vec<(String, Vec<String>)
     Ok(indexes)
 }
 
-/// One table's changes in an update, in the order insert, upsert, key_columns, delete, set, where, indexes, columns, sorted_by.
+/// The masks an update changes: a dict of each column's new mask by its name, or None for none. Gives the masks, and the
+/// columns that lose theirs.
+fn masks_after(given: &Bound<'_, PyAny>) -> PyResult<(Vec<Mask>, Vec<String>)> {
+    let unfit = || PyTypeError::new_err("masks is a dict of a column's new mask by its name, or None for none: {'card': {'lock': 'pay', 'show': {'last': 4}}}");
+    let (mut masks, mut unmask) = (Vec::new(), Vec::new());
+    for (column, mask) in given.cast::<PyDict>().map_err(|_| unfit())?.iter() {
+        let column = column.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+        if mask.is_none() {
+            unmask.push(column);
+        } else {
+            masks.push(mask_of(&column, &mask)?);
+        }
+    }
+    Ok((masks, unmask))
+}
+
+/// One table's changes in an update, in the order insert, upsert, key_columns, delete, set, where, indexes, columns, sorted_by, masks.
 /// The rows have the fields that `columns` gives.
-fn table_changes_of<'py>(py: Python<'py>, values: &Values, columns: &[Column], given: [Option<&Bound<'py, PyAny>>; 9]) -> PyResult<core::TableChanges> {
-    let [insert, upsert, key_columns, delete, set, set_where, indexes, new_fields, sorted_by] = given;
+fn table_changes_of<'py>(py: Python<'py>, values: &Values, columns: &[Column], given: [Option<&Bound<'py, PyAny>>; 10]) -> PyResult<core::TableChanges> {
+    let [insert, upsert, key_columns, delete, set, set_where, indexes, new_fields, sorted_by, masks] = given;
     let new_fields = match new_fields.filter(|columns| !columns.is_none()) {
         Some(columns) => columns_of(columns)?,
         None => Default::default(),
     };
     if let Some(mask) = new_fields.1.first() {
-        return Err(invalid(format!("Column '{}': this version's update gives no column a mask", mask.column)));
+        return Err(invalid(format!(
+            "columns: '{}' has a mask: an update takes masks in masks={{'{0}': ...}}",
+            mask.column
+        )));
     }
     let grown = core::grown_columns(columns, &new_fields.0).map_err(raise)?;
+    let (masks, unmask) = masks.filter(|masks| !masks.is_none()).map_or_else(|| Ok(Default::default()), masks_after)?;
     Ok(core::TableChanges {
         columns: new_fields.0,
+        masks,
+        unmask,
         indexes: match indexes.filter(|indexes| !indexes.is_none()) {
             Some(indexes) => indexes_after(indexes)?,
             None => Vec::new(),
@@ -2986,9 +3008,11 @@ fn links_of(links: &Bound<'_, PyAny>) -> PyResult<Option<Vec<core::Link>>> {
 /// and `key_service=''` takes its service away. `remove_locks` are the ids of locks to remove: their files stay, unlocked.
 /// Locks not named stay as they are.
 ///
-/// Not yet: changes to masks.
+/// `masks` masks columns of a file shared with access keys, or changes or takes away the masks they have: a dict of a mask, as
+/// a column takes it in `write`, by the column's name, or None for no mask. Every key that had the column gets it masked,
+/// or reads it again. Filters, `set` and `key_columns` name the column itself, and find its values in every row.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, add_tables=None, remove_tables=None, rename_tables=None, links=None, locks=None, remove_locks=None, compact_indexes=None, progress=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, masks=None, add_tables=None, remove_tables=None, rename_tables=None, links=None, locks=None, remove_locks=None, compact_indexes=None, progress=None))]
 #[allow(clippy::too_many_arguments)]
 fn update<'py>(
     py: Python<'py>,
@@ -3017,6 +3041,7 @@ fn update<'py>(
     indexes: Option<&Bound<'py, PyAny>>,
     columns: Option<&Bound<'py, PyAny>>,
     sorted_by: Option<&Bound<'py, PyAny>>,
+    masks: Option<&Bound<'py, PyAny>>,
     add_tables: Option<&Bound<'py, PyAny>>,
     remove_tables: Option<&Bound<'py, PyAny>>,
     rename_tables: Option<&Bound<'py, PyAny>>,
@@ -3088,7 +3113,7 @@ fn update<'py>(
     let values = Values::new(py)?;
     let first = &opened.tables()[0];
     let mut changes = Vec::new();
-    let top = [insert, upsert, key_columns, delete, set, r#where, indexes, columns, sorted_by];
+    let top = [insert, upsert, key_columns, delete, set, r#where, indexes, columns, sorted_by, masks];
     if top.iter().any(|given| given.is_some_and(|given| !given.is_none())) {
         changes.push((first.name().to_owned(), table_changes_of(py, &values, first.columns(), top)?));
     }
@@ -3108,15 +3133,15 @@ fn update<'py>(
                 )));
             }
             let given = given.cast::<PyDict>().map_err(|_| unfit())?;
-            let mut parts: [Option<Bound<'py, PyAny>>; 9] = Default::default();
+            let mut parts: [Option<Bound<'py, PyAny>>; 10] = Default::default();
             for (member, value) in given.iter() {
                 let member = member.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
-                let at = ["insert", "upsert", "key_columns", "delete", "set", "where", "indexes", "columns", "sorted_by"]
+                let at = ["insert", "upsert", "key_columns", "delete", "set", "where", "indexes", "columns", "sorted_by", "masks"]
                     .iter()
                     .position(|known| *known == member)
                     .ok_or_else(|| {
                         invalid(format!(
-                            "tables: '{member}' is not a change this version makes: insert, upsert, key_columns, delete, set, where, indexes, columns, sorted_by"
+                            "tables: '{member}' is not a change this version makes: insert, upsert, key_columns, delete, set, where, indexes, columns, sorted_by, masks"
                         ))
                     })?;
                 parts[at] = Some(value);

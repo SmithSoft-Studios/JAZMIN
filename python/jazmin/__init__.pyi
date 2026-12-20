@@ -459,6 +459,7 @@ def update(
     indexes: Optional[dict[str, Union[str, Iterable[str], None]]] = None,
     columns: Optional[Iterable[_Column]] = None,
     sorted_by: Optional[Iterable[Union[str, dict[str, Any]]]] = None,
+    masks: Optional[dict[str, Optional[dict[str, Any]]]] = None,
     add_tables: Optional[Iterable[dict[str, Any]]] = None,
     remove_tables: Optional[Iterable[str]] = None,
     rename_tables: Optional[dict[str, str]] = None,
@@ -519,7 +520,10 @@ def update(
     and `key_service=''` takes its service away. `remove_locks` are the ids of locks to remove: their files stay, unlocked.
     Locks not named stay as they are.
 
-    Not yet: changes to masks."""
+    `masks` masks columns of a file shared with access keys, or changes or takes away the masks they have: a dict of a
+    mask, as a column takes it in `write`, by the column's name, or None for no mask. Every key that had the column gets
+    it masked, or reads it again. Filters, `set` and `key_columns` name the column itself, and find its values in every
+    row."""
 
 class _PublisherIdentity(TypedDict):
     name: Optional[str]

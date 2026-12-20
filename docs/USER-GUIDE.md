@@ -6636,7 +6636,16 @@ done = jazmin.update("people.jzm",
 - Since version 0.5.0, `locks=[...]` and `remove_locks=[...]` add, change and remove the locks of a
   shared file (section 19.6). A lock with a new password no longer opens with the old one; `"online": True` goes on with
   the unlock token it has.
-- Not yet: changes to masks. Use the JavaScript or .NET library for those.
+- Since the next version after 0.5.0, `masks=` masks columns of a shared file, or changes or takes away the masks
+  they have (section 15.7), for other tables in `tables=`:
+
+  ```python
+  jazmin.update("staff.jzm", key=owner,
+                masks={"phone": {"lock": "pay", "show": {"last": 4}}, "salary": None})   # None: no mask any more
+  ```
+
+  Every key that had the column gets it masked, or reads it again once the mask is gone; no other key gets it. Filters,
+  `set` and `key_columns` in the same update name the column itself, and find its values in every row.
 
 ### 27.9 Appending to a file
 

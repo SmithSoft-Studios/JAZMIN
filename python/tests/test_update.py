@@ -234,6 +234,42 @@ class Refused(Folder):
         self.assert_refused(TypeError, "remove_locks is a list", path, key=KEYS["key"], remove_locks="extra")
         self.assert_refused(TypeError, "online is True or False", path, key=KEYS["key"], locks=[{"id": "new", "online": "yes"}])
 
+    def test_masks_are_given_changed_and_taken_away(self):
+        path = self.copy("js-masks-access.jzm")
+        masks = {
+            "name": {"lock": "scores", "show": {"last": 3}, "rows": {"id": {"lt": 200}}},
+            "balance": {"lock": "extra", "show": {"keep_format": True, "last": 2}},
+            "active": {"lock": "names"},
+            "score": None,
+        }
+        done = jazmin.update(path, key=KEYS["key"], masks=masks, locks=[{"id": "extra", "password": "more", "iterations": 1000}],
+                             delete={"name": "Person 1 Smith"}, set={"name": "Renamed Person"}, where={"id": {"in": [5, 250]}})
+        self.assertEqual((done["row_count"], done["updated"], done["deleted"]), (499, 2, 1))
+        with jazmin.open(path, key=KEYS["sally"], access_state=False) as sally:
+            self.assertEqual([(m["column"], m["lock"]["id"]) for m in sally.masked], [("name", "scores"), ("balance", "extra"), ("joined", "dates"), ("active", "names")])
+            self.assertIn("score", [column["name"] for column in sally.columns])
+            seen = next(sally.find({"id": 2}))
+            self.assertEqual((seen["name_shown"], seen["name_unmasked"], seen["balance_shown"]), ("••••ovu", None, "•.02"))
+            sally.unlock("extra", password="more")
+            self.assertEqual(str(next(sally.find({"id": 2}))["balance"]), "2.02")
+        V = jazmin.JazminValidationError
+        self.assert_refused(V, "column 'id' is not masked", path, key=KEYS["key"], masks={"id": None})
+        self.assert_refused(V, "no lock 'gone'", path, key=KEYS["key"], masks={"name": {"lock": "gone"}})
+        self.assert_refused(TypeError, "masks is a dict", path, key=KEYS["key"], masks=["name"])
+        path.unlink()
+        self.assert_refused(V, "masks need a file shared with access keys", self.copy("js-plain.jzm"), masks={"name": {"lock": "x"}})
+        # In another table, and in one added.
+        tables = self.folder / "tables.jzm"
+        columns = [{"name": "id", "type": "int"}, {"name": "card", "type": "string"}]
+        lock = {"id": "pay", "password": "open", "iterations": 1000}
+        jazmin.write(tables, tables=[{"name": name, "columns": columns} for name in ("a", "b")], rows={name: [(1, "x1111")] for name in ("a", "b")},
+                     key=KEYS["key"], access={"grants": [{"key": KEYS["bob"]}]}, locks=[lock])
+        added = {"name": "c", "columns": [columns[0], {"name": "pin", "type": "string", "mask": {"lock": "pay"}}], "rows": [(1, "0000")]}
+        jazmin.update(tables, key=KEYS["key"], tables={"b": {"masks": {"card": {"lock": "pay", "show": {"last": 1}}}}}, add_tables=[added])
+        for name, rows in (("a", [{"id": 1, "card": "x1111"}]), ("b", [{"id": 1, "card_shown": "••••1"}]), ("c", [{"id": 1}])):
+            with jazmin.open(tables, table=name, key=KEYS["bob"], access_state=False) as bob:
+                self.assertEqual(list(bob), rows)
+
     def test_rows_added_or_changed_are_masked_by_the_rule(self):
         path = self.copy("js-masks-access.jzm")
         jazmin.update(path, key=KEYS["key"], insert=[{"id": 1000, "name": "Person 1000 Okafor", "country": "ZA"}],
@@ -293,7 +329,7 @@ class Refused(Folder):
             (jazmin.JazminValidationError, "unknown column 'age'", {"indexes": {"age": "sorted"}}),
             (jazmin.JazminValidationError, "unknown index kind 'hash'", {"indexes": {"name": "hash"}}),
             (jazmin.JazminValidationError, "fields cannot be removed", {"columns": [old]}),
-            (jazmin.JazminValidationError, "gives no column a mask", {"columns": [{**new, "mask": {"lock": "x"}}]}),
+            (jazmin.JazminValidationError, "an update takes masks in masks=", {"columns": [{**new, "mask": {"lock": "x"}}]}),
             (jazmin.JazminValidationError, "Table 'towns': indexes: unknown column 'x'", {"tables": {"towns": {"indexes": {"x": []}}}}),
             (TypeError, "indexes is a dict", {"indexes": [("name", "sorted")]}),
             (TypeError, "indexes is a dict", {"indexes": {"name": 1}}),
@@ -437,7 +473,7 @@ class Refused(Folder):
         self.assert_refused(T, "remove_tables is a list", path, remove_tables="lands")
         self.assert_refused(T, "rename_tables is a dict", path, rename_tables=["lands"])
         mask = {"name": "card", "type": "string", "mask": {"lock": "pay"}}
-        self.assert_refused(jazmin.JazminUnsupportedError, "gives no column a mask", path, add_tables=[{"name": "c", "columns": [mask]}])
+        self.assert_refused(V, "masked columns need an access-controlled file", path, add_tables=[{"name": "c", "columns": [mask]}])
 
     def test_the_sort_order_changes(self):
         path = self.copy("js-tables.jzm")
