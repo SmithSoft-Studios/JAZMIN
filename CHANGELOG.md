@@ -6,6 +6,10 @@ its releases are under "Python package" headings.
 
 ## Unreleased
 
+- **Fixed: Python could not look up text in some files with compact indexes.** In a file written by the JavaScript or
+  .NET library with `compactIndexes`, a filter on an indexed text column could fail with "Unexpected end of data" when
+  its values share a long start, such as account numbers. It never gave wrong rows. Python versions 0.1.0 to 0.4.0 have
+  this fault; JavaScript and .NET do not. Until you can update, write such files with `compactIndexes: false`.
 - **Python writes a pandas `DataFrame` or an Arrow table as it is** (#337, TASKS H-43): `jazmin.write("people.jzm",
   rows=frame)` makes the columns from the table's own, and `Writer.write_rows`, `jazmin.append` and `jazmin.update`
   take one in place of rows. Also pyarrow's `RecordBatch` and `RecordBatchReader`, and polars. Needs pyarrow

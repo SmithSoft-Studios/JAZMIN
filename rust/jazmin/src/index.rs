@@ -276,12 +276,13 @@ fn read_page(raw: &[u8], column_type: Type, deltas: bool, entries: u64, wanted: 
                 key = if column_type == Type::Int { Key::Int(value) } else { Key::DateTime(value) };
             }
             Type::String => {
-                let shared = if compact { r.var_len()? } else { 0 };
+                // What it shares is in the text before, not in the bytes still to read: it may be more than those.
+                let shared = if compact { r.var_uint()? } else { 0 };
                 let rest = r.var_len()?;
-                if shared > text.len() || rest > r.remaining() {
+                if shared > text.len() as u64 {
                     return Err(bad("Index page is truncated"));
                 }
-                text.truncate(shared);
+                text.truncate(shared as usize);
                 text.extend_from_slice(r.bytes(rest)?);
                 let value = std::str::from_utf8(&text).map_err(|_| bad("Text is not valid UTF-8"))?;
                 if let Key::Text(held) = &mut key {
@@ -472,6 +473,21 @@ mod tests {
             assert_eq!(rows(&Lookup::Prefix("ab".into())), [0, 2]);
             assert_eq!(rows(&Lookup::Eq(Key::Text("abc".into()))), [2]);
             assert_eq!(rows(&Lookup::Prefix(String::new())), [0, 2, 1]);
+        }
+    }
+
+    /// A text may share more bytes with the one before it than the page has left.
+    #[test]
+    fn the_last_texts_of_a_compact_page_share_a_long_start() {
+        // "account 1" -> row 0; "account 2" -> row 1.
+        let page = [&[1, 2, 0, 9][..], b"account 1", &[1, 0, 8, 1, b'2', 1, 2]].concat();
+        let rows = |page: &[u8]| rows_of(page, Type::String, true, 2, &Lookup::Eq(Key::Text("account 2".into())));
+        assert_eq!(rows(&page).unwrap(), [1]);
+        // More than the text before has, and more bytes of its own than are left, are damage.
+        for (at, value) in [(15, 10), (16, 4)] {
+            let mut damaged = page.clone();
+            damaged[at] = value;
+            assert!(rows(&damaged).is_err(), "{at}");
         }
     }
 
