@@ -2972,9 +2972,14 @@ fn links_of(links: &Bound<'_, PyAny>) -> PyResult<Option<Vec<core::Link>>> {
 /// `compact_indexes` is True or False to write the sorted indexes compact or not, as `write` takes it; without it they
 /// stay as the file has them.
 ///
+/// `progress` is called with a dict as the update goes: `stage` is `'sort'` (rows put in a new order), `'write'` (rows
+/// written, after each chunk) or `'indexes'` (a table's indexes built), with `done` and `total`. The total is the rows
+/// the file's tables had, or None when tables are added. An exception it raises stops the update, and so does Ctrl+C,
+/// with or without `progress`: the file is left as it was.
+///
 /// Not yet: changes to locks or masks.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, add_tables=None, remove_tables=None, rename_tables=None, links=None, compact_indexes=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, add_tables=None, remove_tables=None, rename_tables=None, links=None, compact_indexes=None, progress=None))]
 #[allow(clippy::too_many_arguments)]
 fn update<'py>(
     py: Python<'py>,
@@ -3008,6 +3013,7 @@ fn update<'py>(
     rename_tables: Option<&Bound<'py, PyAny>>,
     links: Option<&Bound<'py, PyAny>>,
     compact_indexes: Option<bool>,
+    progress: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let path: PathBuf = file
         .extract()
@@ -3133,6 +3139,30 @@ fn update<'py>(
         compact_indexes,
         ..core::Update::default()
     };
+    let progress = progress.filter(|progress| !progress.is_none());
+    if progress.as_ref().is_some_and(|progress| !progress.is_callable()) {
+        return Err(PyTypeError::new_err("progress is a function that takes a dict: stage, done and total"));
+    }
+    let progress = progress.map(Bound::unbind);
+    let stopped = Arc::new(Mutex::new(None));
+    let heard = stopped.clone();
+    let opened = opened.on_progress(move |at| {
+        Python::attach(|py| {
+            py.check_signals()?; // Ctrl+C stops the update between two chunks
+            if let Some(progress) = &progress {
+                let report = PyDict::new(py);
+                report.set_item("stage", at.stage.name())?;
+                report.set_item("done", at.done)?;
+                report.set_item("total", at.total)?;
+                progress.call1(py, (report,))?;
+            }
+            Ok(())
+        })
+        .map_err(|error: PyErr| {
+            *heard.lock().unwrap_or_else(|held| held.into_inner()) = Some(error);
+            core::Error::Validation("The update was stopped".into())
+        })
+    });
     // Reading the rows of a table may raise an error of the caller's own: it is given on as it is.
     let mut raised = None;
     let done = py.detach(|| {
@@ -3143,7 +3173,8 @@ fn update<'py>(
             })
         })
     });
-    let done = done.map_err(|error| raised.take().unwrap_or_else(|| raise(error)))?;
+    let mut stopped = stopped.lock().unwrap_or_else(|held| held.into_inner());
+    let done = done.map_err(|error| stopped.take().or(raised.take()).unwrap_or_else(|| raise(error)))?;
     let counts = |updated: &core::Updated| -> PyResult<Bound<'py, PyDict>> {
         let out = PyDict::new(py);
         out.set_item("row_count", updated.row_count)?;

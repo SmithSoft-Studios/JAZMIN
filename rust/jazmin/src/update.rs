@@ -25,8 +25,8 @@ use crate::sort_rows::RowSorter;
 use crate::table_plan::TablePlan;
 use crate::value::{Column, Type, Value};
 use crate::writer::{
-    kept_locks, order_of, package_json, Access, Carried, Codec, ColumnGroup, EditLimit, EditSettings, Grant, Granted, Package, SaveShape, WriteOptions,
-    WriteTable, Writer,
+    kept_locks, order_of, package_json, Access, Carried, Codec, ColumnGroup, EditLimit, EditSettings, Grant, Granted, OnProgress, Package, Progress, SaveShape,
+    WriteOptions, WriteTable, Writer,
 };
 
 /// The rows of a sorted table whose sort columns `set` changes are held while the table is copied, to be written at
@@ -217,6 +217,7 @@ pub struct Updating {
     directory: Option<Json>,
     key: Option<String>,
     password: Option<String>,
+    on_progress: Option<OnProgress>,
 }
 
 impl Updating {
@@ -242,7 +243,25 @@ impl Updating {
             directory,
             key: key.map(str::to_owned),
             password: password.map(str::to_owned),
+            on_progress: None,
         })
+    }
+
+    /// Calls `each` as the update goes: while rows are sorted, after each chunk of rows, and after each index. An error
+    /// it gives stops the update and is what [`Updating::apply`] gives: the file is left as it was.
+    ///
+    /// ```no_run
+    /// use jazmin::{Update, Updating};
+    /// let people = Updating::open("people.jzm", None, None)?.on_progress(|progress| {
+    ///     eprintln!("{}: {} of {:?}", progress.stage.name(), progress.done, progress.total);
+    ///     Ok(())
+    /// });
+    /// people.apply(&Update::default())?;
+    /// # Ok::<(), jazmin::Error>(())
+    /// ```
+    pub fn on_progress(mut self, each: impl FnMut(Progress) -> Result<()> + Send + 'static) -> Updating {
+        self.on_progress = Some(Box::new(each));
+        self
     }
 
     /// The file's tables, in its order: each gives its name (`""` for the single table of a file whose table has
@@ -266,6 +285,7 @@ impl Updating {
             directory,
             key,
             password,
+            on_progress,
         } = self;
         let path = path.as_path();
         let names: Vec<String> = tables.iter().map(|table| table.name().to_owned()).collect();
@@ -304,7 +324,20 @@ impl Updating {
         let carried = Carried { limits, locks, masks };
         let document = Document { settings, package };
         apply(
-            path, reader, tables, &names, &plan, document, grants, carried, kept, key, password, update, rows,
+            path,
+            reader,
+            tables,
+            &names,
+            &plan,
+            document,
+            grants,
+            carried,
+            kept,
+            key,
+            password,
+            update,
+            rows,
+            on_progress,
         )
     }
 }
@@ -332,6 +365,7 @@ fn apply(
     password: Option<String>,
     update: &Update,
     rows: &mut RowsOf,
+    on_progress: Option<OnProgress>,
 ) -> Result<Vec<(String, Updated)>> {
     let shared = grants.is_some();
     let mut plans: Vec<Option<Plan>> = (0..tables.len()).map(|_| None).collect();
@@ -427,6 +461,11 @@ fn apply(
     let done = (|| -> Result<Vec<(String, Updated)>> {
         let out = BufWriter::new(file);
         let mut writer = Writer::rewriting(out, definitions, &write, settings, carried)?;
+        if let Some(each) = on_progress {
+            let kept = tables.iter().enumerate().filter(|(at, _)| plan.after(*at).is_some());
+            let total = update.add_tables.is_empty().then(|| kept.map(|(_, table)| table.row_count()).sum());
+            writer.report_to(each, total);
+        }
         writer.keep_files(&reader, kept.files, update.codec.is_none() && update.level.is_none())?;
         for added in &update.add_files {
             added.store(&mut writer)?;
@@ -511,8 +550,10 @@ fn write_added<W: std::io::Write + Send>(table: &WriteTable, writer: &mut Writer
         let mut values = columns.iter().zip(&row);
         values.try_for_each(|(column, value)| crate::writer::check(column, value)).map_err(in_table)?;
         count += 1;
-        sorter.add(row)
+        sorter.add(row)?;
+        writer.row_sorted()
     })?;
+    writer.all_sorted()?;
     sorter.finish(|row| writer.write_row(row))?;
     Ok(count)
 }
@@ -1064,7 +1105,10 @@ impl<'a> Plan<'a> {
         if self.sort.is_empty() || sorts_all {
             let mut sorter = (sorts_all && !self.target.is_empty()).then(|| RowSorter::new(&self.columns, self.target.clone()));
             let mut emit = |row| match &mut sorter {
-                Some(sorter) => sorter.add(row),
+                Some(sorter) => {
+                    sorter.add(row)?;
+                    writer.row_sorted()
+                }
                 None => writer.write_row(row),
             };
             self.each_row(table, &Query::default(), |row| {
@@ -1095,6 +1139,7 @@ impl<'a> Plan<'a> {
                 }
             }
             if let Some(sorter) = sorter {
+                writer.all_sorted()?;
                 sorter.finish(|row| writer.write_row(row))?;
             }
         } else {

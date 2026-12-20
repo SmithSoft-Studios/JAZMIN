@@ -1,7 +1,7 @@
 import os
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime
-from typing import Any, Literal, Optional, Protocol, TypedDict, Union, final
+from typing import Any, Callable, Literal, Optional, Protocol, TypedDict, Union, final
 
 __version__: str
 __all__ = [
@@ -464,6 +464,7 @@ def update(
     rename_tables: Optional[dict[str, str]] = None,
     links: Optional[Iterable[dict[str, Any]]] = None,
     compact_indexes: Optional[bool] = None,
+    progress: Optional[Callable[[dict[str, Any]], object]] = None,
 ) -> _UpdateResult:
     """Changes the rows and metadata of a file and writes it again in its place (spec 11.1), and gives what was
     done: `row_count`, `inserted`, `updated` and `deleted` of its first table, and with `tables` a dict of the
@@ -505,6 +506,11 @@ def update(
 
     `compact_indexes` is True or False to write the sorted indexes compact or not, as `write` takes it; without it they
     stay as the file has them.
+
+    `progress` is called with a dict as the update goes: `stage` is `'sort'` (rows put in a new order), `'write'` (rows
+    written, after each chunk) or `'indexes'` (a table's indexes built), with `done` and `total`. The total is the rows
+    the file's tables had, or None when tables are added. An exception it raises stops the update, and so does Ctrl+C,
+    with or without `progress`: the file is left as it was.
 
     Not yet: changes to locks or masks."""
 
