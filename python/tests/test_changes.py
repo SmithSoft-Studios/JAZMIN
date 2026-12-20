@@ -323,5 +323,26 @@ class Limits(Folder):
                     self.write(sally(limit))
 
 
+class OneWriter(Folder):
+    """Applying takes the file's lock before it reads the file (spec 11.2); a dry run needs none."""
+
+    def test_another_writer_at_work_refuses_it(self):
+        path = self.folder / "people.jzm"
+        columns = [{"name": "id", "type": "int", "nullable": False}, {"name": "name", "type": "string"}, {"name": "score", "type": "float"}]
+        jazmin.write(path, columns, [(10, "p10", 1.0), (20, "p20", 2.0)], package={"edit": EVERYTHING})
+        with jazmin.open(path) as sender:
+            change = jazmin.write_changes(sender, {"update": [{"id": 10, "name": "ten"}]})
+        lock = self.folder / "people.jzm.lock"
+        lock.write_bytes(b"")
+        for given in (change, b"not a change file"):
+            with self.assertRaisesRegex(OSError, "Another writer"):
+                jazmin.apply_changes(path, given)
+        self.assertEqual(jazmin.apply_changes(path, change, dry_run=True)["updated"], 1)
+        self.assertTrue(lock.exists(), "another writer's lock stays")
+        lock.unlink()
+        self.assertEqual(jazmin.apply_changes(path, change)["updated"], 1)
+        self.assertEqual(os.listdir(self.folder), ["people.jzm"], "no lock file is left")
+
+
 if __name__ == "__main__":
     unittest.main()
