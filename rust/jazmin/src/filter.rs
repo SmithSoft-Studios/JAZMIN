@@ -793,6 +793,19 @@ fn holds(test: &Test, value: &Value) -> bool {
             (Op::Lt, Some(order)) => order == Some(Ordering::Less),
             (Op::Lte, Some(order)) => matches!(order, Some(Ordering::Less | Ordering::Equal)),
         },
+        // A long list is in order: the value is looked for by halving, not compared with each. A cell with no order (a
+        // NaN) is in no list.
+        (Test::In(_, Members { sorted: Some(sorted) }), value) => {
+            let mut ordered = true;
+            let found = sorted.binary_search_by(|key| match order(value, key) {
+                Some(Some(found)) => found.reverse(),
+                _ => {
+                    ordered = false;
+                    Ordering::Equal
+                }
+            });
+            ordered && found.is_ok()
+        }
         (Test::In(keys, _), value) => keys.iter().any(|key| order(value, key) == Some(Some(Ordering::Equal))),
         (Test::Contains(text), Value::String(s)) => s.contains(text.as_str()),
         (Test::ContainsAnyCase(lower, _), Value::String(s)) => s.to_lowercase().contains(lower.as_str()),
@@ -1079,6 +1092,73 @@ mod tests {
                 assert!(!matches(&columns, &[Value::Null], &filter(hit)), "a null cell is in no list");
             }
         }
+    }
+
+    /// A long `in` list holds a cell exactly when comparing the cell with each of its values would say so.
+    #[test]
+    fn a_long_in_list_holds_the_cells_its_values_would() {
+        let text = |s: &str| Value::String(s.into());
+        let decimal = |s: &str| Value::Decimal(s.into());
+        let key_of = |value: &Value| match value {
+            Value::Bool(v) => Key::Bool(*v),
+            Value::Int(v) => Key::Int(*v),
+            Value::Float(v) => Key::Float(*v),
+            Value::String(v) => Key::Text(v.clone()),
+            Value::Decimal(v) => Key::Decimal(v.clone()),
+            Value::DateTime(v) => Key::DateTime(*v),
+            other => panic!("{other:?}"),
+        };
+        // Each list, and cells that are not in it: between its values, beyond them, and equal to one in another form.
+        let lists: Vec<(Vec<Value>, Vec<Value>)> = vec![
+            (
+                (0..40).map(|n| Value::Int((n * 37) % 41 * 3)).collect(),
+                [-1, 1, 2, 121, 500, i64::MIN, i64::MAX].map(Value::Int).to_vec(),
+            ),
+            (
+                (0..40).rev().map(|n| Value::DateTime(n * 1000 - 7000)).collect(),
+                [-7001, 1, 99_999].map(Value::DateTime).to_vec(),
+            ),
+            // Ordered by UTF-16 code units: U+FFFF sorts after U+1F44B.
+            (
+                (0..36).map(|n| text(&format!("k{n}"))).chain(["", "\u{ffff}", "👋", "Zoë"].map(text)).collect(),
+                ["k", "k10a", "\u{fffe}", "zz", "K1", "👋👋"].map(text).to_vec(),
+            ),
+            (
+                (0..36)
+                    .map(|n| decimal(&format!("{n}.50")))
+                    .chain(["-0.00", "1.5", "100", "-3"].map(decimal))
+                    .collect(),
+                ["0", "0.0", "1.50", "1.500001", "-5", "1000", "100.000", "-3.0"].map(decimal).to_vec(),
+            ),
+            (
+                (0..36)
+                    .map(|n| Value::Float(f64::from(n) / 4.0))
+                    .chain([Value::Float(-1e300), Value::Float(1e300)])
+                    .collect(),
+                [0.1, -0.0, -1.0, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 8.75, 9.0]
+                    .map(Value::Float)
+                    .to_vec(),
+            ),
+            ((0..20).map(|n| Value::Bool(n % 2 == 0)).collect(), vec![Value::Bool(true), Value::Bool(false)]),
+            ((0..20).map(|_| Value::Bool(true)).collect(), vec![Value::Bool(true), Value::Bool(false)]),
+        ];
+        let mut found = 0;
+        for (list, others) in &lists {
+            let keys: Vec<Key> = list.iter().map(key_of).collect();
+            let test = Test::In(keys.clone(), Members::of(&keys));
+            assert!(
+                matches!(&test, Test::In(_, Members { sorted: Some(_) })),
+                "the list is long enough to be kept in order"
+            );
+            for cell in list.iter().chain(others).chain(&[Value::Null, Value::Binary(vec![1])]) {
+                let each = keys.iter().any(|key| order(cell, key) == Some(Some(Ordering::Equal)));
+                assert_eq!(holds(&test, cell), each, "{cell:?} in a list with {:?}", list[0]);
+                found += usize::from(each);
+            }
+        }
+        // Every value of each list (238), and of the others: the decimals 0, 0.0, 1.50, 100.000 and -3.0, the floats
+        // -0.0 and 8.75, and true and false.
+        assert_eq!(found, 238 + 5 + 2 + 3);
     }
 
     /// A long `in` list passes over a chunk exactly when comparing each of its values with the chunk's bounds would.

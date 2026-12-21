@@ -59,6 +59,13 @@ its releases are under "Python package" headings.
   ([how](rust/jazmin-c/README.md)). 200,000 rows of nine columns read in 121 to 130 ms with at most 7.7 MB of memory.
 
 ### Fixes
+- **A filter with a long `in` list is fast in the Rust core and the Python package** (found while measuring change
+  files): a row's value was compared with every value of the list, so 10,000 ids looked for in 1,000,000 rows took
+  11 seconds. A list of 16 values or more is now searched in order. Measured, 3 runs each: a count with 10,000 ids
+  10.9 to 11.1 s before, 44 to 47 ms after; with 1,000 ids 111 to 118 ms, then 4 ms; 500 names 2.4 to 2.5 s, then 144
+  to 149 ms. An append that deletes by 10,000 ids, or upserts 10,000 rows by id, went from 11 s to 116 to 135 ms and
+  64 to 67 ms, and so did applying a change file of that size. The rows found are the same. The JavaScript and .NET
+  libraries were not affected.
 - **Python: a new file is on storage before it is reported written** (TASKS H-67). `jazmin.write` and
   `Writer.finish()` closed a new file without flushing it, so after a power failure a file that was reported written
   could be short or empty. The JavaScript and .NET libraries have always flushed. Now Python does too, once, when
