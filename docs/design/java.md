@@ -113,6 +113,18 @@ Each is one pull request, as for C.
 
 ## Decisions for the owner
 
+**Decided by the owner, 2026-12-21:** all six as recommended below, with two points added.
+
+- **Decision 1:** the library is built for Java 22 or later, and the documentation names **Java 25**, the
+  long-term version, as the one to use ("Java 25, works from 22"). CI tests both, as the plan above says.
+- **Decision 3:** rows come as an Arrow IPC stream only in the first version. Plain rows as Java objects are the
+  next step after it, as the optional artifact (`jazmin-arrow`, which depends on Apache Arrow), not as an Arrow
+  reader of our own.
+- **Decision 5:** the group is `za.co.smithsoft`. Maven Central asks for proof that the publisher holds the domain;
+  that step is the owner's, at the time of decision 6.
+
+What was recommended, and what was not chosen:
+
 1. **Java 22 or later, through `java.lang.foreign`.** Recommended. It needs no C code of ours and no dependency, and
    it is how Java now means native code to be called. Not chosen:
    - **JNI:** works on Java 8 and later and on Android, but needs a second native library written in C or Rust, built
