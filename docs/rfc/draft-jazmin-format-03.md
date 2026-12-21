@@ -2286,6 +2286,9 @@ Writers:
   reject rows that name unknown columns.
 - MUST write the trailer only after every other section, so an interrupted
   write never yields a file that readers accept.
+- SHOULD flush a new file to stable storage before reporting it written, so
+  that a file its caller was told is there is whole after a power failure.
+  Appends have their own, stricter rule (11.2).
 - SHOULD bound memory to one chunk of rows plus the index build state. The
   reference defaults are 4,096 rows or 1 MiB of raw data per chunk.
 
