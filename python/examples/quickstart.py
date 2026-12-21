@@ -452,3 +452,10 @@ with tempfile.TemporaryDirectory() as folder:
         print("   as stored:", hers.rows().columns)
         print("   merged:   ", hers.rows(masked="merge").columns, "->", next(iter(hers.find(masked="merge")))["paid"])
         print("   to_csv writes it merged:", hers.to_csv(limit=1, newline=" | ").strip(" |"))
+
+    print("27. An online key with no token: the error says what to ask the key service for")
+    try:
+        jazmin.open(online, key=sipho)
+    except jazmin.JazminUnlockRequiredError as needed:
+        token = jazmin.issue_unlock_token(online, owner, needed.key_id)  # what the key service does, with the owner key
+        print("   file", needed.file_id[:8] + "...", "key", needed.key_id[:8] + "...", "-> token", token[:9] + "...")

@@ -1170,19 +1170,40 @@ fn open(
         now,
         access_state,
     };
-    let reader = if let Ok(bytes) = file.cast::<PyBytes>() {
+    // The file's id (spec 5.1), for the error an online key gets: from the bytes given, or read from the path.
+    let id_in = |bytes: &[u8]| bytes.get(8..24).map(|id| id.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+    let (reader, file_id) = if let Ok(bytes) = file.cast::<PyBytes>() {
         let bytes = bytes.as_bytes().to_vec();
-        py.detach(|| core::Reader::open_with(bytes, &options))
+        let file_id = id_in(&bytes);
+        (py.detach(|| core::Reader::open_with(bytes, &options)), file_id)
     } else if let Ok(bytes) = file.cast::<PyByteArray>() {
         let bytes = bytes.to_vec();
-        py.detach(|| core::Reader::open_with(bytes, &options))
+        let file_id = id_in(&bytes);
+        (py.detach(|| core::Reader::open_with(bytes, &options)), file_id)
     } else {
         let path: PathBuf = file
             .extract()
             .map_err(|_| PyTypeError::new_err("open() takes a path (str or os.PathLike) or the file's bytes"))?;
-        py.detach(|| core::Reader::open_path_with(path, &options))
-    }
-    .map_err(raise)?;
+        let opened = py.detach(|| core::Reader::open_path_with(&path, &options));
+        let file_id = match &opened {
+            Err(core::Error::UnlockRequired(_)) => core::inspect(&path).ok().map(|info| info.file_id),
+            _ => None,
+        };
+        (opened, file_id)
+    };
+    let reader = match reader {
+        Ok(reader) => reader,
+        // What the holder of an online key sends to the owner's key service: the file's id and the key's.
+        Err(error @ core::Error::UnlockRequired(_)) => {
+            let key_id = options.key.as_deref().and_then(|key| core::access_key_id(key).ok());
+            let error = raise(error);
+            let value = error.value(py);
+            value.setattr("file_id", file_id)?;
+            value.setattr("key_id", key_id)?;
+            return Err(error);
+        }
+        Err(error) => return Err(raise(error)),
+    };
     let file = Arc::new(File {
         reader,
         tables: Mutex::new(HashMap::new()),

@@ -43,7 +43,11 @@ class JazminKeyError(JazminError):
     """No key, the wrong key or password, or a key for a file that has none."""
 
 class JazminUnlockRequiredError(JazminKeyError):
-    """The key is an online key: it opens the file only with an unlock token from the owner's key service."""
+    """The key is an online key: it opens the file only with an unlock token from the owner's key service. From
+    `jazmin.open` it has `file_id` and `key_id` (hexadecimal text), what to send to that service."""
+
+    file_id: Optional[str]
+    key_id: Optional[str]
 
 class JazminAccessExpiredError(JazminKeyError):
     """The key has expired, or the clock is behind the time the file was written."""

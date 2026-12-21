@@ -7,6 +7,9 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### New
+- **Python: `JazminUnlockRequiredError` says what to ask the key service for** (TASKS H-72): `error.file_id` and
+  `error.key_id`, as `fileId` and `keyId` in JavaScript and `FileId` and `KeyId` in .NET, when `jazmin.open` is
+  given an online key without its unlock token.
 - **Python: the owner's side of online keys and locks**, as in JavaScript and .NET. `jazmin.inspect(file)` gives what
   a file says with no key (`file_id`, `version`, `encrypted`, `password_protected`, `access_controlled`,
   `appended`). With the owner key: `list_unlock_tokens(file, owner_key)` (the token of every online key, with the
