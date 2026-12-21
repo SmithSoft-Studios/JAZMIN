@@ -329,6 +329,43 @@
                   "revoke": { "type": "array", "items": { "$ref": "#/$defs/secret" } },
                   "edit": { "$ref": "#/$defs/editSettings" }
                 }
+              },
+              "change": {
+                "description": "A change file (spec 7.9) made with an access key from the file as it is at this step, and kept under 'id'.",
+                "type": "object",
+                "required": ["id", "key"],
+                "additionalProperties": false,
+                "properties": {
+                  "id": { "type": "string" },
+                  "key": { "$ref": "#/$defs/secret" },
+                  "update": { "$ref": "#/$defs/changedRows" },
+                  "add": { "$ref": "#/$defs/changedRows" },
+                  "delete": { "$ref": "#/$defs/changedRows" }
+                }
+              },
+              "apply": {
+                "description": "The owner applies the change file kept under 'change'. 'expect': how many rows were updated, added and deleted, how many changes were held as conflicts and how many refused; or the error, and the file is as it was.",
+                "type": "object",
+                "required": ["change", "expect"],
+                "additionalProperties": false,
+                "properties": {
+                  "change": { "type": "string" },
+                  "overwrite": { "const": true },
+                  "expect": {
+                    "oneOf": [
+                      { "type": "object", "required": ["error"], "additionalProperties": false, "properties": { "error": { "$ref": "#/$defs/errorKind" } } },
+                      {
+                        "type": "object",
+                        "required": ["updated", "added", "deleted", "conflicts", "refused"],
+                        "additionalProperties": false,
+                        "properties": {
+                          "updated": { "type": "integer", "minimum": 0 }, "added": { "type": "integer", "minimum": 0 }, "deleted": { "type": "integer", "minimum": 0 },
+                          "conflicts": { "type": "integer", "minimum": 0 }, "refused": { "type": "integer", "minimum": 0 }
+                        }
+                      }
+                    ]
+                  }
+                }
               }
             }
           }

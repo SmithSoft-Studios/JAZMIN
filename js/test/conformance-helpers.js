@@ -1,12 +1,13 @@
 // Runs the cases of the conformance suite (spec/conformance) with this library. conformance.test.js compares each
 // result with the case's `expect`; scripts/make-conformance.mjs uses the same code to write what this library gives.
+import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   JazminAccessExpiredError, JazminAccessKey, JazminError, JazminFileLockedError, JazminFormatError, JazminKey, JazminKeyError,
-  JazminSubmissionRejectedError, JazminUnlockRequiredError, JazminValidationError, append, open, toJSON, toXML, update, write, writeChanges,
+  JazminSubmissionRejectedError, JazminUnlockRequiredError, JazminValidationError, append, applyChanges, open, toJSON, toXML, update, write, writeChanges,
 } from '../src/index.js';
 import { verifyPublisher } from '../src/publisher.js'; // the one that takes the roots to trust: the public one has them built in
 
@@ -190,11 +191,7 @@ function perform(reader, action) {
     case 'read-file-range': return { bytes: Buffer.from(reader.readFileRange(action.path, action.start, action.end)).toString('base64') };
     case 'send': {
       // A change file made with this key (spec 7.9): `{}` when the key may send these changes, else the refusal.
-      const rows = (list = []) => list.map((row) => Object.fromEntries(Object.entries(row).map(([name, value]) => {
-        const column = columns.find((c) => c.name === name);
-        return [name, column ? native(column, value) : value];
-      })));
-      writeChanges(reader, { update: rows(action.update), add: rows(action.add), delete: rows(action.delete) });
+      changeFile(reader, action);
       return {};
     }
     case 'read-all': {
@@ -209,6 +206,15 @@ function perform(reader, action) {
     }
     default: throw new Error(`Unknown op ${action.op}`);
   }
+}
+
+/** The change file (its bytes) that `reader`'s key makes of the rows `given` updates, adds and deletes (spec 7.9). */
+function changeFile(reader, given) {
+  const rows = (list = []) => list.map((row) => Object.fromEntries(Object.entries(row).map(([name, value]) => {
+    const column = reader.columns.find((c) => c.name === name);
+    return [name, column ? native(column, value) : value];
+  })));
+  return writeChanges(reader, { update: rows(given.update), add: rows(given.add), delete: rows(given.delete) });
 }
 
 /**
@@ -277,9 +283,10 @@ export const writtenName = (id) => `${id.replaceAll('/', '--')}.jzm`;
 
 /**
  * Writes a `write` case (spec/conformance/README.md, "Writing") to `target` with this library: `{}` when it was
- * written, or `{ error: kind }` when the writer refused it.
+ * written, or `{ error: kind }` when the writer refused it. What each `apply` step gave is added to `applied`, and is
+ * compared with the step's `expect` when it has one.
  */
-export function writeCase(testCase, target) {
+export function writeCase(testCase, target, applied = []) {
   const given = testCase.write;
   const tables = (given.tables ?? [{ name: '', columns: given.columns, rows: given.rows, sortedBy: given.sortedBy }]).map((t) => {
     const columns = resolve(t.columns);
@@ -306,8 +313,32 @@ export function writeCase(testCase, target) {
       write(target, rows, { ...options, columns, ...(sortedBy ? { sortedBy } : {}) });
     }
     // The steps of a `sequences` case, one after another, each by the file's owner.
+    const changeFiles = new Map();
     for (const step of testCase.steps ?? []) {
       const [[kind, s]] = Object.entries(step);
+      if (kind === 'change') {
+        // A change file made with a key, from the file as it is now. It is kept until a later step applies it.
+        const reader = open(target, openOptions({ key: s.key }));
+        try {
+          changeFiles.set(s.id, changeFile(reader, s));
+        } finally {
+          reader.close();
+        }
+        continue;
+      }
+      if (kind === 'apply') {
+        // The owner applies a change file made earlier: what was done, or the refusal, and the steps go on.
+        let got;
+        try {
+          const r = applyChanges(target, changeFiles.get(s.change), { key, ...(s.overwrite ? { overwrite: true } : {}) });
+          got = { updated: r.updated, added: r.added, deleted: r.deleted, conflicts: r.conflicts.length, refused: r.refused.length };
+        } catch (error) {
+          got = { error: errorKind(error) };
+        }
+        applied.push(got);
+        if (s.expect) assert.deepEqual(got, s.expect, `${testCase.id}: applying ${s.change}`);
+        continue;
+      }
       const changes = {
         ...(key ? { key } : {}), ...(s.insert ? { insert: rowsOf(tables[0].columns, s.insert) } : {}), ...(s.grants ? { grant: s.grants.map(grantOf) } : {}),
       };

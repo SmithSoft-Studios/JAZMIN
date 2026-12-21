@@ -1180,17 +1180,110 @@ sequenceGroup('grants', 'The rows each key reads (spec 7.6) after the owner upda
   ]);
 });
 
+sequenceGroup('changes', 'Change files (spec 7.9) made with a key and applied by the owner, some of them after the owner changed the file, '
+  + 'its settings or the sender\'s grant: a change file is judged by the file as it is when it is applied. Bob is granted ward W1 and sally every ward.', (add) => {
+  const EDIT = { key: ['ack'], columns: ['ward', 'ackAction', 'ackNote'], add: true, delete: true };
+  const NOTES = { key: ['ack'], columns: ['ackNote'] };
+  const LIMIT = { columns: ['ackNote'], add: false, delete: false };
+  const shared = { ...ACKS, key: KEY, access: { partitionBy: 'ward', grants: [{ key: BOB, rows: ['W1'] }, { key: SALLY }] }, edit: EDIT };
+  const change = (id, key, changes) => ({ change: { id, key, ...changes } });
+  const apply = (id, want, overwrite) => ({ apply: { change: id, ...(overwrite ? { overwrite: true } : {}), want } });
+  const DONE = { conflicts: 0, refused: 0 };
+  const NOT_APPLIED = { error: 'validation' };
+  const note = (id, text = 'seen') => ({ update: [{ ack: id, ackNote: text }] });
+  const acks = as(KEY, { op: 'rows', select: ['ack', 'ward', 'ackAction', 'ackNote'] });
+  const bobs = as(BOB, { op: 'rows', select: ['ack', 'ackNote'] });
+
+  // Applied as sent.
+  add('an-update', ['7.9'], shared, [change('c1', BOB, note('A-1')), apply('c1', { updated: 1, ...DONE })], [acks, bobs, count(SALLY, 3)]);
+  add('an-added-row-and-a-deleted-row', ['7.9', '7.6'], shared, [
+    change('c1', BOB, { add: [{ ack: 'A-9', ward: 'W1', ackNote: 'new' }], delete: [{ ack: 'A-2' }] }), apply('c1', { added: 1, deleted: 1, ...DONE }),
+  ], [acks, count(BOB, 2), count(SALLY, 3)]);
+  add('two-keys-one-after-the-other', ['7.9'], shared, [
+    change('c1', BOB, note('A-1')), apply('c1', { updated: 1, ...DONE }), change('c2', SALLY, { update: [{ ack: 'A-1', ackAction: 'acknowledged' }, { ack: 'A-3', ackNote: 'called' }] }),
+    apply('c2', { updated: 2, ...DONE }),
+  ], [acks]);
+  add('after-an-append', ['7.9', '11.2'], shared, [change('c1', BOB, note('A-1')), { append: { insert: [ack('A-4', 'W1')] } }, apply('c1', { updated: 1, ...DONE })], [acks, count(BOB, 3)]);
+  add('after-an-update-that-leaves-its-rows-alone', ['7.9', '11.1'], shared, [
+    change('c1', BOB, note('A-1')), { update: { insert: [ack('A-4', 'W2')], delete: { ack: 'A-3' } } }, apply('c1', { updated: 1, ...DONE }),
+  ], [acks]);
+
+  // Rows that changed since the sender's copy are held, unless the owner says to overwrite.
+  const TWICE = [change('c1', BOB, note('A-1')), change('c2', SALLY, note('A-1', 'called')), apply('c1', { updated: 1, ...DONE })];
+  add('a-row-changed-since-the-senders-copy', ['7.9'], shared, [...TWICE, apply('c2', { updated: 0, conflicts: 1, refused: 0 })], [acks]);
+  add('a-row-changed-since-overwritten', ['7.9'], shared, [...TWICE, apply('c2', { updated: 1, ...DONE }, true)], [acks]);
+  add('a-change-file-applied-twice', ['7.9'], shared, [change('c1', BOB, note('A-1')), apply('c1', { updated: 1, ...DONE }), apply('c1', {})], [acks]);
+  add('an-added-row-that-is-there', ['7.9'], shared, [
+    change('c1', BOB, { add: [{ ack: 'A-9', ward: 'W1' }] }), change('c2', SALLY, { add: [{ ack: 'A-9', ward: 'W2' }] }), apply('c1', { added: 1, ...DONE }),
+    apply('c2', { added: 0, conflicts: 1, refused: 0 }),
+  ], [acks]);
+  add('a-row-that-is-gone', ['7.9'], shared, [
+    change('c1', BOB, { delete: [{ ack: 'A-2' }] }), change('c2', SALLY, note('A-2')), change('c3', SALLY, { delete: [{ ack: 'A-2' }] }), apply('c1', { deleted: 1, ...DONE }),
+    apply('c2', { updated: 0, conflicts: 1, refused: 0 }), apply('c3', {}),
+  ], [acks]);
+
+  // The grant as it is when the change file is applied.
+  add('revoked-since', ['7.9', '7.6'], shared, [change('c1', BOB, note('A-1')), { update: { revoke: [BOB] } }, apply('c1', NOT_APPLIED)], [acks]);
+  add('revoked-and-granted-again-since', ['7.9', '7.6'], shared, [
+    change('c1', BOB, note('A-1')), { update: { revoke: [BOB] } }, { update: { grants: [{ key: BOB, rows: ['W1'] }] } }, apply('c1', {}),
+  ], [acks]);
+  add('granted-another-ward-since', ['7.9', '7.6'], shared, [
+    change('c1', BOB, note('A-1')), { update: { grants: [{ key: BOB, rows: ['W2'] }] } }, apply('c1', { updated: 0, refused: 1 }),
+  ], [acks]);
+  add('a-limit-given-since', ['7.9.1'], shared, [
+    change('c1', SALLY, { update: [{ ack: 'A-1', ackAction: 'acknowledged' }, { ack: 'A-3', ackNote: 'called' }] }), { update: { grants: [{ key: SALLY, edit: LIMIT }] } },
+    apply('c1', {}),
+  ], [acks, features('edit-limits')]);
+  add('a-limit-taken-away-since', ['7.9.1'], { ...shared, access: { partitionBy: 'ward', grants: [{ key: BOB, rows: ['W1'] }, { key: SALLY, edit: LIMIT }] } }, [
+    change('c1', SALLY, note('A-3')), { update: { grants: [{ key: SALLY, edit: {} }] } }, apply('c1', { updated: 1, ...DONE }),
+  ], [acks, features()]);
+  add('a-row-moved-to-a-ward-not-granted', ['7.9', '7.6'], shared, [change('c1', BOB, { update: [{ ack: 'A-1', ward: 'W2' }] }), apply('c1', { updated: 0, refused: 1 })], [acks]);
+  add('a-row-added-to-a-ward-not-granted', ['7.9', '7.6'], shared, [change('c1', BOB, { add: [{ ack: 'A-9', ward: 'W2' }] }), apply('c1', { added: 0, refused: 1 })], [acks]);
+  add('a-row-moved-by-a-key-granted-both-wards', ['7.9', '7.6'], shared, [change('c1', SALLY, { update: [{ ack: 'A-1', ward: 'W2' }] }), apply('c1', { updated: 1, ...DONE })], [acks, count(BOB, 1)]);
+
+  // The document's settings as they are when the change file is applied.
+  add('settings-narrowed-since', ['7.9'], shared, [
+    change('c1', BOB, { update: [{ ack: 'A-1', ackAction: 'acknowledged' }] }), change('c2', BOB, note('A-2')), { update: { edit: NOTES } }, apply('c1', {}), apply('c2', { updated: 1, ...DONE }),
+  ], [acks]);
+  add('no-settings-since', ['7.9'], shared, [change('c1', BOB, note('A-1')), { update: { edit: null } }, apply('c1', NOT_APPLIED)], [acks]);
+  add('another-key-column-since', ['7.9'], shared, [change('c1', BOB, note('A-1')), { update: { edit: { ...EDIT, key: ['ack', 'ward'], columns: ['ackAction', 'ackNote'] } } }, apply('c1', {})], [acks]);
+
+  // A row with no ward is in the partition named by the empty text (spec 7.6.2), not the one named "null".
+  const WARDS = {
+    columns: ['ack', 'ward', 'ackNote'].map((name, n) => ({ name, type: 'string', ...(n < 1 ? { nullable: false } : {}) })),
+    rows: [{ ack: 'A-1', ward: null }, { ack: 'A-2', ward: 'W1' }, { ack: 'A-3', ward: 'null' }],
+    key: KEY, access: { partitionBy: 'ward', grants: [{ key: BOB, rows: [''] }, { key: SALLY, rows: ['null'] }, { key: ERIN, rows: ['W1'] }] },
+    edit: { key: ['ack'], columns: ['ward', 'ackNote'], add: true },
+  };
+  const wards = as(KEY, { op: 'rows' });
+  add('no-ward-changed-by-the-key-granted-the-empty-text', ['7.6.2', '7.9'], WARDS, [change('c1', BOB, note('A-1')), apply('c1', { updated: 1, ...DONE })], [wards, count(BOB, 1), count(SALLY, 1)]);
+  add('no-ward-a-row-moved-there-by-the-key-granted-the-text-null', ['7.6.2', '7.9'], WARDS, [change('c1', SALLY, { update: [{ ack: 'A-3', ward: null }] }), apply('c1', { updated: 0, refused: 1 })], [wards]);
+  add('no-ward-a-row-added-there-by-the-key-granted-the-text-null', ['7.6.2', '7.9'], WARDS, [change('c1', SALLY, { add: [{ ack: 'A-9', ward: null }] }), apply('c1', { added: 0, refused: 1 })], [wards]);
+  add('no-ward-a-row-added-there-by-the-key-granted-the-empty-text', ['7.6.2', '7.9'], WARDS, [change('c1', BOB, { add: [{ ack: 'A-9', ward: null }] }), apply('c1', { added: 1, ...DONE })], [wards, count(BOB, 2)]);
+  add('no-ward-a-row-moved-to-the-ward-named-null', ['7.6.2', '7.9'], WARDS, [change('c1', BOB, { update: [{ ack: 'A-1', ward: 'null' }] }), apply('c1', { updated: 0, refused: 1 })], [wards]);
+});
+
 // A `write` case's checks are what this library reads from the file it wrote; a refused case, the error.
 const writeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-conformance-write-'));
 try {
   for (const g of writeGroups) {
     const cases = g.cases.map(({ id, spec, write: given, steps, checks }) => {
       const file = path.join(writeDir, writtenName(id));
-      const written = writeCase({ write: given, steps }, file);
+      // An `apply` step may say what it must give (`want`, in part): what this library gave becomes its `expect`.
+      const applied = [];
+      const plain = steps?.map((step) => (step.apply ? { apply: { ...step.apply, want: undefined } } : step));
+      const written = writeCase({ id, write: given, steps: plain }, file, applied);
       if (steps) {
         assert.deepEqual(written, {}, `${id}: refused`);
+        const done = steps.map((step) => {
+          if (!step.apply) return step;
+          const { want, ...rest } = step.apply;
+          const expect = applied.shift();
+          assert.deepEqual(Object.fromEntries(Object.keys(want).map((name) => [name, expect[name]])), want, `${id}: applying ${rest.change} gave ${JSON.stringify(expect)}`);
+          return { apply: { ...rest, expect } };
+        });
         return {
-          id, spec, write: given, steps,
+          id, spec, write: given, steps: done,
           checks: checks.map(({ open, do: action, want }) => {
             const expect = run({ file, open, do: action });
             // A description is compared by the members a case gives: here only those the check asks for.

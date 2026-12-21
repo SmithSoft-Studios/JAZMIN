@@ -229,9 +229,7 @@ def perform(case, file):
             return {"verify": {"checkedBy": reader.verify()["checked_by"]}}
         if op == "send":
             # A change file made with this key (spec 7.9): {} when the key may send these changes, else the refusal.
-            columns = {column["name"]: column for column in reader.columns}
-            changed = {name: [{c: native(columns[c], v) for c, v in row.items()} for row in action.get(name, [])] for name in ("update", "add", "delete")}
-            jazmin.write_changes(reader, changed)
+            change_file(reader, action)
             return {}
         if op == "read-all":
             # Everything a reader can be asked of a file: each table's description and rows, then the whole-file check.
@@ -394,6 +392,25 @@ def settings_of(edit):
     return {"edit": edit} if edit else {}
 
 
+def change_file(reader, given):
+    """The change file that the reader's key makes of the rows `given` updates, adds and deletes (spec 7.9)."""
+    columns = {column["name"]: column for column in reader.columns}
+    changed = {name: [{c: native(columns[c], v) for c, v in row.items()} for row in given.get(name, [])] for name in ("update", "add", "delete")}
+    return jazmin.write_changes(reader, changed)
+
+
+def applied(path, change, key, overwrite):
+    """What an apply step gave, in the form of its expect: the counts, or the kind of error."""
+    try:
+        done = jazmin.apply_changes(path, change, key=key, overwrite=overwrite)
+    except jazmin.JazminError as error:
+        return {"error": next(kind for cls, kind in KINDS.items() if isinstance(error, cls))}
+    return {
+        "updated": done["updated"], "added": done["added"], "deleted": done["deleted"],
+        "conflicts": len(done["conflicts"]), "refused": len(done["refused"]),
+    }
+
+
 def step(kind, given, columns, key, path):
     """One step of a sequences case, by the file's owner."""
     changes = {"key": key}
@@ -437,9 +454,20 @@ def write_case(given, path, steps=()):
                 if n:
                     writer.start_table(name)
                 writer.write_rows(rows)
+        change_files = {}
         for each in steps:
             ((kind, changes),) = each.items()
-            step(kind, changes, tables[0][1]["columns"], key, path)
+            if kind == "change":
+                # A change file made with a key, from the file as it is now. It is kept until a later step applies it.
+                with jazmin.open(path, key=resolve(changes["key"]), access_state=False) as reader:
+                    change_files[changes["id"]] = change_file(reader, changes)
+            elif kind == "apply":
+                # The owner applies one: what was done, or the refusal, is the step's expect, and the steps go on.
+                got = applied(path, change_files[changes["change"]], key, changes.get("overwrite", False))
+                if got != changes["expect"]:
+                    raise AssertionError(f"applying {changes['change']} gave {got}, not {changes['expect']}")
+            else:
+                step(kind, changes, tables[0][1]["columns"], key, path)
         return None
     except jazmin.JazminError as error:
         if path.exists():
@@ -503,7 +531,7 @@ class Conformance(unittest.TestCase):
                 for file in folder.iterdir():
                     file.unlink()
                 folder.rmdir()
-        self.assertGreaterEqual(cases, 37)
+        self.assertGreaterEqual(cases, 63)
         self.assertEqual(failures, [], f"level write: {len(failures)} failures in its {cases} cases:\n" + "\n".join(failures))
         print(f"level write: {cases} cases pass")
 

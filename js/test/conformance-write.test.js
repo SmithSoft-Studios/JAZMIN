@@ -26,7 +26,7 @@ function checkFile(testCase, file, who) {
 
 test('conformance write: the level has cases, each written or refused', () => {
   const cases = groups.flatMap((g) => g.cases);
-  assert.ok(cases.length >= 37, `${cases.length} cases`);
+  assert.ok(cases.length >= 63, `${cases.length} cases`);
   for (const c of cases) assert.ok(Array.isArray(c.checks) !== ('expect' in c), c.id);
 });
 
