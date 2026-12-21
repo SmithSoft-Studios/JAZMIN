@@ -7,6 +7,7 @@ namespace Jazmin.Tests;
 /// Masked columns (spec 7.6.8): a column shown masked until its lock opens, with a shown column made by a rule and, for
 /// masked rows only, an unmasked column.
 /// </summary>
+[Collection("Temporary sort folders")] // a re-sort here makes and deletes jazmin-sort-* in the temp folder, which other tests count
 public class MasksTests
 {
     private const int Iterations = 1000; // the lowest allowed: tests stay quick
