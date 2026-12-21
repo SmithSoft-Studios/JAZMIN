@@ -212,6 +212,7 @@ jobs:
           cc -std=c11 $flags examples/share.c -o "$RUNNER_TEMP/share" $link
           cc -std=c11 $flags examples/append.c -o "$RUNNER_TEMP/append" $link
           cc -std=c11 $flags examples/update.c -o "$RUNNER_TEMP/update" $link
+          cc -std=c11 $flags examples/changes.c -o "$RUNNER_TEMP/changes" $link
           "$RUNNER_TEMP/from-c" ../../spec/fixtures
           "$RUNNER_TEMP/from-cpp" ../../spec/fixtures
           "$RUNNER_TEMP/read" ../../spec/fixtures/js-plain.jzm "$RUNNER_TEMP/rows.arrows"
@@ -234,6 +235,14 @@ jobs:
           "$RUNNER_TEMP/update" "$RUNNER_TEMP/copy.jzm" '{"tables": {"": {"delete": {"id": {"gte": 250}}}}}' | grep -q '"rowCount":250,"inserted":0,"updated":0,"deleted":250'
           "$RUNNER_TEMP/update" "$RUNNER_TEMP/copy.jzm" | grep -q '"rowCount":250,"inserted":0,"updated":0,"deleted":0'
           ! "$RUNNER_TEMP/update" "$RUNNER_TEMP/copy.jzm" '{"tables": 7}'
+          # The example for change files: the document lets the score change, a change file is made and applied, and
+          # applied again it is held, as the rows changed since.
+          "$RUNNER_TEMP/update" "$RUNNER_TEMP/copy.jzm" '{"package": {"edit": {"key": ["id"], "columns": ["score"], "delete": true}}}'
+          "$RUNNER_TEMP/changes" make "$RUNNER_TEMP/copy.jzm" '{"update": [{"id": 1, "score": 4.5}], "delete": [{"id": 2}]}' "$RUNNER_TEMP/mine.jzc"
+          "$RUNNER_TEMP/changes" apply "$RUNNER_TEMP/copy.jzm" "$RUNNER_TEMP/mine.jzc" '{"dryRun": true}' | grep -q '"updated":1,"added":0,"deleted":1,"conflicts":\[\],"refused":\[\]'
+          "$RUNNER_TEMP/changes" apply "$RUNNER_TEMP/copy.jzm" "$RUNNER_TEMP/mine.jzc" | grep -q '"updated":1,"added":0,"deleted":1,"conflicts":\[\],"refused":\[\]'
+          "$RUNNER_TEMP/changes" apply "$RUNNER_TEMP/copy.jzm" "$RUNNER_TEMP/mine.jzc" | grep -q '"updated":0,"added":0,"deleted":0,"conflicts":\[{"op":"update","key":{"id":1},"kind":"changed"'
+          ! "$RUNNER_TEMP/changes" make "$RUNNER_TEMP/copy.jzm" '{"update": [{"id": 1, "name": "x"}]}' "$RUNNER_TEMP/no.jzc"
           test ! -e "$RUNNER_TEMP/copy.jzm.lock"
       - name: Nothing is read after it is freed, or left unfreed
         if: matrix.os == 'ubuntu-latest'
@@ -256,6 +265,7 @@ jobs:
           cl %FLAGS% /std:c11 examples\share.c /Fe:share.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
           cl %FLAGS% /std:c11 examples\append.c /Fe:append.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
           cl %FLAGS% /std:c11 examples\update.c /Fe:update.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
+          cl %FLAGS% /std:c11 examples\changes.c /Fe:changes.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
           from-c.exe ..\..\spec\fixtures || exit /b 1
           from-cpp.exe ..\..\spec\fixtures || exit /b 1
           read.exe ..\..\spec\fixtures\js-plain.jzm rows.arrows || exit /b 1

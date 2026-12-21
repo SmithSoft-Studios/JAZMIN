@@ -7,6 +7,14 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### New
+- **Change files can be made and applied from C** (TASKS L-1, issue #337; design step 2, last part):
+  `jazmin_write_changes` makes a change file of the rows that the holder of a key wants updated, added and deleted,
+  and `jazmin_apply_changes` applies one for the file's owner, with `overwrite`, `dryRun`, `keyId` and
+  `receivedAt`. It gives the sender, the rows updated, added and deleted, the changes held (with the values seen,
+  wanted and there now) and those refused. The whole `sequences` level of the conformance suite (53 cases) now runs
+  through the C interface. A change file of 12,000 changes to a file of 1,000,000 rows is made in 94 to 101 ms and
+  applied in 237 to 244 ms. A new example, [changes.c](rust/jazmin-c/examples/changes.c). With this the C interface
+  does everything the design note for writing planned.
 - **The conformance suite checks a file after a series of changes** (TASKS H-66): a new level, `sequences`, of 22
   cases. Each writes a shared file, changes it step by step as its owner (updates, appends, grants given, changed
   and revoked, the document's settings changed), and then says what each key reads and may send back. The

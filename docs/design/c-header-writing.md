@@ -2,8 +2,9 @@
 
 Status: **approved by the owner on 2026-12-21** (pull request #482). **Built so far:** new files, shared files
 included (`jazmin_generate`, the secrets, `jazmin_arrow_columns`, `jazmin_create`, `jazmin_writer_rows`,
-`jazmin_writer_file`, `jazmin_writer_finish`, `jazmin_writer_free`) , appends (`jazmin_append`) and updates (`jazmin_update`); see "Steps" below
-for what is still to come. Step 2 of [c-header.md](c-header.md) (issue #337, TASKS
+`jazmin_writer_file`, `jazmin_writer_finish`, `jazmin_writer_free`), appends (`jazmin_append`), updates
+(`jazmin_update`) and change files (`jazmin_write_changes`, `jazmin_apply_changes`): everything this note planned.
+Java is next, with a short design of its own; see "Steps" below. Step 2 of [c-header.md](c-header.md) (issue #337, TASKS
 L-1). No change to the file format. Reading is built: [rust/jazmin-c](../../rust/jazmin-c/README.md). Everything that
 note decided holds here too: rows as an Arrow IPC stream in bytes, the rest as JSON text, no secret in the JSON, the
 `unsafe` code only in `rust/jazmin-c`, and nothing published yet.
@@ -211,7 +212,18 @@ Each is one pull request.
      - A message from the core names an option as this interface has it (`removeTables` for the core's
        `remove_tables`); a name between quotes is the file's or the caller's, and stays. `jazmin_describe` gives
        `writtenAt`, as the other libraries do, not `modified`.
-   - **Still to come:** `jazmin_write_changes` and `jazmin_apply_changes`.
+   - **Built (2026-12-21): change files,** `jazmin_write_changes` and `jazmin_apply_changes`, as above. As built:
+     - The rows are of the table that the document's `edit` names. A column the table has not is given to the core
+       as null, and the core refuses it, as it does a column the document does not let change.
+     - A core message names a row by its key (`A row with id 1 is already there`): the key is the caller's own, and
+       says which row of many is wrong. No other value is repeated.
+     - In the result, a conflict's `key` is an object by column name, and `before`, `wanted` and `now` are as an
+       export to JSON gives values (spec 10.1): a `decimal` is a number there, though it is given as text.
+     - `receivedAt` is a whole number of milliseconds since 1970, as a grant's `expires` is.
+     - A file shared with access keys takes NULL for `key` and `password` in `jazmin_write_changes`: the core
+       seals with the submission key of the reader's access key.
+
+Step 2 is done with this.
 
 Then Java, as the plan says.
 

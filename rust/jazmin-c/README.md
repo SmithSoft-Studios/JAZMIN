@@ -13,8 +13,8 @@ expiry, online grants, edit limits), masked columns, stored files and their lock
 **It appends to files** without writing them again: rows inserted, upserted by key columns and deleted, stored files
 added and taken out, metadata added to, and keys granted access. **It updates files,** writing them again with
 changes: rows deleted, set, inserted and upserted in each table; tables added, removed and renamed; a new sort order,
-indexes and new fields; and in a shared file grants given and taken away, locks and masks changed. Not done through
-it yet: change files. Those are next.
+indexes and new fields; and in a shared file grants given and taken away, locks and masks changed. **It makes and
+applies change files:** what the holder of a key wants changed, sent to the file's owner.
 
 It is not published: build it from this repository. Until 1.0 a function may still change between versions.
 
@@ -28,7 +28,8 @@ cargo build --release --locked --package jazmin-c
 `rust/target/release` then has the library: `libjazmin_c.so` and `libjazmin_c.a` (Linux), `libjazmin_c.dylib` and
 `libjazmin_c.a` (macOS), `jazmin_c.dll`, its import library `jazmin_c.dll.lib`, and `jazmin_c.lib` (Windows). Then, for
 the examples ([read.c](examples/read.c), [write.c](examples/write.c), [share.c](examples/share.c),
-[append.c](examples/append.c), [update.c](examples/update.c)), in `rust/jazmin-c` on Linux:
+[append.c](examples/append.c), [update.c](examples/update.c), [changes.c](examples/changes.c)), in `rust/jazmin-c` on
+Linux:
 
 ```bash
 gcc -Iinclude examples/read.c -o read -L../target/release -ljazmin_c -Wl,-rpath,"$PWD/../target/release"
@@ -41,6 +42,10 @@ gcc -Iinclude examples/append.c -o append -L../target/release -ljazmin_c -Wl,-rp
 ./append rows.arrows copy.jzm id                         # the rows again, each in place of the row with its id
 gcc -Iinclude examples/update.c -o update -L../target/release -ljazmin_c -Wl,-rpath,"$PWD/../target/release"
 ./update copy.jzm '{"tables": {"": {"delete": {"id": {"gte": 250}}}}}'   # written again without those rows
+gcc -Iinclude examples/changes.c -o changes -L../target/release -ljazmin_c -Wl,-rpath,"$PWD/../target/release"
+./update copy.jzm '{"package": {"edit": {"key": ["id"], "columns": ["score"]}}}'   # the document lets the score change
+./changes make copy.jzm '{"update": [{"id": 1, "score": 4.5}]}' mine.jzc           # a change file
+./changes apply copy.jzm mine.jzc                                                  # applied by the file's owner
 ```
 
 ## Use it
@@ -169,6 +174,45 @@ leaves out the rows that appends deleted.
   fails or is given up, the file is as it was.
 - **The rows that are given are held in memory until then.**
 
+## Change files
+
+Someone who holds a key to a file, and may not write it, sends back what they want changed as a **change file**: a
+small file that the file's owner applies. The file's document says what may change: its settings (`package`) have
+`"edit": {"key": ["id"], "columns": ["status", "note"], "add": true, "delete": true}`, with `"table"` in a file of
+several tables.
+
+```c
+/* The sender, with the file open: */
+jazmin_write_changes(reader,
+    "{\"update\": [{\"id\": 7, \"status\": \"closed\"}], \"add\": [{\"id\": 9, \"status\": \"new\"}], \"delete\": [{\"id\": 3}]}",
+    NULL, NULL, &change, &error);          /* change.data, change.len: the change file, to send */
+
+/* The owner, with the file's path: */
+jazmin_apply_changes("claims.jzm", change.data, change.len, owner_key, NULL, NULL, &done, &error);
+/* {"sender": "cabf20c5598fe672", "fileChanged": false, "updated": 1, "added": 1, "deleted": 1,
+    "conflicts": [], "refused": []} */
+```
+
+- **Rows are given by column name.** A row to update has its key and the columns that change; a row to add its key
+  and the columns it sets; a row to delete its key alone. Values are as filters have them: a `decimal` as text, an
+  `int` as a number or as text, a `datetime` as ISO 8601 text, `binary` as Base64.
+- **`jazmin_write_changes` checks what the sender can:** what the document and the key's own limit allow, that the
+  rows are there, and the values' types. A message names a row by the key that was given for it.
+- **The key to seal with:** a file with a key or a password is given it again (`key` or `password`). A file shared
+  with access keys takes NULL for both: the reader was opened with the sender's access key, and the change file is
+  sealed so that only the owner opens it.
+- **A conflict is a change that was held, not applied:** the row changed since the sender's copy (`"kind":
+  "changed"`, with `"columns": [{"name", "before", "wanted", "now"}]`), an added row's key is there already
+  (`"exists"`), or the row is gone (`"missing"`). `"refused"` are changes that the document or the sender's grant
+  does not allow, each with a `"reason"`. The other changes are written. Values in the result are as an export to
+  JSON gives them, so a `decimal` is a number there.
+- **Options for applying:** `"overwrite": true` applies the held changes too; `"dryRun": true` says what would be
+  done and writes nothing; `"keyId"` names the sender when it is known; `"receivedAt"` (milliseconds since 1970)
+  is when the change file arrived, for a sender whose grant ends.
+- **A shared file takes change files with its owner key only.** `"sender"` is the access key id of the grant the
+  change file came from, and a change outside that grant's rows, columns or limit is refused.
+- **The file is locked** while a change file is applied, as for an append. A dry run takes no lock.
+
 ## Share a file
 
 A file shared with access keys is written with its owner key, and `access` in the options. Each access key reads the
@@ -224,15 +268,21 @@ CI builds the library on Linux, Windows and macOS, and on each:
   beside it), and options that hold what looks like a secret (no message repeats a value). Shared files are read
   back with each key: what its grant gives and no more, masks and locks before and after they are opened, an online
   grant with and without its token, a grant that had expired.
-- The files that the suite's `sequences` cases start from (53 shared files with grants and limits) are each written
-  through the library. The 22 cases whose steps are appends and updates, or that have none, are run and read back as
-  their checks say (the others have change files, which are not done through it yet). An append that gives an object column a new field is checked there too.
+- The suite's `sequences` level (53 cases) runs through the library whole: each shared file is written with its
+  grants and limits, then changed step by step (appends, updates, change files made with a key and applied by the
+  owner, each also as a dry run first), and every check is made, what a key may send back included. An append that
+  gives an object column a new field is checked there too.
 - Appends in `cargo test`: the two streams (insert and upsert) cut every 5 bytes and given in turn; the file's lock
   held and given back; an append given up, or failed at each step, leaves the file the same byte for byte.
 - Updates in `cargo test`: every option, with what the file reads afterwards; values set in every column type, and in
   lists and objects with a new field; a shared file whose owner revokes a key, grants another, changes a lock's
   password and a column's mask, and takes both away; the lock held against updates and appends; an update given up
   or failed leaves the file the same byte for byte; 42 options that are wrong, each refused with its own message.
+- Change files in `cargo test`: one made and applied to a file with a password, with lists and objects; changes
+  held because the owner changed the row meanwhile, with the values seen, wanted and there now in every column type;
+  applied again, overwritten, and as a dry run; a shared file's sender named, a key that is not the owner's refused,
+  and a change file that arrives after its sender's grant ended; what is wrong with the changes or the options, each
+  refused with the file the same byte for byte.
 
 The `unsafe` code is in this crate only, in [src/lib.rs](src/lib.rs): it checks the pointers it is given and calls the
 core, which forbids `unsafe`.
@@ -270,3 +320,8 @@ ms, 5 runs each. The rows are held until the end: 51.6 MB through C, 58.7 to 59.
 Updating that file of 1,000,000 rows (100,000 rows deleted by a filter, a value set in 900, and the same 100,000 rows
 added): C 403 to 413 ms and 21.2 to 21.4 MB, Python (`jazmin.update`) 451 to 506 ms and 28.2 to 28.7 MB, 5 runs
 each. Both write a file of the same size.
+
+A change file for that file of 1,000,000 rows (10,000 rows' values updated, 1,000 rows deleted, 1,000 added, given as
+0.7 MB of JSON): made in 94 to 101 ms through C and 98 to 106 ms through Python, and applied in 237 to 244 ms and 249
+to 264 ms, 5 runs each. The two steps added 17.4 to 17.6 MB through C. Through Python they added 14.4 to 14.6 MB,
+which leaves out the changes themselves: Python had them as objects before the measurement began.
