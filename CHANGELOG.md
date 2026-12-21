@@ -7,6 +7,16 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### New
+- **The Rust core and Python: a masked column as one column, as viewers show it** (TASKS H-25). JavaScript
+  (`maskedView`, and `masked: 'merge'` in exports) and .NET (`ExportView`) had it. A row's value is its unmasked
+  value when it has one, else its value when the column's lock is open and it is revealed, else what it shows (its
+  shown column, or `••••`); a column that may hold what values show is text. Python: `reader.find(...,
+  masked="merge")` and `reader.rows(masked="merge")` give such rows, `reveal_masked` (True, False or a list of
+  columns) says which unlocked columns give their values, and `reader.masked_view(select, reveal)` gives the
+  view's columns. **`reader.to_csv` now writes masked columns this way** (it was not yet in a release), as
+  JavaScript's `toCSV` does; `masked="raw"` writes the columns as stored. Rust: `Table::masked_view`,
+  `MaskedView`, `RevealMasked`, and `write_csv` takes which columns to reveal. The conformance suite has a new
+  level, `merged`, with 16 cases that all four pass (the C interface, which gives rows as Arrow, does not claim it). The spec (7.6.8) now gives the rule in full.
 - **Python: `jazmin.grant_access` and `jazmin.revoke_access`**, as `grantAccess` and `revokeAccess` in JavaScript.
   `grant_access(file, owner_key, access_key, rows=..., columns=..., label=..., edit=...)` gives a key access to a
   shared file, or changes what it has, and keeps what it is not given: the key's rows, column groups, label, the

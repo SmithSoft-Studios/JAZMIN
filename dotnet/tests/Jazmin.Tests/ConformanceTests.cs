@@ -240,6 +240,22 @@ public sealed class ConformanceTests
                         ["id"] = l.Id, ["kind"] = l.Kind?.ToString().ToLowerInvariant(), ["unlocked"] = l.Unlocked,
                     }, "keyService", l.KeyService)).ToArray()),
                 };
+            case "merged":
+            {
+                // Each masked column as one column (spec 7.6.8), as exports give it; a table with none, as it is.
+                var reveal = action["reveal"];
+                var (shown, merged) = reader.ExportView(Filter(action), QueryOptions(action),
+                    revealMasked: reveal is not JsonValue value || !value.TryGetValue<bool>(out var all) || all,
+                    revealOnly: (reveal as JsonArray)?.Select(c => (string)c!).ToList());
+                return new JsonObject
+                {
+                    ["merged"] = new JsonObject
+                    {
+                        ["columns"] = new JsonArray(shown.Select(c => (JsonNode?)new JsonObject { ["name"] = c.Name, ["type"] = TypeNames.ToName(c.Type) }).ToArray()),
+                        ["rows"] = new JsonArray(merged.Select(r => (JsonNode?)RowOf(shown, r)).ToArray()),
+                    },
+                };
+            }
             case "masked":
                 // How the owner masked a column (its rule, its rows) is the owner's to read, and is not part of this level.
                 return new JsonObject

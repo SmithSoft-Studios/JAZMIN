@@ -322,6 +322,23 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
       reader.unlock("pay", unlock_token=token)        # now "account" is one of reader.columns
   ```
 
+  **A masked column as one column** (not yet in a release). `find` and `rows` give the columns as stored
+  (`account_shown`, and `account` once unlocked); with `masked="merge"` they give one `account` column, as the
+  viewer shows it and as JavaScript's `maskedView` does:
+
+  ```python
+  reader.find({"branch": "George"}, masked="merge")       # 'account': '••••-••••-••••-4821' until its lock is open
+  reader.rows(masked="merge", reveal_masked=False)        # what values show, also once unlocked
+  reader.rows(masked="merge", reveal_masked=["account"])  # only these columns give their values
+  reader.masked_view()                                    # {'columns': [...], 'select': [...]}; None: no masked column
+  reader.to_csv("pay.csv")                                # merged; masked="raw" for the columns as stored
+  ```
+
+  A row's value is its unmasked value when it has one, else its value when the lock is open and the column is
+  revealed, else what it shows (the shown column, or `••••`). A column that may hold what values show is text.
+  `select` names the view's columns, in the order wanted; a filter names the columns as stored. `to_pandas`,
+  `to_arrow` and `to_columns` give the columns as stored.
+
   A lock has its `id`, and a `password`, an `unlock_token` (`jzf1-...`, from
   `jazmin.generate_file_unlock_token()`) or both; when wanted `iterations` (the password's PBKDF2 rounds, 600,000
   when not given) and `key_service` (where viewers get the token, when it is not the file's
@@ -694,7 +711,9 @@ jazmin.import_csv_file("za.csv", "za.jzm", columns=[{"name": "id", "type": "int"
   binary is Base64, a `json`, list or object value is JSON text, and a float that is no number is `NaN`,
   `Infinity` or `-Infinity`. `delimiter` is one character; `newline` is CRLF unless given. With a path the CSV is
   written to that file as UTF-8, a block at a time, and the number of rows is given; a request that is refused
-  (a column the table has not, say) makes no file and leaves the one that was there. A masked column is written as the file stores it.
+  (a column the table has not, say) makes no file and leaves the one that was there. A masked column is written as
+  one column, as viewers show it (below, "A masked column as one column"); `masked="raw"` writes the columns as
+  the file stores them.
 - `from_csv` and `import_csv_file` take the first record as the names of the columns (one left out is `column1`,
   `column2` and so on). An unquoted empty field is null. A record may have fewer fields than the header, not more.
   Line ends are LF, CRLF or CR, and a byte order mark is passed over.

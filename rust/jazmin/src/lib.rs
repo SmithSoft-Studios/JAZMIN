@@ -47,6 +47,7 @@ mod keys;
 mod links;
 mod locks;
 mod mask_plan;
+mod masked_view;
 mod masks;
 mod order;
 mod proto;
@@ -75,6 +76,7 @@ pub use json::Json;
 pub use keys::{generate_access_key, generate_key, generate_unlock_token};
 pub use links::{Link, LinkCheck, LinkMethod, LinkSide};
 pub use locks::{generate_file_unlock_token, LockInfo, LockKind, MaskedColumn};
+pub use masked_view::{MaskedView, RevealMasked};
 pub use masks::{Mask, MaskShow};
 pub use order::SortKey;
 pub use publisher::{
