@@ -1,7 +1,7 @@
 import os
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime
-from typing import Any, Callable, Literal, Optional, Protocol, TypedDict, Union, final
+from typing import Any, Callable, Literal, Optional, Protocol, TypedDict, Union, final, overload
 
 __version__: str
 __all__ = [
@@ -43,7 +43,11 @@ class JazminKeyError(JazminError):
     """No key, the wrong key or password, or a key for a file that has none."""
 
 class JazminUnlockRequiredError(JazminKeyError):
-    """The key is an online key: it opens the file only with an unlock token from the owner's key service."""
+    """The key is an online key: it opens the file only with an unlock token from the owner's key service. From
+    `jazmin.open` it has `file_id` and `key_id` (hexadecimal text), what to send to that service."""
+
+    file_id: Optional[str]
+    key_id: Optional[str]
 
 class JazminAccessExpiredError(JazminKeyError):
     """The key has expired, or the clock is behind the time the file was written."""
@@ -106,15 +110,66 @@ class Reader:
     @property
     def closed(self) -> bool: ...
     def table(self, name: Optional[str] = None) -> "Reader": ...
-    def rows(self, *, select: Optional[Sequence[str]] = None, offset: int = 0, limit: Optional[int] = None, reverse: bool = False) -> Rows: ...
-    def find(
-        self, filter: Optional[_Filter] = None, *, select: Optional[Sequence[str]] = None, offset: int = 0, limit: Optional[int] = None, reverse: bool = False
+    def rows(
+        self,
+        *,
+        select: Optional[Sequence[str]] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+        reverse: bool = False,
+        masked: str = "raw",
+        reveal_masked: Union[bool, Sequence[str], None] = None,
     ) -> Rows: ...
+    def find(
+        self,
+        filter: Optional[_Filter] = None,
+        *,
+        select: Optional[Sequence[str]] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+        reverse: bool = False,
+        masked: str = "raw",
+        reveal_masked: Union[bool, Sequence[str], None] = None,
+    ) -> Rows: ...
+    def masked_view(self, select: Optional[Sequence[str]] = None, reveal: Union[bool, Sequence[str], None] = None) -> Optional[dict[str, Any]]:
+        """The table with each masked column as one column, as viewers show it: `{'columns': [...], 'select': [...]}`,
+        or None when the key was granted none of the table's masked columns. `find` and `rows` give its rows with
+        `masked='merge'`."""
     def count(self, filter: Optional[_Filter] = None) -> int: ...
     def get(self, row: int) -> _Row: ...
     def verify(self) -> dict[str, Any]: ...
     def to_json(self, shape: Union[dict[str, Any], str], *, filter: Optional[_Filter] = None, pretty: bool = False) -> str: ...
     def to_xml(self, shape: Union[dict[str, Any], str], *, filter: Optional[_Filter] = None, root: str = "export") -> str: ...
+    @overload
+    def to_csv(
+        self,
+        path: None = None,
+        *,
+        filter: Optional[_Filter] = None,
+        select: Optional[Sequence[str]] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+        reverse: bool = False,
+        delimiter: str = ",",
+        newline: str = "\r\n",
+        masked: str = "merge",
+        reveal_masked: Union[bool, Sequence[str], None] = None,
+    ) -> str: ...
+    @overload
+    def to_csv(
+        self,
+        path: Union[str, "os.PathLike[str]"],
+        *,
+        filter: Optional[_Filter] = None,
+        select: Optional[Sequence[str]] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+        reverse: bool = False,
+        delimiter: str = ",",
+        newline: str = "\r\n",
+        masked: str = "merge",
+        reveal_masked: Union[bool, Sequence[str], None] = None,
+    ) -> int: ...
     @property
     def shapes(self) -> list[dict[str, Any]]: ...
     @property
@@ -188,6 +243,11 @@ class Writer:
     `compact_indexes=True` writes the sorted indexes with their keys as differences (spec 8.1): much smaller on whole
     numbers, dates and texts that start alike. Readers before JAZMIN 1.2 refuse the file.
 
+    `progress` is called with a dict as the file is written: `stage` is `'write'` (after each chunk of rows, with
+    `done` the rows written so far, of all tables, and `total` None) or `'indexes'` (after each of a table's
+    indexes, with `done` and `total`). An exception it raises stops the writing and is raised by the call that was
+    writing; so does Ctrl+C, between two chunks. It must not use the writer.
+
     In a shared file, `locks` are the locks of its stored files and masked columns: dicts with `id`, and
     `password`, `unlock_token` (`jzf1-...`, from `generate_file_unlock_token`) or both, and when wanted
     `iterations` and `key_service`. A column's `mask` (a dict with `lock`, and when wanted `show` and `rows`)
@@ -219,6 +279,7 @@ class Writer:
         links: Optional[Iterable[dict[str, Any]]] = None,
         regroup: bool = False,
         compact_indexes: bool = False,
+        progress: Optional[Callable[[dict[str, Any]], object]] = None,
     ) -> None: ...
     @property
     def table(self) -> str:
@@ -288,6 +349,7 @@ def write(
     links: Optional[Iterable[dict[str, Any]]] = None,
     regroup: bool = False,
     compact_indexes: bool = False,
+    progress: Optional[Callable[[dict[str, Any]], object]] = None,
 ) -> int:
     """Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`, and
     `files`: the files to store in it, each a dict with its `path`, its `content` or `file`, and when wanted its
@@ -359,6 +421,110 @@ class _Changes(TypedDict, total=False):
     update: Iterable[dict[str, Any]]
     add: Iterable[dict[str, Any]]
     delete: Iterable[dict[str, Any]]
+
+def grant_access(
+    file: Union[str, "os.PathLike[str]"],
+    owner_key: str,
+    access_key: str,
+    *,
+    rows: Union[Literal["*"], Iterable[Union[str, int]], None] = None,
+    columns: Union[Literal["*"], Iterable[str], None] = None,
+    label: Optional[str] = None,
+    edit: Optional[dict[str, Any]] = None,
+) -> _Updated:
+    """Gives an access key access to a file shared with access keys, or changes what it has, as the file's owner:
+    the file is written again, as by `update`. A key that has a grant keeps what is not given here (its rows,
+    column groups, label, the time it expires, that it is an online key and its unlock token, its file groups and
+    its limit); a key with no grant, or one whose time has passed, gets every row and column group unless told
+    otherwise. `edit` is the key's limit on what it may send back, as a grant takes it; `{}` for none."""
+
+def revoke_access(file: Union[str, "os.PathLike[str]"], owner_key: str, access_key: str) -> _Updated:
+    """Takes an access key's access to a file away, as the file's owner: the file is written again with secrets of
+    its own, so the key opens nothing of the new version."""
+
+def rotate_key(
+    file: Union[str, "os.PathLike[str]"],
+    *,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    new_key: Optional[str] = None,
+    new_password: Optional[str] = None,
+    kdf_iterations: Optional[int] = None,
+) -> dict[str, int]:
+    """Writes a file again under another key (`new_key`) or a password (`new_password`, made into its key in
+    `kdf_iterations` rounds): only the new one opens the result. Gives `{'bytes': <the new size>}`."""
+
+def inspect(file: Union[str, "os.PathLike[str]"]) -> dict[str, Any]:
+    """What a file says of itself with no key: `file_id` (hexadecimal text), `version`, `encrypted`,
+    `password_protected`, `access_controlled` and `appended`."""
+
+def access_key_id(access_key: str) -> str:
+    """The id of an access key (`jza1-...`), as hexadecimal text."""
+
+def list_unlock_tokens(file: Union[str, "os.PathLike[str]"], owner_key: str) -> list[dict[str, Any]]:
+    """The unlock tokens of a file's online keys: `key_id`, `label`, `expires` and `token` for each."""
+
+def issue_unlock_token(
+    file: Union[str, "os.PathLike[str]"], owner_key: str, access_key: str, *, now: Optional[datetime] = None
+) -> str:
+    """The unlock token (`jzu1-...`) of an online key, given as the key or its id. Raises JazminValidationError for
+    a key with no grant and for an offline key, and JazminAccessExpiredError once the grant's time has passed."""
+
+def access_key_of(file: Union[str, "os.PathLike[str]"], owner_key: str, access_key: str) -> str:
+    """The access key a shared file grants, found by its id (or by the key itself)."""
+
+def list_file_unlock_tokens(file: Union[str, "os.PathLike[str]"], owner_key: str) -> list[dict[str, Any]]:
+    """The unlock tokens of a file's online locks: `lock_id`, `kind`, `key_service` and `token` for each."""
+
+def issue_file_unlock_token(file: Union[str, "os.PathLike[str]"], owner_key: str, lock_id: str) -> str:
+    """The unlock token (`jzf1-...`) of one online lock, for `reader.unlock(lock_id, unlock_token=...)`."""
+
+def rotate_owner_key(file: Union[str, "os.PathLike[str]"], key: str, new_key: Optional[str] = None) -> dict[str, Any]:
+    """Gives a file shared with access keys a new owner key (made when `new_key` is not given) and every grant a
+    new access key, an online grant a new unlock token. Gives `{'owner_key': ..., 'access_keys': [...]}`, each of
+    those a dict with `previous`, `key`, `label`, `online`, `expires` and `unlock_token`."""
+
+class _Compacted(TypedDict):
+    row_count: int
+    bytes_before: int
+    bytes_after: int
+
+def compact(
+    file: Union[str, "os.PathLike[str]"],
+    *,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    progress: Optional[Callable[[dict[str, Any]], object]] = None,
+    **options: Any,
+) -> _Compacted:
+    """Writes the file again in full (an `update` with no changes): what appends left behind is gone. Gives the
+    rows of its table afterwards and the file's size before and after. The other keywords are `update`'s for how
+    the file is written: `codec`, `level`, `chunk_rows`, `chunk_bytes`, `indexes`, `sorted_by`,
+    `compact_indexes`."""
+
+def from_csv(
+    csv: Union[str, bytes, bytearray, memoryview],
+    file: Union[str, "os.PathLike[str]"],
+    *,
+    columns: Optional[Iterable[_Column]] = None,
+    infer_types: bool = True,
+    delimiter: str = ",",
+    **options: Any,
+) -> int:
+    """Makes the file `file` from CSV text (spec 10.2) and gives the number of rows. Without `columns` they are
+    worked out from every record (`infer_types=False`: every column is text); with `columns` the header's names
+    are found among them and each value is read as its column's type. Every other keyword is the `Writer`'s."""
+
+def import_csv_file(
+    path: Union[str, "os.PathLike[str]"],
+    file: Union[str, "os.PathLike[str]"],
+    *,
+    columns: Optional[Iterable[_Column]] = None,
+    infer_types: bool = True,
+    delimiter: str = ",",
+    **options: Any,
+) -> int:
+    """As `from_csv`, from the CSV file at `path` (UTF-8), read a block at a time: a file of any size."""
 
 def write_changes(
     source: Reader,

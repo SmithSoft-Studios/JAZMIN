@@ -530,13 +530,17 @@ test('masked columns: the browser reader lists them, unlocks them in every table
   // Exports give each masked column as one column, as the library's do, before and after unlocking.
   const sameExports = async (when) => {
     for (const format of ['csv', 'json', 'xml']) {
-      for (const options of [{}, { revealMasked: false }, { masked: 'raw' }, { select: ['name', 'salary'] }]) {
+      for (const options of [{}, { revealMasked: false }, { masked: 'raw' }, { select: ['name', 'salary'] }, { select: ['salary', 'id', 'name'] }, { select: ['name', 'id'], masked: 'raw' }]) {
         const exported = { csv: JazminBrowser.toCSV, json: JazminBrowser.toJSON, xml: JazminBrowser.toXML }[format];
         assert.equal(await exported(browser, options), exportString(library, format, options), `${when} ${format} ${JSON.stringify(options)}`);
       }
     }
   };
   await sameExports('locked');
+  // A name the view does not have is refused, as the library refuses it.
+  for (const options of [{ select: ['id', 'nope'] }, { select: ['salary_unmasked'] }, { select: ['nope'], masked: 'raw' }]) {
+    await assert.rejects(JazminBrowser.toCSV(browser, options), (e) => e instanceof JazminBrowser.JazminValidationError && /^Unknown column '/.test(e.message), JSON.stringify(options));
+  }
   await assert.rejects(browser.unlock('pay', { password: 'nope' }), /Wrong password for lock 'pay'/);
   await notes.unlock('pay', { password: 'pw' }); // through another table's reader: this one is built again in place
   library.unlock('pay', { password: 'pw' });

@@ -304,6 +304,38 @@ static void writing(void) {
     CHECK(GOOD(jazmin_update(out, key, NULL, NULL, NULL, &writer, &error)));
     CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)) && holds(&buffer, "\"rowCount\":506,\"inserted\":0"));
     jazmin_writer_free(writer);
+
+    /* A change file: the owner lets the score change, the access key asks for one row's to, and the owner applies it. */
+    writer = NULL;
+    CHECK(GOOD(jazmin_update(out, key, NULL, NULL, "{\"package\": {\"edit\": {\"key\": [\"id\"], \"columns\": [\"score\"]}}}", &writer, &error)));
+    CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)) && holds(&buffer, "\"rowCount\":506"));
+    jazmin_writer_free(writer);
+    reader = NULL;
+    CHECK(GOOD(jazmin_open_path(out, access, NULL, NULL, NULL, &reader, &error)));
+    CHECK(GOOD(jazmin_export(reader, NULL, "{\"$rows\": \"id\", \"$limit\": 1}", NULL, &buffer, &error)));
+    {
+        /* One row of the access key's own: its id comes as [7]. */
+        char asked[100];
+        long id = -1;
+        jazmin_buffer change;
+        CHECK(sscanf((const char *)buffer.data, "[%ld]", &id) == 1);
+        snprintf(asked, sizeof asked, "{\"update\": [{\"id\": %ld, \"score\": 7.5}]}", id);
+        jazmin_buffer_free(&buffer);
+        CHECK(jazmin_write_changes(reader, "{\"update\": [{\"id\": 1, \"country\": \"BW\"}]}", NULL, NULL, &change, NULL) == JAZMIN_VALIDATION && change.data == NULL);
+        CHECK(GOOD(jazmin_write_changes(reader, asked, NULL, NULL, &change, &error)) && change.len > 0);
+        jazmin_reader_free(reader);
+        CHECK(jazmin_apply_changes(out, change.data, change.len, access, NULL, NULL, &buffer, NULL) == JAZMIN_VALIDATION);
+        CHECK(jazmin_apply_changes(out, change.data, change.len, key, NULL, "{\"dryRun\": 1}", &buffer, NULL) == JAZMIN_VALIDATION);
+        CHECK(GOOD(jazmin_apply_changes(out, change.data, change.len, key, NULL, "{\"dryRun\": true}", &buffer, &error)) && holds(&buffer, "\"updated\":1,\"added\":0,\"deleted\":0,\"conflicts\":[],\"refused\":[]"));
+        CHECK(GOOD(jazmin_apply_changes(out, change.data, change.len, key, NULL, NULL, &buffer, &error)) && holds(&buffer, "\"updated\":1,\"added\":0,\"deleted\":0,\"conflicts\":[],\"refused\":[]"));
+        /* Applied again, it finds the row changed since the sender's copy: held, not applied. */
+        CHECK(GOOD(jazmin_apply_changes(out, change.data, change.len, key, NULL, NULL, &buffer, &error)) && holds(&buffer, "\"updated\":0,\"added\":0,\"deleted\":0,\"conflicts\":[{\"op\":\"update\""));
+        jazmin_buffer_free(&change);
+    }
+    reader = NULL;
+    CHECK(GOOD(jazmin_open_path(out, key, NULL, NULL, NULL, &reader, &error)));
+    CHECK(GOOD(jazmin_count(reader, NULL, "{\"score\": 7.5}", &count, &error)) && count == 1);
+    jazmin_reader_free(reader);
     remove(out);
 
     /* A writer that is freed before it is finished leaves nothing. */

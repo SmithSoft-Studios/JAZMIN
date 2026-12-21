@@ -34,6 +34,7 @@ mod catalog;
 mod changes;
 mod columnar;
 mod crypto;
+mod csv;
 mod decimal;
 mod der;
 mod error;
@@ -46,8 +47,10 @@ mod keys;
 mod links;
 mod locks;
 mod mask_plan;
+mod masked_view;
 mod masks;
 mod order;
+mod owner;
 mod proto;
 mod publisher;
 mod reader;
@@ -66,6 +69,7 @@ pub use access::AccessState;
 pub use append::{append, grown_columns, AddFile, Append, Appended, Appending, FileContent};
 pub use arrow_read::{arrow_piece, ArrowPiece, ArrowRows, ArrowSchema};
 pub use changes::{apply_changes, write_changes, Applied, ApplyOptions, ChangedColumn, Changes, Conflict, ConflictKind, Refusal};
+pub use csv::{csv_columns, write_csv, CsvReader, CsvRecord, CsvRows};
 pub use error::{Error, Result};
 pub use export::value_text;
 pub use files::{EmbeddedFile, SavedShape};
@@ -73,8 +77,13 @@ pub use json::Json;
 pub use keys::{generate_access_key, generate_key, generate_unlock_token};
 pub use links::{Link, LinkCheck, LinkMethod, LinkSide};
 pub use locks::{generate_file_unlock_token, LockInfo, LockKind, MaskedColumn};
+pub use masked_view::{MaskedView, RevealMasked};
 pub use masks::{Mask, MaskShow};
 pub use order::SortKey;
+pub use owner::{
+    access_key_id, access_key_of, inspect, issue_file_unlock_token, issue_unlock_token, list_file_unlock_tokens, list_unlock_tokens, FileInfo,
+    FileUnlockTokenInfo, UnlockTokenInfo,
+};
 pub use publisher::{
     verify_publisher, verify_publisher_source, verify_publisher_trusting, PublisherIdentity, PublisherOptions, PublisherResult, PublisherStatus, StatusAnswer,
     StoredStatus,
@@ -82,7 +91,10 @@ pub use publisher::{
 pub use reader::{ArrowCursor, CheckedBy, Cursor, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
 pub use shape::ShapeOptions;
 pub use source::{FileSource, Source};
-pub use update::{path_beside, put_in_place, update, update_with, AddRow, RowsOf, TableChanges, Update, Updated, Updating};
+pub use update::{
+    compact, grant_access, path_beside, put_in_place, revoke_access, rotate_key, rotate_owner_key, update, update_with, AddRow, Compacted, GrantChange,
+    RotatedAccessKey, RotatedOwner, RowsOf, TableChanges, Update, Updated, Updating,
+};
 pub use value::{datetime_from_text, datetime_text, Column, Type, Value};
 pub use writer::{
     Access, Codec, ColumnGroup, EditLimit, EditSettings, FileLock, Grant, Granted, MaskSettings, Online, Package, Page, PdfMargin, PdfSettings, Progress,

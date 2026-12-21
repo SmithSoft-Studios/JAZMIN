@@ -1,0 +1,661 @@
+{
+  "about": "CSV (spec 10.2). reads: each entry is CSV text (csv), read with the delimiter (a comma when not given), with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives the columns and the number of rows, and written is those rows written as CSV again with a comma and CRLF, which says what each value was read as; or it is refused (error: the JavaScript library's message, which a library may use but need not). writes: a file of spec/fixtures (and a table of it), the rows a filter, select, limit, offset and reverse choose, and the CSV text they make with the delimiter and the newline given (a comma and CRLF when not). Every library must give the same columns, rows and text, and refuse the same entries.",
+  "reads": [
+    {
+      "name": "plain",
+      "csv": "id,name,score,active\r\n1,Ann,2.5,true\r\n2,Bob,-3,FALSE\r\n",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "score",
+          "type": "float",
+          "nullable": false
+        },
+        {
+          "name": "active",
+          "type": "bool",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "id,name,score,active\r\n1,Ann,2.5,true\r\n2,Bob,-3,false\r\n"
+    },
+    {
+      "name": "types: int, float (int with float), bool, string",
+      "csv": "a,b,c,d\n1,1,true,x\n-2,2.5,False,1\n007,1e3,TRUE,true\n",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "float",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "bool",
+          "nullable": false
+        },
+        {
+          "name": "d",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 3,
+      "written": "a,b,c,d\r\n1,1,true,x\r\n-2,2.5,false,1\r\n7,1000,true,true\r\n"
+    },
+    {
+      "name": "a float in every form",
+      "csv": "f\n1.\n.5\n-0.25\n1E+3\n2e-2\n-.5e1\n",
+      "columns": [
+        {
+          "name": "f",
+          "type": "float",
+          "nullable": false
+        }
+      ],
+      "rows": 6,
+      "written": "f\r\n1\r\n0.5\r\n-0.25\r\n1000\r\n0.02\r\n-5\r\n"
+    },
+    {
+      "name": "what is no number is text",
+      "csv": "a,b,c,d,e,f\n+1,1.2.3,0x10,1e,.,--1\nNaN,Infinity,1_000,1 ,e5,-\n",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "d",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "e",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "f",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "a,b,c,d,e,f\r\n+1,1.2.3,0x10,1e,.,--1\r\nNaN,Infinity,1_000,\"1 \",e5,-\r\n"
+    },
+    {
+      "name": "one value that is no number, or is of another type, makes the column text",
+      "csv": "a,b,c,d,e,f\n1.5,1e5,true,1,2.5,-.5\n.,1e,1,true,false,-.\n2,1e+,false,2,1,3\n",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "d",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "e",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "f",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 3,
+      "written": "a,b,c,d,e,f\r\n1.5,1e5,true,1,2.5,-.5\r\n.,1e,1,true,false,-.\r\n2,1e+,false,2,1,3\r\n"
+    },
+    {
+      "name": "a quoted empty field at the very end",
+      "csv": "a,b\nx,\"\"",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b\r\nx,\"\"\r\n"
+    },
+    {
+      "name": "null and the empty text",
+      "csv": "a,b\n,\"\"\n\"\",\nx,y\n",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "rows": 3,
+      "written": "a,b\r\n,\"\"\r\n\"\",\r\nx,y\r\n"
+    },
+    {
+      "name": "a column of nulls is a nullable string",
+      "csv": "a,b\n,1\n,2\n",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "b",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "a,b\r\n,1\r\n,2\r\n"
+    },
+    {
+      "name": "quotes, delimiters and line ends inside a field",
+      "csv": "a,b\n\"x, \"\"y\"\"\",\"line 1\r\nline 2\"\n\"tab\there\", plain \n",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "a,b\r\n\"x, \"\"y\"\"\",\"line 1\r\nline 2\"\r\ntab\there,\" plain \"\r\n"
+    },
+    {
+      "name": "a quote inside an unquoted field is kept",
+      "csv": "a,b\nx\"y,\"p\"q\n",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b\r\n\"x\"\"y\",pq\r\n"
+    },
+    {
+      "name": "line ends: LF, CRLF and CR",
+      "csv": "a,b\n1,2\r\n3,4\r5,6",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 3,
+      "written": "a,b\r\n1,2\r\n3,4\r\n5,6\r\n"
+    },
+    {
+      "name": "no line end after the last record",
+      "csv": "a\n1",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "a line with nothing is a row of nulls",
+      "csv": "a,b\n1,2\n\n3,4\n",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "b",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "rows": 3,
+      "written": "a,b\r\n1,2\r\n,\r\n3,4\r\n"
+    },
+    {
+      "name": "fewer fields than the header are null",
+      "csv": "a,b,c\n1\n2,x\n3,y,z\n",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "c",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "rows": 3,
+      "written": "a,b,c\r\n1,,\r\n2,x,\r\n3,y,z\r\n"
+    },
+    {
+      "name": "a byte order mark is passed over",
+      "csv": "﻿id,name\n1,Zoë\n",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,name\r\n1,Zoë\r\n"
+    },
+    {
+      "name": "a header name left out is columnN",
+      "csv": "a,,c\n1,2,3\n",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "column2",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,column2,c\r\n1,2,3\r\n"
+    },
+    {
+      "name": "header only",
+      "csv": "a,b\n",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 0,
+      "written": "a,b\r\n"
+    },
+    {
+      "name": "text of other scripts and beyond the BMP",
+      "csv": "name,note\nThandi,\"naïve café — ☕\"\n名前,👋🏽\n",
+      "columns": [
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "note",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "name,note\r\nThandi,naïve café — ☕\r\n名前,👋🏽\r\n"
+    },
+    {
+      "name": "a large whole number",
+      "csv": "n\n9007199254740993\n-9223372036854775808\n9223372036854775807\n",
+      "columns": [
+        {
+          "name": "n",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 3,
+      "written": "n\r\n9007199254740993\r\n-9223372036854775808\r\n9223372036854775807\r\n"
+    },
+    {
+      "name": "leading zeros kept without type inference",
+      "csv": "zip,n\n0042,1\n0007,true\n",
+      "inferTypes": false,
+      "columns": [
+        {
+          "name": "zip",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "n",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "zip,n\r\n0042,1\r\n0007,true\r\n"
+    },
+    {
+      "name": "another delimiter",
+      "csv": "a;b\n1;\"x;y\"\n2,5;z\n",
+      "delimiter": ";",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "a,b\r\n1,x;y\r\n\"2,5\",z\r\n"
+    },
+    {
+      "name": "a tab as delimiter",
+      "csv": "a\tb\n1\t x \n",
+      "delimiter": "\t",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b\r\n1,\" x \"\r\n"
+    },
+    {
+      "name": "a delimiter that is not ASCII",
+      "csv": "a§b\n1§2\n",
+      "delimiter": "§",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b\r\n1,2\r\n"
+    },
+    {
+      "name": "more fields than the header",
+      "csv": "a,b\n1,2\n3,4,5\n",
+      "error": "CSV line 3 has more fields than the header"
+    },
+    {
+      "name": "a quoted field that does not end",
+      "csv": "a\n\"x\n",
+      "error": "CSV ends inside a quoted field"
+    },
+    {
+      "name": "nothing at all",
+      "csv": "",
+      "error": "CSV has no header row"
+    },
+    {
+      "name": "a byte order mark and nothing else",
+      "csv": "﻿",
+      "error": "CSV has no header row"
+    },
+    {
+      "name": "columns given: every type that text holds",
+      "csv": "when,id,amount,photo,extra,name,ok,ratio\n2026-03-14T22:00:00.000Z,7,12.50,AQID,\"{\"\"a\"\":[1,null]}\",Ann,true,0.5\n,,,,,,,\n2020-01-01T00:00:00.000Z,-1,-0.01,,[],\"\",FALSE,1e3\n",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "ratio",
+          "type": "float",
+          "nullable": true
+        },
+        {
+          "name": "ok",
+          "type": "bool",
+          "nullable": true
+        },
+        {
+          "name": "amount",
+          "type": "decimal",
+          "nullable": true
+        },
+        {
+          "name": "when",
+          "type": "datetime",
+          "nullable": true
+        },
+        {
+          "name": "photo",
+          "type": "binary",
+          "nullable": true
+        },
+        {
+          "name": "extra",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "rows": 3,
+      "written": "id,name,ratio,ok,amount,when,photo,extra\r\n7,Ann,0.5,true,12.50,2026-03-14T22:00:00.000Z,AQID,\"{\"\"a\"\":[1,null]}\"\r\n,,,,,,,\r\n-1,\"\",1000,false,-0.01,2020-01-01T00:00:00.000Z,,[]\r\n"
+    },
+    {
+      "name": "columns given: one the header leaves out is null",
+      "csv": "id\n1\n2\n",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "rows": 2,
+      "written": "id,name\r\n1,\r\n2,\r\n"
+    },
+    {
+      "name": "columns given: a header name that is not one of them",
+      "csv": "id,nme\n1,x\n",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ],
+      "error": "CSV column 'nme' is not one of the columns given"
+    },
+    {
+      "name": "columns given: text that looks like a number stays text",
+      "csv": "code\n0042\ntrue\n",
+      "columns": [
+        {
+          "name": "code",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "rows": 2,
+      "written": "code\r\n0042\r\ntrue\r\n"
+    }
+  ],
+  "writes": [
+    {
+      "fixture": "js-plain.jzm",
+      "limit": 6,
+      "csv": "id,name,country,score,balance,joined,active,blob,extra\r\n0,,,,,,,,\r\n1,Person 1 Smith,NA,-39.75,1.01,2015-01-01T07:00:00.000Z,false,AQAH,\"{\"\"i\"\":1,\"\"tags\"\":[\"\"x\"\",false]}\"\r\n2,Person 2 Ndlovu,BW,-39.5,2.02,2015-01-01T14:00:00.000Z,true,AgAH,\"{\"\"i\"\":2,\"\"tags\"\":[\"\"x\"\",true]}\"\r\n3,Person 3 Zoë 👋,ZW,-39.25,3.03,2015-01-01T21:00:00.000Z,false,,\"{\"\"i\"\":3,\"\"tags\"\":[\"\"x\"\",false]}\"\r\n4,Person 4 Johnson,Côte d’Ivoire,-39,4.04,2015-01-02T04:00:00.000Z,true,BAAH,\r\n5,Person 5 Smith,ZA,-38.75,5.05,2015-01-02T11:00:00.000Z,,BQAH,\"{\"\"i\"\":5,\"\"tags\"\":[\"\"x\"\",false]}\"\r\n"
+    },
+    {
+      "fixture": "js-plain.jzm",
+      "select": [
+        "id",
+        "name",
+        "balance"
+      ],
+      "filter": {
+        "country": "ZA"
+      },
+      "limit": 4,
+      "offset": 2,
+      "csv": "id,name,balance\r\n15,Person 15 Zoë 👋,15.15\r\n20,Person 20 Johnson,20.20\r\n30,Person 30 Ndlovu,30.30\r\n35,Person 35 Zoë 👋,35.35\r\n"
+    },
+    {
+      "fixture": "js-plain.jzm",
+      "select": [
+        "id",
+        "joined"
+      ],
+      "limit": 3,
+      "reverse": true,
+      "delimiter": ";",
+      "csv": "id;joined\r\n9007199254740993;2015-05-26T13:00:00.000Z\r\n498;2015-05-26T06:00:00.000Z\r\n497;2015-05-25T23:00:00.000Z\r\n"
+    },
+    {
+      "fixture": "js-plain.jzm",
+      "select": [
+        "name",
+        "score",
+        "id"
+      ],
+      "limit": 3,
+      "csv": "name,score,id\r\n,,0\r\nPerson 1 Smith,-39.75,1\r\nPerson 2 Ndlovu,-39.5,2\r\n"
+    },
+    {
+      "fixture": "js-plain.jzm",
+      "select": [
+        "id",
+        "extra"
+      ],
+      "limit": 4,
+      "delimiter": "\t",
+      "newline": "\n",
+      "csv": "id\textra\n0\t\n1\t\"{\"\"i\"\":1,\"\"tags\"\":[\"\"x\"\",false]}\"\n2\t\"{\"\"i\"\":2,\"\"tags\"\":[\"\"x\"\",true]}\"\n3\t\"{\"\"i\"\":3,\"\"tags\"\":[\"\"x\"\",false]}\"\n"
+    },
+    {
+      "fixture": "js-nested.jzm",
+      "limit": 4,
+      "csv": "id,staff,head,grid\r\n0,,,\r\n1,\"[{\"\"name\"\":\"\"E1-0 Côte d’Ivoire\"\",\"\"active\"\":false,\"\"score\"\":2.5,\"\"pay\"\":100.5,\"\"since\"\":\"\"2024-01-02T00:00:00.000Z\"\",\"\"photo\"\":\"\"AQD/\"\",\"\"extra\"\":null,\"\"tags\"\":[\"\"a\"\",\"\"t0\"\"],\"\"projects\"\":[{\"\"code\"\":\"\"P1\"\",\"\"hours\"\":0}]},{\"\"name\"\":null,\"\"active\"\":true,\"\"score\"\":2.75,\"\"pay\"\":null,\"\"since\"\":\"\"2024-01-03T00:00:01.000Z\"\",\"\"photo\"\":null,\"\"extra\"\":null,\"\"tags\"\":[\"\"a\"\",\"\"t1\"\"],\"\"projects\"\":null}]\",\"{\"\"city\"\":null,\"\"at\"\":null}\",\"[[],[1,null,1],[null]]\"\r\n2,\"[{\"\"name\"\":\"\"E2-0 plain\"\",\"\"active\"\":true,\"\"score\"\":5,\"\"pay\"\":200.5,\"\"since\"\":\"\"2024-01-03T00:00:00.000Z\"\",\"\"photo\"\":\"\"AgD/\"\",\"\"extra\"\":null,\"\"tags\"\":[\"\"a\"\",\"\"t0\"\"],\"\"projects\"\":[{\"\"code\"\":\"\"P2\"\",\"\"hours\"\":0},{\"\"code\"\":null,\"\"hours\"\":8}]},{\"\"name\"\":null,\"\"active\"\":false,\"\"score\"\":5.25,\"\"pay\"\":null,\"\"since\"\":\"\"2024-01-04T00:00:01.000Z\"\",\"\"photo\"\":null,\"\"extra\"\":null,\"\"tags\"\":[\"\"a\"\",\"\"t1\"\"],\"\"projects\"\":null},null]\",\"{\"\"city\"\":\"\"Durban\"\",\"\"at\"\":{\"\"lat\"\":-29.25,\"\"lng\"\":30.875}}\",\"[[],[1,null,2],[null]]\"\r\n3,\"[{\"\"name\"\":\"\"E3-0 Zoë 👋\"\",\"\"active\"\":false,\"\"score\"\":7.5,\"\"pay\"\":300.5,\"\"since\"\":\"\"2024-01-04T00:00:00.000Z\"\",\"\"photo\"\":\"\"AwD/\"\",\"\"extra\"\":null,\"\"tags\"\":[\"\"a\"\",\"\"t0\"\"],\"\"projects\"\":[]},{\"\"name\"\":null,\"\"active\"\":true,\"\"score\"\":7.75,\"\"pay\"\":null,\"\"since\"\":\"\"2024-01-05T00:00:01.000Z\"\",\"\"photo\"\":null,\"\"extra\"\":null,\"\"tags\"\":[\"\"a\"\",\"\"t1\"\"],\"\"projects\"\":null},null,{\"\"name\"\":\"\"E3-3 Zoë 👋\"\",\"\"active\"\":null,\"\"score\"\":8.25,\"\"pay\"\":303.5,\"\"since\"\":\"\"2024-01-07T00:00:03.000Z\"\",\"\"photo\"\":null,\"\"extra\"\":{\"\"i\"\":3,\"\"list\"\":[1,\"\"x\"\",null]},\"\"tags\"\":[\"\"a\"\",\"\"t3\"\"],\"\"projects\"\":[]}]\",,\"[[],[1,null,3],[null]]\"\r\n"
+    },
+    {
+      "fixture": "js-tables.jzm",
+      "limit": 3,
+      "csv": "id,name,country,score,balance,joined,active,blob,extra\r\n0,,,,,,,,\r\n1,Person 1 Smith,NA,-39.75,1.01,2015-01-01T07:00:00.000Z,false,AQAH,\"{\"\"i\"\":1,\"\"tags\"\":[\"\"x\"\",false]}\"\r\n2,Person 2 Ndlovu,BW,-39.5,2.02,2015-01-01T14:00:00.000Z,true,AgAH,\"{\"\"i\"\":2,\"\"tags\"\":[\"\"x\"\",true]}\"\r\n"
+    },
+    {
+      "fixture": "js-tables.jzm",
+      "table": "countries",
+      "limit": 3,
+      "csv": "country,people,firstId\r\nBW,100,2\r\nCôte d’Ivoire,100,4\r\nNA,100,1\r\n"
+    }
+  ]
+}

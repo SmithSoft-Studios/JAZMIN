@@ -1638,6 +1638,23 @@ token, or both: the locks of 6.8.1.
   other's values); viewers that know masks show a row's value from the
   unmasked column when it is not null, else from the masked column once
   unlocked, else as masked.
+- **As one column:** a reader or an export that gives a masked column as one
+  column, as viewers show it, MUST give each row's value by this rule, in
+  this order: (1) the value in the unmasked column, when the column has one
+  and the value is not null: the row is not masked; (2) the value in the
+  masked column, when its lock is unlocked and its values are to be revealed;
+  (3) null, when the lock is unlocked and the value in the masked column is
+  null: an empty value is known to be empty; (4) the value in the shown
+  column, when the column has one; (5) the text `••••` (four times U+2022).
+  When the values are not to be revealed, the value of (1) is given as text,
+  in the form CSV gives it (10.2), and the column is a string column: it may
+  hold what values show. When they are, the column has its own type. The
+  column stands where the masked column was defined, and the shown and
+  unmasked columns are not given beside it. When the columns to give are
+  named, they are given in the order named, and a name that is not a column
+  of this view is refused: an unknown name, a shown or an unmasked column,
+  and a masked column the key was not granted. A filter still names the
+  columns as stored. A key that was not granted the masked column gets none of this.
 - **Readers** list a masked column (name, type, lock, and its place among
   the columns they give, now or once unlocked, so viewers show it where it
   was defined) and give no value for it until its lock is unlocked: then they derive `L`, open `C(g)` (a tag that
@@ -2164,6 +2181,33 @@ text forms from 10.1 (JSON text for `json` columns). On import, a column
 becomes `int`, `float` or `bool` only if every non-null value matches;
 otherwise it is `string`. Type inference can be turned off, for example to
 keep leading zeros.
+
+Reading, in full:
+
+- A record ends with CRLF, LF or CR; the last record need not end with one.
+  A UTF-8 byte order mark before the header is passed over.
+- A quote opens a quoted field only as the first character of the field;
+  anywhere else it is a character like any other. Inside a quoted field two
+  quotes are one quote. Text that ends inside a quoted field is an error.
+- A header field that is null names its column `column<N>`, N being its
+  place counted from 1.
+- A record may have fewer fields than the header: the columns left over are
+  null. A line with nothing on it is therefore a record of nulls. A record
+  with more fields than the header is an error.
+- With inference, an `int` is `-?[0-9]+`, a `float` is
+  `-?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?`, and a `bool` is
+  `true` or `false` in any case. Integers among other numbers make the
+  column `float`; any other mix, and a column with no value at all, is
+  `string`. A column is nullable when a record has no value in it.
+- CSV with no header record is an error.
+
+Writing: a field is quoted when it is empty, when it holds a quote, CR, LF
+or the delimiter, and when it begins or ends with white space (so that a
+program that trims fields reads it whole). A float that is not finite is
+written `NaN`, `Infinity` or `-Infinity`. Records end with CRLF unless the
+caller asks for another line end.
+
+Vectors for all of this are in `spec/conformance/csv.json`.
 
 ### 10.3. XML
 

@@ -386,3 +386,76 @@ with tempfile.TemporaryDirectory() as folder:
     if signed.exists():  # in a checkout of the repository: a file signed under the test PKI
         result = jazmin.verify_publisher(signed)
         print("   signed-plain.jzm:", result["status"], "- signed, but by no publisher a release trusts yet: no roots are built in")
+
+    print("21. CSV out and in (spec 10.2): read and written by the core, a block at a time")
+    with jazmin.open(claims) as reader:
+        print("   as text:", repr(reader.to_csv(limit=2)))
+        exported = Path(folder) / "claims.csv"
+        print("   to a file:", reader.to_csv(exported), "rows in", exported.stat().st_size, "bytes")
+        columns = reader.columns
+    again = Path(folder) / "claims-again.jzm"
+    print("   and back, with the file's own columns:", jazmin.import_csv_file(exported, again, columns=columns), "rows")
+    worked_out = Path(folder) / "people-from-csv.jzm"
+    jazmin.from_csv("id,name,score,member\n1,Thandi,71.5,true\n2,,64,FALSE\n", worked_out)
+    with jazmin.open(worked_out) as reader:
+        print("   columns worked out from the data:", [(c["name"], c["type"], c["nullable"]) for c in reader.columns])
+
+    print("22. Compacting a file that appends have grown, and progress while a file is written")
+    grown = Path(folder) / "grown.jzm"
+    said = []
+    jazmin.write(grown, [{"name": "id", "type": "int"}, {"name": "name", "type": "string"}],
+                 ({"id": i, "name": f"person {i}"} for i in range(20_000)), chunk_rows=5_000, progress=said.append)
+    print("   written:", ", ".join(f"{at['stage']} {at['done']}" for at in said))
+    for step in range(3):
+        jazmin.append(grown, insert=[{"id": 20_000 + step, "name": "new"}], delete={"id": {"lt": (step + 1) * 1_000}})
+    done = jazmin.compact(grown)
+    print("   compacted:", done["row_count"], "rows,", done["bytes_before"], "bytes before and", done["bytes_after"], "after")
+
+    print("23. Giving a key more access, keeping what it has, and taking access away (the owner key does both)")
+    with jazmin.open(ward_claims, key=thandi) as hers:
+        print("   Thandi reads", hers.row_count, "row before")
+    jazmin.grant_access(ward_claims, owner, thandi, rows=["W1", "W2"])  # her columns, label and limit stay as they are
+    with jazmin.open(ward_claims, key=thandi) as hers:
+        print("   and", hers.row_count, "rows after grant_access")
+    jazmin.revoke_access(ward_claims, owner, thandi)
+    try:
+        jazmin.open(ward_claims, key=thandi)
+    except jazmin.JazminKeyError as refused:
+        print("   after revoke_access:", refused)
+
+    print("24. New keys: a file's key changed, and a shared file given a new owner key")
+    mine = Path(folder) / "mine.jzm"
+    old_key, new_key = jazmin.generate_key(), jazmin.generate_key()
+    jazmin.write(mine, [{"name": "id", "type": "int"}], [{"id": 1}, {"id": 2}], key=old_key)
+    print("   rotate_key:", jazmin.rotate_key(mine, key=old_key, new_key=new_key)["bytes"], "bytes, opened by the new key only")
+    team = Path(folder) / "team.jzm"
+    lerato = jazmin.generate_access_key(owner)
+    jazmin.write(team, [{"name": "id", "type": "int"}, {"name": "ward", "type": "string"}], [(1, "W1"), (2, "W2")], key=owner,
+                 access={"partition_by": "ward", "grants": [{"key": lerato, "rows": ["W1"], "label": "Lerato"}]})
+    rotated = jazmin.rotate_owner_key(team, owner)
+    hers = rotated["access_keys"][0]
+    with jazmin.open(team, key=hers["key"]) as reader:
+        print("   rotate_owner_key:", hers["label"], "has a new key and reads", reader.row_count, "row; the old keys open nothing")
+
+    print("25. A key service: what a file says with no key, and the unlock token of an online key")
+    online = Path(folder) / "online.jzm"
+    sipho = jazmin.generate_access_key(owner)
+    jazmin.write(online, [{"name": "id", "type": "int"}], [{"id": 1}, {"id": 2}], key=owner,
+                 access={"grants": [{"key": sipho, "label": "Sipho", "unlock_token": jazmin.generate_unlock_token()}]})
+    said = jazmin.inspect(online)
+    print("   inspect:", "file", said["file_id"][:8] + "...", "shared" if said["access_controlled"] else "not shared")
+    token = jazmin.issue_unlock_token(online, owner, jazmin.access_key_id(sipho))
+    with jazmin.open(online, key=sipho, unlock_token=token) as reader:
+        print("   issue_unlock_token: with it", jazmin.list_unlock_tokens(online, owner)[0]["label"], "reads", reader.row_count, "rows")
+    print("26. A masked column as one column, as viewers show it (rows and CSV)")
+    with jazmin.open(Path(folder) / "locked.jzm", key=thandi) as hers:
+        print("   as stored:", hers.rows().columns)
+        print("   merged:   ", hers.rows(masked="merge").columns, "->", next(iter(hers.find(masked="merge")))["paid"])
+        print("   to_csv writes it merged:", hers.to_csv(limit=1, newline=" | ").strip(" |"))
+
+    print("27. An online key with no token: the error says what to ask the key service for")
+    try:
+        jazmin.open(online, key=sipho)
+    except jazmin.JazminUnlockRequiredError as needed:
+        token = jazmin.issue_unlock_token(online, owner, needed.key_id)  # what the key service does, with the owner key
+        print("   file", needed.file_id[:8] + "...", "key", needed.key_id[:8] + "...", "-> token", token[:9] + "...")

@@ -322,6 +322,23 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
       reader.unlock("pay", unlock_token=token)        # now "account" is one of reader.columns
   ```
 
+  **A masked column as one column** (not yet in a release). `find` and `rows` give the columns as stored
+  (`account_shown`, and `account` once unlocked); with `masked="merge"` they give one `account` column, as the
+  viewer shows it and as JavaScript's `maskedView` does:
+
+  ```python
+  reader.find({"branch": "George"}, masked="merge")       # 'account': '••••-••••-••••-4821' until its lock is open
+  reader.rows(masked="merge", reveal_masked=False)        # what values show, also once unlocked
+  reader.rows(masked="merge", reveal_masked=["account"])  # only these columns give their values
+  reader.masked_view()                                    # {'columns': [...], 'select': [...]}; None: no masked column
+  reader.to_csv("pay.csv")                                # merged; masked="raw" for the columns as stored
+  ```
+
+  A row's value is its unmasked value when it has one, else its value when the lock is open and the column is
+  revealed, else what it shows (the shown column, or `••••`). A column that may hold what values show is text.
+  `select` names the view's columns, in the order wanted; a filter names the columns as stored. `to_pandas`,
+  `to_arrow` and `to_columns` give the columns as stored.
+
   A lock has its `id`, and a `password`, an `unlock_token` (`jzf1-...`, from
   `jazmin.generate_file_unlock_token()`) or both; when wanted `iterations` (the password's PBKDF2 rounds, 600,000
   when not given) and `key_service` (where viewers get the token, when it is not the file's
@@ -441,6 +458,15 @@ without them in the same runs; the file, 4.84 MB, is the size of the one the cor
 JavaScript library gets the same rows from it as from the JavaScript writer's for 15 filters. The memory of
 indexes grows with the rows (TASKS H-42).
 
+**Progress while writing** (not yet in a release). `jazmin.write`, `jazmin.Writer`, `jazmin.from_csv` and
+`jazmin.import_csv_file` take `progress=report`: `report` is called with
+`{"stage": "write", "done": 200000, "total": None}` after each chunk of rows (the rows written so far, of all
+tables; the total is not known) and with `{"stage": "indexes", "done": 1, "total": 2}` after each of a table's
+indexes. An exception it raises stops the writing and comes out of the call that was writing; with `progress`,
+Ctrl+C stops it between two chunks too. `jazmin.write` and a `with` block then leave no file. `report` must not
+use the writer. Measured on 1,000,000 rows from CSV (245 calls, three runs): 808 to 827 ms with it, 804 to 829 ms
+without.
+
 ### Updating
 
 `jazmin.update` changes a file's rows and metadata and writes it again in its place (spec 11.1), as the
@@ -527,6 +553,97 @@ Measured (in Docker on one machine, five runs, a new process each): 200,000 rows
 deleted, a column set in 20,000 rows, 1,000 rows upserted and 1,000 inserted, all made in Python: 413 to 424 ms, with
 21.8 to 21.9 MB of memory (11.7 MB is Python with the package loaded). The same update from Rust, in the same session,
 343 to 353 ms; the JavaScript library, 1.3 to 1.9 s and 188 to 190 MB.
+
+**Granting and revoking** (not yet in a release). In a file shared with access keys, its owner gives a key access
+or more of it, and takes it away, as the JavaScript library's `grantAccess` and `revokeAccess` do:
+
+```python
+jazmin.grant_access("team.jzm", owner, thandi, rows=["ZA", "NA"])       # more rows; all else as she has it
+jazmin.grant_access("team.jzm", owner, thandi, label="Thandi (audit)", edit={"columns": ["note"]})
+jazmin.grant_access("team.jzm", owner, sipho)                           # a new key: every row and column group
+jazmin.revoke_access("team.jzm", owner, sipho)
+```
+
+- `grant_access` takes `rows` (`"*"` or a list of partitions), `columns` (`"*"` or a list of column groups),
+  `label` and `edit` (the key's limit on what it may send back, as a grant takes it; `{}` for none). A key that
+  has a grant keeps what is not given: its rows, column groups, label, the time it expires, that it is an online
+  key and its unlock token, its file groups and its limit. So a key granted again is never widened by accident.
+  `jazmin.update(file, grants=[...])` puts a whole grant in the place of the old one instead.
+- A key with no grant, or one whose time has passed, gets every row and column group unless told otherwise.
+- Both are updates: the file is written again with secrets of its own, one writer at a time, and what is refused
+  (a key that is not the owner's, a column group the file has not) leaves it as it was. A revoked key opens
+  nothing of the new version; copies of the old one stay readable to it. They give what `update` gives.
+
+Measured (in Docker on one machine, a new process each, three runs): a shared file of 1,000,000 rows in 50
+partitions. `grant_access` 582 to 619 ms, `revoke_access` 562 to 598 ms, each with 23 MB of memory.
+
+**A key service** (not yet in a release): the owner's side of online keys and online locks, as the JavaScript
+library's `inspect`, `issueUnlockToken`, `listUnlockTokens`, `accessKeyOf`, `issueFileUnlockToken` and
+`listFileUnlockTokens`:
+
+```python
+jazmin.inspect("statement.jzm")      # no key: {'file_id': '5b0c...', 'version': '1.0', 'encrypted': True,
+                                     #   'password_protected': False, 'access_controlled': True, 'appended': False}
+key_id = jazmin.access_key_id(user2)                                  # '3f9c2a...': names the key without giving it
+token = jazmin.issue_unlock_token("statement.jzm", owner, key_id)     # 'jzu1-...'; or give the key itself
+jazmin.list_unlock_tokens("statement.jzm", owner)                     # [{'key_id', 'label', 'expires', 'token'}, ...]
+jazmin.access_key_of("statement.jzm", owner, key_id)                  # 'jza1-...': the key that id names
+jazmin.list_file_unlock_tokens("statement.jzm", owner)                # [{'lock_id', 'kind', 'key_service', 'token'}, ...]
+jazmin.issue_file_unlock_token("statement.jzm", owner, "vault")       # 'jzf1-...', for reader.unlock("vault", unlock_token=...)
+```
+
+- `inspect` reads the file's first 64 bytes and needs no key. A program with an online key sends `file_id` and its
+  key's id to your key service, which answers with the token.
+- `issue_unlock_token` is what the service calls before it hands a token out: it raises `JazminValidationError`
+  for a key the file does not grant and for an offline key (which needs no token), and `JazminAccessExpiredError`
+  once the grant's time has passed. `now=` (a datetime with a time zone) is the time to check at.
+- `list_unlock_tokens` is for a service that stores the tokens and not the owner key. It lists every online key,
+  also one whose time has passed. A token is the same after an update or an append, and new after
+  `rotate_owner_key`.
+- All but `inspect` and `access_key_id` need the owner key: another key raises `JazminKeyError`, and an access key
+  or a file that is not shared `JazminValidationError`. None of them changes the file.
+
+**New keys** (not yet in a release), as the JavaScript library's `rotateKey` and `rotateOwnerKey`:
+
+```python
+jazmin.rotate_key("people.jzm", key=old, new_key=jazmin.generate_key())       # or password=, new_password=
+done = jazmin.rotate_owner_key("team.jzm", owner)                             # new_key= to choose the new owner key
+done["owner_key"]                    # 'jzk1-...': the owner key from now on
+done["access_keys"]                  # [{'previous': '3f9c...', 'key': 'jza1-...', 'label': 'Thandi', 'online': False,
+                                     #   'expires': None, 'unlock_token': None}, ...]
+```
+
+- `rotate_key` writes the file again under the new key, or the new password (made into its key in
+  `kdf_iterations` rounds, 600,000 when not given): only that opens the result. Nothing of the file's earlier
+  versions is left under the old key. It gives `{"bytes": <the new size>}`. A file with no key has none to change;
+  a shared file takes `rotate_owner_key`.
+- `rotate_owner_key` is for an owner key that someone else may know. An access key says whose it is, so every
+  grant gets a new one, in the file's order of grants: `previous` is the id of the key the grant had. A grant keeps
+  its rows, columns, file groups, label, the time it expires and its limit; an online grant gets a new unlock
+  token; a grant whose time has passed is left out. The old owner key, access keys and unlock tokens open nothing
+  of the new version. What it gives is the only record of the new keys: keep it.
+- Copies of the old version that are already out stay readable with the old keys: a new key protects what is
+  written from now on.
+- Both are updates: one writer at a time, and what is refused leaves the file as it was.
+
+**Compacting** (not yet in a release). `jazmin.compact("people.jzm")` is an update with no changes, as the
+JavaScript library's `compact` is: the file is written again in full, so what appends left behind is gone (the rows
+they deleted or replaced, the earlier versions, and a piece of each index per append).
+
+```python
+done = jazmin.compact("people.jzm")          # key=, password=, progress= as for update
+# {'row_count': 905000, 'bytes_before': 5362993, 'bytes_after': 4827712}
+```
+
+The sizes are read while the file is held, so they are of the version read and the version written. The other
+keywords are an update's for how the file is written: `codec`, `level`, `chunk_rows`, `chunk_bytes`, `indexes`,
+`sorted_by`, `compact_indexes`. Not yet: `regroup` (each partition's rows together in a shared file) and the count
+of expired grants left out, which the JavaScript library's has.
+
+Measured (in Docker on one machine, a new process each, three runs): a file of 1,000,000 rows of five columns after
+five appends that each added 1,000 rows and deleted 20,000, so 905,000 rows. Compacted in 637 to 639 ms with 23 MB
+of memory, 5,362,993 bytes to 4,827,712; with `progress` (221 calls) 619 to 665 ms. The JavaScript library, a file
+made the same way: 561 to 587 ms with 150 to 151 MB.
 
 ### Appending
 
@@ -621,6 +738,62 @@ document of 200,000 rows with a sorted index on its key, 1,000 rows updated, 100
 file is made in 60 to 63 ms and applied in 86 to 97 ms (one first run took 571 ms), with 19.7 to 20.0 MB of memory.
 From Rust in the same session: made in 31 to 33 ms, applied in 73 to 102 ms.
 
+### CSV
+
+CSV out and in (spec 10.2), with the same rules and the same text as the JavaScript and .NET libraries: all of them
+run one set of vectors, [spec/conformance/csv.json](../spec/conformance/csv.json). Not yet in a release.
+
+```python
+with jazmin.open("customers.jzm") as reader:
+    text = reader.to_csv()                                         # every row, as text
+    rows = reader.to_csv("za.csv", filter={"country": "ZA"}, select=["id", "name"], limit=1000)   # to a file
+    reader.to_csv("customers.tsv", delimiter="\t", newline="\n")
+
+jazmin.from_csv("id,name\n1,Thandi\n2,\n", "people.jzm")           # text, or bytes of UTF-8: gives the row count
+jazmin.import_csv_file("transactions.csv", "transactions.jzm", indexes=[("account", "sorted")])
+jazmin.import_csv_file("za.csv", "za.jzm", columns=[{"name": "id", "type": "int"}, {"name": "name", "type": "string"}])
+```
+
+- `to_csv` writes a header of the columns' names and a record for each row that `filter`, `select`, `offset`,
+  `limit` and `reverse` choose (as `find`). A null is an empty field and the empty text is `""`; a field is in
+  quotes when it has a quote, a line end, the delimiter or white space at an end. A datetime is ISO 8601 in UTC,
+  binary is Base64, a `json`, list or object value is JSON text, and a float that is no number is `NaN`,
+  `Infinity` or `-Infinity`. `delimiter` is one character; `newline` is CRLF unless given. With a path the CSV is
+  written to that file as UTF-8, a block at a time, and the number of rows is given; a request that is refused
+  (a column the table has not, say) makes no file and leaves the one that was there. A masked column is written as
+  one column, as viewers show it (below, "A masked column as one column"); `masked="raw"` writes the columns as
+  the file stores them.
+- `from_csv` and `import_csv_file` take the first record as the names of the columns (one left out is `column1`,
+  `column2` and so on). An unquoted empty field is null. A record may have fewer fields than the header, not more.
+  Line ends are LF, CRLF or CR, and a byte order mark is passed over.
+- Without `columns`, they are worked out from every record: an int, a float or a bool only when every value in
+  the column is one (whole numbers among other numbers make a float), and text otherwise; nullable when a record
+  has no value there. `infer_types=False` makes every column text, which keeps codes such as `0042`. The CSV is
+  read twice: once for the columns, once for the rows.
+- With `columns` (as `Reader.columns` gives them), the header's names are found among them in any order, a column
+  the header leaves out is null, and each value is read as its column's type: a datetime as ISO 8601 with `Z` or
+  an offset, binary as Base64, json as JSON text. So a file goes to CSV and back with every value. A value that is
+  not of its type is a `JazminValidationError` with its line and column (`CSV line 3, column 'id': not a whole
+  number that an int holds`); the JavaScript and .NET libraries convert what they can there. List and object
+  columns are not read from CSV.
+- Every other keyword is the `Writer`'s: `metadata`, `indexes`, `sorted_by`, `key`, `password`, `access`,
+  `chunk_rows` and the rest. CSV that is refused leaves no file.
+
+Measured (in Docker on one machine, a new process each, three runs): a CSV file of 1,000,000 rows of five columns
+(an int, quoted text, a float, a bool and a date kept as text), 70,000,033 bytes. The peak is the process's own.
+
+| What | Time | Peak memory |
+|---|---|---|
+| `import_csv_file` (the columns worked out: read twice) | 798 to 803 ms | 19 MB |
+| `to_csv(path)` | 422 to 438 ms | 19 MB |
+| `from_csv(bytes)`, the 70 MB of CSV held by the caller (one run) | 817 ms | 85 MB |
+| For comparison: rows as dicts into Python's `csv` module (one run) | 951 ms | 20 MB |
+| The JavaScript library's `importCSVFile`, Node 24 | 1,574 to 1,626 ms | 326 to 375 MB |
+| The JavaScript library's `exportFile(reader, 'csv', path)` | 567 to 604 ms | 177 to 180 MB |
+
+The CSV that comes out is byte for byte the CSV that went in, from both libraries. The core reads and writes it a
+block at a time, and no Python value is made of a cell.
+
 ### Publisher signatures
 
 `jazmin.verify_publisher` checks a file's publisher signature (spec 6.9.8), as the JavaScript and .NET libraries'
@@ -651,7 +824,7 @@ if result["status"] == "certified":
 | `jazmin.JazminKeyError` | No key, the wrong key or password, a key for a file that has none, or a row that this access key cannot see |
 | `jazmin.JazminAccessExpiredError` | The access key has expired, or the clock is behind the time the file was written (a `JazminKeyError`) |
 | `jazmin.JazminFileLockedError` | The embedded file is behind a lock that `reader.unlock` has not opened (a `JazminKeyError`). Since 0.3.0 |
-| `jazmin.JazminUnlockRequiredError` | The access key is an online key and no unlock token was given (a `JazminKeyError`). In 0.2.0: every online key |
+| `jazmin.JazminUnlockRequiredError` | The access key is an online key and no unlock token was given (a `JazminKeyError`). Not yet in a release: from `jazmin.open` it has `file_id` and `key_id`, what a program sends to the key service. In 0.2.0: every online key |
 | `jazmin.JazminValidationError` | The request is wrong: an unknown column or table (or a column this access key cannot see), a bad filter, a row number out of range |
 | `jazmin.JazminUnsupportedError` | A part of a file this version does not read yet |
 | `OSError` (`FileNotFoundError`, ...) | The file could not be read from disk |

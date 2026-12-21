@@ -10,7 +10,8 @@ then reads and may send back (below, "Sequences").
 The JavaScript and .NET libraries both pass every case, on every build
 (`js/test/conformance.test.js` and `conformance-write.test.js`, `dotnet/tests/Jazmin.Tests/ConformanceTests.cs`).
 The Rust core and the Python package pass every case too (`rust/jazmin/tests/conformance.rs`,
-`python/tests/test_conformance.py`).
+`python/tests/test_conformance.py`). The C interface (`rust/jazmin-c/tests/conformance.py`) passes every level but
+`merged`: it gives rows as Arrow, with masked columns as they are stored.
 
 The format itself is specified in [`docs/rfc`](../../docs/rfc/draft-jazmin-format-03.md). The `spec` member of each
 case lists the sections it proves.
@@ -38,6 +39,7 @@ An implementation claims levels. It passes a level when it passes every case in 
 | `shared` | Access-controlled files: the owner key, and access keys that see some partitions and column groups; a key that expires, read at a given time; an online key with its unlock token; what does not open them; an owner's chunk map that is wrong. **First part:** masked columns, read once their locks are opened. Submission keys are to come | 7.6, 7.6.8, 7.7 |
 | `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. The package settings, what viewers may do with a file, the saved export shapes a key can use, and an export shape run to JSON and to XML, with its links to other tables. Files behind locks: opened by a password, by an unlock token, by both, and by the owner key | 6.8, 6.8.1, 10.1, 10.3, 10.4 |
 | `signed` | Publisher signatures: what a reader concludes about each file of `fixtures/publisher`, as its `expected.json` says, with no key and with each of the file's keys; keys that do not read the facts; a revocation list, an online status answer, or neither; other roots than the test root, and none | 6.9 |
+| `merged` | A masked column as one column, as viewers show it and exports give it: with its locks closed and opened, its values revealed or not, and a table with no masked column | 7.6.8 |
 | `write` | Writing a file with no key: every type, nested columns, chunks of any size, no rows, metadata, indexes, several tables, a declared order (text that ignores case, numbers by value), and what a writer must refuse. The case form is below, "Writing" | 5, 6.1-6.4, 6.6, 6.7, 8 |
 | `sequences` | A shared file after a series of the owner's changes: updates, appends, grants given, changed and revoked, and the document's settings changed. What each key reads afterwards, and what it may send back: a key's limit holds until the owner takes it away. Change files made with a key and applied by the owner, before and after such changes: what is applied, held and refused, and a row with no partition value. The case form is below, "Sequences" | 7.6, 7.9, 7.9.1, 11.1, 11.2 |
 
@@ -92,6 +94,15 @@ stored files or of masked columns to open once the file is open, in the order gi
 6.8.1). An error from opening a lock is the case's result, as an error from opening the file is. What the case
 does is done after the locks are opened: a masked column that was unlocked is one of the table's columns.
 
+**CSV.** [csv.json](csv.json) is apart from the cases too (spec 10.2). `reads`: CSV texts, each read with a
+delimiter, with or without type inference, or with the columns given; an entry gives the columns, the number of rows
+and those rows written as CSV again (`written`, which says what each value was read as), or it is refused
+(`error`, the JavaScript library's message). `writes`: files of `spec/fixtures`, the rows a filter, `select`,
+`limit`, `offset` and `reverse` choose, and the CSV text they make. Every implementation that reads or writes CSV
+must give the same columns, rows and text and refuse the same entries. The JavaScript library writes the file
+(`node js/scripts/make-csv-vectors.mjs`) and its tests fail when it no longer answers so; the .NET library, the Rust
+core and the Python package each run it.
+
 **The check of an export shape.** [shape-check.json](shape-check.json) is apart from the cases: it needs no file.
 It gives two tables' columns and 72 export shapes (spec 10.4) as JSON text, each read from the table named in
 `reads`. A shape is accepted (`ok`), or refused with the place of its first mistake (`at`; an empty string is the
@@ -114,6 +125,7 @@ filter's. The messages of the libraries here have the form `Shape at <place>: <m
 | `send` | `update`, `add`, `delete`: rows of a change file (spec 7.9), each the key and the columns it sets, with values in the forms of "Values" | `{}`: the key may send these changes, and a change file was made (its bytes are not compared). `{ "error": "validation" }`: the document or the key's limit (spec 7.9.1) does not allow them. Used by the `sequences` level |
 | `files` | | `files`: the embedded files the key sees (spec 6.8), sorted by `path` as text: each `path`, `type` (its media type), `size` in bytes and `sha256` (lower-case hex), and for a file behind a lock `lock`, the lock's id |
 | `masked` | | `masked`: the table's masked columns that the key was granted (spec 7.6.8), in the order of the table's columns, whether their locks are open or not: each `column`, `type` (as text, spec 5.1), `group` (its column group), `lock` (as in `locks`), `shown` and `unmasked` (the names of those columns, when it has them) and `at`, its place among the columns the key reads, now or once unlocked. For the owner key: every masked column of the table. How the owner masked a column (the rule, the rows) is not part of the result |
+| `merged` | `filter`, `select`, `offset`, `limit`, `reverse`, and `reveal`: `true` (the default), `false`, or the names of the masked columns to reveal | `merged`: the table with each masked column as one column (spec 7.6.8, "As one column"): `columns`, each `name` and `type` of that view in order, and `rows`, the rows the filter selects with their values in those columns, in the forms of "Values". A table of which the key was granted no masked column gives its columns and rows as they are. `select` names columns of the view, which come in the order asked; a name the view does not have (an unknown one, a shown or an unmasked column, a masked column the key was not granted) is `{ "error": "validation" }`. The cases are in the level `merged` |
 | `locks` | | `locks`: the locks of the embedded files the key sees (spec 6.8.1) and of the masked columns it was granted (spec 7.6.8), sorted by `id` as text: each `id`, `kind` (`password`, `online` or `both`), `unlocked` (whether it is open: always for the owner key) and, for a lock that needs an unlock token and a file that names a key service (the lock's own, else the file's, spec 6.8.2), `keyService` |
 | `read-file` | `path` | `file`: the `size` and `sha256` of the bytes that were read. Work both out from the bytes: do not copy them from the list |
 | `shapes` | | `shapes`: the saved export shapes the key can use (spec 6.8), in the order of their names as text: each `name`, `shape`, and `description`, `default` (only when `true`) and `table` when the file gives them. The file groups a shape is for are not part of the result |

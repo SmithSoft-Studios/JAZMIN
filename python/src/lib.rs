@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::BufWriter;
+use std::io::{BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -18,8 +18,8 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, 
 use ::jazmin as core;
 use core::{
     Access, AccessState, AddFile, Codec, Column, ColumnGroup, Cursor, EditLimit, EditSettings, FileContent, FileLock, Grant, Granted, Index, Json, Mask,
-    MaskSettings, MaskShow, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reveal, SaveShape, ShapeOptions, StoreFile, Table, Type, Value,
-    WriteOptions, WriteTable,
+    MaskSettings, MaskShow, MaskedView, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reveal, RevealMasked, SaveShape, ShapeOptions,
+    StoreFile, Table, Type, Value, WriteOptions, WriteTable,
 };
 
 pyo3::create_exception!(
@@ -363,6 +363,8 @@ struct Rows {
     /// is a column of the tables taken after, not of these rows.
     table: Arc<Table>,
     cursor: Cursor,
+    /// Each masked column as one column, when that was asked for and the table has any.
+    view: Option<MaskedView>,
     columns: Vec<Column>,
     names: Vec<Py<PyString>>,
     python: Convert,
@@ -370,12 +372,45 @@ struct Rows {
     ready: std::vec::IntoIter<Vec<Value>>,
 }
 
+/// How masked columns are given: `masked` is 'merge' (each as one column, as viewers show it) or 'raw' (as the file
+/// stores them, `None` here), and `reveal` says which unlocked ones give their values: True (all), False (none: what
+/// they show) or the names of some.
+fn reveal_of(masked: &str, reveal: Option<&Bound<'_, PyAny>>) -> PyResult<Option<RevealMasked>> {
+    let all = || PyTypeError::new_err("reveal_masked is True, False or a list of column names");
+    match masked {
+        "raw" => Ok(None),
+        "merge" => Ok(Some(match reveal {
+            Some(given) if !given.is_none() => match given.cast::<PyBool>() {
+                Ok(every) if every.is_true() => RevealMasked::All,
+                Ok(_) => RevealMasked::Nothing,
+                Err(_) if given.is_instance_of::<PyString>() => return Err(all()),
+                Err(_) => RevealMasked::Only(given.extract::<Vec<String>>().map_err(|_| all())?),
+            },
+            _ => RevealMasked::All,
+        })),
+        _ => Err(invalid("masked is 'merge' (each masked column as one column) or 'raw' (as stored)")),
+    }
+}
+
 impl Rows {
-    fn new(py: Python<'_>, reader: &Reader, query: &Query) -> PyResult<Rows> {
+    /// `reveal`: each masked column as one column (see `reveal_of`); `None`: the columns as the file stores them.
+    fn new(py: Python<'_>, reader: &Reader, query: &Query, reveal: Option<&RevealMasked>) -> PyResult<Rows> {
         let table = reader.shared.file()?.table(&reader.table)?;
-        let cursor = table.cursor(query).map_err(raise)?;
-        let columns = cursor.columns().to_vec();
+        let view = match reveal {
+            Some(reveal) => table.masked_view(query.select.as_deref(), reveal).map_err(raise)?,
+            None => None,
+        };
+        let cursor = match &view {
+            Some(view) => table.cursor(&view.query(query)),
+            None => table.cursor(query),
+        };
+        let cursor = cursor.map_err(raise)?;
+        let columns = match &view {
+            Some(view) => view.columns().to_vec(),
+            None => cursor.columns().to_vec(),
+        };
         Ok(Rows {
+            view,
             shared: reader.shared.clone(),
             table,
             names: columns.iter().map(|c| PyString::intern(py, &c.name).unbind()).collect(),
@@ -416,6 +451,10 @@ impl Rows {
     fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         loop {
             if let Some(values) = self.ready.next() {
+                let values = match &self.view {
+                    Some(view) => view.row(values),
+                    None => values,
+                };
                 let row = PyDict::new(py);
                 for ((name, column), value) in self.names.iter().zip(&self.columns).zip(values) {
                     row.set_item(name.bind(py), self.python.value(py, column, value)?)?;
@@ -660,14 +699,54 @@ impl Reader {
     }
 
     /// Every row, as a dict by column name, in file order. `select` names the columns to give; `offset` and `limit`
-    /// count rows; `reverse=True` gives the last row first.
-    #[pyo3(signature = (*, select=None, offset=0, limit=None, reverse=false))]
-    fn rows(&self, py: Python<'_>, select: Option<Vec<String>>, offset: u64, limit: Option<u64>, reverse: bool) -> PyResult<Rows> {
-        Rows::new(py, self, &query(None, select, offset, limit, reverse)?)
+    /// count rows; `reverse=True` gives the last row first. With `masked='merge'` each masked column is one column,
+    /// as viewers show it (see `masked_view`), and `reveal_masked` says which unlocked ones give their values: True
+    /// (all), False (none) or a list of names. The default, `masked='raw'`, gives the columns as the file stores them.
+    #[pyo3(signature = (*, select=None, offset=0, limit=None, reverse=false, masked="raw", reveal_masked=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn rows(
+        &self,
+        py: Python<'_>,
+        select: Option<Vec<String>>,
+        offset: u64,
+        limit: Option<u64>,
+        reverse: bool,
+        masked: &str,
+        reveal_masked: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Rows> {
+        let reveal = reveal_of(masked, reveal_masked)?;
+        Rows::new(py, self, &query(None, select, offset, limit, reverse)?, reveal.as_ref())
+    }
+
+    /// The table with each masked column as one column, as viewers show it and `to_csv` writes it: None when the key
+    /// was granted none of the table's masked columns, else `{'columns': [...], 'select': [...]}`. `columns` are the
+    /// columns of that view, as `columns` gives a table's: a masked column where it was defined, as text unless its
+    /// lock is open and it is revealed; its shown and unmasked columns are not among them. `select` names the stored
+    /// columns the view reads. A row's value in a masked column is its unmasked value when it has one, else its
+    /// value when the column is unlocked and revealed, else what it shows (its shown column, or '••••'). `select`
+    /// here names the view's columns, in the order wanted; `reveal` is True, False or a list of column names.
+    /// `find(..., masked='merge')` and `rows(masked='merge')` give the rows.
+    #[pyo3(signature = (select=None, reveal=None))]
+    fn masked_view<'py>(&self, py: Python<'py>, select: Option<Vec<String>>, reveal: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let (_, table) = self.open_table()?;
+        let reveal = reveal_of("merge", reveal)?.unwrap_or_default();
+        let Some(view) = table.masked_view(select.as_deref(), &reveal).map_err(raise)? else {
+            return Ok(None);
+        };
+        let columns = PyList::empty(py);
+        for column in view.columns() {
+            columns.append(column_dict(py, column)?)?;
+        }
+        let out = PyDict::new(py);
+        out.set_item("columns", columns)?;
+        out.set_item("select", view.select())?;
+        Ok(Some(out))
     }
 
     /// The rows a filter selects (the format's filter language, as a dict), in file order. See `rows` for the rest.
-    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false))]
+    /// A filter names the columns as the file stores them, also with `masked='merge'`.
+    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false, masked="raw", reveal_masked=None))]
+    #[allow(clippy::too_many_arguments)]
     fn find(
         &self,
         py: Python<'_>,
@@ -676,8 +755,11 @@ impl Reader {
         offset: u64,
         limit: Option<u64>,
         reverse: bool,
+        masked: &str,
+        reveal_masked: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Rows> {
-        Rows::new(py, self, &query(filter, select, offset, limit, reverse)?)
+        let reveal = reveal_of(masked, reveal_masked)?;
+        Rows::new(py, self, &query(filter, select, offset, limit, reverse)?, reveal.as_ref())
     }
 
     /// How many rows a filter selects; every row without one.
@@ -721,6 +803,56 @@ impl Reader {
     #[pyo3(signature = (shape, *, filter=None, root="export"))]
     fn to_xml(&self, py: Python<'_>, shape: &Bound<'_, PyAny>, filter: Option<&Bound<'_, PyAny>>, root: &str) -> PyResult<String> {
         self.run_shape(py, shape, filter, false, Some(root))
+    }
+
+    /// The rows as CSV (spec 10.2, RFC 4180): a header of the columns' names, then a record for each row. Given
+    /// as text; with `path` it is written to that file as UTF-8, a block at a time whatever the number of rows, and
+    /// the number of rows is given. `filter`, `select`, `offset`, `limit` and `reverse` choose the rows and columns
+    /// as `find` does. A null is an empty field and the empty text is `""`; a field is in quotes when it has a
+    /// quote, a line end, the delimiter or white space at an end. A datetime is ISO 8601 in UTC, binary is Base64,
+    /// and a json, list or object value is JSON text. `delimiter` is one character and `newline` ends each record.
+    /// A masked column is written as one column, as viewers show it (`masked='merge'`, see `masked_view`): an
+    /// unlocked one with its values, or with `reveal_masked=False` (or a list of the columns to reveal) with what
+    /// they show. `masked='raw'` writes the columns as the file stores them.
+    #[pyo3(signature = (path=None, *, filter=None, select=None, offset=0, limit=None, reverse=false, delimiter=",", newline="\r\n", masked="merge", reveal_masked=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn to_csv<'py>(
+        &self,
+        py: Python<'py>,
+        path: Option<PathBuf>,
+        filter: Option<&Bound<'_, PyAny>>,
+        select: Option<Vec<String>>,
+        offset: u64,
+        limit: Option<u64>,
+        reverse: bool,
+        delimiter: &str,
+        newline: &str,
+        masked: &str,
+        reveal_masked: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        csv_delimiter(delimiter)?;
+        let reveal = reveal_of(masked, reveal_masked)?;
+        let (_, table) = self.open_table()?;
+        let query = query(filter, select, offset, limit, reverse)?;
+        match path {
+            None => {
+                let text = py.detach(|| {
+                    let mut out = Vec::new();
+                    core::write_csv(&table, &query, delimiter, newline, reveal.as_ref(), &mut out)?;
+                    Ok(String::from_utf8(out).expect("CSV made of text is text"))
+                });
+                Ok(text.map_err(raise)?.into_pyobject(py)?.into_any())
+            }
+            Some(path) => {
+                let rows = py.detach(|| {
+                    let mut out = LazyFile::Path(&path);
+                    let rows = core::write_csv(&table, &query, delimiter, newline, reveal.as_ref(), &mut out)?;
+                    out.flush()?;
+                    Ok(rows)
+                });
+                Ok(rows.map_err(raise)?.into_pyobject(py)?.into_any())
+            }
+        }
     }
 
     /// The saved export shapes this key can use (spec 6.8), in the order of their names: a list of dicts with
@@ -873,7 +1005,7 @@ impl Reader {
         limit: Option<u64>,
         reverse: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let mut rows = Rows::new(py, self, &query(filter, select, offset, limit, reverse)?)?;
+        let mut rows = Rows::new(py, self, &query(filter, select, offset, limit, reverse)?, None)?;
         let lists: Vec<Bound<'py, PyList>> = rows.columns.iter().map(|_| PyList::empty(py)).collect();
         while rows.read(py)? {
             for values in rows.ready.by_ref() {
@@ -960,7 +1092,7 @@ impl Reader {
     }
 
     fn __iter__(&self, py: Python<'_>) -> PyResult<Rows> {
-        Rows::new(py, self, &Query::default())
+        Rows::new(py, self, &Query::default(), None)
     }
 
     fn __len__(&self) -> PyResult<usize> {
@@ -1038,19 +1170,40 @@ fn open(
         now,
         access_state,
     };
-    let reader = if let Ok(bytes) = file.cast::<PyBytes>() {
+    // The file's id (spec 5.1), for the error an online key gets: from the bytes given, or read from the path.
+    let id_in = |bytes: &[u8]| bytes.get(8..24).map(|id| id.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+    let (reader, file_id) = if let Ok(bytes) = file.cast::<PyBytes>() {
         let bytes = bytes.as_bytes().to_vec();
-        py.detach(|| core::Reader::open_with(bytes, &options))
+        let file_id = id_in(&bytes);
+        (py.detach(|| core::Reader::open_with(bytes, &options)), file_id)
     } else if let Ok(bytes) = file.cast::<PyByteArray>() {
         let bytes = bytes.to_vec();
-        py.detach(|| core::Reader::open_with(bytes, &options))
+        let file_id = id_in(&bytes);
+        (py.detach(|| core::Reader::open_with(bytes, &options)), file_id)
     } else {
         let path: PathBuf = file
             .extract()
             .map_err(|_| PyTypeError::new_err("open() takes a path (str or os.PathLike) or the file's bytes"))?;
-        py.detach(|| core::Reader::open_path_with(path, &options))
-    }
-    .map_err(raise)?;
+        let opened = py.detach(|| core::Reader::open_path_with(&path, &options));
+        let file_id = match &opened {
+            Err(core::Error::UnlockRequired(_)) => core::inspect(&path).ok().map(|info| info.file_id),
+            _ => None,
+        };
+        (opened, file_id)
+    };
+    let reader = match reader {
+        Ok(reader) => reader,
+        // What the holder of an online key sends to the owner's key service: the file's id and the key's.
+        Err(error @ core::Error::UnlockRequired(_)) => {
+            let key_id = options.key.as_deref().and_then(|key| core::access_key_id(key).ok());
+            let error = raise(error);
+            let value = error.value(py);
+            value.setattr("file_id", file_id)?;
+            value.setattr("key_id", key_id)?;
+            return Err(error);
+        }
+        Err(error) => return Err(raise(error)),
+    };
     let file = Arc::new(File {
         reader,
         tables: Mutex::new(HashMap::new()),
@@ -2079,6 +2232,8 @@ fn sorted_by_of(given: Option<&Bound<'_, PyAny>>) -> PyResult<(Vec<String>, Vec<
 #[pyclass(module = "jazmin")]
 struct Writer {
     state: Mutex<Writing>,
+    /// What `progress` raised, which stopped the writing: given on as it is, in place of the core's error.
+    stopped: Arc<Mutex<Option<PyErr>>>,
     path: PathBuf,
     /// The file's tables as they were declared (one, with no name, in a file of one table), each with its
     /// columns' names as Python text, to look up in a row that is a dict; and the one rows go to.
@@ -2381,6 +2536,92 @@ impl<'py> Source<'py> {
     }
 }
 
+/// A file that is made when the first bytes are written to it: one that is asked for what its table has not is
+/// refused before then, and the file that was at its path stays.
+enum LazyFile<'a> {
+    Path(&'a std::path::Path),
+    Open(BufWriter<std::fs::File>),
+}
+
+impl Write for LazyFile<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if let LazyFile::Path(path) = self {
+            *self = LazyFile::Open(BufWriter::new(std::fs::File::create(path)?));
+        }
+        match self {
+            LazyFile::Open(file) => file.write(bytes),
+            LazyFile::Path(_) => unreachable!("the file was made"),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            LazyFile::Open(file) => file.flush(),
+            LazyFile::Path(_) => Ok(()),
+        }
+    }
+}
+
+/// A CSV delimiter: one character.
+fn csv_delimiter(given: &str) -> PyResult<char> {
+    let mut chars = given.chars();
+    match (chars.next(), chars.next()) {
+        (Some(delimiter), None) => Ok(delimiter),
+        _ => Err(invalid("The CSV delimiter is one character")),
+    }
+}
+
+/// CSV to read: bytes that Python holds, or the path of a file.
+enum CsvSource {
+    Bytes(pyo3::pybacked::PyBackedBytes),
+    Path(PathBuf),
+}
+
+/// CSV as it is read, a block at a time.
+enum CsvInput<'a> {
+    Bytes(&'a [u8]),
+    File(std::fs::File),
+}
+
+impl Read for CsvInput<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            CsvInput::Bytes(bytes) => bytes.read(out),
+            CsvInput::File(file) => file.read(out),
+        }
+    }
+}
+
+impl CsvSource {
+    fn of(given: &Bound<'_, PyAny>) -> PyResult<CsvSource> {
+        if given.is_instance_of::<PyBytes>() {
+            return Ok(CsvSource::Bytes(given.extract()?));
+        }
+        Ok(CsvSource::Path(
+            given
+                .extract()
+                .map_err(|_| PyTypeError::new_err("CSV is read from bytes, or from the path of a file"))?,
+        ))
+    }
+
+    fn input(&self) -> core::Result<CsvInput<'_>> {
+        Ok(match self {
+            CsvSource::Bytes(bytes) => CsvInput::Bytes(bytes),
+            CsvSource::Path(path) => CsvInput::File(std::fs::File::open(path)?),
+        })
+    }
+}
+
+/// The columns of CSV (bytes, or the path of a file), worked out from every record: see `jazmin.from_csv`.
+#[pyfunction]
+#[pyo3(signature = (source, delimiter, infer_types))]
+fn _csv_columns<'py>(py: Python<'py>, source: &Bound<'py, PyAny>, delimiter: &str, infer_types: bool) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    let delimiter = csv_delimiter(delimiter)?;
+    let source = CsvSource::of(source)?;
+    let columns = py.detach(|| core::csv_columns(source.input()?, delimiter, infer_types)).map_err(raise)?;
+    columns.iter().map(|column| column_dict(py, column)).collect()
+}
+
 /// A refused value's error with `what` before its message, of the same type; any other error as it is.
 fn prefixed(py: Python<'_>, error: PyErr, what: &str) -> PyErr {
     let message = format!("{what}: {}", error.value(py));
@@ -2394,6 +2635,12 @@ fn prefixed(py: Python<'_>, error: PyErr, what: &str) -> PyErr {
 }
 
 impl Writer {
+    /// The error of a call that wrote: what `progress` raised if that stopped it, else the core's own.
+    fn failed(&self, error: core::Error) -> PyErr {
+        let raised = self.stopped.lock().unwrap_or_else(PoisonError::into_inner).take();
+        raised.unwrap_or_else(|| raise(error))
+    }
+
     fn row(&self, py: Python<'_>, row: &Bound<'_, PyAny>) -> PyResult<Vec<Value>> {
         let (table, names) = &self.tables[self.current.load(Ordering::Relaxed)];
         self.values.row(py, &table.columns, names, row)
@@ -2405,7 +2652,7 @@ impl Writer {
         let Writing::Open(writer) = &mut *state else {
             return Err(PyValueError::new_err("The writer is closed"));
         };
-        writer.write_row(values).map_err(raise)?;
+        writer.write_row(values).map_err(|error| self.failed(error))?;
         self.rows.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -2420,7 +2667,7 @@ impl Writer {
                 return Err(PyValueError::new_err("The writer is closed"));
             };
             for row in rows {
-                writer.write_row(row.map_err(raise)?).map_err(raise)?;
+                writer.write_row(row.map_err(raise)?).map_err(|error| self.failed(error))?;
                 self.rows.fetch_add(1, Ordering::Relaxed);
                 written += 1;
             }
@@ -2440,7 +2687,7 @@ impl Writer {
 #[pymethods]
 impl Writer {
     #[new]
-    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, package=None, shapes=None, locks=None, links=None, regroup=false, compact_indexes=false))]
+    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, package=None, shapes=None, locks=None, links=None, regroup=false, compact_indexes=false, progress=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -2464,7 +2711,12 @@ impl Writer {
         links: Option<&Bound<'_, PyAny>>,
         regroup: bool,
         compact_indexes: bool,
+        progress: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Writer> {
+        let progress = progress.filter(|progress| !progress.is_none());
+        if progress.is_some_and(|progress| !progress.is_callable()) {
+            return Err(PyTypeError::new_err("progress is a function that takes a dict: stage, done and total"));
+        }
         let unfit = || PyTypeError::new_err("A writer takes the path of the file to make (str or os.PathLike)");
         if file.is_instance_of::<PyBytes>() || file.is_instance_of::<PyByteArray>() {
             return Err(unfit());
@@ -2551,7 +2803,7 @@ impl Writer {
         // What the core refuses, it refuses before it writes: a file that was there is left as it was, and one made
         // now is removed.
         let (out, made) = Output::open(&path)?;
-        let writer = match core_writer(BufWriter::new(out), named, &tables, &options) {
+        let mut writer = match core_writer(BufWriter::new(out), named, &tables, &options) {
             Ok(writer) => writer,
             Err(error) => {
                 if made {
@@ -2560,8 +2812,28 @@ impl Writer {
                 return Err(raise(error));
             }
         };
+        let stopped = Arc::new(Mutex::new(None));
+        if let Some(progress) = progress {
+            let (progress, heard) = (progress.clone().unbind(), stopped.clone());
+            writer.on_progress(move |at| {
+                Python::attach(|py| {
+                    py.check_signals()?; // Ctrl+C stops the writing between two chunks
+                    let report = PyDict::new(py);
+                    report.set_item("stage", at.stage.name())?;
+                    report.set_item("done", at.done)?;
+                    report.set_item("total", at.total)?;
+                    progress.call1(py, (report,))?;
+                    Ok(())
+                })
+                .map_err(|error: PyErr| {
+                    *heard.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
+                    core::Error::Validation("The writing was stopped".into())
+                })
+            });
+        }
         Ok(Writer {
             state: Mutex::new(Writing::Open(Box::new(writer))),
+            stopped,
             path,
             tables: tables
                 .into_iter()
@@ -2590,7 +2862,7 @@ impl Writer {
         let Writing::Open(writer) = &mut *state else {
             return Err(PyValueError::new_err("The writer is closed"));
         };
-        writer.start_table(name).map_err(raise)?;
+        writer.start_table(name).map_err(|error| self.failed(error))?;
         if let Some(index) = self.tables.iter().position(|(table, _)| table.name == name) {
             self.current.store(index, Ordering::Relaxed);
             self.rows.store(0, Ordering::Relaxed);
@@ -2688,6 +2960,37 @@ impl Writer {
         Ok(written)
     }
 
+    /// Writes every record of CSV (bytes, or the path of a file) as a row of the table rows go to, and gives their
+    /// number: see `jazmin.from_csv`. With `by_name` the header names the table's columns; otherwise the fields are
+    /// the columns in their order. The CSV is read a block at a time and no Python value is made of it.
+    #[pyo3(signature = (source, delimiter, by_name))]
+    fn _write_csv(&self, py: Python<'_>, source: &Bound<'_, PyAny>, delimiter: &str, by_name: bool) -> PyResult<u64> {
+        self.open()?;
+        let delimiter = csv_delimiter(delimiter)?;
+        let source = CsvSource::of(source)?;
+        let columns = self.tables[self.current.load(Ordering::Relaxed)].0.columns.clone();
+        let (written, result) = py.detach(|| {
+            let mut written = 0;
+            let all = || {
+                let mut rows = core::CsvRows::new(source.input()?, delimiter, columns, by_name)?;
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let Writing::Open(writer) = &mut *state else {
+                    return Err(core::Error::Validation("The writer is closed".into()));
+                };
+                while let Some(row) = rows.next_row()? {
+                    writer.write_row(row)?;
+                    written += 1;
+                }
+                Ok(())
+            };
+            let result = all();
+            (written, result)
+        });
+        self.rows.fetch_add(written, Ordering::Relaxed);
+        result.map_err(|error| self.failed(error))?;
+        Ok(written)
+    }
+
     /// Finishes the file: what is left of the rows, then the lists that make it a JAZMIN file. Nothing more can
     /// be written. Called again, it does nothing.
     fn finish(&self, py: Python<'_>) -> PyResult<()> {
@@ -2711,7 +3014,7 @@ impl Writer {
         if let Err(error) = finished {
             *self.state.lock().unwrap_or_else(PoisonError::into_inner) = Writing::Aborted;
             let _ = std::fs::remove_file(&self.path);
-            return Err(raise(error));
+            return Err(self.failed(error));
         }
         Ok(())
     }
@@ -3013,7 +3316,7 @@ fn links_of(links: &Bound<'_, PyAny>) -> PyResult<Option<Vec<core::Link>>> {
 /// a column takes it in `write`, by the column's name, or None for no mask. Every key that had the column gets it masked,
 /// or reads it again. Filters, `set` and `key_columns` name the column itself, and find its values in every row.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, masks=None, add_tables=None, remove_tables=None, rename_tables=None, links=None, locks=None, remove_locks=None, compact_indexes=None, progress=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, masks=None, add_tables=None, remove_tables=None, rename_tables=None, links=None, locks=None, remove_locks=None, compact_indexes=None, progress=None, _sizes=false))]
 #[allow(clippy::too_many_arguments)]
 fn update<'py>(
     py: Python<'py>,
@@ -3051,6 +3354,7 @@ fn update<'py>(
     remove_locks: Option<&Bound<'py, PyAny>>,
     compact_indexes: Option<bool>,
     progress: Option<Bound<'py, PyAny>>,
+    _sizes: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let path: PathBuf = file
         .extract()
@@ -3210,15 +3514,22 @@ fn update<'py>(
     // Reading the rows of a table may raise an error of the caller's own: it is given on as it is.
     let mut raised = None;
     let done = py.detach(|| {
-        opened.apply_with(&update, &mut |at, add| {
+        let rows: &mut core::RowsOf = &mut |at, add| {
             Python::attach(|py| added[at].write(py, &values, add)).map_err(|error| {
                 raised = Some(error);
                 core::Error::Validation("The rows of a table could not be read".into())
             })
-        })
+        };
+        // `jazmin.compact` asks for the file's size before and after, read while the file is held.
+        match _sizes {
+            true => opened
+                .compact_with(&update, rows)
+                .map(|done| (done.tables, Some((done.bytes_before, done.bytes_after)))),
+            false => opened.apply_with(&update, rows).map(|tables| (tables, None)),
+        }
     });
     let mut stopped = stopped.lock().unwrap_or_else(|held| held.into_inner());
-    let done = done.map_err(|error| stopped.take().or(raised.take()).unwrap_or_else(|| raise(error)))?;
+    let (done, sizes) = done.map_err(|error| stopped.take().or(raised.take()).unwrap_or_else(|| raise(error)))?;
     let counts = |updated: &core::Updated| -> PyResult<Bound<'py, PyDict>> {
         let out = PyDict::new(py);
         out.set_item("row_count", updated.row_count)?;
@@ -3236,7 +3547,243 @@ fn update<'py>(
         }
         out.set_item("tables", by_name)?;
     }
+    if let Some((before, after)) = sizes {
+        out.set_item("bytes_before", before)?;
+        out.set_item("bytes_after", after)?;
+    }
     Ok(out)
+}
+
+/// Writes a file again under another key, or a password: only the new one opens the result. `key` or `password` is
+/// what opens the file now; `new_key` (`jzk1-...`, from `generate_key`) or `new_password` is what will, one of the
+/// two, a password made into its key in `kdf_iterations` rounds (600,000 when not given). Nothing of the file's
+/// earlier versions is left under the old key. Gives `{'bytes': <the new file's size>}`. Copies of the old version
+/// stay readable with the old key. A file shared with access keys has an owner key: see `rotate_owner_key`.
+#[pyfunction]
+#[pyo3(signature = (file, *, key=None, password=None, new_key=None, new_password=None, kdf_iterations=None))]
+fn rotate_key<'py>(
+    py: Python<'py>,
+    file: PathBuf,
+    key: Option<String>,
+    password: Option<String>,
+    new_key: Option<String>,
+    new_password: Option<String>,
+    kdf_iterations: Option<u32>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let rotated = py.detach(|| {
+        core::rotate_key(
+            &file,
+            key.as_deref(),
+            password.as_deref(),
+            new_key.as_deref(),
+            new_password.as_deref(),
+            kdf_iterations,
+        )
+    });
+    let out = PyDict::new(py);
+    out.set_item("bytes", rotated.map_err(raise)?)?;
+    Ok(out)
+}
+
+/// Gives a file shared with access keys a new owner key, for when the old one may be known to someone else. `key` is
+/// the owner key now and `new_key` the new one (`jzk1-...`; made when not given). Every access key is replaced too,
+/// since each says which owner it is of: a grant keeps its rows, columns, file groups, label, the time it expires
+/// and its limit, under a new access key, and an online grant gets a new unlock token. A grant whose time has
+/// passed is left out. The old owner key, access keys and unlock tokens open nothing of the new version.
+///
+/// Gives `{'owner_key': 'jzk1-...', 'access_keys': [...]}`: for each grant, in the file's order, a dict with
+/// `previous` (the id of the key it had), `key` (the new access key), `label`, `online`, `expires` and
+/// `unlock_token` (the new one of an online key, else None). Hand each person their new key, and keep the result:
+/// it is the only record of the new keys.
+#[pyfunction]
+#[pyo3(signature = (file, key, new_key=None))]
+fn rotate_owner_key<'py>(py: Python<'py>, file: PathBuf, key: String, new_key: Option<String>) -> PyResult<Bound<'py, PyDict>> {
+    let rotated = py.detach(|| core::rotate_owner_key(&file, &key, new_key.as_deref())).map_err(raise)?;
+    let python = Convert::new(py)?;
+    let access_keys = PyList::empty(py);
+    for access in &rotated.access_keys {
+        let one = PyDict::new(py);
+        one.set_item("previous", &access.previous)?;
+        one.set_item("key", &access.key)?;
+        one.set_item("label", access.label.as_deref())?;
+        one.set_item("online", access.online)?;
+        one.set_item("expires", moment_or_none(py, &python, access.expires)?)?;
+        one.set_item("unlock_token", access.unlock_token.as_deref())?;
+        access_keys.append(one)?;
+    }
+    let out = PyDict::new(py);
+    out.set_item("owner_key", &rotated.owner_key)?;
+    out.set_item("access_keys", access_keys)?;
+    Ok(out)
+}
+
+/// A moment (milliseconds since 1970) as a `datetime` in UTC, or None.
+fn moment_or_none<'py>(py: Python<'py>, python: &Convert, moment: Option<i64>) -> PyResult<Bound<'py, PyAny>> {
+    let column = Column {
+        name: "expires".into(),
+        column_type: Type::DateTime,
+        nullable: true,
+        description: None,
+        attributes: None,
+        item: None,
+        fields: Vec::new(),
+    };
+    match moment {
+        Some(moment) => python.value(py, &column, Value::DateTime(moment)),
+        None => Ok(py.None().into_bound(py)),
+    }
+}
+
+/// What a file says of itself with no key: `{'file_id', 'version', 'encrypted', 'password_protected',
+/// 'access_controlled', 'appended'}`. `file_id` is hexadecimal text: with an access key's id (`access_key_id`), it
+/// is what a program sends to a key service to ask for an unlock token.
+#[pyfunction]
+fn inspect<'py>(py: Python<'py>, file: PathBuf) -> PyResult<Bound<'py, PyDict>> {
+    let info = py.detach(|| core::inspect(&file)).map_err(raise)?;
+    let out = PyDict::new(py);
+    out.set_item("file_id", info.file_id)?;
+    out.set_item("version", info.version)?;
+    out.set_item("encrypted", info.encrypted)?;
+    out.set_item("password_protected", info.password_protected)?;
+    out.set_item("access_controlled", info.access_controlled)?;
+    out.set_item("appended", info.appended)?;
+    Ok(out)
+}
+
+/// The id of an access key (`jza1-...`), as hexadecimal text: what names the key where the key itself is not given.
+#[pyfunction]
+fn access_key_id(access_key: &str) -> PyResult<String> {
+    core::access_key_id(access_key).map_err(raise)
+}
+
+/// The unlock tokens of a file's online keys, for a key service that stores them: a list of
+/// `{'key_id', 'label', 'expires', 'token'}`, in the file's order of grants. `owner_key` is the owner key. A token
+/// is the same after an update or an append, and new after `rotate_owner_key`.
+#[pyfunction]
+fn list_unlock_tokens<'py>(py: Python<'py>, file: PathBuf, owner_key: String) -> PyResult<Bound<'py, PyList>> {
+    let tokens = py.detach(|| core::list_unlock_tokens(&file, &owner_key)).map_err(raise)?;
+    let python = Convert::new(py)?;
+    let out = PyList::empty(py);
+    for token in &tokens {
+        let one = PyDict::new(py);
+        one.set_item("key_id", &token.key_id)?;
+        one.set_item("label", token.label.as_deref())?;
+        one.set_item("expires", moment_or_none(py, &python, token.expires)?)?;
+        one.set_item("token", &token.token)?;
+        out.append(one)?;
+    }
+    Ok(out)
+}
+
+/// What a key service calls before it hands a person their token: the unlock token (`jzu1-...`) of an online key,
+/// when the file grants the key and the grant's time has not passed at `now` (a datetime with a time zone; the
+/// clock when not given). `access_key` is the key or its id. A key with no grant here and an offline key raise
+/// JazminValidationError, a grant whose time has passed JazminAccessExpiredError.
+#[pyfunction]
+#[pyo3(signature = (file, owner_key, access_key, *, now=None))]
+fn issue_unlock_token(py: Python<'_>, file: PathBuf, owner_key: String, access_key: String, now: Option<Bound<'_, PyAny>>) -> PyResult<String> {
+    let now = match now {
+        Some(now) if !now.is_none() => Some(moment_of(&now, "now")?),
+        _ => None,
+    };
+    py.detach(|| core::issue_unlock_token(&file, &owner_key, &access_key, now)).map_err(raise)
+}
+
+/// The access key a shared file grants, found among its grants by the key's id (or by the key itself): for example
+/// to see whose grant sent a change file back. `owner_key` is the owner key.
+#[pyfunction]
+fn access_key_of(py: Python<'_>, file: PathBuf, owner_key: String, access_key: String) -> PyResult<String> {
+    py.detach(|| core::access_key_of(&file, &owner_key, &access_key)).map_err(raise)
+}
+
+/// The unlock tokens of the online locks on a file's stored files, for a key service that stores them: a list of
+/// `{'lock_id', 'kind', 'key_service', 'token'}`, by lock id; `kind` is 'online' or 'both'. `owner_key` is the owner
+/// key. A password lock has none.
+#[pyfunction]
+fn list_file_unlock_tokens<'py>(py: Python<'py>, file: PathBuf, owner_key: String) -> PyResult<Bound<'py, PyList>> {
+    let tokens = py.detach(|| core::list_file_unlock_tokens(&file, &owner_key)).map_err(raise)?;
+    let out = PyList::empty(py);
+    for token in &tokens {
+        let one = PyDict::new(py);
+        one.set_item("lock_id", &token.lock_id)?;
+        one.set_item("kind", token.kind.name())?;
+        one.set_item("key_service", token.key_service.as_deref())?;
+        one.set_item("token", &token.token)?;
+        out.append(one)?;
+    }
+    Ok(out)
+}
+
+/// The unlock token (`jzf1-...`) of one online lock, for `reader.unlock(lock, unlock_token=...)`: what a key service
+/// hands to a person who passed its checks. `owner_key` is the owner key. It is the same after an update or an
+/// append, and when the lock's password changes.
+#[pyfunction]
+fn issue_file_unlock_token(py: Python<'_>, file: PathBuf, owner_key: String, lock_id: String) -> PyResult<String> {
+    py.detach(|| core::issue_file_unlock_token(&file, &owner_key, &lock_id)).map_err(raise)
+}
+
+/// What `grant_access` and `revoke_access` give: what was done to the file's first table, as `update` says it.
+fn first_table<'py>(py: Python<'py>, done: &[(String, core::Updated)]) -> PyResult<Bound<'py, PyDict>> {
+    let first = done.first().map(|(_, updated)| *updated).unwrap_or_default();
+    let out = PyDict::new(py);
+    out.set_item("row_count", first.row_count)?;
+    out.set_item("inserted", first.inserted)?;
+    out.set_item("updated", first.updated)?;
+    out.set_item("deleted", first.deleted)?;
+    Ok(out)
+}
+
+/// Gives an access key access to a file shared with access keys, or changes what it has, as the file's owner: the
+/// file is written again, as by `update`. `rows` are the partitions the key reads (`'*'` or a list), `columns` its
+/// column groups (`'*'` or a list, `'*'` in it being the columns in no group), `label` a name for it, and `edit` its
+/// limit on what it may send back (a dict as a grant takes it; an empty one for no limit).
+///
+/// A key that has a grant keeps what is not given here: its rows, columns, label, the time it expires, that it is an
+/// online key and its unlock token, its file groups and its limit. So granting a key again never widens it by
+/// accident. A key with no grant, or one whose time has passed, gets every row and column group unless told
+/// otherwise. To put a whole grant in the place of the one a key has, use `update(file, grants=[...])`.
+#[pyfunction]
+#[pyo3(signature = (file, owner_key, access_key, *, rows=None, columns=None, label=None, edit=None))]
+#[allow(clippy::too_many_arguments)]
+fn grant_access<'py>(
+    py: Python<'py>,
+    file: PathBuf,
+    owner_key: String,
+    access_key: String,
+    rows: Option<Bound<'py, PyAny>>,
+    columns: Option<Bound<'py, PyAny>>,
+    label: Option<Bound<'py, PyAny>>,
+    edit: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let rows_unfit = || PyTypeError::new_err("rows are '*' or a list of partitions: ['ZA', 'NA']");
+    let columns_unfit = || PyTypeError::new_err("columns are '*' or a list of column groups: ['*', 'pay']");
+    let given = |value: Option<Bound<'py, PyAny>>| value.filter(|value| !value.is_none());
+    let change = core::GrantChange {
+        rows: given(rows).map(|rows| granted_of(Some(rows), true, &rows_unfit)).transpose()?,
+        columns: given(columns).map(|columns| granted_of(Some(columns), false, &columns_unfit)).transpose()?,
+        label: match given(label) {
+            Some(label) => Some(
+                label
+                    .cast::<PyString>()
+                    .map_err(|_| PyTypeError::new_err("label is text"))?
+                    .to_cow()?
+                    .into_owned(),
+            ),
+            None => None,
+        },
+        edit: given(edit).map(|edit| edit_limit_of(&edit, "edit")).transpose()?,
+    };
+    let done = py.detach(|| core::grant_access(&file, &owner_key, &access_key, &change)).map_err(raise)?;
+    first_table(py, &done)
+}
+
+/// Takes an access key's access to a file away, as the file's owner: the file is written again with secrets of its
+/// own, as by `update(file, revoke=[...])`, so the key opens nothing of the new version. Copies of the old version
+/// stay readable to it.
+#[pyfunction]
+fn revoke_access<'py>(py: Python<'py>, file: PathBuf, owner_key: String, access_key: String) -> PyResult<Bound<'py, PyDict>> {
+    let done = py.detach(|| core::revoke_access(&file, &owner_key, &access_key)).map_err(raise)?;
+    first_table(py, &done)
 }
 
 fn not_content() -> PyErr {
@@ -3696,7 +4243,7 @@ fn apply_changes<'py>(
 /// `rows` may be a whole table: a pandas `DataFrame`, a pyarrow `Table`, or another that gives Arrow data (see
 /// `Writer.write_rows`). `columns` may then be left out, and are the table's own.
 #[pyfunction]
-#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, files=None, package=None, shapes=None, locks=None, links=None, regroup=false, compact_indexes=false))]
+#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, files=None, package=None, shapes=None, locks=None, links=None, regroup=false, compact_indexes=false, progress=None))]
 #[allow(clippy::too_many_arguments)]
 fn write(
     py: Python<'_>,
@@ -3722,6 +4269,7 @@ fn write(
     links: Option<&Bound<'_, PyAny>>,
     regroup: bool,
     compact_indexes: bool,
+    progress: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<u64> {
     let rows = rows.filter(|rows| !rows.is_none());
     let by_table = match (tables.filter(|tables| !tables.is_none()), rows) {
@@ -3774,6 +4322,7 @@ fn write(
         links,
         regroup,
         compact_indexes,
+        progress,
     )?;
     let all = || -> PyResult<u64> {
         let mut written = 0;
@@ -4026,6 +4575,18 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Writer>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;
+    m.add_function(wrap_pyfunction!(_csv_columns, m)?)?;
+    m.add_function(wrap_pyfunction!(grant_access, m)?)?;
+    m.add_function(wrap_pyfunction!(revoke_access, m)?)?;
+    m.add_function(wrap_pyfunction!(rotate_key, m)?)?;
+    m.add_function(wrap_pyfunction!(rotate_owner_key, m)?)?;
+    m.add_function(wrap_pyfunction!(inspect, m)?)?;
+    m.add_function(wrap_pyfunction!(access_key_id, m)?)?;
+    m.add_function(wrap_pyfunction!(list_unlock_tokens, m)?)?;
+    m.add_function(wrap_pyfunction!(issue_unlock_token, m)?)?;
+    m.add_function(wrap_pyfunction!(access_key_of, m)?)?;
+    m.add_function(wrap_pyfunction!(list_file_unlock_tokens, m)?)?;
+    m.add_function(wrap_pyfunction!(issue_file_unlock_token, m)?)?;
     m.add_function(wrap_pyfunction!(append, m)?)?;
     m.add_function(wrap_pyfunction!(write_changes, m)?)?;
     m.add_function(wrap_pyfunction!(apply_changes, m)?)?;

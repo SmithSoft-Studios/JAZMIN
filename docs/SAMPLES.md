@@ -102,6 +102,20 @@ viewer.
 - **TypeScript:** [`js/examples/typescript`](../js/examples/typescript).
 - **Python (writing):** the last step of the same quickstart writes a file of rows and reads it back
   (`jazmin.Writer`, `jazmin.write`).
+- **Python (an online key with no token):** step 27 of the same quickstart: `file_id` and `key_id` of
+  `JazminUnlockRequiredError`.
+- **Python (a key service):** step 25 of the same quickstart: `jazmin.inspect`, `access_key_id`,
+  `issue_unlock_token` and `list_unlock_tokens`.
+- **Python (new keys):** step 24 of the same quickstart: `jazmin.rotate_key` and `jazmin.rotate_owner_key`.
+- **Python (a masked column as one column):** step 26 of the same quickstart: `rows(masked="merge")`,
+  `find(masked="merge")` and `to_csv`.
+- **Python (granting and revoking):** step 23 of the same quickstart: a key given more rows with
+  `jazmin.grant_access`, keeping the rest of its grant, and its access taken away with `jazmin.revoke_access`.
+- **Python (compacting, progress):** step 22 of the same quickstart: a file written with `progress=`, grown by
+  appends, and compacted (`jazmin.compact`).
+- **Python (CSV):** step 21 of the same quickstart: a file to CSV text and to a CSV file (`reader.to_csv`), back
+  with the file's own columns (`jazmin.import_csv_file`), and CSV text with the columns worked out from the data
+  (`jazmin.from_csv`).
 - **Python (reading):** [`python/examples/quickstart.py`](../python/examples/quickstart.py): opening, rows, filters,
   a key and a password, several tables, nested values, a file shared with access keys (an online key with its unlock token; rows given mixed, regrouped), embedded files and files behind locks, masked columns, an export shape run to JSON and to XML, pandas, Arrow; and writing a file (step 16: lists and objects, several tables with a link between them, indexes and a sort order, an order of text that ignores case and reads numbers, a file with a key, a file shared with an access key, a stored file behind a lock and a masked column, both kept by an update, and the lock's password changed, a file that stores a page and an image, and a pandas DataFrame written as it is); updating a file in its place (step 17: indexes changed and made compact, progress reported, rows inserted, upserted and set, the metadata merged); and appending to it (step 18: a row added and one deleted, a row appended by its owner to the shared file, a stored file added and one removed, a new key granted, a shared file updated with one key granted and one revoked, a table's indexes and its sort order changed by an update, tables added and renamed by one, and so a document's stored files, settings and saved shapes); and changing a document's rows through a change file (step 19: made, then applied; and sent with an access key to a shared document, applied by its owner; and a key whose grant limits it to one column); and who published a file (step 20: its publisher signature checked).
 - **Rust (the core, reading):** [`rust/jazmin/examples/read_all.rs`](../rust/jazmin/examples/read_all.rs); an export
@@ -126,6 +140,8 @@ viewer.
   stream added to a file without writing it again; with a key column they are upserted.
 - **C (updating):** [`rust/jazmin-c/examples/update.c`](../rust/jazmin-c/examples/update.c): a file written again
   with the changes its options give (rows deleted or set, tables renamed, and so on), or as it is.
+- **C (change files):** [`rust/jazmin-c/examples/changes.c`](../rust/jazmin-c/examples/changes.c): a change file made
+  with a key, of rows to update, add and delete, and applied by the file's owner.
 - **The browser reader in .NET (Blazor):** [`dotnet/samples/Jazmin.Blazor`](../dotnet/samples/Jazmin.Blazor).
 - **A key service with 2FA:** [`dotnet/samples/Jazmin.KeyService`](../dotnet/samples/Jazmin.KeyService).
 - **The command-line tool:** USER-GUIDE section 25.

@@ -7,7 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   JazminAccessExpiredError, JazminAccessKey, JazminError, JazminFileLockedError, JazminFormatError, JazminKey, JazminKeyError,
-  JazminSubmissionRejectedError, JazminUnlockRequiredError, JazminValidationError, append, applyChanges, open, toJSON, toXML, update, write, writeChanges,
+  JazminSubmissionRejectedError, JazminUnlockRequiredError, JazminValidationError, append, applyChanges, maskedView, open, toJSON, toXML, update, write,
+  writeChanges,
 } from '../src/index.js';
 import { verifyPublisher } from '../src/publisher.js'; // the one that takes the roots to trust: the public one has them built in
 
@@ -171,6 +172,15 @@ function perform(reader, action) {
       return { masked: reader.masked.map(({ column, type, group, lock, shown, unmasked, at }) => ({
         column, type, group, lock: lockOf(lock), ...(shown === undefined ? {} : { shown }), ...(unmasked === undefined ? {} : { unmasked }), at,
       })) };
+    }
+    case 'merged': {
+      // Each masked column as one column (spec 7.6.8), as exports give it; a table with none, as it is.
+      const { select, ...paging } = queryOptions(action);
+      const view = maskedView(reader, select ?? null, action.reveal ?? true);
+      const named = (name) => columns.find((c) => c.name === name) ?? { name }; // one the table does not have: find() refuses it
+      const shown = view ? view.columns : select ? select.map(named) : columns;
+      const rows = [...reader.find(action.filter, { ...paging, ...(view ? (view.select ? { select: view.select } : {}) : select ? { select } : {}) })];
+      return { merged: { columns: shown.map((c) => ({ name: c.name, type: c.type })), rows: rows.map((r) => rowOf(shown, view ? view.row(r) : r)) } };
     }
     case 'package': return { package: reader.package ?? null };
     case 'shape': {

@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jazmin::{
-    append, update, update_with, Access, AccessState, AddFile, AddRow, Append, Column, ColumnGroup, EditSettings, Error, FileContent, FileLock, Grant, Granted,
-    Index, Json, Link, LinkSide, LockKind, Mask, MaskShow, OpenOptions, Package, Page, Query, Reader, SaveShape, SortKey, StoreFile, TableChanges, Type,
-    Update, Updated, Updating, Value, WriteOptions, WriteTable, Writer,
+    append, grant_access, revoke_access, rotate_key, rotate_owner_key, update, update_with, Access, AccessState, AddFile, AddRow, Append, Column, ColumnGroup,
+    EditLimit, EditSettings, Error, FileContent, FileLock, Grant, GrantChange, Granted, Index, Json, Link, LinkSide, LockKind, Mask, MaskShow, OpenOptions,
+    Package, Page, Query, Reader, RotatedOwner, SaveShape, SortKey, StoreFile, TableChanges, Type, Update, Updated, Updating, Value, WriteOptions, WriteTable,
+    Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -4488,4 +4489,815 @@ fn another_writer_is_refused_while_an_update_is_at_work() {
     another(update(&path, &Update::default()).map(drop));
     assert!(lock.exists());
     assert!(std::fs::read(&path).unwrap() == before);
+}
+
+/// A file with appends behind it, compacted: the rows are the same, what the appends left behind is gone, and the
+/// sizes are the file's before and after.
+#[test]
+fn compacting_writes_the_file_again_and_says_what_it_saved() {
+    let folder = Folder::new();
+    let path = folder.0.join("people.jzm");
+    let columns = vec![column("id", Type::Int), column("name", Type::String)];
+    let row = |id: i64| vec![Value::Int(id), Value::String(format!("person {id}"))];
+    let mut writer = Writer::new(std::fs::File::create(&path).unwrap(), columns, &WriteOptions::default()).unwrap();
+    (0..2000).for_each(|id| writer.write_row(row(id)).unwrap());
+    writer.finish().unwrap();
+    for step in 0..5 {
+        let change = Append {
+            insert: vec![row(2000 + step)],
+            delete: Json::parse(&format!(r#"{{"id": {{"lt": {}}}}}"#, (step + 1) * 100)),
+            ..Append::default()
+        };
+        append(&path, &change).unwrap();
+    }
+    let before = rows(&path, "", &OpenOptions::default());
+    let size = std::fs::metadata(&path).unwrap().len();
+    assert_eq!(before.len(), 1505);
+
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = seen.clone();
+    let opened = Updating::open(&path, None, None).unwrap().on_progress(move |at| {
+        heard.lock().unwrap().push((at.stage.name(), at.done, at.total));
+        Ok(())
+    });
+    let done = opened.compact(&Update::default()).unwrap();
+    assert_eq!(
+        done.tables,
+        [(
+            String::new(),
+            Updated {
+                row_count: 1505,
+                ..Updated::default()
+            }
+        )]
+    );
+    assert_eq!(done.bytes_before, size);
+    assert_eq!(done.bytes_after, std::fs::metadata(&path).unwrap().len());
+    assert!(done.bytes_after < done.bytes_before, "{done:?}");
+    assert_eq!(seen.lock().unwrap().last(), Some(&("write", 1505, Some(1505))));
+    assert_eq!(rows(&path, "", &OpenOptions::default()), before);
+    assert_eq!(folder.names(), ["people.jzm"]);
+
+    // Again, with nothing to gain, and with a change to how it is written; a second compact of the same file.
+    let again = jazmin::compact(
+        &path,
+        &Update {
+            level: Some(0),
+            ..Update::default()
+        },
+    )
+    .unwrap();
+    assert_eq!((again.tables[0].1.row_count, again.bytes_before), (1505, done.bytes_after));
+    assert!(again.bytes_after > again.bytes_before, "{again:?}");
+    // What is refused leaves the file as it was.
+    let wrong = jazmin::compact(
+        &path,
+        &Update {
+            key: Some(jazmin::generate_key().unwrap()),
+            ..Update::default()
+        },
+    );
+    assert!(wrong.is_err());
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), again.bytes_after);
+    assert_eq!(folder.names(), ["people.jzm"]);
+}
+
+/// A file of three wards, each row with a note in a column group of its own, shared as `grants` say.
+fn wards(path: &Path, grants: Vec<Grant>) {
+    let options = WriteOptions {
+        key: Some(test_key("key")),
+        access: Some(Access {
+            partition_by: Some("ward".into()),
+            column_groups: vec![ColumnGroup {
+                name: "notes".into(),
+                columns: vec!["note".into()],
+            }],
+            grants,
+            ..Access::default()
+        }),
+        ..WriteOptions::default()
+    };
+    let columns = vec![column("id", Type::Int), column("ward", Type::String), column("note", Type::String)];
+    let mut writer = Writer::new(Vec::new(), columns, &options).unwrap();
+    for (id, ward) in [(1, "A"), (2, "B"), (3, "C")] {
+        writer
+            .write_row(vec![Value::Int(id), Value::String(ward.into()), Value::String(format!("note {id}"))])
+            .unwrap();
+    }
+    std::fs::write(path, writer.finish().unwrap()).unwrap();
+}
+
+/// Everything a grant says, to compare two of them.
+type Parts = (
+    String,
+    Granted,
+    Granted,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+    Option<Granted>,
+    Option<EditLimit>,
+);
+
+fn parts(grant: &Grant) -> Parts {
+    let grant = grant.clone();
+    (
+        grant.key,
+        grant.rows,
+        grant.columns,
+        grant.label,
+        grant.expires,
+        grant.unlock_token,
+        grant.files,
+        grant.edit,
+    )
+}
+
+/// The columns a key sees.
+fn seen_columns(path: &Path, name: &str, token: Option<&str>) -> Vec<String> {
+    view(&open_as(path, name, token).unwrap())[0].1.clone()
+}
+
+/// `grant_access` gives a key more, or something else, and keeps what it is not given: the rows, the column groups,
+/// the label, the time it expires, that it is an online key and its unlock token, its file groups and its limit. So
+/// granting a key again never widens it by accident. A key not yet granted gets every row and column group.
+#[test]
+fn a_key_granted_again_keeps_what_it_is_not_given() {
+    let folder = Folder::new();
+    let path = folder.0.join("wards.jzm");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let day = 86_400_000;
+    let token = jazmin::generate_unlock_token().unwrap();
+    let limit = EditLimit {
+        columns: Some(Vec::new()),
+        add: Some(false),
+        delete: None,
+    };
+    let bob = Grant {
+        key: test_key("bob"),
+        rows: named(&["A"]),
+        columns: named(&["*"]),
+        label: Some("Bob".into()),
+        expires: Some(now + day),
+        unlock_token: Some(token.clone()),
+        files: Some(named(&["board"])),
+        edit: None,
+    };
+    wards(&path, vec![bob.clone()]);
+    let owner = test_key("key");
+    assert_eq!(seen_ids(&path, "bob", Some(&token)), [1]);
+    assert_eq!(seen_columns(&path, "bob", Some(&token)), ["id", "ward"]);
+
+    // More rows, and nothing else given.
+    let more = GrantChange {
+        rows: Some(named(&["A", "B"])),
+        ..GrantChange::default()
+    };
+    let opened = Updating::open(&path, Some(&owner), None).unwrap();
+    let expected = Grant {
+        rows: named(&["A", "B"]),
+        ..bob.clone()
+    };
+    assert_eq!(parts(&opened.grant_for(&test_key("bob"), &more).unwrap()), parts(&expected));
+    drop(opened);
+    grant_access(&path, &owner, &test_key("bob"), &more).unwrap();
+    assert_eq!(seen_ids(&path, "bob", Some(&token)), [1, 2]);
+    assert_eq!(seen_columns(&path, "bob", Some(&token)), ["id", "ward"]);
+    // Still an online key, with the token it had, and still until the time it had.
+    assert!(matches!(open_as(&path, "bob", None), Err(Error::UnlockRequired(_))));
+    let later = OpenOptions {
+        access_state: AccessState::Off,
+        unlock_token: Some(token.clone()),
+        now: Some(now + 2 * day),
+        ..OpenOptions::key(test_key("bob"))
+    };
+    assert!(matches!(Reader::open_path_with(&path, &later), Err(Error::AccessExpired(_))));
+
+    // A new label and other columns: the rows are kept, not widened to every row.
+    let relabel = GrantChange {
+        columns: Some(Granted::All),
+        label: Some("Bob (audit)".into()),
+        ..GrantChange::default()
+    };
+    grant_access(&path, &owner, &test_key("bob"), &relabel).unwrap();
+    assert_eq!(seen_ids(&path, "bob", Some(&token)), [1, 2]);
+    assert_eq!(seen_columns(&path, "bob", Some(&token)), ["id", "ward", "note"]);
+    let opened = Updating::open(&path, Some(&owner), None).unwrap();
+    let kept = opened.grant_for(&test_key("bob"), &GrantChange::default()).unwrap();
+    let expected = Grant {
+        rows: named(&["A", "B"]),
+        columns: Granted::All,
+        label: Some("Bob (audit)".into()),
+        ..bob.clone()
+    };
+    assert_eq!(parts(&kept), parts(&expected));
+    // A key not yet granted: every row and column group, no label, no end, not online; or what it is given.
+    let fresh = opened.grant_for(&test_key("sally"), &GrantChange::default()).unwrap();
+    let new = Grant {
+        key: test_key("sally"),
+        ..Grant::default()
+    };
+    assert_eq!(parts(&fresh), parts(&new));
+    assert_eq!((&fresh.rows, &fresh.columns), (&Granted::All, &Granted::All));
+    drop(opened);
+    let some = GrantChange {
+        rows: Some(named(&["C"])),
+        columns: Some(named(&["*"])),
+        label: Some("Sally".into()),
+        edit: Some(limit.clone()),
+    };
+    let opened = Updating::open(&path, Some(&owner), None).unwrap();
+    let given = opened.grant_for(&test_key("sally"), &some).unwrap();
+    assert_eq!(
+        (given.rows, given.label.as_deref(), given.edit),
+        (named(&["C"]), Some("Sally"), Some(limit.clone()))
+    );
+    drop(opened);
+    grant_access(&path, &owner, &test_key("sally"), &some).unwrap();
+    assert_eq!(seen_ids(&path, "sally", None), [3]);
+    assert_eq!(seen_columns(&path, "sally", None), ["id", "ward"]);
+    assert_eq!(seen_ids(&path, "bob", Some(&token)), [1, 2]);
+    // A grant with no end is built on as well.
+    let relabel = GrantChange {
+        label: Some("Sally (night)".into()),
+        ..GrantChange::default()
+    };
+    grant_access(&path, &owner, &test_key("sally"), &relabel).unwrap();
+    assert_eq!(seen_ids(&path, "sally", None), [3]);
+    assert_eq!(seen_columns(&path, "sally", None), ["id", "ward"]);
+
+    // Taken away: the key opens nothing of the new version, and the others are as they were.
+    revoke_access(&path, &owner, &test_key("bob")).unwrap();
+    assert!(matches!(open_as(&path, "bob", Some(&token)), Err(Error::Key(message)) if message.contains("not been granted")));
+    assert_eq!(seen_ids(&path, "sally", None), [3]);
+    assert_eq!(folder.names(), ["wards.jzm"]);
+}
+
+/// A grant whose time has passed is not built on: the key is granted as one that never was.
+#[test]
+fn a_key_whose_grant_has_expired_is_granted_as_new() {
+    let folder = Folder::new();
+    let path = folder.0.join("wards.jzm");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let past = Grant {
+        key: test_key("bob"),
+        rows: named(&["A"]),
+        columns: named(&["*"]),
+        label: Some("Bob".into()),
+        expires: Some(now + 1500),
+        ..Grant::default()
+    };
+    wards(&path, vec![past]);
+    let owner = test_key("key");
+    let opened = Updating::open(&path, Some(&owner), None).unwrap();
+    let still = opened.grant_for(&test_key("bob"), &GrantChange::default()).unwrap();
+    assert_eq!(
+        (still.rows, still.label.as_deref(), still.expires),
+        (named(&["A"]), Some("Bob"), Some(now + 1500))
+    );
+    std::thread::sleep(std::time::Duration::from_millis(1600));
+    let after = opened.grant_for(&test_key("bob"), &GrantChange::default()).unwrap();
+    let new = Grant {
+        key: test_key("bob"),
+        ..Grant::default()
+    };
+    assert_eq!(parts(&after), parts(&new));
+    drop(opened);
+    assert!(matches!(open_as(&path, "bob", None), Err(Error::AccessExpired(_))));
+    let rows = GrantChange {
+        rows: Some(named(&["B"])),
+        ..GrantChange::default()
+    };
+    grant_access(&path, &owner, &test_key("bob"), &rows).unwrap();
+    assert_eq!(seen_ids(&path, "bob", None), [2]);
+    assert_eq!(seen_columns(&path, "bob", None), ["id", "ward", "note"]);
+}
+
+/// What `grant_access` and `revoke_access` refuse, each leaving the file as it was.
+#[test]
+fn what_granting_and_revoking_refuse() {
+    let folder = Folder::new();
+    let path = folder.0.join("wards.jzm");
+    wards(
+        &path,
+        vec![Grant {
+            key: test_key("bob"),
+            ..Grant::default()
+        }],
+    );
+    let bytes = std::fs::read(&path).unwrap();
+    let owner = test_key("key");
+    let none = GrantChange::default();
+    let message = |result: Result<Vec<(String, Updated)>, Error>| result.unwrap_err().to_string();
+    // The owner key is what grants and revokes: an access key, another owner key and an owner key in place of an access key.
+    assert!(matches!(grant_access(&path, &test_key("bob"), &test_key("sally"), &none), Err(Error::Key(_))));
+    assert!(matches!(
+        grant_access(&path, &jazmin::generate_key().unwrap(), &test_key("sally"), &none),
+        Err(Error::Key(_))
+    ));
+    assert!(matches!(revoke_access(&path, &test_key("bob"), &test_key("bob")), Err(Error::Key(_))));
+    assert_eq!(
+        message(grant_access(&path, &owner, &owner, &none)),
+        "grant_access takes an access key (jza1-...)"
+    );
+    assert_eq!(message(revoke_access(&path, &owner, &owner)), "revoke takes access keys (jza1-...)");
+    assert!(grant_access(&path, &owner, "jza1-nonsense", &none).is_err());
+    // A column group the file has not.
+    let unknown = GrantChange {
+        columns: Some(named(&["nothing"])),
+        ..GrantChange::default()
+    };
+    assert!(matches!(grant_access(&path, &owner, &test_key("sally"), &unknown), Err(Error::Validation(_))));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(folder.names(), ["wards.jzm"]);
+    // A file that is not shared has no grants.
+    let plain = folder.copy("js-plain.jzm");
+    let said = message(grant_access(&plain, &owner, &test_key("sally"), &none));
+    assert!(said.contains("not encrypted") || said.contains("shared with access keys"), "{said}");
+}
+
+/// Opens a file with a key given as text, and perhaps an unlock token, keeping no record of its use.
+fn open_with(path: &Path, key: &str, token: Option<&str>) -> Result<Reader, Error> {
+    let options = OpenOptions {
+        access_state: AccessState::Off,
+        unlock_token: token.map(str::to_owned),
+        ..OpenOptions::key(key)
+    };
+    Reader::open_path_with(path, &options)
+}
+
+fn ids_with(path: &Path, key: &str, token: Option<&str>) -> Vec<i64> {
+    view(&open_with(path, key, token).unwrap())[0].2.iter().map(|row| int(&row[0])).collect()
+}
+
+/// A file's key is changed for another key or a password: only the new one opens the result, also what appends
+/// left of earlier versions, and the rows are the same.
+#[test]
+fn a_files_key_is_changed_for_another_or_for_a_password() {
+    let folder = Folder::new();
+    let path = folder.0.join("people.jzm");
+    let (first, second) = (jazmin::generate_key().unwrap(), jazmin::generate_key().unwrap());
+    let options = WriteOptions {
+        key: Some(first.clone()),
+        ..WriteOptions::default()
+    };
+    let columns = vec![column("id", Type::Int), column("name", Type::String)];
+    let mut writer = Writer::new(std::fs::File::create(&path).unwrap(), columns, &options).unwrap();
+    (0..300).for_each(|id| writer.write_row(vec![Value::Int(id), Value::String(format!("person {id}"))]).unwrap());
+    writer.finish().unwrap();
+    let more = Append {
+        insert: vec![vec![Value::Int(300), Value::String("late".into())]],
+        delete: Json::parse(r#"{"id": {"lt": 10}}"#),
+        ..Append::default()
+    };
+    jazmin::Appending::open(&path, Some(&first), None).unwrap().apply(&more).unwrap();
+    let before = rows(&path, "", &OpenOptions::key(&first));
+    assert_eq!(before.len(), 291);
+    let bytes = std::fs::read(&path).unwrap();
+
+    // What is refused leaves the file as it was.
+    let refused = |result: Result<u64, Error>| result.unwrap_err().to_string();
+    assert!(matches!(rotate_key(&path, Some(&second), None, Some(&second), None, None), Err(Error::Key(_))));
+    assert!(matches!(rotate_key(&path, None, None, Some(&second), None, None), Err(Error::Key(_))));
+    assert_eq!(
+        refused(rotate_key(&path, Some(&first), None, None, None, None)),
+        "Give the new key or the new password: one of the two"
+    );
+    assert_eq!(
+        refused(rotate_key(&path, Some(&first), None, Some(&second), Some("words"), None)),
+        "Give the new key or the new password: one of the two"
+    );
+    let access = jazmin::generate_access_key(&second).unwrap();
+    assert_eq!(
+        refused(rotate_key(&path, Some(&first), None, Some(&access), None, None)),
+        "The new key must be a file's key (jzk1-...)"
+    );
+    assert!(rotate_key(&path, Some(&first), None, None, Some("words"), Some(10)).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(folder.names(), ["people.jzm"]);
+
+    // Another key.
+    let size = rotate_key(&path, Some(&first), None, Some(&second), None, None).unwrap();
+    assert_eq!(size, std::fs::metadata(&path).unwrap().len());
+    assert!(matches!(open_with(&path, &first, None), Err(Error::Key(_))));
+    assert_eq!(rows(&path, "", &OpenOptions::key(&second)), before);
+    let after = std::fs::read(&path).unwrap();
+    assert_ne!(after[8..24], bytes[8..24], "a new id");
+    assert_ne!(after[24..56], bytes[24..56], "a new salt");
+    // Nothing of the versions before is left under the old key: the file is one version.
+    assert!(after.len() < bytes.len());
+
+    // A password, with its rounds, and from a password back to a key.
+    rotate_key(&path, Some(&second), None, None, Some("correct horse"), Some(1000)).unwrap();
+    assert!(matches!(open_with(&path, &second, None), Err(Error::Key(_))));
+    let rounds = std::fs::read(&path).unwrap()[56..60].try_into().map(u32::from_le_bytes).unwrap();
+    assert_eq!(rounds, 1000, "the rounds the new password is made into a key with");
+    assert_eq!(rows(&path, "", &OpenOptions::password("correct horse")), before);
+    assert!(matches!(rotate_key(&path, None, Some("wrong"), Some(&first), None, None), Err(Error::Key(_))));
+    rotate_key(&path, None, Some("correct horse"), Some(&first), None, None).unwrap();
+    assert!(Reader::open_path_with(&path, &OpenOptions::password("correct horse")).is_err());
+    assert_eq!(rows(&path, "", &OpenOptions::key(&first)), before);
+    assert_eq!(folder.names(), ["people.jzm"]);
+
+    // A file with no key has none to change, and a shared file has an owner key.
+    let plain = folder.copy("js-plain.jzm");
+    assert_eq!(
+        refused(rotate_key(&plain, None, None, Some(&second), None, None)),
+        "The file is not encrypted: it has no key to change"
+    );
+    let shared_file = folder.0.join("wards.jzm");
+    wards(&shared_file, Vec::new());
+    assert_eq!(
+        refused(rotate_key(&shared_file, Some(&test_key("key")), None, Some(&second), None, None)),
+        "A file shared with access keys has an owner key: rotate_owner_key gives it a new one"
+    );
+}
+
+/// A shared file gets a new owner key, and with it a new access key for every grant, since an access key says whose
+/// it is: each grant keeps its rows, columns, label and time, an online one with a new unlock token. The old keys
+/// and tokens open nothing of the new version, and a grant whose time has passed is left out.
+#[test]
+fn a_shared_file_gets_a_new_owner_key_and_new_access_keys() {
+    let folder = Folder::new();
+    let path = folder.0.join("wards.jzm");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let day = 86_400_000;
+    let token = jazmin::generate_unlock_token().unwrap();
+    let bob = Grant {
+        key: test_key("bob"),
+        rows: named(&["A"]),
+        columns: named(&["*"]),
+        label: Some("Bob".into()),
+        expires: Some(now + day),
+        unlock_token: Some(token.clone()),
+        ..Grant::default()
+    };
+    let erin = Grant {
+        key: test_key("erin"),
+        expires: Some(now + 1200),
+        ..Grant::default()
+    };
+    let sally = Grant {
+        key: test_key("sally"),
+        rows: named(&["B", "C"]),
+        ..Grant::default()
+    };
+    wards(&path, vec![bob, erin, sally]);
+    let owner = test_key("key");
+    let bytes = std::fs::read(&path).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1300));
+
+    // What is refused leaves the file as it was.
+    let refused = |result: Result<RotatedOwner, Error>| result.err().unwrap().to_string();
+    assert!(matches!(rotate_owner_key(&path, &test_key("sally"), None), Err(Error::Key(_))));
+    assert!(matches!(rotate_owner_key(&path, &jazmin::generate_key().unwrap(), None), Err(Error::Key(_))));
+    assert_eq!(
+        refused(rotate_owner_key(&path, &owner, Some(&test_key("sally")))),
+        "The new key must be an owner key (jzk1-...)"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+    let new_owner = jazmin::generate_key().unwrap();
+    let done = rotate_owner_key(&path, &owner, Some(&new_owner)).unwrap();
+    assert_eq!(done.owner_key, new_owner);
+    let said: Vec<_> = done
+        .access_keys
+        .iter()
+        .map(|key| (key.label.as_deref(), key.online, key.expires, key.unlock_token.is_some()))
+        .collect();
+    assert_eq!(said, [(Some("Bob"), true, Some(now + day), true), (None, false, None, false)]);
+    let (new_bob, new_sally) = (&done.access_keys[0], &done.access_keys[1]);
+    assert!(new_bob.previous.len() == 16 && new_bob.previous != new_sally.previous);
+    assert!(new_bob.key.starts_with("jza1-") && new_bob.key != test_key("bob"));
+    let new_token = new_bob.unlock_token.clone().unwrap();
+    assert_ne!(new_token, token);
+
+    // The old keys and the old token open nothing.
+    assert!(matches!(open_with(&path, &owner, None), Err(Error::Key(_))));
+    assert!(open_as(&path, "bob", Some(&token)).is_err());
+    assert!(open_as(&path, "sally", None).is_err());
+    assert!(open_as(&path, "erin", None).is_err());
+    assert!(open_with(&path, &new_bob.key, Some(&token)).is_err());
+    assert!(matches!(open_with(&path, &new_bob.key, None), Err(Error::UnlockRequired(_))));
+    // The new ones open what the old ones did.
+    assert_eq!(ids_with(&path, &new_owner, None), [1, 2, 3]);
+    assert_eq!(ids_with(&path, &new_bob.key, Some(&new_token)), [1]);
+    assert_eq!(view(&open_with(&path, &new_bob.key, Some(&new_token)).unwrap())[0].1, ["id", "ward"]);
+    assert_eq!(ids_with(&path, &new_sally.key, None), [2, 3]);
+    assert_eq!(view(&open_with(&path, &new_sally.key, None).unwrap())[0].1, ["id", "ward", "note"]);
+    let later = OpenOptions {
+        access_state: AccessState::Off,
+        unlock_token: Some(new_token.clone()),
+        now: Some(now + 2 * day),
+        ..OpenOptions::key(&new_bob.key)
+    };
+    assert!(matches!(Reader::open_path_with(&path, &later), Err(Error::AccessExpired(_))));
+    // The new owner goes on as owner: the new keys are its own.
+    grant_access(
+        &path,
+        &new_owner,
+        &new_sally.key,
+        &GrantChange {
+            rows: Some(named(&["C"])),
+            ..GrantChange::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(ids_with(&path, &new_sally.key, None), [3]);
+    // With no new key given, one is made.
+    let again = rotate_owner_key(&path, &new_owner, None).unwrap();
+    assert!(again.owner_key.starts_with("jzk1-") && again.owner_key != new_owner);
+    assert_eq!(ids_with(&path, &again.owner_key, None), [1, 2, 3]);
+    assert_eq!(again.access_keys.len(), 2);
+    assert!(!format!("{again:?}").contains("jz"), "keys are not printed");
+    assert_eq!(folder.names(), ["wards.jzm"]);
+
+    // A file that is not shared has no owner key.
+    let plain = folder.copy("js-plain.jzm");
+    assert!(rotate_owner_key(&plain, &owner, None).is_err());
+    let own = folder.0.join("own.jzm");
+    let options = WriteOptions {
+        key: Some(owner.clone()),
+        ..WriteOptions::default()
+    };
+    std::fs::write(
+        &own,
+        Writer::new(Vec::new(), vec![column("id", Type::Int)], &options).unwrap().finish().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        refused(rotate_owner_key(&own, &owner, None)),
+        "The file is not shared with access keys: rotate_key changes its key"
+    );
+}
+
+/// What a key service asks of a file with the owner key (spec 7.7): the unlock tokens of its online keys, one of
+/// them for a key that may still have it, and the access key an id names.
+#[test]
+fn the_owner_lists_and_issues_the_unlock_tokens_of_online_keys() {
+    let folder = Folder::new();
+    let path = folder.0.join("wards.jzm");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let until = now + 86_400_000;
+    let (bobs, erins) = (jazmin::generate_unlock_token().unwrap(), jazmin::generate_unlock_token().unwrap());
+    let bob = Grant {
+        key: test_key("bob"),
+        rows: named(&["A"]),
+        label: Some("Bob".into()),
+        expires: Some(until),
+        unlock_token: Some(bobs.clone()),
+        ..Grant::default()
+    };
+    let sally = Grant {
+        key: test_key("sally"),
+        label: Some("Sally".into()),
+        ..Grant::default()
+    };
+    let erin = Grant {
+        key: test_key("erin"),
+        unlock_token: Some(erins.clone()),
+        ..Grant::default()
+    };
+    wards(&path, vec![bob, sally, erin]);
+    let owner = test_key("key");
+    let bytes = std::fs::read(&path).unwrap();
+
+    // The online keys, in the file's order of grants; an offline key has no token.
+    let listed = jazmin::list_unlock_tokens(&path, &owner).unwrap();
+    let said: Vec<_> = listed.iter().map(|one| (one.label.as_deref(), one.expires, one.token.as_str())).collect();
+    assert_eq!(said, [(Some("Bob"), Some(until), bobs.as_str()), (None, None, erins.as_str())]);
+    let (bob_id, erin_id) = (listed[0].key_id.clone(), listed[1].key_id.clone());
+    assert!(bob_id.len() == 16 && bob_id != erin_id && bob_id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert!(!format!("{listed:?}").contains("jzu1-"), "tokens are not printed");
+
+    // One token: by the key or by its id, until the time the grant ends.
+    assert_eq!(jazmin::issue_unlock_token(&path, &owner, &test_key("bob"), None).unwrap(), bobs);
+    assert_eq!(jazmin::issue_unlock_token(&path, &owner, &bob_id, None).unwrap(), bobs);
+    assert_eq!(jazmin::issue_unlock_token(&path, &owner, &bob_id, Some(until)).unwrap(), bobs);
+    assert_eq!(jazmin::issue_unlock_token(&path, &owner, &erin_id, Some(until * 2)).unwrap(), erins);
+    match jazmin::issue_unlock_token(&path, &owner, &bob_id, Some(until + 1)) {
+        Err(Error::AccessExpired(message)) => assert!(message.starts_with(&format!("Access for key {bob_id} expired at 20")), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    let refused = |result: Result<String, Error>| match result {
+        Err(Error::Validation(message)) => message,
+        other => panic!("{other:?}"),
+    };
+    let sally_id = jazmin::access_key_id(&test_key("sally")).unwrap();
+    assert_eq!(
+        refused(jazmin::issue_unlock_token(&path, &owner, &test_key("sally"), None)),
+        format!("Key {sally_id} is an offline grant - it needs no unlock token")
+    );
+    let stranger = jazmin::generate_access_key(&owner).unwrap();
+    let stranger_id = jazmin::access_key_id(&stranger).unwrap();
+    assert_eq!(
+        refused(jazmin::issue_unlock_token(&path, &owner, &stranger, None)),
+        format!("Key {stranger_id} has no grant in this file")
+    );
+    assert_eq!(
+        refused(jazmin::issue_unlock_token(&path, &owner, "00000000000000ff", None)),
+        "Key 00000000000000ff has no grant in this file"
+    );
+    assert_eq!(
+        refused(jazmin::issue_unlock_token(&path, &owner, &owner, None)),
+        "Give an access key (jza1-...) or its id"
+    );
+    assert!(matches!(jazmin::issue_unlock_token(&path, &owner, "bob", None), Err(Error::Key(_))));
+    // An id is 16 digits: fewer are taken for a key, which they are not.
+    assert!(matches!(jazmin::issue_unlock_token(&path, &owner, &bob_id[..15], None), Err(Error::Key(_))));
+    assert!(matches!(jazmin::access_key_of(&path, &owner, ""), Err(Error::Key(_))));
+
+    // The key an id names.
+    assert_eq!(jazmin::access_key_id(&test_key("bob")).unwrap(), bob_id);
+    assert_eq!(jazmin::access_key_of(&path, &owner, &bob_id).unwrap(), test_key("bob"));
+    assert_eq!(jazmin::access_key_of(&path, &owner, &test_key("sally")).unwrap(), test_key("sally"));
+    assert_eq!(
+        refused(jazmin::access_key_of(&path, &owner, &stranger)),
+        format!("Key {stranger_id} has no grant in this file")
+    );
+    assert!(matches!(jazmin::access_key_id(&owner), Err(Error::Validation(_))));
+
+    // Only the owner key: another key is refused, an access key and a file that is not shared have no such list.
+    let tokens = "Unlock tokens exist only for access-controlled files, and need the owner key";
+    let keys = "Access keys are listed only in access-controlled files, and only for the owner key";
+    assert!(matches!(
+        jazmin::list_unlock_tokens(&path, &jazmin::generate_key().unwrap()),
+        Err(Error::Key(_))
+    ));
+    assert_eq!(refused(jazmin::list_unlock_tokens(&path, &test_key("sally")).map(|_| String::new())), tokens);
+    assert_eq!(refused(jazmin::issue_unlock_token(&path, &test_key("sally"), &bob_id, None)), tokens);
+    assert_eq!(refused(jazmin::access_key_of(&path, &test_key("sally"), &bob_id)), keys);
+    let own = folder.0.join("own.jzm");
+    let options = WriteOptions {
+        key: Some(owner.clone()),
+        ..WriteOptions::default()
+    };
+    std::fs::write(
+        &own,
+        Writer::new(Vec::new(), vec![column("id", Type::Int)], &options).unwrap().finish().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(refused(jazmin::list_unlock_tokens(&own, &owner).map(|_| String::new())), tokens);
+    assert_eq!(refused(jazmin::access_key_of(&own, &owner, &bob_id)), keys);
+    // Asking changes nothing, and leaves no file beside it.
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(folder.names(), ["own.jzm", "wards.jzm"]);
+
+    // The tokens are the same after an update, and new after the owner key is changed: what is listed is what opens.
+    grant_access(
+        &path,
+        &owner,
+        &test_key("sally"),
+        &GrantChange {
+            rows: Some(named(&["B"])),
+            ..GrantChange::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(jazmin::issue_unlock_token(&path, &owner, &bob_id, None).unwrap(), bobs);
+    let rotated = rotate_owner_key(&path, &owner, None).unwrap();
+    let listed = jazmin::list_unlock_tokens(&path, &rotated.owner_key).unwrap();
+    let new_bob = &rotated.access_keys[0];
+    assert_eq!(listed[0].token, new_bob.unlock_token.clone().unwrap());
+    assert_eq!(listed[0].key_id, jazmin::access_key_id(&new_bob.key).unwrap());
+    assert_eq!(ids_with(&path, &new_bob.key, Some(&listed[0].token)), [1]);
+}
+
+/// The unlock tokens of a file's online locks (spec 6.8.1), for the owner key.
+#[test]
+fn the_owner_lists_and_issues_the_unlock_tokens_of_online_locks() {
+    let folder = Folder::new();
+    let path = folder.0.join("locked.jzm");
+    let (vault, both) = (jazmin::generate_file_unlock_token().unwrap(), jazmin::generate_file_unlock_token().unwrap());
+    let locks = vec![
+        FileLock {
+            unlock_token: Some(vault.clone()),
+            ..FileLock::new("vault")
+        },
+        FileLock {
+            password: Some("open the cards".into()),
+            iterations: 1000,
+            ..FileLock::new("cards")
+        },
+        FileLock {
+            password: Some("open both".into()),
+            iterations: 1000,
+            unlock_token: Some(both.clone()),
+            key_service: Some("https://keys.example/locks".into()),
+            ..FileLock::new("both")
+        },
+    ];
+    let options = WriteOptions {
+        key: Some(test_key("key")),
+        locks,
+        access: Some(Access {
+            grants: vec![Grant {
+                key: test_key("bob"),
+                ..Grant::default()
+            }],
+            ..Access::default()
+        }),
+        ..WriteOptions::default()
+    };
+    std::fs::write(
+        &path,
+        Writer::new(Vec::new(), vec![column("id", Type::Int)], &options).unwrap().finish().unwrap(),
+    )
+    .unwrap();
+    let owner = test_key("key");
+
+    // Those a token opens, by id.
+    let listed = jazmin::list_file_unlock_tokens(&path, &owner).unwrap();
+    let said: Vec<_> = listed
+        .iter()
+        .map(|one| (one.lock_id.as_str(), one.kind, one.key_service.as_deref(), one.token.as_str()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("both", LockKind::Both, Some("https://keys.example/locks"), both.as_str()),
+            ("vault", LockKind::Online, None, vault.as_str())
+        ]
+    );
+    assert!(!format!("{listed:?}").contains("jzf1-"), "tokens are not printed");
+    assert_eq!(jazmin::issue_file_unlock_token(&path, &owner, "vault").unwrap(), vault);
+    assert_eq!(jazmin::issue_file_unlock_token(&path, &owner, "both").unwrap(), both);
+    let refused = |result: Result<String, Error>| match result {
+        Err(Error::Validation(message)) => message,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        refused(jazmin::issue_file_unlock_token(&path, &owner, "cards")),
+        "Lock 'cards' is a password lock: it has no unlock token"
+    );
+    assert_eq!(refused(jazmin::issue_file_unlock_token(&path, &owner, "none")), "No lock 'none' in this file");
+    let need = "File unlock tokens exist only for access-controlled files, and need the owner key";
+    assert_eq!(refused(jazmin::issue_file_unlock_token(&path, &test_key("bob"), "vault")), need);
+    assert_eq!(refused(jazmin::list_file_unlock_tokens(&path, &test_key("bob")).map(|_| String::new())), need);
+    assert!(matches!(
+        jazmin::list_file_unlock_tokens(&path, &jazmin::generate_key().unwrap()),
+        Err(Error::Key(_))
+    ));
+    // A shared file with no locks has none to list.
+    let plain = folder.0.join("wards.jzm");
+    wards(&plain, Vec::new());
+    assert!(jazmin::list_file_unlock_tokens(&plain, &owner).unwrap().is_empty());
+    assert_eq!(
+        refused(jazmin::issue_file_unlock_token(&plain, &owner, "vault")),
+        "No lock 'vault' in this file"
+    );
+}
+
+/// What a file says of itself to anyone, with no key: its id and what it uses.
+#[test]
+fn a_file_is_inspected_with_no_key() {
+    let folder = Folder::new();
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let said = |path: &Path| {
+        let info = jazmin::inspect(path).unwrap();
+        assert_eq!(info.file_id, hex(&std::fs::read(path).unwrap()[8..24]));
+        assert_eq!(info.version, "1.0");
+        (info.encrypted, info.password_protected, info.access_controlled, info.appended)
+    };
+    assert_eq!(said(&folder.copy("js-plain.jzm")), (false, false, false, false));
+    let shared = folder.0.join("wards.jzm");
+    wards(&shared, Vec::new());
+    assert_eq!(said(&shared), (true, false, true, false));
+    let more = Append {
+        insert: vec![vec![Value::Int(4), Value::String("A".into()), Value::Null]],
+        key: Some(test_key("key")),
+        ..Append::default()
+    };
+    append(&shared, &more).unwrap();
+    assert_eq!(said(&shared), (true, false, true, true));
+    let worded = folder.0.join("worded.jzm");
+    let options = WriteOptions {
+        password: Some("correct horse".into()),
+        kdf_iterations: 1000,
+        ..WriteOptions::default()
+    };
+    std::fs::write(
+        &worded,
+        Writer::new(Vec::new(), vec![column("id", Type::Int)], &options).unwrap().finish().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(said(&worded), (true, true, false, false));
+
+    let format = |path: &Path| match jazmin::inspect(path) {
+        Err(Error::Format(message)) => message,
+        other => panic!("{other:?}"),
+    };
+    let other = folder.0.join("other.txt");
+    std::fs::write(&other, vec![b'x'; 200]).unwrap();
+    assert_eq!(format(&other), "Not a JAZMIN file (bad magic)");
+    std::fs::write(&other, b"JZM1 and no more").unwrap();
+    assert_eq!(format(&other), "Not a JAZMIN file (bad magic)");
+    let mut draft = vec![0u8; 64];
+    draft[..4].copy_from_slice(b"JZMN");
+    std::fs::write(&other, draft).unwrap();
+    assert_eq!(
+        format(&other),
+        "This file uses a pre-release JAZMIN draft format. Write it again from its source data."
+    );
+    assert!(matches!(jazmin::inspect(folder.0.join("none.jzm")), Err(Error::Io(_))));
 }

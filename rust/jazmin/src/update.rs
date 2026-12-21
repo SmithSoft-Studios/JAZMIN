@@ -190,6 +190,229 @@ pub struct Updated {
     pub deleted: u64,
 }
 
+/// What an update did to each table, by the table's name.
+type Tables = Vec<(String, Updated)>;
+
+/// What [`grant_access`] gives a key: each member that is given takes the place of what the key's grant has, and
+/// what is `None` stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GrantChange {
+    /// The partitions the key reads.
+    pub rows: Option<Granted>,
+    /// The column groups the key reads.
+    pub columns: Option<Granted>,
+    pub label: Option<String>,
+    /// The limit on what the key may send back (spec 7.9.1); an empty one for none.
+    pub edit: Option<EditLimit>,
+}
+
+/// Gives `access_key` access to a file shared with access keys, or changes what it has: an update by the file's
+/// owner (see [`update`]), with the grant [`Updating::grant_for`] makes. A key that has a grant keeps what `change`
+/// does not give: its partitions, column groups, label, the time it expires, that it is an online key and its
+/// unlock token, its file groups and its limit, so that granting a key again never widens it by accident. A key
+/// with no grant, or one whose time has passed, gets every partition and column group unless `change` says. To
+/// put a whole grant in the place of the one a key has, give it to [`Update::grants`].
+pub fn grant_access(path: impl AsRef<Path>, owner_key: &str, access_key: &str, change: &GrantChange) -> Result<Vec<(String, Updated)>> {
+    let opened = Updating::open(path, Some(owner_key), None)?;
+    let grant = opened.grant_for(access_key, change)?;
+    opened.apply(&Update {
+        grants: vec![grant],
+        ..Update::default()
+    })
+}
+
+/// Takes `access_key`'s access to a file away: an update by the file's owner with [`Update::revoke`]. The new
+/// version has secrets of its own, so the key opens nothing of it; copies of the old version stay readable to it.
+pub fn revoke_access(path: impl AsRef<Path>, owner_key: &str, access_key: &str) -> Result<Vec<(String, Updated)>> {
+    let revoke = Update {
+        revoke: vec![access_key.to_owned()],
+        ..Update::default()
+    };
+    Updating::open(path, Some(owner_key), None)?.apply(&revoke)
+}
+
+/// The key the new version is written with, when it is not the file's.
+enum Rekey {
+    /// A file that is not shared: its new key or its new password, and the rounds the password is made into a key with.
+    File {
+        key: Option<String>,
+        password: Option<String>,
+        rounds: Option<u32>,
+    },
+    /// A shared file: its new owner key, with every grant made again for a new access key of it, and the ids of the
+    /// new keys whose limit is the one the old key had.
+    Owner {
+        key: String,
+        grants: Vec<Grant>,
+        limits: HashSet<[u8; 8]>,
+    },
+}
+
+/// Writes the file at `path` again under another key, or a password (spec 11.1): only the new one opens the result.
+/// `key` or `password` is what opens the file now; `new_key` (`jzk1-...`) or `new_password` is what will, one of
+/// the two, a password made into its key in `kdf_iterations` rounds (600,000 when not given). It is an [`update`]
+/// with no changes, so nothing of the file's earlier versions is left under the old key, and the new version has
+/// an id and a salt of its own. Gives the new file's size in bytes. A file with no key has none to change, and a
+/// file shared with access keys has an owner key: see [`rotate_owner_key`]. Copies of the old version stay readable
+/// with the old key.
+pub fn rotate_key(
+    path: impl AsRef<Path>,
+    key: Option<&str>,
+    password: Option<&str>,
+    new_key: Option<&str>,
+    new_password: Option<&str>,
+    kdf_iterations: Option<u32>,
+) -> Result<u64> {
+    match (new_key, new_password) {
+        (Some(_), None) | (None, Some(_)) => {}
+        _ => return Err(invalid("Give the new key or the new password: one of the two")),
+    }
+    if let Some(new_key) = new_key {
+        if !matches!(keys::parse_any_key(new_key)?, AnyKey::Master(_)) {
+            return Err(invalid("The new key must be a file's key (jzk1-...)"));
+        }
+    }
+    let mut opened = Updating::open(path.as_ref(), key, password)?;
+    if opened.directory.is_some() {
+        return Err(invalid("A file shared with access keys has an owner key: rotate_owner_key gives it a new one"));
+    }
+    if !opened.reader.is_encrypted() {
+        return Err(invalid("The file is not encrypted: it has no key to change"));
+    }
+    opened.rekey = Some(Rekey::File {
+        key: new_key.map(str::to_owned),
+        password: new_password.map(str::to_owned),
+        rounds: kdf_iterations,
+    });
+    // The lock is held until the new version's size is read.
+    let (_, _lock) = opened.apply_holding(&Update::default(), &mut |_, _| Ok(()))?;
+    Ok(fs::metadata(path.as_ref())?.len())
+}
+
+/// A new access key, for the one a grant had: what [`rotate_owner_key`] gives of each grant.
+#[derive(Clone)]
+pub struct RotatedAccessKey {
+    /// The id of the key the grant had, as hexadecimal text: what tells whose key this is.
+    pub previous: String,
+    /// The new access key, `jza1-...`, to hand to whoever had the old one.
+    pub key: String,
+    pub label: Option<String>,
+    /// Whether it is an online key: it then opens the file only with `unlock_token`.
+    pub online: bool,
+    /// When the grant ends, in milliseconds since 1970, as it did before.
+    pub expires: Option<i64>,
+    /// The new unlock token of an online key, `jzu1-...`: the old one opens nothing of the new version.
+    pub unlock_token: Option<String>,
+}
+
+/// What [`rotate_owner_key`] did: the new owner key, and a new access key for each grant, in the file's order of
+/// grants.
+#[derive(Clone)]
+pub struct RotatedOwner {
+    pub owner_key: String,
+    pub access_keys: Vec<RotatedAccessKey>,
+}
+
+impl std::fmt::Debug for RotatedAccessKey {
+    /// Without the keys and the token.
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("RotatedAccessKey")
+            .field("previous", &self.previous)
+            .field("label", &self.label)
+            .field("online", &self.online)
+            .field("expires", &self.expires)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for RotatedOwner {
+    /// Without the keys.
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("RotatedOwner").field("access_keys", &self.access_keys).finish_non_exhaustive()
+    }
+}
+
+/// Gives a file shared with access keys a new owner key, for when the old one may be known to someone else. `key` is
+/// the owner key now, and `new_key` the new one (`jzk1-...`; made when not given). Every access key is replaced
+/// too, since each says which owner it is of (spec 7.6.6): a grant keeps its partitions, column groups, file groups,
+/// label, the time it expires and its limit, under a new access key, and an online grant gets a new unlock token. A
+/// grant whose time has passed is left out. The file is written again with secrets of its own, as [`update`] writes
+/// it, so the old owner key, the old access keys and the old unlock tokens open nothing of it; copies of the old
+/// version stay readable with them. Hand each person their new key: what is given here is the only record of them.
+pub fn rotate_owner_key(path: impl AsRef<Path>, key: &str, new_key: Option<&str>) -> Result<RotatedOwner> {
+    let owner_key = match new_key {
+        Some(new_key) if matches!(keys::parse_any_key(new_key)?, AnyKey::Master(_)) => new_key.to_owned(),
+        Some(_) => return Err(invalid("The new key must be an owner key (jzk1-...)")),
+        None => keys::generate_key()?,
+    };
+    let mut opened = Updating::open(path, Some(key), None)?;
+    let Some(directory) = &opened.directory else {
+        return Err(invalid("The file is not shared with access keys: rotate_key changes its key"));
+    };
+    let limits = opened.reader.has_edit_limits()?;
+    let now = crate::reader::now_ms();
+    let (mut grants, mut carried, mut access_keys) = (Vec::new(), HashSet::new(), Vec::new());
+    for old in directory.get("grants").and_then(Json::as_array).ok_or_else(malformed_grant)? {
+        let old_key = old.get("key").and_then(Json::as_str).ok_or_else(malformed_grant)?;
+        let id = access_key_id(old_key)?.ok_or_else(malformed_grant)?;
+        let kept = kept_grant(old, old_key)?;
+        if kept.expires.is_some_and(|expires| expires <= now) {
+            continue; // as an update leaves it out
+        }
+        let key = keys::generate_access_key(&owner_key)?;
+        // What the key may send back stays as it was (spec 7.9.1): the limit is the file's, not one given anew.
+        let edit = kept_limit(old.get("edit"), limits, &id)?;
+        if edit.is_some() {
+            carried.insert(access_key_id(&key)?.ok_or_else(malformed_grant)?);
+        }
+        // An online grant's share is new too: the tokens given out for the old key open nothing.
+        let unlock_token = match kept.unlock_token {
+            Some(_) => Some(keys::generate_unlock_token()?),
+            None => None,
+        };
+        access_keys.push(RotatedAccessKey {
+            previous: crate::files::hex(&id),
+            key: key.clone(),
+            label: kept.label.clone(),
+            online: unlock_token.is_some(),
+            expires: kept.expires,
+            unlock_token: unlock_token.clone(),
+        });
+        grants.push(Grant {
+            key,
+            unlock_token,
+            edit,
+            ..kept
+        });
+    }
+    opened.rekey = Some(Rekey::Owner {
+        key: owner_key.clone(),
+        grants,
+        limits: carried,
+    });
+    opened.apply(&Update::default())?;
+    Ok(RotatedOwner { owner_key, access_keys })
+}
+
+/// What [`compact`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compacted {
+    /// Each table afterwards, in the file's order of tables, as [`update`] gives them.
+    pub tables: Vec<(String, Updated)>,
+    /// The size of the file before, in bytes, and after: read while the file is held, so that they are of the
+    /// version that was read and of the one written, whatever other writers are waiting to do.
+    pub bytes_before: u64,
+    pub bytes_after: u64,
+}
+
+/// Writes the file at `path` again in full (spec 11.1): the rows that appends deleted or replaced are left out, the
+/// versions before the last are gone, and each index is one piece again. It is [`update`] with no changes, and takes
+/// what an update takes (its key or password; a codec, a level, indexes or a sort order to write it with), with the
+/// size of the file before and after. A file shared with access keys gets new secrets, as with any update.
+pub fn compact(path: impl AsRef<Path>, update: &Update) -> Result<Compacted> {
+    Updating::open(path, update.key.as_deref(), update.password.as_deref())?.compact(update)
+}
+
 /// Updates the file at `path` (spec 11.1) and gives what was done to each table, in the file's order of tables.
 /// The new version is written beside the file and takes its place only when it is complete; if anything fails,
 /// the file is left as it was. Indexes, the sort order, column descriptions and metadata carry over.
@@ -241,6 +464,8 @@ pub struct Updating {
     key: Option<String>,
     password: Option<String>,
     on_progress: Option<OnProgress>,
+    /// The new version's key, when it is to be another.
+    rekey: Option<Rekey>,
     /// `None`: the caller holds it.
     lock: Option<WriterLock>,
 }
@@ -276,6 +501,7 @@ impl Updating {
             key: key.map(str::to_owned),
             password: password.map(str::to_owned),
             on_progress: None,
+            rekey: None,
             lock,
         })
     }
@@ -303,6 +529,41 @@ impl Updating {
         &self.tables
     }
 
+    /// The grant `access_key` has after [`grant_access`] with `change`: the one the file's owner directory lists for
+    /// it, with what `change` gives in its place; or, for a key with no grant or one whose time has passed, every
+    /// partition and column group but for what `change` gives. Its `edit` is `change`'s: with none, an update keeps
+    /// the limit the key has. The file must be one shared with access keys, opened with its owner key.
+    pub fn grant_for(&self, access_key: &str, change: &GrantChange) -> Result<Grant> {
+        let directory = self
+            .directory
+            .as_ref()
+            .ok_or_else(|| invalid("grants and revoke apply only to files shared with access keys"))?;
+        let id = access_key_id(access_key)?.ok_or_else(|| invalid("grant_access takes an access key (jza1-...)"))?;
+        let mut held = None;
+        for grant in directory.get("grants").and_then(Json::as_array).ok_or_else(malformed_grant)? {
+            let key = grant.get("key").and_then(Json::as_str).ok_or_else(malformed_grant)?;
+            if access_key_id(key)? == Some(id) {
+                held = Some(kept_grant(grant, access_key)?);
+            }
+        }
+        let now = crate::reader::now_ms();
+        let mut grant = held.filter(|held| held.expires.is_none_or(|expires| expires > now)).unwrap_or_else(|| Grant {
+            key: access_key.to_owned(),
+            ..Grant::default()
+        });
+        if let Some(rows) = &change.rows {
+            grant.rows = rows.clone();
+        }
+        if let Some(columns) = &change.columns {
+            grant.columns = columns.clone();
+        }
+        if let Some(label) = &change.label {
+            grant.label = Some(label.clone());
+        }
+        grant.edit = change.edit.clone();
+        Ok(grant)
+    }
+
     /// Makes the changes and puts the new version in the file's place, as [`update`] does. It is written with the
     /// key or the password the file was opened with: `update.key` and `update.password` are not read here.
     pub fn apply(self, update: &Update) -> Result<Vec<(String, Updated)>> {
@@ -311,6 +572,29 @@ impl Updating {
 
     /// As [`Updating::apply`], with the rows of the tables it adds, as [`update_with`] takes them.
     pub fn apply_with(self, update: &Update, rows: &mut RowsOf) -> Result<Vec<(String, Updated)>> {
+        Ok(self.apply_holding(update, rows)?.0)
+    }
+
+    /// As [`Updating::apply`], with the size of the file before and after, as [`compact`] gives them.
+    pub fn compact(self, update: &Update) -> Result<Compacted> {
+        self.compact_with(update, &mut |_, _| Ok(()))
+    }
+
+    /// As [`Updating::compact`], with the rows of the tables it adds, as [`update_with`] takes them.
+    pub fn compact_with(self, update: &Update, rows: &mut RowsOf) -> Result<Compacted> {
+        let path = self.path.clone();
+        let bytes_before = fs::metadata(&path)?.len();
+        // The lock is held until the new version's size is read.
+        let (tables, _lock) = self.apply_holding(update, rows)?;
+        Ok(Compacted {
+            tables,
+            bytes_before,
+            bytes_after: fs::metadata(&path)?.len(),
+        })
+    }
+
+    /// Makes the changes, and gives the lock back with the result: the caller holds it for as long as it needs.
+    fn apply_holding(self, update: &Update, rows: &mut RowsOf) -> Result<(Tables, Option<WriterLock>)> {
         let Updating {
             path,
             reader,
@@ -319,9 +603,16 @@ impl Updating {
             key,
             password,
             on_progress,
+            rekey,
             // Held until the new version is in the file's place.
-            lock: _lock,
+            lock,
         } = self;
+        // The key the new version is written with, and for a new owner key the grants made again for its access keys.
+        let (key, password, rounds, regranted) = match rekey {
+            None => (key, password, None, None),
+            Some(Rekey::File { key, password, rounds }) => (key, password, rounds, None),
+            Some(Rekey::Owner { key, grants, limits }) => (Some(key), None, None, Some((grants, limits))),
+        };
         let path = path.as_path();
         let names: Vec<String> = tables.iter().map(|table| table.name().to_owned()).collect();
         let mut kept = reader.kept_files(directory.as_ref())?;
@@ -347,6 +638,7 @@ impl Updating {
             None => (Vec::new(), Vec::new()),
         };
         let grants = match &directory {
+            Some(_) if regranted.is_some() => regranted,
             Some(directory) => Some(grants_after(directory, reader.has_edit_limits()?, update)?),
             None if update.grants.is_empty() && update.revoke.is_empty() => None,
             None => return Err(invalid("grants and revoke apply only to files shared with access keys")),
@@ -364,7 +656,7 @@ impl Updating {
         };
         remove_locks(&mut carried, update)?;
         let document = Document { settings, package };
-        apply(
+        let done = apply(
             path,
             reader,
             tables,
@@ -376,10 +668,12 @@ impl Updating {
             kept,
             key,
             password,
+            rounds,
             update,
             rows,
             on_progress,
-        )
+        )?;
+        Ok((done, lock))
     }
 }
 
@@ -404,6 +698,7 @@ fn apply(
     kept: KeptFiles,
     key: Option<String>,
     password: Option<String>,
+    rounds: Option<u32>,
     update: &Update,
     rows: &mut RowsOf,
     on_progress: Option<OnProgress>,
@@ -458,7 +753,7 @@ fn apply(
         metadata: merged_metadata(reader.metadata(), update.metadata.as_ref())?,
         key,
         password,
-        kdf_iterations: reader.password_iterations().unwrap_or(600_000),
+        kdf_iterations: rounds.or(reader.password_iterations()).unwrap_or(600_000),
         compact_indexes: update.compact_indexes.unwrap_or_else(|| reader.has_compact_indexes()),
         access: grants.map(|grants| Access { grants, ..Access::default() }),
         ..WriteOptions::default()

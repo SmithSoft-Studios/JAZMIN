@@ -10,6 +10,7 @@
 #![allow(non_camel_case_types, clippy::missing_safety_doc)]
 
 mod appending;
+mod changing;
 mod create;
 mod describe;
 mod names;
@@ -1031,6 +1032,86 @@ pub unsafe extern "C" fn jazmin_writer_free(writer: *mut jazmin_writer) {
     if !writer.is_null() {
         // SAFETY: a writer the library gave, made by Box::into_raw, and not freed before.
         drop(unsafe { Box::from_raw(writer) });
+    }
+}
+
+/// A change file (spec 7.9): what the holder of this reader's key wants changed in the file, for its owner to apply
+/// with jazmin_apply_changes. The file's document must let rows change (its "package" has "edit", which names the
+/// table, its key columns, the columns that may change, and whether rows may be added and deleted).
+///
+/// changes_json: {"update": [{"id": 7, "status": "closed"}], "add": [{"id": 9, "status": "new"}], "delete": [{"id":
+/// 3}]}, each optional: a row to update has its key and the columns that change, a row to add its key and the columns
+/// it sets, a row to delete its key alone. Values are as filters have them: a decimal as text, an int as a number or
+/// as text, a datetime as ISO 8601 text, binary as Base64.
+///
+/// The changes are checked as far as the sender can: what the document and the key's limit allow, that the rows are
+/// there (or, to add, are not), and the values' types. The values the sender saw are taken from the reader.
+///
+/// key or password: for a file with a key or a password, the one it was opened with, which the change file is sealed
+/// with; both NULL for a file with neither. A file shared with access keys takes both NULL too: its reader was opened
+/// with the sender's access key, and the change file is sealed with that key's submission key.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_write_changes(
+    reader: *const jazmin_reader,
+    changes_json: *const c_char,
+    key: *const c_char,
+    password: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let file = &open(reader)?.reader;
+            let changes = changing::changes(file, text("changes_json", changes_json)?)?;
+            let made = jazmin::write_changes(file, &changes, text_or_none("key", key)?, text_or_none("password", password)?)?;
+            give(buffer(made));
+            Ok(())
+        })
+    }
+}
+
+/// Applies a change file (its len bytes at change) to the file at path, as the file's document allows changes now.
+/// key or password is the file's, or both NULL; a file shared with access keys takes its owner key, and the sender is
+/// the grant whose submission key opens the change file.
+///
+/// Gives, as JSON text: {"sender": the sender's access key id, or null in a file that is not shared, "fileChanged":
+/// whether the change file was made on another version of the file, "updated", "added", "deleted": rows, "conflicts":
+/// [{"op", "key": {"id": 7}, "kind": "changed", "exists" or "missing", "columns": [{"name", "before", "wanted",
+/// "now"}]}], "refused": [{"op", "key", "reason"}]}. A conflict is a change that was held, not applied: the row
+/// changed since the sender's copy ("columns" says where, with values as an export to JSON gives them), an added
+/// row's key is there already, or the row is gone. A refused change is one the document or the sender's grant does
+/// not allow. The other changes are written.
+///
+/// options_json, or NULL: {"overwrite": true to apply the held changes too, "dryRun": true to work out what would be
+/// done and write nothing, "keyId": the sender's access key id when it is known (16 hexadecimal digits), "receivedAt":
+/// when the change file arrived, in milliseconds since 1970 (now when not given)}.
+///
+/// One writer at a time: the file's lock is held while the changes are applied, as for jazmin_append. A dry run takes
+/// no lock.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_apply_changes(
+    path: *const c_char,
+    change: *const u8,
+    len: usize,
+    key: *const c_char,
+    password: *const c_char,
+    options_json: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let options = changing::apply_options(
+                text_or_none("key", key)?,
+                text_or_none("password", password)?,
+                text_or_none("options_json", options_json)?,
+            )?;
+            let done = changing::apply(text("path", path)?, bytes_of("change", change, len)?, &options)?;
+            give(buffer(done.into_bytes()));
+            Ok(())
+        })
     }
 }
 

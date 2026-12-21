@@ -6,7 +6,7 @@ import { readJsonObjects } from './formats/json-stream.js';
 import { parseXml, readXmlRows, xmlPieces, xmlRecord } from './formats/xml.js';
 import { JazminReader, fileSource } from './reader.js';
 import { openFileAsync } from './open-retry.js';
-import { maskedView } from './masks.js';
+import { maskedView, selectedColumns } from './masks.js';
 import { verifyPublisher as verifyWith } from './publisher.js';
 import { PREAMBLE_SIZE } from './constants.js';
 import { inferSchema } from './schema.js';
@@ -287,7 +287,7 @@ function exportTo(reader, format, options, write) {
     for (const piece of exporter(view.columns, (function* () { for (const r of rows) yield view.row(r); }()), formatOptions)) write(piece);
     return;
   }
-  const columns = select ? reader.columns.filter((c) => select.includes(c.name)) : reader.columns;
+  const columns = select ? selectedColumns(reader.columns, select) : reader.columns;
   for (const piece of exporter(columns, reader.find(filter, { select, limit, offset, reverse, onProgress, signal }), formatOptions)) write(piece);
 }
 
