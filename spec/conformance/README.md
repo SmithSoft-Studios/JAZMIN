@@ -92,6 +92,15 @@ stored files or of masked columns to open once the file is open, in the order gi
 6.8.1). An error from opening a lock is the case's result, as an error from opening the file is. What the case
 does is done after the locks are opened: a masked column that was unlocked is one of the table's columns.
 
+**CSV.** [csv.json](csv.json) is apart from the cases too (spec 10.2). `reads`: CSV texts, each read with a
+delimiter, with or without type inference, or with the columns given; an entry gives the columns, the number of rows
+and those rows written as CSV again (`written`, which says what each value was read as), or it is refused
+(`error`, the JavaScript library's message). `writes`: files of `spec/fixtures`, the rows a filter, `select`,
+`limit`, `offset` and `reverse` choose, and the CSV text they make. Every implementation that reads or writes CSV
+must give the same columns, rows and text and refuse the same entries. The JavaScript library writes the file
+(`node js/scripts/make-csv-vectors.mjs`) and its tests fail when it no longer answers so; the .NET library, the Rust
+core and the Python package each run it.
+
 **The check of an export shape.** [shape-check.json](shape-check.json) is apart from the cases: it needs no file.
 It gives two tables' columns and 72 export shapes (spec 10.4) as JSON text, each read from the table named in
 `reads`. A shape is accepted (`ok`), or refused with the place of its first mistake (`at`; an empty string is the

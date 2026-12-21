@@ -621,6 +621,60 @@ document of 200,000 rows with a sorted index on its key, 1,000 rows updated, 100
 file is made in 60 to 63 ms and applied in 86 to 97 ms (one first run took 571 ms), with 19.7 to 20.0 MB of memory.
 From Rust in the same session: made in 31 to 33 ms, applied in 73 to 102 ms.
 
+### CSV
+
+CSV out and in (spec 10.2), with the same rules and the same text as the JavaScript and .NET libraries: all of them
+run one set of vectors, [spec/conformance/csv.json](../spec/conformance/csv.json). Not yet in a release.
+
+```python
+with jazmin.open("customers.jzm") as reader:
+    text = reader.to_csv()                                         # every row, as text
+    rows = reader.to_csv("za.csv", filter={"country": "ZA"}, select=["id", "name"], limit=1000)   # to a file
+    reader.to_csv("customers.tsv", delimiter="\t", newline="\n")
+
+jazmin.from_csv("id,name\n1,Thandi\n2,\n", "people.jzm")           # text, or bytes of UTF-8: gives the row count
+jazmin.import_csv_file("transactions.csv", "transactions.jzm", indexes=[("account", "sorted")])
+jazmin.import_csv_file("za.csv", "za.jzm", columns=[{"name": "id", "type": "int"}, {"name": "name", "type": "string"}])
+```
+
+- `to_csv` writes a header of the columns' names and a record for each row that `filter`, `select`, `offset`,
+  `limit` and `reverse` choose (as `find`). A null is an empty field and the empty text is `""`; a field is in
+  quotes when it has a quote, a line end, the delimiter or white space at an end. A datetime is ISO 8601 in UTC,
+  binary is Base64, a `json`, list or object value is JSON text, and a float that is no number is `NaN`,
+  `Infinity` or `-Infinity`. `delimiter` is one character; `newline` is CRLF unless given. With a path the CSV is
+  written to that file as UTF-8, a block at a time, and the number of rows is given; a request that is refused
+  (a column the table has not, say) makes no file and leaves the one that was there. A masked column is written as the file stores it.
+- `from_csv` and `import_csv_file` take the first record as the names of the columns (one left out is `column1`,
+  `column2` and so on). An unquoted empty field is null. A record may have fewer fields than the header, not more.
+  Line ends are LF, CRLF or CR, and a byte order mark is passed over.
+- Without `columns`, they are worked out from every record: an int, a float or a bool only when every value in
+  the column is one (whole numbers among other numbers make a float), and text otherwise; nullable when a record
+  has no value there. `infer_types=False` makes every column text, which keeps codes such as `0042`. The CSV is
+  read twice: once for the columns, once for the rows.
+- With `columns` (as `Reader.columns` gives them), the header's names are found among them in any order, a column
+  the header leaves out is null, and each value is read as its column's type: a datetime as ISO 8601 with `Z` or
+  an offset, binary as Base64, json as JSON text. So a file goes to CSV and back with every value. A value that is
+  not of its type is a `JazminValidationError` with its line and column (`CSV line 3, column 'id': not a whole
+  number that an int holds`); the JavaScript and .NET libraries convert what they can there. List and object
+  columns are not read from CSV.
+- Every other keyword is the `Writer`'s: `metadata`, `indexes`, `sorted_by`, `key`, `password`, `access`,
+  `chunk_rows` and the rest. CSV that is refused leaves no file.
+
+Measured (in Docker on one machine, a new process each, three runs): a CSV file of 1,000,000 rows of five columns
+(an int, quoted text, a float, a bool and a date kept as text), 70,000,033 bytes. The peak is the process's own.
+
+| What | Time | Peak memory |
+|---|---|---|
+| `import_csv_file` (the columns worked out: read twice) | 798 to 803 ms | 19 MB |
+| `to_csv(path)` | 422 to 438 ms | 19 MB |
+| `from_csv(bytes)`, the 70 MB of CSV held by the caller (one run) | 817 ms | 85 MB |
+| For comparison: rows as dicts into Python's `csv` module (one run) | 951 ms | 20 MB |
+| The JavaScript library's `importCSVFile`, Node 24 | 1,574 to 1,626 ms | 326 to 375 MB |
+| The JavaScript library's `exportFile(reader, 'csv', path)` | 567 to 604 ms | 177 to 180 MB |
+
+The CSV that comes out is byte for byte the CSV that went in, from both libraries. The core reads and writes it a
+block at a time, and no Python value is made of a cell.
+
 ### Publisher signatures
 
 `jazmin.verify_publisher` checks a file's publisher signature (spec 6.9.8), as the JavaScript and .NET libraries'

@@ -7,6 +7,21 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### New
+- **CSV in and out, in the Rust core and the Python package** (spec 10.2; Python was the one library without it).
+  `reader.to_csv()` gives the rows a filter, `select`, `offset`, `limit` and `reverse` choose as CSV text, or
+  writes them to a file (`reader.to_csv("people.csv")`); `jazmin.from_csv(text, file)` and
+  `jazmin.import_csv_file(path, file)` make a file from CSV, with the columns worked out from the data (or given,
+  with `columns=`), any writer option (`key=`, `indexes=`, `sorted_by=`, `access=` and the rest) and a
+  `delimiter`. The CSV is read and written a block at a time by the core, and no Python value is made of a cell:
+  1,000,000 rows (70 MB of CSV) are imported in 798 to 803 ms and exported in 422 to 438 ms, with 19 MB of memory
+  either way. On the same file the JavaScript library takes 1,574 to 1,626 ms and 326 to 375 MB to import, and 567
+  to 604 ms and 177 to 180 MB to export. Rust: `jazmin::csv_columns`, `CsvRows`, `write_csv`.
+- **Shared vectors for CSV** ([spec/conformance/csv.json](spec/conformance/csv.json)): 31 CSV texts with the
+  columns and rows they give, or their refusal, and 7 exports of the fixtures. The JavaScript and .NET libraries,
+  the Rust core and the Python package each run them. The spec (10.2) now says in full what they pin: line ends,
+  the byte order mark, a quote inside an unquoted field, a header name left out, records shorter and longer than
+  the header, how types are worked out, and when a field is quoted. Two differences in the .NET library showed and
+  are recorded, not changed (TASKS H-69, H-70).
 - **Change files can be made and applied from C** (TASKS L-1, issue #337; design step 2, last part):
   `jazmin_write_changes` makes a change file of the rows that the holder of a key wants updated, added and deleted,
   and `jazmin_apply_changes` applies one for the file's owner, with `overwrite`, `dryRun`, `keyId` and

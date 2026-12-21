@@ -1820,6 +1820,9 @@ information through size changes (see RFC §13). For such cases, use
 | Stream to file | `exportFile(reader, 'json' \| 'csv' \| 'xml', path, options)` | `JsonFormat.Write`, `CsvFormat.Write`, `XmlFormat.Write` |
 | Nested JSON / XML (section 21) | `toJSON(reader, { shape })`, `toXML(reader, { shape })`, `exportFile(..., { shape })` | `JazminShape.Parse(json).ToJson(reader)`, `.ToXml(reader)`, `.WriteJson(reader, stream)` |
 
+Python: `reader.to_csv()`, `jazmin.from_csv` and `jazmin.import_csv_file` (section 27.11), with the same rules
+and the same text: the four implementations run one set of CSV vectors (`spec/conformance/csv.json`).
+
 Conversion rules worth knowing:
 
 - **JSON:** large integers and decimals are written exactly, even beyond
@@ -6734,7 +6737,40 @@ done = jazmin.apply_changes("claims.jzm", change)
   received (`received_at=`, a `datetime` with a time zone; now when not given) at or before it expires.
 - In a sorted table, changes to rows that do not sort at its end write the file again (section 27.8), since version 0.4.0.
 
-### 27.11 Good to know
+### 27.11 CSV
+
+Not yet in a release. CSV out and in, by the rules of section 11 and with the same text as the JavaScript library
+writes:
+
+```python
+with jazmin.open("customers.jzm") as reader:
+    text = reader.to_csv()                                         # every row, as text
+    reader.to_csv("za.csv", filter={"country": "ZA"}, select=["id", "name"], limit=1000)   # to a file: gives the row count
+    reader.to_csv("customers.tsv", delimiter="\t", newline="\n")
+
+jazmin.from_csv("id,name\n1,Thandi\n2,\n", "people.jzm")           # text (or bytes of UTF-8) to a file: gives 2
+jazmin.import_csv_file("transactions.csv", "transactions.jzm",     # a CSV file of any size
+                       indexes=[("account", "sorted")], key=key)
+jazmin.import_csv_file("za.csv", "za.jzm", columns=[{"name": "id", "type": "int"}, {"name": "name", "type": "string"}])
+```
+
+- **Out:** a null is an empty field and the empty text is `""`. A datetime is ISO 8601 in UTC, binary is Base64,
+  and a `json`, list or object value is JSON text. `filter`, `select`, `offset`, `limit` and `reverse` are
+  `find`'s. To a file, the rows are written a block at a time. A masked column is written as the file stores it
+  (its columns each on their own), not as one merged column as JavaScript's export gives by default.
+- **In, columns worked out:** the first record names the columns. A column is an int, a float or a bool only when
+  every value in it is one, and text otherwise; `infer_types=False` makes every column text, which keeps codes
+  such as `0042`. The file is read twice: once for the columns, once for the rows.
+- **In, columns given** (`columns=`, as `Reader.columns` gives them): the header's names are found among them, in
+  any order, and each value is read as its column's type, so a file goes to CSV and back with its decimals, dates
+  and bytes. A value that is not of its type is a `JazminValidationError` naming its line and column. List and
+  object columns are not read from CSV.
+- Every other keyword is the writer's (section 27.7): `metadata`, `indexes`, `sorted_by`, `key`, `password`,
+  `access`, `chunk_rows` and the rest. CSV that is refused leaves no file.
+- No Python value is made of a cell, either way: 1,000,000 rows take under a second and 19 MB
+  ([python/README.md](../python/README.md), "CSV").
+
+### 27.12 Good to know
 
 - **Threads:** one reader can be used from several threads; reading does not hold Python's lock. A writer is for
   one thread at a time.

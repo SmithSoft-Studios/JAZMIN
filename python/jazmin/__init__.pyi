@@ -1,7 +1,7 @@
 import os
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime
-from typing import Any, Callable, Literal, Optional, Protocol, TypedDict, Union, final
+from typing import Any, Callable, Literal, Optional, Protocol, TypedDict, Union, final, overload
 
 __version__: str
 __all__ = [
@@ -115,6 +115,32 @@ class Reader:
     def verify(self) -> dict[str, Any]: ...
     def to_json(self, shape: Union[dict[str, Any], str], *, filter: Optional[_Filter] = None, pretty: bool = False) -> str: ...
     def to_xml(self, shape: Union[dict[str, Any], str], *, filter: Optional[_Filter] = None, root: str = "export") -> str: ...
+    @overload
+    def to_csv(
+        self,
+        path: None = None,
+        *,
+        filter: Optional[_Filter] = None,
+        select: Optional[Sequence[str]] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+        reverse: bool = False,
+        delimiter: str = ",",
+        newline: str = "\r\n",
+    ) -> str: ...
+    @overload
+    def to_csv(
+        self,
+        path: Union[str, "os.PathLike[str]"],
+        *,
+        filter: Optional[_Filter] = None,
+        select: Optional[Sequence[str]] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+        reverse: bool = False,
+        delimiter: str = ",",
+        newline: str = "\r\n",
+    ) -> int: ...
     @property
     def shapes(self) -> list[dict[str, Any]]: ...
     @property
@@ -359,6 +385,30 @@ class _Changes(TypedDict, total=False):
     update: Iterable[dict[str, Any]]
     add: Iterable[dict[str, Any]]
     delete: Iterable[dict[str, Any]]
+
+def from_csv(
+    csv: Union[str, bytes, bytearray, memoryview],
+    file: Union[str, "os.PathLike[str]"],
+    *,
+    columns: Optional[Iterable[_Column]] = None,
+    infer_types: bool = True,
+    delimiter: str = ",",
+    **options: Any,
+) -> int:
+    """Makes the file `file` from CSV text (spec 10.2) and gives the number of rows. Without `columns` they are
+    worked out from every record (`infer_types=False`: every column is text); with `columns` the header's names
+    are found among them and each value is read as its column's type. Every other keyword is the `Writer`'s."""
+
+def import_csv_file(
+    path: Union[str, "os.PathLike[str]"],
+    file: Union[str, "os.PathLike[str]"],
+    *,
+    columns: Optional[Iterable[_Column]] = None,
+    infer_types: bool = True,
+    delimiter: str = ",",
+    **options: Any,
+) -> int:
+    """As `from_csv`, from the CSV file at `path` (UTF-8), read a block at a time: a file of any size."""
 
 def write_changes(
     source: Reader,

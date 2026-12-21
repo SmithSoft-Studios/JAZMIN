@@ -386,3 +386,16 @@ with tempfile.TemporaryDirectory() as folder:
     if signed.exists():  # in a checkout of the repository: a file signed under the test PKI
         result = jazmin.verify_publisher(signed)
         print("   signed-plain.jzm:", result["status"], "- signed, but by no publisher a release trusts yet: no roots are built in")
+
+    print("21. CSV out and in (spec 10.2): read and written by the core, a block at a time")
+    with jazmin.open(claims) as reader:
+        print("   as text:", repr(reader.to_csv(limit=2)))
+        exported = Path(folder) / "claims.csv"
+        print("   to a file:", reader.to_csv(exported), "rows in", exported.stat().st_size, "bytes")
+        columns = reader.columns
+    again = Path(folder) / "claims-again.jzm"
+    print("   and back, with the file's own columns:", jazmin.import_csv_file(exported, again, columns=columns), "rows")
+    worked_out = Path(folder) / "people-from-csv.jzm"
+    jazmin.from_csv("id,name,score,member\n1,Thandi,71.5,true\n2,,64,FALSE\n", worked_out)
+    with jazmin.open(worked_out) as reader:
+        print("   columns worked out from the data:", [(c["name"], c["type"], c["nullable"]) for c in reader.columns])
