@@ -2086,7 +2086,7 @@ pub struct Writer<W: Write> {
     reports: Option<Reports>,
 }
 
-/// How far an update is ([`crate::Updating::on_progress`]).
+/// How far an update is ([`crate::Updating::on_progress`]), or a writer ([`Writer::on_progress`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
     pub stage: Stage,
@@ -3040,6 +3040,14 @@ impl<W: Write> Writer<W> {
         writer.settings = settings;
         writer.put(&preamble)?;
         Ok(writer)
+    }
+
+    /// Calls `each` as the file is written: after each chunk of rows ([`Stage::Write`], with the rows written so
+    /// far, of all tables, and no total: a writer does not know how many are to come) and after each of a table's
+    /// indexes ([`Stage::Indexes`], with how many the table has). An error it gives stops the writing: it is what the
+    /// call that was writing gives, and the file is not to be finished.
+    pub fn on_progress(&mut self, each: impl FnMut(Progress) -> Result<()> + Send + 'static) {
+        self.report_to(Box::new(each), None);
     }
 
     /// Reports how far the writing is to `each`; `total` is the rows expected, when known.

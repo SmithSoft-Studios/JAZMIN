@@ -41,6 +41,7 @@ from ._core import (
     write,
     write_changes,
 )
+from ._compact import compact
 from ._csv import from_csv, import_csv_file
 
 __all__ = [
@@ -57,6 +58,7 @@ __all__ = [
     "Writer",
     "__version__",
     "append",
+    "compact",
     "from_csv",
     "import_csv_file",
     "apply_changes",

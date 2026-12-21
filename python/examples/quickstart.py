@@ -399,3 +399,14 @@ with tempfile.TemporaryDirectory() as folder:
     jazmin.from_csv("id,name,score,member\n1,Thandi,71.5,true\n2,,64,FALSE\n", worked_out)
     with jazmin.open(worked_out) as reader:
         print("   columns worked out from the data:", [(c["name"], c["type"], c["nullable"]) for c in reader.columns])
+
+    print("22. Compacting a file that appends have grown, and progress while a file is written")
+    grown = Path(folder) / "grown.jzm"
+    said = []
+    jazmin.write(grown, [{"name": "id", "type": "int"}, {"name": "name", "type": "string"}],
+                 ({"id": i, "name": f"person {i}"} for i in range(20_000)), chunk_rows=5_000, progress=said.append)
+    print("   written:", ", ".join(f"{at['stage']} {at['done']}" for at in said))
+    for step in range(3):
+        jazmin.append(grown, insert=[{"id": 20_000 + step, "name": "new"}], delete={"id": {"lt": (step + 1) * 1_000}})
+    done = jazmin.compact(grown)
+    print("   compacted:", done["row_count"], "rows,", done["bytes_before"], "bytes before and", done["bytes_after"], "after")

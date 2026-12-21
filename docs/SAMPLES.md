@@ -102,6 +102,8 @@ viewer.
 - **TypeScript:** [`js/examples/typescript`](../js/examples/typescript).
 - **Python (writing):** the last step of the same quickstart writes a file of rows and reads it back
   (`jazmin.Writer`, `jazmin.write`).
+- **Python (compacting, progress):** step 22 of the same quickstart: a file written with `progress=`, grown by
+  appends, and compacted (`jazmin.compact`).
 - **Python (CSV):** step 21 of the same quickstart: a file to CSV text and to a CSV file (`reader.to_csv`), back
   with the file's own columns (`jazmin.import_csv_file`), and CSV text with the columns worked out from the data
   (`jazmin.from_csv`).

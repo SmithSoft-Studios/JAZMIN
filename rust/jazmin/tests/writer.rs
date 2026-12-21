@@ -5875,3 +5875,53 @@ fn regroup_is_refused_where_it_would_change_nothing_or_break_the_order() {
         .collect();
     assert_eq!(ids, [Value::Int(2), Value::Int(1), Value::Int(3)]);
 }
+
+/// A writer says how far it is after each chunk of rows and each index, and what its listener refuses stops it.
+#[test]
+fn a_writer_reports_each_chunk_and_index_and_can_be_stopped() {
+    let columns = [column("id", Type::Int, false), column("name", Type::String, false)];
+    let options = WriteOptions {
+        chunk_rows: 100,
+        indexes: ["id", "name"]
+            .map(|column| Index {
+                column: column.into(),
+                kind: "sorted".into(),
+            })
+            .to_vec(),
+        ..WriteOptions::default()
+    };
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = seen.clone();
+    let mut writer = Writer::new(Vec::new(), columns.to_vec(), &options).unwrap();
+    writer.on_progress(move |at| {
+        heard.lock().unwrap().push((at.stage.name(), at.done, at.total));
+        Ok(())
+    });
+    for id in 0..250 {
+        writer.write_row(vec![Value::Int(id), Value::String(format!("n{id}"))]).unwrap();
+        // Only whole chunks are reported while rows come.
+        assert_eq!(seen.lock().unwrap().len() as i64, (id + 1) / 100, "after row {id}");
+    }
+    let file = writer.finish().unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            ("write", 100, None),
+            ("write", 200, None),
+            ("write", 250, None),
+            ("indexes", 1, Some(2)),
+            ("indexes", 2, Some(2))
+        ]
+    );
+    assert_eq!(Reader::open(file).unwrap().table(None).unwrap().row_count(), 250);
+
+    let mut writer = Writer::new(Vec::new(), columns.to_vec(), &options).unwrap();
+    writer.on_progress(|at| match at.done {
+        200 => Err(Error::Validation("enough".into())),
+        _ => Ok(()),
+    });
+    let stopped = (0..250)
+        .map(|id| writer.write_row(vec![Value::Int(id), Value::String(format!("n{id}"))]))
+        .find(Result::is_err);
+    assert_eq!(stopped.unwrap().unwrap_err().to_string(), "enough");
+}

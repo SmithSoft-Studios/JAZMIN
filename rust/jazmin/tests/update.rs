@@ -4489,3 +4489,74 @@ fn another_writer_is_refused_while_an_update_is_at_work() {
     assert!(lock.exists());
     assert!(std::fs::read(&path).unwrap() == before);
 }
+
+/// A file with appends behind it, compacted: the rows are the same, what the appends left behind is gone, and the
+/// sizes are the file's before and after.
+#[test]
+fn compacting_writes_the_file_again_and_says_what_it_saved() {
+    let folder = Folder::new();
+    let path = folder.0.join("people.jzm");
+    let columns = vec![column("id", Type::Int), column("name", Type::String)];
+    let row = |id: i64| vec![Value::Int(id), Value::String(format!("person {id}"))];
+    let mut writer = Writer::new(std::fs::File::create(&path).unwrap(), columns, &WriteOptions::default()).unwrap();
+    (0..2000).for_each(|id| writer.write_row(row(id)).unwrap());
+    writer.finish().unwrap();
+    for step in 0..5 {
+        let change = Append {
+            insert: vec![row(2000 + step)],
+            delete: Json::parse(&format!(r#"{{"id": {{"lt": {}}}}}"#, (step + 1) * 100)),
+            ..Append::default()
+        };
+        append(&path, &change).unwrap();
+    }
+    let before = rows(&path, "", &OpenOptions::default());
+    let size = std::fs::metadata(&path).unwrap().len();
+    assert_eq!(before.len(), 1505);
+
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = seen.clone();
+    let opened = Updating::open(&path, None, None).unwrap().on_progress(move |at| {
+        heard.lock().unwrap().push((at.stage.name(), at.done, at.total));
+        Ok(())
+    });
+    let done = opened.compact(&Update::default()).unwrap();
+    assert_eq!(
+        done.tables,
+        [(
+            String::new(),
+            Updated {
+                row_count: 1505,
+                ..Updated::default()
+            }
+        )]
+    );
+    assert_eq!(done.bytes_before, size);
+    assert_eq!(done.bytes_after, std::fs::metadata(&path).unwrap().len());
+    assert!(done.bytes_after < done.bytes_before, "{done:?}");
+    assert_eq!(seen.lock().unwrap().last(), Some(&("write", 1505, Some(1505))));
+    assert_eq!(rows(&path, "", &OpenOptions::default()), before);
+    assert_eq!(folder.names(), ["people.jzm"]);
+
+    // Again, with nothing to gain, and with a change to how it is written; a second compact of the same file.
+    let again = jazmin::compact(
+        &path,
+        &Update {
+            level: Some(0),
+            ..Update::default()
+        },
+    )
+    .unwrap();
+    assert_eq!((again.tables[0].1.row_count, again.bytes_before), (1505, done.bytes_after));
+    assert!(again.bytes_after > again.bytes_before, "{again:?}");
+    // What is refused leaves the file as it was.
+    let wrong = jazmin::compact(
+        &path,
+        &Update {
+            key: Some(jazmin::generate_key().unwrap()),
+            ..Update::default()
+        },
+    );
+    assert!(wrong.is_err());
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), again.bytes_after);
+    assert_eq!(folder.names(), ["people.jzm"]);
+}

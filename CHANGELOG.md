@@ -7,6 +7,17 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### New
+- **Python: `jazmin.compact`, and `progress` while a file is written.** `jazmin.compact(file)` writes a file again
+  in full, as `compact()` does in JavaScript: what appends left behind is gone (the rows they deleted or replaced,
+  the earlier versions, a piece of each index per append), and it gives `row_count`, `bytes_before` and
+  `bytes_after`. It takes the file's `key` or `password`, `progress`, and an update's keywords for how the file is
+  written. `jazmin.write`, `jazmin.Writer`, `jazmin.from_csv` and `jazmin.import_csv_file` take `progress=`: a
+  function told `{"stage": "write", "done": 200000, "total": None}` after each chunk of rows and
+  `{"stage": "indexes", ...}` after each index. An exception it raises stops the writing, as Ctrl+C then does, and no
+  file is left. A file of 1,000,000 rows with five appends behind it is compacted in 637 to 639 ms with 23 MB of
+  memory (the JavaScript library: 561 to 587 ms, 150 to 151 MB); following progress costs nothing that can be
+  measured. Rust: `jazmin::compact`, `Updating::compact`, `Writer::on_progress`. Not yet in Python's `compact`:
+  `regroup`, and the number of expired grants left out (TASKS H-71).
 - **CSV in and out, in the Rust core and the Python package** (spec 10.2; Python was the one library without it).
   `reader.to_csv()` gives the rows a filter, `select`, `offset`, `limit` and `reverse` choose as CSV text, or
   writes them to a file (`reader.to_csv("people.csv")`); `jazmin.from_csv(text, file)` and
