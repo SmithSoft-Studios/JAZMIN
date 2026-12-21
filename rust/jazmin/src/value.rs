@@ -89,6 +89,20 @@ pub enum Value {
 /// The largest datetime, either side of 1970, that every JAZMIN library can hold: 100,000,000 days.
 pub(crate) const MAX_DATE_MS: i64 = 8_640_000_000_000_000;
 
+/// A date and time in ISO 8601 as filters take one (spec 9), in milliseconds since 1970-01-01T00:00Z:
+/// `2015-03-14T22:00:00.000Z`, `2015-03-14T22:00+02:00`, or a date alone (`2015-03-14`, `2015-03`, `2015`), which is
+/// midnight UTC. `None` for what is not one, and for a date and time with no `Z` and no offset: what that means
+/// depends on the computer's time zone. For bindings that take values as text.
+///
+/// ```
+/// assert_eq!(jazmin::datetime_from_text("1970-01-02T00:00:00.000Z"), Some(86_400_000));
+/// assert_eq!(jazmin::datetime_from_text("1970-01-02T02:00+02:00"), Some(86_400_000));
+/// assert_eq!(jazmin::datetime_from_text("1970-01-02T00:00"), None);
+/// ```
+pub fn datetime_from_text(text: &str) -> Option<i64> {
+    crate::filter::parse_datetime(text)
+}
+
 /// A datetime as text, `YYYY-MM-DDTHH:mm:ss.sssZ` (spec 10.1). Years outside 0 to 9999 are written with a sign and six
 /// digits, as JavaScript writes them.
 pub fn datetime_text(ms: i64) -> String {

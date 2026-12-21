@@ -11,8 +11,10 @@ signatures, in files with no key, with a key or a password, and shared with acce
 column type, indexes, a sort order, metadata, links between tables, grants (partitions, column groups, file groups,
 expiry, online grants, edit limits), masked columns, stored files and their locks, document settings and saved shapes.
 **It appends to files** without writing them again: rows inserted, upserted by key columns and deleted, stored files
-added and taken out, metadata added to, and keys granted access. Not done through it yet: updates (a file written
-again with changes) and change files. Those are next.
+added and taken out, metadata added to, and keys granted access. **It updates files,** writing them again with
+changes: rows deleted, set, inserted and upserted in each table; tables added, removed and renamed; a new sort order,
+indexes and new fields; and in a shared file grants given and taken away, locks and masks changed. Not done through
+it yet: change files. Those are next.
 
 It is not published: build it from this repository. Until 1.0 a function may still change between versions.
 
@@ -26,7 +28,7 @@ cargo build --release --locked --package jazmin-c
 `rust/target/release` then has the library: `libjazmin_c.so` and `libjazmin_c.a` (Linux), `libjazmin_c.dylib` and
 `libjazmin_c.a` (macOS), `jazmin_c.dll`, its import library `jazmin_c.dll.lib`, and `jazmin_c.lib` (Windows). Then, for
 the examples ([read.c](examples/read.c), [write.c](examples/write.c), [share.c](examples/share.c),
-[append.c](examples/append.c)), in `rust/jazmin-c` on Linux:
+[append.c](examples/append.c), [update.c](examples/update.c)), in `rust/jazmin-c` on Linux:
 
 ```bash
 gcc -Iinclude examples/read.c -o read -L../target/release -ljazmin_c -Wl,-rpath,"$PWD/../target/release"
@@ -37,6 +39,8 @@ gcc -Iinclude examples/share.c -o share -L../target/release -ljazmin_c -Wl,-rpat
 ./share rows.arrows shared.jzm country ZA                # shared: a new access key reads the rows of ZA
 gcc -Iinclude examples/append.c -o append -L../target/release -ljazmin_c -Wl,-rpath,"$PWD/../target/release"
 ./append rows.arrows copy.jzm id                         # the rows again, each in place of the row with its id
+gcc -Iinclude examples/update.c -o update -L../target/release -ljazmin_c -Wl,-rpath,"$PWD/../target/release"
+./update copy.jzm '{"tables": {"": {"delete": {"id": {"gte": 250}}}}}'   # written again without those rows
 ```
 
 ## Use it
@@ -126,6 +130,44 @@ jazmin_writer_free(writer);
 - `jazmin_writer_file` adds a stored file, and `removeFiles` takes some out. In a shared file the owner appends, and
   `grants` gives keys access, or more of it (not less: that takes an update).
 
+## Change a file
+
+```c
+jazmin_update("people.jzm", key, NULL, NULL,
+    "{\"tables\": {\"\": {\"delete\": {\"country\": \"ZW\"},"
+    "  \"set\": {\"active\": false}, \"where\": {\"score\": {\"lt\": 0}}}},"
+    " \"metadata\": {\"checked\": true}}", &writer, &error);
+jazmin_writer_rows(writer, "", "insert", piece, length, &error);   /* rows to add, if there are any */
+jazmin_writer_finish(writer, &done, &error);   /* [{"table": "", "rowCount": ..., "inserted", "updated", "deleted"}] */
+jazmin_buffer_free(&done);
+jazmin_writer_free(writer);
+```
+
+An update writes the whole file again, so it does what an append cannot: it sets values in rows, changes the order
+and the indexes, adds, removes and renames tables, takes a key's access away, and changes locks and masks. It also
+leaves out the rows that appends deleted.
+
+- **Each table's changes are under its name** in `tables`, `""` for a table with no name: `delete` (a filter),
+  `set` with `where` (the rows that are set; `{}` for every row), `keyColumns` for rows given as `"upsert"`,
+  `sortedBy`, `indexes` (`{"name": ["sorted", "trigram"]}`, an empty list for none), `columns` (lists and objects
+  given new fields), and `masks` (`{"card": {"lock": "pay", "show": {"last": 4}}, "iban": null}`: null takes a mask
+  away, as `"unmask": ["iban"]` does).
+- **A value in `set`** is as a filter has it: a decimal as text (`"12.50"`), an int as a number or as text, a
+  datetime as ISO 8601 text with `Z` or an offset, binary as Base64, a list as a list and an object by its fields.
+- **Rows** are given with `jazmin_writer_rows` for any table of the file, by the name it has before the update, and
+  to insert for the tables that `addTables` adds, in any order.
+- **For the file:** `addTables`, `removeTables`, `renameTables` (`{"people": "staff"}`), `links`, `metadata`,
+  `removeFiles`, `package`, `addShapes`, `removeShapes`, `codec`, `level`, `chunkRows`, `chunkBytes`,
+  `compactIndexes`. `jazmin_writer_file` adds a stored file.
+- **In a shared file,** which its owner updates: `grants` (a grant of a key the file has takes that grant's place),
+  `revoke` (access keys, each by the name it has among the secrets: they open nothing of the new version),
+  `locks` (one with the id of a lock the file has gives it a new password or token; `"online": true` keeps the
+  token it has) and `removeLocks`.
+- **The file is locked** from `jazmin_update` until `jazmin_writer_finish`, or until the writer is freed, as for an
+  append. The new version is written beside the file and put in its place at the end: until then, and if the update
+  fails or is given up, the file is as it was.
+- **The rows that are given are held in memory until then.**
+
 ## Share a file
 
 A file shared with access keys is written with its owner key, and `access` in the options. Each access key reads the
@@ -182,10 +224,14 @@ CI builds the library on Linux, Windows and macOS, and on each:
   back with each key: what its grant gives and no more, masks and locks before and after they are opened, an online
   grant with and without its token, a grant that had expired.
 - The files that the suite's `sequences` cases start from (53 shared files with grants and limits) are each written
-  through the library. The seven cases whose steps are appends, or that have none, are run and read back as their
-  checks say. An append that gives an object column a new field is checked there too.
+  through the library. The 22 cases whose steps are appends and updates, or that have none, are run and read back as
+  their checks say (the others have change files, which are not done through it yet). An append that gives an object column a new field is checked there too.
 - Appends in `cargo test`: the two streams (insert and upsert) cut every 5 bytes and given in turn; the file's lock
   held and given back; an append given up, or failed at each step, leaves the file the same byte for byte.
+- Updates in `cargo test`: every option, with what the file reads afterwards; values set in every column type, and in
+  lists and objects with a new field; a shared file whose owner revokes a key, grants another, changes a lock's
+  password and a column's mask, and takes both away; the lock held against updates and appends; an update given up
+  or failed leaves the file the same byte for byte; 42 options that are wrong, each refused with its own message.
 
 The `unsafe` code is in this crate only, in [src/lib.rs](src/lib.rs): it checks the pointers it is given and calls the
 core, which forbids `unsafe`.
@@ -219,3 +265,7 @@ Both write the same file, byte for byte in size.
 
 Appending 100,000 such rows (an Arrow stream of 2.8 MB) to that file of 1,000,000: C 89 to 107 ms, Python 128 to 160
 ms, 5 runs each. The rows are held until the end: 51.6 MB through C, 58.7 to 59.0 MB through Python.
+
+Updating that file of 1,000,000 rows (100,000 rows deleted by a filter, a value set in 900, and the same 100,000 rows
+added): C 403 to 413 ms and 21.2 to 21.4 MB, Python (`jazmin.update`) 451 to 506 ms and 28.2 to 28.7 MB, 5 runs
+each. Both write a file of the same size.

@@ -211,6 +211,7 @@ jobs:
           cc -std=c11 $flags examples/write.c -o "$RUNNER_TEMP/write" $link
           cc -std=c11 $flags examples/share.c -o "$RUNNER_TEMP/share" $link
           cc -std=c11 $flags examples/append.c -o "$RUNNER_TEMP/append" $link
+          cc -std=c11 $flags examples/update.c -o "$RUNNER_TEMP/update" $link
           "$RUNNER_TEMP/from-c" ../../spec/fixtures
           "$RUNNER_TEMP/from-cpp" ../../spec/fixtures
           "$RUNNER_TEMP/read" ../../spec/fixtures/js-plain.jzm "$RUNNER_TEMP/rows.arrows"
@@ -229,6 +230,11 @@ jobs:
           "$RUNNER_TEMP/append" "$RUNNER_TEMP/rows.arrows" "$RUNNER_TEMP/copy.jzm" id | grep -q '"rowCount":500,"inserted":0,"updated":500'
           "$RUNNER_TEMP/read" "$RUNNER_TEMP/copy.jzm" "$RUNNER_TEMP/appended.arrows"
           python -c "import pyarrow, sys; a, b = (pyarrow.ipc.open_stream(p).read_all() for p in sys.argv[1:]); assert a.equals(b)" "$RUNNER_TEMP/rows.arrows" "$RUNNER_TEMP/appended.arrows"
+          # The example that updates: half the rows deleted; then the file written again as it is.
+          "$RUNNER_TEMP/update" "$RUNNER_TEMP/copy.jzm" '{"tables": {"": {"delete": {"id": {"gte": 250}}}}}' | grep -q '"rowCount":250,"inserted":0,"updated":0,"deleted":250'
+          "$RUNNER_TEMP/update" "$RUNNER_TEMP/copy.jzm" | grep -q '"rowCount":250,"inserted":0,"updated":0,"deleted":0'
+          ! "$RUNNER_TEMP/update" "$RUNNER_TEMP/copy.jzm" '{"tables": 7}'
+          test ! -e "$RUNNER_TEMP/copy.jzm.lock"
       - name: Nothing is read after it is freed, or left unfreed
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -249,6 +255,7 @@ jobs:
           cl %FLAGS% /std:c11 examples\write.c /Fe:write.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
           cl %FLAGS% /std:c11 examples\share.c /Fe:share.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
           cl %FLAGS% /std:c11 examples\append.c /Fe:append.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
+          cl %FLAGS% /std:c11 examples\update.c /Fe:update.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
           from-c.exe ..\..\spec\fixtures || exit /b 1
           from-cpp.exe ..\..\spec\fixtures || exit /b 1
           read.exe ..\..\spec\fixtures\js-plain.jzm rows.arrows || exit /b 1
@@ -257,6 +264,7 @@ jobs:
           share.exe rows.arrows shared.jzm country ZA || exit /b 1
           append.exe rows.arrows copy.jzm || exit /b 1
           append.exe rows.arrows copy.jzm id || exit /b 1
+          update.exe copy.jzm || exit /b 1
 
   # What the Rust core writes, read by the other libraries in the same run: the core writes its fixtures again
   # (rust-plain.jzm with indexes, rust-paged-compact.jzm with compact ones, rust-nested.jzm, rust-tables.jzm, rust-key.jzm, rust-password.jzm, rust-access.jzm, rust-regrouped-access.jzm (rows given mixed, regrouped), rust-files-key.jzm, rust-document-key.jzm, rust-shapes-key.jzm, rust-files-access.jzm, rust-shapes-access.jzm, rust-locks-access.jzm, rust-masks-access.jzm, rust-edit-key.jzm, rust-edit-changes.jzm, a change file for it; edit-limits/rust-edit-limits-sent.jzm, one sent with an access key; rust-appended.jzm, appended to; rust-appended-access.jzm, a shared file appended to by its owner; links/rust-links.jzm, with links between its tables; and text-orders/rust-text-orders.jzm, with text orders), and the JavaScript and .NET tests that read

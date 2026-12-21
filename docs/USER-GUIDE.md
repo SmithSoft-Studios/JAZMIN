@@ -6748,7 +6748,7 @@ For C, and for languages that can call a C library, the repository has a C heade
 [rust/jazmin-c](../rust/jazmin-c/README.md). It reads files: rows, filters, export shapes, stored files, locks, masked
 columns, links and publisher signatures. It also writes new files: with no key, a key or a password, or shared with
 access keys, with masked columns, stored files, locks, document settings and saved shapes; and it appends to files
-(its README shows how). Updates and change files are not done through it yet. It is not published yet: you build the library from
+and updates them (its README shows how). Change files are not done through it yet. It is not published yet: you build the library from
 the repository, as its README says.
 
 ```c

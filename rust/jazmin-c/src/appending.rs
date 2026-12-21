@@ -39,6 +39,35 @@ pub struct Appender {
     finished: bool,
 }
 
+/// How a new version is compressed and cut into chunks: `codec`, `level`, `chunkRows` or `chunkBytes`.
+type Written<'a> = (&'a mut Option<Codec>, &'a mut Option<u8>, &'a mut Option<usize>, &'a mut Option<usize>);
+
+pub(crate) fn written(name: &str, member: &str, value: &Json, (codec, level, chunk_rows, chunk_bytes): Written) -> Result<(), Error> {
+    let number = whole(name, member, value).ok();
+    match member {
+        "codec" => {
+            *codec = Some(match value.as_str() {
+                Some("deflate") => Codec::Deflate,
+                Some("none") => Codec::None,
+                _ => return Err(wrong(name, "codec", "\"deflate\" or \"none\"")),
+            })
+        }
+        "level" => {
+            let fits = number.and_then(|level| u8::try_from(level).ok()).filter(|level| *level <= 10);
+            *level = Some(fits.ok_or_else(|| wrong(name, "level", "0 (fastest) to 10 (smallest)"))?);
+        }
+        "chunkRows" => {
+            let fits = number.and_then(|rows| usize::try_from(rows).ok()).filter(|rows| *rows > 0);
+            *chunk_rows = Some(fits.ok_or_else(|| wrong(name, "chunkRows", "a whole number from 1"))?);
+        }
+        _ => {
+            let fits = number.and_then(|bytes| usize::try_from(bytes).ok());
+            *chunk_bytes = Some(fits.ok_or_else(|| wrong(name, "chunkBytes", "a whole number from 0"))?);
+        }
+    }
+    Ok(())
+}
+
 /// What the options ask for. The rows, and the files to store, come afterwards.
 fn options(text: Option<&str>, secrets: Secrets) -> Result<Append, Error> {
     let mut out = Append::default();
@@ -66,31 +95,12 @@ fn options(text: Option<&str>, secrets: Secrets) -> Result<Append, Error> {
                 }
                 out.columns = columns;
             }
-            "codec" => {
-                out.codec = Some(match value.as_str() {
-                    Some("deflate") => Codec::Deflate,
-                    Some("none") => Codec::None,
-                    _ => return Err(wrong(NAME, "codec", "\"deflate\" or \"none\"")),
-                })
-            }
-            "level" => {
-                let level = whole(NAME, "level", &value)
-                    .ok()
-                    .and_then(|level| u8::try_from(level).ok())
-                    .filter(|level| *level <= 10);
-                out.level = Some(level.ok_or_else(|| wrong(NAME, "level", "0 (fastest) to 10 (smallest)"))?);
-            }
-            "chunkRows" => {
-                let rows = whole(NAME, "chunkRows", &value)
-                    .ok()
-                    .and_then(|rows| usize::try_from(rows).ok())
-                    .filter(|rows| *rows > 0);
-                out.chunk_rows = Some(rows.ok_or_else(|| wrong(NAME, "chunkRows", "a whole number from 1"))?);
-            }
-            _ => {
-                let bytes = whole(NAME, "chunkBytes", &value).ok().and_then(|bytes| usize::try_from(bytes).ok());
-                out.chunk_bytes = Some(bytes.ok_or_else(|| wrong(NAME, "chunkBytes", "a whole number from 0"))?);
-            }
+            _ => written(
+                NAME,
+                &member,
+                &value,
+                (&mut out.codec, &mut out.level, &mut out.chunk_rows, &mut out.chunk_bytes),
+            )?,
         }
     }
     Ok(out)

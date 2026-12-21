@@ -282,6 +282,28 @@ static void writing(void) {
     CHECK(GOOD(jazmin_append(out, key, NULL, NULL, NULL, &writer, &error)));
     CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)) && holds(&buffer, "\"rowCount\":503,\"inserted\":0"));
     jazmin_writer_free(writer);
+
+    /* The file written again with changes: a value set in every row, and three rows more. Neither another update nor
+     * an append gets the file meanwhile. */
+    writer = NULL;
+    CHECK(GOOD(jazmin_update(out, key, NULL, NULL, "{\"tables\": {\"\": {\"set\": {\"score\": 2.5}, \"where\": {}}}, \"removeFiles\": [\"later.txt\"]}", &writer, &error)));
+    CHECK(jazmin_update(out, key, NULL, NULL, NULL, &other, NULL) == JAZMIN_IO && other == NULL);
+    CHECK(jazmin_append(out, key, NULL, NULL, NULL, &other, NULL) == JAZMIN_IO && other == NULL);
+    CHECK(GOOD(jazmin_writer_rows(writer, "", "insert", held, held_len, &error)));
+    CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)) && holds(&buffer, "\"rowCount\":506,\"inserted\":3,\"updated\":503,\"deleted\":0"));
+    jazmin_writer_free(writer);
+    reader = NULL;
+    CHECK(GOOD(jazmin_open_path(out, key, NULL, NULL, NULL, &reader, &error)));
+    CHECK(GOOD(jazmin_count(reader, NULL, "{\"score\": 2.5}", &count, &error)) && count == 503);
+    CHECK(jazmin_read_file(reader, "later.txt", 0, UINT64_MAX, &buffer, NULL) == JAZMIN_VALIDATION);
+    jazmin_reader_free(reader);
+    /* An update that is freed before it is finished leaves the file as it was, and gives the lock back. */
+    writer = NULL;
+    CHECK(GOOD(jazmin_update(out, key, NULL, NULL, "{\"tables\": {\"\": {\"delete\": {}}}}", &writer, &error)));
+    jazmin_writer_free(writer);
+    CHECK(GOOD(jazmin_update(out, key, NULL, NULL, NULL, &writer, &error)));
+    CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)) && holds(&buffer, "\"rowCount\":506,\"inserted\":0"));
+    jazmin_writer_free(writer);
     remove(out);
 
     /* A writer that is freed before it is finished leaves nothing. */
