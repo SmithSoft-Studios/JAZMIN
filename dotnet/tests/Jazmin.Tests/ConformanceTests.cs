@@ -544,12 +544,18 @@ public sealed class ConformanceTests
             }
             if (root is not null)
                 foreach (var other in Directory.EnumerateDirectories(root).Where(d => Path.GetFileName(d) != "dotnet").Order(StringComparer.Ordinal))
-                    foreach (var testCase in cases.Where(c => c["checks"] is not null))
+                {
+                    // An implementation that claims a level wrote every case of it. One that wrote none of a level does
+                    // not claim it (the C interface and sequences, for now): that level is not read from its folder.
+                    static string LevelOf(JsonObject c) => ((string)c["id"]!).Split('/')[0];
+                    var claimed = cases.Where(c => File.Exists(Path.Combine(other, ((string)c["id"]!).Replace("/", "--") + ".jzm"))).Select(LevelOf).ToHashSet();
+                    foreach (var testCase in cases.Where(c => c["checks"] is not null && claimed.Contains(LevelOf(c))))
                     {
                         var file = Path.Combine(other, ((string)testCase["id"]!).Replace("/", "--") + ".jzm");
                         if (!File.Exists(file)) failures.Add($"{testCase["id"]}: {Path.GetFileName(other)} wrote no file");
                         else failures.AddRange(Checks(testCase, file, Path.GetFileName(other)));
                     }
+                }
         }
         finally
         {

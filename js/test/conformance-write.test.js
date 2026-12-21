@@ -53,8 +53,11 @@ for (const group of groups) {
 }
 
 const others = written && fs.existsSync(written) ? fs.readdirSync(written).filter((name) => name !== 'js' && fs.statSync(path.join(written, name)).isDirectory()) : [];
+// An implementation that claims a level wrote every case of it. One that wrote none of a level does not claim it (the
+// C interface and `sequences`, for now): that level is not read from its folder.
+const claims = (who, level) => groups.some((g) => g.level === level && g.cases.some((c) => fs.existsSync(path.join(written, who, writtenName(c.id)))));
 for (const who of others) {
-  for (const group of groups) {
+  for (const group of groups.filter((g) => claims(who, g.level))) {
     test(`conformance write: ${group.path}, written by ${who}`, () => {
       for (const testCase of group.cases.filter((c) => c.checks)) {
         const file = path.join(written, who, writtenName(testCase.id));

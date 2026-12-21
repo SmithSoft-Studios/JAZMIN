@@ -1,9 +1,12 @@
-"""The conformance suite (spec/conformance) through the C interface: every reading level, with each call made to the
-built library as a C program makes it. The rows are read from the Arrow streams by pyarrow, so it also shows that an
-Arrow library reads them.
+"""The conformance suite (spec/conformance) through the C interface: every reading level and the write level, with
+each call made to the built library as a C program makes it. The rows are read from the Arrow streams by pyarrow, and
+those to write are made by it, so it also shows that an Arrow library reads and makes them.
 
     cargo build --release --package jazmin-c --features test-roots
-    python rust/jazmin-c/tests/conformance.py <the built library>
+    python rust/jazmin-c/tests/conformance.py <the built library> [write]
+
+With `write` only the write level runs. With JAZMIN_WRITTEN set to a folder, the files of the write level are kept in
+its folder `c`, for the JavaScript and .NET libraries to read (spec/conformance/README.md, "Writing").
 
 Needs pyarrow. The feature adds the one function for the suite's test certificates, which no header has.
 """
@@ -13,8 +16,10 @@ import ctypes
 import hashlib
 import json
 import math
+import os
 import re
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -62,10 +67,14 @@ for name, arguments in {
     "jazmin_unlock": [POINTER, TEXT, TEXT, TEXT],
     "jazmin_verify": [POINTER, OUT],
     "jazmin_test_verify_publisher": [TEXT, TEXT, TEXT, TEXT, OUT, ctypes.c_size_t, TEXT, ctypes.c_int64, OUT],
+    "jazmin_create": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
+    "jazmin_writer_rows": [POINTER, TEXT, TEXT, TEXT, ctypes.c_size_t],
+    "jazmin_writer_finish": [POINTER, OUT],
+    "jazmin_arrow_columns": [TEXT, ctypes.c_size_t, OUT],
 }.items():
     function = getattr(lib, name)
     function.argtypes, function.restype = [*arguments, ERROR], ctypes.c_int32
-for name in ["jazmin_error_free", "jazmin_reader_free", "jazmin_stream_free"]:
+for name in ["jazmin_error_free", "jazmin_reader_free", "jazmin_stream_free", "jazmin_writer_free"]:
     getattr(lib, name).argtypes, getattr(lib, name).restype = [POINTER], None
 lib.jazmin_buffer_free.argtypes, lib.jazmin_buffer_free.restype = [OUT], None
 lib.jazmin_error_message.argtypes, lib.jazmin_error_message.restype = [POINTER], TEXT
@@ -402,11 +411,113 @@ def failure(case, file, from_memory):
     return None if matches else f"expected {short(expected)}, got {short(actual)}"
 
 
+def arrow_type(column):
+    """The Arrow type a case's values are given in for a column: the plain one that an Arrow library makes."""
+    kind = column["type"]
+    if kind == "list":
+        return pa.list_(arrow_type(column["item"]))
+    if kind == "object":
+        return pa.struct([pa.field(field["name"], arrow_type(field)) for field in column["fields"]])
+    plain = {"bool": pa.bool_(), "int": pa.int64(), "float": pa.float64(), "datetime": pa.timestamp("ms", tz="UTC"), "binary": pa.binary()}
+    return plain.get(kind, pa.string())  # string; a decimal as its text and a json value as its JSON text
+
+
+def arrow_value(column, value):
+    """A value as a case gives it (README, "Values"), as pyarrow takes it for arrow_type(column)."""
+    if value is None:
+        return None
+    kind = column["type"]
+    if kind == "int":
+        return int(value)
+    if kind == "float":
+        return float(value.replace("Infinity", "inf")) if isinstance(value, str) else float(value)
+    if kind == "datetime":
+        return milliseconds(value.replace("Z", "+0000"))
+    if kind == "binary":
+        return base64.b64decode(value)
+    if kind == "json":
+        return json.dumps(value)
+    if kind == "list":
+        return [arrow_value(column["item"], item) for item in value]
+    if kind == "object":
+        return {field["name"]: arrow_value(field, value.get(field["name"])) for field in column["fields"]}
+    return value
+
+
+def arrow_stream(columns, rows, batch=3):
+    """The rows as a whole Arrow IPC stream, a few rows to a batch, with only the columns that some row gives."""
+    given_columns = [column for column in columns if any(column["name"] in row for row in rows)] or columns[:1]
+    schema = pa.schema([pa.field(column["name"], arrow_type(column)) for column in given_columns])
+    arrays = [pa.array([arrow_value(column, row.get(column["name"])) for row in rows], type=field.type) for column, field in zip(given_columns, schema)]
+    sink = pa.BufferOutputStream()
+    with pa.ipc.new_stream(sink, schema) as writer:
+        writer.write_table(pa.Table.from_arrays(arrays, schema=schema), max_chunksize=batch)
+    return sink.getvalue().to_pybytes()
+
+
+def write_case(given_case, path, cut):
+    """Writes a write case to path through the library; Failed when it is refused. The stream of each table is given
+    in pieces of `cut` bytes, wherever that falls."""
+    tables = resolve(given_case.get("tables")) or [{"name": None, **{n: resolve(given_case[n]) for n in ("columns", "rows", "sortedBy") if n in given_case}}]
+    options = {name: resolve(given_case[name]) for name in ("metadata", "chunkRows", "codec") if name in given_case}
+    if "tables" in given_case:
+        options["tables"] = [{n: t[n] for n in ("name", "columns", "sortedBy") if n in t} for t in tables]
+    else:
+        options.update({n: tables[0][n] for n in ("columns", "sortedBy") if n in tables[0]})
+    writer = ctypes.c_void_p()
+    call(lib.jazmin_create, text(str(path)), None, None, None, as_json(options), ctypes.byref(writer))
+    try:
+        assert not path.exists(), "nothing is at the path before the file is finished"
+        for table in tables:
+            stream = arrow_stream(table["columns"], table.get("rows", []))
+            for start in range(0, len(stream), cut):
+                piece = stream[start : start + cut]
+                call(lib.jazmin_writer_rows, writer, text(table["name"]), b"insert", piece, len(piece))
+        done = json.loads(given(lib.jazmin_writer_finish, writer))
+        assert [t["rowCount"] for t in done] == [len(t.get("rows", [])) for t in tables], done
+    finally:
+        lib.jazmin_writer_free(writer)
+
+
+def write_level():
+    """The write level: each case written through the library, refused when the case says so, else read back through
+    it as its checks say. Gives (cases, failures as text)."""
+    cases = [case for path in sorted((SPEC / "conformance" / "cases" / "write").glob("*.json")) for case in read_json(path)["cases"]]
+    wrong = []
+    kept = os.environ.get("JAZMIN_WRITTEN")
+    with tempfile.TemporaryDirectory(prefix="jazmin-c-write-") as folder:
+        if kept:
+            folder = str(Path(kept) / "c")
+            Path(folder).mkdir(parents=True, exist_ok=True)
+        for n, case in enumerate(cases):
+            path = Path(folder) / (case["id"].replace("/", "--") + ".jzm")
+            cut = [1 << 20, 1, 7, 64][n % 4]  # whole, and cut small in turn
+            try:
+                write_case(case["write"], path, cut)
+            except Failed as error:
+                kind = case.get("expect", {}).get("error")
+                if error.kind != kind:
+                    wrong.append(f"{case['id']}: refused with a {error.kind} error: {error}")
+                continue
+            finally:
+                left = [p.name for p in Path(folder).iterdir() if p.suffix != ".jzm"]
+                if left:
+                    wrong.append(f"{case['id']}: left beside the file: {left}")
+            if "expect" in case:
+                wrong.append(f"{case['id']}: written, and should have been refused")
+                continue
+            for check in case["checks"]:
+                why = failure({**check, "files": []}, path, from_memory=False)
+                if why:
+                    wrong.append(f"{case['id']} {json.dumps(check['do'])}: {why}")
+    return cases, wrong
+
+
 def main():
     known = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
     assert known == sorted([*LEVELS, "write", "sequences"]), f"a level this does not know: {known}"
     failures = 0
-    for level in LEVELS:
+    for level in [] if sys.argv[2:] == ["write"] else LEVELS:
         cases = [case for path in sorted((SPEC / "conformance" / "cases" / level).glob("*.json")) for case in read_json(path)["cases"]]
         assert cases, level
         wrong = []
@@ -418,6 +529,11 @@ def main():
         print(f"level {level}: {len(cases) - len({w.split(' ')[0] for w in wrong})} of {len(cases)} cases pass")
         print("\n".join(wrong), end="\n" if wrong else "")
         failures += len(wrong)
+    cases, wrong = write_level()
+    assert len(cases) >= 15, len(cases)
+    print(f"level write: {len(cases) - len({w.split(' ')[0].rstrip(':') for w in wrong})} of {len(cases)} cases pass")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
     sys.exit(1 if failures else 0)
 
 

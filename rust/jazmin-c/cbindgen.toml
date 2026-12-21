@@ -12,7 +12,7 @@ style = "both"
 usize_is_size_t = true
 line_length = 120
 header = """/*
- * JAZMIN for C: reads JAZMIN files, a compact, indexed, optionally encrypted file format for tables of data.
+ * JAZMIN for C: reads and writes JAZMIN files, a compact, indexed, optionally encrypted file format for tables of data.
  * https://jazmin.smithsoft.co.za/    MIT license
  *
  * Made from rust/jazmin-c/src/lib.rs by cbindgen: change that file, not this one.
@@ -21,8 +21,8 @@ header = """/*
  *   message: free it with jazmin_error_free.
  * - What the library gives, the caller gives back with the matching _free function. Freeing NULL does nothing.
  * - Text is UTF-8 that ends with a zero byte, paths on Windows too.
- * - One reader may be used from several threads at once; one stream by one thread at a time. Nothing may use a reader
- *   or a stream while it is freed, or after.
+ * - One reader may be used from several threads at once; one stream, one writer or one set of secrets by one thread
+ *   at a time. Nothing may use any of them while it is freed, or after.
  */"""
 
 [export]

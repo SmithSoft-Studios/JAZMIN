@@ -1,15 +1,18 @@
 //! The C interface of JAZMIN (docs/design/c-header.md): the Rust core behind `include/jazmin.h`, which cbindgen makes
 //! from this file. The comments on what is exported are the header's.
 //!
-//! This crate reads the text and the bytes a caller points to, hands out and takes back readers, streams and buffers,
-//! and calls the core. It decodes no file and has no cryptography: the core does, with no `unsafe` code.
+//! This crate reads the text and the bytes a caller points to, hands out and takes back readers, streams, writers and
+//! buffers, and calls the core. It decodes and encodes no file and has no cryptography: the core does, with no
+//! `unsafe` code. Writing is docs/design/c-header-writing.md.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 // The names are C's. What each pointer has to be is the same for every function: the header says it once, at its top.
 #![allow(non_camel_case_types, clippy::missing_safety_doc)]
 
+mod create;
 mod describe;
 mod request;
+mod write;
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -58,6 +61,17 @@ pub struct jazmin_stream {
     cursor: ArrowCursor,
 }
 
+/// Keys, passwords and tokens for writing, each under a name: the JSON of a writing function gives the name, never
+/// the secret.
+pub struct jazmin_secrets {
+    values: HashMap<String, String>,
+}
+
+/// A file being made.
+pub struct jazmin_writer {
+    file: write::NewFile,
+}
+
 /// What went wrong.
 pub struct jazmin_error {
     message: CString,
@@ -85,6 +99,8 @@ const _: () = {
     const fn sent<T: Send>() {}
     shared::<jazmin_reader>();
     sent::<jazmin_stream>();
+    sent::<jazmin_secrets>();
+    sent::<jazmin_writer>();
     sent::<jazmin_error>();
 };
 
@@ -145,6 +161,20 @@ unsafe fn text_or_none<'a>(name: &str, text: *const c_char) -> Result<Option<&'a
 unsafe fn text<'a>(name: &str, given: *const c_char) -> Result<&'a str, Error> {
     // SAFETY: as this function's own.
     unsafe { text_or_none(name, given) }?.ok_or_else(|| invalid(format!("{name} is NULL")))
+}
+
+/// The bytes an argument points to; none for NULL with a length of 0.
+///
+/// Safety: `data` is NULL or points to `len` bytes, which stay as they are during the call.
+unsafe fn bytes_of<'a>(name: &str, data: *const u8, len: usize) -> Result<&'a [u8], Error> {
+    if data.is_null() {
+        return if len == 0 { Ok(&[]) } else { Err(invalid(format!("{name} is NULL"))) };
+    }
+    if len > isize::MAX as usize {
+        return Err(invalid("len is more than memory can hold"));
+    }
+    // SAFETY: as above.
+    Ok(unsafe { std::slice::from_raw_parts(data, len) })
 }
 
 /// The reader an argument points to. Safety: NULL, or a reader the library gave that was not freed.
@@ -632,6 +662,198 @@ pub unsafe extern "C" fn jazmin_test_verify_publisher(
             give(buffer(describe::publisher(&result).to_string().into_bytes()));
             Ok(())
         })
+    }
+}
+
+/// A new secret, as text. what: "key" (a file's key, "jzk1-..."), "accessKey" ("jza1-...", of the owner key given),
+/// "unlockToken" ("jzu1-...", for an online grant) or "fileUnlockToken" ("jzf1-...", for a lock). owner_key is the
+/// file's key for "accessKey", and NULL for the others.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_generate(
+    what: *const c_char,
+    owner_key: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let made = match (text("what", what)?, text_or_none("owner_key", owner_key)?) {
+                ("accessKey", Some(owner)) => jazmin::generate_access_key(owner)?,
+                ("accessKey", None) => return Err(invalid("An access key is made with the file's key: owner_key is NULL")),
+                (_, Some(_)) => return Err(invalid("owner_key is for \"accessKey\" only")),
+                ("key", None) => jazmin::generate_key()?,
+                ("unlockToken", None) => jazmin::generate_unlock_token()?,
+                ("fileUnlockToken", None) => jazmin::generate_file_unlock_token()?,
+                _ => return Err(invalid("what is \"key\", \"accessKey\", \"unlockToken\" or \"fileUnlockToken\"")),
+            };
+            give(buffer(made.into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// An empty set of secrets. One set is for one thread at a time.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_secrets_new(out: *mut *mut jazmin_secrets, error: *mut *mut jazmin_error) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, std::ptr::null_mut())?;
+            give(Box::into_raw(Box::new(jazmin_secrets { values: HashMap::new() })));
+            Ok(())
+        })
+    }
+}
+
+/// Puts a secret in the set under a name of the caller's choice. Both texts are copied. A name that is there already
+/// is refused, as is an empty one.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_secrets_set(
+    secrets: *mut jazmin_secrets,
+    name: *const c_char,
+    value: *const c_char,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let secrets = secrets.as_mut().ok_or_else(|| invalid("secrets is NULL"))?;
+            let (name, value) = (text("name", name)?, text("value", value)?);
+            // Neither text is in a message: a caller may have given them the wrong way round.
+            if name.is_empty() {
+                return Err(invalid("A secret's name is not empty"));
+            }
+            if secrets.values.contains_key(name) {
+                return Err(invalid("The secrets have that name already"));
+            }
+            secrets.values.insert(name.to_owned(), value.to_owned());
+            Ok(())
+        })
+    }
+}
+
+/// Frees a set of secrets. A writer that was made with it goes on working: it copied what it needs.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_secrets_free(secrets: *mut jazmin_secrets) {
+    if !secrets.is_null() {
+        // SAFETY: a set the library gave, made by Box::into_raw, and not freed before.
+        drop(unsafe { Box::from_raw(secrets) });
+    }
+}
+
+/// The columns of a table made for Arrow data, as the JSON that jazmin_create takes for "columns", from the start of
+/// an Arrow IPC stream: its schema, and more may follow. The caller may change them before giving them: a description,
+/// an index.
+///
+/// Int of 8 to 64 bits becomes int, a floating point number float, Utf8 string, Binary binary, a Timestamp with a time
+/// zone datetime, Decimal of 128 bits decimal, a List list and a Struct object. A type that has none is
+/// JAZMIN_VALIDATION, by its name.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_arrow_columns(data: *const u8, len: usize, out: *mut jazmin_buffer, error: *mut *mut jazmin_error) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let columns = write::arrow_columns(bytes_of("data", data, len)?)?;
+            let columns = Json::Array(columns.iter().map(describe::column).collect());
+            give(buffer(columns.to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// Starts a new file at path. key and password may be NULL: give one of them to encrypt the file. secrets may be NULL.
+///
+/// Nothing is at path until jazmin_writer_finish: the file is written beside it, under another name, and takes its
+/// place when it is whole. A file that was at path is there, as it was, until then, and if the writer is given up.
+///
+/// options_json: {"columns": [...]} for one table with no name, or {"tables": [{"name", "columns", "sortedBy"}]}; and
+/// "sortedBy" (with "columns"), "metadata", "links", "codec" ("deflate" or "none"), "level" (0 to 10), "chunkRows",
+/// "chunkBytes", "kdfIterations", "compactIndexes". A column is {"name", "type", "nullable", "description",
+/// "attributes", "item", "fields", "index"}, as jazmin_describe gives it; "index" is a list of "sorted" and "trigram".
+/// "sortedBy" is a list of column names, or of {"column", "nocase", "natural"}. Never put a key or a password in it.
+///
+/// Not written through this interface yet, and JAZMIN_UNSUPPORTED: "access", "locks", "package", "shapes", "regroup".
+///
+/// One writer is for one thread at a time.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_create(
+    path: *const c_char,
+    key: *const c_char,
+    password: *const c_char,
+    secrets: *const jazmin_secrets,
+    options_json: *const c_char,
+    out: *mut *mut jazmin_writer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, std::ptr::null_mut())?;
+            let path = text("path", path)?;
+            // Nothing that is written yet names a secret: the set is for grants and locks.
+            let _ = secrets.as_ref();
+            let options = create::create_options(
+                text_or_none("key", key)?,
+                text_or_none("password", password)?,
+                text("options_json", options_json)?,
+            )?;
+            let file = write::NewFile::create(path, options)?;
+            give(Box::into_raw(Box::new(jazmin_writer { file })));
+            Ok(())
+        })
+    }
+}
+
+/// A piece of an Arrow IPC stream with rows for a table; table may be NULL for the first, or the only one. The pieces
+/// may be cut anywhere, a message need not be whole in one call, and the mark that ends the stream may be left out.
+/// Another stream for the same table may follow one that has ended.
+///
+/// how is "insert".
+///
+/// Rows go to one table after another, in any order: once rows are given for another table, the one before takes no
+/// more. A table that is given no rows is written with none. An Arrow column is written to the column of its name, and
+/// a column the Arrow data has not is null; a value of another type is taken when nothing is lost.
+///
+/// After an error the writer takes nothing more, and some of the rows may have been written: free it, and nothing is
+/// left.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_writer_rows(
+    writer: *mut jazmin_writer,
+    table: *const c_char,
+    how: *const c_char,
+    data: *const u8,
+    len: usize,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let writer = writer.as_mut().ok_or_else(|| invalid("writer is NULL"))?;
+            let (table, how) = (text_or_none("table", table)?, text("how", how)?);
+            writer.file.rows(table, how, bytes_of("data", data, len)?)
+        })
+    }
+}
+
+/// Ends the file, flushes it to storage and puts it at its path. Gives what was written as JSON text: [{"table",
+/// "rowCount", "inserted", "updated", "deleted"}], a table with no name as "". The writer takes nothing more, and is
+/// still to be freed.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_writer_finish(writer: *mut jazmin_writer, out: *mut jazmin_buffer, error: *mut *mut jazmin_error) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let writer = writer.as_mut().ok_or_else(|| invalid("writer is NULL"))?;
+            give(buffer(writer.file.finish()?.to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// Frees a writer. One that was not finished is given up: nothing is left of what it wrote, and a file that was at its
+/// path is as it was.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_writer_free(writer: *mut jazmin_writer) {
+    if !writer.is_null() {
+        // SAFETY: a writer the library gave, made by Box::into_raw, and not freed before.
+        drop(unsafe { Box::from_raw(writer) });
     }
 }
 

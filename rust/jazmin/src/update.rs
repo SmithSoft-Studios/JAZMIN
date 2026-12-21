@@ -1405,6 +1405,23 @@ fn temp_path(path: &Path) -> Result<PathBuf> {
     Ok(path.with_file_name(name))
 }
 
+/// A path beside `path` for a file that is to take its place once it is whole (see [`put_in_place`]): in the same
+/// folder, with a name no other file has.
+pub fn path_beside(path: &Path) -> Result<PathBuf> {
+    temp_path(path)
+}
+
+/// Puts the file at `temp`, made beside `path` (see [`path_beside`]), in the place of `path` in one step: a reader
+/// sees the file that was there or the new one, never half of one. A file that was there gives the new one its
+/// permissions.
+pub fn put_in_place(temp: &Path, path: &Path) -> Result<()> {
+    if path.exists() {
+        replace_file(temp, path)
+    } else {
+        Ok(fs::rename(temp, path)?)
+    }
+}
+
 /// Puts `temp` in the place of `path` in one step, with the file's permissions: readers never see half a file.
 fn replace_file(temp: &Path, path: &Path) -> Result<()> {
     fs::set_permissions(temp, fs::metadata(path)?.permissions())?;

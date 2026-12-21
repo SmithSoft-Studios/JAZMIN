@@ -13,14 +13,14 @@ pub fn json(name: &str, text: &str) -> Result<Json, Error> {
 }
 
 /// The members of an object of options, without those that are null. `known`: the names there are.
-fn members(name: &str, text: Option<&str>, known: &[&str]) -> Result<Vec<(String, Json)>, Error> {
+pub(crate) fn members(name: &str, text: Option<&str>, known: &[&str]) -> Result<Vec<(String, Json)>, Error> {
     match text {
         Some(text) => object(name, json(name, text)?, known),
         None => Ok(Vec::new()),
     }
 }
 
-fn object(name: &str, given: Json, known: &[&str]) -> Result<Vec<(String, Json)>, Error> {
+pub(crate) fn object(name: &str, given: Json, known: &[&str]) -> Result<Vec<(String, Json)>, Error> {
     let Json::Object(mut members) = given else {
         return Err(invalid(format!("{name} is not a JSON object")));
     };
@@ -32,11 +32,11 @@ fn object(name: &str, given: Json, known: &[&str]) -> Result<Vec<(String, Json)>
     Ok(members)
 }
 
-fn wrong(name: &str, member: &str, wanted: &str) -> Error {
+pub(crate) fn wrong(name: &str, member: &str, wanted: &str) -> Error {
     invalid(format!("{name}: {member} is not {wanted}"))
 }
 
-fn whole(name: &str, member: &str, value: &Json) -> Result<u64, Error> {
+pub(crate) fn whole(name: &str, member: &str, value: &Json) -> Result<u64, Error> {
     let number = match value {
         Json::Number(text) => text.parse().ok(),
         _ => None,
@@ -44,11 +44,11 @@ fn whole(name: &str, member: &str, value: &Json) -> Result<u64, Error> {
     number.ok_or_else(|| wrong(name, member, "a whole number from 0"))
 }
 
-fn flag(name: &str, member: &str, value: &Json) -> Result<bool, Error> {
+pub(crate) fn flag(name: &str, member: &str, value: &Json) -> Result<bool, Error> {
     value.as_bool().ok_or_else(|| wrong(name, member, "true or false"))
 }
 
-fn string(name: &str, member: &str, value: Json) -> Result<String, Error> {
+pub(crate) fn string(name: &str, member: &str, value: Json) -> Result<String, Error> {
     match value {
         Json::String(text) => Ok(text),
         _ => Err(wrong(name, member, "text")),
