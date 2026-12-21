@@ -1,8 +1,8 @@
 # Writing through the C header
 
-Status: **approved by the owner on 2026-12-21** (pull request #482). **Built so far:** new files with no key, a key or
-a password (`jazmin_generate`, the secrets, `jazmin_arrow_columns`, `jazmin_create`, `jazmin_writer_rows`,
-`jazmin_writer_finish`, `jazmin_writer_free`); see "Steps" below for what is still to come. Step 2 of [c-header.md](c-header.md) (issue #337, TASKS
+Status: **approved by the owner on 2026-12-21** (pull request #482). **Built so far:** new files, shared files
+included (`jazmin_generate`, the secrets, `jazmin_arrow_columns`, `jazmin_create`, `jazmin_writer_rows`,
+`jazmin_writer_file`, `jazmin_writer_finish`, `jazmin_writer_free`); see "Steps" below for what is still to come. Step 2 of [c-header.md](c-header.md) (issue #337, TASKS
 L-1). No change to the file format. Reading is built: [rust/jazmin-c](../../rust/jazmin-c/README.md). Everything that
 note decided holds here too: rows as an Arrow IPC stream in bytes, the rest as JSON text, no secret in the JSON, the
 `unsafe` code only in `rust/jazmin-c`, and nothing published yet.
@@ -175,9 +175,19 @@ Each is one pull request.
    `jazmin_writer_...` functions. Done in two parts, to keep each pull request small enough to check:
    - **Built (2026-12-21):** files with no key, a key or a password: `columns`, `tables`, `sortedBy`, `metadata`,
      `links`, `codec`, `level`, `chunkRows`, `chunkBytes`, `kdfIterations`, `compactIndexes`. A column takes an
-     `index` (a list of `sorted` and `trigram`). The other options are refused by name as not written yet.
-   - **Still to come:** `access`, `locks`, `package`, `shapes`, `regroup`, and `jazmin_writer_file`. The secrets
-     are there and are first used by these.
+     `index` (a list of `sorted` and `trigram`).
+   - **Built (2026-12-21, second part):** `access`, `locks`, `package`, `shapes`, `regroup`, and
+     `jazmin_writer_file`. What the note above left open, as it was built:
+     - A masked column has `mask` (`{"lock", "show", "rows"}`) in its column, as in the JavaScript library; a table
+       of `tables` has its own `partitionBy` and `columnGroups`.
+     - A grant's `expires` is a whole number of milliseconds since 1970, as `now` is when a file is opened. The
+       JavaScript library's `expiresIn` and `mode` are not taken: an `unlockToken` makes a grant an online one.
+     - `locks` is a list of `{"id", "password", "unlockToken", "iterations", "keyService"}`.
+     - `jazmin_writer_file` also leaves the writer as it was when `from_path` can't be opened. After any other
+       error that is not a refusal of the file (the disk is full, the file changed while it was read) the writer
+       takes nothing more.
+     - A stored file has no settings of its own for each group (the JavaScript library's `groupActions` and
+       `page`): the core does not write them for a new file.
 2. **Appends, updates and change files.**
 
 Then Java, as the plan says.

@@ -7,9 +7,10 @@ for writing [docs/design/c-header-writing.md](../../docs/design/c-header-writing
 **Version 0.1 reads files:** rows, filters, export shapes, stored files, locks, masked columns, links and publisher
 signatures, in files with no key, with a key or a password, and shared with access keys.
 
-**It writes new files** with no key, a key or a password: one table or several, every column type, indexes, a sort
-order, metadata and links between tables. Not written through it yet: files shared with access keys, stored files and
-their locks, document settings, saved shapes, appends, updates and change files. Those are the next steps.
+**It writes new files**, with no key, a key or a password, or shared with access keys: one table or several, every
+column type, indexes, a sort order, metadata, links between tables, grants (partitions, column groups, file groups,
+expiry, online grants, edit limits), masked columns, stored files and their locks, document settings and saved shapes.
+Not done through it yet: appends, updates and change files. Those are the next step.
 
 It is not published: build it from this repository. Until 1.0 a function may still change between versions.
 
@@ -22,13 +23,16 @@ cargo build --release --locked --package jazmin-c
 
 `rust/target/release` then has the library: `libjazmin_c.so` and `libjazmin_c.a` (Linux), `libjazmin_c.dylib` and
 `libjazmin_c.a` (macOS), `jazmin_c.dll`, its import library `jazmin_c.dll.lib`, and `jazmin_c.lib` (Windows). Then, for
-the examples ([read.c](examples/read.c), [write.c](examples/write.c)), in `rust/jazmin-c` on Linux:
+the examples ([read.c](examples/read.c), [write.c](examples/write.c), [share.c](examples/share.c)), in `rust/jazmin-c`
+on Linux:
 
 ```bash
 gcc -Iinclude examples/read.c -o read -L../target/release -ljazmin_c -Wl,-rpath,"$PWD/../target/release"
 gcc -Iinclude examples/write.c -o write -L../target/release -ljazmin_c -Wl,-rpath,"$PWD/../target/release"
 ./read ../../spec/fixtures/js-plain.jzm rows.arrows      # the rows as an Arrow stream in a file
 ./write rows.arrows copy.jzm                             # and a new JAZMIN file made from them
+gcc -Iinclude examples/share.c -o share -L../target/release -ljazmin_c -Wl,-rpath,"$PWD/../target/release"
+./share rows.arrows shared.jzm country ZA                # shared: a new access key reads the rows of ZA
 ```
 
 ## Use it
@@ -94,8 +98,45 @@ jazmin_writer_free(writer);
   `jazmin_writer_rows`. Give each table's rows together: once rows go to another table, the one before takes no more.
 - **Memory:** about one chunk of rows, whatever the size of the file.
 - **Keys:** `jazmin_generate("key", NULL, &out, &error)` makes a new file key. The key or the password is a parameter
-  of `jazmin_create`, never part of the JSON. `jazmin_secrets` holds the keys of grants and locks by name; nothing
-  that is written yet uses them.
+  of `jazmin_create`, never part of the JSON.
+
+## Share a file
+
+A file shared with access keys is written with its owner key, and `access` in the options. Each access key reads the
+rows and columns of its grant, and nothing else.
+
+```c
+jazmin_secrets *secrets;
+jazmin_buffer doctor;
+
+jazmin_generate("accessKey", owner_key, &doctor, &error);            /* made with the file's owner key */
+jazmin_secrets_new(&secrets, &error);
+jazmin_secrets_set(secrets, "doctor", (const char *)doctor.data, &error);
+jazmin_secrets_set(secrets, "contract password", password, &error);
+
+jazmin_create("ward.jzm", owner_key, NULL, secrets,
+    "{\"columns\": [...],"
+    " \"access\": {\"partitionBy\": \"ward\", \"columnGroups\": {\"pay\": [\"salary\"]},"
+    "            \"grants\": [{\"key\": \"doctor\", \"rows\": [\"W1\", \"W2\"], \"columns\": [\"*\"]}]},"
+    " \"locks\": [{\"id\": \"contract\", \"password\": \"contract password\"}]}",
+    &writer, &error);
+jazmin_secrets_free(secrets);                                         /* the writer copied what it needs */
+
+jazmin_writer_file(writer, "{\"path\": \"contract.pdf\", \"lock\": \"contract\"}", NULL, 0, "contract.pdf", &error);
+```
+
+- **No key, password or token goes in the JSON**, which is what programs log. Put each in a `jazmin_secrets` under a
+  name of your choice, and give the name: in a grant's `key` and `unlockToken`, and a lock's `password` and
+  `unlockToken`. A name that is not among the secrets is refused, and the message does not repeat it.
+- **Grants:** `rows` (partitions), `columns` (column groups; `*` is the columns in no group) and `files` (file
+  groups) are `"*"` or a list. `expires` is in milliseconds since 1970. `unlockToken` makes the grant an online one.
+  `edit` (`{"columns", "add", "delete"}`) narrows what the key may send back.
+- **Masked columns:** a column's `"mask": {"lock": "pay", "show": {"last": 4}}` shows it masked to the keys granted
+  its group `mask.<column>`, until they open the lock. `rows` (a filter) masks only some rows.
+- **Stored files:** `jazmin_writer_file` takes the bytes, or the path of a file on disk, which is read a block at a
+  time. One that is refused is not stored, and the writer goes on.
+- **Rows that come with their partitions mixed:** give `"regroup": true`, or each change of partition starts a chunk.
+- `package` (the document's settings) and `shapes` (saved export shapes) are as `jazmin_describe` gives them.
 
 ## How it is tested
 
@@ -111,7 +152,11 @@ CI builds the library on Linux, Windows and macOS, and on each:
 - `cargo test --package jazmin-c` gives each function what it must refuse (NULL, text that is not UTF-8, options that
   are wrong), and uses one reader from several threads while a lock is opened. For writing: streams cut at every
   place, a file given up or failed at each step (the file that was there is the same byte for byte, and nothing is
-  beside it), and options that hold what looks like a secret (no message repeats a value).
+  beside it), and options that hold what looks like a secret (no message repeats a value). Shared files are read
+  back with each key: what its grant gives and no more, masks and locks before and after they are opened, an online
+  grant with and without its token, a grant that had expired.
+- The files that the suite's `sequences` cases start from (53 shared files with grants and limits) are each written
+  through the library. The two cases with no steps are read back as their checks say.
 
 The `unsafe` code is in this crate only, in [src/lib.rs](src/lib.rs): it checks the pointers it is given and calls the
 core, which forbids `unsafe`.

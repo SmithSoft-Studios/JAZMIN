@@ -12,6 +12,7 @@
 mod create;
 mod describe;
 mod request;
+mod shared;
 mod write;
 
 use std::collections::HashMap;
@@ -769,9 +770,24 @@ pub unsafe extern "C" fn jazmin_arrow_columns(data: *const u8, len: usize, out: 
 /// "sortedBy" (with "columns"), "metadata", "links", "codec" ("deflate" or "none"), "level" (0 to 10), "chunkRows",
 /// "chunkBytes", "kdfIterations", "compactIndexes". A column is {"name", "type", "nullable", "description",
 /// "attributes", "item", "fields", "index"}, as jazmin_describe gives it; "index" is a list of "sorted" and "trigram".
-/// "sortedBy" is a list of column names, or of {"column", "nocase", "natural"}. Never put a key or a password in it.
+/// "sortedBy" is a list of column names, or of {"column", "nocase", "natural"}.
 ///
-/// Not written through this interface yet, and JAZMIN_UNSUPPORTED: "access", "locks", "package", "shapes", "regroup".
+/// A file shared with access keys: key is then its owner key, and options_json has "access": {"partitionBy",
+/// "columnGroups": {"pay": ["salary"]}, "grants": [{"key", "rows", "columns", "files", "label", "expires",
+/// "unlockToken", "edit": {"columns", "add", "delete"}}]}. "rows", "columns" and "files" are "*" or a list of names;
+/// "expires" is in milliseconds since 1970. With "tables", each table has its own "partitionBy" and "columnGroups".
+/// "regroup": true stores rows that come with their partitions mixed grouped by partition.
+///
+/// "locks": [{"id", "password", "unlockToken", "iterations", "keyService"}] are the locks of stored files and masked
+/// columns. A column's "mask": {"lock", "show", "rows"} masks it until its lock is opened; "show" is "none",
+/// {"last": 4}, {"first": 1, "last": 2}, {"keepFormat": true, "last": 4} or {"column": "name"}, and "rows" a filter.
+///
+/// "package" is the document's settings and "shapes" its saved shapes ([{"name", "shape", "description", "default",
+/// "table", "groups"}]), both as jazmin_describe gives them.
+///
+/// Never put a key, a password or a token in options_json. A grant's "key" and "unlockToken", and a lock's "password"
+/// and "unlockToken", each hold the name the secret was given under in secrets (jazmin_secrets_set). The writer copies
+/// what it needs: the secrets may be freed once it is made.
 ///
 /// One writer is for one thread at a time.
 #[no_mangle]
@@ -788,11 +804,10 @@ pub unsafe extern "C" fn jazmin_create(
         call(error, || {
             let give = place(out, std::ptr::null_mut())?;
             let path = text("path", path)?;
-            // Nothing that is written yet names a secret: the set is for grants and locks.
-            let _ = secrets.as_ref();
             let options = create::create_options(
                 text_or_none("key", key)?,
                 text_or_none("password", password)?,
+                secrets.as_ref().map(|secrets| &secrets.values),
                 text("options_json", options_json)?,
             )?;
             let file = write::NewFile::create(path, options)?;
@@ -828,6 +843,39 @@ pub unsafe extern "C" fn jazmin_writer_rows(
             let writer = writer.as_mut().ok_or_else(|| invalid("writer is NULL"))?;
             let (table, how) = (text_or_none("table", table)?, text("how", how)?);
             writer.file.rows(table, how, bytes_of("data", data, len)?)
+        })
+    }
+}
+
+/// Stores a file in the file. file_json: {"path", "type", "groups", "actions", "pdf", "lock"}: its path in the file, and
+/// when wanted its media type, the file groups that see it ("*" or a list), what viewers may do with it ({"save":
+/// false}), the page settings for its PDFs, and the id of the lock (one of the options' "locks") that must be opened
+/// before it is read.
+///
+/// Its bytes are data and len; or, when from_path is not NULL, those of that file on disk, which is read a block at a
+/// time (data is then NULL and len 0). It may be called at any time before jazmin_writer_finish, between rows too.
+///
+/// A file that is refused as not fit to store (JAZMIN_VALIDATION), or whose from_path can't be opened (JAZMIN_IO), is
+/// not stored, and the writer goes on. After any other error the writer takes nothing more: free it.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_writer_file(
+    writer: *mut jazmin_writer,
+    file_json: *const c_char,
+    data: *const u8,
+    len: usize,
+    from_path: *const c_char,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let writer = writer.as_mut().ok_or_else(|| invalid("writer is NULL"))?;
+            let file = shared::store_file(text("file_json", file_json)?)?;
+            let from = text_or_none("from_path", from_path)?;
+            if from.is_some() && len > 0 {
+                return Err(invalid("Give the file's bytes (data and len) or from_path, not both"));
+            }
+            let data = if from.is_some() { &[][..] } else { bytes_of("data", data, len)? };
+            writer.file.file(&file, data, from)
         })
     }
 }

@@ -375,9 +375,24 @@ jazmin_status jazmin_arrow_columns(const uint8_t *data,
  "sortedBy" (with "columns"), "metadata", "links", "codec" ("deflate" or "none"), "level" (0 to 10), "chunkRows",
  "chunkBytes", "kdfIterations", "compactIndexes". A column is {"name", "type", "nullable", "description",
  "attributes", "item", "fields", "index"}, as jazmin_describe gives it; "index" is a list of "sorted" and "trigram".
- "sortedBy" is a list of column names, or of {"column", "nocase", "natural"}. Never put a key or a password in it.
+ "sortedBy" is a list of column names, or of {"column", "nocase", "natural"}.
 
- Not written through this interface yet, and JAZMIN_UNSUPPORTED: "access", "locks", "package", "shapes", "regroup".
+ A file shared with access keys: key is then its owner key, and options_json has "access": {"partitionBy",
+ "columnGroups": {"pay": ["salary"]}, "grants": [{"key", "rows", "columns", "files", "label", "expires",
+ "unlockToken", "edit": {"columns", "add", "delete"}}]}. "rows", "columns" and "files" are "*" or a list of names;
+ "expires" is in milliseconds since 1970. With "tables", each table has its own "partitionBy" and "columnGroups".
+ "regroup": true stores rows that come with their partitions mixed grouped by partition.
+
+ "locks": [{"id", "password", "unlockToken", "iterations", "keyService"}] are the locks of stored files and masked
+ columns. A column's "mask": {"lock", "show", "rows"} masks it until its lock is opened; "show" is "none",
+ {"last": 4}, {"first": 1, "last": 2}, {"keepFormat": true, "last": 4} or {"column": "name"}, and "rows" a filter.
+
+ "package" is the document's settings and "shapes" its saved shapes ([{"name", "shape", "description", "default",
+ "table", "groups"}]), both as jazmin_describe gives them.
+
+ Never put a key, a password or a token in options_json. A grant's "key" and "unlockToken", and a lock's "password"
+ and "unlockToken", each hold the name the secret was given under in secrets (jazmin_secrets_set). The writer copies
+ what it needs: the secrets may be freed once it is made.
 
  One writer is for one thread at a time.
  */
@@ -408,6 +423,25 @@ jazmin_status jazmin_writer_rows(struct jazmin_writer *writer,
                                  const char *how,
                                  const uint8_t *data,
                                  size_t len,
+                                 struct jazmin_error **error);
+
+/*
+ Stores a file in the file. file_json: {"path", "type", "groups", "actions", "pdf", "lock"}: its path in the file, and
+ when wanted its media type, the file groups that see it ("*" or a list), what viewers may do with it ({"save":
+ false}), the page settings for its PDFs, and the id of the lock (one of the options' "locks") that must be opened
+ before it is read.
+
+ Its bytes are data and len; or, when from_path is not NULL, those of that file on disk, which is read a block at a
+ time (data is then NULL and len 0). It may be called at any time before jazmin_writer_finish, between rows too.
+
+ A file that is refused as not fit to store (JAZMIN_VALIDATION), or whose from_path can't be opened (JAZMIN_IO), is
+ not stored, and the writer goes on. After any other error the writer takes nothing more: free it.
+ */
+jazmin_status jazmin_writer_file(struct jazmin_writer *writer,
+                                 const char *file_json,
+                                 const uint8_t *data,
+                                 size_t len,
+                                 const char *from_path,
                                  struct jazmin_error **error);
 
 /*
