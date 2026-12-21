@@ -7,66 +7,6 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### New
-- **Python: `JazminUnlockRequiredError` says what to ask the key service for** (TASKS H-72): `error.file_id` and
-  `error.key_id`, as `fileId` and `keyId` in JavaScript and `FileId` and `KeyId` in .NET, when `jazmin.open` is
-  given an online key without its unlock token.
-- **Python: the owner's side of online keys and locks**, as in JavaScript and .NET. `jazmin.inspect(file)` gives what
-  a file says with no key (`file_id`, `version`, `encrypted`, `password_protected`, `access_controlled`,
-  `appended`). With the owner key: `list_unlock_tokens(file, owner_key)` (the token of every online key, with the
-  key's id, label and the time its grant ends), `issue_unlock_token(file, owner_key, access_key, now=None)` (one
-  token, by the key or its id; refused for an offline key, a key with no grant, and a grant whose time has passed),
-  `access_key_of(file, owner_key, key_id)`, and for online locks on stored files `list_file_unlock_tokens` and
-  `issue_file_unlock_token(file, owner_key, lock_id)`. `access_key_id(access_key)` gives a key's id. Rust: the same
-  names in `jazmin`, with `FileInfo`, `UnlockTokenInfo` and `FileUnlockTokenInfo`.
-- **Python: `jazmin.rotate_key` and `jazmin.rotate_owner_key`**, as `rotateKey` and `rotateOwnerKey` in JavaScript.
-  `rotate_key(file, key=..., new_key=...)` (or `password=`, `new_password=`, `kdf_iterations=`) writes a file again
-  under another key or a password: only the new one opens the result, and nothing of the file's earlier versions
-  is left under the old one. `rotate_owner_key(file, key, new_key=None)` gives a shared file a new owner key, and
-  with it a new access key for every grant, since an access key says whose it is: each grant keeps its rows,
-  columns, file groups, label, the time it expires and its limit, an online grant gets a new unlock token, and a
-  grant whose time has passed is left out. It gives the new owner key and, for each grant, the id of the key it
-  had and its new key and token. Copies of the old version stay readable with the old keys. Rust:
-  `jazmin::rotate_key`, `rotate_owner_key`, `RotatedOwner`, `RotatedAccessKey`. The core writes the whole file
-  again where JavaScript encrypts each section again, and gives the new size but no count of sections.
-- **The Rust core and Python: a masked column as one column, as viewers show it** (TASKS H-25). JavaScript
-  (`maskedView`, and `masked: 'merge'` in exports) and .NET (`ExportView`) had it. A row's value is its unmasked
-  value when it has one, else its value when the column's lock is open and it is revealed, else what it shows (its
-  shown column, or `••••`); a column that may hold what values show is text. Python: `reader.find(...,
-  masked="merge")` and `reader.rows(masked="merge")` give such rows, `reveal_masked` (True, False or a list of
-  columns) says which unlocked columns give their values, and `reader.masked_view(select, reveal)` gives the
-  view's columns. **`reader.to_csv` now writes masked columns this way** (it was not yet in a release), as
-  JavaScript's `toCSV` does; `masked="raw"` writes the columns as stored. Rust: `Table::masked_view`,
-  `MaskedView`, `RevealMasked`, and `write_csv` takes which columns to reveal. The conformance suite has a new
-  level, `merged`, with 16 cases that all four pass (the C interface, which gives rows as Arrow, does not claim it). The spec (7.6.8) now gives the rule in full.
-- **Python: `jazmin.grant_access` and `jazmin.revoke_access`**, as `grantAccess` and `revokeAccess` in JavaScript.
-  `grant_access(file, owner_key, access_key, rows=..., columns=..., label=..., edit=...)` gives a key access to a
-  shared file, or changes what it has, and keeps what it is not given: the key's rows, column groups, label, the
-  time it expires, that it is an online key and its unlock token, its file groups and its limit. So a key granted
-  again is never widened by accident (`update(file, grants=[...])` still puts a whole grant in the place of the old
-  one). A key with no grant, or one whose time has passed, gets every row and column group unless told otherwise.
-  `revoke_access(file, owner_key, access_key)` takes a key's access away. Both write the file again with secrets of
-  its own, as an update does: on a shared file of 1,000,000 rows, 582 to 619 ms and 562 to 598 ms, with 23 MB of
-  memory. Rust: `jazmin::grant_access`, `revoke_access`, `GrantChange`, `Updating::grant_for`.
-- **Python: `jazmin.compact`, and `progress` while a file is written.** `jazmin.compact(file)` writes a file again
-  in full, as `compact()` does in JavaScript: what appends left behind is gone (the rows they deleted or replaced,
-  the earlier versions, a piece of each index per append), and it gives `row_count`, `bytes_before` and
-  `bytes_after`. It takes the file's `key` or `password`, `progress`, and an update's keywords for how the file is
-  written. `jazmin.write`, `jazmin.Writer`, `jazmin.from_csv` and `jazmin.import_csv_file` take `progress=`: a
-  function told `{"stage": "write", "done": 200000, "total": None}` after each chunk of rows and
-  `{"stage": "indexes", ...}` after each index. An exception it raises stops the writing, as Ctrl+C then does, and no
-  file is left. A file of 1,000,000 rows with five appends behind it is compacted in 637 to 639 ms with 23 MB of
-  memory (the JavaScript library: 561 to 587 ms, 150 to 151 MB); following progress costs nothing that can be
-  measured. Rust: `jazmin::compact`, `Updating::compact`, `Writer::on_progress`. Not yet in Python's `compact`:
-  `regroup`, and the number of expired grants left out (TASKS H-71).
-- **CSV in and out, in the Rust core and the Python package** (spec 10.2; Python was the one library without it).
-  `reader.to_csv()` gives the rows a filter, `select`, `offset`, `limit` and `reverse` choose as CSV text, or
-  writes them to a file (`reader.to_csv("people.csv")`); `jazmin.from_csv(text, file)` and
-  `jazmin.import_csv_file(path, file)` make a file from CSV, with the columns worked out from the data (or given,
-  with `columns=`), any writer option (`key=`, `indexes=`, `sorted_by=`, `access=` and the rest) and a
-  `delimiter`. The CSV is read and written a block at a time by the core, and no Python value is made of a cell:
-  1,000,000 rows (70 MB of CSV) are imported in 798 to 803 ms and exported in 422 to 438 ms, with 19 MB of memory
-  either way. On the same file the JavaScript library takes 1,574 to 1,626 ms and 326 to 375 MB to import, and 567
-  to 604 ms and 177 to 180 MB to export. Rust: `jazmin::csv_columns`, `CsvRows`, `write_csv`.
 - **Shared vectors for CSV** ([spec/conformance/csv.json](spec/conformance/csv.json)): 31 CSV texts with the
   columns and rows they give, or their refusal, and 7 exports of the fixtures. The JavaScript and .NET libraries,
   the Rust core and the Python package each run them. The spec (10.2) now says in full what they pin: line ends,
@@ -132,6 +72,16 @@ its releases are under "Python package" headings.
   everything the other libraries read; writing comes later. It is not published: you build it from this repository
   ([how](rust/jazmin-c/README.md)). 200,000 rows of nine columns read in 121 to 130 ms with at most 7.7 MB of memory.
 
+## 1.8.9 - 2026-12-21 (file format 1.0)
+Fixes for files shared with access keys: change files, limits on what a key may send back, and masks. No change to the
+file format. `npm install @smithsoft-studios/jazmin@1.8.9`, `dotnet add package Jazmin --version 1.8.9`.
+
+- **Compatibility:** the same file format, and every file reads as before. Two things behave differently:
+  JavaScript exports give the columns of `select` in the order asked and refuse a name they do not have (first entry
+  below); and `applyChanges` is refused at once while another program is writing the file.
+- **Upgrade every program that writes shared files with limits** (`edit` limits on a key): 1.8.0 to 1.8.8 leave a
+  key's limit out of the file in one case, described below, and it does not come back by itself.
+
 ### Fixes
 - **JavaScript: an export or a merged view gives the columns of `select` in the order asked, and refuses a name it
   does not have** (TASKS H-73), as .NET, the Rust core and Python do. `toCSV`, `toJSON`, `toXML`, their streams,
@@ -141,20 +91,13 @@ its releases are under "Python package" headings.
   columns out of the table's order gets them in its own order now**; one that names them in the table's order sees
   no change. The rule is in spec 7.6.8, and the `merged` conformance level has 8 more cases (24), which all four
   libraries pass; the CSV vectors have one with the columns out of order.
-- **A filter with a long `in` list is fast in the Rust core and the Python package** (found while measuring change
-  files): a row's value was compared with every value of the list, so 10,000 ids looked for in 1,000,000 rows took
-  11 seconds. A list of 16 values or more is now searched in order. Measured, 3 runs each: a count with 10,000 ids
-  10.9 to 11.1 s before, 44 to 47 ms after; with 1,000 ids 111 to 118 ms, then 4 ms; 500 names 2.4 to 2.5 s, then 144
-  to 149 ms. An append that deletes by 10,000 ids, or upserts 10,000 rows by id, went from 11 s to 116 to 135 ms and
-  64 to 67 ms, and so did applying a change file of that size. The rows found are the same. The JavaScript and .NET
-  libraries were not affected.
-- **Python: a new file is on storage before it is reported written** (TASKS H-67). `jazmin.write` and
-  `Writer.finish()` closed a new file without flushing it, so after a power failure a file that was reported written
-  could be short or empty. The JavaScript and .NET libraries have always flushed. Now Python does too, once, when
-  the file is finished. It costs a few milliseconds a file: measured in Docker on one machine, the median for a file
-  of 10 rows went from 0.08 ms to 6.7 ms (200 runs), for 10,000 rows from 2.6 ms to 9.9 ms (30 runs), and for 1,000,000
-  rows from 334 ms to 343 ms (5 runs). Appends and updates flushed already. Spec 11 now says a writer of a new file
-  should do this. The Rust core's `Writer` writes to any output and leaves the flush to its caller, as before.
+- **A key's limit on what it may send back is kept when you allow less for a while** (JavaScript, .NET and Python, TASKS
+  H-60). When you changed a document's settings to allow no more than a key's limit does, the limit was left out of the
+  file. When you then allowed more again, the key could send back all of it. Now the limit stays until you remove it
+  (spec 7.9.1). **If you ever did this**, look at the owner's list of grants and grant those keys again with their limit:
+  a lost limit doesn't come back, and the file can't show that it is gone. **Upgrade every program that writes such
+  files:** releases 1.8.0 to 1.8.8, and Python 0.3.0 to 0.5.0, leave the limit out when they write one. They read the new
+  files and keep keys to their limits; releases before 1.8 read them and take no changes, as for any file with limits.
 - **An added row whose key names its partition, when a change file is applied** (JavaScript, .NET, the Rust core
   and Python; TASKS H-68). When the partition column of a shared file is one of the columns that identify a row
   (`edit.key`), the libraries treated an added row as one that names no partition. A key granted one partition
@@ -170,16 +113,11 @@ its releases are under "Python package" headings.
   partition (`rows: ['']`) had its changes to those rows refused; and in JavaScript, in a file that also has a
   partition whose name is the text `null`, a key granted only that one could move a row to the partition of null
   values, or add one there. Both now name it as the spec and their writers do. Python was right.
-- **A grant whose expiry is not a date lets no change file be applied** (Python and the Rust core, TASKS H-55). An
-  `expires` in the owner's list that was not text (a number, say) was taken as no expiry. No library writes such a
-  value: this is for a file that other software wrote wrongly.
-- **A key's limit on what it may send back is kept when you allow less for a while** (JavaScript, .NET and Python, TASKS
-  H-60). When you changed a document's settings to allow no more than a key's limit does, the limit was left out of the
-  file. When you then allowed more again, the key could send back all of it. Now the limit stays until you remove it
-  (spec 7.9.1). **If you ever did this**, look at the owner's list of grants and grant those keys again with their limit:
-  a lost limit doesn't come back, and the file can't show that it is gone. **Upgrade every program that writes such
-  files:** releases 1.8.0 to 1.8.8, and Python 0.3.0 to 0.5.0, leave the limit out when they write one. They read the new
-  files and keep keys to their limits; releases before 1.8 read them and take no changes, as for any file with limits.
+- **Applying a change file holds the file's lock from before it reads the file** (JavaScript, .NET and Python, TASKS
+  H-65). It compared the rows first and took the lock only to write. A row another program changed in between was
+  overwritten, where it should have been held as a conflict. While another writer is at work, `applyChanges` is now
+  refused at once ("Another writer is changing ..."), also when it would have had nothing to write. A dry run takes no
+  lock, as before.
 - **Removing a mask takes away what keys had by it only** (Python; in JavaScript and .NET, for a mask that shows
   nothing). This is for files with the fault fixed in 1.8.8, where a mask gave keys another column, such as `note`:
   after the mask was taken away or replaced, keys could still read `note`. Now they can't, in any table. If you granted
@@ -191,18 +129,129 @@ its releases are under "Python package" headings.
   happened.
 - **An update that takes away or replaces a mask with `rows` can set a sort column by the masked column's values**
   (JavaScript and .NET). It failed with "rows to move were found", and the file stayed as it was.
-- **Applying a change file holds the file's lock from before it reads the file** (JavaScript, .NET and Python, TASKS
-  H-65). It compared the rows first and took the lock only to write. A row another program changed in between was
-  overwritten, where it should have been held as a conflict. While another writer is at work, `applyChanges` is now
-  refused at once ("Another writer is changing ..."), also when it would have had nothing to write. A dry run takes no
-  lock, as before.
+- **Sorting a large table in the same update that changes its masks** (.NET). It failed with "expected 3 values, got 5"
+  or another such message when the table has more rows than are sorted in memory, and the file stayed as it was.
+
+## Python package 0.6.0 - 2026-12-21 (file format 1.0)
+
+`pip install --upgrade jazmin`. **CSV in and out, the owner's calls for shared files, and a masked column as one
+column.** With this version the Python package does what the JavaScript and .NET libraries do for the owner of a shared
+file: it grants and revokes by key, gives a file new keys, and does a key service's part for online keys and locks. It
+also fixes an update that could lose another program's appends. Section 27 of the
+[user guide](docs/USER-GUIDE.md#27-python-guide) shows each call. The file format is 1.0, as before.
+
+- **Compatibility:** every file an earlier version wrote reads as before, and calls written for 0.5.0 work unchanged.
+  Two things behave differently: `jazmin.update` and `jazmin.apply_changes` are refused with `OSError` while another
+  program is writing the file, where they went ahead before; and writing a new file takes a few milliseconds longer,
+  because it is flushed to storage.
+- **If you ran an update while another program appended to the same file** (0.3.0 to 0.5.0), the appended rows may be
+  missing from the file: see the first fix below.
+- **Upgrade every program that writes shared files with limits:** 0.3.0 to 0.5.0 leave a key's limit out of the file in
+  one case, described below.
+
+### New
+- **CSV in and out, in the Rust core and the Python package** (spec 10.2; Python was the one library without it).
+  `reader.to_csv()` gives the rows a filter, `select`, `offset`, `limit` and `reverse` choose as CSV text, or
+  writes them to a file (`reader.to_csv("people.csv")`); `jazmin.from_csv(text, file)` and
+  `jazmin.import_csv_file(path, file)` make a file from CSV, with the columns worked out from the data (or given,
+  with `columns=`), any writer option (`key=`, `indexes=`, `sorted_by=`, `access=` and the rest) and a
+  `delimiter`. The CSV is read and written a block at a time by the core, and no Python value is made of a cell:
+  1,000,000 rows (70 MB of CSV) are imported in 798 to 803 ms and exported in 422 to 438 ms, with 19 MB of memory
+  either way. On the same file the JavaScript library takes 1,574 to 1,626 ms and 326 to 375 MB to import, and 567
+  to 604 ms and 177 to 180 MB to export. Rust: `jazmin::csv_columns`, `CsvRows`, `write_csv`.
+- **Python: `jazmin.compact`, and `progress` while a file is written.** `jazmin.compact(file)` writes a file again
+  in full, as `compact()` does in JavaScript: what appends left behind is gone (the rows they deleted or replaced,
+  the earlier versions, a piece of each index per append), and it gives `row_count`, `bytes_before` and
+  `bytes_after`. It takes the file's `key` or `password`, `progress`, and an update's keywords for how the file is
+  written. `jazmin.write`, `jazmin.Writer`, `jazmin.from_csv` and `jazmin.import_csv_file` take `progress=`: a
+  function told `{"stage": "write", "done": 200000, "total": None}` after each chunk of rows and
+  `{"stage": "indexes", ...}` after each index. An exception it raises stops the writing, as Ctrl+C then does, and no
+  file is left. A file of 1,000,000 rows with five appends behind it is compacted in 637 to 639 ms with 23 MB of
+  memory (the JavaScript library: 561 to 587 ms, 150 to 151 MB); following progress costs nothing that can be
+  measured. Rust: `jazmin::compact`, `Updating::compact`, `Writer::on_progress`. Not yet in Python's `compact`:
+  `regroup`, and the number of expired grants left out (TASKS H-71).
+- **Python: `jazmin.grant_access` and `jazmin.revoke_access`**, as `grantAccess` and `revokeAccess` in JavaScript.
+  `grant_access(file, owner_key, access_key, rows=..., columns=..., label=..., edit=...)` gives a key access to a
+  shared file, or changes what it has, and keeps what it is not given: the key's rows, column groups, label, the
+  time it expires, that it is an online key and its unlock token, its file groups and its limit. So a key granted
+  again is never widened by accident (`update(file, grants=[...])` still puts a whole grant in the place of the old
+  one). A key with no grant, or one whose time has passed, gets every row and column group unless told otherwise.
+  `revoke_access(file, owner_key, access_key)` takes a key's access away. Both write the file again with secrets of
+  its own, as an update does: on a shared file of 1,000,000 rows, 582 to 619 ms and 562 to 598 ms, with 23 MB of
+  memory. Rust: `jazmin::grant_access`, `revoke_access`, `GrantChange`, `Updating::grant_for`.
+- **Python: `jazmin.rotate_key` and `jazmin.rotate_owner_key`**, as `rotateKey` and `rotateOwnerKey` in JavaScript.
+  `rotate_key(file, key=..., new_key=...)` (or `password=`, `new_password=`, `kdf_iterations=`) writes a file again
+  under another key or a password: only the new one opens the result, and nothing of the file's earlier versions
+  is left under the old one. `rotate_owner_key(file, key, new_key=None)` gives a shared file a new owner key, and
+  with it a new access key for every grant, since an access key says whose it is: each grant keeps its rows,
+  columns, file groups, label, the time it expires and its limit, an online grant gets a new unlock token, and a
+  grant whose time has passed is left out. It gives the new owner key and, for each grant, the id of the key it
+  had and its new key and token. Copies of the old version stay readable with the old keys. Rust:
+  `jazmin::rotate_key`, `rotate_owner_key`, `RotatedOwner`, `RotatedAccessKey`. The core writes the whole file
+  again where JavaScript encrypts each section again, and gives the new size but no count of sections.
+- **Python: the owner's side of online keys and locks**, as in JavaScript and .NET. `jazmin.inspect(file)` gives what
+  a file says with no key (`file_id`, `version`, `encrypted`, `password_protected`, `access_controlled`,
+  `appended`). With the owner key: `list_unlock_tokens(file, owner_key)` (the token of every online key, with the
+  key's id, label and the time its grant ends), `issue_unlock_token(file, owner_key, access_key, now=None)` (one
+  token, by the key or its id; refused for an offline key, a key with no grant, and a grant whose time has passed),
+  `access_key_of(file, owner_key, key_id)`, and for online locks on stored files `list_file_unlock_tokens` and
+  `issue_file_unlock_token(file, owner_key, lock_id)`. `access_key_id(access_key)` gives a key's id. Rust: the same
+  names in `jazmin`, with `FileInfo`, `UnlockTokenInfo` and `FileUnlockTokenInfo`.
+- **The Rust core and Python: a masked column as one column, as viewers show it** (TASKS H-25). JavaScript
+  (`maskedView`, and `masked: 'merge'` in exports) and .NET (`ExportView`) had it. A row's value is its unmasked
+  value when it has one, else its value when the column's lock is open and it is revealed, else what it shows (its
+  shown column, or `••••`); a column that may hold what values show is text. Python: `reader.find(...,
+  masked="merge")` and `reader.rows(masked="merge")` give such rows, `reveal_masked` (True, False or a list of
+  columns) says which unlocked columns give their values, and `reader.masked_view(select, reveal)` gives the
+  view's columns. **`reader.to_csv` now writes masked columns this way** (it was not yet in a release), as
+  JavaScript's `toCSV` does; `masked="raw"` writes the columns as stored. Rust: `Table::masked_view`,
+  `MaskedView`, `RevealMasked`, and `write_csv` takes which columns to reveal. The conformance suite has a new
+  level, `merged`, with 16 cases that all four pass (the C interface, which gives rows as Arrow, does not claim it). The spec (7.6.8) now gives the rule in full.
+- **Python: `JazminUnlockRequiredError` says what to ask the key service for** (TASKS H-72): `error.file_id` and
+  `error.key_id`, as `fileId` and `keyId` in JavaScript and `FileId` and `KeyId` in .NET, when `jazmin.open` is
+  given an online key without its unlock token.
+
+### Fixes
 - **An update no longer loses what another program appends meanwhile** (Python 0.3.0 to 0.5.0, and the Rust core).
   `jazmin.update` did not take the file's lock (`<file>.lock`), as `jazmin.append` and the JavaScript and .NET
   libraries do. An append by another program during an update said it was done, and its rows were not in the new version;
   of two updates at the same time, one was lost. Now the second writer is refused with `OSError` ("Another writer is
   changing ..."). If you run several writers on one file, try again after that error.
-- **Sorting a large table in the same update that changes its masks** (.NET). It failed with "expected 3 values, got 5"
-  or another such message when the table has more rows than are sorted in memory, and the file stayed as it was.
+- **Python: a new file is on storage before it is reported written** (TASKS H-67). `jazmin.write` and
+  `Writer.finish()` closed a new file without flushing it, so after a power failure a file that was reported written
+  could be short or empty. The JavaScript and .NET libraries have always flushed. Now Python does too, once, when
+  the file is finished. It costs a few milliseconds a file: measured in Docker on one machine, the median for a file
+  of 10 rows went from 0.08 ms to 6.7 ms (200 runs), for 10,000 rows from 2.6 ms to 9.9 ms (30 runs), and for 1,000,000
+  rows from 334 ms to 343 ms (5 runs). Appends and updates flushed already. Spec 11 now says a writer of a new file
+  should do this. The Rust core's `Writer` writes to any output and leaves the flush to its caller, as before.
+- **A key's limit on what it may send back is kept when you allow less for a while** (TASKS H-60; also in JavaScript and
+  .NET 1.8.9). When you changed a document's settings to allow no more than a key's limit does, the limit was left out of
+  the file; when you then allowed more again, the key could send back all of it. Now the limit stays until you remove
+  it (spec 7.9.1). **If you ever did this**, look at the owner's list of grants and grant those keys again with their
+  limit: a lost limit doesn't come back, and the file can't show that it is gone.
+- **An added row whose key names its partition, when a change file is applied** (TASKS H-68; also in JavaScript and
+  .NET 1.8.9). When the partition column of a shared file is one of the columns that identify a row, a key granted one
+  partition could add a row whose key names another: it was stored in the key's own partition, so the file could end
+  with two rows of one key. A key granted every partition had such rows refused. Now the partition is taken from the
+  key: the row is added when that partition is granted, and refused when it is not. No key could read or change rows
+  outside its grant by this.
+- **Applying a change file holds the file's lock from before it reads the file** (TASKS H-65; also in JavaScript and
+  .NET 1.8.9). A row another program changed between the comparison and the writing was overwritten, where it should
+  have been held as a conflict. While another writer is at work, `jazmin.apply_changes` is now refused at once
+  ("Another writer is changing ..."). A dry run takes no lock, as before.
+- **Removing a mask takes away what keys had by it only.** This is for files with the fault fixed in 0.5.0, where a
+  mask gave keys another column, such as `note`: after the mask was taken away or replaced, keys could still read
+  `note`. Now they can't, in any table. If you granted that group to a key yourself, grant it again.
+- **A filter with a long `in` list is fast in the Rust core and the Python package** (found while measuring change
+  files): a row's value was compared with every value of the list, so 10,000 ids looked for in 1,000,000 rows took
+  11 seconds. A list of 16 values or more is now searched in order. Measured, 3 runs each: a count with 10,000 ids
+  10.9 to 11.1 s before, 44 to 47 ms after; with 1,000 ids 111 to 118 ms, then 4 ms; 500 names 2.4 to 2.5 s, then 144
+  to 149 ms. An append that deletes by 10,000 ids, or upserts 10,000 rows by id, went from 11 s to 116 to 135 ms and
+  64 to 67 ms, and so did applying a change file of that size. The rows found are the same. The JavaScript and .NET
+  libraries were not affected.
+- **A grant whose expiry is not a date lets no change file be applied** (Python and the Rust core, TASKS H-55). An
+  `expires` in the owner's list that was not text (a number, say) was taken as no expiry. No library writes such a
+  value: this is for a file that other software wrote wrongly.
 
 ## 1.8.8 - 2026-12-20 (file format 1.0)
 A security fix for masked columns; no change to the file format. It matters to you if you named a column group

@@ -23,6 +23,10 @@ is given, or shared with access keys that each open some of its rows and columns
 updates a file in its place: rows inserted, upserted, deleted and set ([Updating](#updating)), or appended without
 writing the file again ([Appending](#appending)).
 
+**Since version 0.6.0** it also reads and writes CSV, compacts a file, reports progress while writing, grants and
+revokes access by key, gives a file new keys, does the owner's side of online keys and locks (a key service), and
+gives a masked column as one column, as viewers show it.
+
 ## Install
 
 ```bash
@@ -322,7 +326,7 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
       reader.unlock("pay", unlock_token=token)        # now "account" is one of reader.columns
   ```
 
-  **A masked column as one column** (not yet in a release). `find` and `rows` give the columns as stored
+  **A masked column as one column** (since 0.6.0). `find` and `rows` give the columns as stored
   (`account_shown`, and `account` once unlocked); with `masked="merge"` they give one `account` column, as the
   viewer shows it and as JavaScript's `maskedView` does:
 
@@ -458,7 +462,7 @@ without them in the same runs; the file, 4.84 MB, is the size of the one the cor
 JavaScript library gets the same rows from it as from the JavaScript writer's for 15 filters. The memory of
 indexes grows with the rows (TASKS H-42).
 
-**Progress while writing** (not yet in a release). `jazmin.write`, `jazmin.Writer`, `jazmin.from_csv` and
+**Progress while writing** (since 0.6.0). `jazmin.write`, `jazmin.Writer`, `jazmin.from_csv` and
 `jazmin.import_csv_file` take `progress=report`: `report` is called with
 `{"stage": "write", "done": 200000, "total": None}` after each chunk of rows (the rows written so far, of all
 tables; the total is not known) and with `{"stage": "indexes", "done": 1, "total": 2}` after each of a table's
@@ -497,7 +501,7 @@ done = jazmin.update(
 - The new version is written beside the file, flushed to disk, and takes its place only when complete: if a row
   is refused or anything fails, the file is as it was and nothing is left beside it. Python's lock is released
   while the file is read and written.
-- One writer at a time (after 0.5.0): `<file>.lock` is held while it works, as for `jazmin.append`, and an update or
+- One writer at a time (since 0.6.0): `<file>.lock` is held while it works, as for `jazmin.append`, and an update or
   an append that finds another writer's lock fails with `OSError`. If a program was killed while it wrote, delete the
   lock file. In 0.3.0 to 0.5.0 an update took no lock: rows another program appended meanwhile were lost.
 - A file shared with access keys is updated with its owner key (since 0.4.0). `revoke=["jza1-..."]` takes keys' access away, and
@@ -554,7 +558,7 @@ deleted, a column set in 20,000 rows, 1,000 rows upserted and 1,000 inserted, al
 21.8 to 21.9 MB of memory (11.7 MB is Python with the package loaded). The same update from Rust, in the same session,
 343 to 353 ms; the JavaScript library, 1.3 to 1.9 s and 188 to 190 MB.
 
-**Granting and revoking** (not yet in a release). In a file shared with access keys, its owner gives a key access
+**Granting and revoking** (since 0.6.0). In a file shared with access keys, its owner gives a key access
 or more of it, and takes it away, as the JavaScript library's `grantAccess` and `revokeAccess` do:
 
 ```python
@@ -577,7 +581,7 @@ jazmin.revoke_access("team.jzm", owner, sipho)
 Measured (in Docker on one machine, a new process each, three runs): a shared file of 1,000,000 rows in 50
 partitions. `grant_access` 582 to 619 ms, `revoke_access` 562 to 598 ms, each with 23 MB of memory.
 
-**A key service** (not yet in a release): the owner's side of online keys and online locks, as the JavaScript
+**A key service** (since 0.6.0): the owner's side of online keys and online locks, as the JavaScript
 library's `inspect`, `issueUnlockToken`, `listUnlockTokens`, `accessKeyOf`, `issueFileUnlockToken` and
 `listFileUnlockTokens`:
 
@@ -603,7 +607,7 @@ jazmin.issue_file_unlock_token("statement.jzm", owner, "vault")       # 'jzf1-..
 - All but `inspect` and `access_key_id` need the owner key: another key raises `JazminKeyError`, and an access key
   or a file that is not shared `JazminValidationError`. None of them changes the file.
 
-**New keys** (not yet in a release), as the JavaScript library's `rotateKey` and `rotateOwnerKey`:
+**New keys** (since 0.6.0), as the JavaScript library's `rotateKey` and `rotateOwnerKey`:
 
 ```python
 jazmin.rotate_key("people.jzm", key=old, new_key=jazmin.generate_key())       # or password=, new_password=
@@ -626,7 +630,7 @@ done["access_keys"]                  # [{'previous': '3f9c...', 'key': 'jza1-...
   written from now on.
 - Both are updates: one writer at a time, and what is refused leaves the file as it was.
 
-**Compacting** (not yet in a release). `jazmin.compact("people.jzm")` is an update with no changes, as the
+**Compacting** (since 0.6.0). `jazmin.compact("people.jzm")` is an update with no changes, as the
 JavaScript library's `compact` is: the file is written again in full, so what appends left behind is gone (the rows
 they deleted or replaced, the earlier versions, and a piece of each index per append).
 
@@ -741,7 +745,7 @@ From Rust in the same session: made in 31 to 33 ms, applied in 73 to 102 ms.
 ### CSV
 
 CSV out and in (spec 10.2), with the same rules and the same text as the JavaScript and .NET libraries: all of them
-run one set of vectors, [spec/conformance/csv.json](../spec/conformance/csv.json). Not yet in a release.
+run one set of vectors, [spec/conformance/csv.json](../spec/conformance/csv.json). Since version 0.6.0.
 
 ```python
 with jazmin.open("customers.jzm") as reader:
@@ -824,7 +828,7 @@ if result["status"] == "certified":
 | `jazmin.JazminKeyError` | No key, the wrong key or password, a key for a file that has none, or a row that this access key cannot see |
 | `jazmin.JazminAccessExpiredError` | The access key has expired, or the clock is behind the time the file was written (a `JazminKeyError`) |
 | `jazmin.JazminFileLockedError` | The embedded file is behind a lock that `reader.unlock` has not opened (a `JazminKeyError`). Since 0.3.0 |
-| `jazmin.JazminUnlockRequiredError` | The access key is an online key and no unlock token was given (a `JazminKeyError`). Not yet in a release: from `jazmin.open` it has `file_id` and `key_id`, what a program sends to the key service. In 0.2.0: every online key |
+| `jazmin.JazminUnlockRequiredError` | The access key is an online key and no unlock token was given (a `JazminKeyError`). Since 0.6.0: from `jazmin.open` it has `file_id` and `key_id`, what a program sends to the key service. In 0.2.0: every online key |
 | `jazmin.JazminValidationError` | The request is wrong: an unknown column or table (or a column this access key cannot see), a bad filter, a row number out of range |
 | `jazmin.JazminUnsupportedError` | A part of a file this version does not read yet |
 | `OSError` (`FileNotFoundError`, ...) | The file could not be read from disk |
