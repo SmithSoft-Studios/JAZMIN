@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::BufWriter;
+use std::io::{BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -721,6 +721,51 @@ impl Reader {
     #[pyo3(signature = (shape, *, filter=None, root="export"))]
     fn to_xml(&self, py: Python<'_>, shape: &Bound<'_, PyAny>, filter: Option<&Bound<'_, PyAny>>, root: &str) -> PyResult<String> {
         self.run_shape(py, shape, filter, false, Some(root))
+    }
+
+    /// The rows as CSV (spec 10.2, RFC 4180): a header of the columns' names, then a record for each row. Given
+    /// as text; with `path` it is written to that file as UTF-8, a block at a time whatever the number of rows, and
+    /// the number of rows is given. `filter`, `select`, `offset`, `limit` and `reverse` choose the rows and columns
+    /// as `find` does. A null is an empty field and the empty text is `""`; a field is in quotes when it has a
+    /// quote, a line end, the delimiter or white space at an end. A datetime is ISO 8601 in UTC, binary is Base64,
+    /// and a json, list or object value is JSON text. `delimiter` is one character and `newline` ends each record.
+    /// A masked column is written as the file stores it.
+    #[pyo3(signature = (path=None, *, filter=None, select=None, offset=0, limit=None, reverse=false, delimiter=",", newline="\r\n"))]
+    #[allow(clippy::too_many_arguments)]
+    fn to_csv<'py>(
+        &self,
+        py: Python<'py>,
+        path: Option<PathBuf>,
+        filter: Option<&Bound<'_, PyAny>>,
+        select: Option<Vec<String>>,
+        offset: u64,
+        limit: Option<u64>,
+        reverse: bool,
+        delimiter: &str,
+        newline: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        csv_delimiter(delimiter)?;
+        let (_, table) = self.open_table()?;
+        let query = query(filter, select, offset, limit, reverse)?;
+        match path {
+            None => {
+                let text = py.detach(|| {
+                    let mut out = Vec::new();
+                    core::write_csv(&table, &query, delimiter, newline, &mut out)?;
+                    Ok(String::from_utf8(out).expect("CSV made of text is text"))
+                });
+                Ok(text.map_err(raise)?.into_pyobject(py)?.into_any())
+            }
+            Some(path) => {
+                let rows = py.detach(|| {
+                    let mut out = LazyFile::Path(&path);
+                    let rows = core::write_csv(&table, &query, delimiter, newline, &mut out)?;
+                    out.flush()?;
+                    Ok(rows)
+                });
+                Ok(rows.map_err(raise)?.into_pyobject(py)?.into_any())
+            }
+        }
     }
 
     /// The saved export shapes this key can use (spec 6.8), in the order of their names: a list of dicts with
@@ -2381,6 +2426,92 @@ impl<'py> Source<'py> {
     }
 }
 
+/// A file that is made when the first bytes are written to it: one that is asked for what its table has not is
+/// refused before then, and the file that was at its path stays.
+enum LazyFile<'a> {
+    Path(&'a std::path::Path),
+    Open(BufWriter<std::fs::File>),
+}
+
+impl Write for LazyFile<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if let LazyFile::Path(path) = self {
+            *self = LazyFile::Open(BufWriter::new(std::fs::File::create(path)?));
+        }
+        match self {
+            LazyFile::Open(file) => file.write(bytes),
+            LazyFile::Path(_) => unreachable!("the file was made"),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            LazyFile::Open(file) => file.flush(),
+            LazyFile::Path(_) => Ok(()),
+        }
+    }
+}
+
+/// A CSV delimiter: one character.
+fn csv_delimiter(given: &str) -> PyResult<char> {
+    let mut chars = given.chars();
+    match (chars.next(), chars.next()) {
+        (Some(delimiter), None) => Ok(delimiter),
+        _ => Err(invalid("The CSV delimiter is one character")),
+    }
+}
+
+/// CSV to read: bytes that Python holds, or the path of a file.
+enum CsvSource {
+    Bytes(pyo3::pybacked::PyBackedBytes),
+    Path(PathBuf),
+}
+
+/// CSV as it is read, a block at a time.
+enum CsvInput<'a> {
+    Bytes(&'a [u8]),
+    File(std::fs::File),
+}
+
+impl Read for CsvInput<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            CsvInput::Bytes(bytes) => bytes.read(out),
+            CsvInput::File(file) => file.read(out),
+        }
+    }
+}
+
+impl CsvSource {
+    fn of(given: &Bound<'_, PyAny>) -> PyResult<CsvSource> {
+        if given.is_instance_of::<PyBytes>() {
+            return Ok(CsvSource::Bytes(given.extract()?));
+        }
+        Ok(CsvSource::Path(
+            given
+                .extract()
+                .map_err(|_| PyTypeError::new_err("CSV is read from bytes, or from the path of a file"))?,
+        ))
+    }
+
+    fn input(&self) -> core::Result<CsvInput<'_>> {
+        Ok(match self {
+            CsvSource::Bytes(bytes) => CsvInput::Bytes(bytes),
+            CsvSource::Path(path) => CsvInput::File(std::fs::File::open(path)?),
+        })
+    }
+}
+
+/// The columns of CSV (bytes, or the path of a file), worked out from every record: see `jazmin.from_csv`.
+#[pyfunction]
+#[pyo3(signature = (source, delimiter, infer_types))]
+fn _csv_columns<'py>(py: Python<'py>, source: &Bound<'py, PyAny>, delimiter: &str, infer_types: bool) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    let delimiter = csv_delimiter(delimiter)?;
+    let source = CsvSource::of(source)?;
+    let columns = py.detach(|| core::csv_columns(source.input()?, delimiter, infer_types)).map_err(raise)?;
+    columns.iter().map(|column| column_dict(py, column)).collect()
+}
+
 /// A refused value's error with `what` before its message, of the same type; any other error as it is.
 fn prefixed(py: Python<'_>, error: PyErr, what: &str) -> PyErr {
     let message = format!("{what}: {}", error.value(py));
@@ -2685,6 +2816,37 @@ impl Writer {
             self.write(py, &row?)?;
             written += 1;
         }
+        Ok(written)
+    }
+
+    /// Writes every record of CSV (bytes, or the path of a file) as a row of the table rows go to, and gives their
+    /// number: see `jazmin.from_csv`. With `by_name` the header names the table's columns; otherwise the fields are
+    /// the columns in their order. The CSV is read a block at a time and no Python value is made of it.
+    #[pyo3(signature = (source, delimiter, by_name))]
+    fn _write_csv(&self, py: Python<'_>, source: &Bound<'_, PyAny>, delimiter: &str, by_name: bool) -> PyResult<u64> {
+        self.open()?;
+        let delimiter = csv_delimiter(delimiter)?;
+        let source = CsvSource::of(source)?;
+        let columns = self.tables[self.current.load(Ordering::Relaxed)].0.columns.clone();
+        let (written, result) = py.detach(|| {
+            let mut written = 0;
+            let all = || {
+                let mut rows = core::CsvRows::new(source.input()?, delimiter, columns, by_name)?;
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let Writing::Open(writer) = &mut *state else {
+                    return Err(core::Error::Validation("The writer is closed".into()));
+                };
+                while let Some(row) = rows.next_row()? {
+                    writer.write_row(row)?;
+                    written += 1;
+                }
+                Ok(())
+            };
+            let result = all();
+            (written, result)
+        });
+        self.rows.fetch_add(written, Ordering::Relaxed);
+        result.map_err(raise)?;
         Ok(written)
     }
 
@@ -4026,6 +4188,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Writer>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;
+    m.add_function(wrap_pyfunction!(_csv_columns, m)?)?;
     m.add_function(wrap_pyfunction!(append, m)?)?;
     m.add_function(wrap_pyfunction!(write_changes, m)?)?;
     m.add_function(wrap_pyfunction!(apply_changes, m)?)?;

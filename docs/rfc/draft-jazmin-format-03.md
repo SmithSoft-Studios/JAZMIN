@@ -2165,6 +2165,33 @@ becomes `int`, `float` or `bool` only if every non-null value matches;
 otherwise it is `string`. Type inference can be turned off, for example to
 keep leading zeros.
 
+Reading, in full:
+
+- A record ends with CRLF, LF or CR; the last record need not end with one.
+  A UTF-8 byte order mark before the header is passed over.
+- A quote opens a quoted field only as the first character of the field;
+  anywhere else it is a character like any other. Inside a quoted field two
+  quotes are one quote. Text that ends inside a quoted field is an error.
+- A header field that is null names its column `column<N>`, N being its
+  place counted from 1.
+- A record may have fewer fields than the header: the columns left over are
+  null. A line with nothing on it is therefore a record of nulls. A record
+  with more fields than the header is an error.
+- With inference, an `int` is `-?[0-9]+`, a `float` is
+  `-?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?`, and a `bool` is
+  `true` or `false` in any case. Integers among other numbers make the
+  column `float`; any other mix, and a column with no value at all, is
+  `string`. A column is nullable when a record has no value in it.
+- CSV with no header record is an error.
+
+Writing: a field is quoted when it is empty, when it holds a quote, CR, LF
+or the delimiter, and when it begins or ends with white space (so that a
+program that trims fields reads it whole). A float that is not finite is
+written `NaN`, `Infinity` or `-Infinity`. Records end with CRLF unless the
+caller asks for another line end.
+
+Vectors for all of this are in `spec/conformance/csv.json`.
+
 ### 10.3. XML
 
 ```xml

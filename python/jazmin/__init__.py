@@ -41,6 +41,7 @@ from ._core import (
     write,
     write_changes,
 )
+from ._csv import from_csv, import_csv_file
 
 __all__ = [
     "JazminAccessExpiredError",
@@ -56,6 +57,8 @@ __all__ = [
     "Writer",
     "__version__",
     "append",
+    "from_csv",
+    "import_csv_file",
     "apply_changes",
     "generate_access_key",
     "generate_file_unlock_token",
