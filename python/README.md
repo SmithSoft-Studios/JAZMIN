@@ -560,6 +560,32 @@ jazmin.revoke_access("team.jzm", owner, sipho)
 Measured (in Docker on one machine, a new process each, three runs): a shared file of 1,000,000 rows in 50
 partitions. `grant_access` 582 to 619 ms, `revoke_access` 562 to 598 ms, each with 23 MB of memory.
 
+**A key service** (not yet in a release): the owner's side of online keys and online locks, as the JavaScript
+library's `inspect`, `issueUnlockToken`, `listUnlockTokens`, `accessKeyOf`, `issueFileUnlockToken` and
+`listFileUnlockTokens`:
+
+```python
+jazmin.inspect("statement.jzm")      # no key: {'file_id': '5b0c...', 'version': '1.0', 'encrypted': True,
+                                     #   'password_protected': False, 'access_controlled': True, 'appended': False}
+key_id = jazmin.access_key_id(user2)                                  # '3f9c2a...': names the key without giving it
+token = jazmin.issue_unlock_token("statement.jzm", owner, key_id)     # 'jzu1-...'; or give the key itself
+jazmin.list_unlock_tokens("statement.jzm", owner)                     # [{'key_id', 'label', 'expires', 'token'}, ...]
+jazmin.access_key_of("statement.jzm", owner, key_id)                  # 'jza1-...': the key that id names
+jazmin.list_file_unlock_tokens("statement.jzm", owner)                # [{'lock_id', 'kind', 'key_service', 'token'}, ...]
+jazmin.issue_file_unlock_token("statement.jzm", owner, "vault")       # 'jzf1-...', for reader.unlock("vault", unlock_token=...)
+```
+
+- `inspect` reads the file's first 64 bytes and needs no key. A program with an online key sends `file_id` and its
+  key's id to your key service, which answers with the token.
+- `issue_unlock_token` is what the service calls before it hands a token out: it raises `JazminValidationError`
+  for a key the file does not grant and for an offline key (which needs no token), and `JazminAccessExpiredError`
+  once the grant's time has passed. `now=` (a datetime with a time zone) is the time to check at.
+- `list_unlock_tokens` is for a service that stores the tokens and not the owner key. It lists every online key,
+  also one whose time has passed. A token is the same after an update or an append, and new after
+  `rotate_owner_key`.
+- All but `inspect` and `access_key_id` need the owner key: another key raises `JazminKeyError`, and an access key
+  or a file that is not shared `JazminValidationError`. None of them changes the file.
+
 **New keys** (not yet in a release), as the JavaScript library's `rotateKey` and `rotateOwnerKey`:
 
 ```python

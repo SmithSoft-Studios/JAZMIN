@@ -102,6 +102,8 @@ viewer.
 - **TypeScript:** [`js/examples/typescript`](../js/examples/typescript).
 - **Python (writing):** the last step of the same quickstart writes a file of rows and reads it back
   (`jazmin.Writer`, `jazmin.write`).
+- **Python (a key service):** step 25 of the same quickstart: `jazmin.inspect`, `access_key_id`,
+  `issue_unlock_token` and `list_unlock_tokens`.
 - **Python (new keys):** step 24 of the same quickstart: `jazmin.rotate_key` and `jazmin.rotate_owner_key`.
 - **Python (granting and revoking):** step 23 of the same quickstart: a key given more rows with
   `jazmin.grant_access`, keeping the rest of its grant, and its access taken away with `jazmin.revoke_access`.

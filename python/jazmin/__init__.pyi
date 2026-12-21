@@ -425,6 +425,31 @@ def rotate_key(
     """Writes a file again under another key (`new_key`) or a password (`new_password`, made into its key in
     `kdf_iterations` rounds): only the new one opens the result. Gives `{'bytes': <the new size>}`."""
 
+def inspect(file: Union[str, "os.PathLike[str]"]) -> dict[str, Any]:
+    """What a file says of itself with no key: `file_id` (hexadecimal text), `version`, `encrypted`,
+    `password_protected`, `access_controlled` and `appended`."""
+
+def access_key_id(access_key: str) -> str:
+    """The id of an access key (`jza1-...`), as hexadecimal text."""
+
+def list_unlock_tokens(file: Union[str, "os.PathLike[str]"], owner_key: str) -> list[dict[str, Any]]:
+    """The unlock tokens of a file's online keys: `key_id`, `label`, `expires` and `token` for each."""
+
+def issue_unlock_token(
+    file: Union[str, "os.PathLike[str]"], owner_key: str, access_key: str, *, now: Optional[datetime] = None
+) -> str:
+    """The unlock token (`jzu1-...`) of an online key, given as the key or its id. Raises JazminValidationError for
+    a key with no grant and for an offline key, and JazminAccessExpiredError once the grant's time has passed."""
+
+def access_key_of(file: Union[str, "os.PathLike[str]"], owner_key: str, access_key: str) -> str:
+    """The access key a shared file grants, found by its id (or by the key itself)."""
+
+def list_file_unlock_tokens(file: Union[str, "os.PathLike[str]"], owner_key: str) -> list[dict[str, Any]]:
+    """The unlock tokens of a file's online locks: `lock_id`, `kind`, `key_service` and `token` for each."""
+
+def issue_file_unlock_token(file: Union[str, "os.PathLike[str]"], owner_key: str, lock_id: str) -> str:
+    """The unlock token (`jzf1-...`) of one online lock, for `reader.unlock(lock_id, unlock_token=...)`."""
+
 def rotate_owner_key(file: Union[str, "os.PathLike[str]"], key: str, new_key: Optional[str] = None) -> dict[str, Any]:
     """Gives a file shared with access keys a new owner key (made when `new_key` is not given) and every grant a
     new access key, an online grant a new unlock token. Gives `{'owner_key': ..., 'access_keys': [...]}`, each of

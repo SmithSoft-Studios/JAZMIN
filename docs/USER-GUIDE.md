@@ -6685,6 +6685,17 @@ done = jazmin.update("people.jzm",
   and its unlock token, its file groups and its limit. `grants=[...]` in `jazmin.update` puts a whole grant in the
   place of the old one instead. A key with no grant, or one whose time has passed, gets every row and column
   group unless told otherwise. Both write the file again with new secrets, and give what `update` gives.
+- Not yet in a release, for a key service (section 18): `jazmin.inspect("statement.jzm")` gives what a file says
+  with no key, as a dict: `file_id`, `version`, `encrypted`, `password_protected`, `access_controlled` and
+  `appended`. With the owner key, `jazmin.issue_unlock_token("statement.jzm", owner, key_id)` gives the unlock
+  token of an online key, by the key or its id (`jazmin.access_key_id(key)`), and raises
+  `JazminAccessExpiredError` once the grant's time has passed (`now=` gives the time to check at);
+  `jazmin.list_unlock_tokens("statement.jzm", owner)` gives every online key's
+  `{"key_id", "label", "expires", "token"}`, and `jazmin.access_key_of("statement.jzm", owner, key_id)` the access
+  key an id names. For online locks on stored files (section 19.6): `jazmin.list_file_unlock_tokens(file, owner)`
+  gives `{"lock_id", "kind", "key_service", "token"}` for each, and
+  `jazmin.issue_file_unlock_token(file, owner, lock_id)` one token, for `reader.unlock(lock_id, unlock_token=...)`.
+  None of them changes the file.
 - Not yet in a release: `jazmin.rotate_key("people.jzm", key=old, new_key=new)` writes a file again under another
   key, or a password (`new_password=`, with `kdf_iterations=`), as `rotateKey` in JavaScript (section 14): only
   the new one opens it, and it gives `{"bytes": ...}`. `jazmin.rotate_owner_key("team.jzm", owner)` gives a shared

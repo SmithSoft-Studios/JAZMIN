@@ -49,6 +49,7 @@ mod locks;
 mod mask_plan;
 mod masks;
 mod order;
+mod owner;
 mod proto;
 mod publisher;
 mod reader;
@@ -77,6 +78,10 @@ pub use links::{Link, LinkCheck, LinkMethod, LinkSide};
 pub use locks::{generate_file_unlock_token, LockInfo, LockKind, MaskedColumn};
 pub use masks::{Mask, MaskShow};
 pub use order::SortKey;
+pub use owner::{
+    access_key_id, access_key_of, inspect, issue_file_unlock_token, issue_unlock_token, list_file_unlock_tokens, list_unlock_tokens, FileInfo,
+    FileUnlockTokenInfo, UnlockTokenInfo,
+};
 pub use publisher::{
     verify_publisher, verify_publisher_source, verify_publisher_trusting, PublisherIdentity, PublisherOptions, PublisherResult, PublisherStatus, StatusAnswer,
     StoredStatus,
