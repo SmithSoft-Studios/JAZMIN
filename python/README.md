@@ -560,6 +560,29 @@ jazmin.revoke_access("team.jzm", owner, sipho)
 Measured (in Docker on one machine, a new process each, three runs): a shared file of 1,000,000 rows in 50
 partitions. `grant_access` 582 to 619 ms, `revoke_access` 562 to 598 ms, each with 23 MB of memory.
 
+**New keys** (not yet in a release), as the JavaScript library's `rotateKey` and `rotateOwnerKey`:
+
+```python
+jazmin.rotate_key("people.jzm", key=old, new_key=jazmin.generate_key())       # or password=, new_password=
+done = jazmin.rotate_owner_key("team.jzm", owner)                             # new_key= to choose the new owner key
+done["owner_key"]                    # 'jzk1-...': the owner key from now on
+done["access_keys"]                  # [{'previous': '3f9c...', 'key': 'jza1-...', 'label': 'Thandi', 'online': False,
+                                     #   'expires': None, 'unlock_token': None}, ...]
+```
+
+- `rotate_key` writes the file again under the new key, or the new password (made into its key in
+  `kdf_iterations` rounds, 600,000 when not given): only that opens the result. Nothing of the file's earlier
+  versions is left under the old key. It gives `{"bytes": <the new size>}`. A file with no key has none to change;
+  a shared file takes `rotate_owner_key`.
+- `rotate_owner_key` is for an owner key that someone else may know. An access key says whose it is, so every
+  grant gets a new one, in the file's order of grants: `previous` is the id of the key the grant had. A grant keeps
+  its rows, columns, file groups, label, the time it expires and its limit; an online grant gets a new unlock
+  token; a grant whose time has passed is left out. The old owner key, access keys and unlock tokens open nothing
+  of the new version. What it gives is the only record of the new keys: keep it.
+- Copies of the old version that are already out stay readable with the old keys: a new key protects what is
+  written from now on.
+- Both are updates: one writer at a time, and what is refused leaves the file as it was.
+
 **Compacting** (not yet in a release). `jazmin.compact("people.jzm")` is an update with no changes, as the
 JavaScript library's `compact` is: the file is written again in full, so what appends left behind is gone (the rows
 they deleted or replaced, the earlier versions, and a piece of each index per append).

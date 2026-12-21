@@ -85,8 +85,8 @@ pub use reader::{ArrowCursor, CheckedBy, Cursor, Index, OpenOptions, Query, Read
 pub use shape::ShapeOptions;
 pub use source::{FileSource, Source};
 pub use update::{
-    compact, grant_access, path_beside, put_in_place, revoke_access, update, update_with, AddRow, Compacted, GrantChange, RowsOf, TableChanges, Update,
-    Updated, Updating,
+    compact, grant_access, path_beside, put_in_place, revoke_access, rotate_key, rotate_owner_key, update, update_with, AddRow, Compacted, GrantChange,
+    RotatedAccessKey, RotatedOwner, RowsOf, TableChanges, Update, Updated, Updating,
 };
 pub use value::{datetime_from_text, datetime_text, Column, Type, Value};
 pub use writer::{

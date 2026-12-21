@@ -7,6 +7,16 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### New
+- **Python: `jazmin.rotate_key` and `jazmin.rotate_owner_key`**, as `rotateKey` and `rotateOwnerKey` in JavaScript.
+  `rotate_key(file, key=..., new_key=...)` (or `password=`, `new_password=`, `kdf_iterations=`) writes a file again
+  under another key or a password: only the new one opens the result, and nothing of the file's earlier versions
+  is left under the old one. `rotate_owner_key(file, key, new_key=None)` gives a shared file a new owner key, and
+  with it a new access key for every grant, since an access key says whose it is: each grant keeps its rows,
+  columns, file groups, label, the time it expires and its limit, an online grant gets a new unlock token, and a
+  grant whose time has passed is left out. It gives the new owner key and, for each grant, the id of the key it
+  had and its new key and token. Copies of the old version stay readable with the old keys. Rust:
+  `jazmin::rotate_key`, `rotate_owner_key`, `RotatedOwner`, `RotatedAccessKey`. The core writes the whole file
+  again where JavaScript encrypts each section again, and gives the new size but no count of sections.
 - **Python: `jazmin.grant_access` and `jazmin.revoke_access`**, as `grantAccess` and `revokeAccess` in JavaScript.
   `grant_access(file, owner_key, access_key, rows=..., columns=..., label=..., edit=...)` gives a key access to a
   shared file, or changes what it has, and keeps what it is not given: the key's rows, column groups, label, the

@@ -422,3 +422,17 @@ with tempfile.TemporaryDirectory() as folder:
         jazmin.open(ward_claims, key=thandi)
     except jazmin.JazminKeyError as refused:
         print("   after revoke_access:", refused)
+
+    print("24. New keys: a file's key changed, and a shared file given a new owner key")
+    mine = Path(folder) / "mine.jzm"
+    old_key, new_key = jazmin.generate_key(), jazmin.generate_key()
+    jazmin.write(mine, [{"name": "id", "type": "int"}], [{"id": 1}, {"id": 2}], key=old_key)
+    print("   rotate_key:", jazmin.rotate_key(mine, key=old_key, new_key=new_key)["bytes"], "bytes, opened by the new key only")
+    team = Path(folder) / "team.jzm"
+    lerato = jazmin.generate_access_key(owner)
+    jazmin.write(team, [{"name": "id", "type": "int"}, {"name": "ward", "type": "string"}], [(1, "W1"), (2, "W2")], key=owner,
+                 access={"partition_by": "ward", "grants": [{"key": lerato, "rows": ["W1"], "label": "Lerato"}]})
+    rotated = jazmin.rotate_owner_key(team, owner)
+    hers = rotated["access_keys"][0]
+    with jazmin.open(team, key=hers["key"]) as reader:
+        print("   rotate_owner_key:", hers["label"], "has a new key and reads", reader.row_count, "row; the old keys open nothing")
