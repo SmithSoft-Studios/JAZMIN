@@ -2124,6 +2124,8 @@ fn sorted_by_of(given: Option<&Bound<'_, PyAny>>) -> PyResult<(Vec<String>, Vec<
 #[pyclass(module = "jazmin")]
 struct Writer {
     state: Mutex<Writing>,
+    /// What `progress` raised, which stopped the writing: given on as it is, in place of the core's error.
+    stopped: Arc<Mutex<Option<PyErr>>>,
     path: PathBuf,
     /// The file's tables as they were declared (one, with no name, in a file of one table), each with its
     /// columns' names as Python text, to look up in a row that is a dict; and the one rows go to.
@@ -2525,6 +2527,12 @@ fn prefixed(py: Python<'_>, error: PyErr, what: &str) -> PyErr {
 }
 
 impl Writer {
+    /// The error of a call that wrote: what `progress` raised if that stopped it, else the core's own.
+    fn failed(&self, error: core::Error) -> PyErr {
+        let raised = self.stopped.lock().unwrap_or_else(PoisonError::into_inner).take();
+        raised.unwrap_or_else(|| raise(error))
+    }
+
     fn row(&self, py: Python<'_>, row: &Bound<'_, PyAny>) -> PyResult<Vec<Value>> {
         let (table, names) = &self.tables[self.current.load(Ordering::Relaxed)];
         self.values.row(py, &table.columns, names, row)
@@ -2536,7 +2544,7 @@ impl Writer {
         let Writing::Open(writer) = &mut *state else {
             return Err(PyValueError::new_err("The writer is closed"));
         };
-        writer.write_row(values).map_err(raise)?;
+        writer.write_row(values).map_err(|error| self.failed(error))?;
         self.rows.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -2551,7 +2559,7 @@ impl Writer {
                 return Err(PyValueError::new_err("The writer is closed"));
             };
             for row in rows {
-                writer.write_row(row.map_err(raise)?).map_err(raise)?;
+                writer.write_row(row.map_err(raise)?).map_err(|error| self.failed(error))?;
                 self.rows.fetch_add(1, Ordering::Relaxed);
                 written += 1;
             }
@@ -2571,7 +2579,7 @@ impl Writer {
 #[pymethods]
 impl Writer {
     #[new]
-    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, package=None, shapes=None, locks=None, links=None, regroup=false, compact_indexes=false))]
+    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, package=None, shapes=None, locks=None, links=None, regroup=false, compact_indexes=false, progress=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -2595,7 +2603,12 @@ impl Writer {
         links: Option<&Bound<'_, PyAny>>,
         regroup: bool,
         compact_indexes: bool,
+        progress: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Writer> {
+        let progress = progress.filter(|progress| !progress.is_none());
+        if progress.is_some_and(|progress| !progress.is_callable()) {
+            return Err(PyTypeError::new_err("progress is a function that takes a dict: stage, done and total"));
+        }
         let unfit = || PyTypeError::new_err("A writer takes the path of the file to make (str or os.PathLike)");
         if file.is_instance_of::<PyBytes>() || file.is_instance_of::<PyByteArray>() {
             return Err(unfit());
@@ -2682,7 +2695,7 @@ impl Writer {
         // What the core refuses, it refuses before it writes: a file that was there is left as it was, and one made
         // now is removed.
         let (out, made) = Output::open(&path)?;
-        let writer = match core_writer(BufWriter::new(out), named, &tables, &options) {
+        let mut writer = match core_writer(BufWriter::new(out), named, &tables, &options) {
             Ok(writer) => writer,
             Err(error) => {
                 if made {
@@ -2691,8 +2704,28 @@ impl Writer {
                 return Err(raise(error));
             }
         };
+        let stopped = Arc::new(Mutex::new(None));
+        if let Some(progress) = progress {
+            let (progress, heard) = (progress.clone().unbind(), stopped.clone());
+            writer.on_progress(move |at| {
+                Python::attach(|py| {
+                    py.check_signals()?; // Ctrl+C stops the writing between two chunks
+                    let report = PyDict::new(py);
+                    report.set_item("stage", at.stage.name())?;
+                    report.set_item("done", at.done)?;
+                    report.set_item("total", at.total)?;
+                    progress.call1(py, (report,))?;
+                    Ok(())
+                })
+                .map_err(|error: PyErr| {
+                    *heard.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
+                    core::Error::Validation("The writing was stopped".into())
+                })
+            });
+        }
         Ok(Writer {
             state: Mutex::new(Writing::Open(Box::new(writer))),
+            stopped,
             path,
             tables: tables
                 .into_iter()
@@ -2721,7 +2754,7 @@ impl Writer {
         let Writing::Open(writer) = &mut *state else {
             return Err(PyValueError::new_err("The writer is closed"));
         };
-        writer.start_table(name).map_err(raise)?;
+        writer.start_table(name).map_err(|error| self.failed(error))?;
         if let Some(index) = self.tables.iter().position(|(table, _)| table.name == name) {
             self.current.store(index, Ordering::Relaxed);
             self.rows.store(0, Ordering::Relaxed);
@@ -2846,7 +2879,7 @@ impl Writer {
             (written, result)
         });
         self.rows.fetch_add(written, Ordering::Relaxed);
-        result.map_err(raise)?;
+        result.map_err(|error| self.failed(error))?;
         Ok(written)
     }
 
@@ -2873,7 +2906,7 @@ impl Writer {
         if let Err(error) = finished {
             *self.state.lock().unwrap_or_else(PoisonError::into_inner) = Writing::Aborted;
             let _ = std::fs::remove_file(&self.path);
-            return Err(raise(error));
+            return Err(self.failed(error));
         }
         Ok(())
     }
@@ -3175,7 +3208,7 @@ fn links_of(links: &Bound<'_, PyAny>) -> PyResult<Option<Vec<core::Link>>> {
 /// a column takes it in `write`, by the column's name, or None for no mask. Every key that had the column gets it masked,
 /// or reads it again. Filters, `set` and `key_columns` name the column itself, and find its values in every row.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, masks=None, add_tables=None, remove_tables=None, rename_tables=None, links=None, locks=None, remove_locks=None, compact_indexes=None, progress=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, masks=None, add_tables=None, remove_tables=None, rename_tables=None, links=None, locks=None, remove_locks=None, compact_indexes=None, progress=None, _sizes=false))]
 #[allow(clippy::too_many_arguments)]
 fn update<'py>(
     py: Python<'py>,
@@ -3213,6 +3246,7 @@ fn update<'py>(
     remove_locks: Option<&Bound<'py, PyAny>>,
     compact_indexes: Option<bool>,
     progress: Option<Bound<'py, PyAny>>,
+    _sizes: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let path: PathBuf = file
         .extract()
@@ -3372,15 +3406,22 @@ fn update<'py>(
     // Reading the rows of a table may raise an error of the caller's own: it is given on as it is.
     let mut raised = None;
     let done = py.detach(|| {
-        opened.apply_with(&update, &mut |at, add| {
+        let rows: &mut core::RowsOf = &mut |at, add| {
             Python::attach(|py| added[at].write(py, &values, add)).map_err(|error| {
                 raised = Some(error);
                 core::Error::Validation("The rows of a table could not be read".into())
             })
-        })
+        };
+        // `jazmin.compact` asks for the file's size before and after, read while the file is held.
+        match _sizes {
+            true => opened
+                .compact_with(&update, rows)
+                .map(|done| (done.tables, Some((done.bytes_before, done.bytes_after)))),
+            false => opened.apply_with(&update, rows).map(|tables| (tables, None)),
+        }
     });
     let mut stopped = stopped.lock().unwrap_or_else(|held| held.into_inner());
-    let done = done.map_err(|error| stopped.take().or(raised.take()).unwrap_or_else(|| raise(error)))?;
+    let (done, sizes) = done.map_err(|error| stopped.take().or(raised.take()).unwrap_or_else(|| raise(error)))?;
     let counts = |updated: &core::Updated| -> PyResult<Bound<'py, PyDict>> {
         let out = PyDict::new(py);
         out.set_item("row_count", updated.row_count)?;
@@ -3397,6 +3438,10 @@ fn update<'py>(
             by_name.set_item(name, counts(updated)?)?;
         }
         out.set_item("tables", by_name)?;
+    }
+    if let Some((before, after)) = sizes {
+        out.set_item("bytes_before", before)?;
+        out.set_item("bytes_after", after)?;
     }
     Ok(out)
 }
@@ -3858,7 +3903,7 @@ fn apply_changes<'py>(
 /// `rows` may be a whole table: a pandas `DataFrame`, a pyarrow `Table`, or another that gives Arrow data (see
 /// `Writer.write_rows`). `columns` may then be left out, and are the table's own.
 #[pyfunction]
-#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, files=None, package=None, shapes=None, locks=None, links=None, regroup=false, compact_indexes=false))]
+#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, files=None, package=None, shapes=None, locks=None, links=None, regroup=false, compact_indexes=false, progress=None))]
 #[allow(clippy::too_many_arguments)]
 fn write(
     py: Python<'_>,
@@ -3884,6 +3929,7 @@ fn write(
     links: Option<&Bound<'_, PyAny>>,
     regroup: bool,
     compact_indexes: bool,
+    progress: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<u64> {
     let rows = rows.filter(|rows| !rows.is_none());
     let by_table = match (tables.filter(|tables| !tables.is_none()), rows) {
@@ -3936,6 +3982,7 @@ fn write(
         links,
         regroup,
         compact_indexes,
+        progress,
     )?;
     let all = || -> PyResult<u64> {
         let mut written = 0;

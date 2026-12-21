@@ -441,6 +441,15 @@ without them in the same runs; the file, 4.84 MB, is the size of the one the cor
 JavaScript library gets the same rows from it as from the JavaScript writer's for 15 filters. The memory of
 indexes grows with the rows (TASKS H-42).
 
+**Progress while writing** (not yet in a release). `jazmin.write`, `jazmin.Writer`, `jazmin.from_csv` and
+`jazmin.import_csv_file` take `progress=report`: `report` is called with
+`{"stage": "write", "done": 200000, "total": None}` after each chunk of rows (the rows written so far, of all
+tables; the total is not known) and with `{"stage": "indexes", "done": 1, "total": 2}` after each of a table's
+indexes. An exception it raises stops the writing and comes out of the call that was writing; with `progress`,
+Ctrl+C stops it between two chunks too. `jazmin.write` and a `with` block then leave no file. `report` must not
+use the writer. Measured on 1,000,000 rows from CSV (245 calls, three runs): 808 to 827 ms with it, 804 to 829 ms
+without.
+
 ### Updating
 
 `jazmin.update` changes a file's rows and metadata and writes it again in its place (spec 11.1), as the
@@ -527,6 +536,25 @@ Measured (in Docker on one machine, five runs, a new process each): 200,000 rows
 deleted, a column set in 20,000 rows, 1,000 rows upserted and 1,000 inserted, all made in Python: 413 to 424 ms, with
 21.8 to 21.9 MB of memory (11.7 MB is Python with the package loaded). The same update from Rust, in the same session,
 343 to 353 ms; the JavaScript library, 1.3 to 1.9 s and 188 to 190 MB.
+
+**Compacting** (not yet in a release). `jazmin.compact("people.jzm")` is an update with no changes, as the
+JavaScript library's `compact` is: the file is written again in full, so what appends left behind is gone (the rows
+they deleted or replaced, the earlier versions, and a piece of each index per append).
+
+```python
+done = jazmin.compact("people.jzm")          # key=, password=, progress= as for update
+# {'row_count': 905000, 'bytes_before': 5362993, 'bytes_after': 4827712}
+```
+
+The sizes are read while the file is held, so they are of the version read and the version written. The other
+keywords are an update's for how the file is written: `codec`, `level`, `chunk_rows`, `chunk_bytes`, `indexes`,
+`sorted_by`, `compact_indexes`. Not yet: `regroup` (each partition's rows together in a shared file) and the count
+of expired grants left out, which the JavaScript library's has.
+
+Measured (in Docker on one machine, a new process each, three runs): a file of 1,000,000 rows of five columns after
+five appends that each added 1,000 rows and deleted 20,000, so 905,000 rows. Compacted in 637 to 639 ms with 23 MB
+of memory, 5,362,993 bytes to 4,827,712; with `progress` (221 calls) 619 to 665 ms. The JavaScript library, a file
+made the same way: 561 to 587 ms with 150 to 151 MB.
 
 ### Appending
 

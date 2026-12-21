@@ -214,6 +214,11 @@ class Writer:
     `compact_indexes=True` writes the sorted indexes with their keys as differences (spec 8.1): much smaller on whole
     numbers, dates and texts that start alike. Readers before JAZMIN 1.2 refuse the file.
 
+    `progress` is called with a dict as the file is written: `stage` is `'write'` (after each chunk of rows, with
+    `done` the rows written so far, of all tables, and `total` None) or `'indexes'` (after each of a table's
+    indexes, with `done` and `total`). An exception it raises stops the writing and is raised by the call that was
+    writing; so does Ctrl+C, between two chunks. It must not use the writer.
+
     In a shared file, `locks` are the locks of its stored files and masked columns: dicts with `id`, and
     `password`, `unlock_token` (`jzf1-...`, from `generate_file_unlock_token`) or both, and when wanted
     `iterations` and `key_service`. A column's `mask` (a dict with `lock`, and when wanted `show` and `rows`)
@@ -245,6 +250,7 @@ class Writer:
         links: Optional[Iterable[dict[str, Any]]] = None,
         regroup: bool = False,
         compact_indexes: bool = False,
+        progress: Optional[Callable[[dict[str, Any]], object]] = None,
     ) -> None: ...
     @property
     def table(self) -> str:
@@ -314,6 +320,7 @@ def write(
     links: Optional[Iterable[dict[str, Any]]] = None,
     regroup: bool = False,
     compact_indexes: bool = False,
+    progress: Optional[Callable[[dict[str, Any]], object]] = None,
 ) -> int:
     """Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`, and
     `files`: the files to store in it, each a dict with its `path`, its `content` or `file`, and when wanted its
@@ -385,6 +392,24 @@ class _Changes(TypedDict, total=False):
     update: Iterable[dict[str, Any]]
     add: Iterable[dict[str, Any]]
     delete: Iterable[dict[str, Any]]
+
+class _Compacted(TypedDict):
+    row_count: int
+    bytes_before: int
+    bytes_after: int
+
+def compact(
+    file: Union[str, "os.PathLike[str]"],
+    *,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    progress: Optional[Callable[[dict[str, Any]], object]] = None,
+    **options: Any,
+) -> _Compacted:
+    """Writes the file again in full (an `update` with no changes): what appends left behind is gone. Gives the
+    rows of its table afterwards and the file's size before and after. The other keywords are `update`'s for how
+    the file is written: `codec`, `level`, `chunk_rows`, `chunk_bytes`, `indexes`, `sorted_by`,
+    `compact_indexes`."""
 
 def from_csv(
     csv: Union[str, bytes, bytearray, memoryview],

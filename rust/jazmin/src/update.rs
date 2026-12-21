@@ -190,6 +190,28 @@ pub struct Updated {
     pub deleted: u64,
 }
 
+/// What an update did to each table, by the table's name.
+type Tables = Vec<(String, Updated)>;
+
+/// What [`compact`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compacted {
+    /// Each table afterwards, in the file's order of tables, as [`update`] gives them.
+    pub tables: Vec<(String, Updated)>,
+    /// The size of the file before, in bytes, and after: read while the file is held, so that they are of the
+    /// version that was read and of the one written, whatever other writers are waiting to do.
+    pub bytes_before: u64,
+    pub bytes_after: u64,
+}
+
+/// Writes the file at `path` again in full (spec 11.1): the rows that appends deleted or replaced are left out, the
+/// versions before the last are gone, and each index is one piece again. It is [`update`] with no changes, and takes
+/// what an update takes (its key or password; a codec, a level, indexes or a sort order to write it with), with the
+/// size of the file before and after. A file shared with access keys gets new secrets, as with any update.
+pub fn compact(path: impl AsRef<Path>, update: &Update) -> Result<Compacted> {
+    Updating::open(path, update.key.as_deref(), update.password.as_deref())?.compact(update)
+}
+
 /// Updates the file at `path` (spec 11.1) and gives what was done to each table, in the file's order of tables.
 /// The new version is written beside the file and takes its place only when it is complete; if anything fails,
 /// the file is left as it was. Indexes, the sort order, column descriptions and metadata carry over.
@@ -311,6 +333,29 @@ impl Updating {
 
     /// As [`Updating::apply`], with the rows of the tables it adds, as [`update_with`] takes them.
     pub fn apply_with(self, update: &Update, rows: &mut RowsOf) -> Result<Vec<(String, Updated)>> {
+        Ok(self.apply_holding(update, rows)?.0)
+    }
+
+    /// As [`Updating::apply`], with the size of the file before and after, as [`compact`] gives them.
+    pub fn compact(self, update: &Update) -> Result<Compacted> {
+        self.compact_with(update, &mut |_, _| Ok(()))
+    }
+
+    /// As [`Updating::compact`], with the rows of the tables it adds, as [`update_with`] takes them.
+    pub fn compact_with(self, update: &Update, rows: &mut RowsOf) -> Result<Compacted> {
+        let path = self.path.clone();
+        let bytes_before = fs::metadata(&path)?.len();
+        // The lock is held until the new version's size is read.
+        let (tables, _lock) = self.apply_holding(update, rows)?;
+        Ok(Compacted {
+            tables,
+            bytes_before,
+            bytes_after: fs::metadata(&path)?.len(),
+        })
+    }
+
+    /// Makes the changes, and gives the lock back with the result: the caller holds it for as long as it needs.
+    fn apply_holding(self, update: &Update, rows: &mut RowsOf) -> Result<(Tables, Option<WriterLock>)> {
         let Updating {
             path,
             reader,
@@ -320,7 +365,7 @@ impl Updating {
             password,
             on_progress,
             // Held until the new version is in the file's place.
-            lock: _lock,
+            lock,
         } = self;
         let path = path.as_path();
         let names: Vec<String> = tables.iter().map(|table| table.name().to_owned()).collect();
@@ -364,7 +409,7 @@ impl Updating {
         };
         remove_locks(&mut carried, update)?;
         let document = Document { settings, package };
-        apply(
+        let done = apply(
             path,
             reader,
             tables,
@@ -379,7 +424,8 @@ impl Updating {
             update,
             rows,
             on_progress,
-        )
+        )?;
+        Ok((done, lock))
     }
 }
 

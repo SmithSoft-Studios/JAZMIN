@@ -6583,6 +6583,14 @@ Writing rows:
   runs one. Each is checked against the tables before anything is written; in a shared file, also against
   every key that sees it, which must see each column it uses.
 
+Not yet in a release: `progress=` in `jazmin.write`, `jazmin.Writer`, `jazmin.from_csv` and
+`jazmin.import_csv_file` takes a function that is told how far the writing is, as an update's is (section 27.8):
+`{"stage": "write", "done": 200000, "total": None}` after each chunk of rows (the rows written so far, of all
+tables; a writer does not know how many are to come) and `{"stage": "indexes", "done": 1, "total": 2}` after each
+of a table's indexes. An exception it raises stops the writing and is raised by the call that was writing; with
+`progress`, Ctrl+C stops it between two chunks too. `jazmin.write` and a `with` block then leave no file. The
+function must not use the writer itself.
+
 ### 27.8 Updating a file
 
 Since version 0.3.0. `jazmin.update` changes a file's rows and metadata and writes it again in its place, as
@@ -6669,6 +6677,12 @@ done = jazmin.update("people.jzm",
 
   Every key that had the column gets it masked, or reads it again once the mask is gone; no other key gets it. Filters,
   `set` and `key_columns` in the same update name the column itself, and find its values in every row.
+
+- Not yet in a release: `jazmin.compact("people.jzm")` is an update with no changes, as `compact()` is in
+  JavaScript (section 11): the file is written again in full, without what appends left behind. It gives
+  `{"row_count": ..., "bytes_before": ..., "bytes_after": ...}`, and takes `key=` or `password=`, `progress=` and
+  the keywords above for how the file is written (`codec`, `level`, `chunk_rows`, `indexes`, `sorted_by`,
+  `compact_indexes`). It does not regroup a shared file's partitions yet, and does not count expired grants.
 
 ### 27.9 Appending to a file
 
