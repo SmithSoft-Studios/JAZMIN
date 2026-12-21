@@ -96,8 +96,8 @@ def canonical(column, value):
     return value  # bool, string, json
 
 
-def rows_of(reader, rows):
-    columns = {column["name"]: column for column in reader.columns}
+def rows_of(reader, rows, columns=None):
+    columns = {column["name"]: column for column in (reader.columns if columns is None else columns)}
     return [{name: canonical(columns[name], value) for name, value in row.items()} for row in rows]
 
 
@@ -245,6 +245,13 @@ def perform(case, file):
         if op == "locks":
             names = {"id": "id", "kind": "kind", "unlocked": "unlocked", "key_service": "keyService"}
             return {"locks": [{names[name]: value for name, value in lock.items() if value is not None} for lock in reader.locks]}
+        if op == "merged":
+            # Each masked column as one column (spec 7.6.8), as exports give it; a table with none, as it is.
+            select, reveal = action.get("select"), action.get("reveal", True)
+            view = reader.masked_view(select, reveal)
+            columns = view["columns"] if view else [c for name in (select or [c["name"] for c in reader.columns]) for c in reader.columns if c["name"] == name]
+            found = reader.find(action.get("filter"), **paging, masked="merge", reveal_masked=reveal)
+            return {"merged": {"columns": [{"name": c["name"], "type": c["type"]} for c in columns], "rows": rows_of(reader, found, columns)}}
         if op == "masked":
             # The suite leaves out what a masked column does not have; this package gives None.
             lock = {"id": "id", "kind": "kind", "unlocked": "unlocked", "key_service": "keyService"}

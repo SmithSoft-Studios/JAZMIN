@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 use crate::error::{Error, Result};
 use crate::export::{base64, js_number, value_json};
 use crate::json::Json;
+use crate::masked_view::RevealMasked;
 use crate::reader::{Query, Table};
 use crate::value::{datetime_text, Column, Type, Value};
 
@@ -416,7 +417,7 @@ fn field(out: &mut String, text: &str, delimiter: &str) {
 
 /// A value's text (spec 10.2): the forms of JSON (10.1), text without its quotes, and a float that is no number as
 /// JavaScript writes it.
-fn text(out: &mut String, column: &Column, value: &Value) {
+pub(crate) fn text(out: &mut String, column: &Column, value: &Value) {
     match value {
         Value::String(text) | Value::Decimal(text) => out.push_str(text),
         Value::Float(float) if float.is_nan() => out.push_str("NaN"),
@@ -429,14 +430,25 @@ fn text(out: &mut String, column: &Column, value: &Value) {
 }
 
 /// Writes the rows a query selects as CSV: a header of the columns' names, then a record for each row, a null as an
-/// empty field. Rows are written as they are read, a chunk at a time. Masked columns are written as the file stores
-/// them. Gives the number of rows.
-pub fn write_csv<W: Write>(table: &Table, query: &Query, delimiter: &str, newline: &str, out: &mut W) -> Result<u64> {
+/// empty field. Rows are written as they are read, a chunk at a time. `reveal`: each masked column (spec 7.6.8) is
+/// written as one column, as viewers show it ([`Table::masked_view`]), an unlocked one with its values or with what
+/// they show; `None`: the columns as the file stores them. Gives the number of rows.
+pub fn write_csv<W: Write>(table: &Table, query: &Query, delimiter: &str, newline: &str, reveal: Option<&RevealMasked>, out: &mut W) -> Result<u64> {
     if delimiter.is_empty() {
         return Err(invalid("The CSV delimiter is empty"));
     }
-    let mut cursor = table.cursor(query)?;
-    let columns = cursor.columns().to_vec();
+    let view = match reveal {
+        Some(reveal) => table.masked_view(query.select.as_deref(), reveal)?,
+        None => None,
+    };
+    let mut cursor = match &view {
+        Some(view) => table.cursor(&view.query(query))?,
+        None => table.cursor(query)?,
+    };
+    let columns = match &view {
+        Some(view) => view.columns().to_vec(),
+        None => cursor.columns().to_vec(),
+    };
     let mut line = String::new();
     let mut cell = String::new();
     for (at, column) in columns.iter().enumerate() {
@@ -448,8 +460,13 @@ pub fn write_csv<W: Write>(table: &Table, query: &Query, delimiter: &str, newlin
     line.push_str(newline);
     let mut rows = 0;
     while let Some(batch) = table.next_rows(&mut cursor)? {
-        for row in &batch {
-            for (at, (column, value)) in columns.iter().zip(row).enumerate() {
+        rows += batch.len() as u64;
+        for row in batch {
+            let row = match &view {
+                Some(view) => view.row(row),
+                None => row,
+            };
+            for (at, (column, value)) in columns.iter().zip(&row).enumerate() {
                 if at > 0 {
                     line.push_str(delimiter);
                 }
@@ -465,7 +482,6 @@ pub fn write_csv<W: Write>(table: &Table, query: &Query, delimiter: &str, newlin
                 line.clear();
             }
         }
-        rows += batch.len() as u64;
     }
     out.write_all(line.as_bytes())?;
     Ok(rows)

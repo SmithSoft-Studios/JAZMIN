@@ -560,6 +560,45 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
             result("files", Json::Array(reader.files()?.iter().map(file).collect()))
         }
         "locks" => result("locks", Json::Array(reader.locks()?.iter().map(lock_json).collect())),
+        "merged" => {
+            // Each masked column as one column (spec 7.6.8), as exports give it; a table with none, as it is.
+            let reveal = match action.get("reveal") {
+                None | Some(Json::Bool(true)) => jazmin::RevealMasked::All,
+                Some(Json::Bool(false)) => jazmin::RevealMasked::Nothing,
+                Some(only) => jazmin::RevealMasked::Only(
+                    only.as_array()
+                        .expect("reveal is true, false or a list")
+                        .iter()
+                        .map(|name| name.as_str().expect("a column name").to_owned())
+                        .collect(),
+                ),
+            };
+            let query = query_of(action);
+            let (columns, rows) = match table.masked_view(query.select.as_deref(), &reveal)? {
+                Some(view) => {
+                    let found = table.rows(&view.query(&query))?;
+                    (view.columns().to_vec(), found.rows.into_iter().map(|row| view.row(row)).collect())
+                }
+                None => {
+                    let found = table.rows(&query)?;
+                    (found.columns, found.rows)
+                }
+            };
+            let named = |column: &Column| {
+                Json::Object(vec![
+                    ("name".to_owned(), text(&column.name)),
+                    ("type".to_owned(), text(column.column_type.name())),
+                ])
+            };
+            let members = vec![
+                ("columns".to_owned(), Json::Array(columns.iter().map(named).collect())),
+                (
+                    "rows".to_owned(),
+                    Json::Array(rows.iter().map(|row: &Vec<Value>| row_of(&columns, row)).collect()),
+                ),
+            ];
+            result("merged", Json::Object(members))
+        }
         "masked" => {
             let masked = |m: &jazmin::MaskedColumn| {
                 let mut members = vec![

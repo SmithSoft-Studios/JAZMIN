@@ -78,6 +78,7 @@ const PLAIN = [...both('plain'), 'browser-plain.jzm', 'rust-plain.jzm', ...both(
 group('plain', 'dataset', 'The shared dataset (fixtures/dataset.json) in files with no key: stored as it comes, with Brotli, written by '
   + 'the browser writer, and with sorted indexes in small pages (spec 8.3) whose keys are stored as differences (8.1).', (add) => {
   add('rows', ['4', '5', '6.3'], PLAIN, { op: 'rows' }, { rows: 'dataset' });
+  add('merged-with-no-masked-column', ['7.6.8'], both('plain'), { op: 'merged', select: ['id', 'name'], offset: 3, limit: 2 });
   add('describe', ['6.1', '6.2', '6.6'], both('plain'), { op: 'describe' });
   add('describe-brotli', ['4.3', '6.2'], both('brotli'), { op: 'describe' });
   add('describe-browser', ['6.2'], ['browser-plain.jzm'], { op: 'describe' });
@@ -539,6 +540,23 @@ group('shared', 'masks', 'Masked columns (spec 7.6.8): a key granted one is told
   add('every-lock-opened-describe', ['7.6.8'], SAME_TOKENS, { op: 'describe' }, { open: { key: SALLY, unlock: [dates, scores, names] } });
   add('every-lock-opened-rows', ['7.6.8'], SAME_TOKENS, some, { open: { key: SALLY, unlock: [dates, scores, names] } });
   add('verify', ['7.6.8', '7.6.5'], files, { op: 'verify' }, { open: { key: KEY } });
+  // Each masked column as one column: a row's value from the unmasked column, else the column once unlocked and
+  // revealed, else what it shows.
+  const merged = (more = {}) => ({ op: 'merged', filter: { id: { in: [5, 50, 155, 152, 177] } }, ...more });
+  for (const [who, key] of [['owner', KEY], ['bob', BOB], ['sally', SALLY], ['erin', ERIN]]) {
+    add(`${who}-merged`, ['7.6.8'], files, merged(), { open: { key } });
+  }
+  add('owner-merged-not-revealed', ['7.6.8'], files, merged({ reveal: false }), { open: { key: KEY } });
+  add('password-merged', ['7.6.8'], files, merged(), { open: { key: BOB, unlock: [scores] } });
+  add('password-merged-not-revealed', ['7.6.8'], files, merged({ reveal: false }), { open: { key: BOB, unlock: [scores] } });
+  add('password-merged-an-empty-value-is-empty', ['7.6.8'], files, { op: 'merged', filter: { score: null }, limit: 3, reveal: false }, { open: { key: SALLY, unlock: [scores] } });
+  add('token-merged', ['7.6.8'], SAME_TOKENS, merged(), { open: { key: BOB, unlock: [names] } });
+  add('token-merged-not-revealed', ['7.6.8'], SAME_TOKENS, merged({ reveal: false }), { open: { key: BOB, unlock: [names] } });
+  add('every-lock-opened-merged', ['7.6.8'], SAME_TOKENS, merged(), { open: { key: SALLY, unlock: [dates, scores, names] } });
+  add('every-lock-opened-merged-some-revealed', ['7.6.8'], SAME_TOKENS, merged({ reveal: ['score', 'joined'] }), { open: { key: SALLY, unlock: [dates, scores, names] } });
+  add('merged-select', ['7.6.8', '9.4'], files, { op: 'merged', select: ['id', 'name'], reverse: true, offset: 1, limit: 4 }, { open: { key: BOB } });
+  add('merged-select-without-a-masked-column', ['7.6.8', '9.4'], files, { op: 'merged', select: ['id', 'country'], limit: 2 }, { open: { key: BOB } });
+  add('merged-select-unlocked', ['7.6.8', '9.4'], files, merged({ select: ['id', 'score'] }), { open: { key: BOB, unlock: [scores] } });
 });
 
 group('shared', 'online', 'An online key (spec 7.7): Carol\'s key opens its slot only with the unlock token of that file, which the '

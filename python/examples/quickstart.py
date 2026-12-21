@@ -422,3 +422,9 @@ with tempfile.TemporaryDirectory() as folder:
         jazmin.open(ward_claims, key=thandi)
     except jazmin.JazminKeyError as refused:
         print("   after revoke_access:", refused)
+
+    print("26. A masked column as one column, as viewers show it (rows and CSV)")
+    with jazmin.open(Path(folder) / "locked.jzm", key=thandi) as hers:
+        print("   as stored:", hers.rows().columns)
+        print("   merged:   ", hers.rows(masked="merge").columns, "->", next(iter(hers.find(masked="merge")))["paid"])
+        print("   to_csv writes it merged:", hers.to_csv(limit=1, newline=" | ").strip(" |"))

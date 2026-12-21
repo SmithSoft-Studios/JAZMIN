@@ -6430,9 +6430,25 @@ with jazmin.open("clients.jzm", key=access_key) as reader:
 
 `shown` names the column with what a masked value shows. When the owner masked only some rows, `unmasked` names
 the column with the values of the other rows, and the masked column is null there. These two are ordinary
-columns, read with or without the lock. This package gives the three columns as they are stored; it does not
-merge them into one, as the viewer does. Rows that were being read when a lock was opened keep the columns they
+columns, read with or without the lock. Rows that were being read when a lock was opened keep the columns they
 started with. A key that was not granted a masked column sees nothing of it.
+
+Not yet in a release: `find` and `rows` give the three columns as they are stored, or with `masked="merge"` one
+column for each masked column, as the viewer shows it and as JavaScript's `maskedView` gives it (section 15.7):
+
+```python
+    reader.find({"branch": "George"}, masked="merge")      # 'account' in every row: '••••-••••-••••-4821' until unlocked
+    reader.rows(masked="merge", reveal_masked=False)       # what values show, also once unlocked
+    reader.rows(masked="merge", reveal_masked=["account"]) # only these columns give their values
+    reader.masked_view()                                   # {'columns': [...], 'select': [...]}, or None: no masked column
+```
+
+A row's value is its unmasked value when it has one, else its value when the lock is open and the column is
+revealed, else what it shows (the shown column, or `••••` when the mask shows nothing). A column that may hold
+what values show is text; one that is revealed has its own type. `select` names the view's columns, in the order
+wanted (the shown and unmasked columns are not among them); a filter names the columns as stored.
+`masked_view(select, reveal)` gives the view's `columns`, as `reader.columns` gives a table's, and the stored
+columns it reads (`select`). `to_pandas`, `to_arrow` and `to_columns` give the columns as stored.
 
 ### 27.6 Errors
 
@@ -6777,8 +6793,9 @@ jazmin.import_csv_file("za.csv", "za.jzm", columns=[{"name": "id", "type": "int"
 
 - **Out:** a null is an empty field and the empty text is `""`. A datetime is ISO 8601 in UTC, binary is Base64,
   and a `json`, list or object value is JSON text. `filter`, `select`, `offset`, `limit` and `reverse` are
-  `find`'s. To a file, the rows are written a block at a time. A masked column is written as the file stores it
-  (its columns each on their own), not as one merged column as JavaScript's export gives by default.
+  `find`'s. To a file, the rows are written a block at a time. A masked column is written as one column, as
+  JavaScript's export gives it (section 27.5): with its values once unlocked, or with `reveal_masked=False` (or a
+  list of the columns to reveal) with what they show. `masked="raw"` writes the columns as the file stores them.
 - **In, columns worked out:** the first record names the columns. A column is an int, a float or a bool only when
   every value in it is one, and text otherwise; `infer_types=False` makes every column text, which keeps codes
   such as `0042`. The file is read twice: once for the columns, once for the rows.
