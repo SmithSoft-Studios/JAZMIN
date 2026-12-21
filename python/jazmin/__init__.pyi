@@ -298,7 +298,7 @@ def write(
     checked against them; kept in the metadata as `jazmin.links` (`[]` removes the metadata's). With
     `tables`, `rows` is a dict of each table's rows by its name: a table left out is written with no rows. If a
     row is refused, or the rows fail, no file is left. `rows` may be a whole table, as `Writer.write_rows` takes it:
-    `columns` may then be left out, and are the table's own."""
+    `columns` may then be left out, and are the table's own. The file is flushed to storage before the call returns."""
 
 class _Appended(TypedDict):
     row_count: int

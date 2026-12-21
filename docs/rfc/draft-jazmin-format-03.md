@@ -2291,6 +2291,9 @@ Writers:
   reject rows that name unknown columns.
 - MUST write the trailer only after every other section, so an interrupted
   write never yields a file that readers accept.
+- SHOULD flush a new file to stable storage before reporting it written, so
+  that a file its caller was told is there is whole after a power failure.
+  Appends have their own, stricter rule (11.2).
 - SHOULD bound memory to one chunk of rows plus the index build state. The
   reference defaults are 4,096 rows or 1 MiB of raw data per chunk.
 
@@ -2835,6 +2838,10 @@ indexes, embedded files) written by both reference implementations.
   partition, whatever its key said, under a key the file may hold already;
   with a grant of every partition it was refused. Later releases take the
   partition from the key and check it. No file changes.
+- **Since format 1.0, a recommendation (11):** a writer of a new file
+  SHOULD flush it to stable storage before reporting it written. The
+  JavaScript and .NET libraries always did; the Python package does since
+  the release after 0.5.0. No file changes.
 - **Since format 1.0, a clarification (6.7):** the Unicode version of the
   `nocase` order is the implementation's, and an order of text holding code
   points assigned since an older version is the order of the version that

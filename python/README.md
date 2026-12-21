@@ -197,7 +197,9 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   goes on.
 - **In a `with` block** the file is finished when the block ends, and removed if the block fails. Without one, call
   `finish()`: a file that was not finished is not a JAZMIN file. `abort()` gives the file up and removes it.
-  `jazmin.write` leaves no file when a row is refused or the rows fail.
+  `jazmin.write` leaves no file when a row is refused or the rows fail. A finished file is flushed to storage
+  before `finish()` or `jazmin.write` returns, so it is whole after a power failure. The flush takes a few
+  milliseconds (about 6 ms where it was measured), which shows when you write many small files.
 - **Memory:** rows are held until a chunk is full (`chunk_rows`, 4,096, or about `chunk_bytes`, 1 MB), so one
   chunk is in memory however many rows are written.
 - **Indexes:** `indexes=[("country", "sorted"), ("name", "trigram")]` gives the table indexes, so that a filter
