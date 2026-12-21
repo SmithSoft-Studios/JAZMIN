@@ -319,7 +319,7 @@ static void writing(void) {
         long id = -1;
         jazmin_buffer change;
         CHECK(sscanf((const char *)buffer.data, "[%ld]", &id) == 1);
-        sprintf(asked, "{\"update\": [{\"id\": %ld, \"score\": 7.5}]}", id);
+        snprintf(asked, sizeof asked, "{\"update\": [{\"id\": %ld, \"score\": 7.5}]}", id);
         jazmin_buffer_free(&buffer);
         CHECK(jazmin_write_changes(reader, "{\"update\": [{\"id\": 1, \"country\": \"BW\"}]}", NULL, NULL, &change, NULL) == JAZMIN_VALIDATION && change.data == NULL);
         CHECK(GOOD(jazmin_write_changes(reader, asked, NULL, NULL, &change, &error)) && change.len > 0);
