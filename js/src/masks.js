@@ -246,6 +246,18 @@ const valueText = (value) => (value instanceof Date ? value.toISOString() : Stri
  * none). A column that may hold what values show is text. Returns { columns, select (to read), row (maps a row) };
  * `select`: the export's columns, by name.
  */
+/**
+ * The columns an export or a view gives for `select`: those named, in the order asked. A name that is not one of
+ * `columns` is refused, as find() refuses it.
+ */
+export function selectedColumns(columns, select) {
+  return select.map((name) => {
+    const column = columns.find((c) => c.name === name);
+    if (!column) throw new JazminValidationError(`Unknown column '${name}'`);
+    return column;
+  });
+}
+
 export function maskedView(reader, select, reveal = true) {
   const masks = reader.masked;
   if (!masks.length) return null;
@@ -261,7 +273,7 @@ export function maskedView(reader, select, reveal = true) {
     if (!apart.has(column.name)) all.push(column);
   });
   for (const m of masks) if (m.at >= reader.columns.length) all.push(merged(m));
-  const columns = select ? all.filter((c) => select.includes(c.name)) : all;
+  const columns = select ? selectedColumns(all, select) : all;
   const shown = masks.filter((m) => columns.some((c) => c.name === m.column));
   const read = select ? [...new Set(columns.flatMap((c) => {
     const m = shown.find((x) => x.column === c.name);

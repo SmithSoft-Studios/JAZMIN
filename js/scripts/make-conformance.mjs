@@ -573,6 +573,16 @@ group('merged', 'masks', 'Each masked column as one column, as viewers show it a
   add('merged-select', ['7.6.8', '9.4'], files, { op: 'merged', select: ['id', 'name'], reverse: true, offset: 1, limit: 4 }, { open: { key: BOB } });
   add('merged-select-without-a-masked-column', ['7.6.8', '9.4'], files, { op: 'merged', select: ['id', 'country'], limit: 2 }, { open: { key: BOB } });
   add('merged-select-unlocked', ['7.6.8', '9.4'], files, merged({ select: ['id', 'score'] }), { open: { key: BOB, unlock: [scores] } });
+  // The columns asked for come in the order asked; a name the view does not have is refused, a shown or an unmasked
+  // column too: they are not columns of the view.
+  add('merged-select-in-the-order-asked', ['7.6.8', '9.4'], files, merged({ select: ['score', 'name', 'id'] }), { open: { key: BOB } });
+  add('merged-select-in-the-order-asked-unlocked', ['7.6.8', '9.4'], files, merged({ select: ['country', 'score', 'id'] }), { open: { key: BOB, unlock: [scores] } });
+  add('merged-select-an-unknown-column', ['7.6.8', '9.4'], files, merged({ select: ['id', 'nope'] }), { open: { key: BOB } });
+  add('merged-select-a-shown-column', ['7.6.8', '9.4'], files, merged({ select: ['id', 'name_shown'] }), { open: { key: BOB } });
+  add('merged-select-an-unmasked-column', ['7.6.8', '9.4'], files, merged({ select: ['name_unmasked'] }), { open: { key: BOB } });
+  add('merged-select-a-column-the-key-was-not-granted', ['7.6.8', '9.4'], files, merged({ select: ['id', 'score'] }), { open: { key: ERIN } });
+  add('a-table-with-no-masked-column-in-the-order-asked', ['7.6.8', '9.4'], both('plain'), { op: 'merged', select: ['name', 'id'], limit: 2 });
+  add('a-table-with-no-masked-column-and-an-unknown-column', ['7.6.8', '9.4'], both('plain'), { op: 'merged', select: ['id', 'nope'], limit: 2 });
   add('a-table-with-no-masked-column', ['7.6.8'], both('plain'), { op: 'merged', select: ['id', 'name'], offset: 3, limit: 2 });
 });
 

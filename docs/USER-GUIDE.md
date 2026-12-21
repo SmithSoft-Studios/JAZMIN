@@ -2569,7 +2569,10 @@ column.
   viewers show it: a row's unmasked value, else its value once unlocked, else
   what it shows (`••••` when nothing). `revealMasked: false` exports what values
   show even when unlocked (an array reveals only those columns); `masked:
-  'raw'` exports the columns as stored. In .NET, `reader.ExportView(filter,
+  'raw'` exports the columns as stored. `select` gives the columns in the
+  order asked; a name the export does not have is refused (`Unknown column`),
+  and with masked columns merged that includes the shown and unmasked columns
+  (JavaScript gave the table's order and left such a name out, up to 1.8.8). In .NET, `reader.ExportView(filter,
   options, revealMasked)` gives the columns and rows for `CsvFormat.Write`,
   `JsonFormat.Write` and `XmlFormat.Write`; `JazminJsonStream` uses it.
 - **Exports in the viewer and Scout stay masked** even once unlocked, unless

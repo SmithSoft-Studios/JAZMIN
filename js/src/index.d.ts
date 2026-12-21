@@ -1427,7 +1427,8 @@ export function inferSchema(rows: Iterable<Record<string, unknown>>, options?: {
 export function exportString(reader: JazminReader, format: 'json' | 'csv' | 'xml', options?: ExportOptions): string;
 /**
  * A reader's rows with each masked column as one column, as viewers show it and exports give it (1.7, spec 7.6.8), for
- * tools that write rows themselves: null when the table has none. `select`: the columns as they come out; `reveal`: an
+ * tools that write rows themselves: null when the table has none. `select`: the columns as they come out, in the order
+ * asked (a name the view does not have is refused: an unknown one, a shown or an unmasked column); `reveal`: an
  * unlocked masked column's values (true), what they show (false), or only these columns' values. Read `select` (the
  * columns to read) with find(), and map each row with `row`.
  */
