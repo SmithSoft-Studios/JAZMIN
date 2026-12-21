@@ -1650,8 +1650,11 @@ token, or both: the locks of 6.8.1.
   in the form CSV gives it (10.2), and the column is a string column: it may
   hold what values show. When they are, the column has its own type. The
   column stands where the masked column was defined, and the shown and
-  unmasked columns are not given beside it. A filter still names the columns
-  as stored. A key that was not granted the masked column gets none of this.
+  unmasked columns are not given beside it. When the columns to give are
+  named, they are given in the order named, and a name that is not a column
+  of this view is refused: an unknown name, a shown or an unmasked column,
+  and a masked column the key was not granted. A filter still names the
+  columns as stored. A key that was not granted the masked column gets none of this.
 - **Readers** list a masked column (name, type, lock, and its place among
   the columns they give, now or once unlocked, so viewers show it where it
   was defined) and give no value for it until its lock is unlocked: then they derive `L`, open `C(g)` (a tag that

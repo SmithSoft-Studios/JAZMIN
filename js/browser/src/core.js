@@ -4245,7 +4245,7 @@
       if (!apart.has(column.name)) all.push(column);
     });
     for (const m of masks) if (m.at >= readerColumns.length) all.push(merged(m));
-    const columns = select ? all.filter((c) => select.includes(c.name)) : all;
+    const columns = select ? selectedColumns(all, select) : all;
     const shown = masks.filter((m) => columns.some((c) => c.name === m.column));
     const read = select ? [...new Set(columns.flatMap((c) => {
       const m = shown.find((x) => x.column === c.name);
@@ -4270,13 +4270,22 @@
     return { columns, select: read, row };
   }
 
+  // The columns an export or a view gives for `select`: those named, in the order asked; another name is refused.
+  function selectedColumns(columns, select) {
+    return select.map((name) => {
+      const column = columns.find((c) => c.name === name);
+      if (!column) throw new JazminValidationError(`Unknown column '${name}'`);
+      return column;
+    });
+  }
+
   async function* exportPieces(reader, format, options = {}) {
     if (!EXPORT_TYPES[format]) throw new JazminValidationError(`Unknown export format '${format}'`);
     const { filter, select, limit, offset, signal, onProgress, masked = 'merge', revealMasked = true, ...o } = options;
     if (masked !== 'merge' && masked !== 'raw') throw new JazminValidationError("masked is 'merge' (one column each, the default) or 'raw' (as stored)");
     // Masked columns: one column each, as viewers show them, unless asked for as stored.
     const view = masked === 'merge' && typeof reader.masked === 'function' ? maskedView(reader.columns, await reader.masked(), select, revealMasked) : null;
-    const columns = view ? view.columns : select ? reader.columns.filter((c) => select.includes(c.name)) : reader.columns;
+    const columns = view ? view.columns : select ? selectedColumns(reader.columns, select) : reader.columns;
     const found = reader.find(filter, { select: view ? view.select : select, limit, offset, signal, onProgress });
     const rows = view ? (async function* () { for await (const r of found) yield view.row(r); }()) : found;
     if (format === 'csv') {

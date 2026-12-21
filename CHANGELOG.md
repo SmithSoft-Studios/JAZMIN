@@ -133,6 +133,14 @@ its releases are under "Python package" headings.
   ([how](rust/jazmin-c/README.md)). 200,000 rows of nine columns read in 121 to 130 ms with at most 7.7 MB of memory.
 
 ### Fixes
+- **JavaScript: an export or a merged view gives the columns of `select` in the order asked, and refuses a name it
+  does not have** (TASKS H-73), as .NET, the Rust core and Python do. `toCSV`, `toJSON`, `toXML`, their streams,
+  the browser library's exports and `maskedView` gave the columns in the table's order whatever order was asked.
+  With masked columns merged they left out a name the view does not have, such as a misspelt one or a shown or an
+  unmasked column, and now refuse it with `JazminValidationError` (`Unknown column 'x'`). **A program that named
+  columns out of the table's order gets them in its own order now**; one that names them in the table's order sees
+  no change. The rule is in spec 7.6.8, and the `merged` conformance level has 8 more cases (24), which all four
+  libraries pass; the CSV vectors have one with the columns out of order.
 - **A filter with a long `in` list is fast in the Rust core and the Python package** (found while measuring change
   files): a row's value was compared with every value of the list, so 10,000 ids looked for in 1,000,000 rows took
   11 seconds. A list of 16 values or more is now searched in order. Measured, 3 runs each: a count with 10,000 ids

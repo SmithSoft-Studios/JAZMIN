@@ -177,7 +177,8 @@ function perform(reader, action) {
       // Each masked column as one column (spec 7.6.8), as exports give it; a table with none, as it is.
       const { select, ...paging } = queryOptions(action);
       const view = maskedView(reader, select ?? null, action.reveal ?? true);
-      const shown = view ? view.columns : select ? columns.filter((c) => select.includes(c.name)) : columns;
+      const named = (name) => columns.find((c) => c.name === name) ?? { name }; // one the table does not have: find() refuses it
+      const shown = view ? view.columns : select ? select.map(named) : columns;
       const rows = [...reader.find(action.filter, { ...paging, ...(view ? (view.select ? { select: view.select } : {}) : select ? { select } : {}) })];
       return { merged: { columns: shown.map((c) => ({ name: c.name, type: c.type })), rows: rows.map((r) => rowOf(shown, view ? view.row(r) : r)) } };
     }

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { JazminKey, JazminKeyError, append, applyChanges, compact, issueFileUnlockToken, open, toCSV, toJSON, toXML, update, write, writeChanges } from '../src/index.js';
+import { JazminKey, JazminKeyError, JazminValidationError, append, applyChanges, compact, issueFileUnlockToken, maskedView, open, toCSV, toJSON, toXML, update, write, writeChanges } from '../src/index.js';
 import { rowMasker, shownCodePoints, shownText, tableMasks } from '../src/masks.js';
 
 // Masked columns (spec 7.6.8): a column shown masked until its lock opens, with a shown column made by a rule and,
@@ -458,6 +458,19 @@ test('exports give each masked column as one column: what it shows until unlocke
   assert.deepEqual(csv({ revealMasked: false }).slice(1, 2), ['1,A,Ann,•••• •••• •••• 4821,t•••••@example.com,52000.00'], 'not revealed: as before');
   assert.deepEqual(csv({ revealMasked: ['email'] }).slice(1, 2), ['1,A,Ann,•••• •••• •••• 4821,thandi@example.com,52000.00'], 'only the columns asked for');
   assert.deepEqual(csv({ select: ['name', 'account'] }), ['name,account', 'Ann,4821 0393 7712 4821', 'Ben,1111 2222 3333 4444', 'Cas,9']);
+  // The columns come in the order asked, in every format, merged or as stored.
+  assert.deepEqual(csv({ select: ['account', 'id', 'name'] }), ['account,id,name', '4821 0393 7712 4821,1,Ann', '1111 2222 3333 4444,2,Ben', '9,3,Cas']);
+  assert.deepEqual(csv({ select: ['name', 'id'], masked: 'raw' }), ['name,id', 'Ann,1', 'Ben,2', 'Cas,3']);
+  assert.deepEqual(Object.keys(JSON.parse(toJSON(r, { select: ['salary', 'name', 'id'] }))[0]), ['salary', 'name', 'id']);
+  assert.match(toXML(r, { select: ['name', 'id'] }), /<row><name>Ann<\/name><id>1<\/id><\/row>/);
+  assert.deepEqual(maskedView(r, ['salary', 'id']).columns.map((c) => c.name), ['salary', 'id']);
+  // A name the view does not have is refused: an unknown one, and a shown or an unmasked column.
+  for (const name of ['nope', 'account_shown', 'salary_unmasked']) {
+    const refused = (e) => e instanceof JazminValidationError && e.message === `Unknown column '${name}'`;
+    assert.throws(() => toCSV(r, { select: ['id', name] }), refused, name);
+    assert.throws(() => maskedView(r, [name]), refused, name);
+  }
+  assert.throws(() => toCSV(r, { select: ['id', 'nope'], masked: 'raw' }), /Unknown column 'nope'/);
   assert.match(toXML(r), /<row><id>2<\/id><dept>A<\/dept><name>Ben<\/name><account>1111 2222 3333 4444<\/account><email>ben@example.org<\/email><salary>••••<\/salary><\/row>/);
   assert.deepEqual(csv({ masked: 'raw' })[0], 'id,dept,name,account,email,account_shown,email_shown,salary_unmasked', 'as stored');
   assert.throws(() => toCSV(r, { masked: 'hide' }), /masked is 'merge'/);

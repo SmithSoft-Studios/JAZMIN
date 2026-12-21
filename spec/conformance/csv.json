@@ -623,6 +623,16 @@
     {
       "fixture": "js-plain.jzm",
       "select": [
+        "name",
+        "score",
+        "id"
+      ],
+      "limit": 3,
+      "csv": "name,score,id\r\n,,0\r\nPerson 1 Smith,-39.75,1\r\nPerson 2 Ndlovu,-39.5,2\r\n"
+    },
+    {
+      "fixture": "js-plain.jzm",
+      "select": [
         "id",
         "extra"
       ],

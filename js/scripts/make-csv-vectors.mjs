@@ -64,6 +64,7 @@ const WRITES = [
   ['js-plain.jzm', { limit: 6 }],
   ['js-plain.jzm', { select: ['id', 'name', 'balance'], filter: { country: 'ZA' }, limit: 4, offset: 2 }],
   ['js-plain.jzm', { select: ['id', 'joined'], limit: 3, reverse: true, delimiter: ';' }],
+  ['js-plain.jzm', { select: ['name', 'score', 'id'], limit: 3 }], // the columns in the order asked
   ['js-plain.jzm', { select: ['id', 'extra'], limit: 4, delimiter: '\t', newline: '\n' }],
   ['js-nested.jzm', { limit: 4 }],
   ['js-tables.jzm', { limit: 3 }],
