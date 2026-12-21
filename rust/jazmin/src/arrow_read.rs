@@ -145,6 +145,56 @@ fn message(bytes: &[u8], kind: u8) -> Result<(Flat<'_>, &[u8])> {
     Ok((root.table(2)?.ok_or_else(broken)?, body))
 }
 
+/// What is at the front of the bytes of an Arrow IPC stream (see [`arrow_piece`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrowPiece {
+    /// The schema's message, whole, of this many bytes: for [`ArrowSchema::read`].
+    Schema(usize),
+    /// A record batch's message, whole, of this many bytes: for [`ArrowSchema::rows`].
+    Batch(usize),
+    /// The mark that ends the stream, of this many bytes.
+    End(usize),
+    /// The start of a message, or nothing: more bytes are needed to say.
+    More,
+}
+
+/// What the bytes of an Arrow IPC stream start with, so that a stream that comes in pieces cut anywhere can be given
+/// to [`ArrowSchema`] a message at a time. A message that is neither a schema nor a record batch is refused: a
+/// dictionary as [`Error::Unsupported`], anything else as damaged.
+pub fn arrow_piece(bytes: &[u8]) -> Result<ArrowPiece> {
+    let Some(mark) = bytes.get(..4) else {
+        return Ok(ArrowPiece::More);
+    };
+    // Streams written before Arrow 0.15 have no mark: they are not read.
+    if mark != [0xff; 4] {
+        return Err(broken());
+    }
+    let Some(size) = bytes.get(4..8) else {
+        return Ok(ArrowPiece::More);
+    };
+    let size = usize::try_from(i32::from_le_bytes([size[0], size[1], size[2], size[3]])).map_err(|_| broken())?;
+    if size == 0 {
+        return Ok(ArrowPiece::End(8));
+    }
+    let Some(metadata) = bytes.get(8..8 + size) else {
+        return Ok(ArrowPiece::More);
+    };
+    let root = Flat::at(metadata, u32::from_le_bytes(array(metadata, 0)?) as usize)?;
+    // Message: version, the header's kind, the header, bodyLength.
+    let kind = root.byte(1)?;
+    let body = usize::try_from(root.long(3)?).map_err(|_| broken())?;
+    let whole = (8 + size).checked_add(body).ok_or_else(broken)?;
+    match kind {
+        2 => Err(Error::Unsupported(
+            "The Arrow data has dictionaries, which this version does not read: an Arrow library writes them as plain columns".into(),
+        )),
+        1 | 3 if bytes.len() < whole => Ok(ArrowPiece::More),
+        1 => Ok(ArrowPiece::Schema(whole)),
+        3 => Ok(ArrowPiece::Batch(whole)),
+        _ => Err(broken()),
+    }
+}
+
 /// The Arrow types that are read.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
@@ -788,6 +838,47 @@ mod tests {
         other.extend(columns.iter().filter(|c| c.name != "name" && c.name != "id").cloned());
         let first = schema.rows(&batch, &other).unwrap().next().unwrap().unwrap();
         assert_eq!(first[..3], [rows[0][4].clone(), Value::Null, rows[0][1].clone()]);
+    }
+
+    #[test]
+    fn a_stream_is_split_into_its_messages_wherever_it_is_cut() {
+        let (columns, rows) = sample();
+        let (schema, batch) = messages(&columns, &rows);
+        let mut stream = [schema.as_slice(), batch.as_slice(), batch.as_slice()].concat();
+        crate::arrow::write_end(&mut stream).unwrap();
+        // Message by message, from the front.
+        let mut at = 0;
+        for (wanted, message) in [(ArrowPiece::Schema(schema.len()), &schema), (ArrowPiece::Batch(batch.len()), &batch)] {
+            assert_eq!(arrow_piece(&stream[at..]).unwrap(), wanted);
+            // Every part of it that is not all of it needs more, and never reads past what it was given.
+            for cut in 0..message.len() {
+                assert_eq!(arrow_piece(&stream[at..at + cut]).unwrap(), ArrowPiece::More, "cut at {cut}");
+            }
+            at += message.len();
+        }
+        at += batch.len();
+        assert_eq!(arrow_piece(&stream[at..]).unwrap(), ArrowPiece::End(8));
+        assert_eq!(arrow_piece(&stream[at..at + 7]).unwrap(), ArrowPiece::More);
+        assert_eq!(arrow_piece(&stream[at + 8..]).unwrap(), ArrowPiece::More);
+
+        // What is not a stream of this kind: no mark at its start, a length below zero, a message of another kind.
+        assert_eq!(arrow_piece(b"ARROW1\0\0").unwrap_err().kind(), "format");
+        assert_eq!(arrow_piece(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]).unwrap_err().kind(), "format");
+        let kind_at = (0..schema.len()).find(|&at| {
+            let mut changed = schema.clone();
+            changed[at] = 2;
+            matches!(arrow_piece(&changed), Err(Error::Unsupported(_)))
+        });
+        assert!(kind_at.is_some(), "a dictionary is refused as one");
+        // Damaged anywhere, it gives an answer or an error, and never reads outside the bytes.
+        for at in 0..schema.len() {
+            for value in [0x00, 0x7f, 0x80, 0xff] {
+                let mut changed = schema.clone();
+                changed[at] = value;
+                let _ = arrow_piece(&changed);
+                let _ = arrow_piece(&changed[..at]);
+            }
+        }
     }
 
     #[test]

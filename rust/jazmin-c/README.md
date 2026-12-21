@@ -1,11 +1,17 @@
 # jazmin-c: JAZMIN from C
 
 A small C interface on the [Rust core](../jazmin/README.md), for languages that can call a C library. The header is
-[include/jazmin.h](include/jazmin.h); why it is as it is: [docs/design/c-header.md](../../docs/design/c-header.md).
+[include/jazmin.h](include/jazmin.h); why it is as it is: [docs/design/c-header.md](../../docs/design/c-header.md), and
+for writing [docs/design/c-header-writing.md](../../docs/design/c-header-writing.md).
 
 **Version 0.1 reads files:** rows, filters, export shapes, stored files, locks, masked columns, links and publisher
-signatures, in files with no key, with a key or a password, and shared with access keys. Writing comes next. It is
-not published: build it from this repository. Until 1.0 a function may still change between versions.
+signatures, in files with no key, with a key or a password, and shared with access keys.
+
+**It writes new files** with no key, a key or a password: one table or several, every column type, indexes, a sort
+order, metadata and links between tables. Not written through it yet: files shared with access keys, stored files and
+their locks, document settings, saved shapes, appends, updates and change files. Those are the next steps.
+
+It is not published: build it from this repository. Until 1.0 a function may still change between versions.
 
 ## Build it
 
@@ -16,11 +22,13 @@ cargo build --release --locked --package jazmin-c
 
 `rust/target/release` then has the library: `libjazmin_c.so` and `libjazmin_c.a` (Linux), `libjazmin_c.dylib` and
 `libjazmin_c.a` (macOS), `jazmin_c.dll`, its import library `jazmin_c.dll.lib`, and `jazmin_c.lib` (Windows). Then, for
-[the example](examples/read.c), in `rust/jazmin-c` on Linux:
+the examples ([read.c](examples/read.c), [write.c](examples/write.c)), in `rust/jazmin-c` on Linux:
 
 ```bash
 gcc -Iinclude examples/read.c -o read -L../target/release -ljazmin_c -Wl,-rpath,"$PWD/../target/release"
-./read ../../spec/fixtures/js-plain.jzm rows.arrows
+gcc -Iinclude examples/write.c -o write -L../target/release -ljazmin_c -Wl,-rpath,"$PWD/../target/release"
+./read ../../spec/fixtures/js-plain.jzm rows.arrows      # the rows as an Arrow stream in a file
+./write rows.arrows copy.jzm                             # and a new JAZMIN file made from them
 ```
 
 ## Use it
@@ -53,18 +61,57 @@ jazmin_reader_free(reader);
 - **Keys, passwords and unlock tokens have parameters of their own.** Never put one in JSON. No error repeats one.
 - **Free what you are given** with the matching function: `jazmin_buffer_free`, `jazmin_error_free`,
   `jazmin_stream_free`, `jazmin_reader_free`. A stream may outlive its reader.
-- **Threads:** one reader for several threads at once; one stream for one thread at a time.
+- **Threads:** one reader for several threads at once; one stream, one writer or one set of secrets for one thread at
+  a time.
+
+## Write a file
+
+```c
+jazmin_writer *writer;
+jazmin_buffer columns, done;
+char options[8192];
+
+/* The columns, from the schema at the start of your Arrow stream. They are JSON: change them if you like. */
+jazmin_arrow_columns(piece, length, &columns, &error);
+snprintf(options, sizeof options, "{\"columns\": %s, \"metadata\": {\"made by\": \"me\"}}", (const char *)columns.data);
+jazmin_buffer_free(&columns);
+
+jazmin_create("people.jzm", key, NULL, NULL, options, &writer, &error);      /* key: NULL for a file with no key */
+/* for each piece of the Arrow stream, cut wherever you like: */
+jazmin_writer_rows(writer, NULL, "insert", piece, length, &error);
+jazmin_writer_finish(writer, &done, &error);                                 /* [{"table": "", "rowCount": 500, ...}] */
+jazmin_buffer_free(&done);
+jazmin_writer_free(writer);
+```
+
+- **Rows go in as an Arrow IPC stream**, as they come out: its schema, then record batches. Give the bytes in pieces of
+  any size; a piece need not end where a message ends. An Arrow column is written to the column of the same name.
+- **Nothing is at the path until `jazmin_writer_finish`.** The file is written beside it under another name, flushed
+  to storage, and then put in its place in one step. A file that was there stays as it was until then. If you free the
+  writer first, or a call fails, nothing is left and the old file is untouched.
+- **After an error from `jazmin_writer_rows` or `jazmin_writer_finish` the writer takes nothing more.** Free it.
+- **Several tables:** give `{"tables": [{"name": "people", "columns": [...]}, ...]}` and name the table in
+  `jazmin_writer_rows`. Give each table's rows together: once rows go to another table, the one before takes no more.
+- **Memory:** about one chunk of rows, whatever the size of the file.
+- **Keys:** `jazmin_generate("key", NULL, &out, &error)` makes a new file key. The key or the password is a parameter
+  of `jazmin_create`, never part of the JSON. `jazmin_secrets` holds the keys of grants and locks by name; nothing
+  that is written yet uses them.
 
 ## How it is tested
 
 CI builds the library on Linux, Windows and macOS, and on each:
 
 - [tests/conformance.py](tests/conformance.py) runs every reading level of the
-  [conformance suite](../../spec/conformance/README.md) through the built library (714 cases). pyarrow reads the rows.
+  [conformance suite](../../spec/conformance/README.md) through the built library (714 cases), and its `write` level
+  (15 cases): pyarrow reads the rows, and makes those to write, which are given in pieces cut at every byte in some
+  cases. On Linux the JavaScript and .NET libraries then read the files it wrote (CI job "Core writes, JavaScript and
+  .NET read").
 - [tests/every_function.c](tests/every_function.c) calls every function, compiled as C11 and as C++17 with warnings as
-  errors. On Linux it also runs under valgrind.
+  errors. On Linux it also runs under valgrind, a writer that is given up half-way included.
 - `cargo test --package jazmin-c` gives each function what it must refuse (NULL, text that is not UTF-8, options that
-  are wrong), and uses one reader from several threads while a lock is opened.
+  are wrong), and uses one reader from several threads while a lock is opened. For writing: streams cut at every
+  place, a file given up or failed at each step (the file that was there is the same byte for byte, and nothing is
+  beside it), and options that hold what looks like a secret (no message repeats a value).
 
 The `unsafe` code is in this crate only, in [src/lib.rs](src/lib.rs): it checks the pointers it is given and calls the
 core, which forbids `unsafe`.
@@ -85,3 +132,13 @@ stream of 22.2 MB, on Linux in Docker, 10 runs each, after the process's start:
 |---|---|---|
 | C, a piece at a time ([rust/bench/c-stream.c](../bench/c-stream.c)) | 121 to 130 ms | 7.5 to 7.7 MB |
 | Python, `to_arrow_ipc()`, the whole stream at once | 116 to 183 ms | 49.1 to 50.8 MB |
+
+Writing: 1,000,000 rows of three columns (an int, a string, a float) from an Arrow stream of 28.0 MB in a file, read 64
+KiB at a time, to a file of 2.8 MB; the same place, 5 runs each. The memory is what the write added to the process.
+
+| | Time | Memory added |
+|---|---|---|
+| C, `jazmin_writer_rows` a piece at a time | 321 to 333 ms | 3.2 to 3.3 MB |
+| Python, `jazmin.write` of a pyarrow reader of the same stream | 375 to 414 ms | 10.7 to 11.4 MB |
+
+Both write the same file, byte for byte in size.

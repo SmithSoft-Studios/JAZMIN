@@ -139,7 +139,7 @@ fn sort_key(key: &SortKey) -> Json {
     ])
 }
 
-fn column(def: &Column) -> Json {
+pub(crate) fn column(def: &Column) -> Json {
     object([
         ("name", text(&def.name)),
         ("type", text(def.column_type.name())),

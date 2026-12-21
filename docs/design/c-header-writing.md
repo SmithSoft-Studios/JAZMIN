@@ -1,6 +1,8 @@
 # Writing through the C header
 
-Status: **proposed on 2026-12-20, for the owner's approval.** Step 2 of [c-header.md](c-header.md) (issue #337, TASKS
+Status: **approved by the owner on 2026-12-21** (pull request #482). **Built so far:** new files with no key, a key or
+a password (`jazmin_generate`, the secrets, `jazmin_arrow_columns`, `jazmin_create`, `jazmin_writer_rows`,
+`jazmin_writer_finish`, `jazmin_writer_free`); see "Steps" below for what is still to come. Step 2 of [c-header.md](c-header.md) (issue #337, TASKS
 L-1). No change to the file format. Reading is built: [rust/jazmin-c](../../rust/jazmin-c/README.md). Everything that
 note decided holds here too: rows as an Arrow IPC stream in bytes, the rest as JSON text, no secret in the JSON, the
 `unsafe` code only in `rust/jazmin-c`, and nothing published yet.
@@ -170,7 +172,12 @@ large for a JSON number as text, a `datetime` as ISO text, `binary` as Base64.
 Each is one pull request.
 
 1. **New files:** `jazmin_generate`, the secrets, `jazmin_arrow_columns`, `jazmin_create` and the four
-   `jazmin_writer_...` functions.
+   `jazmin_writer_...` functions. Done in two parts, to keep each pull request small enough to check:
+   - **Built (2026-12-21):** files with no key, a key or a password: `columns`, `tables`, `sortedBy`, `metadata`,
+     `links`, `codec`, `level`, `chunkRows`, `chunkBytes`, `kdfIterations`, `compactIndexes`. A column takes an
+     `index` (a list of `sorted` and `trigram`). The other options are refused by name as not written yet.
+   - **Still to come:** `access`, `locks`, `package`, `shapes`, `regroup`, and `jazmin_writer_file`. The secrets
+     are there and are first used by these.
 2. **Appends, updates and change files.**
 
 Then Java, as the plan says.

@@ -1,5 +1,5 @@
 /*
- * JAZMIN for C: reads JAZMIN files, a compact, indexed, optionally encrypted file format for tables of data.
+ * JAZMIN for C: reads and writes JAZMIN files, a compact, indexed, optionally encrypted file format for tables of data.
  * https://jazmin.smithsoft.co.za/    MIT license
  *
  * Made from rust/jazmin-c/src/lib.rs by cbindgen: change that file, not this one.
@@ -8,8 +8,8 @@
  *   message: free it with jazmin_error_free.
  * - What the library gives, the caller gives back with the matching _free function. Freeing NULL does nothing.
  * - Text is UTF-8 that ends with a zero byte, paths on Windows too.
- * - One reader may be used from several threads at once; one stream by one thread at a time. Nothing may use a reader
- *   or a stream while it is freed, or after.
+ * - One reader may be used from several threads at once; one stream, one writer or one set of secrets by one thread
+ *   at a time. Nothing may use any of them while it is freed, or after.
  */
 
 #ifndef JAZMIN_H
@@ -34,9 +34,20 @@ typedef struct jazmin_error jazmin_error;
 typedef struct jazmin_reader jazmin_reader;
 
 /*
+ Keys, passwords and tokens for writing, each under a name: the JSON of a writing function gives the name, never
+ the secret.
+ */
+typedef struct jazmin_secrets jazmin_secrets;
+
+/*
  The rows of a query, as an Arrow IPC stream.
  */
 typedef struct jazmin_stream jazmin_stream;
+
+/*
+ A file being made.
+ */
+typedef struct jazmin_writer jazmin_writer;
 
 /*
  Bytes the library gives. Text is UTF-8. A zero byte follows the bytes, which len does not count.
@@ -310,6 +321,109 @@ jazmin_status jazmin_verify_publisher(const char *path,
                                       const char *options_json,
                                       struct jazmin_buffer *out,
                                       struct jazmin_error **error);
+
+/*
+ A new secret, as text. what: "key" (a file's key, "jzk1-..."), "accessKey" ("jza1-...", of the owner key given),
+ "unlockToken" ("jzu1-...", for an online grant) or "fileUnlockToken" ("jzf1-...", for a lock). owner_key is the
+ file's key for "accessKey", and NULL for the others.
+ */
+jazmin_status jazmin_generate(const char *what,
+                              const char *owner_key,
+                              struct jazmin_buffer *out,
+                              struct jazmin_error **error);
+
+/*
+ An empty set of secrets. One set is for one thread at a time.
+ */
+jazmin_status jazmin_secrets_new(struct jazmin_secrets **out, struct jazmin_error **error);
+
+/*
+ Puts a secret in the set under a name of the caller's choice. Both texts are copied. A name that is there already
+ is refused, as is an empty one.
+ */
+jazmin_status jazmin_secrets_set(struct jazmin_secrets *secrets,
+                                 const char *name,
+                                 const char *value,
+                                 struct jazmin_error **error);
+
+/*
+ Frees a set of secrets. A writer that was made with it goes on working: it copied what it needs.
+ */
+void jazmin_secrets_free(struct jazmin_secrets *secrets);
+
+/*
+ The columns of a table made for Arrow data, as the JSON that jazmin_create takes for "columns", from the start of
+ an Arrow IPC stream: its schema, and more may follow. The caller may change them before giving them: a description,
+ an index.
+
+ Int of 8 to 64 bits becomes int, a floating point number float, Utf8 string, Binary binary, a Timestamp with a time
+ zone datetime, Decimal of 128 bits decimal, a List list and a Struct object. A type that has none is
+ JAZMIN_VALIDATION, by its name.
+ */
+jazmin_status jazmin_arrow_columns(const uint8_t *data,
+                                   size_t len,
+                                   struct jazmin_buffer *out,
+                                   struct jazmin_error **error);
+
+/*
+ Starts a new file at path. key and password may be NULL: give one of them to encrypt the file. secrets may be NULL.
+
+ Nothing is at path until jazmin_writer_finish: the file is written beside it, under another name, and takes its
+ place when it is whole. A file that was at path is there, as it was, until then, and if the writer is given up.
+
+ options_json: {"columns": [...]} for one table with no name, or {"tables": [{"name", "columns", "sortedBy"}]}; and
+ "sortedBy" (with "columns"), "metadata", "links", "codec" ("deflate" or "none"), "level" (0 to 10), "chunkRows",
+ "chunkBytes", "kdfIterations", "compactIndexes". A column is {"name", "type", "nullable", "description",
+ "attributes", "item", "fields", "index"}, as jazmin_describe gives it; "index" is a list of "sorted" and "trigram".
+ "sortedBy" is a list of column names, or of {"column", "nocase", "natural"}. Never put a key or a password in it.
+
+ Not written through this interface yet, and JAZMIN_UNSUPPORTED: "access", "locks", "package", "shapes", "regroup".
+
+ One writer is for one thread at a time.
+ */
+jazmin_status jazmin_create(const char *path,
+                            const char *key,
+                            const char *password,
+                            const struct jazmin_secrets *secrets,
+                            const char *options_json,
+                            struct jazmin_writer **out,
+                            struct jazmin_error **error);
+
+/*
+ A piece of an Arrow IPC stream with rows for a table; table may be NULL for the first, or the only one. The pieces
+ may be cut anywhere, a message need not be whole in one call, and the mark that ends the stream may be left out.
+ Another stream for the same table may follow one that has ended.
+
+ how is "insert".
+
+ Rows go to one table after another, in any order: once rows are given for another table, the one before takes no
+ more. A table that is given no rows is written with none. An Arrow column is written to the column of its name, and
+ a column the Arrow data has not is null; a value of another type is taken when nothing is lost.
+
+ After an error the writer takes nothing more, and some of the rows may have been written: free it, and nothing is
+ left.
+ */
+jazmin_status jazmin_writer_rows(struct jazmin_writer *writer,
+                                 const char *table,
+                                 const char *how,
+                                 const uint8_t *data,
+                                 size_t len,
+                                 struct jazmin_error **error);
+
+/*
+ Ends the file, flushes it to storage and puts it at its path. Gives what was written as JSON text: [{"table",
+ "rowCount", "inserted", "updated", "deleted"}], a table with no name as "". The writer takes nothing more, and is
+ still to be freed.
+ */
+jazmin_status jazmin_writer_finish(struct jazmin_writer *writer,
+                                   struct jazmin_buffer *out,
+                                   struct jazmin_error **error);
+
+/*
+ Frees a writer. One that was not finished is given up: nothing is left of what it wrote, and a file that was at its
+ path is as it was.
+ */
+void jazmin_writer_free(struct jazmin_writer *writer);
 
 #ifdef __cplusplus
 }  // extern "C"

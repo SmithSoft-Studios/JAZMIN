@@ -117,6 +117,8 @@ viewer.
 - **C (reading, on the Rust core):** [`rust/jazmin-c/examples/read.c`](../rust/jazmin-c/examples/read.c): what is in a
   file, as JSON, and its rows as an Arrow stream in a file. How to build it:
   [`rust/jazmin-c/README.md`](../rust/jazmin-c/README.md).
+- **C (writing a new file):** [`rust/jazmin-c/examples/write.c`](../rust/jazmin-c/examples/write.c): a JAZMIN file from
+  the rows of an Arrow stream in a file, read a piece at a time; the columns are taken from the stream's schema.
 - **The browser reader in .NET (Blazor):** [`dotnet/samples/Jazmin.Blazor`](../dotnet/samples/Jazmin.Blazor).
 - **A key service with 2FA:** [`dotnet/samples/Jazmin.KeyService`](../dotnet/samples/Jazmin.KeyService).
 - **The command-line tool:** USER-GUIDE section 25.

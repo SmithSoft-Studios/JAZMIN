@@ -64,7 +64,7 @@ mod writer;
 
 pub use access::AccessState;
 pub use append::{append, grown_columns, AddFile, Append, Appended, Appending, FileContent};
-pub use arrow_read::{ArrowRows, ArrowSchema};
+pub use arrow_read::{arrow_piece, ArrowPiece, ArrowRows, ArrowSchema};
 pub use changes::{apply_changes, write_changes, Applied, ApplyOptions, ChangedColumn, Changes, Conflict, ConflictKind, Refusal};
 pub use error::{Error, Result};
 pub use export::value_text;
@@ -82,7 +82,7 @@ pub use publisher::{
 pub use reader::{ArrowCursor, CheckedBy, Cursor, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
 pub use shape::ShapeOptions;
 pub use source::{FileSource, Source};
-pub use update::{update, update_with, AddRow, RowsOf, TableChanges, Update, Updated, Updating};
+pub use update::{path_beside, put_in_place, update, update_with, AddRow, RowsOf, TableChanges, Update, Updated, Updating};
 pub use value::{datetime_text, Column, Type, Value};
 pub use writer::{
     Access, Codec, ColumnGroup, EditLimit, EditSettings, FileLock, Grant, Granted, MaskSettings, Online, Package, Page, PdfMargin, PdfSettings, Progress,

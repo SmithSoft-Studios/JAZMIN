@@ -20,6 +20,16 @@ its releases are under "Python package" headings.
   file, the settings or the sender's grant (revoked, granted another partition, given a limit), since a change file
   is judged by the file as it is when it is applied. Five cases cover a row with no partition value (H-51, fixed
   below). All four implementations give the same answers. No change to the libraries or the format.
+- **New JAZMIN files can be written from C** (TASKS L-1, issue #337; design:
+  [c-header-writing.md](docs/design/c-header-writing.md), step 1, first part). Eight new functions in
+  [jazmin.h](rust/jazmin-c/include/jazmin.h): `jazmin_create`, `jazmin_writer_rows`, `jazmin_writer_finish`,
+  `jazmin_writer_free`, `jazmin_arrow_columns`, `jazmin_generate`, and `jazmin_secrets_new`, `_set` and `_free`. Rows
+  go in as an Arrow stream in pieces of any size. The file is written beside its path and put there only when it is
+  whole and flushed, so a file that was there is never lost to a failed write. It writes files with no key, a key or
+  a password, of one table or several, with indexes, a sort order, metadata and links. Files shared with access keys,
+  stored files, document settings and saved shapes are refused for now, by name: they are the next part. 1,000,000
+  rows of three columns are written in 321 to 333 ms with 3.3 MB of memory. Not published: you build it from this
+  repository ([how](rust/jazmin-c/README.md)).
 - **JAZMIN files can be read from C** (TASKS L-1, issue #337): a C header,
   [rust/jazmin-c/include/jazmin.h](rust/jazmin-c/include/jazmin.h), on the Rust core, for languages that can call a C
   library. Rows come as an Arrow stream, a piece at a time; queries, options and descriptions are JSON text. It reads
