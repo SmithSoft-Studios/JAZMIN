@@ -653,7 +653,8 @@ internal static class Changes
                 var next = table.Columns.ToDictionary(c => c.Name, _ => (object?)null, StringComparer.Ordinal);
                 foreach (var (k, v) in key) next[k] = v;
                 foreach (var n in set) next[n] = row[n];
-                if (partitionBy is not null && !set.Contains(partitionBy))
+                // A row names its partition in the column it sets, or in its key when the partition column is one of the key's.
+                if (partitionBy is not null && !set.Contains(partitionBy) && !edit.Key.Contains(partitionBy))
                 {
                     if (own is { Count: 1 } && columns[partitionBy].Type == JazminType.String) next[partitionBy] = own.First(); // a grant of one partition
                     else { Refuse($"an added row must name its partition ({partitionBy})"); continue; }

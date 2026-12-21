@@ -3740,7 +3740,9 @@ foreach (var c in result.Conflicts) Console.WriteLine($"{c.Kind}: {string.Join("
 - **Checked again when applied:** what the document allows *now* (the owner
   can narrow or withdraw `edit` at any time), and in a shared file the
   sender's grant: only its partitions and columns. An added row without its
-  partition goes into the sender's one partition. Changes that aren't allowed
+  partition goes into the sender's one partition; when the partition column
+  is part of the row's key, the key names the partition and it must be one
+  the sender is granted. Changes that aren't allowed
   are **refused**, with the reason.
 - **Rows changed since the sender's copy are held:** a change file carries the
   values the sender saw. If the row has changed since (someone else's change
