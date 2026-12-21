@@ -6701,6 +6701,13 @@ done = jazmin.update("people.jzm",
   and its unlock token, its file groups and its limit. `grants=[...]` in `jazmin.update` puts a whole grant in the
   place of the old one instead. A key with no grant, or one whose time has passed, gets every row and column
   group unless told otherwise. Both write the file again with new secrets, and give what `update` gives.
+- Not yet in a release: `jazmin.rotate_key("people.jzm", key=old, new_key=new)` writes a file again under another
+  key, or a password (`new_password=`, with `kdf_iterations=`), as `rotateKey` in JavaScript (section 14): only
+  the new one opens it, and it gives `{"bytes": ...}`. `jazmin.rotate_owner_key("team.jzm", owner)` gives a shared
+  file a new owner key (made, or `new_key=`), as `rotateOwnerKey` does (section 15): every grant gets a new access
+  key, and an online grant a new unlock token, and keeps everything else. It gives
+  `{"owner_key": ..., "access_keys": [{"previous", "key", "label", "online", "expires", "unlock_token"}, ...]}`:
+  keep it, and hand each person their new key. Copies of the old version stay readable with the old keys.
 - Not yet in a release: `jazmin.compact("people.jzm")` is an update with no changes, as `compact()` is in
   JavaScript (section 11): the file is written again in full, without what appends left behind. It gives
   `{"row_count": ..., "bytes_before": ..., "bytes_after": ...}`, and takes `key=` or `password=`, `progress=` and

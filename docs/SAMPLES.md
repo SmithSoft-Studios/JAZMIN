@@ -102,6 +102,7 @@ viewer.
 - **TypeScript:** [`js/examples/typescript`](../js/examples/typescript).
 - **Python (writing):** the last step of the same quickstart writes a file of rows and reads it back
   (`jazmin.Writer`, `jazmin.write`).
+- **Python (new keys):** step 24 of the same quickstart: `jazmin.rotate_key` and `jazmin.rotate_owner_key`.
 - **Python (a masked column as one column):** step 26 of the same quickstart: `rows(masked="merge")`,
   `find(masked="merge")` and `to_csv`.
 - **Python (granting and revoking):** step 23 of the same quickstart: a key given more rows with

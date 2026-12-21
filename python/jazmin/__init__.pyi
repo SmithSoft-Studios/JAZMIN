@@ -438,6 +438,23 @@ def revoke_access(file: Union[str, "os.PathLike[str]"], owner_key: str, access_k
     """Takes an access key's access to a file away, as the file's owner: the file is written again with secrets of
     its own, so the key opens nothing of the new version."""
 
+def rotate_key(
+    file: Union[str, "os.PathLike[str]"],
+    *,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    new_key: Optional[str] = None,
+    new_password: Optional[str] = None,
+    kdf_iterations: Optional[int] = None,
+) -> dict[str, int]:
+    """Writes a file again under another key (`new_key`) or a password (`new_password`, made into its key in
+    `kdf_iterations` rounds): only the new one opens the result. Gives `{'bytes': <the new size>}`."""
+
+def rotate_owner_key(file: Union[str, "os.PathLike[str]"], key: str, new_key: Optional[str] = None) -> dict[str, Any]:
+    """Gives a file shared with access keys a new owner key (made when `new_key` is not given) and every grant a
+    new access key, an online grant a new unlock token. Gives `{'owner_key': ..., 'access_keys': [...]}`, each of
+    those a dict with `previous`, `key`, `label`, `online`, `expires` and `unlock_token`."""
+
 class _Compacted(TypedDict):
     row_count: int
     bytes_before: int

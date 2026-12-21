@@ -3533,6 +3533,81 @@ fn update<'py>(
     Ok(out)
 }
 
+/// Writes a file again under another key, or a password: only the new one opens the result. `key` or `password` is
+/// what opens the file now; `new_key` (`jzk1-...`, from `generate_key`) or `new_password` is what will, one of the
+/// two, a password made into its key in `kdf_iterations` rounds (600,000 when not given). Nothing of the file's
+/// earlier versions is left under the old key. Gives `{'bytes': <the new file's size>}`. Copies of the old version
+/// stay readable with the old key. A file shared with access keys has an owner key: see `rotate_owner_key`.
+#[pyfunction]
+#[pyo3(signature = (file, *, key=None, password=None, new_key=None, new_password=None, kdf_iterations=None))]
+fn rotate_key<'py>(
+    py: Python<'py>,
+    file: PathBuf,
+    key: Option<String>,
+    password: Option<String>,
+    new_key: Option<String>,
+    new_password: Option<String>,
+    kdf_iterations: Option<u32>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let rotated = py.detach(|| {
+        core::rotate_key(
+            &file,
+            key.as_deref(),
+            password.as_deref(),
+            new_key.as_deref(),
+            new_password.as_deref(),
+            kdf_iterations,
+        )
+    });
+    let out = PyDict::new(py);
+    out.set_item("bytes", rotated.map_err(raise)?)?;
+    Ok(out)
+}
+
+/// Gives a file shared with access keys a new owner key, for when the old one may be known to someone else. `key` is
+/// the owner key now and `new_key` the new one (`jzk1-...`; made when not given). Every access key is replaced too,
+/// since each says which owner it is of: a grant keeps its rows, columns, file groups, label, the time it expires
+/// and its limit, under a new access key, and an online grant gets a new unlock token. A grant whose time has
+/// passed is left out. The old owner key, access keys and unlock tokens open nothing of the new version.
+///
+/// Gives `{'owner_key': 'jzk1-...', 'access_keys': [...]}`: for each grant, in the file's order, a dict with
+/// `previous` (the id of the key it had), `key` (the new access key), `label`, `online`, `expires` and
+/// `unlock_token` (the new one of an online key, else None). Hand each person their new key, and keep the result:
+/// it is the only record of the new keys.
+#[pyfunction]
+#[pyo3(signature = (file, key, new_key=None))]
+fn rotate_owner_key<'py>(py: Python<'py>, file: PathBuf, key: String, new_key: Option<String>) -> PyResult<Bound<'py, PyDict>> {
+    let rotated = py.detach(|| core::rotate_owner_key(&file, &key, new_key.as_deref())).map_err(raise)?;
+    let python = Convert::new(py)?;
+    let moment = Column {
+        name: "expires".into(),
+        column_type: Type::DateTime,
+        nullable: true,
+        description: None,
+        attributes: None,
+        item: None,
+        fields: Vec::new(),
+    };
+    let access_keys = PyList::empty(py);
+    for access in &rotated.access_keys {
+        let one = PyDict::new(py);
+        one.set_item("previous", &access.previous)?;
+        one.set_item("key", &access.key)?;
+        one.set_item("label", access.label.as_deref())?;
+        one.set_item("online", access.online)?;
+        match access.expires {
+            Some(expires) => one.set_item("expires", python.value(py, &moment, Value::DateTime(expires))?)?,
+            None => one.set_item("expires", py.None())?,
+        }
+        one.set_item("unlock_token", access.unlock_token.as_deref())?;
+        access_keys.append(one)?;
+    }
+    let out = PyDict::new(py);
+    out.set_item("owner_key", &rotated.owner_key)?;
+    out.set_item("access_keys", access_keys)?;
+    Ok(out)
+}
+
 /// What `grant_access` and `revoke_access` give: what was done to the file's first table, as `update` says it.
 fn first_table<'py>(py: Python<'py>, done: &[(String, core::Updated)]) -> PyResult<Bound<'py, PyDict>> {
     let first = done.first().map(|(_, updated)| *updated).unwrap_or_default();
@@ -4389,6 +4464,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_csv_columns, m)?)?;
     m.add_function(wrap_pyfunction!(grant_access, m)?)?;
     m.add_function(wrap_pyfunction!(revoke_access, m)?)?;
+    m.add_function(wrap_pyfunction!(rotate_key, m)?)?;
+    m.add_function(wrap_pyfunction!(rotate_owner_key, m)?)?;
     m.add_function(wrap_pyfunction!(append, m)?)?;
     m.add_function(wrap_pyfunction!(write_changes, m)?)?;
     m.add_function(wrap_pyfunction!(apply_changes, m)?)?;
