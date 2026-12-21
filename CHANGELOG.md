@@ -7,6 +7,15 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### New
+- **A Java library that reads JAZMIN files** (TASKS L-1, issue #337; step 1 of
+  [docs/design/java.md](docs/design/java.md)): [java/](java/README.md), for Java 22 and later, with no other library
+  needed. It calls the C interface through `java.lang.foreign`, so no Java code knows the file format. It reads
+  rows as an Arrow stream a piece at a time, filters, counts, one row, export shapes as JSON or XML, stored files,
+  locks, masked columns, links, the whole-file check and publisher signatures. The conformance suite's reading
+  levels (714 cases) pass through it on Linux, Windows and macOS with Java 22 and Java 25, with Apache Arrow reading
+  the rows. 200,000 rows read as an Arrow stream of 22.2 MB take 214 to 255 ms, against 195 to 252 ms from C. An
+  example, [Quickstart.java](java/examples/Quickstart.java), and section 29 of the user guide. Not published:
+  writing (step 2) and a jar with the C library inside (step 3) come first.
 - **Shared vectors for CSV** ([spec/conformance/csv.json](spec/conformance/csv.json)): 31 CSV texts with the
   columns and rows they give, or their refusal, and 7 exports of the fixtures. The JavaScript and .NET libraries,
   the Rust core and the Python package each run them. The spec (10.2) now says in full what they pin: line ends,

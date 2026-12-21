@@ -1,0 +1,299 @@
+package za.co.smithsoft.jazmin;
+
+import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.lang.ref.Cleaner;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+
+/**
+ * An open JAZMIN file: what it says of itself, its rows, its stored files. Get one from {@link Jazmin#open}.
+ *
+ * <p>Several threads may use one reader at once. Close it when done; a reader that is never closed is freed when Java
+ * collects it. Streams of rows it gave go on working after it is closed.
+ *
+ * <p>A table is named where one can be: the file's first is read when none is.
+ */
+public final class JazminReader implements AutoCloseable {
+    /** For {@link #readFile(String, long, long)}: up to the file's end. */
+    public static final long END = -1L;
+
+    private final Handle handle;
+    private final Cleaner.Cleanable cleanable;
+    // Calls share the reader; close() waits for those under way.
+    private final ReentrantReadWriteLock use = new ReentrantReadWriteLock();
+
+    JazminReader(MemorySegment reader) {
+        this.handle = new Handle(reader, Native.READER_FREE);
+        this.cleanable = handle.freedWith(this);
+    }
+
+    private interface Call<T> {
+        T on(Arena arena, MemorySegment reader, MemorySegment error) throws Throwable;
+    }
+
+    /** Makes one call to the C library with the open reader, and throws what its status means. */
+    private <T> T call(Call<T> call) throws IOException {
+        use.readLock().lock();
+        try (Arena arena = Arena.ofConfined()) {
+            if (handle.isFreed()) {
+                throw new IllegalStateException("The reader is closed");
+            }
+            MemorySegment error = Native.errorPlace(arena);
+            try {
+                return call.on(arena, handle.address, error);
+            } catch (IOException | RuntimeException failed) {
+                throw failed;
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            }
+        } finally {
+            use.readLock().unlock();
+        }
+    }
+
+    /**
+     * What the file says, as the JSON text the C library gives: for a member a later version adds, which the records
+     * here do not have yet. {@code what} is "file", "files", "locks", "masked", "package" or "shapes".
+     */
+    public String describeJson(String what) throws IOException {
+        java.util.Objects.requireNonNull(what, "what");
+        return call((arena, reader, error) -> {
+            MemorySegment out = Native.bufferPlace(arena);
+            Native.check((int) Native.DESCRIBE.invokeExact(reader, Native.text(arena, what), out, error), error);
+            return Native.takenText(out);
+        });
+    }
+
+    /** The file's tables, columns, metadata and links, with what this key can see. */
+    public FileDescription describe() throws IOException {
+        return FileDescription.from(Json.parse(describeJson("file")));
+    }
+
+    /** The files stored in this file that this key sees. */
+    public List<StoredFile> files() throws IOException {
+        List<StoredFile> out = new ArrayList<>();
+        for (Object file : Json.list(Json.parse(describeJson("files")))) {
+            out.add(StoredFile.from(file));
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    /** The file's locks that this key was granted, open or not. */
+    public List<Lock> locks() throws IOException {
+        List<Lock> out = new ArrayList<>();
+        for (Object lock : Json.list(Json.parse(describeJson("locks")))) {
+            out.add(Lock.from(lock));
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    /** The masked columns this key was granted, in every table, whether their locks are open or not. */
+    public List<MaskedColumn> maskedColumns() throws IOException {
+        List<MaskedColumn> out = new ArrayList<>();
+        for (Object column : Json.list(Json.parse(describeJson("masked")))) {
+            out.add(MaskedColumn.from(column));
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    /** The file's settings for viewers, as JSON values; null when it has none. */
+    public Map<String, Object> packageSettings() throws IOException {
+        Object settings = Json.parse(describeJson("package"));
+        return settings == null ? null : Json.object(settings);
+    }
+
+    /** The export shapes saved in the file. */
+    public List<SavedShape> shapes() throws IOException {
+        List<SavedShape> out = new ArrayList<>();
+        for (Object shape : Json.list(Json.parse(describeJson("shapes")))) {
+            out.add(SavedShape.from(shape));
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    /** How many rows the first table has, as this key sees it. */
+    public long count() throws IOException {
+        return count(null, null);
+    }
+
+    /** How many rows of the first table a filter selects. */
+    public long count(Filter filter) throws IOException {
+        return count(null, filter);
+    }
+
+    /** How many rows of a table a filter selects; every row with a null filter, and the first table with a null name. */
+    public long count(String table, Filter filter) throws IOException {
+        return call((arena, reader, error) -> {
+            MemorySegment out = arena.allocate(ValueLayout.JAVA_LONG);
+            int status = (int) Native.COUNT.invokeExact(reader, Native.text(arena, table), Native.text(arena, filter == null ? null : filter.json), out, error);
+            Native.check(status, error);
+            return out.get(ValueLayout.JAVA_LONG, 0);
+        });
+    }
+
+    /** Every row and column of the first table, as an Arrow IPC stream. */
+    public RowStream query() throws IOException {
+        return query(null);
+    }
+
+    /**
+     * The rows a query selects, as an Arrow IPC stream: see {@link RowStream}. Close the stream.
+     *
+     * @throws JazminValidationException for a table or a column the key does not see, or a filter the table cannot answer
+     */
+    public RowStream query(Query query) throws IOException {
+        String table = query == null ? null : query.table;
+        String json = query == null ? null : query.json();
+        return call((arena, reader, error) -> {
+            MemorySegment out = arena.allocate(ValueLayout.ADDRESS);
+            out.set(ValueLayout.ADDRESS, 0, MemorySegment.NULL);
+            int status = (int) Native.QUERY.invokeExact(reader, Native.text(arena, table), Native.text(arena, json), out, error);
+            Native.check(status, error);
+            return new RowStream(out.get(ValueLayout.ADDRESS, 0));
+        });
+    }
+
+    /** One row of the first table by its number, from 0, as a whole Arrow IPC stream of one row. */
+    public byte[] getRow(long row) throws IOException {
+        return getRow(null, row);
+    }
+
+    /** One row of a table by its number, from 0, as a whole Arrow IPC stream of one row. */
+    public byte[] getRow(String table, long row) throws IOException {
+        if (row < 0) {
+            throw new JazminValidationException("A row's number is 0 or more");
+        }
+        return call((arena, reader, error) -> {
+            MemorySegment out = Native.bufferPlace(arena);
+            Native.check((int) Native.GET_ROW.invokeExact(reader, Native.text(arena, table), row, out, error), error);
+            return Native.taken(out);
+        });
+    }
+
+    /** Runs an export shape, given as JSON text, over the first table's rows, and gives its JSON. */
+    public String export(String shape) throws IOException {
+        return export(shape, null);
+    }
+
+    /**
+     * Runs an export shape over a table's rows, and gives its JSON or XML as text. The shape is JSON text, an object:
+     * {@code {"$rows": {"id": "id", "name": "name"}}}. It is the same in every JAZMIN library.
+     */
+    public String export(String shape, ExportOptions options) throws IOException {
+        String checked = Json.checked(shape, "The shape", '{');
+        return exported(options == null ? null : options.table, checked, options);
+    }
+
+    /** Runs a shape saved in the file, by its name, over the table it was saved for. */
+    public String exportSaved(String name) throws IOException {
+        return exportSaved(name, null);
+    }
+
+    /** Runs a shape saved in the file, by its name, over the table it was saved for. A table in the options is not used. */
+    public String exportSaved(String name, ExportOptions options) throws IOException {
+        java.util.Objects.requireNonNull(name, "name");
+        return exported(null, Json.write(name), options);
+    }
+
+    private String exported(String table, String shape, ExportOptions options) throws IOException {
+        String json = options == null ? null : options.json();
+        return call((arena, reader, error) -> {
+            MemorySegment out = Native.bufferPlace(arena);
+            int status = (int) Native.EXPORT.invokeExact(reader, Native.text(arena, table), Native.text(arena, shape), Native.text(arena, json), out, error);
+            Native.check(status, error);
+            return Native.takenText(out);
+        });
+    }
+
+    /** A stored file, whole, checked against its SHA-256. */
+    public byte[] readFile(String path) throws IOException {
+        return readFile(path, 0, END);
+    }
+
+    /**
+     * The bytes of a stored file from start up to, not including, end; {@link #END} for the file's end.
+     *
+     * @throws JazminValidationException for a path this key does not see
+     * @throws JazminFileLockedException when the file is behind a lock that is not open
+     */
+    public byte[] readFile(String path, long start, long end) throws IOException {
+        java.util.Objects.requireNonNull(path, "path");
+        if (start < 0 || end < END) {
+            throw new JazminValidationException("The start and the end of a part of a file are 0 or more");
+        }
+        return call((arena, reader, error) -> {
+            MemorySegment out = Native.bufferPlace(arena);
+            Native.check((int) Native.READ_FILE.invokeExact(reader, Native.text(arena, path), start, end, out, error), error);
+            return Native.taken(out);
+        });
+    }
+
+    /**
+     * Opens a lock, for as long as the reader is open: with a password, an unlock token ("jzf1-..."), or both, as its
+     * kind asks; null for the one not needed. The stored files behind it can then be read, and its masked columns are
+     * columns of their tables. Streams that were open keep the columns they started with.
+     */
+    public void unlock(String lock, String password, String unlockToken) throws IOException {
+        java.util.Objects.requireNonNull(lock, "lock");
+        this.<Void>call((arena, reader, error) -> {
+            MemorySegment word = Native.secret(arena, password);
+            MemorySegment token = Native.secret(arena, unlockToken);
+            try {
+                Native.check((int) Native.UNLOCK.invokeExact(reader, Native.text(arena, lock), word, token, error), error);
+            } finally {
+                Native.wipe(word, token);
+            }
+            return null;
+        });
+    }
+
+    /**
+     * Reads and checks every part of the file.
+     *
+     * @throws JazminFormatException when any of it was changed or damaged
+     */
+    public Verification verify() throws IOException {
+        return call((arena, reader, error) -> {
+            MemorySegment out = Native.bufferPlace(arena);
+            Native.check((int) Native.VERIFY.invokeExact(reader, out, error), error);
+            return Verification.from(Json.parse(Native.takenText(out)));
+        });
+    }
+
+    /** Checks the links between the file's tables against the rows this key sees, with at most limit examples of each kind. */
+    public List<LinkCheck> checkLinks(long limit) throws IOException {
+        if (limit < 0) {
+            throw new JazminValidationException("The number of examples is 0 or more");
+        }
+        return call((arena, reader, error) -> {
+            MemorySegment out = Native.bufferPlace(arena);
+            Native.check((int) Native.CHECK_LINKS.invokeExact(reader, limit, out, error), error);
+            List<LinkCheck> checks = new ArrayList<>();
+            for (Object check : Json.list(Json.parse(Native.takenText(out)))) {
+                checks.add(LinkCheck.from(check));
+            }
+            return Collections.unmodifiableList(checks);
+        });
+    }
+
+    public boolean isClosed() {
+        return handle.isFreed();
+    }
+
+    /** Closes the file, after calls that are under way. Closing it again does nothing. */
+    @Override
+    public void close() {
+        use.writeLock().lock();
+        try {
+            cleanable.clean();
+        } finally {
+            use.writeLock().unlock();
+        }
+    }
+}

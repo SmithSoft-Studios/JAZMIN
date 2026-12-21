@@ -1,0 +1,81 @@
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import za.co.smithsoft.jazmin.Column;
+import za.co.smithsoft.jazmin.ExportOptions;
+import za.co.smithsoft.jazmin.FileDescription;
+import za.co.smithsoft.jazmin.Filter;
+import za.co.smithsoft.jazmin.Jazmin;
+import za.co.smithsoft.jazmin.JazminKeyException;
+import za.co.smithsoft.jazmin.JazminReader;
+import za.co.smithsoft.jazmin.OpenOptions;
+import za.co.smithsoft.jazmin.Query;
+import za.co.smithsoft.jazmin.RowStream;
+import za.co.smithsoft.jazmin.StoredFile;
+import za.co.smithsoft.jazmin.Table;
+
+/**
+ * A tour of reading JAZMIN files from Java. It reads the repository's test files; run it from the folder java/:
+ *
+ * <pre>
+ * mvn -q compile
+ * java --enable-native-access=ALL-UNNAMED -Djazmin.library=/path/to/libjazmin_c.so -cp target/classes examples/Quickstart.java
+ * </pre>
+ */
+public final class Quickstart {
+    public static void main(String[] arguments) throws Exception {
+        Path fixtures = Path.of(arguments.length > 0 ? arguments[0] : "../spec/fixtures");
+        System.out.println("1. The C library is version " + Jazmin.version());
+
+        // A reader is closed when you are done with it: try-with-resources does that.
+        try (JazminReader reader = Jazmin.open(fixtures.resolve("js-plain.jzm"))) {
+            FileDescription file = reader.describe();
+            Table table = file.tables().get(0);
+            System.out.println("2. " + table.rowCount() + " rows, written " + file.writtenAt() + ", title: " + file.metadata().get("title"));
+            for (Column column : table.columns()) {
+                System.out.println("   " + column.name() + ": " + column.type() + (column.nullable() ? ", may be empty" : ""));
+            }
+
+            // Filters are JSON text, the same as in the other libraries (user guide, section 8).
+            Filter southAfrica = Filter.json("{\"country\": \"ZA\"}");
+            System.out.println("3. " + reader.count(southAfrica) + " rows have country ZA");
+
+            // Rows as JSON text, in the shape you ask for: no other library is needed.
+            String json = reader.export("{\"$rows\": {\"id\": \"id\", \"name\": \"name\"}, \"$limit\": 3}", new ExportOptions().filter(southAfrica));
+            System.out.println("4. The first three: " + json);
+
+            // Rows as an Arrow stream, a piece at a time: give the stream to Apache Arrow's ArrowStreamReader.
+            long bytes = 0;
+            try (RowStream rows = reader.query(new Query().filter(southAfrica).select("id", "name").limit(100))) {
+                byte[] piece = new byte[8192];
+                for (int count = rows.read(piece); count >= 0; count = rows.read(piece)) {
+                    bytes += count;
+                }
+            }
+            System.out.println("5. 100 rows of two columns are an Arrow stream of " + bytes + " bytes");
+            System.out.println("6. The whole file checks out: " + reader.verify().checkedBy());
+        }
+
+        // An encrypted file needs its key. The test keys of the repository are made up and published on purpose.
+        Path encrypted = fixtures.resolve("js-files-key.jzm");
+        try (JazminReader refused = Jazmin.open(encrypted)) {
+            throw new IllegalStateException("opened without its key");
+        } catch (JazminKeyException error) {
+            System.out.println("7. Without its key: " + error.getMessage());
+        }
+        Matcher key = Pattern.compile("\"key\"\\s*:\\s*\"([^\"]+)\"").matcher(Files.readString(fixtures.resolve("keys.json")));
+        if (!key.find()) {
+            throw new IllegalStateException("no test key");
+        }
+        try (JazminReader reader = Jazmin.open(encrypted, OpenOptions.key(key.group(1)))) {
+            for (StoredFile stored : reader.files()) {
+                System.out.println("8. Stored file " + stored.path() + " (" + stored.type() + ", " + stored.size() + " bytes)");
+            }
+            System.out.println("9. index.html starts: " + new String(reader.readFile("index.html", 0, 15), StandardCharsets.UTF_8));
+        }
+        System.out.println("10. Who published js-plain.jzm: " + Jazmin.verifyPublisher(fixtures.resolve("js-plain.jzm")).status());
+    }
+}

@@ -51,6 +51,7 @@ They read and write exactly the same files. A **Python** package reads and write
 26. [Publisher signatures: who published a file](#26-publisher-signatures-who-published-a-file)
 27. [Python guide](#27-python-guide)
 28. [Reading from C](#28-reading-from-c)
+29. [Reading from Java](#29-reading-from-java)
 
 ---
 
@@ -6860,3 +6861,41 @@ while (jazmin_stream_next(stream, &piece, &error) == JAZMIN_OK && piece.len > 0)
 - Rows come as an Arrow stream, a piece at a time, so a large table does not have to fit in memory.
 - Queries, options and descriptions are JSON text. The filters are those of section 8.
 - A key, a password or an unlock token has a parameter of its own. Never put one in the JSON.
+
+## 29. Reading from Java
+
+The repository has a Java library, [java/](../java/README.md), that reads JAZMIN files by calling the C library of
+section 28. It needs Java 22 or later and no other library. It reads what the C interface reads: rows, filters,
+export shapes, stored files, locks, masked columns, links and publisher signatures. Writing comes next. It is not
+published yet: you build it and the C library from the repository, as its README says.
+
+```java
+import za.co.smithsoft.jazmin.*;
+
+try (JazminReader reader = Jazmin.open(Path.of("people.jzm"), OpenOptions.key("jzk1-..."))) {
+    Table table = reader.describe().tables().get(0);                 // columns, row count, indexes
+    long count = reader.count(Filter.json("{\"country\": \"ZA\"}"));
+    String json = reader.export("{\"$rows\": {\"id\": \"id\", \"name\": \"name\"}, \"$limit\": 10}");
+    try (RowStream rows = reader.query(new Query().filter("{\"country\": \"ZA\"}").select("id", "name"))) {
+        // an Arrow IPC stream, a piece at a time: give it to Apache Arrow's ArrowStreamReader
+    }
+    byte[] page = reader.readFile("index.html");                     // a stored file (section 19)
+}
+```
+
+- Start Java with `--enable-native-access=ALL-UNNAMED`, and name the C library with the system property
+  `jazmin.library`.
+- Rows come as an Arrow stream (`RowStream`, an `InputStream`), a piece at a time, so a large table does not have
+  to fit in memory. For rows without an Arrow library, `export` gives them as JSON or XML text in the shape you ask
+  for (section 21).
+- Filters and shapes are JSON text, the filters of section 8. Text that is not JSON is refused with
+  `JazminValidationException`.
+- A key, a password or an unlock token goes in `OpenOptions` (or in `unlock`), never in JSON. No message repeats
+  one.
+- Close a reader when you are done (try-with-resources). One reader can be used by several threads.
+- Errors are `JazminException` and its kinds, named as in .NET: `JazminFormatException`, `JazminKeyException`
+  (with `JazminUnlockRequiredException`, `JazminAccessExpiredException`, `JazminFileLockedException`),
+  `JazminValidationException`, `JazminUnsupportedException`. A file that cannot be read from disk is an
+  `IOException`.
+
+A runnable tour is [java/examples/Quickstart.java](../java/examples/Quickstart.java).
