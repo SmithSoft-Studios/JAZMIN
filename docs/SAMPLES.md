@@ -126,6 +126,8 @@ viewer.
   stream added to a file without writing it again; with a key column they are upserted.
 - **C (updating):** [`rust/jazmin-c/examples/update.c`](../rust/jazmin-c/examples/update.c): a file written again
   with the changes its options give (rows deleted or set, tables renamed, and so on), or as it is.
+- **C (change files):** [`rust/jazmin-c/examples/changes.c`](../rust/jazmin-c/examples/changes.c): a change file made
+  with a key, of rows to update, add and delete, and applied by the file's owner.
 - **The browser reader in .NET (Blazor):** [`dotnet/samples/Jazmin.Blazor`](../dotnet/samples/Jazmin.Blazor).
 - **A key service with 2FA:** [`dotnet/samples/Jazmin.KeyService`](../dotnet/samples/Jazmin.KeyService).
 - **The command-line tool:** USER-GUIDE section 25.

@@ -6747,9 +6747,9 @@ done = jazmin.apply_changes("claims.jzm", change)
 For C, and for languages that can call a C library, the repository has a C header on the Rust core:
 [rust/jazmin-c](../rust/jazmin-c/README.md). It reads files: rows, filters, export shapes, stored files, locks, masked
 columns, links and publisher signatures. It also writes new files: with no key, a key or a password, or shared with
-access keys, with masked columns, stored files, locks, document settings and saved shapes; and it appends to files
-and updates them (its README shows how). Change files are not done through it yet. It is not published yet: you build the library from
-the repository, as its README says.
+access keys, with masked columns, stored files, locks, document settings and saved shapes; it appends to files and
+updates them; and it makes and applies change files (its README shows how). It is not published yet: you build the
+library from the repository, as its README says.
 
 ```c
 jazmin_query(reader, NULL, "{\"filter\": {\"country\": \"ZA\"}, \"limit\": 10}", &stream, &error);
