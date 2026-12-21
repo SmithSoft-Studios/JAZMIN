@@ -75,6 +75,8 @@ for name, arguments in {
     "jazmin_arrow_columns": [TEXT, ctypes.c_size_t, OUT],
     "jazmin_writer_file": [POINTER, TEXT, TEXT, ctypes.c_size_t, TEXT],
     "jazmin_secrets_set": [POINTER, TEXT, TEXT],
+    "jazmin_write_changes": [POINTER, TEXT, TEXT, TEXT, OUT],
+    "jazmin_apply_changes": [TEXT, TEXT, ctypes.c_size_t, TEXT, TEXT, TEXT, OUT],
 }.items():
     function = getattr(lib, name)
     function.argtypes, function.restype = [*arguments, ERROR], ctypes.c_int32
@@ -331,6 +333,10 @@ def perform(case, path, from_memory):
         for unlock in options.get("unlock", []):
             call(lib.jazmin_unlock, reader.handle, text(unlock["lock"]), text(unlock.get("password")), text(unlock.get("unlockToken")))
         if op == "open":
+            return {}
+        if op == "send":
+            # A change file made with this key (spec 7.9): {} when the key may send these changes, else the refusal.
+            change_file(reader, action)
             return {}
         if op == "describe":
             return {"describe": describe(reader, name)}
@@ -599,6 +605,31 @@ def update_step(case, step, path):
     assert not Path(str(path) + ".lock").exists(), "the lock is given back"
 
 
+def change_file(reader, changes):
+    """The change file that the reader's key makes of the rows `changes` updates, adds and deletes (spec 7.9). The
+    file is a shared one, opened with an access key: no key is given to seal with."""
+    asked = {name: changes[name] for name in ("update", "add", "delete") if name in changes}
+    return given(lib.jazmin_write_changes, reader.handle, as_json(asked), None, None)
+
+
+def apply_step(step, change, path, key):
+    """An `apply` step: what applying the change file gave, in the form of the step's expect. A dry run first, which
+    says the same and leaves the file as it was."""
+    options = {"overwrite": True} if step.get("overwrite") else {}
+    before = path.read_bytes()
+    try:
+        tried = json.loads(given(lib.jazmin_apply_changes, text(str(path)), change, len(change), text(key), None, as_json({**options, "dryRun": True})))
+        assert path.read_bytes() == before, "a dry run changed the file"
+        done = json.loads(given(lib.jazmin_apply_changes, text(str(path)), change, len(change), text(key), None, as_json(options) if options else None))
+    except Failed as error:
+        assert path.read_bytes() == before, "a change file that was refused changed the file"
+        return {"error": error.kind}
+    assert tried == done, (tried, done)
+    assert set(done) == {"sender", "fileChanged", "updated", "added", "deleted", "conflicts", "refused"}, done
+    assert not Path(str(path) + ".lock").exists(), "the lock is given back"
+    return {**{name: done[name] for name in ("updated", "added", "deleted")}, "conflicts": len(done["conflicts"]), "refused": len(done["refused"])}
+
+
 def grown_columns():
     """An append that gives an object column a new field (spec 5.4), with rows that have it: the rows written before
     read null in it. Arrow data with a struct needs an Arrow library to make, so this is checked here."""
@@ -625,9 +656,8 @@ def grown_columns():
 
 def sequences_as_written():
     """The files the `sequences` cases start from, each written through the library: shared files with their grants,
-    limits and edit settings. Of the steps that follow, appends and updates are made through this interface and change
-    files not yet: so the cases with no change files are checked, and of their checks those that read. Gives (files
-    written, cases checked, failures as text)."""
+    limits and edit settings. The steps that follow are made through it too: appends, updates, change files made with a
+    key and applied by the owner. Then every check of the case. Gives (files written, cases checked, failures as text)."""
     cases = [case for path in sorted((SPEC / "conformance" / "cases" / "sequences").glob("*.json")) for case in read_json(path)["cases"]]
     wrong, checked = [], 0
     with tempfile.TemporaryDirectory(prefix="jazmin-c-sequences-") as folder:
@@ -639,18 +669,27 @@ def sequences_as_written():
                 wrong.append(f"{case['id']}: refused with a {error.kind} error: {error}")
                 continue
             steps = [step for each in case.get("steps", []) for step in each.items()]
-            if any(kind not in ("append", "update") for kind, _ in steps):
-                continue
+            change_files, stopped = {}, None
             try:
                 for kind, step in steps:
-                    (append_step if kind == "append" else update_step)(case, step, path)
+                    if kind == "change":
+                        # Made with a key, from the file as it is now, and kept until a later step applies it.
+                        with Reader(path, {"key": resolve(step["key"])}, False) as reader:
+                            change_files[step["id"]] = change_file(reader, resolve(step))
+                    elif kind == "apply":
+                        got = apply_step(step, change_files[step["change"]], path, resolve(case["write"]["key"]))
+                        if got != step["expect"]:
+                            stopped = f"applying {step['change']} gave {got}, not {step['expect']}"
+                            break
+                    else:
+                        (append_step if kind == "append" else update_step)(case, step, path)
             except Failed as error:
-                wrong.append(f"{case['id']}: a step is refused with a {error.kind} error: {error}")
+                stopped = f"a step is refused with a {error.kind} error: {error}"
+            if stopped:
+                wrong.append(f"{case['id']}: {stopped}")
                 continue
             checked += 1
             for check in case["checks"]:
-                if check["do"]["op"] == "send":
-                    continue
                 why = failure({**check, "files": []}, path, from_memory=False)
                 if why:
                     wrong.append(f"{case['id']} {json.dumps(check['do'])}: {why}")
@@ -679,8 +718,8 @@ def main():
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     written, checked, wrong = sequences_as_written()
-    assert written >= 53 and checked >= 22, (written, checked)
-    print(f"level sequences: {written} first files written, {checked} cases with no steps but appends and updates read back, {len(wrong)} wrong")
+    assert written >= 53 and checked >= 53, (written, checked)
+    print(f"level sequences: {written} files written, {checked} cases with every step and check done, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     grown_columns()

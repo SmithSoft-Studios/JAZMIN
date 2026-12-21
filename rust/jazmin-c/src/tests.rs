@@ -2232,3 +2232,329 @@ fn a_file_says_when_it_was_last_written_also_after_an_update() {
     assert_eq!(updated, again);
     assert!(again > appended, "{again} {appended}");
 }
+
+fn change_of(reader: *const jazmin_reader, changes: &str, key: Option<&CStr>, password: Option<&CStr>) -> Result<Vec<u8>, (jazmin_status, String)> {
+    let changes = CString::new(changes).unwrap();
+    let text = |t: Option<&CStr>| t.map_or(null(), CStr::as_ptr);
+    bytes_of(|out, error| unsafe { jazmin_write_changes(reader, changes.as_ptr(), text(key), text(password), out, error) })
+}
+
+fn apply(path: &CStr, change: &[u8], key: Option<&CStr>, password: Option<&CStr>, options: Option<&str>) -> Result<String, (jazmin_status, String)> {
+    let options = options.map(|options| CString::new(options).unwrap());
+    let text = |t: Option<&CStr>| t.map_or(null(), CStr::as_ptr);
+    bytes_of(|out, error| unsafe {
+        jazmin_apply_changes(
+            path.as_ptr(),
+            change.as_ptr(),
+            change.len(),
+            text(key),
+            text(password),
+            text(options.as_deref()),
+            out,
+            error,
+        )
+    })
+    .map(|done| String::from_utf8(done).unwrap())
+}
+
+/// js-nested.jzm written again with a password, its document letting `head` and `grid` change by `id`.
+fn nested_file(path: &CStr, edit: &str) {
+    let stream = pieces_of("js-nested.jzm", None).concat();
+    let columns = columns_for(&stream).into_string().unwrap();
+    let options = format!(r#"{}, "package": {{"edit": {edit}}}}}"#, columns.trim_end_matches('}'));
+    let writer = create(path, None, Some(c"open sesame"), &CString::new(options).unwrap()).unwrap();
+    ok(rows(writer, None, &stream));
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+}
+
+fn with_password(path: &CStr) -> *mut jazmin_reader {
+    let mut reader = null_mut();
+    ok(outcome(|error| unsafe {
+        jazmin_open_path(path.as_ptr(), null(), c"open sesame".as_ptr(), null(), null(), &mut reader, error)
+    }));
+    reader
+}
+
+#[test]
+fn a_change_file_is_made_and_applied_and_what_is_held_is_said_with_its_values() {
+    let folder = Folder::new("changes");
+    let path = folder.file("nested.jzm");
+    nested_file(&path, r#"{"key": ["id"], "columns": ["head", "grid"], "add": true, "delete": true}"#);
+    let password = Some(c"open sesame");
+    let bytes = || std::fs::read(path.to_str().unwrap()).unwrap();
+    let reader = with_password(&path);
+    let asked = r#"{"update": [{"id": 1, "head": {"city": "Paarl", "at": {"lat": 1.5, "lng": 2}}}, {"id": 2, "grid": [[7], null]}],
+        "add": [{"id": 900, "grid": [[1]]}], "delete": [{"id": 3}]}"#;
+    let change = change_of(reader, asked, None, password).unwrap();
+    unsafe { jazmin_reader_free(reader) };
+
+    // A dry run says what would be done, and writes nothing; then the owner changes row 1 and deletes row 3.
+    let before = bytes();
+    let all = r#"{"sender":null,"fileChanged":false,"updated":2,"added":1,"deleted":1,"conflicts":[],"refused":[]}"#;
+    assert_eq!(apply(&path, &change, None, password, Some(r#"{"dryRun": true}"#)).unwrap(), all);
+    assert!(bytes() == before, "a dry run writes nothing");
+    assert_eq!(folder.names(), ["nested.jzm"]);
+    let mut writer = null_mut();
+    let options = c"{\"tables\": {\"\": {\"where\": {\"id\": 1}, \"set\": {\"head\": {\"city\": \"Knysna\"}}, \"delete\": {\"id\": 3}}}}";
+    ok(outcome(|error| unsafe {
+        jazmin_update(path.as_ptr(), null(), c"open sesame".as_ptr(), null(), options.as_ptr(), &mut writer, error)
+    }));
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+
+    // Row 1 changed since the sender's copy, and row 3 is gone: both are held, with what the sender saw, wanted and
+    // what the file has now. The rest is written. A list and an object are given as an export gives them.
+    let head = concat!(
+        r#"{"op":"update","key":{"id":1},"kind":"changed","columns":[{"name":"head","before":{"city":null,"at":null},"#,
+        r#""wanted":{"city":"Paarl","at":{"lat":1.5,"lng":2}},"now":{"city":"Knysna","at":null}}]}"#
+    );
+    let gone = r#"{"op":"delete","key":{"id":3},"kind":"missing"}"#;
+    assert_eq!(
+        apply(&path, &change, None, password, None).unwrap(),
+        format!(r#"{{"sender":null,"fileChanged":true,"updated":1,"added":1,"deleted":0,"conflicts":[{head},{gone}],"refused":[]}}"#)
+    );
+    assert_eq!(folder.names(), ["nested.jzm"], "the lock is given back");
+    // Applied again: the added row is there already.
+    let again = apply(&path, &change, None, password, None).unwrap();
+    assert!(
+        again.starts_with(r#"{"sender":null,"fileChanged":true,"updated":0,"added":0,"deleted":0,"conflicts":[{"op":"add","key":{"id":900},"kind":"exists"},"#),
+        "{again}"
+    );
+    assert!(
+        again.contains(r#"{"name":"grid","before":[[],[1,null,2],[null]],"wanted":[[7],null],"now":[[7],null]}"#),
+        "{again}"
+    );
+    // Overwriting applies what was held, but for the row that is gone.
+    assert_eq!(
+        apply(&path, &change, None, password, Some(r#"{"overwrite": true}"#)).unwrap(),
+        format!(r#"{{"sender":null,"fileChanged":true,"updated":3,"added":0,"deleted":0,"conflicts":[{gone}],"refused":[]}}"#)
+    );
+    let reader = with_password(&path);
+    assert_eq!(
+        exported(
+            reader,
+            c"{\"$filter\":{\"id\":{\"in\":[1,2,3,900]}},\"$rows\":{\"id\":\"id\",\"h\":\"head\",\"g\":\"grid\"}}"
+        )
+        .unwrap(),
+        concat!(
+            r#"[{"id":900,"h":null,"g":[[1]]},{"id":1,"h":{"city":"Paarl","at":{"lat":1.5,"lng":2}},"g":[[],[1,null,1],[null]]},"#,
+            r#"{"id":2,"h":{"city":"Durban","at":{"lat":-29.25,"lng":30.875}},"g":[[7],null]}]"#
+        )
+    );
+
+    // What is wrong with the changes is refused, and no message repeats a value that was given for a column.
+    for (asked, message) in [
+        ("[]", "changes_json is not a JSON object"),
+        ("{", "changes_json is not valid JSON, or repeats a name in one object"),
+        (r#"{"remove": []}"#, "changes_json has no option 'remove': the options are update, add, delete"),
+        (
+            r#"{"update": {}}"#,
+            "changes_json: update is not a list of rows, each an object of values by column name",
+        ),
+        (r#"{"delete": [7]}"#, "changes_json: delete[0] is not an object of values by column name"),
+        (
+            r#"{"update": [{"id": "secret value"}]}"#,
+            "changes_json: update[0].id is not a whole number that an int holds",
+        ),
+        (
+            r#"{"add": [{"id": 901}, {"id": 902, "head": {"town": "secret value"}}]}"#,
+            "changes_json: add[1].head has a member that is not a field of the column",
+        ),
+        (
+            r#"{"update": [{"id": 1, "nope": "secret value"}]}"#,
+            "Column 'nope' can't be changed through this document",
+        ),
+        (
+            r#"{"update": [{"id": 1, "staff": []}]}"#,
+            "Column 'staff' can't be changed through this document",
+        ),
+        (r#"{"update": [{"grid": []}]}"#, "Changes: a row to update without its key column 'id'"),
+        ("{}", "No changes to save"),
+    ] {
+        assert_eq!(
+            change_of(reader, asked, None, password).unwrap_err(),
+            (JAZMIN_VALIDATION, message.to_owned()),
+            "{asked}"
+        );
+    }
+    // A row is named by its key, which the caller gave.
+    assert_eq!(
+        change_of(reader, r#"{"add": [{"id": 1}]}"#, None, password).unwrap_err().1,
+        "A row with id 1 is already there: change it instead"
+    );
+    let unsealed = change_of(reader, asked, None, None).unwrap_err();
+    assert_eq!(
+        unsealed,
+        (
+            JAZMIN_VALIDATION,
+            "Give the key or password the file opens with, to seal its changes with".to_owned()
+        )
+    );
+    let changes = CString::new(asked).unwrap();
+    let null_in = |reader: *const jazmin_reader, changes: *const c_char, out: *mut jazmin_buffer| {
+        outcome(|error| unsafe { jazmin_write_changes(reader, changes, null(), c"open sesame".as_ptr(), out, error) })
+    };
+    let mut out = EMPTY;
+    assert_eq!(null_in(null(), changes.as_ptr(), &mut out), (JAZMIN_VALIDATION, "reader is NULL".to_owned()));
+    assert_eq!(null_in(reader, null(), &mut out), (JAZMIN_VALIDATION, "changes_json is NULL".to_owned()));
+    assert_eq!(null_in(reader, changes.as_ptr(), null_mut()), (JAZMIN_VALIDATION, "out is NULL".to_owned()));
+    assert!(out.data.is_null() && out.owner.is_null());
+    unsafe { jazmin_reader_free(reader) };
+
+    // And with how it is applied: the file is as it was.
+    let before = bytes();
+    for (options, message) in [
+        (r#"{"overwrite": 1}"#, "options_json: overwrite is not true or false"),
+        (
+            r#"{"dryrun": true}"#,
+            "options_json has no option 'dryrun': the options are overwrite, dryRun, keyId, receivedAt",
+        ),
+        (r#"{"keyId": 5}"#, "options_json: keyId is not text"),
+        (r#"{"receivedAt": -1}"#, "options_json: receivedAt is not a whole number from 0"),
+        (
+            r#"{"receivedAt": 18446744073709551615}"#,
+            "options_json: receivedAt is not a time in milliseconds since 1970",
+        ),
+        ("[]", "options_json is not a JSON object"),
+    ] {
+        assert_eq!(
+            apply(&path, &change, None, password, Some(options)).unwrap_err(),
+            (JAZMIN_VALIDATION, message.to_owned())
+        );
+    }
+    assert_eq!(apply(&path, &change, None, None, None).unwrap_err().0, JAZMIN_KEY);
+    assert_eq!(apply(&path, &change, None, Some(c"not it"), None).unwrap_err().0, JAZMIN_KEY);
+    assert_eq!(apply(&path, b"not a change file", None, password, None).unwrap_err().0, JAZMIN_FORMAT);
+    assert_eq!(apply(&path, &change[..change.len() - 9], None, password, None).unwrap_err().0, JAZMIN_FORMAT);
+    assert_eq!(apply(&folder.file("none.jzm"), &change, None, password, None).unwrap_err().0, JAZMIN_IO);
+    let applying = |path: *const c_char, change: *const u8, len: usize, out: *mut jazmin_buffer| {
+        outcome(|error| unsafe { jazmin_apply_changes(path, change, len, null(), c"open sesame".as_ptr(), null(), out, error) })
+    };
+    assert_eq!(
+        applying(null(), change.as_ptr(), change.len(), &mut out),
+        (JAZMIN_VALIDATION, "path is NULL".to_owned())
+    );
+    assert_eq!(applying(path.as_ptr(), null(), 4, &mut out), (JAZMIN_VALIDATION, "change is NULL".to_owned()));
+    assert_eq!(
+        applying(path.as_ptr(), change.as_ptr(), change.len(), null_mut()),
+        (JAZMIN_VALIDATION, "out is NULL".to_owned())
+    );
+    assert!(bytes() == before, "a change file that is refused changes nothing");
+    assert_eq!(folder.names(), ["nested.jzm"]);
+
+    // A file whose document lets nothing change makes no change file.
+    let plain = folder.file("plain.jzm");
+    plain_file(&plain, 5);
+    let mut reader = null_mut();
+    ok(outcome(|error| unsafe {
+        jazmin_open_path(plain.as_ptr(), null(), null(), null(), null(), &mut reader, error)
+    }));
+    let refused = change_of(reader, r#"{"delete": [{"id": 1}]}"#, None, None).unwrap_err();
+    assert_eq!(
+        refused,
+        (
+            JAZMIN_VALIDATION,
+            "This file's document doesn't allow changes (it has no package.edit)".to_owned()
+        )
+    );
+    unsafe { jazmin_reader_free(reader) };
+}
+
+#[test]
+fn a_shared_files_change_file_is_sealed_for_its_owner_who_learns_the_sender_and_holds_to_the_grant() {
+    let folder = Folder::new("changes-shared");
+    let path = folder.file("staff.jzm");
+    let stream = pieces_of("js-plain.jzm", None).concat();
+    let owner = generated(c"key", None);
+    let [bob, carol] = [(); 2].map(|_| generated(c"accessKey", Some(&owner)));
+    let secrets = secrets_of(&[("bob", &bob), ("carol", &carol)]);
+    let columns = STAFF.replace(r#","mask":{"lock":"names","show":{"last":3}}"#, "");
+    // Bob's grant ends with 2039, and Carol may change the score only.
+    let options = format!(
+        r#"{{{columns}, "access": {{"partitionBy": "country", "grants": [
+            {{"key": "bob", "rows": "*", "columns": "*", "expires": 2208988800000}},
+            {{"key": "carol", "rows": ["NA"], "columns": "*", "edit": {{"columns": ["score"]}}}}]}},
+        "package": {{"edit": {{"key": ["id"], "columns": ["score", "active", "balance", "joined", "blob", "extra"], "delete": true}}}}}}"#
+    );
+    let writer = create_with(&path, Some(&owner), secrets, &options).unwrap();
+    ok(rows(writer, None, &stream));
+    finish(writer).unwrap();
+    unsafe {
+        jazmin_writer_free(writer);
+        jazmin_secrets_free(secrets);
+    }
+    let made = |key: &CStr, asked: &str| {
+        let reader = opened(&path, key, None).unwrap();
+        let change = change_of(reader, asked, None, None);
+        unsafe { jazmin_reader_free(reader) };
+        change
+    };
+    // Values are given as filters have them: a decimal and a date as text, bytes as Base64.
+    let asked = r#"{"update": [{"id": 1, "score": 9.5, "balance": "12.50", "joined": "2026-03-14T22:00:00Z", "blob": "AQID", "extra": {"a": [1]}}],
+        "delete": [{"id": 2}]}"#;
+    let change = made(&bob, asked).unwrap();
+    let refused = |key: &CStr, asked: &str| made(key, asked).unwrap_err();
+    assert_eq!(
+        refused(&owner, asked),
+        (
+            JAZMIN_VALIDATION,
+            "A shared file's owner changes it directly (update, append), not with a change file".to_owned()
+        )
+    );
+    let limited = refused(&carol, r#"{"update": [{"id": 1, "active": false}]}"#);
+    assert_eq!(limited, (JAZMIN_VALIDATION, "Column 'active' can't be changed with this key".to_owned()));
+    made(&carol, r#"{"update": [{"id": 1, "score": 1}]}"#).unwrap();
+    assert_eq!(
+        refused(&carol, r#"{"update": [{"id": 2, "score": 1}]}"#).0,
+        JAZMIN_VALIDATION,
+        "a row of BW, which Carol does not see"
+    );
+
+    // The owner applies it, and learns who sent it. Only the owner does.
+    let dry = |options: &str| apply(&path, &change, Some(&owner), None, Some(options));
+    let done = dry(r#"{"dryRun": true}"#).unwrap();
+    let sender = Json::parse(&done).unwrap().get("sender").and_then(Json::as_str).unwrap().to_owned();
+    assert!(sender.len() == 16 && sender.bytes().all(|byte| byte.is_ascii_hexdigit()), "{sender}");
+    let both = format!(r#"{{"sender":"{sender}","fileChanged":false,"updated":1,"added":0,"deleted":1,"conflicts":[],"refused":[]}}"#);
+    assert_eq!(done, both);
+    assert_eq!(
+        apply(&path, &change, Some(&bob), None, None).unwrap_err(),
+        (JAZMIN_VALIDATION, "A shared file's changes are applied with its owner key".to_owned())
+    );
+    // The sender may be named, and a change file that arrives after the sender's grant has ended is not taken.
+    assert_eq!(dry(&format!(r#"{{"dryRun": true, "keyId": "{sender}"}}"#)).unwrap(), both);
+    assert_eq!(
+        dry(r#"{"dryRun": true, "keyId": "0000000000000000"}"#).unwrap_err(),
+        (
+            JAZMIN_VALIDATION,
+            "Key 0000000000000000 has no grant in this file: unknown or revoked".to_owned()
+        )
+    );
+    assert_eq!(dry(r#"{"dryRun": true, "receivedAt": 2208988800000}"#).unwrap(), both);
+    let late = dry(r#"{"dryRun": true, "receivedAt": 2208988800001}"#).unwrap_err();
+    assert_eq!(late.0, JAZMIN_VALIDATION);
+    assert!(late.1.ends_with("after the key's access expired at 2040-01-01T00:00:00.000Z"), "{}", late.1);
+
+    // The owner sets row 1 meanwhile: each value is given as an export to JSON gives it.
+    let set = r#"{"tables": {"": {"where": {"id": 1}, "set": {"score": 1.25, "balance": "99999999999999999999.01",
+        "joined": "2020-01-01T00:00:00Z", "blob": "/w==", "extra": [null]}}}}"#;
+    let writer = update_of(&path, Some(&owner), null(), Some(set)).unwrap();
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    assert_eq!(
+        apply(&path, &change, Some(&owner), None, None).unwrap(),
+        format!(
+            concat!(
+                r#"{{"sender":"{}","fileChanged":true,"updated":0,"added":0,"deleted":1,"conflicts":[{{"op":"update","key":{{"id":1}},"kind":"changed","#,
+                r#""columns":[{{"name":"score","before":-39.75,"wanted":9.5,"now":1.25}},"#,
+                r#"{{"name":"balance","before":1.01,"wanted":12.50,"now":99999999999999999999.01}},"#,
+                r#"{{"name":"joined","before":"2015-01-01T07:00:00.000Z","wanted":"2026-03-14T22:00:00.000Z","now":"2020-01-01T00:00:00.000Z"}},"#,
+                r#"{{"name":"blob","before":"AQAH","wanted":"AQID","now":"/w=="}},"#,
+                r#"{{"name":"extra","before":{{"i":1,"tags":["x",false]}},"wanted":{{"a":[1]}},"now":[null]}}]}}],"refused":[]}}"#
+            ),
+            sender
+        )
+    );
+    assert_eq!(folder.names(), ["staff.jzm"]);
+}
