@@ -162,7 +162,7 @@ Each is one pull request.
 1. **Reading:** the header above. The core gets one small addition: its Arrow stream a piece at a time, where it now
    writes a whole stream.
 2. **Writing:** new files from Arrow streams, `append`, `update`, change files, and making keys. The core reads Arrow
-   streams already.
+   streams already. Its functions are proposed in [c-header-writing.md](c-header-writing.md).
 3. **Java**, as the plan says, with a short design of its own.
 
 ## Not in the first version
