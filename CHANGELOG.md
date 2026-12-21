@@ -27,9 +27,14 @@ its releases are under "Python package" headings.
   go in as an Arrow stream in pieces of any size. The file is written beside its path and put there only when it is
   whole and flushed, so a file that was there is never lost to a failed write. It writes files with no key, a key or
   a password, of one table or several, with indexes, a sort order, metadata and links. Files shared with access keys,
-  stored files, document settings and saved shapes are refused for now, by name: they are the next part. 1,000,000
-  rows of three columns are written in 321 to 333 ms with 3.3 MB of memory. Not published: you build it from this
-  repository ([how](rust/jazmin-c/README.md)).
+  1,000,000 rows of three columns are written in 321 to 333 ms with 3.3 MB of memory. Not published: you build it from
+  this repository ([how](rust/jazmin-c/README.md)).
+- **Shared files can be written from C** (TASKS L-1, issue #337; the second part of the step above): `access` (a
+  partition column, column groups, and grants with their partitions, column groups, file groups, expiry, unlock token
+  and edit limit), masked columns and their `locks`, stored files (`jazmin_writer_file`, from memory or from a file on
+  disk, read a block at a time), the document's `package` settings, saved `shapes` and `regroup`. No key, password or
+  token goes in the options: each is given under a name in a `jazmin_secrets`, and the options hold the name. A new
+  example, [share.c](rust/jazmin-c/examples/share.c).
 - **JAZMIN files can be read from C** (TASKS L-1, issue #337): a C header,
   [rust/jazmin-c/include/jazmin.h](rust/jazmin-c/include/jazmin.h), on the Rust core, for languages that can call a C
   library. Rows come as an Arrow stream, a piece at a time; queries, options and descriptions are JSON text. It reads

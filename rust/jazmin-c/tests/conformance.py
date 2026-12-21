@@ -71,10 +71,13 @@ for name, arguments in {
     "jazmin_writer_rows": [POINTER, TEXT, TEXT, TEXT, ctypes.c_size_t],
     "jazmin_writer_finish": [POINTER, OUT],
     "jazmin_arrow_columns": [TEXT, ctypes.c_size_t, OUT],
+    "jazmin_writer_file": [POINTER, TEXT, TEXT, ctypes.c_size_t, TEXT],
+    "jazmin_secrets_set": [POINTER, TEXT, TEXT],
 }.items():
     function = getattr(lib, name)
     function.argtypes, function.restype = [*arguments, ERROR], ctypes.c_int32
-for name in ["jazmin_error_free", "jazmin_reader_free", "jazmin_stream_free", "jazmin_writer_free"]:
+lib.jazmin_secrets_new.argtypes, lib.jazmin_secrets_new.restype = [ERROR, ERROR], ctypes.c_int32
+for name in ["jazmin_error_free", "jazmin_reader_free", "jazmin_stream_free", "jazmin_writer_free", "jazmin_secrets_free"]:
     getattr(lib, name).argtypes, getattr(lib, name).restype = [POINTER], None
 lib.jazmin_buffer_free.argtypes, lib.jazmin_buffer_free.restype = [OUT], None
 lib.jazmin_error_message.argtypes, lib.jazmin_error_message.restype = [POINTER], TEXT
@@ -464,8 +467,23 @@ def write_case(given_case, path, cut):
         options["tables"] = [{n: t[n] for n in ("name", "columns", "sortedBy") if n in t} for t in tables]
     else:
         options.update({n: tables[0][n] for n in ("columns", "sortedBy") if n in tables[0]})
+    # A shared file (README, "Sequences"): its owner key, its grants, and what its document lets keys send back. The
+    # access keys go in as secrets, and each grant names its own.
+    key, secrets = resolve(given_case.get("key")), ctypes.c_void_p()
+    if "access" in given_case:
+        access = resolve(given_case["access"])
+        call(lib.jazmin_secrets_new, ctypes.byref(secrets))
+        for n, grant in enumerate(access.get("grants", [])):
+            call(lib.jazmin_secrets_set, secrets, text(f"grant {n}"), text(grant["key"]))
+            grant["key"] = f"grant {n}"
+        options["access"] = access
+    if "edit" in given_case:
+        options["package"] = {"edit": given_case["edit"]}
     writer = ctypes.c_void_p()
-    call(lib.jazmin_create, text(str(path)), None, None, None, as_json(options), ctypes.byref(writer))
+    try:
+        call(lib.jazmin_create, text(str(path)), text(key) if key else None, None, secrets, as_json(options), ctypes.byref(writer))
+    finally:
+        lib.jazmin_secrets_free(secrets)
     try:
         assert not path.exists(), "nothing is at the path before the file is finished"
         for table in tables:
@@ -513,6 +531,33 @@ def write_level():
     return cases, wrong
 
 
+def sequences_as_written():
+    """The files the `sequences` cases start from, each written through the library: shared files with their grants,
+    limits and edit settings. The steps that follow (updates, appends, change files) are not made through this
+    interface yet, so only the cases with no steps are checked, and of their checks those that read. Gives (files
+    written, cases checked, failures as text)."""
+    cases = [case for path in sorted((SPEC / "conformance" / "cases" / "sequences").glob("*.json")) for case in read_json(path)["cases"]]
+    wrong, checked = [], 0
+    with tempfile.TemporaryDirectory(prefix="jazmin-c-sequences-") as folder:
+        for n, case in enumerate(cases):
+            path = Path(folder) / f"{n}.jzm"
+            try:
+                write_case(case["write"], path, [1 << 20, 5][n % 2])
+            except Failed as error:
+                wrong.append(f"{case['id']}: refused with a {error.kind} error: {error}")
+                continue
+            if case.get("steps"):
+                continue
+            checked += 1
+            for check in case["checks"]:
+                if check["do"]["op"] == "send":
+                    continue
+                why = failure({**check, "files": []}, path, from_memory=False)
+                if why:
+                    wrong.append(f"{case['id']} {json.dumps(check['do'])}: {why}")
+    return len(cases), checked, wrong
+
+
 def main():
     known = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
     assert known == sorted([*LEVELS, "write", "sequences"]), f"a level this does not know: {known}"
@@ -532,6 +577,11 @@ def main():
     cases, wrong = write_level()
     assert len(cases) >= 15, len(cases)
     print(f"level write: {len(cases) - len({w.split(' ')[0].rstrip(':') for w in wrong})} of {len(cases)} cases pass")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
+    written, checked, wrong = sequences_as_written()
+    assert written >= 53 and checked >= 2, (written, checked)
+    print(f"level sequences, as first written: {written - len(wrong)} of {written} files written, {checked} with no steps read back")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     sys.exit(1 if failures else 0)

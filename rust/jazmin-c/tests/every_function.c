@@ -181,7 +181,8 @@ static void links_and_publisher(void) {
     CHECK(GOOD(jazmin_verify_publisher(fixture("js-plain.jzm"), NULL, NULL, NULL, &buffer, &error)) && holds(&buffer, "\"status\":\"none\""));
 }
 
-/* A file made from the rows of another, with a key that was made here; and one that is given up. */
+/* A file made from the rows of another, shared with an access key that was made here, with a file stored in it; and
+   one that is given up. */
 static void writing(void) {
     static char options[16384];
     const char *out = "written-by-every-function.jzm";
@@ -191,7 +192,7 @@ static void writing(void) {
     jazmin_writer *writer = NULL;
     jazmin_buffer buffer = {NULL, 0, NULL}, columns;
     jazmin_error *error = NULL;
-    char key[256];
+    char key[256], access[256];
     uint64_t count = 0;
     FILE *left;
 
@@ -201,20 +202,28 @@ static void writing(void) {
     }
     jazmin_buffer_free(&buffer);
     CHECK(strncmp(key, "jzk1-", 5) == 0);
-    CHECK(GOOD(jazmin_generate("accessKey", key, &buffer, &error)) && holds(&buffer, "jza1-"));
+    access[0] = 0;
+    if (GOOD(jazmin_generate("accessKey", key, &buffer, &error)) && buffer.len < sizeof access) {
+        snprintf(access, sizeof access, "%s", (const char *)buffer.data);
+    }
+    jazmin_buffer_free(&buffer);
+    CHECK(strncmp(access, "jza1-", 5) == 0);
     CHECK(GOOD(jazmin_generate("unlockToken", NULL, &buffer, &error)) && holds(&buffer, "jzu1-"));
     CHECK(GOOD(jazmin_generate("fileUnlockToken", NULL, &buffer, &error)) && holds(&buffer, "jzf1-"));
     CHECK(GOOD(jazmin_secrets_new(&secrets, &error)));
-    CHECK(GOOD(jazmin_secrets_set(secrets, "doctor", "a secret that nothing uses yet", &error)));
+    CHECK(GOOD(jazmin_secrets_set(secrets, "doctor", access, &error)));
     CHECK(jazmin_secrets_set(secrets, "doctor", "under a name that is there", NULL) == JAZMIN_VALIDATION);
 
     CHECK(GOOD(jazmin_query(reader, NULL, NULL, &stream, &error)));
     while (GOOD(jazmin_stream_next(stream, &buffer, &error)) && buffer.len > 0) {
         if (writer == NULL) { /* the first piece of a stream is its schema */
             CHECK(GOOD(jazmin_arrow_columns(buffer.data, buffer.len, &columns, &error)));
-            CHECK(snprintf(options, sizeof options, "{\"columns\": %s, \"metadata\": {\"from\": \"C\"}}", (const char *)columns.data) < (int)sizeof options);
+            CHECK(snprintf(options, sizeof options, "{\"columns\": %s, \"metadata\": {\"from\": \"C\"}, \"access\": {\"partitionBy\": \"country\", \"grants\": [{\"key\": \"doctor\", \"rows\": [\"ZA\"]}]}, \"regroup\": true}", (const char *)columns.data) < (int)sizeof options);
             jazmin_buffer_free(&columns);
             CHECK(GOOD(jazmin_create(out, key, NULL, secrets, options, &writer, &error)));
+            CHECK(GOOD(jazmin_writer_file(writer, "{\"path\": \"notes.txt\"}", (const uint8_t *)"From C", 6, NULL, &error)));
+            /* A file that is refused is not stored, and the writer goes on. */
+            CHECK(jazmin_writer_file(writer, "{\"path\": \"notes.txt\"}", NULL, 0, NULL, NULL) == JAZMIN_VALIDATION);
         }
         CHECK(GOOD(jazmin_writer_rows(writer, NULL, "insert", buffer.data, buffer.len, &error)));
         jazmin_buffer_free(&buffer);
@@ -232,6 +241,11 @@ static void writing(void) {
     CHECK(GOOD(jazmin_describe(reader, "file", &buffer, &error)) && holds(&buffer, "\"from\":\"C\""));
     jazmin_reader_free(reader);
     CHECK(jazmin_open_path(out, NULL, NULL, NULL, NULL, &reader, NULL) == JAZMIN_KEY);
+    /* The access key reads the rows of its grant, and the stored file. */
+    CHECK(GOOD(jazmin_open_path(out, access, NULL, NULL, NULL, &reader, &error)));
+    CHECK(GOOD(jazmin_count(reader, NULL, NULL, &count, &error)) && count == 80);
+    CHECK(GOOD(jazmin_read_file(reader, "notes.txt", 0, UINT64_MAX, &buffer, &error)) && buffer.len == 6 && holds(&buffer, "From C"));
+    jazmin_reader_free(reader);
     remove(out);
 
     /* A writer that is freed before it is finished leaves nothing. */

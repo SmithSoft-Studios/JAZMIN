@@ -1,14 +1,15 @@
 //! The options of a new file, as JSON text, made into what the core's writer takes. As in `request`, a member that is
 //! not known is refused by its name, and no message repeats a value: it may be a secret that was put there by mistake.
 
-use jazmin::{Codec, Column, Error, Index, Json, Link, SortKey, Type, WriteOptions, WriteTable};
+use jazmin::{Codec, Column, Error, Index, Json, Link, Mask, SortKey, Type, WriteOptions, WriteTable};
 
 use crate::invalid;
 use crate::request::{flag, json, object, string, whole, wrong};
+use crate::shared::{self, items, Secrets};
 
 const NAME: &str = "options_json";
 
-/// The options there are. Those of `LATER` are in the design (docs/design/c-header-writing.md) and not built yet.
+/// The options there are.
 const KNOWN: [&str; 16] = [
     "columns",
     "tables",
@@ -27,7 +28,6 @@ const KNOWN: [&str; 16] = [
     "shapes",
     "regroup",
 ];
-const LATER: [&str; 5] = ["access", "locks", "package", "shapes", "regroup"];
 
 /// What `jazmin_create` was asked for.
 pub struct Create {
@@ -37,17 +37,9 @@ pub struct Create {
     pub options: WriteOptions,
 }
 
-/// The items of a member that is a list.
-fn items(place: &str, value: Json, of: &str) -> Result<Vec<Json>, Error> {
-    match value {
-        Json::Array(items) => Ok(items),
-        _ => Err(invalid(format!("{place} is not a list of {of}"))),
-    }
-}
-
-/// A column, and the kinds of index that its `index` asks for. Lists and objects are nested 64 levels at most: the
-/// core says so, and this does not go further into what was given before it can.
-fn column(place: &str, given: Json, is_item: bool, depth: usize) -> Result<(Column, Vec<String>), Error> {
+/// A column, the kinds of index that its `index` asks for, and its `mask`. Lists and objects are nested 64 levels at
+/// most: the core says so, and this does not go further into what was given before it can.
+fn column(place: &str, given: Json, is_item: bool, depth: usize) -> Result<(Column, Vec<String>, Option<Json>), Error> {
     if depth > 65 {
         return Err(invalid("Lists and objects are nested more than 64 levels deep"));
     }
@@ -60,8 +52,8 @@ fn column(place: &str, given: Json, is_item: bool, depth: usize) -> Result<(Colu
         item: None,
         fields: Vec::new(),
     };
-    let (mut named, mut typed, mut kinds) = (false, false, Vec::new());
-    let known = ["name", "type", "nullable", "description", "attributes", "item", "fields", "index"];
+    let (mut named, mut typed, mut kinds, mut mask) = (false, false, Vec::new(), None);
+    let known = ["name", "type", "nullable", "description", "attributes", "item", "fields", "index", "mask"];
     for (member, value) in object(place, given, &known)? {
         match member.as_str() {
             "name" => {
@@ -102,6 +94,7 @@ fn column(place: &str, given: Json, is_item: bool, depth: usize) -> Result<(Colu
                     column.fields.push(self::column(&format!("{place}.fields[{n}]"), field, false, depth + 1)?.0);
                 }
             }
+            "mask" => mask = Some(value),
             _ => {
                 for kind in items(&format!("{place}.index"), value, "kinds of index: \"sorted\", \"trigram\"")? {
                     kinds.push(string(place, "index", kind)?);
@@ -118,21 +111,30 @@ fn column(place: &str, given: Json, is_item: bool, depth: usize) -> Result<(Colu
     if depth > 0 && !kinds.is_empty() {
         return Err(invalid(format!("{place}: an index is on a column of the table, not on what is inside one")));
     }
-    Ok((column, kinds))
+    if depth > 0 && mask.is_some() {
+        return Err(invalid(format!("{place}: a mask is on a column of the table, not on what is inside one")));
+    }
+    Ok((column, kinds, mask))
 }
 
-/// A table's columns, and the indexes they ask for.
-fn columns(place: &str, value: Json) -> Result<(Vec<Column>, Vec<Index>), Error> {
-    let (mut columns, mut indexes) = (Vec::new(), Vec::new());
+/// A table's columns, the indexes they ask for, and the masks of those that have one.
+type Columns = (Vec<Column>, Vec<Index>, Vec<Mask>);
+
+fn columns(place: &str, value: Json) -> Result<Columns, Error> {
+    let (mut columns, mut indexes, mut masks) = (Vec::new(), Vec::new(), Vec::new());
     for (n, given) in items(place, value, "columns")?.into_iter().enumerate() {
-        let (column, kinds) = column(&format!("{place}[{n}]"), given, false, 0)?;
+        let place = format!("{place}[{n}]");
+        let (column, kinds, mask) = column(&place, given, false, 0)?;
         indexes.extend(kinds.into_iter().map(|kind| Index {
             column: column.name.clone(),
             kind,
         }));
+        if let Some(mask) = mask {
+            masks.push(shared::mask(&format!("{place}.mask"), &column.name, mask)?);
+        }
         columns.push(column);
     }
-    Ok((columns, indexes))
+    Ok((columns, indexes, masks))
 }
 
 /// The order the rows come in: column names, or keys `{"column", "nocase", "natural"}` (spec 6.7). Gives the core's
@@ -175,13 +177,15 @@ fn sorted_by(place: &str, value: Json) -> Result<(Vec<String>, Vec<SortKey>), Er
 fn table(place: &str, given: Json) -> Result<WriteTable, Error> {
     let mut table = WriteTable::default();
     let mut has_columns = false;
-    for (member, value) in object(place, given, &["name", "columns", "sortedBy"])? {
+    for (member, value) in object(place, given, &["name", "columns", "sortedBy", "partitionBy", "columnGroups"])? {
         match member.as_str() {
             "name" => table.name = string(place, "name", value)?,
             "columns" => {
-                (table.columns, table.indexes) = columns(&format!("{place}.columns"), value)?;
+                (table.columns, table.indexes, table.masks) = columns(&format!("{place}.columns"), value)?;
                 has_columns = true;
             }
+            "partitionBy" => table.partition_by = Some(string(place, "partitionBy", value)?),
+            "columnGroups" => table.column_groups = shared::column_groups(&format!("{place}.columnGroups"), value)?,
             _ => (table.sorted_by, table.sort) = sorted_by(&format!("{place}.sortedBy"), value)?,
         }
     }
@@ -196,7 +200,7 @@ fn sized<T: TryFrom<u64>>(member: &str, value: &Json, wanted: &str) -> Result<T,
     T::try_from(whole(NAME, member, value)?).map_err(|_| wrong(NAME, member, wanted))
 }
 
-pub fn create_options(key: Option<&str>, password: Option<&str>, options: &str) -> Result<Create, Error> {
+pub fn create_options(key: Option<&str>, password: Option<&str>, secrets: Secrets, options: &str) -> Result<Create, Error> {
     let mut out = WriteOptions {
         key: key.map(str::to_owned),
         password: password.map(str::to_owned),
@@ -238,10 +242,11 @@ pub fn create_options(key: Option<&str>, password: Option<&str>, options: &str) 
             "chunkBytes" => out.chunk_bytes = sized("chunkBytes", &value, "a whole number from 0")?,
             "kdfIterations" => out.kdf_iterations = sized("kdfIterations", &value, "a whole number from 1000 to 10000000")?,
             "compactIndexes" => out.compact_indexes = flag(NAME, "compactIndexes", &value)?,
-            later => {
-                debug_assert!(LATER.contains(&later));
-                return Err(Error::Unsupported(format!("{NAME}: '{later}' is not written through this interface yet")));
-            }
+            "access" => out.access = Some(shared::access(value, secrets)?),
+            "locks" => out.locks = shared::locks(value, secrets)?,
+            "package" => out.package = Some(shared::package(value)?),
+            "shapes" => out.shapes = shared::shapes(value)?,
+            _ => out.regroup = flag(NAME, "regroup", &value)?,
         }
     }
     match (one, tables) {
@@ -249,8 +254,14 @@ pub fn create_options(key: Option<&str>, password: Option<&str>, options: &str) 
             "options_json has columns and tables: give columns for one table with no name, or tables",
         )),
         (None, None) => Err(invalid("options_json needs columns, or tables")),
-        (Some((columns, indexes)), None) => {
+        (Some((columns, indexes, masks)), None) => {
             out.indexes = indexes;
+            // The masks of a table with no name are kept with the file's access.
+            match out.access.as_mut() {
+                Some(access) => access.masks = masks,
+                None if masks.is_empty() => {}
+                None => return Err(invalid("A masked column needs a file shared with access keys: give access as well")),
+            }
             let table = WriteTable {
                 columns,
                 ..WriteTable::default()

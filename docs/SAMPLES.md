@@ -119,6 +119,9 @@ viewer.
   [`rust/jazmin-c/README.md`](../rust/jazmin-c/README.md).
 - **C (writing a new file):** [`rust/jazmin-c/examples/write.c`](../rust/jazmin-c/examples/write.c): a JAZMIN file from
   the rows of an Arrow stream in a file, read a piece at a time; the columns are taken from the stream's schema.
+- **C (a file shared with an access key):** [`rust/jazmin-c/examples/share.c`](../rust/jazmin-c/examples/share.c):
+  an owner key and an access key are made, the access key is granted the rows of one partition, and a note is stored
+  in the file. The keys are given as named secrets, never in the options.
 - **The browser reader in .NET (Blazor):** [`dotnet/samples/Jazmin.Blazor`](../dotnet/samples/Jazmin.Blazor).
 - **A key service with 2FA:** [`dotnet/samples/Jazmin.KeyService`](../dotnet/samples/Jazmin.KeyService).
 - **The command-line tool:** USER-GUIDE section 25.

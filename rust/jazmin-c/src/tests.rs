@@ -599,14 +599,6 @@ fn a_new_file_is_refused_for_what_is_wrong_with_it_and_no_message_repeats_a_valu
         unknown.1
     );
     assert!(!unknown.1.contains("secret"));
-    // What the design has and this version does not write yet.
-    for later in ["access", "locks", "package", "shapes", "regroup"] {
-        let got = refused(&with(&format!("\"{later}\":{{\"key\":\"jzk1-secret\"}}")));
-        assert_eq!(
-            got,
-            (JAZMIN_UNSUPPORTED, format!("options_json: '{later}' is not written through this interface yet"))
-        );
-    }
     // What the core refuses: a column twice, a key with a password.
     let twice = refused(c"{\"columns\":[{\"name\":\"id\",\"type\":\"int\"},{\"name\":\"id\",\"type\":\"int\"}]}");
     assert_eq!(twice.0, JAZMIN_VALIDATION);
@@ -788,4 +780,509 @@ fn secrets_are_made_and_kept_under_names_that_no_message_repeats() {
         jazmin_secrets_free(secrets);
         jazmin_secrets_free(null_mut());
     }
+}
+
+/// A new secret of a kind, as jazmin_generate makes it.
+fn generated(what: &CStr, owner: Option<&CStr>) -> CString {
+    let owner = owner.map_or(null(), CStr::as_ptr);
+    CString::new(bytes_of(|out, error| unsafe { jazmin_generate(what.as_ptr(), owner, out, error) }).unwrap()).unwrap()
+}
+
+/// A set of secrets with these in it, to be freed by the caller.
+fn secrets_of(given: &[(&str, &CStr)]) -> *mut jazmin_secrets {
+    let mut secrets = null_mut();
+    ok(outcome(|error| unsafe { jazmin_secrets_new(&mut secrets, error) }));
+    for (name, value) in given {
+        let name = CString::new(*name).unwrap();
+        ok(outcome(|error| unsafe { jazmin_secrets_set(secrets, name.as_ptr(), value.as_ptr(), error) }));
+    }
+    secrets
+}
+
+fn create_with(path: &CStr, key: Option<&CStr>, secrets: *const jazmin_secrets, options: &str) -> Result<*mut jazmin_writer, (jazmin_status, String)> {
+    let mut writer = null_mut();
+    let options = CString::new(options).unwrap();
+    let key = key.map_or(null(), CStr::as_ptr);
+    let got = outcome(|error| unsafe { jazmin_create(path.as_ptr(), key, null(), secrets, options.as_ptr(), &mut writer, error) });
+    if got.0 == JAZMIN_OK {
+        Ok(writer)
+    } else {
+        assert!(writer.is_null());
+        Err(got)
+    }
+}
+
+fn store(writer: *mut jazmin_writer, file: &str, data: &[u8], from: Option<&CStr>) -> (jazmin_status, String) {
+    let file = CString::new(file).unwrap();
+    let from = from.map_or(null(), CStr::as_ptr);
+    outcome(|error| unsafe { jazmin_writer_file(writer, file.as_ptr(), data.as_ptr(), data.len(), from, error) })
+}
+
+/// A file opened with a key, and an unlock token when it has one.
+fn opened(path: &CStr, key: &CStr, token: Option<&CStr>) -> Result<*mut jazmin_reader, (jazmin_status, String)> {
+    let mut reader = null_mut();
+    let token = token.map_or(null(), CStr::as_ptr);
+    let got = outcome(|error| unsafe { jazmin_open_path(path.as_ptr(), key.as_ptr(), null(), token, null(), &mut reader, error) });
+    if got.0 == JAZMIN_OK {
+        Ok(reader)
+    } else {
+        Err(got)
+    }
+}
+
+fn count_of(reader: *const jazmin_reader) -> u64 {
+    let mut count = 0;
+    ok(outcome(|error| unsafe { jazmin_count(reader, null(), null(), &mut count, error) }));
+    count
+}
+
+/// A shape run over the first table, as JSON text.
+fn exported(reader: *const jazmin_reader, shape: &CStr) -> Result<String, (jazmin_status, String)> {
+    bytes_of(|out, error| unsafe { jazmin_export(reader, null(), shape.as_ptr(), null(), out, error) }).map(|b| String::from_utf8(b).unwrap())
+}
+
+fn stored_file(reader: *const jazmin_reader, path: &CStr) -> Result<Vec<u8>, (jazmin_status, String)> {
+    bytes_of(|out, error| unsafe { jazmin_read_file(reader, path.as_ptr(), 0, u64::MAX, out, error) })
+}
+
+/// The names of the first table's columns, as this reader's key sees them.
+fn column_names(reader: *const jazmin_reader) -> Vec<String> {
+    let file = Json::parse(&describe_text(reader, c"file").unwrap()).unwrap();
+    let columns = file.get("tables").and_then(Json::as_array).unwrap()[0]
+        .get("columns")
+        .and_then(Json::as_array)
+        .unwrap();
+    columns
+        .iter()
+        .map(|column| column.get("name").and_then(Json::as_str).unwrap().to_owned())
+        .collect()
+}
+
+/// The columns of js-plain.jzm, with the name masked until the lock "names" is opened.
+const STAFF: &str = r#""columns":[{"name":"id","type":"int"},
+    {"name":"name","type":"string","mask":{"lock":"names","show":{"last":3}}},
+    {"name":"country","type":"string"},{"name":"score","type":"float"},{"name":"balance","type":"decimal"},
+    {"name":"joined","type":"datetime"},{"name":"active","type":"bool"},{"name":"blob","type":"binary"},
+    {"name":"extra","type":"json"}]"#;
+
+#[test]
+fn a_shared_file_gives_each_key_what_its_grant_says_and_no_more() {
+    let folder = Folder::new("shared");
+    let path = folder.file("staff.jzm");
+    let stream = pieces_of("js-plain.jzm", None).concat();
+    let owner = generated(c"key", None);
+    let [alice, bob, carol, dave, erin] = [(); 5].map(|_| generated(c"accessKey", Some(&owner)));
+    let (carol_token, contract_token) = (generated(c"unlockToken", None), generated(c"fileUnlockToken", None));
+    let secrets = secrets_of(&[
+        ("alice", &alice),
+        ("bob", &bob),
+        ("carol", &carol),
+        ("erin", &erin),
+        ("carol's token", &carol_token),
+        ("names password", c"three blind mice"),
+        ("contract token", &contract_token),
+    ]);
+    let options = format!(
+        r#"{{{STAFF}, "regroup": true, "chunkRows": 64,
+        "access": {{"partitionBy": "country", "columnGroups": {{"pay": ["balance", "score"]}}, "grants": [
+            {{"key": "alice", "rows": ["ZA"], "columns": ["*"], "label": "Alice"}},
+            {{"key": "bob", "rows": "*", "columns": ["*", "pay", "mask.name"], "files": ["staff"], "edit": {{"columns": ["score"], "delete": false}}}},
+            {{"key": "carol", "rows": ["NA", "BW"], "columns": "*", "unlockToken": "carol's token"}},
+            {{"key": "erin", "expires": 1000}}]}},
+        "locks": [{{"id": "names", "password": "names password", "iterations": 1000}}, {{"id": "contract", "unlockToken": "contract token"}}],
+        "package": {{"title": "Staff", "entry": "index.html", "pdf": {{"format": "A4", "margin": {{"top": "12mm"}}, "scale": 0.9}},
+            "edit": {{"key": ["id"], "columns": ["score", "active"], "add": false}}, "masks": {{"name": {{"reveal": "value", "seconds": 30}}}}}},
+        "shapes": [{{"name": "ids", "shape": {{"$rows": "id"}}, "description": "Every id", "default": true}},
+            {{"name": "pay", "shape": {{"$rows": "balance"}}, "groups": ["staff"]}}]}}"#
+    );
+    let writer = create_with(&path, Some(&owner), secrets, &options).unwrap();
+    // The writer copied what it needs.
+    unsafe { jazmin_secrets_free(secrets) };
+    ok(store(writer, r#"{"path": "index.html", "type": "text/html"}"#, b"<p>Staff</p>", None));
+    ok(rows(writer, None, &stream));
+    ok(store(
+        writer,
+        r#"{"path": "contract.txt", "groups": ["staff"], "lock": "contract", "actions": {"save": false}}"#,
+        b"The contract",
+        None,
+    ));
+    // A file from disk, read a block at a time: 300,000 bytes is more than one block.
+    let large: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
+    let on_disk = folder.file("large.bin");
+    std::fs::write(on_disk.to_str().unwrap(), &large).unwrap();
+    ok(store(writer, r#"{"path": "data/large.bin"}"#, &[], Some(&on_disk)));
+    assert!(finish(writer).unwrap().contains("\"rowCount\":500"));
+    unsafe { jazmin_writer_free(writer) };
+
+    // The owner reads everything: the name as it is, and what it shows to the others.
+    let reader = opened(&path, &owner, None).unwrap();
+    assert_eq!(count_of(reader), 500);
+    assert_eq!(
+        column_names(reader),
+        ["id", "name", "country", "score", "balance", "joined", "active", "blob", "extra", "name_shown"]
+    );
+    assert_eq!(stored_file(reader, c"contract.txt").unwrap(), b"The contract");
+    assert_eq!(stored_file(reader, c"data/large.bin").unwrap(), large);
+    let package = describe_text(reader, c"package").unwrap();
+    for part in [
+        r#""title":"Staff""#,
+        r#""entry":"index.html""#,
+        r#""format":"A4""#,
+        r#""top":"12mm""#,
+        r#""key":["id"]"#,
+        r#""seconds":30"#,
+    ] {
+        assert!(package.contains(part), "{part} in {package}");
+    }
+    let shapes = describe_text(reader, c"shapes").unwrap();
+    assert!(shapes.contains(r#""name":"ids""#) && shapes.contains(r#""default":true"#), "{shapes}");
+    assert_eq!(exported(reader, c"\"ids\"").unwrap().matches(',').count(), 499);
+    unsafe { jazmin_reader_free(reader) };
+
+    // Alice: the rows of ZA, and the columns in no group. Neither the pay nor the name, masked or not.
+    let reader = opened(&path, &alice, None).unwrap();
+    assert_eq!(count_of(reader), 80);
+    assert_eq!(column_names(reader), ["id", "country", "joined", "active", "blob", "extra"]);
+    assert_eq!(
+        exported(reader, c"{\"$groupBy\":\"country\",\"$rows\":{\"c\":\"country\"}}").unwrap(),
+        r#"[{"c":"ZA"}]"#
+    );
+    assert_eq!(stored_file(reader, c"contract.txt").unwrap_err().0, JAZMIN_VALIDATION);
+    assert_eq!(stored_file(reader, c"index.html").unwrap(), b"<p>Staff</p>");
+    let shapes = describe_text(reader, c"shapes").unwrap();
+    assert!(
+        shapes.contains(r#""name":"ids""#) && !shapes.contains(r#""name":"pay""#),
+        "the shape of a group she is not in: {shapes}"
+    );
+    unsafe { jazmin_reader_free(reader) };
+
+    // Bob: every row, the pay, and the name masked until the lock is opened with its password.
+    let reader = opened(&path, &bob, None).unwrap();
+    assert_eq!(count_of(reader), 500);
+    assert_eq!(
+        column_names(reader),
+        ["id", "country", "score", "balance", "joined", "active", "blob", "extra", "name_shown"]
+    );
+    let one = c"{\"filter\":{\"id\":1}}";
+    let name_of = |shape: &CStr| {
+        bytes_of(|out, error| unsafe { jazmin_export(reader, null(), shape.as_ptr(), one.as_ptr(), out, error) }).map(|b| String::from_utf8(b).unwrap())
+    };
+    assert_eq!(
+        name_of(c"{\"$rows\":\"name_shown\"}").unwrap(),
+        "[\"••••ith\"]",
+        "the last three characters of Person 1 Smith"
+    );
+    assert_eq!(name_of(c"{\"$rows\":\"name\"}").unwrap_err().0, JAZMIN_VALIDATION);
+    assert_eq!(
+        outcome(|error| unsafe { jazmin_unlock(reader, c"names".as_ptr(), c"three blind rats".as_ptr(), null(), error) }).0,
+        JAZMIN_KEY
+    );
+    ok(outcome(|error| unsafe {
+        jazmin_unlock(reader, c"names".as_ptr(), c"three blind mice".as_ptr(), null(), error)
+    }));
+    assert_eq!(name_of(c"{\"$rows\":\"name\"}").unwrap(), "[\"Person 1 Smith\"]");
+    // The stored file of his group, behind its lock, which the token opens.
+    assert_eq!(stored_file(reader, c"contract.txt").unwrap_err().0, JAZMIN_FILE_LOCKED);
+    ok(outcome(|error| unsafe {
+        jazmin_unlock(reader, c"contract".as_ptr(), null(), contract_token.as_ptr(), error)
+    }));
+    assert_eq!(stored_file(reader, c"contract.txt").unwrap(), b"The contract");
+    let files = describe_text(reader, c"files").unwrap();
+    assert!(files.contains(r#""save":false"#), "{files}");
+    assert!(describe_text(reader, c"shapes").unwrap().contains(r#""name":"pay""#));
+    // His limit on what he may send back was written: the file says that it has one.
+    assert!(describe_text(reader, c"file")
+        .unwrap()
+        .contains(r#""writerFeatures":["file-locks","masked-columns","edit-limits"]"#));
+    unsafe { jazmin_reader_free(reader) };
+
+    // Carol: only together with her token. Dave was never granted, and Erin's grant had expired when it was written.
+    assert_eq!(opened(&path, &carol, None).unwrap_err().0, JAZMIN_UNLOCK_REQUIRED);
+    assert_eq!(opened(&path, &carol, Some(&contract_token)).unwrap_err().0, JAZMIN_KEY);
+    let reader = opened(&path, &carol, Some(&carol_token)).unwrap();
+    assert_eq!(count_of(reader), 200);
+    unsafe { jazmin_reader_free(reader) };
+    assert_eq!(opened(&path, &dave, None).unwrap_err().0, JAZMIN_KEY);
+    assert_eq!(opened(&path, &erin, None).unwrap_err().0, JAZMIN_KEY);
+
+    // Nothing that was given as a secret is in the file as it is.
+    let bytes = std::fs::read(path.to_str().unwrap()).unwrap();
+    for secret in [
+        owner.to_bytes(),
+        alice.to_bytes(),
+        carol_token.to_bytes(),
+        contract_token.to_bytes(),
+        b"three blind mice",
+        b"Person 1 Smith",
+    ] {
+        assert!(!bytes.windows(secret.len()).any(|window| window == secret));
+    }
+}
+
+#[test]
+fn a_shared_file_is_refused_for_what_is_wrong_with_it_and_no_message_repeats_a_secret() {
+    let folder = Folder::new("shared-refused");
+    let path = folder.file("refused.jzm");
+    let owner = generated(c"key", None);
+    let alice = generated(c"accessKey", Some(&owner));
+    let secrets = secrets_of(&[("alice", &alice), ("a password", c"three blind mice")]);
+    let refused = |rest: &str, secrets: *const jazmin_secrets| -> (jazmin_status, String) {
+        let got = create_with(&path, Some(&owner), secrets, &format!("{{{STAFF}, {rest}}}")).unwrap_err();
+        assert!(
+            !got.1.contains("jza1-") && !got.1.contains("jzk1-") && !got.1.contains("three blind"),
+            "{}",
+            got.1
+        );
+        assert_eq!(folder.names(), Vec::<String>::new(), "nothing is left of a file that was refused");
+        got
+    };
+    let names_lock = r#""locks": [{"id": "names", "password": "a password"}]"#;
+    let invalid = |rest: &str, message: &str| assert_eq!(refused(&format!("{names_lock}, {rest}"), secrets), (JAZMIN_VALIDATION, message.to_owned()));
+
+    // A secret where its name goes: the key itself, a name that is not there, no secrets at all.
+    let no_such = "access.grants[0]: key is the name of a secret, and the secrets that were given have none of that name";
+    invalid(&format!(r#""access": {{"grants": [{{"key": "{}"}}]}}"#, alice.to_str().unwrap()), no_such);
+    invalid(r#""access": {"grants": [{"key": "Alice"}]}"#, no_such);
+    assert_eq!(
+        refused(r#""access": {"grants": [{"key": "alice"}]}"#, null()),
+        (JAZMIN_VALIDATION, no_such.to_owned())
+    );
+    invalid(
+        r#""access": {"grants": [{"key": "alice", "unlockToken": "jzu1-in-the-wrong-place"}]}"#,
+        "access.grants[0]: unlockToken is the name of a secret, and the secrets that were given have none of that name",
+    );
+    assert_eq!(
+        refused(r#""locks": [{"id": "names", "password": "three blind mice"}], "access": {}"#, secrets),
+        (
+            JAZMIN_VALIDATION,
+            "locks[0]: password is the name of a secret, and the secrets that were given have none of that name".to_owned()
+        )
+    );
+
+    // Members that are not known, or not what they must be.
+    invalid(
+        r#""access": {"grants": [{"rows": ["ZA"]}]}"#,
+        "access.grants[0] needs its key: the name of an access key among the secrets",
+    );
+    invalid(
+        r#""access": {"grants": [{"key": "alice", "rows": "ZA"}]}"#,
+        "access.grants[0]: rows is not \"*\" or a list of partitions",
+    );
+    invalid(
+        r#""access": {"grants": [{"key": "alice", "expires": "2030-01-01"}]}"#,
+        "access.grants[0]: expires is not a whole number of milliseconds since 1970",
+    );
+    invalid(r#""access": {"grants": {"key": "alice"}}"#, "access.grants is not a list of grants");
+    invalid(
+        r#""access": {"columnGroups": [["balance"]]}"#,
+        "access.columnGroups is not an object of lists of column names by group name",
+    );
+    let unknown = refused(
+        &format!(r#"{names_lock}, "access": {{"grants": [{{"key": "alice", "mode": "online"}}]}}"#),
+        secrets,
+    );
+    assert!(
+        unknown.1.starts_with("access.grants[0] has no option 'mode': the options are key, rows,"),
+        "{}",
+        unknown.1
+    );
+    invalid(
+        r#""access": {}, "package": {"online": "always"}"#,
+        "package: online is not \"required\" or \"optional\"",
+    );
+    invalid(
+        r#""access": {}, "package": {"masks": {"name": {"seconds": 86401}}}"#,
+        "package.masks[0]: seconds is not a whole number of seconds from 0 to 86400",
+    );
+    invalid(r#""access": {}, "shapes": [{"name": "ids"}]"#, "shapes[0] needs its name and its shape");
+    invalid(r#""access": {}, "regroup": "yes""#, "options_json: regroup is not true or false");
+    assert_eq!(
+        refused(r#""locks": [{"password": "a password"}], "access": {}"#, secrets),
+        (JAZMIN_VALIDATION, "locks[0] needs its id".to_owned())
+    );
+    // The mask of the columns: its lock is missing from the options, or the file is not shared at all.
+    assert_eq!(refused(r#""access": {}"#, secrets).0, JAZMIN_VALIDATION);
+    assert_eq!(
+        refused(names_lock, secrets),
+        (
+            JAZMIN_VALIDATION,
+            "A masked column needs a file shared with access keys: give access as well".to_owned()
+        )
+    );
+    let show = |show: &str| {
+        let columns = format!(r#""columns":[{{"name":"name","type":"string","mask":{{"lock":"names","show":{show}}}}},{{"name":"country","type":"string"}}]"#);
+        create_with(&path, Some(&owner), secrets, &format!(r#"{{{columns}, {names_lock}, "access": {{}}}}"#))
+    };
+    let bad = |given: &str, message: &str| assert_eq!(show(given).unwrap_err(), (JAZMIN_VALIDATION, message.to_owned()));
+    bad(
+        "\"all\"",
+        "columns[0].mask: show is not \"none\", {\"last\": 4}, {\"first\": 1, \"last\": 2}, {\"keepFormat\": true, \"last\": 4} or {\"column\": \"name\"}",
+    );
+    bad("{}", "columns[0].mask.show needs last, first, keepFormat or column");
+    bad(
+        "{\"column\":\"country\",\"last\":2}",
+        "columns[0].mask.show: column names the column the owner gives the shown values in, alone",
+    );
+    bad(
+        "{\"keepFormat\":false}",
+        "columns[0].mask.show with keepFormat is {\"keepFormat\": true, \"last\": 4}",
+    );
+    assert_eq!(show("{\"last\":65}").unwrap_err().0, JAZMIN_VALIDATION); // the core's limit
+    for fine in [
+        "\"none\"",
+        "{\"last\":4}",
+        "{\"first\":1}",
+        "{\"first\":1,\"last\":2}",
+        "{\"keepFormat\":true}",
+        "{\"column\":\"country\"}",
+    ] {
+        unsafe { jazmin_writer_free(show(fine).unwrap()) };
+    }
+    unsafe { jazmin_secrets_free(secrets) };
+    assert_eq!(folder.names(), Vec::<String>::new());
+}
+
+#[test]
+fn a_stored_file_that_is_refused_is_not_stored_and_the_writer_goes_on() {
+    let folder = Folder::new("stored");
+    let path = folder.file("files.jzm");
+    let writer = create(&path, None, None, c"{\"columns\":[{\"name\":\"id\",\"type\":\"int\"}]}").unwrap();
+    ok(store(writer, r#"{"path": "a.txt"}"#, b"first", None));
+    let refused = |file: &str, data: &[u8], from: Option<&CStr>, status: jazmin_status, message: &str| {
+        let got = store(writer, file, data, from);
+        assert_eq!(got.0, status, "{}", got.1);
+        assert!(got.1.starts_with(message), "{}", got.1);
+    };
+    refused(r#"{"path": "a.txt"}"#, b"again", None, JAZMIN_VALIDATION, "File 'a.txt' is added twice");
+    refused(r#"{"path": "../a.txt"}"#, b"x", None, JAZMIN_VALIDATION, "");
+    refused(
+        r#"{"path": "b.txt", "lock": "none"}"#,
+        b"x",
+        None,
+        JAZMIN_VALIDATION,
+        "File 'b.txt': no lock 'none' (the file has none)",
+    );
+    refused(r#"{"type": "text/plain"}"#, b"x", None, JAZMIN_VALIDATION, "file_json needs the file's path");
+    refused(
+        r#"{"path": "b.txt", "password": "jzk1-secret"}"#,
+        b"x",
+        None,
+        JAZMIN_VALIDATION,
+        "file_json has no option 'password': the options are path, type, groups, actions, pdf, lock",
+    );
+    refused(
+        r#"{"path": "b.txt", "groups": "staff"}"#,
+        b"x",
+        None,
+        JAZMIN_VALIDATION,
+        "file_json: groups is not \"*\" or a list of file groups",
+    );
+    refused(
+        r#"{"path": "b.txt", "actions": {"save": "no"}}"#,
+        b"x",
+        None,
+        JAZMIN_VALIDATION,
+        "file_json.actions: save is not true or false",
+    );
+    refused("not JSON", b"x", None, JAZMIN_VALIDATION, "file_json is not valid JSON");
+    let missing = folder.file("not-there.bin");
+    refused(r#"{"path": "b.txt"}"#, &[], Some(&missing), JAZMIN_IO, "");
+    refused(
+        r#"{"path": "b.txt"}"#,
+        b"both",
+        Some(&missing),
+        JAZMIN_VALIDATION,
+        "Give the file's bytes (data and len) or from_path, not both",
+    );
+    // And it goes on: the next file is stored, and the first is as it was given.
+    ok(store(
+        writer,
+        r#"{"path": "b.txt", "type": "text/x-second", "groups": "*", "pdf": {"landscape": true}}"#,
+        b"second",
+        None,
+    ));
+    finish(writer).unwrap();
+    let after = store(writer, r#"{"path": "c.txt"}"#, b"late", None);
+    assert_eq!(after, (JAZMIN_VALIDATION, "The writer is finished: it takes nothing more".to_owned()));
+    unsafe { jazmin_writer_free(writer) };
+    assert_eq!(
+        outcome(|error| unsafe { jazmin_writer_file(null_mut(), c"{}".as_ptr(), null(), 0, null(), error) }),
+        (JAZMIN_VALIDATION, "writer is NULL".to_owned())
+    );
+
+    let mut reader = null_mut();
+    ok(outcome(|error| unsafe {
+        jazmin_open_path(path.as_ptr(), null(), null(), null(), null(), &mut reader, error)
+    }));
+    assert_eq!(stored_file(reader, c"a.txt").unwrap(), b"first");
+    assert_eq!(stored_file(reader, c"b.txt").unwrap(), b"second");
+    let files = describe_text(reader, c"files").unwrap();
+    assert_eq!(files.matches("\"path\"").count(), 2, "{files}");
+    assert!(files.contains("\"landscape\":true") && files.contains("\"type\":\"text/x-second\""), "{files}");
+    unsafe { jazmin_reader_free(reader) };
+}
+
+#[test]
+fn a_shared_file_of_tables_has_each_tables_own_partitions_groups_and_masks() {
+    let folder = Folder::new("shared-tables");
+    let path = folder.file("tables.jzm");
+    let by_country = pieces_of("js-plain.jzm", Some(c"{\"select\":[\"id\",\"country\",\"score\",\"balance\",\"active\"]}")).concat();
+    let all = pieces_of("js-plain.jzm", Some(c"{\"select\":[\"id\",\"country\",\"name\"]}")).concat();
+    let owner = generated(c"key", None);
+    let alice = generated(c"accessKey", Some(&owner));
+    let secrets = secrets_of(&[("alice", &alice), ("names password", c"three blind mice")]);
+    // In "all" only the names of the rows of ZA are masked: the others are in a column that needs no lock.
+    let options = r#"{"tables": [
+            {"name": "byCountry", "partitionBy": "country", "columnGroups": {"pay": ["balance", "score"]}, "columns": [
+                {"name": "id", "type": "int"}, {"name": "country", "type": "string"}, {"name": "score", "type": "float"},
+                {"name": "balance", "type": "decimal"}, {"name": "active", "type": "bool"}]},
+            {"name": "all", "columns": [{"name": "id", "type": "int"}, {"name": "country", "type": "string"},
+                {"name": "name", "type": "string", "mask": {"lock": "names", "show": {"first": 1}, "rows": {"country": "ZA"}}}]}],
+        "access": {"grants": [{"key": "alice", "rows": ["ZA", "*"], "columns": ["*", "mask.name"]}]},
+        "locks": [{"id": "names", "password": "names password", "iterations": 1000}]}"#;
+    let writer = create_with(&path, Some(&owner), secrets, options).unwrap();
+    unsafe { jazmin_secrets_free(secrets) };
+    ok(rows(writer, Some(c"byCountry"), &by_country));
+    ok(rows(writer, Some(c"all"), &all));
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+
+    let reader = opened(&path, &alice, None).unwrap();
+    let count = |table: &CStr| {
+        let mut count = 0;
+        ok(outcome(|error| unsafe { jazmin_count(reader, table.as_ptr(), null(), &mut count, error) }));
+        count
+    };
+    assert_eq!((count(c"byCountry"), count(c"all")), (80, 500));
+    let file = Json::parse(&describe_text(reader, c"file").unwrap()).unwrap();
+    let names: Vec<Vec<&str>> = file
+        .get("tables")
+        .and_then(Json::as_array)
+        .unwrap()
+        .iter()
+        .map(|table| {
+            let columns = table.get("columns").and_then(Json::as_array).unwrap();
+            columns.iter().map(|column| column.get("name").and_then(Json::as_str).unwrap()).collect()
+        })
+        .collect();
+    assert_eq!(names[0], ["id", "country", "active"]);
+    assert_eq!(names[1], ["id", "country", "name_shown", "name_unmasked"]);
+    let name_of = |column: &str, id: u32| {
+        let (shape, options) = (
+            CString::new(format!("{{\"$rows\":\"{column}\"}}")).unwrap(),
+            CString::new(format!("{{\"filter\":{{\"id\":{id}}}}}")).unwrap(),
+        );
+        let got = bytes_of(|out, error| unsafe { jazmin_export(reader, c"all".as_ptr(), shape.as_ptr(), options.as_ptr(), out, error) });
+        String::from_utf8(got.unwrap()).unwrap()
+    };
+    // Row 1 is of NA and row 5 of ZA.
+    assert_eq!(
+        (name_of("name_unmasked", 1), name_of("name_shown", 1)),
+        ("[\"Person 1 Smith\"]".to_owned(), "[null]".to_owned())
+    );
+    assert_eq!(
+        (name_of("name_unmasked", 5), name_of("name_shown", 5)),
+        ("[null]".to_owned(), "[\"P••••\"]".to_owned())
+    );
+    unsafe { jazmin_reader_free(reader) };
 }

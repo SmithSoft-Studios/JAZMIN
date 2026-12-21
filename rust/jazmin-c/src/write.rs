@@ -91,6 +91,27 @@ impl NewFile {
         Err(error)
     }
 
+    /// Stores a file in the file (spec 6.8): the bytes given, or those of the file at `from`, which is read a block at
+    /// a time. One that the core refuses as not fit to store is not stored, and the writer goes on; after any other
+    /// error (the file at `from` can't be read, the disk is full) what was written is of no use, and it is given up.
+    pub fn file(&mut self, file: &jazmin::StoreFile, data: &[u8], from: Option<&str>) -> Result<(), Error> {
+        let writer = self.open()?;
+        let stored = match from {
+            Some(from) => match File::open(from) {
+                Ok(mut source) => writer.add_file_from(file, &mut source),
+                // Not there, or not to be opened: nothing was written, and the writer goes on.
+                Err(error) => return Err(Error::Io(error)),
+            },
+            None => writer.add_file(file, data),
+        };
+        match stored {
+            Ok(()) => Ok(()),
+            // Not fit to store: nothing of it was written.
+            Err(error @ Error::Validation(_)) => Err(error),
+            Err(error) => self.fail(error),
+        }
+    }
+
     /// A piece of an Arrow IPC stream with rows for a table.
     pub fn rows(&mut self, table: Option<&str>, how: &str, data: &[u8]) -> Result<(), Error> {
         self.open()?;
