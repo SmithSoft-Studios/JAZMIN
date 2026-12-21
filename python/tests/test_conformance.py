@@ -531,7 +531,7 @@ class Conformance(unittest.TestCase):
                 for file in folder.iterdir():
                     file.unlink()
                 folder.rmdir()
-        self.assertGreaterEqual(cases, 63)
+        self.assertGreaterEqual(cases, 68)
         self.assertEqual(failures, [], f"level write: {len(failures)} failures in its {cases} cases:\n" + "\n".join(failures))
         print(f"level write: {cases} cases pass")
 

@@ -1248,6 +1248,16 @@ sequenceGroup('changes', 'Change files (spec 7.9) made with a key and applied by
   add('no-settings-since', ['7.9'], shared, [change('c1', BOB, note('A-1')), { update: { edit: null } }, apply('c1', NOT_APPLIED)], [acks]);
   add('another-key-column-since', ['7.9'], shared, [change('c1', BOB, note('A-1')), { update: { edit: { ...EDIT, key: ['ack', 'ward'], columns: ['ackAction', 'ackNote'] } } }, apply('c1', {})], [acks]);
 
+  // The partition column as a column of the row's key: the row names its partition there, and is in no other.
+  const BY_WARD = { ...shared, edit: { key: ['ack', 'ward'], columns: ['ackAction', 'ackNote'], add: true, delete: true } };
+  add('the-ward-in-the-key-a-row-added-to-a-ward-not-granted', ['7.9', '7.6'], BY_WARD, [change('c1', BOB, { add: [{ ack: 'A-9', ward: 'W2', ackNote: 'new' }] }), apply('c1', { added: 0, refused: 1 })], [acks]);
+  add('the-ward-in-the-key-a-row-added-under-a-key-of-a-ward-not-granted', ['7.9', '7.6'], BY_WARD, [change('c1', BOB, { add: [{ ack: 'A-1', ward: 'W2', ackNote: 'new' }] }), apply('c1', { added: 0, refused: 1 })], [acks, count(BOB, 2)]);
+  add('the-ward-in-the-key-a-row-added-to-the-ward-granted', ['7.9', '7.6'], BY_WARD, [change('c1', BOB, { add: [{ ack: 'A-9', ward: 'W1', ackNote: 'new' }] }), apply('c1', { added: 1, ...DONE })], [acks]);
+  add('the-ward-in-the-key-a-row-added-by-a-key-granted-every-ward', ['7.9', '7.6'], BY_WARD, [change('c1', SALLY, { add: [{ ack: 'A-9', ward: 'W2', ackNote: 'new' }] }), apply('c1', { added: 1, ...DONE })], [acks]);
+  add('the-ward-in-the-key-an-update-and-a-delete', ['7.9', '7.6'], BY_WARD, [
+    change('c1', BOB, { update: [{ ack: 'A-1', ward: 'W1', ackNote: 'seen' }], delete: [{ ack: 'A-2', ward: 'W1' }] }), apply('c1', { updated: 1, deleted: 1, ...DONE }),
+  ], [acks]);
+
   // A row with no ward is in the partition named by the empty text (spec 7.6.2), not the one named "null".
   const WARDS = {
     columns: ['ack', 'ward', 'ackNote'].map((name, n) => ({ name, type: 'string', ...(n < 1 ? { nullable: false } : {}) })),

@@ -27,6 +27,15 @@ its releases are under "Python package" headings.
   ([how](rust/jazmin-c/README.md)). 200,000 rows of nine columns read in 121 to 130 ms with at most 7.7 MB of memory.
 
 ### Fixes
+- **An added row whose key names its partition, when a change file is applied** (JavaScript, .NET, the Rust core
+  and Python; TASKS H-68). When the partition column of a shared file is one of the columns that identify a row
+  (`edit.key`), the libraries treated an added row as one that names no partition. A key granted one partition
+  could then add a row whose key names another partition: the row was stored in the key's own partition, under a
+  key the file might hold already, so the file could end with two rows of one key. And a key granted every
+  partition had such rows refused ("an added row must name its partition"). Now the partition is taken from the
+  key: the row is added when that partition is granted, and refused when it is not. No key could read or change
+  rows outside its grant by this. Spec 7.9 says it now; of five new cases in the conformance suite's `sequences`
+  level, three failed before the fix. No change to the format.
 - **A row with no partition value, when a change file is applied** (JavaScript and .NET, TASKS H-51). In a shared
   file, a row whose partition column is null is in the partition named by the empty text (spec 7.6.2). When they
   applied a change file, the JavaScript library named it `null` and .NET by another name. So a key granted that
