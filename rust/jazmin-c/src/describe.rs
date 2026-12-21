@@ -60,7 +60,11 @@ pub fn describe(file: &jazmin_reader, what: &str) -> Result<Json, Error> {
                 ("readerFeatures", texts(reader.reader_features())),
                 ("writerFeatures", texts(reader.writer_features())),
                 ("created", time(Some(reader.created()))),
-                ("modified", time(Some(reader.modified()))),
+                // As the other libraries give it: the last append or, with none, when the file was written.
+                (
+                    "writtenAt",
+                    time(Some(if reader.modified() != 0 { reader.modified() } else { reader.created() })),
+                ),
             ])
         }
         "files" => {

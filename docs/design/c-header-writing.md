@@ -208,6 +208,9 @@ Each is one pull request.
      - A lock of `locks` may have `"online": true`: it goes on with the token it has.
      - The result has every table of the file as it is afterwards, with `rowCount`, `inserted`, `updated` and
        `deleted`.
+     - A message from the core names an option as this interface has it (`removeTables` for the core's
+       `remove_tables`); a name between quotes is the file's or the caller's, and stays. `jazmin_describe` gives
+       `writtenAt`, as the other libraries do, not `modified`.
    - **Still to come:** `jazmin_write_changes` and `jazmin_apply_changes`.
 
 Then Java, as the plan says.

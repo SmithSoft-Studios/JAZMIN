@@ -69,7 +69,8 @@ jazmin_reader_free(reader);
 - **Rows are an [Arrow IPC stream](https://arrow.apache.org/docs/format/Columnar.html#ipc-streaming-format)**, a
   piece at a time. Give the pieces, one after another, to your language's Arrow library.
 - **Everything else is JSON text:** the query, the options, and what `jazmin_describe` says of a file. An option that
-  is not known is an error, so that a mistake in a name shows.
+  is not known is an error, so that a mistake in a name shows. A message names an option as you gave it. A file's
+  `writtenAt` is its last append or, if it was never appended to, when it was written (an update writes it again).
 - **Keys, passwords and unlock tokens have parameters of their own.** Never put one in JSON. No error repeats one.
 - **Free what you are given** with the matching function: `jazmin_buffer_free`, `jazmin_error_free`,
   `jazmin_stream_free`, `jazmin_reader_free`. A stream may outlive its reader.

@@ -12,6 +12,7 @@
 mod appending;
 mod create;
 mod describe;
+mod names;
 mod request;
 mod shared;
 mod updating;
@@ -139,6 +140,8 @@ fn invalid(message: impl Into<String>) -> Error {
 unsafe fn call(error: *mut *mut jazmin_error, run: impl FnOnce() -> Result<(), Error>) -> jazmin_status {
     let (status, message) = match catch_unwind(AssertUnwindSafe(run)) {
         Ok(Ok(())) => (JAZMIN_OK, None),
+        // What is wrong with what was asked names an option, and names it as this interface has it.
+        Ok(Err(Error::Validation(message))) => (JAZMIN_VALIDATION, Some(names::as_given(message))),
         Ok(Err(failed)) => (status_of(&failed), Some(failed.to_string())),
         Err(_) => (JAZMIN_INTERNAL, Some("A fault in the JAZMIN library: please report it".to_owned())),
     };
@@ -364,8 +367,9 @@ pub unsafe extern "C" fn jazmin_reader_free(reader: *mut jazmin_reader) {
 /// What the file says, as JSON text. what is one of:
 ///
 /// "file": {"tables": [{"name", "columns", "rowCount", "sortedBy", "sort", "indexes"}], "metadata", "links",
-/// "encrypted", "readerFeatures", "writerFeatures", "created", "modified"}, with what this key can see. A file's only
-/// table may have no name: its name is then "".
+/// "encrypted", "readerFeatures", "writerFeatures", "created", "writtenAt"}, with what this key can see. A file's only
+/// table may have no name: its name is then "". "writtenAt" is when the file was last appended to or, if it never was,
+/// when it was created; an update writes the file again, and so gives it a new "created".
 ///
 /// "files": the stored files, [{"path", "type", "size", "sha256", "lock", "actions"}].
 ///
