@@ -393,6 +393,26 @@ class _Changes(TypedDict, total=False):
     add: Iterable[dict[str, Any]]
     delete: Iterable[dict[str, Any]]
 
+def grant_access(
+    file: Union[str, "os.PathLike[str]"],
+    owner_key: str,
+    access_key: str,
+    *,
+    rows: Union[Literal["*"], Iterable[Union[str, int]], None] = None,
+    columns: Union[Literal["*"], Iterable[str], None] = None,
+    label: Optional[str] = None,
+    edit: Optional[dict[str, Any]] = None,
+) -> _Updated:
+    """Gives an access key access to a file shared with access keys, or changes what it has, as the file's owner:
+    the file is written again, as by `update`. A key that has a grant keeps what is not given here (its rows,
+    column groups, label, the time it expires, that it is an online key and its unlock token, its file groups and
+    its limit); a key with no grant, or one whose time has passed, gets every row and column group unless told
+    otherwise. `edit` is the key's limit on what it may send back, as a grant takes it; `{}` for none."""
+
+def revoke_access(file: Union[str, "os.PathLike[str]"], owner_key: str, access_key: str) -> _Updated:
+    """Takes an access key's access to a file away, as the file's owner: the file is written again with secrets of
+    its own, so the key opens nothing of the new version."""
+
 class _Compacted(TypedDict):
     row_count: int
     bytes_before: int

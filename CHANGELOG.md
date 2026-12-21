@@ -7,6 +7,15 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### New
+- **Python: `jazmin.grant_access` and `jazmin.revoke_access`**, as `grantAccess` and `revokeAccess` in JavaScript.
+  `grant_access(file, owner_key, access_key, rows=..., columns=..., label=..., edit=...)` gives a key access to a
+  shared file, or changes what it has, and keeps what it is not given: the key's rows, column groups, label, the
+  time it expires, that it is an online key and its unlock token, its file groups and its limit. So a key granted
+  again is never widened by accident (`update(file, grants=[...])` still puts a whole grant in the place of the old
+  one). A key with no grant, or one whose time has passed, gets every row and column group unless told otherwise.
+  `revoke_access(file, owner_key, access_key)` takes a key's access away. Both write the file again with secrets of
+  its own, as an update does: on a shared file of 1,000,000 rows, 582 to 619 ms and 562 to 598 ms, with 23 MB of
+  memory. Rust: `jazmin::grant_access`, `revoke_access`, `GrantChange`, `Updating::grant_for`.
 - **Python: `jazmin.compact`, and `progress` while a file is written.** `jazmin.compact(file)` writes a file again
   in full, as `compact()` does in JavaScript: what appends left behind is gone (the rows they deleted or replaced,
   the earlier versions, a piece of each index per append), and it gives `row_count`, `bytes_before` and
