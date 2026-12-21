@@ -68,6 +68,7 @@ for name, arguments in {
     "jazmin_verify": [POINTER, OUT],
     "jazmin_test_verify_publisher": [TEXT, TEXT, TEXT, TEXT, OUT, ctypes.c_size_t, TEXT, ctypes.c_int64, OUT],
     "jazmin_create": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
+    "jazmin_append": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
     "jazmin_writer_rows": [POINTER, TEXT, TEXT, TEXT, ctypes.c_size_t],
     "jazmin_writer_finish": [POINTER, OUT],
     "jazmin_arrow_columns": [TEXT, ctypes.c_size_t, OUT],
@@ -531,11 +532,61 @@ def write_level():
     return cases, wrong
 
 
+def append_step(case, step, path):
+    """An `append` step of a `sequences` case, by the file's owner: rows inserted, and keys granted access."""
+    given_case = case["write"]
+    secrets, options = ctypes.c_void_p(), {}
+    call(lib.jazmin_secrets_new, ctypes.byref(secrets))
+    if "grants" in step:
+        options["grants"] = resolve(step["grants"])
+        for n, grant in enumerate(options["grants"]):
+            call(lib.jazmin_secrets_set, secrets, text(f"grant {n}"), text(grant["key"]))
+            grant["key"] = f"grant {n}"
+    writer = ctypes.c_void_p()
+    try:
+        call(lib.jazmin_append, text(str(path)), text(resolve(given_case["key"])), None, secrets, as_json(options), ctypes.byref(writer))
+    finally:
+        lib.jazmin_secrets_free(secrets)
+    try:
+        stream = arrow_stream(resolve(given_case["columns"]), resolve(step.get("insert", [])))
+        for start in range(0, len(stream), 11):
+            piece = stream[start : start + 11]
+            call(lib.jazmin_writer_rows, writer, None, b"insert", piece, len(piece))
+        done = json.loads(given(lib.jazmin_writer_finish, writer))
+        assert done[0]["inserted"] == len(step.get("insert", [])), done
+    finally:
+        lib.jazmin_writer_free(writer)
+
+
+def grown_columns():
+    """An append that gives an object column a new field (spec 5.4), with rows that have it: the rows written before
+    read null in it. Arrow data with a struct needs an Arrow library to make, so this is checked here."""
+    before = [{"name": "id", "type": "int"}, {"name": "who", "type": "object", "fields": [{"name": "name", "type": "string"}]}]
+    after = [before[0], {**before[1], "fields": [*before[1]["fields"], {"name": "age", "type": "int"}]}]
+    with tempfile.TemporaryDirectory(prefix="jazmin-c-grown-") as folder:
+        path = Path(folder) / "grown.jzm"
+        write_case({"columns": before, "rows": [{"id": "1", "who": {"name": "Thabo"}}]}, path, 3)
+        writer = ctypes.c_void_p()
+        call(lib.jazmin_append, text(str(path)), None, None, None, as_json({"columns": [after[1]], "keyColumns": ["id"]}), ctypes.byref(writer))
+        try:
+            for how, rows in (("insert", [{"id": "2", "who": {"name": "Zoë", "age": "41"}}]), ("upsert", [{"id": "3", "who": {"name": "Sipho", "age": "7"}}])):
+                stream = arrow_stream(after, rows)
+                call(lib.jazmin_writer_rows, writer, None, text(how), stream, len(stream))
+            done = json.loads(given(lib.jazmin_writer_finish, writer))
+        finally:
+            lib.jazmin_writer_free(writer)
+        assert (done[0]["rowCount"], done[0]["inserted"]) == (3, 2), done
+        with Reader(path, {}, False) as reader:
+            rows = reader.rows(None, {})
+        expected = [{"id": "1", "who": {"name": "Thabo", "age": None}}, {"id": "2", "who": {"name": "Zoë", "age": "41"}}, {"id": "3", "who": {"name": "Sipho", "age": "7"}}]
+        assert rows == expected, rows
+
+
 def sequences_as_written():
     """The files the `sequences` cases start from, each written through the library: shared files with their grants,
-    limits and edit settings. The steps that follow (updates, appends, change files) are not made through this
-    interface yet, so only the cases with no steps are checked, and of their checks those that read. Gives (files
-    written, cases checked, failures as text)."""
+    limits and edit settings. Of the steps that follow, appends are made through this interface and updates and
+    change files not yet: so the cases with no steps, or with appends only, are checked, and of their checks those
+    that read. Gives (files written, cases checked, failures as text)."""
     cases = [case for path in sorted((SPEC / "conformance" / "cases" / "sequences").glob("*.json")) for case in read_json(path)["cases"]]
     wrong, checked = [], 0
     with tempfile.TemporaryDirectory(prefix="jazmin-c-sequences-") as folder:
@@ -546,7 +597,14 @@ def sequences_as_written():
             except Failed as error:
                 wrong.append(f"{case['id']}: refused with a {error.kind} error: {error}")
                 continue
-            if case.get("steps"):
+            steps = [step for each in case.get("steps", []) for step in each.items()]
+            if any(kind != "append" for kind, _ in steps):
+                continue
+            try:
+                for _, step in steps:
+                    append_step(case, step, path)
+            except Failed as error:
+                wrong.append(f"{case['id']}: an append is refused with a {error.kind} error: {error}")
                 continue
             checked += 1
             for check in case["checks"]:
@@ -580,10 +638,12 @@ def main():
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     written, checked, wrong = sequences_as_written()
-    assert written >= 53 and checked >= 2, (written, checked)
-    print(f"level sequences, as first written: {written - len(wrong)} of {written} files written, {checked} with no steps read back")
+    assert written >= 53 and checked >= 7, (written, checked)
+    print(f"level sequences: {written} first files written, {checked} cases with no steps but appends read back, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
+    grown_columns()
+    print("an append that gives a column a new field: its rows are read back")
     sys.exit(1 if failures else 0)
 
 

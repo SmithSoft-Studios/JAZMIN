@@ -9,6 +9,7 @@
 // The names are C's. What each pointer has to be is the same for every function: the header says it once, at its top.
 #![allow(non_camel_case_types, clippy::missing_safety_doc)]
 
+mod appending;
 mod create;
 mod describe;
 mod request;
@@ -68,9 +69,14 @@ pub struct jazmin_secrets {
     values: HashMap<String, String>,
 }
 
-/// A file being made.
+/// A file being made, or one being added to.
 pub struct jazmin_writer {
-    file: write::NewFile,
+    to: Target,
+}
+
+enum Target {
+    New(Box<write::NewFile>),
+    Append(Box<appending::Appender>),
 }
 
 /// What went wrong.
@@ -811,7 +817,51 @@ pub unsafe extern "C" fn jazmin_create(
                 text("options_json", options_json)?,
             )?;
             let file = write::NewFile::create(path, options)?;
-            give(Box::into_raw(Box::new(jazmin_writer { file })));
+            give(Box::into_raw(Box::new(jazmin_writer {
+                to: Target::New(Box::new(file)),
+            })));
+            Ok(())
+        })
+    }
+}
+
+/// Starts an append: rows added to the file at path, after its last version, without writing it again. key or password
+/// is the file's, or both NULL; a file shared with access keys takes its owner key. secrets may be NULL.
+///
+/// The file's lock (the file <path>.lock) is taken here and held until jazmin_writer_finish, or until the writer is
+/// freed: another append or update of the file fails meanwhile. The rows and files that are given are held in memory
+/// until jazmin_writer_finish, which appends them. Until then, and if the writer is given up, the file is as it was.
+///
+/// options_json, or NULL: {"table", "keyColumns", "delete", "metadata", "removeFiles", "grants", "columns", "codec",
+/// "level", "chunkRows", "chunkBytes"}, each optional. "table" is the table added to, the first when left out.
+/// "keyColumns" are the columns that identify a row for the rows given as "upsert". "delete" is a filter: the rows to
+/// delete. "metadata" has members that replace the metadata's, or are added to it. "removeFiles" are the paths of
+/// stored files to leave out. "grants", in a shared file, are keys granted access, or more of it, each as in
+/// jazmin_create's "access", with its key by its name in secrets. "columns" are the whole definitions of list and
+/// object columns that are given new fields.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_append(
+    path: *const c_char,
+    key: *const c_char,
+    password: *const c_char,
+    secrets: *const jazmin_secrets,
+    options_json: *const c_char,
+    out: *mut *mut jazmin_writer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, std::ptr::null_mut())?;
+            let append = appending::Appender::open(
+                text("path", path)?,
+                text_or_none("key", key)?,
+                text_or_none("password", password)?,
+                secrets.as_ref().map(|secrets| &secrets.values),
+                text_or_none("options_json", options_json)?,
+            )?;
+            give(Box::into_raw(Box::new(jazmin_writer {
+                to: Target::Append(Box::new(append)),
+            })));
             Ok(())
         })
     }
@@ -821,14 +871,17 @@ pub unsafe extern "C" fn jazmin_create(
 /// may be cut anywhere, a message need not be whole in one call, and the mark that ends the stream may be left out.
 /// Another stream for the same table may follow one that has ended.
 ///
-/// how is "insert".
+/// how is "insert"; in an append also "upsert": the row replaces the rows with the same values in the options'
+/// "keyColumns", or is added when there are none. The rows to insert and those to upsert are two streams: pieces of
+/// the one may come between pieces of the other.
 ///
-/// Rows go to one table after another, in any order: once rows are given for another table, the one before takes no
-/// more. A table that is given no rows is written with none. An Arrow column is written to the column of its name, and
-/// a column the Arrow data has not is null; a value of another type is taken when nothing is lost.
+/// In a new file, rows go to one table after another, in any order: once rows are given for another table, the one
+/// before takes no more. A table that is given no rows is written with none. An append is to one table: table is NULL
+/// or its name. An Arrow column is written to the column of its name, and a column the Arrow data has not is null; a
+/// value of another type is taken when nothing is lost.
 ///
-/// After an error the writer takes nothing more, and some of the rows may have been written: free it, and nothing is
-/// left.
+/// After an error the writer takes nothing more: free it. Nothing is left of a new file, and a file that was being
+/// appended to is as it was.
 #[no_mangle]
 pub unsafe extern "C" fn jazmin_writer_rows(
     writer: *mut jazmin_writer,
@@ -842,7 +895,11 @@ pub unsafe extern "C" fn jazmin_writer_rows(
         call(error, || {
             let writer = writer.as_mut().ok_or_else(|| invalid("writer is NULL"))?;
             let (table, how) = (text_or_none("table", table)?, text("how", how)?);
-            writer.file.rows(table, how, bytes_of("data", data, len)?)
+            let data = bytes_of("data", data, len)?;
+            match &mut writer.to {
+                Target::New(file) => file.rows(table, how, data),
+                Target::Append(append) => append.rows(table, how, data),
+            }
         })
     }
 }
@@ -855,8 +912,11 @@ pub unsafe extern "C" fn jazmin_writer_rows(
 /// Its bytes are data and len; or, when from_path is not NULL, those of that file on disk, which is read a block at a
 /// time (data is then NULL and len 0). It may be called at any time before jazmin_writer_finish, between rows too.
 ///
-/// A file that is refused as not fit to store (JAZMIN_VALIDATION), or whose from_path can't be opened (JAZMIN_IO), is
-/// not stored, and the writer goes on. After any other error the writer takes nothing more: free it.
+/// In a new file: a file that is refused as not fit to store (JAZMIN_VALIDATION), or whose from_path can't be opened
+/// (JAZMIN_IO), is not stored, and the writer goes on. After any other error the writer takes nothing more: free it.
+///
+/// In an append the file is kept until jazmin_writer_finish, which is where one that can't be stored is refused, and
+/// nothing is appended then. A file whose path is stored already takes its place.
 #[no_mangle]
 pub unsafe extern "C" fn jazmin_writer_file(
     writer: *mut jazmin_writer,
@@ -875,28 +935,37 @@ pub unsafe extern "C" fn jazmin_writer_file(
                 return Err(invalid("Give the file's bytes (data and len) or from_path, not both"));
             }
             let data = if from.is_some() { &[][..] } else { bytes_of("data", data, len)? };
-            writer.file.file(&file, data, from)
+            match &mut writer.to {
+                Target::New(to) => to.file(&file, data, from),
+                Target::Append(append) => append.file(file, data, from),
+            }
         })
     }
 }
 
-/// Ends the file, flushes it to storage and puts it at its path. Gives what was written as JSON text: [{"table",
-/// "rowCount", "inserted", "updated", "deleted"}], a table with no name as "". The writer takes nothing more, and is
-/// still to be freed.
+/// Does the work. A new file is ended, flushed to storage and put at its path; an append is added to its file, and
+/// the file's lock is given back. Gives what was done as JSON text: [{"table", "rowCount", "inserted", "updated",
+/// "deleted"}], a table with no name as ""; for an append also "appendCount" (the file's appends since it was last
+/// written whole), "deletedRowCount" (the table's deleted rows, which stay in the file until then) and
+/// "expiredGrantsRemoved". The writer takes nothing more, also after an error, and is still to be freed.
 #[no_mangle]
 pub unsafe extern "C" fn jazmin_writer_finish(writer: *mut jazmin_writer, out: *mut jazmin_buffer, error: *mut *mut jazmin_error) -> jazmin_status {
     unsafe {
         call(error, || {
             let give = place(out, EMPTY)?;
             let writer = writer.as_mut().ok_or_else(|| invalid("writer is NULL"))?;
-            give(buffer(writer.file.finish()?.to_string().into_bytes()));
+            let done = match &mut writer.to {
+                Target::New(file) => file.finish(),
+                Target::Append(append) => append.finish(),
+            }?;
+            give(buffer(done.to_string().into_bytes()));
             Ok(())
         })
     }
 }
 
-/// Frees a writer. One that was not finished is given up: nothing is left of what it wrote, and a file that was at its
-/// path is as it was.
+/// Frees a writer. One that was not finished is given up: nothing is left of what it wrote, a file that was at its
+/// path is as it was, and the lock of a file that was being appended to is given back.
 #[no_mangle]
 pub unsafe extern "C" fn jazmin_writer_free(writer: *mut jazmin_writer) {
     if !writer.is_null() {

@@ -34,7 +34,7 @@ fn named(place: &str, value: Json, of: &str) -> Result<Vec<(String, Json)>, Erro
 }
 
 /// A list of texts.
-fn names(place: &str, value: Json, of: &str) -> Result<Vec<String>, Error> {
+pub(crate) fn names(place: &str, value: Json, of: &str) -> Result<Vec<String>, Error> {
     let texts = items(place, value, of)?.into_iter().map(|item| match item {
         Json::String(text) => Ok(text),
         _ => Err(invalid(format!("{place} is not a list of {of}"))),
@@ -104,6 +104,12 @@ fn grant(place: &str, given: Json, secrets: Secrets) -> Result<Grant, Error> {
     Ok(grant)
 }
 
+/// Grants, each with its key by its name among the secrets.
+pub fn grants(place: &str, value: Json, secrets: Secrets) -> Result<Vec<Grant>, Error> {
+    let grants = items(place, value, "grants")?.into_iter().enumerate();
+    grants.map(|(n, given)| grant(&format!("{place}[{n}]"), given, secrets)).collect()
+}
+
 /// Column groups: each group's columns by its name.
 pub fn column_groups(place: &str, value: Json) -> Result<Vec<ColumnGroup>, Error> {
     let groups = named(place, value, "lists of column names by group name")?.into_iter().map(|(name, columns)| {
@@ -122,11 +128,7 @@ pub fn access(given: Json, secrets: Secrets) -> Result<Access, Error> {
         match member.as_str() {
             "partitionBy" => access.partition_by = Some(string("access", "partitionBy", value)?),
             "columnGroups" => access.column_groups = column_groups("access.columnGroups", value)?,
-            _ => {
-                for (n, given) in items("access.grants", value, "grants")?.into_iter().enumerate() {
-                    access.grants.push(grant(&format!("access.grants[{n}]"), given, secrets)?);
-                }
-            }
+            _ => access.grants = grants("access.grants", value, secrets)?,
         }
     }
     Ok(access)

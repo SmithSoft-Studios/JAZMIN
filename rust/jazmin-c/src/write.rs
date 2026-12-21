@@ -5,10 +5,71 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::PathBuf;
 
-use jazmin::{arrow_piece, ArrowPiece, ArrowSchema, Column, Error, Json, Writer};
+use jazmin::{arrow_piece, ArrowPiece, ArrowSchema, Column, Error, Json, Value, Writer};
 
 use crate::create::Create;
 use crate::invalid;
+
+/// Rows that come as pieces of an Arrow IPC stream, cut anywhere: a message need not be whole in one piece.
+#[derive(Default)]
+pub struct ArrowIn {
+    /// The schema of the stream that is being given.
+    schema: Option<ArrowSchema>,
+    /// Bytes of that stream that are not a whole message yet.
+    pending: Vec<u8>,
+}
+
+impl ArrowIn {
+    /// Takes a piece, and gives `row` each row of the messages that are whole now, as values of `columns`.
+    pub fn take(&mut self, data: &[u8], columns: &[Column], row: &mut dyn FnMut(Vec<Value>) -> Result<(), Error>) -> Result<(), Error> {
+        // Whole messages are read where they are: only what is left of a piece is copied, to wait for the rest.
+        if self.pending.is_empty() {
+            let used = self.messages(data, columns, row)?;
+            self.pending.extend_from_slice(&data[used..]);
+        } else {
+            let mut held = std::mem::take(&mut self.pending);
+            held.extend_from_slice(data);
+            let used = self.messages(&held, columns, row)?;
+            held.drain(..used);
+            self.pending = held;
+        }
+        Ok(())
+    }
+
+    /// Gives the rows of the whole messages at the front of `bytes`, and says how many bytes those were.
+    fn messages(&mut self, bytes: &[u8], columns: &[Column], row: &mut dyn FnMut(Vec<Value>) -> Result<(), Error>) -> Result<usize, Error> {
+        let mut at = 0;
+        loop {
+            match arrow_piece(&bytes[at..])? {
+                ArrowPiece::More => return Ok(at),
+                ArrowPiece::End(length) => {
+                    self.schema = None;
+                    at += length;
+                }
+                ArrowPiece::Schema(length) => {
+                    self.schema = Some(ArrowSchema::read(&bytes[at..at + length])?);
+                    at += length;
+                }
+                ArrowPiece::Batch(length) => {
+                    let schema = self.schema.as_ref().ok_or_else(|| invalid("The Arrow data has rows before its schema"))?;
+                    for values in schema.rows(&bytes[at..at + length], columns)? {
+                        row(values?)?;
+                    }
+                    at += length;
+                }
+            }
+        }
+    }
+
+    /// The stream is at an end: no part of a message may be left.
+    pub fn end(&mut self) -> Result<(), Error> {
+        if !self.pending.is_empty() {
+            return Err(invalid("The Arrow data ends in the middle of a message"));
+        }
+        self.schema = None;
+        Ok(())
+    }
+}
 
 struct TableState {
     name: String,
@@ -27,10 +88,8 @@ pub struct NewFile {
     path: PathBuf,
     tables: Vec<TableState>,
     current: usize,
-    /// The schema of the Arrow stream that is being given for the current table.
-    schema: Option<ArrowSchema>,
-    /// Bytes of that stream that are not a whole message yet.
-    pending: Vec<u8>,
+    /// The Arrow stream that is being given for the current table.
+    arrow: ArrowIn,
     finished: bool,
 }
 
@@ -60,8 +119,7 @@ impl NewFile {
                 path,
                 tables,
                 current: 0,
-                schema: None,
-                pending: Vec::new(),
+                arrow: ArrowIn::default(),
                 finished: false,
             }),
             // What the core refuses, it refuses before anything is written: nothing is left.
@@ -139,62 +197,20 @@ impl NewFile {
                     "Table '{name}' was left when rows were given for another: a table's rows are given one after another"
                 )));
             }
-            self.end_of_stream()?;
+            self.arrow.end()?;
             self.open()?.start_table(&name)?;
             self.tables[self.current].left = true;
             self.current = index;
         }
-        // Whole messages are read where they are: only what is left of a piece is copied, to wait for the rest.
-        if self.pending.is_empty() {
-            let used = self.messages(data)?;
-            self.pending.extend_from_slice(&data[used..]);
-        } else {
-            let mut held = std::mem::take(&mut self.pending);
-            held.extend_from_slice(data);
-            let used = self.messages(&held)?;
-            held.drain(..used);
-            self.pending = held;
-        }
-        Ok(())
-    }
-
-    /// Writes the rows of the whole messages at the front of `bytes`, and says how many bytes those were.
-    fn messages(&mut self, bytes: &[u8]) -> Result<usize, Error> {
         let Some(writer) = self.writer.as_mut() else {
             return Err(invalid("The writer takes nothing more"));
         };
-        let table = &mut self.tables[self.current];
-        let mut at = 0;
-        loop {
-            match arrow_piece(&bytes[at..])? {
-                ArrowPiece::More => return Ok(at),
-                ArrowPiece::End(length) => {
-                    self.schema = None;
-                    at += length;
-                }
-                ArrowPiece::Schema(length) => {
-                    self.schema = Some(ArrowSchema::read(&bytes[at..at + length])?);
-                    at += length;
-                }
-                ArrowPiece::Batch(length) => {
-                    let schema = self.schema.as_ref().ok_or_else(|| invalid("The Arrow data has rows before its schema"))?;
-                    for row in schema.rows(&bytes[at..at + length], &table.columns)? {
-                        writer.write_row(row?)?;
-                        table.rows += 1;
-                    }
-                    at += length;
-                }
-            }
-        }
-    }
-
-    /// The stream for the current table is at an end: no part of a message may be left.
-    fn end_of_stream(&mut self) -> Result<(), Error> {
-        if !self.pending.is_empty() {
-            return Err(invalid("The Arrow data ends in the middle of a message"));
-        }
-        self.schema = None;
-        Ok(())
+        let TableState { columns, rows, .. } = &mut self.tables[self.current];
+        self.arrow.take(data, columns, &mut |row| {
+            writer.write_row(row)?;
+            *rows += 1;
+            Ok(())
+        })
     }
 
     /// Ends the file and puts it in its place. Gives what was written, table by table.
@@ -220,7 +236,7 @@ impl NewFile {
     }
 
     fn end(&mut self) -> Result<(), Error> {
-        self.end_of_stream()?;
+        self.arrow.end()?;
         let Some(writer) = self.writer.take() else {
             return Err(invalid("The writer takes nothing more"));
         };

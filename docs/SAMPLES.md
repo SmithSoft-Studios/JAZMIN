@@ -122,6 +122,8 @@ viewer.
 - **C (a file shared with an access key):** [`rust/jazmin-c/examples/share.c`](../rust/jazmin-c/examples/share.c):
   an owner key and an access key are made, the access key is granted the rows of one partition, and a note is stored
   in the file. The keys are given as named secrets, never in the options.
+- **C (appending):** [`rust/jazmin-c/examples/append.c`](../rust/jazmin-c/examples/append.c): the rows of an Arrow
+  stream added to a file without writing it again; with a key column they are upserted.
 - **The browser reader in .NET (Blazor):** [`dotnet/samples/Jazmin.Blazor`](../dotnet/samples/Jazmin.Blazor).
 - **A key service with 2FA:** [`dotnet/samples/Jazmin.KeyService`](../dotnet/samples/Jazmin.KeyService).
 - **The command-line tool:** USER-GUIDE section 25.

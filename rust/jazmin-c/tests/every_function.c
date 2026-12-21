@@ -189,10 +189,12 @@ static void writing(void) {
     jazmin_reader *reader = open_file("js-plain.jzm", NULL);
     jazmin_stream *stream = NULL;
     jazmin_secrets *secrets = NULL;
-    jazmin_writer *writer = NULL;
+    jazmin_writer *writer = NULL, *other = NULL;
     jazmin_buffer buffer = {NULL, 0, NULL}, columns;
     jazmin_error *error = NULL;
+    static uint8_t held[65536];
     char key[256], access[256];
+    size_t held_len = 0;
     uint64_t count = 0;
     FILE *left;
 
@@ -246,6 +248,40 @@ static void writing(void) {
     CHECK(GOOD(jazmin_count(reader, NULL, NULL, &count, &error)) && count == 80);
     CHECK(GOOD(jazmin_read_file(reader, "notes.txt", 0, UINT64_MAX, &buffer, &error)) && buffer.len == 6 && holds(&buffer, "From C"));
     jazmin_reader_free(reader);
+
+    /* Three rows appended by the owner, with a file to store; while it has the file, another append is refused. */
+    reader = open_file("js-plain.jzm", NULL);
+    stream = NULL;
+    CHECK(GOOD(jazmin_query(reader, NULL, "{\"limit\": 3}", &stream, &error)));
+    while (GOOD(jazmin_stream_next(stream, &buffer, &error)) && buffer.len > 0) {
+        if (held_len + buffer.len <= sizeof held) {
+            memcpy(held + held_len, buffer.data, buffer.len);
+            held_len += buffer.len;
+        }
+        jazmin_buffer_free(&buffer);
+    }
+    jazmin_stream_free(stream);
+    jazmin_reader_free(reader);
+    writer = NULL;
+    CHECK(GOOD(jazmin_append(out, key, NULL, NULL, "{\"metadata\": {\"appended\": true}}", &writer, &error)));
+    CHECK(jazmin_append(out, key, NULL, NULL, NULL, &other, NULL) == JAZMIN_IO && other == NULL);
+    CHECK(GOOD(jazmin_writer_rows(writer, NULL, "insert", held, held_len, &error)));
+    CHECK(GOOD(jazmin_writer_file(writer, "{\"path\": \"later.txt\"}", (const uint8_t *)"Later", 5, NULL, &error)));
+    CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)) && holds(&buffer, "\"rowCount\":503,\"inserted\":3,\"updated\":0,\"deleted\":0,\"appendCount\":1"));
+    jazmin_writer_free(writer);
+    reader = NULL;
+    CHECK(GOOD(jazmin_open_path(out, key, NULL, NULL, NULL, &reader, &error)));
+    CHECK(GOOD(jazmin_count(reader, NULL, NULL, &count, &error)) && count == 503);
+    CHECK(GOOD(jazmin_read_file(reader, "later.txt", 0, UINT64_MAX, &buffer, &error)) && holds(&buffer, "Later"));
+    jazmin_reader_free(reader);
+    /* An append that is freed before it is finished leaves the file as it was, and gives the lock back. */
+    writer = NULL;
+    CHECK(GOOD(jazmin_append(out, key, NULL, NULL, NULL, &writer, &error)));
+    CHECK(GOOD(jazmin_writer_rows(writer, NULL, "insert", held, held_len, &error)));
+    jazmin_writer_free(writer);
+    CHECK(GOOD(jazmin_append(out, key, NULL, NULL, NULL, &writer, &error)));
+    CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)) && holds(&buffer, "\"rowCount\":503,\"inserted\":0"));
+    jazmin_writer_free(writer);
     remove(out);
 
     /* A writer that is freed before it is finished leaves nothing. */

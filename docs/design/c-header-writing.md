@@ -2,7 +2,8 @@
 
 Status: **approved by the owner on 2026-12-21** (pull request #482). **Built so far:** new files, shared files
 included (`jazmin_generate`, the secrets, `jazmin_arrow_columns`, `jazmin_create`, `jazmin_writer_rows`,
-`jazmin_writer_file`, `jazmin_writer_finish`, `jazmin_writer_free`); see "Steps" below for what is still to come. Step 2 of [c-header.md](c-header.md) (issue #337, TASKS
+`jazmin_writer_file`, `jazmin_writer_finish`, `jazmin_writer_free`) and appends (`jazmin_append`); see "Steps" below
+for what is still to come. Step 2 of [c-header.md](c-header.md) (issue #337, TASKS
 L-1). No change to the file format. Reading is built: [rust/jazmin-c](../../rust/jazmin-c/README.md). Everything that
 note decided holds here too: rows as an Arrow IPC stream in bytes, the rest as JSON text, no secret in the JSON, the
 `unsafe` code only in `rust/jazmin-c`, and nothing published yet.
@@ -188,7 +189,15 @@ Each is one pull request.
        takes nothing more.
      - A stored file has no settings of its own for each group (the JavaScript library's `groupActions` and
        `page`): the core does not write them for a new file.
-2. **Appends, updates and change files.**
+2. **Appends, updates and change files.** In parts, as step 1 was:
+   - **Built (2026-12-21): appends,** `jazmin_append`. As it was built:
+     - The lock is held until `jazmin_writer_finish` or `jazmin_writer_free`, whichever is first: the core gives it
+       back when it has appended. A second append meanwhile is `JAZMIN_IO`, with the core's message.
+     - The rows to insert and those to upsert are two Arrow streams, whose pieces may come in turn.
+     - `jazmin_writer_file` keeps the file until the end: the core checks it with the rest, so one that can't be
+       stored is refused by `jazmin_writer_finish`, and nothing is appended.
+     - The result also has `expiredGrantsRemoved`.
+   - **Still to come:** `jazmin_update`, then `jazmin_write_changes` and `jazmin_apply_changes`.
 
 Then Java, as the plan says.
 
