@@ -348,7 +348,8 @@ function planChanges(target, table, changes, grant, edit, overwrite) {
       const next = Object.fromEntries(table.columns.map((c) => [c.name, null]));
       Object.assign(next, k);
       for (const n of set) next[n] = row[n];
-      if (partitionBy && !set.includes(partitionBy)) {
+      // A row names its partition in the column it sets, or in its key when the partition column is one of the key's.
+      if (partitionBy && !set.includes(partitionBy) && !edit.key.includes(partitionBy)) {
         if (own?.size === 1 && columns.get(partitionBy).type === 'string') next[partitionBy] = [...own][0]; // a grant of one partition: rows go there
         else { refuse(`an added row must name its partition (${partitionBy})`); continue; }
       }

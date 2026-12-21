@@ -526,7 +526,7 @@ public sealed class ConformanceTests
         // The sequences level is written the same way, and then changed step by step (README, "Sequences").
         var cases = CaseFileNames().Where(f => f.StartsWith("write/", StringComparison.Ordinal) || f.StartsWith("sequences/", StringComparison.Ordinal))
             .SelectMany(f => Load(f)["cases"]!.AsArray().Select(c => c!.AsObject())).ToList();
-        Assert.True(cases.Count >= 63, $"{cases.Count} cases");
+        Assert.True(cases.Count >= 68, $"{cases.Count} cases");
         try
         {
             foreach (var testCase in cases)

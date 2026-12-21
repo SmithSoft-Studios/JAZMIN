@@ -1885,8 +1885,13 @@ Applying a change file:
     that sets the partition column is refused when the partition it names
     isn't granted, so a row can't be moved out of the grant's partitions, nor
     into another's.
-  - **An added row without the partition column:** with a grant of exactly
-    one partition and a `string` partition column, the column takes that
+  - **The partition column as a key column:** when the partition column is
+    one of `edit.key`, a row names its partition in its key. An added row
+    is refused when the partition its key names isn't granted, as one that
+    sets the partition column is, and it is not put into another partition.
+  - **An added row that names no partition** (the partition column is
+    neither set nor one of `edit.key`): with a grant of exactly one
+    partition and a `string` partition column, the column takes that
     partition's name. Otherwise, a grant of every partition included, the
     row is refused: a partition name is not turned into an `int`.
   - **Columns covered:** those of the column groups the grant names in
@@ -2821,6 +2826,15 @@ indexes, embedded files) written by both reference implementations.
   `"\u0000"` when they applied change files, in releases up to 1.8.8, so a
   grant of that partition did not cover its rows there; later releases
   name it as 7.6.2 says. No file changes.
+- **Since format 1.0, a clarification (7.9), and a fix in all three
+  appliers:** the partition column as one of `edit.key`. The text spoke
+  only of a row that sets the partition column, or lacks it. The JavaScript
+  and .NET libraries in releases up to 1.8.8 and the Rust core up to Python
+  package 0.5.0 took an added row whose key names its partition as one that
+  names none: with a grant of one partition the row was stored in that
+  partition, whatever its key said, under a key the file may hold already;
+  with a grant of every partition it was refused. Later releases take the
+  partition from the key and check it. No file changes.
 - **Since format 1.0, a clarification (6.7):** the Unicode version of the
   `nocase` order is the implementation's, and an order of text holding code
   points assigned since an older version is the order of the version that

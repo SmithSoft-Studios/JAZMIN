@@ -978,9 +978,10 @@ fn plan_changes(target: &Reader, table: &Table, changes: &Reader, edit: &Edit, s
                     next[at] = get(row, name);
                 }
             }
-            // An added row without the partition column goes into the grant's partition when it has exactly one.
+            // An added row without the partition column goes into the grant's partition when it has exactly one. A row
+            // names its partition in the column it sets, or in its key when the partition column is one of the key's.
             if let Some(at) = sender.and_then(|sender| sender.partition_by) {
-                if !set.contains(&columns[at].name) {
+                if !set.contains(&columns[at].name) && !edit.key.contains(&columns[at].name) {
                     let only = sender.and_then(|sender| sender.own.as_ref()).filter(|own| own.len() == 1);
                     match only.and_then(|own| own.iter().next()) {
                         Some(name) if columns[at].column_type == Type::String => next[at] = Value::String(name.clone()),
