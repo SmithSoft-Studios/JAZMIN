@@ -120,7 +120,7 @@ fn column(place: &str, given: Json, is_item: bool, depth: usize) -> Result<(Colu
 /// A table's columns, the indexes they ask for, and the masks of those that have one.
 type Columns = (Vec<Column>, Vec<Index>, Vec<Mask>);
 
-fn columns(place: &str, value: Json) -> Result<Columns, Error> {
+pub(crate) fn columns(place: &str, value: Json) -> Result<Columns, Error> {
     let (mut columns, mut indexes, mut masks) = (Vec::new(), Vec::new(), Vec::new());
     for (n, given) in items(place, value, "columns")?.into_iter().enumerate() {
         let place = format!("{place}[{n}]");

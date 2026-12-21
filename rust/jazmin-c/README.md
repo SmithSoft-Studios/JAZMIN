@@ -10,7 +10,9 @@ signatures, in files with no key, with a key or a password, and shared with acce
 **It writes new files**, with no key, a key or a password, or shared with access keys: one table or several, every
 column type, indexes, a sort order, metadata, links between tables, grants (partitions, column groups, file groups,
 expiry, online grants, edit limits), masked columns, stored files and their locks, document settings and saved shapes.
-Not done through it yet: appends, updates and change files. Those are the next step.
+**It appends to files** without writing them again: rows inserted, upserted by key columns and deleted, stored files
+added and taken out, metadata added to, and keys granted access. Not done through it yet: updates (a file written
+again with changes) and change files. Those are next.
 
 It is not published: build it from this repository. Until 1.0 a function may still change between versions.
 
@@ -23,8 +25,8 @@ cargo build --release --locked --package jazmin-c
 
 `rust/target/release` then has the library: `libjazmin_c.so` and `libjazmin_c.a` (Linux), `libjazmin_c.dylib` and
 `libjazmin_c.a` (macOS), `jazmin_c.dll`, its import library `jazmin_c.dll.lib`, and `jazmin_c.lib` (Windows). Then, for
-the examples ([read.c](examples/read.c), [write.c](examples/write.c), [share.c](examples/share.c)), in `rust/jazmin-c`
-on Linux:
+the examples ([read.c](examples/read.c), [write.c](examples/write.c), [share.c](examples/share.c),
+[append.c](examples/append.c)), in `rust/jazmin-c` on Linux:
 
 ```bash
 gcc -Iinclude examples/read.c -o read -L../target/release -ljazmin_c -Wl,-rpath,"$PWD/../target/release"
@@ -33,6 +35,8 @@ gcc -Iinclude examples/write.c -o write -L../target/release -ljazmin_c -Wl,-rpat
 ./write rows.arrows copy.jzm                             # and a new JAZMIN file made from them
 gcc -Iinclude examples/share.c -o share -L../target/release -ljazmin_c -Wl,-rpath,"$PWD/../target/release"
 ./share rows.arrows shared.jzm country ZA                # shared: a new access key reads the rows of ZA
+gcc -Iinclude examples/append.c -o append -L../target/release -ljazmin_c -Wl,-rpath,"$PWD/../target/release"
+./append rows.arrows copy.jzm id                         # the rows again, each in place of the row with its id
 ```
 
 ## Use it
@@ -100,6 +104,28 @@ jazmin_writer_free(writer);
 - **Keys:** `jazmin_generate("key", NULL, &out, &error)` makes a new file key. The key or the password is a parameter
   of `jazmin_create`, never part of the JSON.
 
+## Add to a file
+
+```c
+jazmin_append("people.jzm", key, NULL, NULL, "{\"keyColumns\": [\"id\"], \"delete\": {\"country\": \"ZW\"}}", &writer, &error);
+jazmin_writer_rows(writer, NULL, "insert", piece, length, &error);     /* new rows */
+jazmin_writer_rows(writer, NULL, "upsert", other, other_length, &error); /* rows in place of those with their id */
+jazmin_writer_finish(writer, &done, &error);   /* [{"table": "", "rowCount": ..., "inserted", "updated", "deleted", ...}] */
+jazmin_buffer_free(&done);
+jazmin_writer_free(writer);
+```
+
+- **The file is not written again:** the new rows go after its last version, which is quick however large it is.
+  Deleted and replaced rows stay in the file, unread, until it is written again whole.
+- **The file is locked** (a file `<path>.lock` beside it) from `jazmin_append` until `jazmin_writer_finish`, or
+  until the writer is freed. Another append of it fails meanwhile with `JAZMIN_IO`.
+- **Nothing changes until `jazmin_writer_finish`.** A writer that is freed first, or fails, leaves the file as it
+  was.
+- **The rows are held in memory until then.** Add very many rows in several appends.
+- **One table at a time**, the first unless the options name one with `table`. The Arrow columns are the table's.
+- `jazmin_writer_file` adds a stored file, and `removeFiles` takes some out. In a shared file the owner appends, and
+  `grants` gives keys access, or more of it (not less: that takes an update).
+
 ## Share a file
 
 A file shared with access keys is written with its owner key, and `access` in the options. Each access key reads the
@@ -156,7 +182,10 @@ CI builds the library on Linux, Windows and macOS, and on each:
   back with each key: what its grant gives and no more, masks and locks before and after they are opened, an online
   grant with and without its token, a grant that had expired.
 - The files that the suite's `sequences` cases start from (53 shared files with grants and limits) are each written
-  through the library. The two cases with no steps are read back as their checks say.
+  through the library. The seven cases whose steps are appends, or that have none, are run and read back as their
+  checks say. An append that gives an object column a new field is checked there too.
+- Appends in `cargo test`: the two streams (insert and upsert) cut every 5 bytes and given in turn; the file's lock
+  held and given back; an append given up, or failed at each step, leaves the file the same byte for byte.
 
 The `unsafe` code is in this crate only, in [src/lib.rs](src/lib.rs): it checks the pointers it is given and calls the
 core, which forbids `unsafe`.
@@ -187,3 +216,6 @@ KiB at a time, to a file of 2.8 MB; the same place, 5 runs each. The memory is w
 | Python, `jazmin.write` of a pyarrow reader of the same stream | 375 to 414 ms | 10.7 to 11.4 MB |
 
 Both write the same file, byte for byte in size.
+
+Appending 100,000 such rows (an Arrow stream of 2.8 MB) to that file of 1,000,000: C 89 to 107 ms, Python 128 to 160
+ms, 5 runs each. The rows are held until the end: 51.6 MB through C, 58.7 to 59.0 MB through Python.

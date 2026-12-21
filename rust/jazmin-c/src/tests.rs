@@ -1286,3 +1286,290 @@ fn a_shared_file_of_tables_has_each_tables_own_partitions_groups_and_masks() {
     );
     unsafe { jazmin_reader_free(reader) };
 }
+
+/// An append started on a file, with these options.
+fn append_to(path: &CStr, key: Option<&CStr>, secrets: *const jazmin_secrets, options: Option<&str>) -> Result<*mut jazmin_writer, (jazmin_status, String)> {
+    let mut writer = null_mut();
+    let options = options.map(|options| CString::new(options).unwrap());
+    let (key, options) = (key.map_or(null(), CStr::as_ptr), options.as_ref().map_or(null(), |options| options.as_ptr()));
+    let got = outcome(|error| unsafe { jazmin_append(path.as_ptr(), key, null(), secrets, options, &mut writer, error) });
+    if got.0 == JAZMIN_OK {
+        Ok(writer)
+    } else {
+        assert!(writer.is_null());
+        Err(got)
+    }
+}
+
+fn rows_as(writer: *mut jazmin_writer, how: &CStr, data: &[u8]) -> (jazmin_status, String) {
+    outcome(|error| unsafe { jazmin_writer_rows(writer, null(), how.as_ptr(), data.as_ptr(), data.len(), error) })
+}
+
+/// Rows of js-plain.jzm as one Arrow stream: `count` of them from row `from`.
+fn some_rows(from: u32, count: u32) -> Vec<u8> {
+    let query = CString::new(format!("{{\"offset\":{from},\"limit\":{count}}}")).unwrap();
+    pieces_of("js-plain.jzm", Some(&query)).concat()
+}
+
+/// A file with the first `count` rows of js-plain.jzm, written through the library.
+fn plain_file(path: &CStr, count: u32) {
+    let stream = some_rows(0, count);
+    let writer = create(path, None, None, &columns_for(&stream)).unwrap();
+    ok(rows(writer, None, &stream));
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+}
+
+fn ids_of(path: &CStr, key: Option<&CStr>) -> String {
+    let mut reader = null_mut();
+    let key = key.map_or(null(), CStr::as_ptr);
+    ok(outcome(|error| unsafe {
+        jazmin_open_path(path.as_ptr(), key, null(), null(), null(), &mut reader, error)
+    }));
+    let ids = exported(reader, c"{\"$rows\":\"id\"}").unwrap();
+    unsafe { jazmin_reader_free(reader) };
+    ids
+}
+
+#[test]
+fn rows_are_appended_inserted_upserted_and_deleted_however_their_streams_are_cut() {
+    let folder = Folder::new("append");
+    let path = folder.file("grown.jzm");
+    plain_file(&path, 7);
+    let writer = append_to(
+        &path,
+        None,
+        null(),
+        Some(r#"{"keyColumns": ["id"], "delete": {"id": 0}, "metadata": {"appended": true}}"#),
+    )
+    .unwrap();
+    // Rows 7 to 9 are inserted; 5 and 6 are there and are replaced, and 10 is new. The two streams come in pieces of
+    // 5 bytes, a piece of the one after a piece of the other, and a second stream of rows to upsert follows the first.
+    let (insert, upsert) = (some_rows(7, 3), [some_rows(5, 2), some_rows(10, 1)].concat());
+    let (mut inserts, mut upserts) = (insert.chunks(5), upsert.chunks(5));
+    loop {
+        let (a, b) = (inserts.next(), upserts.next());
+        if a.is_none() && b.is_none() {
+            break;
+        }
+        if let Some(piece) = a {
+            ok(rows_as(writer, c"insert", piece));
+        }
+        if let Some(piece) = b {
+            ok(rows_as(writer, c"upsert", piece));
+        }
+    }
+    assert_eq!(ids_of(&path, None), "[0,1,2,3,4,5,6]", "nothing is in the file before the append is finished");
+    assert_eq!(
+        finish(writer).unwrap(),
+        r#"[{"table":"","rowCount":10,"inserted":4,"updated":2,"deleted":1,"appendCount":1,"deletedRowCount":3,"expiredGrantsRemoved":0}]"#
+    );
+    assert_eq!(
+        rows_as(writer, c"insert", &insert),
+        (JAZMIN_VALIDATION, "The writer is finished: it takes nothing more".to_owned())
+    );
+    unsafe { jazmin_writer_free(writer) };
+    assert_eq!(ids_of(&path, None), "[1,2,3,4,7,8,9,5,6,10]");
+    assert_eq!(folder.names(), ["grown.jzm"], "the lock is given back, and nothing is beside the file");
+
+    // With no options, and a stored file; then that file taken out again, and the metadata added to.
+    let writer = append_to(&path, None, null(), None).unwrap();
+    ok(rows_as(writer, c"insert", &some_rows(11, 1)));
+    ok(store(writer, r#"{"path": "note.txt"}"#, b"added later", None));
+    assert!(finish(writer)
+        .unwrap()
+        .contains(r#""rowCount":11,"inserted":1,"updated":0,"deleted":0,"appendCount":2"#));
+    unsafe { jazmin_writer_free(writer) };
+    let file_of = |path: &CStr| {
+        let mut reader = null_mut();
+        ok(outcome(|error| unsafe {
+            jazmin_open_path(path.as_ptr(), null(), null(), null(), null(), &mut reader, error)
+        }));
+        let got = (
+            stored_file(reader, c"note.txt").map_err(|error| error.0),
+            describe_text(reader, c"file").unwrap(),
+        );
+        unsafe { jazmin_reader_free(reader) };
+        got
+    };
+    let (note, file) = file_of(&path);
+    assert_eq!(note.unwrap(), b"added later");
+    assert!(file.contains(r#""metadata":{"appended":true}"#), "{file}");
+    let writer = append_to(
+        &path,
+        None,
+        null(),
+        Some(r#"{"removeFiles": ["note.txt"], "metadata": {"by": "C"}, "codec": "none", "level": 0, "chunkRows": 2, "chunkBytes": 1000}"#),
+    )
+    .unwrap();
+    assert!(finish(writer).unwrap().contains(r#""rowCount":11,"inserted":0"#));
+    unsafe { jazmin_writer_free(writer) };
+    let (note, file) = file_of(&path);
+    assert_eq!(note.unwrap_err(), JAZMIN_VALIDATION);
+    assert!(file.contains(r#""metadata":{"appended":true,"by":"C"}"#), "{file}");
+}
+
+#[test]
+fn an_append_holds_the_files_lock_and_one_that_is_given_up_or_fails_leaves_the_file_as_it_was() {
+    let folder = Folder::new("append-given-up");
+    let path = folder.file("kept.jzm");
+    plain_file(&path, 7);
+    let before = std::fs::read(path.to_str().unwrap()).unwrap();
+    let same = || assert!(std::fs::read(path.to_str().unwrap()).unwrap() == before, "the file is as it was");
+
+    // While one append has the file, another is refused; once the first is freed, unfinished, the next has it.
+    let first = append_to(&path, None, null(), None).unwrap();
+    ok(rows_as(first, c"insert", &some_rows(7, 3)));
+    let second = append_to(&path, None, null(), None).unwrap_err();
+    assert_eq!(second.0, JAZMIN_IO, "{}", second.1);
+    assert!(second.1.contains("Another writer is changing"), "{}", second.1);
+    unsafe { jazmin_writer_free(first) };
+    same();
+    assert_eq!(folder.names(), ["kept.jzm"]);
+
+    // Rows to upsert with no key columns: refused at the end, and nothing is appended.
+    let writer = append_to(&path, None, null(), None).unwrap();
+    ok(rows_as(writer, c"upsert", &some_rows(5, 2)));
+    assert_eq!(finish(writer).unwrap_err().0, JAZMIN_VALIDATION);
+    let after = (JAZMIN_VALIDATION, "The writer failed earlier, and takes nothing more: free it".to_owned());
+    assert_eq!(rows_as(writer, c"insert", &some_rows(7, 1)), after);
+    assert_eq!(finish(writer).unwrap_err(), after);
+    assert_eq!(store(writer, r#"{"path": "a.txt"}"#, b"x", None), after);
+    same();
+    // It gave the lock back when it failed, before it was freed.
+    let next = append_to(&path, None, null(), None).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+
+    // What is refused at once, and leaves the append as it was.
+    assert_eq!(
+        rows_as(next, c"replace", &some_rows(7, 1)),
+        (JAZMIN_VALIDATION, "how is \"insert\" or \"upsert\"".to_owned())
+    );
+    let other = outcome(|error| unsafe { jazmin_writer_rows(next, c"jzk1-secret".as_ptr(), c"insert".as_ptr(), null(), 0, error) });
+    assert_eq!(
+        other,
+        (
+            JAZMIN_VALIDATION,
+            "An append is to one table: the one its options name, or the first".to_owned()
+        )
+    );
+    ok(outcome(|error| unsafe {
+        jazmin_writer_rows(next, c"".as_ptr(), c"insert".as_ptr(), null(), 0, error)
+    }));
+    // Arrow data that is damaged, or ends in the middle of a message, ends it.
+    assert_eq!(rows_as(next, c"insert", b"not an Arrow stream").0, JAZMIN_FORMAT);
+    assert_eq!(rows_as(next, c"insert", &some_rows(7, 1)), after);
+    unsafe { jazmin_writer_free(next) };
+    let cut = append_to(&path, None, null(), None).unwrap();
+    let stream = some_rows(7, 1);
+    ok(rows_as(cut, c"insert", &stream[..stream.len() - 20]));
+    assert_eq!(
+        finish(cut).unwrap_err(),
+        (JAZMIN_VALIDATION, "The Arrow data ends in the middle of a message".to_owned())
+    );
+    unsafe { jazmin_writer_free(cut) };
+    // A file that can't be stored is refused at the end, with the rows.
+    let writer = append_to(&path, None, null(), None).unwrap();
+    ok(rows_as(writer, c"insert", &some_rows(7, 1)));
+    ok(store(writer, r#"{"path": "../outside.txt"}"#, b"x", None));
+    assert_eq!(finish(writer).unwrap_err().0, JAZMIN_VALIDATION);
+    unsafe { jazmin_writer_free(writer) };
+    let missing = folder.file("not-there.bin");
+    let writer = append_to(&path, None, null(), None).unwrap();
+    ok(store(writer, r#"{"path": "b.bin"}"#, &[], Some(&missing)));
+    assert_eq!(finish(writer).unwrap_err().0, JAZMIN_IO);
+    unsafe { jazmin_writer_free(writer) };
+    same();
+    assert_eq!(folder.names(), ["kept.jzm"]);
+
+    // The options: what is wrong is said before the lock is asked for, and no message repeats a value.
+    let held = append_to(&path, None, null(), None).unwrap();
+    let refused = |options: &str, message: &str| {
+        let got = append_to(&path, None, null(), Some(options)).unwrap_err();
+        assert_eq!(got.0, JAZMIN_VALIDATION);
+        assert!(got.1.starts_with(message) && !got.1.contains("-secret"), "{}", got.1);
+    };
+    refused(
+        r#"{"password": "jzk1-secret"}"#,
+        "options_json has no option 'password': the options are table, delete, keyColumns,",
+    );
+    refused(r#"{"delete": "jzk1-secret"}"#, "options_json: delete is not a filter: a JSON object");
+    refused(r#"{"keyColumns": "id"}"#, "keyColumns is not a list of column names");
+    refused(r#"{"metadata": ["jzk1-secret"]}"#, "options_json: metadata is not a JSON object");
+    refused(r#"{"removeFiles": [1]}"#, "removeFiles is not a list of stored paths");
+    refused(r#"{"codec": "jzk1-secret"}"#, "options_json: codec is not \"deflate\" or \"none\"");
+    refused(r#"{"level": 11}"#, "options_json: level is not 0 (fastest) to 10 (smallest)");
+    refused(r#"{"chunkRows": 0}"#, "options_json: chunkRows is not a whole number from 1");
+    refused(r#"{"chunkBytes": -1}"#, "options_json: chunkBytes is not a whole number from 0");
+    refused(
+        r#"{"columns": [{"name": "extra", "type": "json", "index": ["sorted"]}]}"#,
+        "columns: an append gives no column an index or a mask",
+    );
+    refused(
+        r#"{"grants": [{"key": "jza1-secret"}]}"#,
+        "grants[0]: key is the name of a secret, and the secrets that were given have none of that name",
+    );
+    refused("not JSON", "options_json is not valid JSON");
+    unsafe { jazmin_writer_free(held) };
+    // What the file itself refuses: a table it has not, a column that can't be given fields.
+    assert_eq!(append_to(&path, None, null(), Some(r#"{"table": "other"}"#)).unwrap_err().0, JAZMIN_VALIDATION);
+    assert_eq!(
+        append_to(&path, None, null(), Some(r#"{"columns": [{"name": "id", "type": "int"}]}"#))
+            .unwrap_err()
+            .0,
+        JAZMIN_VALIDATION
+    );
+    assert_eq!(append_to(&folder.file("not-there.jzm"), None, null(), None).unwrap_err().0, JAZMIN_IO);
+    assert_eq!(
+        outcome(|error| unsafe { jazmin_append(null(), null(), null(), null(), null(), &mut null_mut(), error) }),
+        (JAZMIN_VALIDATION, "path is NULL".to_owned())
+    );
+    same();
+    assert_eq!(folder.names(), ["kept.jzm"]);
+}
+
+#[test]
+fn a_shared_file_is_appended_to_by_its_owner_who_may_grant_more() {
+    let folder = Folder::new("append-shared");
+    let path = folder.file("shared.jzm");
+    let owner = generated(c"key", None);
+    let [alice, bob] = [(); 2].map(|_| generated(c"accessKey", Some(&owner)));
+    let secrets = secrets_of(&[("alice", &alice), ("bob", &bob)]);
+    // Of the 100 rows after the first 20, 16 are of ZA.
+    let stream = some_rows(20, 100);
+    let options = format!(
+        r#"{{{}, "regroup": true, "access": {{"partitionBy": "country", "grants": [{{"key": "alice", "rows": ["ZA"]}}]}}}}"#,
+        &columns_for(&stream).to_str().unwrap()[1..columns_for(&stream).to_bytes().len() - 1]
+    );
+    let writer = create_with(&path, Some(&owner), secrets, &options).unwrap();
+    ok(rows(writer, None, &stream));
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    let count = |key: &CStr| {
+        opened(&path, key, None)
+            .map(|reader| {
+                let count = count_of(reader);
+                unsafe { jazmin_reader_free(reader) };
+                count
+            })
+            .map_err(|error| error.0)
+    };
+    assert_eq!((count(&owner), count(&alice), count(&bob)), (Ok(100), Ok(16), Err(JAZMIN_KEY)));
+
+    // An access key can't append, and neither can no key.
+    assert_eq!(append_to(&path, Some(&alice), null(), None).unwrap_err().0, JAZMIN_KEY);
+    assert_eq!(append_to(&path, None, null(), None).unwrap_err().0, JAZMIN_KEY);
+    // The owner adds 50 rows, and grants Bob the rows of NA: his key by its name, which must be among the secrets.
+    let grant = r#"{"grants": [{"key": "bob", "rows": ["NA"], "label": "Bob"}]}"#;
+    let no_such = "grants[0]: key is the name of a secret, and the secrets that were given have none of that name";
+    assert_eq!(
+        append_to(&path, Some(&owner), null(), Some(grant)).unwrap_err(),
+        (JAZMIN_VALIDATION, no_such.to_owned())
+    );
+    let writer = append_to(&path, Some(&owner), secrets, Some(grant)).unwrap();
+    unsafe { jazmin_secrets_free(secrets) };
+    ok(rows_as(writer, c"insert", &some_rows(120, 50)));
+    assert!(finish(writer).unwrap().contains(r#""rowCount":150,"inserted":50"#));
+    unsafe { jazmin_writer_free(writer) };
+    assert_eq!((count(&owner), count(&alice), count(&bob)), (Ok(150), Ok(24), Ok(30)));
+}

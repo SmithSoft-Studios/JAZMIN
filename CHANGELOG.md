@@ -29,6 +29,12 @@ its releases are under "Python package" headings.
   a password, of one table or several, with indexes, a sort order, metadata and links. Files shared with access keys,
   1,000,000 rows of three columns are written in 321 to 333 ms with 3.3 MB of memory. Not published: you build it from
   this repository ([how](rust/jazmin-c/README.md)).
+- **Files can be appended to from C** (TASKS L-1, issue #337; design step 2, first part): `jazmin_append` starts an
+  append, and the writer functions give it rows (`"insert"` or `"upsert"` by key columns) and stored files. Its
+  options delete rows by a filter, add to the metadata, take stored files out, give object columns new fields, and
+  in a shared file grant keys access. The file's lock is held from the start; nothing changes in the file until
+  `jazmin_writer_finish`. 100,000 rows are appended to a file of 1,000,000 in 89 to 107 ms. A new example,
+  [append.c](rust/jazmin-c/examples/append.c).
 - **Shared files can be written from C** (TASKS L-1, issue #337; the second part of the step above): `access` (a
   partition column, column groups, and grants with their partitions, column groups, file groups, expiry, unlock token
   and edit limit), masked columns and their `locks`, stored files (`jazmin_writer_file`, from memory or from a file on
