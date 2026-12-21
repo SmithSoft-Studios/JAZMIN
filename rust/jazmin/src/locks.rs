@@ -285,13 +285,17 @@ pub(crate) fn owner_directory(raw: &[u8]) -> Result<OwnerDirectory> {
 /// the file is written, keep it, and give it out (from your key service, spec 6.8.2) to whoever may open what the
 /// lock holds: a file written again with the same token is opened by the tokens already given out.
 pub fn generate_file_unlock_token() -> Result<String> {
-    let secret = Secret::new(crypto::random_bytes::<KEY_SIZE>()?);
+    Ok(file_unlock_token_text(&Secret::new(crypto::random_bytes::<KEY_SIZE>()?)))
+}
+
+/// The file unlock token that carries `secret`, as text. What [`parse_file_unlock_token`] reads.
+pub(crate) fn file_unlock_token_text(secret: &Secret) -> String {
     let mut raw = [0u8; KEY_SIZE + CHECKSUM_SIZE];
     raw[..KEY_SIZE].copy_from_slice(secret.bytes());
     raw[KEY_SIZE..].copy_from_slice(&crypto::sha256(&[secret.bytes()])[..CHECKSUM_SIZE]);
     let text = format!("{TOKEN_PREFIX}{}", keys::base64_text(&raw));
     raw.fill(0);
-    Ok(text)
+    text
 }
 
 /// The lock key `L` (spec 6.8.1): from the password's PBKDF2 output alone; `HKDF(S, salt, "JAZMIN/1/lock/" || id)`

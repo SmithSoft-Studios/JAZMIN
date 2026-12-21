@@ -7,6 +7,14 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### New
+- **Python: the owner's side of online keys and locks**, as in JavaScript and .NET. `jazmin.inspect(file)` gives what
+  a file says with no key (`file_id`, `version`, `encrypted`, `password_protected`, `access_controlled`,
+  `appended`). With the owner key: `list_unlock_tokens(file, owner_key)` (the token of every online key, with the
+  key's id, label and the time its grant ends), `issue_unlock_token(file, owner_key, access_key, now=None)` (one
+  token, by the key or its id; refused for an offline key, a key with no grant, and a grant whose time has passed),
+  `access_key_of(file, owner_key, key_id)`, and for online locks on stored files `list_file_unlock_tokens` and
+  `issue_file_unlock_token(file, owner_key, lock_id)`. `access_key_id(access_key)` gives a key's id. Rust: the same
+  names in `jazmin`, with `FileInfo`, `UnlockTokenInfo` and `FileUnlockTokenInfo`.
 - **Python: `jazmin.rotate_key` and `jazmin.rotate_owner_key`**, as `rotateKey` and `rotateOwnerKey` in JavaScript.
   `rotate_key(file, key=..., new_key=...)` (or `password=`, `new_password=`, `kdf_iterations=`) writes a file again
   under another key or a password: only the new one opens the result, and nothing of the file's earlier versions

@@ -3579,7 +3579,26 @@ fn rotate_key<'py>(
 fn rotate_owner_key<'py>(py: Python<'py>, file: PathBuf, key: String, new_key: Option<String>) -> PyResult<Bound<'py, PyDict>> {
     let rotated = py.detach(|| core::rotate_owner_key(&file, &key, new_key.as_deref())).map_err(raise)?;
     let python = Convert::new(py)?;
-    let moment = Column {
+    let access_keys = PyList::empty(py);
+    for access in &rotated.access_keys {
+        let one = PyDict::new(py);
+        one.set_item("previous", &access.previous)?;
+        one.set_item("key", &access.key)?;
+        one.set_item("label", access.label.as_deref())?;
+        one.set_item("online", access.online)?;
+        one.set_item("expires", moment_or_none(py, &python, access.expires)?)?;
+        one.set_item("unlock_token", access.unlock_token.as_deref())?;
+        access_keys.append(one)?;
+    }
+    let out = PyDict::new(py);
+    out.set_item("owner_key", &rotated.owner_key)?;
+    out.set_item("access_keys", access_keys)?;
+    Ok(out)
+}
+
+/// A moment (milliseconds since 1970) as a `datetime` in UTC, or None.
+fn moment_or_none<'py>(py: Python<'py>, python: &Convert, moment: Option<i64>) -> PyResult<Bound<'py, PyAny>> {
+    let column = Column {
         name: "expires".into(),
         column_type: Type::DateTime,
         nullable: true,
@@ -3588,24 +3607,98 @@ fn rotate_owner_key<'py>(py: Python<'py>, file: PathBuf, key: String, new_key: O
         item: None,
         fields: Vec::new(),
     };
-    let access_keys = PyList::empty(py);
-    for access in &rotated.access_keys {
-        let one = PyDict::new(py);
-        one.set_item("previous", &access.previous)?;
-        one.set_item("key", &access.key)?;
-        one.set_item("label", access.label.as_deref())?;
-        one.set_item("online", access.online)?;
-        match access.expires {
-            Some(expires) => one.set_item("expires", python.value(py, &moment, Value::DateTime(expires))?)?,
-            None => one.set_item("expires", py.None())?,
-        }
-        one.set_item("unlock_token", access.unlock_token.as_deref())?;
-        access_keys.append(one)?;
+    match moment {
+        Some(moment) => python.value(py, &column, Value::DateTime(moment)),
+        None => Ok(py.None().into_bound(py)),
     }
+}
+
+/// What a file says of itself with no key: `{'file_id', 'version', 'encrypted', 'password_protected',
+/// 'access_controlled', 'appended'}`. `file_id` is hexadecimal text: with an access key's id (`access_key_id`), it
+/// is what a program sends to a key service to ask for an unlock token.
+#[pyfunction]
+fn inspect<'py>(py: Python<'py>, file: PathBuf) -> PyResult<Bound<'py, PyDict>> {
+    let info = py.detach(|| core::inspect(&file)).map_err(raise)?;
     let out = PyDict::new(py);
-    out.set_item("owner_key", &rotated.owner_key)?;
-    out.set_item("access_keys", access_keys)?;
+    out.set_item("file_id", info.file_id)?;
+    out.set_item("version", info.version)?;
+    out.set_item("encrypted", info.encrypted)?;
+    out.set_item("password_protected", info.password_protected)?;
+    out.set_item("access_controlled", info.access_controlled)?;
+    out.set_item("appended", info.appended)?;
     Ok(out)
+}
+
+/// The id of an access key (`jza1-...`), as hexadecimal text: what names the key where the key itself is not given.
+#[pyfunction]
+fn access_key_id(access_key: &str) -> PyResult<String> {
+    core::access_key_id(access_key).map_err(raise)
+}
+
+/// The unlock tokens of a file's online keys, for a key service that stores them: a list of
+/// `{'key_id', 'label', 'expires', 'token'}`, in the file's order of grants. `owner_key` is the owner key. A token
+/// is the same after an update or an append, and new after `rotate_owner_key`.
+#[pyfunction]
+fn list_unlock_tokens<'py>(py: Python<'py>, file: PathBuf, owner_key: String) -> PyResult<Bound<'py, PyList>> {
+    let tokens = py.detach(|| core::list_unlock_tokens(&file, &owner_key)).map_err(raise)?;
+    let python = Convert::new(py)?;
+    let out = PyList::empty(py);
+    for token in &tokens {
+        let one = PyDict::new(py);
+        one.set_item("key_id", &token.key_id)?;
+        one.set_item("label", token.label.as_deref())?;
+        one.set_item("expires", moment_or_none(py, &python, token.expires)?)?;
+        one.set_item("token", &token.token)?;
+        out.append(one)?;
+    }
+    Ok(out)
+}
+
+/// What a key service calls before it hands a person their token: the unlock token (`jzu1-...`) of an online key,
+/// when the file grants the key and the grant's time has not passed at `now` (a datetime with a time zone; the
+/// clock when not given). `access_key` is the key or its id. A key with no grant here and an offline key raise
+/// JazminValidationError, a grant whose time has passed JazminAccessExpiredError.
+#[pyfunction]
+#[pyo3(signature = (file, owner_key, access_key, *, now=None))]
+fn issue_unlock_token(py: Python<'_>, file: PathBuf, owner_key: String, access_key: String, now: Option<Bound<'_, PyAny>>) -> PyResult<String> {
+    let now = match now {
+        Some(now) if !now.is_none() => Some(moment_of(&now, "now")?),
+        _ => None,
+    };
+    py.detach(|| core::issue_unlock_token(&file, &owner_key, &access_key, now)).map_err(raise)
+}
+
+/// The access key a shared file grants, found among its grants by the key's id (or by the key itself): for example
+/// to see whose grant sent a change file back. `owner_key` is the owner key.
+#[pyfunction]
+fn access_key_of(py: Python<'_>, file: PathBuf, owner_key: String, access_key: String) -> PyResult<String> {
+    py.detach(|| core::access_key_of(&file, &owner_key, &access_key)).map_err(raise)
+}
+
+/// The unlock tokens of the online locks on a file's stored files, for a key service that stores them: a list of
+/// `{'lock_id', 'kind', 'key_service', 'token'}`, by lock id; `kind` is 'online' or 'both'. `owner_key` is the owner
+/// key. A password lock has none.
+#[pyfunction]
+fn list_file_unlock_tokens<'py>(py: Python<'py>, file: PathBuf, owner_key: String) -> PyResult<Bound<'py, PyList>> {
+    let tokens = py.detach(|| core::list_file_unlock_tokens(&file, &owner_key)).map_err(raise)?;
+    let out = PyList::empty(py);
+    for token in &tokens {
+        let one = PyDict::new(py);
+        one.set_item("lock_id", &token.lock_id)?;
+        one.set_item("kind", token.kind.name())?;
+        one.set_item("key_service", token.key_service.as_deref())?;
+        one.set_item("token", &token.token)?;
+        out.append(one)?;
+    }
+    Ok(out)
+}
+
+/// The unlock token (`jzf1-...`) of one online lock, for `reader.unlock(lock, unlock_token=...)`: what a key service
+/// hands to a person who passed its checks. `owner_key` is the owner key. It is the same after an update or an
+/// append, and when the lock's password changes.
+#[pyfunction]
+fn issue_file_unlock_token(py: Python<'_>, file: PathBuf, owner_key: String, lock_id: String) -> PyResult<String> {
+    py.detach(|| core::issue_file_unlock_token(&file, &owner_key, &lock_id)).map_err(raise)
 }
 
 /// What `grant_access` and `revoke_access` give: what was done to the file's first table, as `update` says it.
@@ -4466,6 +4559,13 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(revoke_access, m)?)?;
     m.add_function(wrap_pyfunction!(rotate_key, m)?)?;
     m.add_function(wrap_pyfunction!(rotate_owner_key, m)?)?;
+    m.add_function(wrap_pyfunction!(inspect, m)?)?;
+    m.add_function(wrap_pyfunction!(access_key_id, m)?)?;
+    m.add_function(wrap_pyfunction!(list_unlock_tokens, m)?)?;
+    m.add_function(wrap_pyfunction!(issue_unlock_token, m)?)?;
+    m.add_function(wrap_pyfunction!(access_key_of, m)?)?;
+    m.add_function(wrap_pyfunction!(list_file_unlock_tokens, m)?)?;
+    m.add_function(wrap_pyfunction!(issue_file_unlock_token, m)?)?;
     m.add_function(wrap_pyfunction!(append, m)?)?;
     m.add_function(wrap_pyfunction!(write_changes, m)?)?;
     m.add_function(wrap_pyfunction!(apply_changes, m)?)?;

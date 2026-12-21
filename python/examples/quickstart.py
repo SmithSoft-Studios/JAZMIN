@@ -436,6 +436,17 @@ with tempfile.TemporaryDirectory() as folder:
     hers = rotated["access_keys"][0]
     with jazmin.open(team, key=hers["key"]) as reader:
         print("   rotate_owner_key:", hers["label"], "has a new key and reads", reader.row_count, "row; the old keys open nothing")
+
+    print("25. A key service: what a file says with no key, and the unlock token of an online key")
+    online = Path(folder) / "online.jzm"
+    sipho = jazmin.generate_access_key(owner)
+    jazmin.write(online, [{"name": "id", "type": "int"}], [{"id": 1}, {"id": 2}], key=owner,
+                 access={"grants": [{"key": sipho, "label": "Sipho", "unlock_token": jazmin.generate_unlock_token()}]})
+    said = jazmin.inspect(online)
+    print("   inspect:", "file", said["file_id"][:8] + "...", "shared" if said["access_controlled"] else "not shared")
+    token = jazmin.issue_unlock_token(online, owner, jazmin.access_key_id(sipho))
+    with jazmin.open(online, key=sipho, unlock_token=token) as reader:
+        print("   issue_unlock_token: with it", jazmin.list_unlock_tokens(online, owner)[0]["label"], "reads", reader.row_count, "rows")
     print("26. A masked column as one column, as viewers show it (rows and CSV)")
     with jazmin.open(Path(folder) / "locked.jzm", key=thandi) as hers:
         print("   as stored:", hers.rows().columns)
