@@ -69,10 +69,10 @@ class LibraryTest {
 
     @Test
     void anotherLibraryIsRefusedByName() throws Exception {
-        // Any library of the system that is not JAZMIN's: the C library on Linux. Where none is known, nothing is checked.
-        for (String other : List.of("/lib/x86_64-linux-gnu/libc.so.6", "/lib/aarch64-linux-gnu/libc.so.6", "/usr/lib/libSystem.B.dylib",
-                "C:\\Windows\\System32\\kernel32.dll")) {
-            if (Files.exists(Path.of(other)) || other.endsWith(".dylib") && System.getProperty("os.name").toLowerCase().contains("mac")) {
+        // Any library of the system that is not JAZMIN's: the C library on Linux, kernel32 on Windows. Where none is
+        // known nothing is checked: macOS keeps its own libraries where Java does not open them as files.
+        for (String other : List.of("/lib/x86_64-linux-gnu/libc.so.6", "/lib/aarch64-linux-gnu/libc.so.6", "C:\\Windows\\System32\\kernel32.dll")) {
+            if (Files.exists(Path.of(other))) {
                 String said = asked(other);
                 assertEquals("refused: " + other + " is not the JAZMIN C library: it has no jazmin_abi_version", said);
                 return;
