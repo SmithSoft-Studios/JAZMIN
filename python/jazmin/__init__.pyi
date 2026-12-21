@@ -106,10 +106,31 @@ class Reader:
     @property
     def closed(self) -> bool: ...
     def table(self, name: Optional[str] = None) -> "Reader": ...
-    def rows(self, *, select: Optional[Sequence[str]] = None, offset: int = 0, limit: Optional[int] = None, reverse: bool = False) -> Rows: ...
-    def find(
-        self, filter: Optional[_Filter] = None, *, select: Optional[Sequence[str]] = None, offset: int = 0, limit: Optional[int] = None, reverse: bool = False
+    def rows(
+        self,
+        *,
+        select: Optional[Sequence[str]] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+        reverse: bool = False,
+        masked: str = "raw",
+        reveal_masked: Union[bool, Sequence[str], None] = None,
     ) -> Rows: ...
+    def find(
+        self,
+        filter: Optional[_Filter] = None,
+        *,
+        select: Optional[Sequence[str]] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+        reverse: bool = False,
+        masked: str = "raw",
+        reveal_masked: Union[bool, Sequence[str], None] = None,
+    ) -> Rows: ...
+    def masked_view(self, select: Optional[Sequence[str]] = None, reveal: Union[bool, Sequence[str], None] = None) -> Optional[dict[str, Any]]:
+        """The table with each masked column as one column, as viewers show it: `{'columns': [...], 'select': [...]}`,
+        or None when the key was granted none of the table's masked columns. `find` and `rows` give its rows with
+        `masked='merge'`."""
     def count(self, filter: Optional[_Filter] = None) -> int: ...
     def get(self, row: int) -> _Row: ...
     def verify(self) -> dict[str, Any]: ...
@@ -127,6 +148,8 @@ class Reader:
         reverse: bool = False,
         delimiter: str = ",",
         newline: str = "\r\n",
+        masked: str = "merge",
+        reveal_masked: Union[bool, Sequence[str], None] = None,
     ) -> str: ...
     @overload
     def to_csv(
@@ -140,6 +163,8 @@ class Reader:
         reverse: bool = False,
         delimiter: str = ",",
         newline: str = "\r\n",
+        masked: str = "merge",
+        reveal_masked: Union[bool, Sequence[str], None] = None,
     ) -> int: ...
     @property
     def shapes(self) -> list[dict[str, Any]]: ...

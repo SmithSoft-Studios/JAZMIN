@@ -62,7 +62,15 @@ fn file_of(csv: &[u8], delimiter: char, infer_types: bool, given: Option<Vec<Col
 
 fn written(reader: &Reader, table: Option<&str>, query: &Query, delimiter: &str, newline: &str) -> (String, u64) {
     let mut out = Vec::new();
-    let rows = write_csv(&reader.table(table).unwrap(), query, delimiter, newline, &mut out).unwrap();
+    let rows = write_csv(
+        &reader.table(table).unwrap(),
+        query,
+        delimiter,
+        newline,
+        Some(&jazmin::RevealMasked::All),
+        &mut out,
+    )
+    .unwrap();
     (String::from_utf8(out).unwrap(), rows)
 }
 
@@ -298,7 +306,7 @@ fn csv_that_does_not_fit_its_columns_is_refused_by_line_and_column() {
         );
     }
     let reader = Reader::open_path(spec("fixtures/js-plain.jzm")).unwrap();
-    let empty = write_csv(&reader.table(None).unwrap(), &Query::default(), "", "\n", &mut Vec::new());
+    let empty = write_csv(&reader.table(None).unwrap(), &Query::default(), "", "\n", None, &mut Vec::new());
     assert_eq!(empty.unwrap_err().to_string(), "The CSV delimiter is empty");
 }
 

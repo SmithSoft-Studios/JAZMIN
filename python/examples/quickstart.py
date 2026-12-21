@@ -436,3 +436,8 @@ with tempfile.TemporaryDirectory() as folder:
     hers = rotated["access_keys"][0]
     with jazmin.open(team, key=hers["key"]) as reader:
         print("   rotate_owner_key:", hers["label"], "has a new key and reads", reader.row_count, "row; the old keys open nothing")
+    print("26. A masked column as one column, as viewers show it (rows and CSV)")
+    with jazmin.open(Path(folder) / "locked.jzm", key=thandi) as hers:
+        print("   as stored:", hers.rows().columns)
+        print("   merged:   ", hers.rows(masked="merge").columns, "->", next(iter(hers.find(masked="merge")))["paid"])
+        print("   to_csv writes it merged:", hers.to_csv(limit=1, newline=" | ").strip(" |"))

@@ -6,7 +6,7 @@
   "required": ["level", "about", "cases"],
   "additionalProperties": false,
   "properties": {
-    "level": { "enum": ["plain", "query", "encrypted", "shared", "files", "signed", "write", "sequences"] },
+    "level": { "enum": ["plain", "query", "encrypted", "shared", "files", "signed", "merged", "write", "sequences"] },
     "about": { "type": "string", "minLength": 1 },
     "cases": { "type": "array", "minItems": 1, "items": { "anyOf": [{ "$ref": "#/$defs/case" }, { "$ref": "#/$defs/writeCase" }, { "$ref": "#/$defs/sequenceCase" }] } }
   },
@@ -52,7 +52,7 @@
           "required": ["op"],
           "additionalProperties": false,
           "properties": {
-            "op": { "enum": ["open", "describe", "rows", "find", "count", "get", "verify", "read-all", "files", "read-file", "read-file-range", "locks", "masked", "package", "actions", "shapes", "shape", "verify-publisher", "send"] },
+            "op": { "enum": ["open", "describe", "rows", "find", "count", "get", "verify", "read-all", "files", "read-file", "read-file-range", "locks", "masked", "merged", "package", "actions", "shapes", "shape", "verify-publisher", "send"] },
             "update": { "$ref": "#/$defs/changedRows" },
             "add": { "$ref": "#/$defs/changedRows" },
             "delete": { "$ref": "#/$defs/changedRows" },
@@ -61,6 +61,7 @@
             "offset": { "type": "integer", "minimum": 0 },
             "limit": { "type": "integer", "minimum": 0 },
             "reverse": { "type": "boolean" },
+            "reveal": { "anyOf": [{ "type": "boolean" }, { "type": "array", "items": { "type": "string" } }] },
             "row": { "type": "integer" },
             "path": { "type": "string" },
             "start": { "type": "integer", "minimum": 0 },
@@ -108,6 +109,18 @@
               "properties": { "size": { "type": "integer", "minimum": 0 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
             },
             "bytes": { "type": "string" },
+            "merged": {
+              "type": "object",
+              "required": ["columns", "rows"],
+              "additionalProperties": false,
+              "properties": {
+                "columns": {
+                  "type": "array",
+                  "items": { "type": "object", "required": ["name", "type"], "additionalProperties": false, "properties": { "name": { "type": "string" }, "type": { "type": "string" } } }
+                },
+                "rows": { "type": "array", "items": { "type": "object" } }
+              }
+            },
             "masked": {
               "type": "array",
               "items": {
