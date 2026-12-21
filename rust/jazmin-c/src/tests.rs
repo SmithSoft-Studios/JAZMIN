@@ -1825,7 +1825,7 @@ fn an_update_holds_the_files_lock_and_one_that_is_given_up_or_fails_leaves_the_f
     same();
     for (options, message) in [
         (r#"{"tables": {"no such table": {"delete": {}}}}"#, "The file has no table 'no such table'"),
-        (r#"{"removeTables": ["no such table"]}"#, "remove_tables: the file has no table 'no such table'"),
+        (r#"{"removeTables": ["no such table"]}"#, "removeTables: the file has no table 'no such table'"),
         (
             r#"{"tables": {"": {"delete": {"no such column": 1}}}}"#,
             "Invalid filter: unknown column 'no such column'",
@@ -2190,4 +2190,45 @@ fn how_a_version_is_written_is_read_from_its_four_options() {
     let deflate = Json::parse("\"deflate\"").unwrap();
     crate::appending::written("options_json", "codec", &deflate, (&mut codec, &mut level, &mut chunk_rows, &mut chunk_bytes)).unwrap();
     assert!(matches!(codec, Some(jazmin::Codec::Deflate)));
+}
+
+/// When a file says it was written: "created" and "writtenAt" of `jazmin_describe`.
+fn times_of(path: &CStr) -> (String, String) {
+    let mut reader = null_mut();
+    ok(outcome(|error| unsafe {
+        jazmin_open_path(path.as_ptr(), null(), null(), null(), null(), &mut reader, error)
+    }));
+    let file = Json::parse(&describe_text(reader, c"file").unwrap()).unwrap();
+    unsafe { jazmin_reader_free(reader) };
+    assert!(file.get("modified").is_none(), "an append's time is in writtenAt, as in the other libraries");
+    let time = |name: &str| file.get(name).and_then(Json::as_str).unwrap().to_owned();
+    (time("created"), time("writtenAt"))
+}
+
+#[test]
+fn a_file_says_when_it_was_last_written_also_after_an_update() {
+    let folder = Folder::new("written-at");
+    let path = folder.file("a.jzm");
+    plain_file(&path, 5);
+    let (created, written) = times_of(&path);
+    assert!(created.as_str() > "2026", "{created}");
+    assert_eq!(written, created, "with no append, when it was created");
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let writer = append_to(&path, None, null(), None).unwrap();
+    ok(rows_as(writer, c"insert", &some_rows(5, 2)));
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    let (still, appended) = times_of(&path);
+    assert_eq!(still, created, "an append leaves the time the file was created");
+    assert!(appended > created, "{appended} {created}");
+
+    // An update writes the file again: it was created then, and never appended to.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let writer = update_of(&path, None, null(), Some(r#"{"tables": {"": {"delete": {"id": 1}}}}"#)).unwrap();
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    let (again, updated) = times_of(&path);
+    assert_eq!(updated, again);
+    assert!(again > appended, "{again} {appended}");
 }

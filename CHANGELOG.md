@@ -36,7 +36,10 @@ its releases are under "Python package" headings.
   locks. The writer functions give it rows (for any table, and for the tables it adds) and stored files. The file's
   lock is held from the start, and the file is as it was until `jazmin_writer_finish`. A file of 1,000,000 rows is
   updated in 403 to 413 ms. A new example, [update.c](rust/jazmin-c/examples/update.c). The core has
-  `jazmin::datetime_from_text`, the filters' reading of a date and time, for bindings.
+  `jazmin::datetime_from_text`, the filters' reading of a date and time, for bindings. A message that refuses an
+  option names it as C gives it (`removeTables`, not the core's `remove_tables`), and `jazmin_describe` gives
+  `writtenAt` (the last append, or when the file was written) as the other libraries do, in place of `modified`,
+  which was 1970 for a file never appended to.
 - **Files can be appended to from C** (TASKS L-1, issue #337; design step 2, first part): `jazmin_append` starts an
   append, and the writer functions give it rows (`"insert"` or `"upsert"` by key columns) and stored files. Its
   options delete rows by a filter, add to the metadata, take stored files out, give object columns new fields, and
