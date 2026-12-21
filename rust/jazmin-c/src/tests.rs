@@ -2557,4 +2557,18 @@ fn a_shared_files_change_file_is_sealed_for_its_owner_who_learns_the_sender_and_
         )
     );
     assert_eq!(folder.names(), ["staff.jzm"]);
+
+    // Bob asks for two changes that the document allows; then the owner lets only the score change. The change that
+    // is no longer allowed is refused, with the reason, and the one to the score is applied.
+    let change = made(&bob, r#"{"update": [{"id": 3, "active": false}, {"id": 4, "score": 2.5}]}"#).unwrap();
+    let narrowed = r#"{"package": {"edit": {"key": ["id"], "columns": ["score"]}}}"#;
+    let writer = update_of(&path, Some(&owner), null(), Some(narrowed)).unwrap();
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    assert_eq!(
+        apply(&path, &change, Some(&owner), None, None).unwrap(),
+        format!(
+            r#"{{"sender":"{sender}","fileChanged":true,"updated":1,"added":0,"deleted":0,"conflicts":[],"refused":[{{"op":"update","key":{{"id":3}},"reason":"column 'active' can't be changed by this sender"}}]}}"#
+        )
+    );
 }
