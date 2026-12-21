@@ -14,6 +14,12 @@ its releases are under "Python package" headings.
   also check the files the others are left with. The faults fixed below in limits per key did not show in a file
   written once: this level finds them, and was run against the libraries as they were before the fix to prove it.
   See [spec/conformance](spec/conformance/README.md), "Sequences". No change to the libraries or the format.
+- **The `sequences` level applies change files** (TASKS H-66): 26 more cases. A key makes a change file, the owner
+  applies it, and the case says how many rows were updated, added and deleted, how many changes were held and how
+  many refused, and what the file holds afterwards. Many apply the change file only after the owner changed the
+  file, the settings or the sender's grant (revoked, granted another partition, given a limit), since a change file
+  is judged by the file as it is when it is applied. Five cases cover a row with no partition value (H-51, fixed
+  below). All four implementations give the same answers. No change to the libraries or the format.
 - **JAZMIN files can be read from C** (TASKS L-1, issue #337): a C header,
   [rust/jazmin-c/include/jazmin.h](rust/jazmin-c/include/jazmin.h), on the Rust core, for languages that can call a C
   library. Rows come as an Arrow stream, a piece at a time; queries, options and descriptions are JSON text. It reads
@@ -21,6 +27,22 @@ its releases are under "Python package" headings.
   ([how](rust/jazmin-c/README.md)). 200,000 rows of nine columns read in 121 to 130 ms with at most 7.7 MB of memory.
 
 ### Fixes
+- **Python: a new file is on storage before it is reported written** (TASKS H-67). `jazmin.write` and
+  `Writer.finish()` closed a new file without flushing it, so after a power failure a file that was reported written
+  could be short or empty. The JavaScript and .NET libraries have always flushed. Now Python does too, once, when
+  the file is finished. It costs a few milliseconds a file: measured in Docker on one machine, the median for a file
+  of 10 rows went from 0.08 ms to 6.7 ms (200 runs), for 10,000 rows from 2.6 ms to 9.9 ms (30 runs), and for 1,000,000
+  rows from 334 ms to 343 ms (5 runs). Appends and updates flushed already. Spec 11 now says a writer of a new file
+  should do this. The Rust core's `Writer` writes to any output and leaves the flush to its caller, as before.
+- **An added row whose key names its partition, when a change file is applied** (JavaScript, .NET, the Rust core
+  and Python; TASKS H-68). When the partition column of a shared file is one of the columns that identify a row
+  (`edit.key`), the libraries treated an added row as one that names no partition. A key granted one partition
+  could then add a row whose key names another partition: the row was stored in the key's own partition, under a
+  key the file might hold already, so the file could end with two rows of one key. And a key granted every
+  partition had such rows refused ("an added row must name its partition"). Now the partition is taken from the
+  key: the row is added when that partition is granted, and refused when it is not. No key could read or change
+  rows outside its grant by this. Spec 7.9 says it now; of five new cases in the conformance suite's `sequences`
+  level, three failed before the fix. No change to the format.
 - **A row with no partition value, when a change file is applied** (JavaScript and .NET, TASKS H-51). In a shared
   file, a row whose partition column is null is in the partition named by the empty text (spec 7.6.2). When they
   applied a change file, the JavaScript library named it `null` and .NET by another name. So a key granted that

@@ -2702,11 +2702,11 @@ impl Writer {
                 }
             }
         };
-        // Other Python threads run while the last chunk is compressed and the file is written out.
+        // Other Python threads run while the last chunk is compressed and the file is written out. The file is on
+        // storage before it is reported written (spec 11): a power failure after that leaves it whole.
         let finished = py.detach(|| {
-            writer
-                .finish()
-                .and_then(|out| out.into_inner().map(drop).map_err(|error| core::Error::Io(error.into_error())))
+            let out = writer.finish()?.into_inner().map_err(|error| core::Error::Io(error.into_error()))?;
+            out.file.sync_all().map_err(core::Error::Io)
         });
         if let Err(error) = finished {
             *self.state.lock().unwrap_or_else(PoisonError::into_inner) = Writing::Aborted;

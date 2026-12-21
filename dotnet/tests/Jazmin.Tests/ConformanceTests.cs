@@ -309,9 +309,7 @@ public sealed class ConformanceTests
             case "send":
             {
                 // A change file made with this key (spec 7.9): {} when the key may send these changes, else the refusal.
-                IReadOnlyList<IReadOnlyDictionary<string, object?>> Changed(string name) => action[name]?.AsArray().Select(row =>
-                    (IReadOnlyDictionary<string, object?>)row!.AsObject().ToDictionary(m => m.Key, m => Native(columns.First(c => c.Name == m.Key), m.Value))).ToList() ?? [];
-                JazminFile.WriteChanges(reader, new JazminChanges { Update = Changed("update"), Add = Changed("add"), Delete = Changed("delete") });
+                ChangeFile(reader, action);
                 return new JsonObject();
             }
             case "read-all":
@@ -528,7 +526,7 @@ public sealed class ConformanceTests
         // The sequences level is written the same way, and then changed step by step (README, "Sequences").
         var cases = CaseFileNames().Where(f => f.StartsWith("write/", StringComparison.Ordinal) || f.StartsWith("sequences/", StringComparison.Ordinal))
             .SelectMany(f => Load(f)["cases"]!.AsArray().Select(c => c!.AsObject())).ToList();
-        Assert.True(cases.Count >= 37, $"{cases.Count} cases");
+        Assert.True(cases.Count >= 68, $"{cases.Count} cases");
         try
         {
             foreach (var testCase in cases)
@@ -629,6 +627,31 @@ public sealed class ConformanceTests
         return (table, rows);
     }
 
+    /// <summary>The change file that the reader's key makes of the rows <paramref name="given"/> updates, adds and deletes (spec 7.9).</summary>
+    private static byte[] ChangeFile(JazminReader reader, JsonNode given)
+    {
+        IReadOnlyList<IReadOnlyDictionary<string, object?>> Changed(string name) => given[name]?.AsArray().Select(row =>
+            (IReadOnlyDictionary<string, object?>)row!.AsObject().ToDictionary(m => m.Key, m => Native(reader.Columns.First(c => c.Name == m.Key), m.Value))).ToList() ?? [];
+        return JazminFile.WriteChanges(reader, new JazminChanges { Update = Changed("update"), Add = Changed("add"), Delete = Changed("delete") });
+    }
+
+    /// <summary>What an apply step gave, in the form of its expect: the counts, or the kind of error.</summary>
+    private static JsonObject Applied(string path, byte[] change, JazminKey? key, bool overwrite)
+    {
+        try
+        {
+            var done = JazminFile.ApplyChanges(path, change, new JazminApplyChangesOptions { Key = key, Overwrite = overwrite });
+            return new JsonObject
+            {
+                ["updated"] = done.Updated, ["added"] = done.Added, ["deleted"] = done.Deleted, ["conflicts"] = done.Conflicts.Count, ["refused"] = done.Refused.Count,
+            };
+        }
+        catch (JazminException error)
+        {
+            return new JsonObject { ["error"] = ErrorKind(error) };
+        }
+    }
+
     /// <summary>Writes a write case to <paramref name="path"/>: null when it was written, else the kind of error that refused it.</summary>
     private static string? WriteCase(JsonObject given, string path, JsonArray? steps = null)
     {
@@ -685,9 +708,24 @@ public sealed class ConformanceTests
                 writer.Finish();
             }
             // The steps of a sequences case, one after another, each by the file's owner.
+            var changeFiles = new Dictionary<string, byte[]>();
             foreach (var step in steps ?? [])
             {
                 var (kind, s) = step!.AsObject().Single();
+                if (kind == "change")
+                {
+                    // A change file made with a key, from the file as it is now. It is kept until a later step applies it.
+                    using var reader = JazminReader.Open(path, OpenOptions(s));
+                    changeFiles[(string)s!["id"]!] = ChangeFile(reader, s);
+                    continue;
+                }
+                if (kind == "apply")
+                {
+                    // The owner applies one: what was done, or the refusal, is the step's expect, and the steps go on.
+                    var got = Applied(path, changeFiles[(string)s!["change"]!], key, (bool?)s["overwrite"] ?? false);
+                    if (!JsonNode.DeepEquals(got, s["expect"])) throw new Xunit.Sdk.XunitException($"applying {s["change"]} gave {got.ToJsonString()}, not {s["expect"]!.ToJsonString()}");
+                    continue;
+                }
                 var columns = tables[0].Table.Columns;
                 var insert = s!["insert"]?.AsArray().Select(row => (IReadOnlyDictionary<string, object?>)columns.Where(c => row!.AsObject().ContainsKey(c.Name))
                     .ToDictionary(c => c.Name, c => Native(c, row![c.Name]))).ToList() ?? [];
