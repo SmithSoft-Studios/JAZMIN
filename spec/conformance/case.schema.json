@@ -6,7 +6,7 @@
   "required": ["level", "about", "cases"],
   "additionalProperties": false,
   "properties": {
-    "level": { "enum": ["plain", "query", "encrypted", "shared", "files", "signed", "write", "sequences"] },
+    "level": { "enum": ["plain", "query", "encrypted", "shared", "files", "signed", "merged", "write", "sequences"] },
     "about": { "type": "string", "minLength": 1 },
     "cases": { "type": "array", "minItems": 1, "items": { "anyOf": [{ "$ref": "#/$defs/case" }, { "$ref": "#/$defs/writeCase" }, { "$ref": "#/$defs/sequenceCase" }] } }
   },

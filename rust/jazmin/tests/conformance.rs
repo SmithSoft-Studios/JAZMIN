@@ -11,7 +11,7 @@ use jazmin::{
 };
 
 /// The levels of the suite this library passes. `the_levels_this_library_passes` fails if any of their cases fails.
-const LEVELS: [&str; 6] = ["plain", "query", "encrypted", "shared", "files", "signed"];
+const LEVELS: [&str; 7] = ["plain", "query", "encrypted", "shared", "files", "signed", "merged"];
 
 fn spec() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec")

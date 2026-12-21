@@ -21,7 +21,7 @@ import jazmin
 SPEC = Path(__file__).resolve().parents[2] / "spec"
 
 # The levels of the suite this package passes.
-LEVELS = ["plain", "query", "encrypted", "shared", "files", "signed"]
+LEVELS = ["plain", "query", "encrypted", "shared", "files", "signed", "merged"]
 # The levels it does not pass yet.
 NOT_YET = []
 

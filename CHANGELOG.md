@@ -16,7 +16,7 @@ its releases are under "Python package" headings.
   view's columns. **`reader.to_csv` now writes masked columns this way** (it was not yet in a release), as
   JavaScript's `toCSV` does; `masked="raw"` writes the columns as stored. Rust: `Table::masked_view`,
   `MaskedView`, `RevealMasked`, and `write_csv` takes which columns to reveal. The conformance suite has a new
-  operation, `merged`, with 16 cases that all four pass. The spec (7.6.8) now gives the rule in full.
+  level, `merged`, with 16 cases that all four pass (the C interface, which gives rows as Arrow, does not claim it). The spec (7.6.8) now gives the rule in full.
 - **Python: `jazmin.grant_access` and `jazmin.revoke_access`**, as `grantAccess` and `revokeAccess` in JavaScript.
   `grant_access(file, owner_key, access_key, rows=..., columns=..., label=..., edit=...)` gives a key access to a
   shared file, or changes what it has, and keeps what it is not given: the key's rows, column groups, label, the

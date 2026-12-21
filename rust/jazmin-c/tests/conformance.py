@@ -698,7 +698,9 @@ def sequences_as_written():
 
 def main():
     known = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
-    assert known == sorted([*LEVELS, "write", "sequences"]), f"a level this does not know: {known}"
+    # Not claimed: "merged" (a masked column as one column). This interface gives rows as Arrow, with masked columns
+    # as they are stored.
+    assert known == sorted([*LEVELS, "write", "sequences", "merged"]), f"a level this does not know: {known}"
     failures = 0
     for level in [] if sys.argv[2:] == ["write"] else LEVELS:
         cases = [case for path in sorted((SPEC / "conformance" / "cases" / level).glob("*.json")) for case in read_json(path)["cases"]]
