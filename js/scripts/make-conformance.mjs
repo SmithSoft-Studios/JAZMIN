@@ -541,6 +541,41 @@ group('shared', 'masks', 'Masked columns (spec 7.6.8): a key granted one is told
   add('verify', ['7.6.8', '7.6.5'], files, { op: 'verify' }, { open: { key: KEY } });
 });
 
+// ---- merged: a masked column as one column ----
+
+group('merged', 'masks', 'Each masked column as one column, as viewers show it and exports give it (spec 7.6.8, "As one column"), in the '
+  + 'files of the shared level\'s masks group: "score" is behind a password and shows nothing, "name" is behind an unlock '
+  + 'token, masked in the rows with an id of 100 or more and shows its first character and its last two, "joined" is '
+  + 'behind both. Bob was granted two of them, Sally all three, Erin none. A level of its own: an implementation that '
+  + 'reads masked columns only as they are stored does not claim it.', (add) => {
+  const files = [...both('masks-access'), 'rust-masks-access.jzm'];
+  const JS = 'js-masks-access.jzm';
+  const SAME_TOKENS = [JS, 'rust-masks-access.jzm'];
+  const LOCK_TOKEN = (lock) => ({ $ref: `conformance/unlock-tokens.json#/${JS}/lock-${lock}` });
+  const ERIN = { $ref: 'fixtures/keys.json#/erin' };
+  const scores = { lock: 'scores', password: 'see-scores' };
+  const names = { lock: 'names', unlockToken: LOCK_TOKEN('names') };
+  const dates = { lock: 'dates', password: 'see-dates', unlockToken: LOCK_TOKEN('dates') };
+  // Each masked column as one column: a row's value from the unmasked column, else the column once unlocked and
+  // revealed, else what it shows.
+  const merged = (more = {}) => ({ op: 'merged', filter: { id: { in: [5, 50, 155, 152, 177] } }, ...more });
+  for (const [who, key] of [['owner', KEY], ['bob', BOB], ['sally', SALLY], ['erin', ERIN]]) {
+    add(`${who}-merged`, ['7.6.8'], files, merged(), { open: { key } });
+  }
+  add('owner-merged-not-revealed', ['7.6.8'], files, merged({ reveal: false }), { open: { key: KEY } });
+  add('password-merged', ['7.6.8'], files, merged(), { open: { key: BOB, unlock: [scores] } });
+  add('password-merged-not-revealed', ['7.6.8'], files, merged({ reveal: false }), { open: { key: BOB, unlock: [scores] } });
+  add('password-merged-an-empty-value-is-empty', ['7.6.8'], files, { op: 'merged', filter: { score: null }, limit: 3, reveal: false }, { open: { key: SALLY, unlock: [scores] } });
+  add('token-merged', ['7.6.8'], SAME_TOKENS, merged(), { open: { key: BOB, unlock: [names] } });
+  add('token-merged-not-revealed', ['7.6.8'], SAME_TOKENS, merged({ reveal: false }), { open: { key: BOB, unlock: [names] } });
+  add('every-lock-opened-merged', ['7.6.8'], SAME_TOKENS, merged(), { open: { key: SALLY, unlock: [dates, scores, names] } });
+  add('every-lock-opened-merged-some-revealed', ['7.6.8'], SAME_TOKENS, merged({ reveal: ['score', 'joined'] }), { open: { key: SALLY, unlock: [dates, scores, names] } });
+  add('merged-select', ['7.6.8', '9.4'], files, { op: 'merged', select: ['id', 'name'], reverse: true, offset: 1, limit: 4 }, { open: { key: BOB } });
+  add('merged-select-without-a-masked-column', ['7.6.8', '9.4'], files, { op: 'merged', select: ['id', 'country'], limit: 2 }, { open: { key: BOB } });
+  add('merged-select-unlocked', ['7.6.8', '9.4'], files, merged({ select: ['id', 'score'] }), { open: { key: BOB, unlock: [scores] } });
+  add('a-table-with-no-masked-column', ['7.6.8'], both('plain'), { op: 'merged', select: ['id', 'name'], offset: 3, limit: 2 });
+});
+
 group('shared', 'online', 'An online key (spec 7.7): Carol\'s key opens its slot only with the unlock token of that file, which the '
   + 'owner\'s key service gives out. The tokens are in spec/conformance/unlock-tokens.json, for the fixtures the JavaScript '
   + 'library and the Rust core wrote: a file has its own, so each case here reads one file. With its token the key reads every row, without '

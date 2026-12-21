@@ -105,6 +105,8 @@ viewer.
 - **Python (a key service):** step 25 of the same quickstart: `jazmin.inspect`, `access_key_id`,
   `issue_unlock_token` and `list_unlock_tokens`.
 - **Python (new keys):** step 24 of the same quickstart: `jazmin.rotate_key` and `jazmin.rotate_owner_key`.
+- **Python (a masked column as one column):** step 26 of the same quickstart: `rows(masked="merge")`,
+  `find(masked="merge")` and `to_csv`.
 - **Python (granting and revoking):** step 23 of the same quickstart: a key given more rows with
   `jazmin.grant_access`, keeping the rest of its grant, and its access taken away with `jazmin.revoke_access`.
 - **Python (compacting, progress):** step 22 of the same quickstart: a file written with `progress=`, grown by

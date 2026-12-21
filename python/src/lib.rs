@@ -18,8 +18,8 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, 
 use ::jazmin as core;
 use core::{
     Access, AccessState, AddFile, Codec, Column, ColumnGroup, Cursor, EditLimit, EditSettings, FileContent, FileLock, Grant, Granted, Index, Json, Mask,
-    MaskSettings, MaskShow, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reveal, SaveShape, ShapeOptions, StoreFile, Table, Type, Value,
-    WriteOptions, WriteTable,
+    MaskSettings, MaskShow, MaskedView, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reveal, RevealMasked, SaveShape, ShapeOptions,
+    StoreFile, Table, Type, Value, WriteOptions, WriteTable,
 };
 
 pyo3::create_exception!(
@@ -363,6 +363,8 @@ struct Rows {
     /// is a column of the tables taken after, not of these rows.
     table: Arc<Table>,
     cursor: Cursor,
+    /// Each masked column as one column, when that was asked for and the table has any.
+    view: Option<MaskedView>,
     columns: Vec<Column>,
     names: Vec<Py<PyString>>,
     python: Convert,
@@ -370,12 +372,45 @@ struct Rows {
     ready: std::vec::IntoIter<Vec<Value>>,
 }
 
+/// How masked columns are given: `masked` is 'merge' (each as one column, as viewers show it) or 'raw' (as the file
+/// stores them, `None` here), and `reveal` says which unlocked ones give their values: True (all), False (none: what
+/// they show) or the names of some.
+fn reveal_of(masked: &str, reveal: Option<&Bound<'_, PyAny>>) -> PyResult<Option<RevealMasked>> {
+    let all = || PyTypeError::new_err("reveal_masked is True, False or a list of column names");
+    match masked {
+        "raw" => Ok(None),
+        "merge" => Ok(Some(match reveal {
+            Some(given) if !given.is_none() => match given.cast::<PyBool>() {
+                Ok(every) if every.is_true() => RevealMasked::All,
+                Ok(_) => RevealMasked::Nothing,
+                Err(_) if given.is_instance_of::<PyString>() => return Err(all()),
+                Err(_) => RevealMasked::Only(given.extract::<Vec<String>>().map_err(|_| all())?),
+            },
+            _ => RevealMasked::All,
+        })),
+        _ => Err(invalid("masked is 'merge' (each masked column as one column) or 'raw' (as stored)")),
+    }
+}
+
 impl Rows {
-    fn new(py: Python<'_>, reader: &Reader, query: &Query) -> PyResult<Rows> {
+    /// `reveal`: each masked column as one column (see `reveal_of`); `None`: the columns as the file stores them.
+    fn new(py: Python<'_>, reader: &Reader, query: &Query, reveal: Option<&RevealMasked>) -> PyResult<Rows> {
         let table = reader.shared.file()?.table(&reader.table)?;
-        let cursor = table.cursor(query).map_err(raise)?;
-        let columns = cursor.columns().to_vec();
+        let view = match reveal {
+            Some(reveal) => table.masked_view(query.select.as_deref(), reveal).map_err(raise)?,
+            None => None,
+        };
+        let cursor = match &view {
+            Some(view) => table.cursor(&view.query(query)),
+            None => table.cursor(query),
+        };
+        let cursor = cursor.map_err(raise)?;
+        let columns = match &view {
+            Some(view) => view.columns().to_vec(),
+            None => cursor.columns().to_vec(),
+        };
         Ok(Rows {
+            view,
             shared: reader.shared.clone(),
             table,
             names: columns.iter().map(|c| PyString::intern(py, &c.name).unbind()).collect(),
@@ -416,6 +451,10 @@ impl Rows {
     fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         loop {
             if let Some(values) = self.ready.next() {
+                let values = match &self.view {
+                    Some(view) => view.row(values),
+                    None => values,
+                };
                 let row = PyDict::new(py);
                 for ((name, column), value) in self.names.iter().zip(&self.columns).zip(values) {
                     row.set_item(name.bind(py), self.python.value(py, column, value)?)?;
@@ -660,14 +699,54 @@ impl Reader {
     }
 
     /// Every row, as a dict by column name, in file order. `select` names the columns to give; `offset` and `limit`
-    /// count rows; `reverse=True` gives the last row first.
-    #[pyo3(signature = (*, select=None, offset=0, limit=None, reverse=false))]
-    fn rows(&self, py: Python<'_>, select: Option<Vec<String>>, offset: u64, limit: Option<u64>, reverse: bool) -> PyResult<Rows> {
-        Rows::new(py, self, &query(None, select, offset, limit, reverse)?)
+    /// count rows; `reverse=True` gives the last row first. With `masked='merge'` each masked column is one column,
+    /// as viewers show it (see `masked_view`), and `reveal_masked` says which unlocked ones give their values: True
+    /// (all), False (none) or a list of names. The default, `masked='raw'`, gives the columns as the file stores them.
+    #[pyo3(signature = (*, select=None, offset=0, limit=None, reverse=false, masked="raw", reveal_masked=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn rows(
+        &self,
+        py: Python<'_>,
+        select: Option<Vec<String>>,
+        offset: u64,
+        limit: Option<u64>,
+        reverse: bool,
+        masked: &str,
+        reveal_masked: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Rows> {
+        let reveal = reveal_of(masked, reveal_masked)?;
+        Rows::new(py, self, &query(None, select, offset, limit, reverse)?, reveal.as_ref())
+    }
+
+    /// The table with each masked column as one column, as viewers show it and `to_csv` writes it: None when the key
+    /// was granted none of the table's masked columns, else `{'columns': [...], 'select': [...]}`. `columns` are the
+    /// columns of that view, as `columns` gives a table's: a masked column where it was defined, as text unless its
+    /// lock is open and it is revealed; its shown and unmasked columns are not among them. `select` names the stored
+    /// columns the view reads. A row's value in a masked column is its unmasked value when it has one, else its
+    /// value when the column is unlocked and revealed, else what it shows (its shown column, or '••••'). `select`
+    /// here names the view's columns, in the order wanted; `reveal` is True, False or a list of column names.
+    /// `find(..., masked='merge')` and `rows(masked='merge')` give the rows.
+    #[pyo3(signature = (select=None, reveal=None))]
+    fn masked_view<'py>(&self, py: Python<'py>, select: Option<Vec<String>>, reveal: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let (_, table) = self.open_table()?;
+        let reveal = reveal_of("merge", reveal)?.unwrap_or_default();
+        let Some(view) = table.masked_view(select.as_deref(), &reveal).map_err(raise)? else {
+            return Ok(None);
+        };
+        let columns = PyList::empty(py);
+        for column in view.columns() {
+            columns.append(column_dict(py, column)?)?;
+        }
+        let out = PyDict::new(py);
+        out.set_item("columns", columns)?;
+        out.set_item("select", view.select())?;
+        Ok(Some(out))
     }
 
     /// The rows a filter selects (the format's filter language, as a dict), in file order. See `rows` for the rest.
-    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false))]
+    /// A filter names the columns as the file stores them, also with `masked='merge'`.
+    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false, masked="raw", reveal_masked=None))]
+    #[allow(clippy::too_many_arguments)]
     fn find(
         &self,
         py: Python<'_>,
@@ -676,8 +755,11 @@ impl Reader {
         offset: u64,
         limit: Option<u64>,
         reverse: bool,
+        masked: &str,
+        reveal_masked: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Rows> {
-        Rows::new(py, self, &query(filter, select, offset, limit, reverse)?)
+        let reveal = reveal_of(masked, reveal_masked)?;
+        Rows::new(py, self, &query(filter, select, offset, limit, reverse)?, reveal.as_ref())
     }
 
     /// How many rows a filter selects; every row without one.
@@ -729,8 +811,10 @@ impl Reader {
     /// as `find` does. A null is an empty field and the empty text is `""`; a field is in quotes when it has a
     /// quote, a line end, the delimiter or white space at an end. A datetime is ISO 8601 in UTC, binary is Base64,
     /// and a json, list or object value is JSON text. `delimiter` is one character and `newline` ends each record.
-    /// A masked column is written as the file stores it.
-    #[pyo3(signature = (path=None, *, filter=None, select=None, offset=0, limit=None, reverse=false, delimiter=",", newline="\r\n"))]
+    /// A masked column is written as one column, as viewers show it (`masked='merge'`, see `masked_view`): an
+    /// unlocked one with its values, or with `reveal_masked=False` (or a list of the columns to reveal) with what
+    /// they show. `masked='raw'` writes the columns as the file stores them.
+    #[pyo3(signature = (path=None, *, filter=None, select=None, offset=0, limit=None, reverse=false, delimiter=",", newline="\r\n", masked="merge", reveal_masked=None))]
     #[allow(clippy::too_many_arguments)]
     fn to_csv<'py>(
         &self,
@@ -743,15 +827,18 @@ impl Reader {
         reverse: bool,
         delimiter: &str,
         newline: &str,
+        masked: &str,
+        reveal_masked: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         csv_delimiter(delimiter)?;
+        let reveal = reveal_of(masked, reveal_masked)?;
         let (_, table) = self.open_table()?;
         let query = query(filter, select, offset, limit, reverse)?;
         match path {
             None => {
                 let text = py.detach(|| {
                     let mut out = Vec::new();
-                    core::write_csv(&table, &query, delimiter, newline, &mut out)?;
+                    core::write_csv(&table, &query, delimiter, newline, reveal.as_ref(), &mut out)?;
                     Ok(String::from_utf8(out).expect("CSV made of text is text"))
                 });
                 Ok(text.map_err(raise)?.into_pyobject(py)?.into_any())
@@ -759,7 +846,7 @@ impl Reader {
             Some(path) => {
                 let rows = py.detach(|| {
                     let mut out = LazyFile::Path(&path);
-                    let rows = core::write_csv(&table, &query, delimiter, newline, &mut out)?;
+                    let rows = core::write_csv(&table, &query, delimiter, newline, reveal.as_ref(), &mut out)?;
                     out.flush()?;
                     Ok(rows)
                 });
@@ -918,7 +1005,7 @@ impl Reader {
         limit: Option<u64>,
         reverse: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let mut rows = Rows::new(py, self, &query(filter, select, offset, limit, reverse)?)?;
+        let mut rows = Rows::new(py, self, &query(filter, select, offset, limit, reverse)?, None)?;
         let lists: Vec<Bound<'py, PyList>> = rows.columns.iter().map(|_| PyList::empty(py)).collect();
         while rows.read(py)? {
             for values in rows.ready.by_ref() {
@@ -1005,7 +1092,7 @@ impl Reader {
     }
 
     fn __iter__(&self, py: Python<'_>) -> PyResult<Rows> {
-        Rows::new(py, self, &Query::default())
+        Rows::new(py, self, &Query::default(), None)
     }
 
     fn __len__(&self) -> PyResult<usize> {
