@@ -2838,6 +2838,10 @@ indexes, embedded files) written by both reference implementations.
   partition, whatever its key said, under a key the file may hold already;
   with a grant of every partition it was refused. Later releases take the
   partition from the key and check it. No file changes.
+- **Since format 1.0, a recommendation (11):** a writer of a new file
+  SHOULD flush it to stable storage before reporting it written. The
+  JavaScript and .NET libraries always did; the Python package does since
+  the release after 0.5.0. No file changes.
 - **Since format 1.0, a clarification (6.7):** the Unicode version of the
   `nocase` order is the implementation's, and an order of text holding code
   points assigned since an older version is the order of the version that

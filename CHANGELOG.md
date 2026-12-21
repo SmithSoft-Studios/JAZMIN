@@ -27,6 +27,13 @@ its releases are under "Python package" headings.
   ([how](rust/jazmin-c/README.md)). 200,000 rows of nine columns read in 121 to 130 ms with at most 7.7 MB of memory.
 
 ### Fixes
+- **Python: a new file is on storage before it is reported written** (TASKS H-67). `jazmin.write` and
+  `Writer.finish()` closed a new file without flushing it, so after a power failure a file that was reported written
+  could be short or empty. The JavaScript and .NET libraries have always flushed. Now Python does too, once, when
+  the file is finished. It costs a few milliseconds a file: measured in Docker on one machine, the median for a file
+  of 10 rows went from 0.08 ms to 6.7 ms (200 runs), for 10,000 rows from 2.6 ms to 9.9 ms (30 runs), and for 1,000,000
+  rows from 334 ms to 343 ms (5 runs). Appends and updates flushed already. Spec 11 now says a writer of a new file
+  should do this. The Rust core's `Writer` writes to any output and leaves the flush to its caller, as before.
 - **An added row whose key names its partition, when a change file is applied** (JavaScript, .NET, the Rust core
   and Python; TASKS H-68). When the partition column of a shared file is one of the columns that identify a row
   (`edit.key`), the libraries treated an added row as one that names no partition. A key granted one partition
