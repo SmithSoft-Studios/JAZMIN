@@ -2572,7 +2572,7 @@ column.
   'raw'` exports the columns as stored. `select` gives the columns in the
   order asked; a name the export does not have is refused (`Unknown column`),
   and with masked columns merged that includes the shown and unmasked columns
-  (JavaScript gave the table's order and left such a name out, up to 1.8.8). In .NET, `reader.ExportView(filter,
+  (JavaScript gave the table's order and left such a name out, up to 1.8.8; fixed in 1.8.9). In .NET, `reader.ExportView(filter,
   options, revealMasked)` gives the columns and rows for `CsvFormat.Write`,
   `JsonFormat.Write` and `XmlFormat.Write`; `JazminJsonStream` uses it.
 - **Exports in the viewer and Scout stay masked** even once unlocked, unless
@@ -3838,7 +3838,7 @@ to a file that is already written, nor read a key's limit back yet.
   limit. A grant given again for the key without `edit` keeps it; `edit: null`
   removes it. An append may narrow or widen a limit: unlike rows and columns,
   it isn't protected by secrets, so the file needs no re-locking.
-- **Kept when you allow less for a while** (after 1.8.8): a key limited to
+- **Kept when you allow less for a while** (since 1.8.9): a key limited to
   `ackNote` stays limited when you change the document's settings to allow
   only `ackNote`, and then more again. Releases 1.8.0 to 1.8.8, and 0.3.0 to
   0.5.0 of the Python package, leave the limit out when they write a file
@@ -6129,7 +6129,10 @@ place (sections 27.8 to 27.10); reads files behind locks, masked columns, packag
 below); and checks publisher signatures (section 26) with `jazmin.verify_publisher`, with the same results as the
 other libraries. Since version 0.4.0 updates also take files shared with access keys, and grant and revoke keys; appends
 grant keys too; and both keep stored files, locks and masked columns. Since version 0.5.0 it writes pandas and Arrow
-tables as they are, and an update also changes tables, sort orders, indexes, files, settings and locks.
+tables as they are, and an update also changes tables, sort orders, indexes, files, settings and locks. Since version
+0.6.0 it reads and writes CSV (section 27.11), compacts a file, reports progress while writing, gives a key more
+access or takes access away, gives a file new keys, does the owner's side of online keys and locks (a key service),
+and gives a masked column as one column, as viewers show it.
 
 The reading is done by a Rust core in this repository, behind a Python module, so no JavaScript or .NET is needed.
 A runnable tour of the same calls is [python/examples/quickstart.py](../python/examples/quickstart.py).
@@ -6436,7 +6439,7 @@ the column with the values of the other rows, and the masked column is null ther
 columns, read with or without the lock. Rows that were being read when a lock was opened keep the columns they
 started with. A key that was not granted a masked column sees nothing of it.
 
-Not yet in a release: `find` and `rows` give the three columns as they are stored, or with `masked="merge"` one
+Since version 0.6.0: `find` and `rows` give the three columns as they are stored, or with `masked="merge"` one
 column for each masked column, as the viewer shows it and as JavaScript's `maskedView` gives it (section 15.7):
 
 ```python
@@ -6461,7 +6464,7 @@ columns it reads (`select`). `to_pandas`, `to_arrow` and `to_columns` give the c
 | `jazmin.JazminKeyError` | No key, the wrong key or password, a key for a file that has none, or a row that this access key cannot see |
 | `jazmin.JazminFileLockedError` | The embedded file is behind a lock that `reader.unlock` has not opened (a `JazminKeyError`) |
 | `jazmin.JazminAccessExpiredError` | The access key has expired, or the clock is behind the time the file was written (a `JazminKeyError`) |
-| `jazmin.JazminUnlockRequiredError` | The access key is an online key and no unlock token was given (a `JazminKeyError`). Not yet in a release: from `jazmin.open` it has `file_id` and `key_id`, what a program sends to the key service. In 0.2.0: every online key |
+| `jazmin.JazminUnlockRequiredError` | The access key is an online key and no unlock token was given (a `JazminKeyError`). Since 0.6.0: from `jazmin.open` it has `file_id` and `key_id`, what a program sends to the key service. In 0.2.0: every online key |
 | `jazmin.JazminValidationError` | The request is wrong: an unknown column or table (or one this access key cannot see), a bad filter, a row that is not there |
 | `jazmin.JazminUnsupportedError` | A valid file, or a part of one, that this version does not read yet |
 | `OSError` (`FileNotFoundError`, ...) | The file could not be read from disk |
@@ -6602,7 +6605,7 @@ Writing rows:
   runs one. Each is checked against the tables before anything is written; in a shared file, also against
   every key that sees it, which must see each column it uses.
 
-Not yet in a release: `progress=` in `jazmin.write`, `jazmin.Writer`, `jazmin.from_csv` and
+Since version 0.6.0: `progress=` in `jazmin.write`, `jazmin.Writer`, `jazmin.from_csv` and
 `jazmin.import_csv_file` takes a function that is told how far the writing is, as an update's is (section 27.8):
 `{"stage": "write", "done": 200000, "total": None}` after each chunk of rows (the rows written so far, of all
 tables; a writer does not know how many are to come) and `{"stage": "indexes", "done": 1, "total": 2}` after each
@@ -6697,14 +6700,14 @@ done = jazmin.update("people.jzm",
   Every key that had the column gets it masked, or reads it again once the mask is gone; no other key gets it. Filters,
   `set` and `key_columns` in the same update name the column itself, and find its values in every row.
 
-- Not yet in a release: `jazmin.grant_access("team.jzm", owner, thandi, rows=["ZA", "NA"])` and
+- Since version 0.6.0: `jazmin.grant_access("team.jzm", owner, thandi, rows=["ZA", "NA"])` and
   `jazmin.revoke_access("team.jzm", owner, thandi)`, as `grantAccess` and `revokeAccess` in JavaScript (section 15).
   `grant_access` takes `rows`, `columns`, `label` and `edit` (a limit, as a grant takes it; `{}` for none), and
   the key keeps what is not given: its rows, column groups, label, the time it expires, that it is an online key
   and its unlock token, its file groups and its limit. `grants=[...]` in `jazmin.update` puts a whole grant in the
   place of the old one instead. A key with no grant, or one whose time has passed, gets every row and column
   group unless told otherwise. Both write the file again with new secrets, and give what `update` gives.
-- Not yet in a release, for a key service (section 18): `jazmin.inspect("statement.jzm")` gives what a file says
+- Since version 0.6.0, for a key service (section 18): `jazmin.inspect("statement.jzm")` gives what a file says
   with no key, as a dict: `file_id`, `version`, `encrypted`, `password_protected`, `access_controlled` and
   `appended`. With the owner key, `jazmin.issue_unlock_token("statement.jzm", owner, key_id)` gives the unlock
   token of an online key, by the key or its id (`jazmin.access_key_id(key)`), and raises
@@ -6715,14 +6718,14 @@ done = jazmin.update("people.jzm",
   gives `{"lock_id", "kind", "key_service", "token"}` for each, and
   `jazmin.issue_file_unlock_token(file, owner, lock_id)` one token, for `reader.unlock(lock_id, unlock_token=...)`.
   None of them changes the file.
-- Not yet in a release: `jazmin.rotate_key("people.jzm", key=old, new_key=new)` writes a file again under another
+- Since version 0.6.0: `jazmin.rotate_key("people.jzm", key=old, new_key=new)` writes a file again under another
   key, or a password (`new_password=`, with `kdf_iterations=`), as `rotateKey` in JavaScript (section 14): only
   the new one opens it, and it gives `{"bytes": ...}`. `jazmin.rotate_owner_key("team.jzm", owner)` gives a shared
   file a new owner key (made, or `new_key=`), as `rotateOwnerKey` does (section 15): every grant gets a new access
   key, and an online grant a new unlock token, and keeps everything else. It gives
   `{"owner_key": ..., "access_keys": [{"previous", "key", "label", "online", "expires", "unlock_token"}, ...]}`:
   keep it, and hand each person their new key. Copies of the old version stay readable with the old keys.
-- Not yet in a release: `jazmin.compact("people.jzm")` is an update with no changes, as `compact()` is in
+- Since version 0.6.0: `jazmin.compact("people.jzm")` is an update with no changes, as `compact()` is in
   JavaScript (section 11): the file is written again in full, without what appends left behind. It gives
   `{"row_count": ..., "bytes_before": ..., "bytes_after": ...}`, and takes `key=` or `password=`, `progress=` and
   the keywords above for how the file is written (`codec`, `level`, `chunk_rows`, `indexes`, `sorted_by`,
@@ -6797,7 +6800,7 @@ done = jazmin.apply_changes("claims.jzm", change)
 
 ### 27.11 CSV
 
-Not yet in a release. CSV out and in, by the rules of section 11 and with the same text as the JavaScript library
+Since version 0.6.0. CSV out and in, by the rules of section 11 and with the same text as the JavaScript library
 writes:
 
 ```python

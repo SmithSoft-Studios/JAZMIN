@@ -1,6 +1,6 @@
 {
   "name": "@smithsoft-studios/jazmin",
-  "version": "1.8.8",
+  "version": "1.8.9",
   "description": "JAZMIN (Javascript Secure Zipped Multi Index Notation) - compact, indexed, optionally encrypted tabular file format with JSON/CSV/XML conversion. The JavaScript, .NET and Python libraries read and write the same files.",
   "keywords": [
     "jazmin",
