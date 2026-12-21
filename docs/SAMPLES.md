@@ -102,6 +102,8 @@ viewer.
 - **TypeScript:** [`js/examples/typescript`](../js/examples/typescript).
 - **Python (writing):** the last step of the same quickstart writes a file of rows and reads it back
   (`jazmin.Writer`, `jazmin.write`).
+- **Python (an online key with no token):** step 27 of the same quickstart: `file_id` and `key_id` of
+  `JazminUnlockRequiredError`.
 - **Python (a key service):** step 25 of the same quickstart: `jazmin.inspect`, `access_key_id`,
   `issue_unlock_token` and `list_unlock_tokens`.
 - **Python (new keys):** step 24 of the same quickstart: `jazmin.rotate_key` and `jazmin.rotate_owner_key`.

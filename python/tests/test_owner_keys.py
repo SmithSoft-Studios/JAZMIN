@@ -86,6 +86,28 @@ class OwnerKeys(unittest.TestCase):
         self.assertEqual(Path(self.path).read_bytes(), before)
         self.assertEqual(sorted(os.listdir(self.folder.name)), ["mine.jzm", "wards.jzm"])
 
+    def test_the_error_for_an_online_key_says_what_to_ask_the_key_service_for(self):
+        owner = self.owner
+        carol, sally = jazmin.generate_access_key(owner), jazmin.generate_access_key(owner)
+        grants = [{"key": carol, "unlock_token": jazmin.generate_unlock_token()}, {"key": sally}]
+        jazmin.write(self.path, COLUMNS, ROWS, key=owner, access={"grants": grants})
+        for file in (self.path, Path(self.path), Path(self.path).read_bytes(), bytearray(Path(self.path).read_bytes())):
+            with self.subTest(file=type(file).__name__), self.assertRaises(jazmin.JazminUnlockRequiredError) as raised:
+                jazmin.open(file, key=carol, access_state=False)
+            error = raised.exception
+            self.assertEqual(error.file_id, jazmin.inspect(self.path)["file_id"])
+            self.assertEqual(error.key_id, jazmin.access_key_id(carol))
+            self.assertEqual(str(error), "This key needs an unlock token from the file owner's key service")
+        # What a key service does with the two: the token that opens the file for that key.
+        self.assertEqual(jazmin.inspect(self.path)["file_id"], error.file_id)
+        token = jazmin.issue_unlock_token(self.path, owner, error.key_id)
+        with jazmin.open(self.path, key=carol, unlock_token=token, access_state=False) as reader:
+            self.assertEqual(len(reader), 3)
+        # Another error has neither.
+        with self.assertRaises(jazmin.JazminKeyError) as raised:
+            jazmin.open(self.path, key=jazmin.generate_key())
+        self.assertFalse(hasattr(raised.exception, "file_id") or hasattr(raised.exception, "key_id"))
+
     def test_the_unlock_tokens_of_online_locks(self):
         owner = self.owner
         bob = jazmin.generate_access_key(owner)
