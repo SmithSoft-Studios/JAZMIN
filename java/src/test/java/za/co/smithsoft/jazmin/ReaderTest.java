@@ -98,6 +98,9 @@ class ReaderTest {
             assertEquals(List.of("country"), file.table("countries").sortedBy());
             assertEquals(List.of(new SortKey("country", false, false)), file.table("countries").sort());
             assertEquals(file.table("countries").rowCount(), reader.count("countries", null));
+            // One row of a table by its name: the table's own columns.
+            List<Object> country = ConformanceTest.canonical(file.table("countries"), new ByteArrayInputStream(reader.getRow("countries", 0)));
+            assertEquals(file.table("countries").columns().stream().map(Column::name).toList(), new ArrayList<>(Json.object(country.get(0)).keySet()));
             List<SavedShape> shapes = reader.shapes();
             SavedShape byCountry = shapes.stream().filter(SavedShape::isDefault).findFirst().orElseThrow();
             assertEquals("People by country", byCountry.name());
@@ -125,7 +128,9 @@ class ReaderTest {
             assertEquals(0, reader.readFile("empty.txt").length);
             assertEquals("index.html", reader.packageSettings().get("entry"));
             assertThrows(JazminValidationException.class, () -> reader.readFile("nobody.txt"));
-            assertThrows(JazminValidationException.class, () -> reader.readFile("index.html", -2, 3));
+            assertEquals("The start and the end of a part of a file are 0 or more",
+                    assertThrows(JazminValidationException.class, () -> reader.readFile("index.html", -2, 3)).getMessage());
+            assertThrows(JazminValidationException.class, () -> reader.readFile("index.html", 0, -2));
             assertThrows(NullPointerException.class, () -> reader.readFile(null));
         }
     }
@@ -161,6 +166,7 @@ class ReaderTest {
                 }
                 assertEquals(-1, stream.read());
                 assertEquals(-1, stream.read(piece, 0, 7));
+                assertEquals(0, stream.read(piece, 0, 0)); // nothing asked for is nothing read, at the end too
             }
             assertArrayEquals(whole, slowly.toByteArray());
             assertEquals(500, ConformanceTest.canonical(table, new ByteArrayInputStream(whole)).size());
@@ -169,7 +175,7 @@ class ReaderTest {
             assertEquals(1, first.size());
             assertEquals("0", Json.object(first.get(0)).get("id"));
             assertThrows(JazminValidationException.class, () -> reader.getRow(500));
-            assertThrows(JazminValidationException.class, () -> reader.getRow(-1));
+            assertEquals("A row's number is 0 or more", assertThrows(JazminValidationException.class, () -> reader.getRow(-1)).getMessage());
         }
     }
 
@@ -312,7 +318,9 @@ class ReaderTest {
             assertThrows(JazminValidationException.class, () -> bob.unlock("nobody", "x", null));
         }
         try (JazminReader reader = Jazmin.open(plain)) {
-            assertThrows(JazminValidationException.class, () -> reader.count("nobody", null));
+            // The exception carries what the C library said.
+            String said = assertThrows(JazminValidationException.class, () -> reader.count("nobody", null)).getMessage();
+            assertTrue(said != null && said.contains("nobody"), said);
             assertThrows(JazminValidationException.class, () -> reader.query(new Query().select("nobody")));
             assertThrows(JazminValidationException.class, () -> reader.count(Filter.json("{\"nobody\": 1}")));
             assertThrows(JazminValidationException.class, () -> reader.exportSaved("nobody"));
@@ -382,6 +390,8 @@ class ReaderTest {
         assertEquals("OpenOptions[key=given, password=given, unlockToken=given, now=null, accessState=none]", options.toString());
         assertEquals("{\"now\":0,\"accessState\":\"state\"}", new OpenOptions().accessState(Path.of("state")).now(Instant.EPOCH).json());
         assertNull(new OpenOptions().json());
+        assertEquals("{\"accessState\":false}", new OpenOptions().accessState(Path.of("state")).withoutAccessState().json());
+        assertEquals("{\"accessState\":\"state\"}", new OpenOptions().withoutAccessState().accessState(Path.of("state")).json());
     }
 
     @Test
@@ -396,6 +406,9 @@ class ReaderTest {
         assertEquals("digest", changed.reason());
         assertEquals("changed", changed.json().get("status"));
         assertThrows(IOException.class, () -> Jazmin.verifyPublisher(folder.resolve("nobody.jzm")));
+        assertNull(new PublisherOptions().key("k").password("p").json());
+        assertEquals("{\"revocationList\":\"L\",\"statusAnswer\":{\"answer\":\"A\",\"nonce\":\"N\"}}",
+                new PublisherOptions().revocationList("L").statusAnswer("A", "N").json());
     }
 
     @Test

@@ -21,6 +21,7 @@ dotnet/bench/      Benchmark vs Newtonsoft.Json and System.Text.Json
 rust/jazmin/       Rust core for more languages: reads files, with or without a key (see its README)
 rust/jazmin-c/     The C interface on the Rust core: include/jazmin.h (see its README)
 python/            Python package: the Rust core behind `import jazmin` (see its README)
+java/              Java library: calls the C interface through java.lang.foreign (see its README)
 ```
 
 ## Everyday commands
@@ -51,6 +52,9 @@ cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
 # C interface (in rust/): after changing rust/jazmin-c/src/lib.rs, make its header again (rust/jazmin-c/README.md)
 cargo build --release --locked --package jazmin-c --features test-roots   # test-roots: only for the suite, never in a library given out
 python jazmin-c/tests/conformance.py target/release/libjazmin_c.so        # the suite through the built library; needs pyarrow
+
+# Java library (in java/; Java 22 or later and Maven; the C library built as above, with test-roots)
+JAZMIN_LIBRARY=$PWD/../rust/target/release/libjazmin_c.so mvn -B test   # its tests and the suite's reading levels
 
 # Python package (in python/, in a virtual environment with maturin)
 maturin develop --release      # builds the module into python/jazmin

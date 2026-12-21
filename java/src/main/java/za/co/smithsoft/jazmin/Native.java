@@ -209,6 +209,13 @@ final class Native {
         return buffer;
     }
 
+    /** The bytes a call gave, where the library holds them: good until the buffer is freed. Empty when it gave none. */
+    static MemorySegment held(MemorySegment buffer) {
+        MemorySegment data = buffer.get(ADDRESS, 0);
+        long length = buffer.get(JAVA_LONG, ADDRESS.byteSize());
+        return data.equals(MemorySegment.NULL) || length == 0 ? MemorySegment.NULL : data.reinterpret(length);
+    }
+
     /** The bytes a call gave, copied; the library's copy is then freed. */
     static byte[] taken(MemorySegment buffer) {
         MemorySegment data = buffer.get(ADDRESS, 0);

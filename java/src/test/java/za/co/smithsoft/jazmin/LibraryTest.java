@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -76,6 +77,35 @@ class LibraryTest {
                 assertEquals("refused: " + other + " is not the JAZMIN C library: it has no jazmin_abi_version", said);
                 return;
             }
+        }
+    }
+
+    @Test
+    void aLibraryOfAnotherInterfaceVersionIsRefusedByName() throws Exception {
+        // A library that says it is interface version 2, built here with the C compiler. Where there is none the
+        // test is skipped, unless JAZMIN_REQUIRE_CC says it must run (CI on Linux).
+        Path folder = Files.createTempDirectory("jazmin-other-version");
+        Path source = folder.resolve("other.c");
+        Path library = folder.resolve("libother.so");
+        try {
+            Files.writeString(source, "unsigned int jazmin_abi_version(void) { return 2; }\n");
+            boolean built;
+            try {
+                Process compiler = new ProcessBuilder("cc", "-shared", "-fPIC", "-o", library.toString(), source.toString()).redirectErrorStream(true).start();
+                compiler.getInputStream().readAllBytes();
+                built = compiler.waitFor() == 0;
+            } catch (IOException noCompiler) {
+                built = false;
+            }
+            if (!built) {
+                assertTrue(!"true".equals(System.getenv("JAZMIN_REQUIRE_CC")), "no C compiler to build the other library with");
+                Assumptions.abort("no C compiler here");
+            }
+            assertEquals("refused: The JAZMIN C library " + library + " has interface version 2, and this Java library was built for version 1", asked(library.toString()));
+        } finally {
+            Files.deleteIfExists(library);
+            Files.deleteIfExists(source);
+            Files.delete(folder);
         }
     }
 

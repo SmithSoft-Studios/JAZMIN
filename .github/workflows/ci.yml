@@ -401,6 +401,52 @@ jobs:
         working-directory: python/examples
         run: python quickstart.py
 
+  # The Java library (java/): Java classes that call the C interface through java.lang.foreign. The conformance
+  # suite's reading levels run through it, with Apache Arrow reading the rows, on the oldest Java it supports and the
+  # newest. The C library is built here with the function for the test certificates.
+  java:
+    name: Java library (${{ matrix.os }}, Java ${{ matrix.java }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        java: ['22', '25']
+        include:
+          - os: ubuntu-latest
+            library: libjazmin_c.so
+          - os: windows-latest
+            library: jazmin_c.dll
+          - os: macos-latest
+            library: libjazmin_c.dylib
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+      - name: The C library
+        working-directory: rust
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked --package jazmin-c --features test-roots
+      - name: Tests and the conformance suite
+        working-directory: java
+        env:
+          # On Linux a library of another interface version is built with cc and must be refused: never skipped there.
+          JAZMIN_REQUIRE_CC: ${{ matrix.os == 'ubuntu-latest' && 'true' || 'false' }}
+        run: |
+          export JAZMIN_LIBRARY="$GITHUB_WORKSPACE/rust/target/release/${{ matrix.library }}"
+          mvn -B test
+      - name: The example
+        working-directory: java
+        run: |
+          java --enable-native-access=ALL-UNNAMED "-Djazmin.library=$GITHUB_WORKSPACE/rust/target/release/${{ matrix.library }}" -cp target/classes examples/Quickstart.java
+
   # The next .NET release, while it is a preview: the .NET 10 build runs on the newer runtime, so problems show up
   # before it ships. It does not block pull requests.
   next-dotnet:

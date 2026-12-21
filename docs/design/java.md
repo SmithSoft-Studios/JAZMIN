@@ -1,8 +1,9 @@
 # JAZMIN for Java
 
-Status: **proposed, 2026-12-21. Not approved, and nothing is built.** Step 3 of [c-header.md](c-header.md) (issue
+Status: **approved by the owner, 2026-12-22 (the six decisions at the end). Step 1, reading, is built:
+[java/](../../java/README.md).** Step 3 of [c-header.md](c-header.md) (issue
 #337, TASKS L-1): "Java, as the plan says, with a short design of its own". No change to the file format, to the Rust
-core or to the C interface. Six decisions are for the owner, at the end.
+core or to the C interface.
 
 ## What it is
 
