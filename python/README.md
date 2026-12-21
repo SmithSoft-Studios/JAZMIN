@@ -537,6 +537,29 @@ deleted, a column set in 20,000 rows, 1,000 rows upserted and 1,000 inserted, al
 21.8 to 21.9 MB of memory (11.7 MB is Python with the package loaded). The same update from Rust, in the same session,
 343 to 353 ms; the JavaScript library, 1.3 to 1.9 s and 188 to 190 MB.
 
+**Granting and revoking** (not yet in a release). In a file shared with access keys, its owner gives a key access
+or more of it, and takes it away, as the JavaScript library's `grantAccess` and `revokeAccess` do:
+
+```python
+jazmin.grant_access("team.jzm", owner, thandi, rows=["ZA", "NA"])       # more rows; all else as she has it
+jazmin.grant_access("team.jzm", owner, thandi, label="Thandi (audit)", edit={"columns": ["note"]})
+jazmin.grant_access("team.jzm", owner, sipho)                           # a new key: every row and column group
+jazmin.revoke_access("team.jzm", owner, sipho)
+```
+
+- `grant_access` takes `rows` (`"*"` or a list of partitions), `columns` (`"*"` or a list of column groups),
+  `label` and `edit` (the key's limit on what it may send back, as a grant takes it; `{}` for none). A key that
+  has a grant keeps what is not given: its rows, column groups, label, the time it expires, that it is an online
+  key and its unlock token, its file groups and its limit. So a key granted again is never widened by accident.
+  `jazmin.update(file, grants=[...])` puts a whole grant in the place of the old one instead.
+- A key with no grant, or one whose time has passed, gets every row and column group unless told otherwise.
+- Both are updates: the file is written again with secrets of its own, one writer at a time, and what is refused
+  (a key that is not the owner's, a column group the file has not) leaves it as it was. A revoked key opens
+  nothing of the new version; copies of the old one stay readable to it. They give what `update` gives.
+
+Measured (in Docker on one machine, a new process each, three runs): a shared file of 1,000,000 rows in 50
+partitions. `grant_access` 582 to 619 ms, `revoke_access` 562 to 598 ms, each with 23 MB of memory.
+
 **Compacting** (not yet in a release). `jazmin.compact("people.jzm")` is an update with no changes, as the
 JavaScript library's `compact` is: the file is written again in full, so what appends left behind is gone (the rows
 they deleted or replaced, the earlier versions, and a piece of each index per append).

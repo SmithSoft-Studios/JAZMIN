@@ -3446,6 +3446,70 @@ fn update<'py>(
     Ok(out)
 }
 
+/// What `grant_access` and `revoke_access` give: what was done to the file's first table, as `update` says it.
+fn first_table<'py>(py: Python<'py>, done: &[(String, core::Updated)]) -> PyResult<Bound<'py, PyDict>> {
+    let first = done.first().map(|(_, updated)| *updated).unwrap_or_default();
+    let out = PyDict::new(py);
+    out.set_item("row_count", first.row_count)?;
+    out.set_item("inserted", first.inserted)?;
+    out.set_item("updated", first.updated)?;
+    out.set_item("deleted", first.deleted)?;
+    Ok(out)
+}
+
+/// Gives an access key access to a file shared with access keys, or changes what it has, as the file's owner: the
+/// file is written again, as by `update`. `rows` are the partitions the key reads (`'*'` or a list), `columns` its
+/// column groups (`'*'` or a list, `'*'` in it being the columns in no group), `label` a name for it, and `edit` its
+/// limit on what it may send back (a dict as a grant takes it; an empty one for no limit).
+///
+/// A key that has a grant keeps what is not given here: its rows, columns, label, the time it expires, that it is an
+/// online key and its unlock token, its file groups and its limit. So granting a key again never widens it by
+/// accident. A key with no grant, or one whose time has passed, gets every row and column group unless told
+/// otherwise. To put a whole grant in the place of the one a key has, use `update(file, grants=[...])`.
+#[pyfunction]
+#[pyo3(signature = (file, owner_key, access_key, *, rows=None, columns=None, label=None, edit=None))]
+#[allow(clippy::too_many_arguments)]
+fn grant_access<'py>(
+    py: Python<'py>,
+    file: PathBuf,
+    owner_key: String,
+    access_key: String,
+    rows: Option<Bound<'py, PyAny>>,
+    columns: Option<Bound<'py, PyAny>>,
+    label: Option<Bound<'py, PyAny>>,
+    edit: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let rows_unfit = || PyTypeError::new_err("rows are '*' or a list of partitions: ['ZA', 'NA']");
+    let columns_unfit = || PyTypeError::new_err("columns are '*' or a list of column groups: ['*', 'pay']");
+    let given = |value: Option<Bound<'py, PyAny>>| value.filter(|value| !value.is_none());
+    let change = core::GrantChange {
+        rows: given(rows).map(|rows| granted_of(Some(rows), true, &rows_unfit)).transpose()?,
+        columns: given(columns).map(|columns| granted_of(Some(columns), false, &columns_unfit)).transpose()?,
+        label: match given(label) {
+            Some(label) => Some(
+                label
+                    .cast::<PyString>()
+                    .map_err(|_| PyTypeError::new_err("label is text"))?
+                    .to_cow()?
+                    .into_owned(),
+            ),
+            None => None,
+        },
+        edit: given(edit).map(|edit| edit_limit_of(&edit, "edit")).transpose()?,
+    };
+    let done = py.detach(|| core::grant_access(&file, &owner_key, &access_key, &change)).map_err(raise)?;
+    first_table(py, &done)
+}
+
+/// Takes an access key's access to a file away, as the file's owner: the file is written again with secrets of its
+/// own, as by `update(file, revoke=[...])`, so the key opens nothing of the new version. Copies of the old version
+/// stay readable to it.
+#[pyfunction]
+fn revoke_access<'py>(py: Python<'py>, file: PathBuf, owner_key: String, access_key: String) -> PyResult<Bound<'py, PyDict>> {
+    let done = py.detach(|| core::revoke_access(&file, &owner_key, &access_key)).map_err(raise)?;
+    first_table(py, &done)
+}
+
 fn not_content() -> PyErr {
     PyTypeError::new_err("content is bytes, a bytearray or text")
 }
@@ -4236,6 +4300,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;
     m.add_function(wrap_pyfunction!(_csv_columns, m)?)?;
+    m.add_function(wrap_pyfunction!(grant_access, m)?)?;
+    m.add_function(wrap_pyfunction!(revoke_access, m)?)?;
     m.add_function(wrap_pyfunction!(append, m)?)?;
     m.add_function(wrap_pyfunction!(write_changes, m)?)?;
     m.add_function(wrap_pyfunction!(apply_changes, m)?)?;

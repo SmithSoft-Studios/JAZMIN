@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jazmin::{
-    append, update, update_with, Access, AccessState, AddFile, AddRow, Append, Column, ColumnGroup, EditSettings, Error, FileContent, FileLock, Grant, Granted,
-    Index, Json, Link, LinkSide, LockKind, Mask, MaskShow, OpenOptions, Package, Page, Query, Reader, SaveShape, SortKey, StoreFile, TableChanges, Type,
-    Update, Updated, Updating, Value, WriteOptions, WriteTable, Writer,
+    append, grant_access, revoke_access, update, update_with, Access, AccessState, AddFile, AddRow, Append, Column, ColumnGroup, EditLimit, EditSettings,
+    Error, FileContent, FileLock, Grant, GrantChange, Granted, Index, Json, Link, LinkSide, LockKind, Mask, MaskShow, OpenOptions, Package, Page, Query,
+    Reader, SaveShape, SortKey, StoreFile, TableChanges, Type, Update, Updated, Updating, Value, WriteOptions, WriteTable, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -4559,4 +4559,258 @@ fn compacting_writes_the_file_again_and_says_what_it_saved() {
     assert!(wrong.is_err());
     assert_eq!(std::fs::metadata(&path).unwrap().len(), again.bytes_after);
     assert_eq!(folder.names(), ["people.jzm"]);
+}
+
+/// A file of three wards, each row with a note in a column group of its own, shared as `grants` say.
+fn wards(path: &Path, grants: Vec<Grant>) {
+    let options = WriteOptions {
+        key: Some(test_key("key")),
+        access: Some(Access {
+            partition_by: Some("ward".into()),
+            column_groups: vec![ColumnGroup {
+                name: "notes".into(),
+                columns: vec!["note".into()],
+            }],
+            grants,
+            ..Access::default()
+        }),
+        ..WriteOptions::default()
+    };
+    let columns = vec![column("id", Type::Int), column("ward", Type::String), column("note", Type::String)];
+    let mut writer = Writer::new(Vec::new(), columns, &options).unwrap();
+    for (id, ward) in [(1, "A"), (2, "B"), (3, "C")] {
+        writer
+            .write_row(vec![Value::Int(id), Value::String(ward.into()), Value::String(format!("note {id}"))])
+            .unwrap();
+    }
+    std::fs::write(path, writer.finish().unwrap()).unwrap();
+}
+
+/// Everything a grant says, to compare two of them.
+type Parts = (
+    String,
+    Granted,
+    Granted,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+    Option<Granted>,
+    Option<EditLimit>,
+);
+
+fn parts(grant: &Grant) -> Parts {
+    let grant = grant.clone();
+    (
+        grant.key,
+        grant.rows,
+        grant.columns,
+        grant.label,
+        grant.expires,
+        grant.unlock_token,
+        grant.files,
+        grant.edit,
+    )
+}
+
+/// The columns a key sees.
+fn seen_columns(path: &Path, name: &str, token: Option<&str>) -> Vec<String> {
+    view(&open_as(path, name, token).unwrap())[0].1.clone()
+}
+
+/// `grant_access` gives a key more, or something else, and keeps what it is not given: the rows, the column groups,
+/// the label, the time it expires, that it is an online key and its unlock token, its file groups and its limit. So
+/// granting a key again never widens it by accident. A key not yet granted gets every row and column group.
+#[test]
+fn a_key_granted_again_keeps_what_it_is_not_given() {
+    let folder = Folder::new();
+    let path = folder.0.join("wards.jzm");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let day = 86_400_000;
+    let token = jazmin::generate_unlock_token().unwrap();
+    let limit = EditLimit {
+        columns: Some(Vec::new()),
+        add: Some(false),
+        delete: None,
+    };
+    let bob = Grant {
+        key: test_key("bob"),
+        rows: named(&["A"]),
+        columns: named(&["*"]),
+        label: Some("Bob".into()),
+        expires: Some(now + day),
+        unlock_token: Some(token.clone()),
+        files: Some(named(&["board"])),
+        edit: None,
+    };
+    wards(&path, vec![bob.clone()]);
+    let owner = test_key("key");
+    assert_eq!(seen_ids(&path, "bob", Some(&token)), [1]);
+    assert_eq!(seen_columns(&path, "bob", Some(&token)), ["id", "ward"]);
+
+    // More rows, and nothing else given.
+    let more = GrantChange {
+        rows: Some(named(&["A", "B"])),
+        ..GrantChange::default()
+    };
+    let opened = Updating::open(&path, Some(&owner), None).unwrap();
+    let expected = Grant {
+        rows: named(&["A", "B"]),
+        ..bob.clone()
+    };
+    assert_eq!(parts(&opened.grant_for(&test_key("bob"), &more).unwrap()), parts(&expected));
+    drop(opened);
+    grant_access(&path, &owner, &test_key("bob"), &more).unwrap();
+    assert_eq!(seen_ids(&path, "bob", Some(&token)), [1, 2]);
+    assert_eq!(seen_columns(&path, "bob", Some(&token)), ["id", "ward"]);
+    // Still an online key, with the token it had, and still until the time it had.
+    assert!(matches!(open_as(&path, "bob", None), Err(Error::UnlockRequired(_))));
+    let later = OpenOptions {
+        access_state: AccessState::Off,
+        unlock_token: Some(token.clone()),
+        now: Some(now + 2 * day),
+        ..OpenOptions::key(test_key("bob"))
+    };
+    assert!(matches!(Reader::open_path_with(&path, &later), Err(Error::AccessExpired(_))));
+
+    // A new label and other columns: the rows are kept, not widened to every row.
+    let relabel = GrantChange {
+        columns: Some(Granted::All),
+        label: Some("Bob (audit)".into()),
+        ..GrantChange::default()
+    };
+    grant_access(&path, &owner, &test_key("bob"), &relabel).unwrap();
+    assert_eq!(seen_ids(&path, "bob", Some(&token)), [1, 2]);
+    assert_eq!(seen_columns(&path, "bob", Some(&token)), ["id", "ward", "note"]);
+    let opened = Updating::open(&path, Some(&owner), None).unwrap();
+    let kept = opened.grant_for(&test_key("bob"), &GrantChange::default()).unwrap();
+    let expected = Grant {
+        rows: named(&["A", "B"]),
+        columns: Granted::All,
+        label: Some("Bob (audit)".into()),
+        ..bob.clone()
+    };
+    assert_eq!(parts(&kept), parts(&expected));
+    // A key not yet granted: every row and column group, no label, no end, not online; or what it is given.
+    let fresh = opened.grant_for(&test_key("sally"), &GrantChange::default()).unwrap();
+    let new = Grant {
+        key: test_key("sally"),
+        ..Grant::default()
+    };
+    assert_eq!(parts(&fresh), parts(&new));
+    assert_eq!((&fresh.rows, &fresh.columns), (&Granted::All, &Granted::All));
+    drop(opened);
+    let some = GrantChange {
+        rows: Some(named(&["C"])),
+        columns: Some(named(&["*"])),
+        label: Some("Sally".into()),
+        edit: Some(limit.clone()),
+    };
+    let opened = Updating::open(&path, Some(&owner), None).unwrap();
+    let given = opened.grant_for(&test_key("sally"), &some).unwrap();
+    assert_eq!(
+        (given.rows, given.label.as_deref(), given.edit),
+        (named(&["C"]), Some("Sally"), Some(limit.clone()))
+    );
+    drop(opened);
+    grant_access(&path, &owner, &test_key("sally"), &some).unwrap();
+    assert_eq!(seen_ids(&path, "sally", None), [3]);
+    assert_eq!(seen_columns(&path, "sally", None), ["id", "ward"]);
+    assert_eq!(seen_ids(&path, "bob", Some(&token)), [1, 2]);
+    // A grant with no end is built on as well.
+    let relabel = GrantChange {
+        label: Some("Sally (night)".into()),
+        ..GrantChange::default()
+    };
+    grant_access(&path, &owner, &test_key("sally"), &relabel).unwrap();
+    assert_eq!(seen_ids(&path, "sally", None), [3]);
+    assert_eq!(seen_columns(&path, "sally", None), ["id", "ward"]);
+
+    // Taken away: the key opens nothing of the new version, and the others are as they were.
+    revoke_access(&path, &owner, &test_key("bob")).unwrap();
+    assert!(matches!(open_as(&path, "bob", Some(&token)), Err(Error::Key(message)) if message.contains("not been granted")));
+    assert_eq!(seen_ids(&path, "sally", None), [3]);
+    assert_eq!(folder.names(), ["wards.jzm"]);
+}
+
+/// A grant whose time has passed is not built on: the key is granted as one that never was.
+#[test]
+fn a_key_whose_grant_has_expired_is_granted_as_new() {
+    let folder = Folder::new();
+    let path = folder.0.join("wards.jzm");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let past = Grant {
+        key: test_key("bob"),
+        rows: named(&["A"]),
+        columns: named(&["*"]),
+        label: Some("Bob".into()),
+        expires: Some(now + 1500),
+        ..Grant::default()
+    };
+    wards(&path, vec![past]);
+    let owner = test_key("key");
+    let opened = Updating::open(&path, Some(&owner), None).unwrap();
+    let still = opened.grant_for(&test_key("bob"), &GrantChange::default()).unwrap();
+    assert_eq!(
+        (still.rows, still.label.as_deref(), still.expires),
+        (named(&["A"]), Some("Bob"), Some(now + 1500))
+    );
+    std::thread::sleep(std::time::Duration::from_millis(1600));
+    let after = opened.grant_for(&test_key("bob"), &GrantChange::default()).unwrap();
+    let new = Grant {
+        key: test_key("bob"),
+        ..Grant::default()
+    };
+    assert_eq!(parts(&after), parts(&new));
+    drop(opened);
+    assert!(matches!(open_as(&path, "bob", None), Err(Error::AccessExpired(_))));
+    let rows = GrantChange {
+        rows: Some(named(&["B"])),
+        ..GrantChange::default()
+    };
+    grant_access(&path, &owner, &test_key("bob"), &rows).unwrap();
+    assert_eq!(seen_ids(&path, "bob", None), [2]);
+    assert_eq!(seen_columns(&path, "bob", None), ["id", "ward", "note"]);
+}
+
+/// What `grant_access` and `revoke_access` refuse, each leaving the file as it was.
+#[test]
+fn what_granting_and_revoking_refuse() {
+    let folder = Folder::new();
+    let path = folder.0.join("wards.jzm");
+    wards(
+        &path,
+        vec![Grant {
+            key: test_key("bob"),
+            ..Grant::default()
+        }],
+    );
+    let bytes = std::fs::read(&path).unwrap();
+    let owner = test_key("key");
+    let none = GrantChange::default();
+    let message = |result: Result<Vec<(String, Updated)>, Error>| result.unwrap_err().to_string();
+    // The owner key is what grants and revokes: an access key, another owner key and an owner key in place of an access key.
+    assert!(matches!(grant_access(&path, &test_key("bob"), &test_key("sally"), &none), Err(Error::Key(_))));
+    assert!(matches!(
+        grant_access(&path, &jazmin::generate_key().unwrap(), &test_key("sally"), &none),
+        Err(Error::Key(_))
+    ));
+    assert!(matches!(revoke_access(&path, &test_key("bob"), &test_key("bob")), Err(Error::Key(_))));
+    assert_eq!(
+        message(grant_access(&path, &owner, &owner, &none)),
+        "grant_access takes an access key (jza1-...)"
+    );
+    assert_eq!(message(revoke_access(&path, &owner, &owner)), "revoke takes access keys (jza1-...)");
+    assert!(grant_access(&path, &owner, "jza1-nonsense", &none).is_err());
+    // A column group the file has not.
+    let unknown = GrantChange {
+        columns: Some(named(&["nothing"])),
+        ..GrantChange::default()
+    };
+    assert!(matches!(grant_access(&path, &owner, &test_key("sally"), &unknown), Err(Error::Validation(_))));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(folder.names(), ["wards.jzm"]);
+    // A file that is not shared has no grants.
+    let plain = folder.copy("js-plain.jzm");
+    let said = message(grant_access(&plain, &owner, &test_key("sally"), &none));
+    assert!(said.contains("not encrypted") || said.contains("shared with access keys"), "{said}");
 }

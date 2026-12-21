@@ -6678,6 +6678,13 @@ done = jazmin.update("people.jzm",
   Every key that had the column gets it masked, or reads it again once the mask is gone; no other key gets it. Filters,
   `set` and `key_columns` in the same update name the column itself, and find its values in every row.
 
+- Not yet in a release: `jazmin.grant_access("team.jzm", owner, thandi, rows=["ZA", "NA"])` and
+  `jazmin.revoke_access("team.jzm", owner, thandi)`, as `grantAccess` and `revokeAccess` in JavaScript (section 15).
+  `grant_access` takes `rows`, `columns`, `label` and `edit` (a limit, as a grant takes it; `{}` for none), and
+  the key keeps what is not given: its rows, column groups, label, the time it expires, that it is an online key
+  and its unlock token, its file groups and its limit. `grants=[...]` in `jazmin.update` puts a whole grant in the
+  place of the old one instead. A key with no grant, or one whose time has passed, gets every row and column
+  group unless told otherwise. Both write the file again with new secrets, and give what `update` gives.
 - Not yet in a release: `jazmin.compact("people.jzm")` is an update with no changes, as `compact()` is in
   JavaScript (section 11): the file is written again in full, without what appends left behind. It gives
   `{"row_count": ..., "bytes_before": ..., "bytes_after": ...}`, and takes `key=` or `password=`, `progress=` and

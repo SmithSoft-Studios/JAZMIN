@@ -84,7 +84,10 @@ pub use publisher::{
 pub use reader::{ArrowCursor, CheckedBy, Cursor, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
 pub use shape::ShapeOptions;
 pub use source::{FileSource, Source};
-pub use update::{compact, path_beside, put_in_place, update, update_with, AddRow, Compacted, RowsOf, TableChanges, Update, Updated, Updating};
+pub use update::{
+    compact, grant_access, path_beside, put_in_place, revoke_access, update, update_with, AddRow, Compacted, GrantChange, RowsOf, TableChanges, Update,
+    Updated, Updating,
+};
 pub use value::{datetime_from_text, datetime_text, Column, Type, Value};
 pub use writer::{
     Access, Codec, ColumnGroup, EditLimit, EditSettings, FileLock, Grant, Granted, MaskSettings, Online, Package, Page, PdfMargin, PdfSettings, Progress,

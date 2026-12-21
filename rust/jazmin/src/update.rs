@@ -193,6 +193,44 @@ pub struct Updated {
 /// What an update did to each table, by the table's name.
 type Tables = Vec<(String, Updated)>;
 
+/// What [`grant_access`] gives a key: each member that is given takes the place of what the key's grant has, and
+/// what is `None` stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GrantChange {
+    /// The partitions the key reads.
+    pub rows: Option<Granted>,
+    /// The column groups the key reads.
+    pub columns: Option<Granted>,
+    pub label: Option<String>,
+    /// The limit on what the key may send back (spec 7.9.1); an empty one for none.
+    pub edit: Option<EditLimit>,
+}
+
+/// Gives `access_key` access to a file shared with access keys, or changes what it has: an update by the file's
+/// owner (see [`update`]), with the grant [`Updating::grant_for`] makes. A key that has a grant keeps what `change`
+/// does not give: its partitions, column groups, label, the time it expires, that it is an online key and its
+/// unlock token, its file groups and its limit, so that granting a key again never widens it by accident. A key
+/// with no grant, or one whose time has passed, gets every partition and column group unless `change` says. To
+/// put a whole grant in the place of the one a key has, give it to [`Update::grants`].
+pub fn grant_access(path: impl AsRef<Path>, owner_key: &str, access_key: &str, change: &GrantChange) -> Result<Vec<(String, Updated)>> {
+    let opened = Updating::open(path, Some(owner_key), None)?;
+    let grant = opened.grant_for(access_key, change)?;
+    opened.apply(&Update {
+        grants: vec![grant],
+        ..Update::default()
+    })
+}
+
+/// Takes `access_key`'s access to a file away: an update by the file's owner with [`Update::revoke`]. The new
+/// version has secrets of its own, so the key opens nothing of it; copies of the old version stay readable to it.
+pub fn revoke_access(path: impl AsRef<Path>, owner_key: &str, access_key: &str) -> Result<Vec<(String, Updated)>> {
+    let revoke = Update {
+        revoke: vec![access_key.to_owned()],
+        ..Update::default()
+    };
+    Updating::open(path, Some(owner_key), None)?.apply(&revoke)
+}
+
 /// What [`compact`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Compacted {
@@ -323,6 +361,41 @@ impl Updating {
     /// none) and its columns.
     pub fn tables(&self) -> &[Table] {
         &self.tables
+    }
+
+    /// The grant `access_key` has after [`grant_access`] with `change`: the one the file's owner directory lists for
+    /// it, with what `change` gives in its place; or, for a key with no grant or one whose time has passed, every
+    /// partition and column group but for what `change` gives. Its `edit` is `change`'s: with none, an update keeps
+    /// the limit the key has. The file must be one shared with access keys, opened with its owner key.
+    pub fn grant_for(&self, access_key: &str, change: &GrantChange) -> Result<Grant> {
+        let directory = self
+            .directory
+            .as_ref()
+            .ok_or_else(|| invalid("grants and revoke apply only to files shared with access keys"))?;
+        let id = access_key_id(access_key)?.ok_or_else(|| invalid("grant_access takes an access key (jza1-...)"))?;
+        let mut held = None;
+        for grant in directory.get("grants").and_then(Json::as_array).ok_or_else(malformed_grant)? {
+            let key = grant.get("key").and_then(Json::as_str).ok_or_else(malformed_grant)?;
+            if access_key_id(key)? == Some(id) {
+                held = Some(kept_grant(grant, access_key)?);
+            }
+        }
+        let now = crate::reader::now_ms();
+        let mut grant = held.filter(|held| held.expires.is_none_or(|expires| expires > now)).unwrap_or_else(|| Grant {
+            key: access_key.to_owned(),
+            ..Grant::default()
+        });
+        if let Some(rows) = &change.rows {
+            grant.rows = rows.clone();
+        }
+        if let Some(columns) = &change.columns {
+            grant.columns = columns.clone();
+        }
+        if let Some(label) = &change.label {
+            grant.label = Some(label.clone());
+        }
+        grant.edit = change.edit.clone();
+        Ok(grant)
     }
 
     /// Makes the changes and puts the new version in the file's place, as [`update`] does. It is written with the

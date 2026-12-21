@@ -410,3 +410,15 @@ with tempfile.TemporaryDirectory() as folder:
         jazmin.append(grown, insert=[{"id": 20_000 + step, "name": "new"}], delete={"id": {"lt": (step + 1) * 1_000}})
     done = jazmin.compact(grown)
     print("   compacted:", done["row_count"], "rows,", done["bytes_before"], "bytes before and", done["bytes_after"], "after")
+
+    print("23. Giving a key more access, keeping what it has, and taking access away (the owner key does both)")
+    with jazmin.open(ward_claims, key=thandi) as hers:
+        print("   Thandi reads", hers.row_count, "row before")
+    jazmin.grant_access(ward_claims, owner, thandi, rows=["W1", "W2"])  # her columns, label and limit stay as they are
+    with jazmin.open(ward_claims, key=thandi) as hers:
+        print("   and", hers.row_count, "rows after grant_access")
+    jazmin.revoke_access(ward_claims, owner, thandi)
+    try:
+        jazmin.open(ward_claims, key=thandi)
+    except jazmin.JazminKeyError as refused:
+        print("   after revoke_access:", refused)
