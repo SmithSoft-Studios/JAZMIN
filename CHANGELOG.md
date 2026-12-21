@@ -14,6 +14,12 @@ its releases are under "Python package" headings.
   also check the files the others are left with. The faults fixed below in limits per key did not show in a file
   written once: this level finds them, and was run against the libraries as they were before the fix to prove it.
   See [spec/conformance](spec/conformance/README.md), "Sequences". No change to the libraries or the format.
+- **The `sequences` level applies change files** (TASKS H-66): 26 more cases. A key makes a change file, the owner
+  applies it, and the case says how many rows were updated, added and deleted, how many changes were held and how
+  many refused, and what the file holds afterwards. Many apply the change file only after the owner changed the
+  file, the settings or the sender's grant (revoked, granted another partition, given a limit), since a change file
+  is judged by the file as it is when it is applied. Five cases cover a row with no partition value (H-51, fixed
+  below). All four implementations give the same answers. No change to the libraries or the format.
 - **JAZMIN files can be read from C** (TASKS L-1, issue #337): a C header,
   [rust/jazmin-c/include/jazmin.h](rust/jazmin-c/include/jazmin.h), on the Rust core, for languages that can call a C
   library. Rows come as an Arrow stream, a piece at a time; queries, options and descriptions are JSON text. It reads

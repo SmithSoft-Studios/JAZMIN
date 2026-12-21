@@ -5,9 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use jazmin::{
-    append, datetime_text, update, verify_publisher_trusting, write_changes, Access, AccessState, Append, Changes, Codec, Column, EditLimit, EditSettings,
-    Error, FileSource, Grant, Granted, Json, OpenOptions, Package, PublisherIdentity, PublisherOptions, Query, Reader, SortKey, StatusAnswer, Table,
-    TableChanges, Type, Update, Value, WriteOptions, WriteTable, Writer,
+    append, apply_changes, datetime_text, update, verify_publisher_trusting, write_changes, Access, AccessState, Append, ApplyOptions, Changes, Codec, Column,
+    EditLimit, EditSettings, Error, FileSource, Grant, Granted, Json, OpenOptions, Package, PublisherIdentity, PublisherOptions, Query, Reader, SortKey,
+    StatusAnswer, Table, TableChanges, Type, Update, Value, WriteOptions, WriteTable, Writer,
 };
 
 /// The levels of the suite this library passes. `the_levels_this_library_passes` fails if any of their cases fails.
@@ -531,24 +531,7 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
         "verify" => result("verify", result("checkedBy", text(reader.verify()?.checked_by.name()))),
         "send" => {
             // A change file made with this key (spec 7.9): {} when the key may send these changes, else the refusal.
-            let changed = |name: &str| -> Vec<Vec<(String, Value)>> {
-                let rows = action.get(name).and_then(Json::as_array).into_iter().flatten();
-                rows.map(|row| {
-                    let Json::Object(members) = row else { panic!("a changed row is an object") };
-                    let value = |name: &str, value: &Json| {
-                        let column = table.columns().iter().find(|c| c.name == name).expect("a column of the table");
-                        native(column, value)
-                    };
-                    members.iter().map(|(name, given)| (name.clone(), value(name, given))).collect()
-                })
-                .collect()
-            };
-            let changes = Changes {
-                update: changed("update"),
-                add: changed("add"),
-                delete: changed("delete"),
-            };
-            write_changes(&reader, &changes, None, None)?;
+            change_file(&reader, table.columns(), action)?;
             Json::Object(Vec::new())
         }
         "read-all" => {
@@ -961,6 +944,48 @@ fn settings_from(edit: &Json) -> Package {
     Package { edit, ..Package::default() }
 }
 
+/// The change file that `reader`'s key makes of the rows `given` updates, adds and deletes (spec 7.9).
+fn change_file(reader: &Reader, columns: &[Column], given: &Json) -> Result<Vec<u8>, Error> {
+    let changed = |name: &str| -> Vec<Vec<(String, Value)>> {
+        let rows = given.get(name).and_then(Json::as_array).into_iter().flatten();
+        rows.map(|row| {
+            let Json::Object(members) = row else { panic!("a changed row is an object") };
+            let value = |name: &str, value: &Json| {
+                let column = columns.iter().find(|c| c.name == name).expect("a column of the table");
+                native(column, value)
+            };
+            members.iter().map(|(name, given)| (name.clone(), value(name, given))).collect()
+        })
+        .collect()
+    };
+    let changes = Changes {
+        update: changed("update"),
+        add: changed("add"),
+        delete: changed("delete"),
+    };
+    write_changes(reader, &changes, None, None)
+}
+
+/// What an `apply` step gave, in the form of its `expect`: the counts, or the kind of error.
+fn applied(path: &Path, change: &[u8], key: Option<String>, overwrite: bool) -> Json {
+    let options = ApplyOptions {
+        key,
+        overwrite,
+        ..ApplyOptions::default()
+    };
+    let count = |name: &str, n: u64| (name.to_owned(), Json::Number(n.to_string()));
+    Json::Object(match apply_changes(path, change, &options) {
+        Ok(done) => vec![
+            count("updated", done.updated),
+            count("added", done.added),
+            count("deleted", done.deleted),
+            count("conflicts", done.conflicts.len() as u64),
+            count("refused", done.refused.len() as u64),
+        ],
+        Err(e) => vec![("error".to_owned(), text(e.kind()))],
+    })
+}
+
 /// One step of a `sequences` case, by the file's owner.
 fn step(kind: &str, given: &Json, columns: &[Column], key: Option<String>, path: &Path) -> Result<(), Error> {
     let rows = given.get("insert").and_then(Json::as_array).into_iter().flatten();
@@ -1043,10 +1068,36 @@ fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Err
         }
     }
     writer.finish()?;
+    let columns = &tables[0].0.columns;
+    let mut change_files: Vec<(String, Vec<u8>)> = Vec::new();
     for each in steps.and_then(Json::as_array).into_iter().flatten() {
         let Json::Object(members) = each else { panic!("a step is an object") };
         let (kind, given) = &members[0];
-        step(kind, given, &tables[0].0.columns, key.clone(), path)?;
+        let name = |member: &str| given.get(member).and_then(Json::as_str).expect("a name").to_owned();
+        match kind.as_str() {
+            // A change file made with a key, from the file as it is now. It is kept until a later step applies it.
+            "change" => {
+                let sender = resolve(given.get("key").expect("a change has a key"));
+                let options = OpenOptions {
+                    key: sender.as_str().map(str::to_owned),
+                    access_state: AccessState::Off,
+                    ..OpenOptions::default()
+                };
+                let reader = Reader::open_path_with(path, &options)?;
+                change_files.push((name("id"), change_file(&reader, columns, given)?));
+            }
+            // The owner applies one: what was done, or the refusal, is the step's `expect`, and the steps go on.
+            "apply" => {
+                let id = name("change");
+                let (_, change) = change_files.iter().find(|(known, _)| *known == id).expect("a change file made earlier");
+                let got = applied(path, change, key.clone(), given.get("overwrite").is_some());
+                let expect = given.get("expect").expect("an apply step has 'expect'");
+                if !same(expect, &got) {
+                    return Err(Error::Validation(format!("applying {id} gave {got}, not {expect}")));
+                }
+            }
+            _ => step(kind, given, columns, key.clone(), path)?,
+        }
     }
     Ok(())
 }
@@ -1103,7 +1154,7 @@ fn the_write_level() {
     if std::env::var_os("JAZMIN_WRITTEN").is_none() {
         let _ = fs::remove_dir_all(&dir);
     }
-    assert!(cases >= 37, "{cases} cases");
+    assert!(cases >= 63, "{cases} cases");
     assert!(
         failures.is_empty(),
         "level write: {} failures in its {cases} cases:\n{}",

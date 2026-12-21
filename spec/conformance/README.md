@@ -39,9 +39,9 @@ An implementation claims levels. It passes a level when it passes every case in 
 | `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. The package settings, what viewers may do with a file, the saved export shapes a key can use, and an export shape run to JSON and to XML, with its links to other tables. Files behind locks: opened by a password, by an unlock token, by both, and by the owner key | 6.8, 6.8.1, 10.1, 10.3, 10.4 |
 | `signed` | Publisher signatures: what a reader concludes about each file of `fixtures/publisher`, as its `expected.json` says, with no key and with each of the file's keys; keys that do not read the facts; a revocation list, an online status answer, or neither; other roots than the test root, and none | 6.9 |
 | `write` | Writing a file with no key: every type, nested columns, chunks of any size, no rows, metadata, indexes, several tables, a declared order (text that ignores case, numbers by value), and what a writer must refuse. The case form is below, "Writing" | 5, 6.1-6.4, 6.6, 6.7, 8 |
-| `sequences` | A shared file after a series of the owner's changes: updates, appends, grants given, changed and revoked, and the document's settings changed. What each key reads afterwards, and what it may send back: a key's limit holds until the owner takes it away. The case form is below, "Sequences" | 7.6, 7.9, 7.9.1, 11.1, 11.2 |
+| `sequences` | A shared file after a series of the owner's changes: updates, appends, grants given, changed and revoked, and the document's settings changed. What each key reads afterwards, and what it may send back: a key's limit holds until the owner takes it away. Change files made with a key and applied by the owner, before and after such changes: what is applied, held and refused, and a row with no partition value. The case form is below, "Sequences" | 7.6, 7.9, 7.9.1, 11.1, 11.2 |
 
-Levels to come: writing with a key or a password, and applying change files. The `sequences` level is to grow:
+Levels to come: writing with a key or a password. The `sequences` level is to grow:
 masked columns and their locks, stored files, and a writer that finds another at work (spec 11.2).
 
 ## A case file
@@ -306,8 +306,17 @@ all), `label`, and `edit`, the key's limit (spec 7.9.1): `columns`, `add`, `dele
 |---|---|---|
 | `update` | `insert` (rows), `delete` (a filter, spec 9), `grants`, `revoke` (access keys), `edit` (the document's settings anew; `null` for none) | The file is written again (spec 11.1) |
 | `append` | `insert` (rows), `grants` | The file is appended to (spec 11.2) |
+| `change` | `id`, `key` (an access key), `update`, `add`, `delete` (rows, as the `send` operation takes them) | A change file (spec 7.9) is made with the key, from the file as it is at this step, and kept under `id`. The file is not changed |
+| `apply` | `change` (the `id` of a change file made earlier), `overwrite` (`true`: rows that changed since the sender's copy are changed too), `expect` | The owner applies the change file to the file as it is now |
 
-No step is refused: a case whose step fails, fails. A check is `describe` (compared by the members it lists), `rows`,
+An `apply` step's `expect` is what applying gave: `updated`, `added` and `deleted` (rows), `conflicts` (changes
+held: the row changed since the sender's copy, an added row's key is there, or the row is gone) and `refused`
+(changes the settings, the sender's grant or its limit do not allow now). Or it is `{ "error": kind }`: nothing of the
+change file was applied, the file is as it was, and the steps go on. A change file is judged by the file as it is when
+it is applied, not as it was when the change file was made: that is why a case makes one, changes the file, and
+applies it afterwards.
+
+No `update`, `append` or `change` step is refused: a case whose step fails, fails. A check is `describe` (compared by the members it lists), `rows`,
 `find`, `count`, `get` or `send`; a key that no longer opens the file gives `{ "error": "key" }`.
 
 **How it is proven.** As the `write` level: each implementation writes the file, does the steps and runs the checks
