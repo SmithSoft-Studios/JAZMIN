@@ -2,7 +2,7 @@
 
 Status: **approved by the owner on 2026-12-21** (pull request #482). **Built so far:** new files, shared files
 included (`jazmin_generate`, the secrets, `jazmin_arrow_columns`, `jazmin_create`, `jazmin_writer_rows`,
-`jazmin_writer_file`, `jazmin_writer_finish`, `jazmin_writer_free`) and appends (`jazmin_append`); see "Steps" below
+`jazmin_writer_file`, `jazmin_writer_finish`, `jazmin_writer_free`) , appends (`jazmin_append`) and updates (`jazmin_update`); see "Steps" below
 for what is still to come. Step 2 of [c-header.md](c-header.md) (issue #337, TASKS
 L-1). No change to the file format. Reading is built: [rust/jazmin-c](../../rust/jazmin-c/README.md). Everything that
 note decided holds here too: rows as an Arrow IPC stream in bytes, the rest as JSON text, no secret in the JSON, the
@@ -197,7 +197,18 @@ Each is one pull request.
      - `jazmin_writer_file` keeps the file until the end: the core checks it with the rest, so one that can't be
        stored is refused by `jazmin_writer_finish`, and nothing is appended.
      - The result also has `expiredGrantsRemoved`.
-   - **Still to come:** `jazmin_update`, then `jazmin_write_changes` and `jazmin_apply_changes`.
+   - **Built (2026-12-21): updates,** `jazmin_update`. As it was built:
+     - Rows are given for any table of the file, by the name it has before the update, and to insert for the tables
+       `addTables` adds, in any order; each table has its own two streams. They are held until the end, and so are
+       the rows of an added table (the core could take those one at a time: not done).
+     - `set` and `where` go together, and a value in `set` that is not of its column's type is refused when the
+       file is opened, before anything is written. A member of an object that is not one of its fields is refused.
+     - `masks` takes null for a mask to take away, as the JavaScript library does, and `unmask` lists such columns.
+     - `revoke` is a list of names of secrets, as a grant's `key` is: an access key is never in the JSON.
+     - A lock of `locks` may have `"online": true`: it goes on with the token it has.
+     - The result has every table of the file as it is afterwards, with `rowCount`, `inserted`, `updated` and
+       `deleted`.
+   - **Still to come:** `jazmin_write_changes` and `jazmin_apply_changes`.
 
 Then Java, as the plan says.
 

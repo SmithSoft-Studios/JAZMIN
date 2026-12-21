@@ -139,7 +139,7 @@ pub(crate) fn columns(place: &str, value: Json) -> Result<Columns, Error> {
 
 /// The order the rows come in: column names, or keys `{"column", "nocase", "natural"}` (spec 6.7). Gives the core's
 /// `sorted_by` when every key is plain, else its `sort`.
-fn sorted_by(place: &str, value: Json) -> Result<(Vec<String>, Vec<SortKey>), Error> {
+pub(crate) fn sorted_by(place: &str, value: Json) -> Result<(Vec<String>, Vec<SortKey>), Error> {
     let mut keys = Vec::new();
     for (n, entry) in items(place, value, "column names, or of {\"column\", \"nocase\", \"natural\"}")?
         .into_iter()
@@ -174,7 +174,7 @@ fn sorted_by(place: &str, value: Json) -> Result<(Vec<String>, Vec<SortKey>), Er
     })
 }
 
-fn table(place: &str, given: Json) -> Result<WriteTable, Error> {
+pub(crate) fn table(place: &str, given: Json) -> Result<WriteTable, Error> {
     let mut table = WriteTable::default();
     let mut has_columns = false;
     for (member, value) in object(place, given, &["name", "columns", "sortedBy", "partitionBy", "columnGroups"])? {
@@ -243,9 +243,9 @@ pub fn create_options(key: Option<&str>, password: Option<&str>, secrets: Secret
             "kdfIterations" => out.kdf_iterations = sized("kdfIterations", &value, "a whole number from 1000 to 10000000")?,
             "compactIndexes" => out.compact_indexes = flag(NAME, "compactIndexes", &value)?,
             "access" => out.access = Some(shared::access(value, secrets)?),
-            "locks" => out.locks = shared::locks(value, secrets)?,
+            "locks" => out.locks = shared::locks(value, secrets, false)?,
             "package" => out.package = Some(shared::package(value)?),
-            "shapes" => out.shapes = shared::shapes(value)?,
+            "shapes" => out.shapes = shared::shapes("shapes", value)?,
             _ => out.regroup = flag(NAME, "regroup", &value)?,
         }
     }

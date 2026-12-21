@@ -124,6 +124,8 @@ viewer.
   in the file. The keys are given as named secrets, never in the options.
 - **C (appending):** [`rust/jazmin-c/examples/append.c`](../rust/jazmin-c/examples/append.c): the rows of an Arrow
   stream added to a file without writing it again; with a key column they are upserted.
+- **C (updating):** [`rust/jazmin-c/examples/update.c`](../rust/jazmin-c/examples/update.c): a file written again
+  with the changes its options give (rows deleted or set, tables renamed, and so on), or as it is.
 - **The browser reader in .NET (Blazor):** [`dotnet/samples/Jazmin.Blazor`](../dotnet/samples/Jazmin.Blazor).
 - **A key service with 2FA:** [`dotnet/samples/Jazmin.KeyService`](../dotnet/samples/Jazmin.KeyService).
 - **The command-line tool:** USER-GUIDE section 25.

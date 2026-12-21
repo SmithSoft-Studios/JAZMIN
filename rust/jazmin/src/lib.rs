@@ -83,7 +83,7 @@ pub use reader::{ArrowCursor, CheckedBy, Cursor, Index, OpenOptions, Query, Read
 pub use shape::ShapeOptions;
 pub use source::{FileSource, Source};
 pub use update::{path_beside, put_in_place, update, update_with, AddRow, RowsOf, TableChanges, Update, Updated, Updating};
-pub use value::{datetime_text, Column, Type, Value};
+pub use value::{datetime_from_text, datetime_text, Column, Type, Value};
 pub use writer::{
     Access, Codec, ColumnGroup, EditLimit, EditSettings, FileLock, Grant, Granted, MaskSettings, Online, Package, Page, PdfMargin, PdfSettings, Progress,
     Reveal, SaveShape, Stage, StoreFile, WriteOptions, WriteTable, Writer,

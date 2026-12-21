@@ -1573,3 +1573,621 @@ fn a_shared_file_is_appended_to_by_its_owner_who_may_grant_more() {
     unsafe { jazmin_writer_free(writer) };
     assert_eq!((count(&owner), count(&alice), count(&bob)), (Ok(150), Ok(24), Ok(30)));
 }
+
+/// An update started on a file, with these options.
+fn update_of(path: &CStr, key: Option<&CStr>, secrets: *const jazmin_secrets, options: Option<&str>) -> Result<*mut jazmin_writer, (jazmin_status, String)> {
+    let mut writer = null_mut();
+    let options = options.map(|options| CString::new(options).unwrap());
+    let (key, options) = (key.map_or(null(), CStr::as_ptr), options.as_ref().map_or(null(), |options| options.as_ptr()));
+    let got = outcome(|error| unsafe { jazmin_update(path.as_ptr(), key, null(), secrets, options, &mut writer, error) });
+    if got.0 == JAZMIN_OK {
+        Ok(writer)
+    } else {
+        assert!(writer.is_null());
+        Err(got)
+    }
+}
+
+fn rows_for(writer: *mut jazmin_writer, table: &CStr, how: &CStr, data: &[u8]) -> (jazmin_status, String) {
+    outcome(|error| unsafe { jazmin_writer_rows(writer, table.as_ptr(), how.as_ptr(), data.as_ptr(), data.len(), error) })
+}
+
+/// A shape run over a table of a file that has no key, and what the file says of itself.
+fn seen(path: &CStr, table: Option<&CStr>, shape: &CStr) -> (Result<String, (jazmin_status, String)>, String) {
+    let mut reader = null_mut();
+    ok(outcome(|error| unsafe {
+        jazmin_open_path(path.as_ptr(), null(), null(), null(), null(), &mut reader, error)
+    }));
+    let table = table.map_or(null(), CStr::as_ptr);
+    let rows = bytes_of(|out, error| unsafe { jazmin_export(reader, table, shape.as_ptr(), null(), out, error) });
+    let file = describe_text(reader, c"file").unwrap();
+    unsafe { jazmin_reader_free(reader) };
+    (rows.map(|rows| String::from_utf8(rows).unwrap()), file)
+}
+
+#[test]
+fn a_file_is_updated_with_rows_set_deleted_upserted_and_sorted_and_tables_added_renamed_and_removed() {
+    let folder = Folder::new("update");
+    let path = folder.file("changed.jzm");
+    plain_file(&path, 7);
+    let options = r#"{"tables": {"": {"delete": {"id": 0}, "where": {"id": {"in": [1, 2]}}, "keyColumns": ["id"],
+            "set": {"country": "XX", "score": 1.5, "balance": "9.50", "joined": "2020-01-02T00:00:00.000Z", "active": null,
+                "blob": "AQAH", "extra": {"a": [1]}},
+            "sortedBy": [{"column": "country", "nocase": true}, "id"], "indexes": {"name": ["trigram"], "id": ["sorted"]}}},
+        "renameTables": {"": "people"},
+        "addTables": [{"name": "years", "columns": [{"name": "id", "type": "int"}], "sortedBy": ["id"]}],
+        "links": [{"name": "of", "from": {"table": "years", "columns": ["id"]}, "to": {"table": "people", "columns": ["id"]}}],
+        "addShapes": [{"name": "ids", "shape": {"$rows": "id"}, "table": "people"}],
+        "package": {"title": "People", "entry": "note.txt"},
+        "metadata": {"updated": true}, "codec": "deflate", "level": 9, "chunkRows": 4, "chunkBytes": 0, "compactIndexes": true}"#;
+    let writer = update_of(&path, None, null(), Some(options)).unwrap();
+    // Rows for the file's table, by the name it has now, in pieces of 5 bytes: 7 to 9 are new; 5 and 6 are replaced and
+    // 10 is new. Rows for the table that is added come between them.
+    let (insert, upsert) = (some_rows(7, 3), some_rows(5, 2));
+    let years = pieces_of("js-plain.jzm", Some(c"{\"select\":[\"id\"],\"offset\":40,\"limit\":3,\"reverse\":true}")).concat();
+    for (n, piece) in insert.chunks(5).enumerate() {
+        ok(rows_for(writer, c"", c"insert", piece));
+        if n == 3 {
+            ok(rows_for(writer, c"years", c"insert", &years));
+        }
+    }
+    upsert.chunks(5).for_each(|piece| ok(rows_as(writer, c"upsert", piece)));
+    ok(rows_as(writer, c"upsert", &some_rows(10, 1)));
+    ok(store(writer, r#"{"path": "note.txt"}"#, b"kept beside the rows", None));
+    assert_eq!(
+        ids_of(&path, None),
+        "[0,1,2,3,4,5,6]",
+        "nothing changes in the file before the update is finished"
+    );
+    let done = finish(writer).unwrap();
+    assert_eq!(
+        done, r#"[{"table":"people","rowCount":10,"inserted":4,"updated":4,"deleted":1},{"table":"years","rowCount":3,"inserted":3,"updated":0,"deleted":0}]"#,
+        "two rows were set and two replaced"
+    );
+    assert_eq!(
+        rows_as(writer, c"insert", &insert),
+        (JAZMIN_VALIDATION, "The writer is finished: it takes nothing more".to_owned())
+    );
+    unsafe { jazmin_writer_free(writer) };
+    assert_eq!(folder.names(), ["changed.jzm"], "the lock is given back, and nothing is beside the file");
+
+    // The rows in their new order, by country and then id; the two that were set have each value as it was given.
+    let set = c"{\"$filter\":{\"country\":\"XX\"},\"$rows\":{\"id\":\"id\",\"s\":\"score\",\"b\":\"balance\",\"j\":\"joined\",\"a\":\"active\",\"blob\":\"blob\",\"x\":\"extra\"}}";
+    let (rows, file) = seen(&path, Some(c"people"), set);
+    let one = |id: u8| format!(r#"{{"id":{id},"s":1.5,"b":9.50,"j":"2020-01-02T00:00:00.000Z","a":null,"blob":"AQAH","x":{{"a":[1]}}}}"#);
+    assert_eq!(rows.unwrap(), format!("[{},{}]", one(1), one(2)));
+    for part in [
+        r#""name":"people","#,
+        r#""rowCount":10,"sortedBy":[],"sort":[{"column":"country","nocase":true},{"column":"id"}],"indexes":[{"column":"id","kind":"sorted"},{"column":"name","kind":"trigram"}]"#,
+        r#"{"name":"years","columns":[{"name":"id","type":"int","nullable":true}],"rowCount":3,"sortedBy":["id"],"indexes":[]}"#,
+        r#""metadata":{"updated":true,"#,
+        r#""links":[{"name":"of","from":{"table":"years","columns":["id"]},"to":{"table":"people","columns":["id"]}}]"#,
+    ] {
+        assert!(file.contains(part), "{part} in {file}");
+    }
+    // The saved shape reads the table under its new name. The added table's rows were given last first, and are sorted.
+    assert_eq!(seen(&path, None, c"\"ids\"").0.unwrap(), "[7,4,9,6,1,2,5,10,3,8]");
+    assert_eq!(seen(&path, Some(c"years"), c"{\"$rows\":\"id\"}").0.unwrap(), "[457,458,459]");
+    let note = |path: &CStr| {
+        let mut reader = null_mut();
+        ok(outcome(|error| unsafe {
+            jazmin_open_path(path.as_ptr(), null(), null(), null(), null(), &mut reader, error)
+        }));
+        let note = stored_file(reader, c"note.txt").map_err(|error| error.0);
+        unsafe { jazmin_reader_free(reader) };
+        note
+    };
+    assert_eq!(note(&path).unwrap(), b"kept beside the rows");
+    let described = |what: &CStr| {
+        let mut reader = null_mut();
+        ok(outcome(|error| unsafe {
+            jazmin_open_path(path.as_ptr(), null(), null(), null(), null(), &mut reader, error)
+        }));
+        let text = describe_text(reader, what).unwrap();
+        unsafe { jazmin_reader_free(reader) };
+        text
+    };
+    assert_eq!(described(c"package"), r#"{"entry":"note.txt","title":"People"}"#);
+    assert!(file.contains(r#""readerFeatures":["index-deltas"]"#), "the sorted index is compact: {file}");
+
+    // With no options the file is written again as it is. Then what was added is taken away again.
+    let writer = update_of(&path, None, null(), None).unwrap();
+    assert!(finish(writer)
+        .unwrap()
+        .contains(r#"{"table":"people","rowCount":10,"inserted":0,"updated":0,"deleted":0}"#));
+    unsafe { jazmin_writer_free(writer) };
+    assert_eq!(seen(&path, None, c"\"ids\"").0.unwrap(), "[7,4,9,6,1,2,5,10,3,8]");
+    assert!(described(c"file").contains(r#""readerFeatures":["index-deltas"]"#), "the indexes stay compact");
+    let writer = update_of(&path, None, null(), Some(r#"{"compactIndexes": false}"#)).unwrap();
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    assert!(described(c"file").contains(r#""readerFeatures":[]"#), "{}", described(c"file"));
+    let options = r#"{"removeTables": ["years"], "links": [], "renameTables": {"people": "staff"}, "removeShapes": ["ids"],
+        "removeFiles": ["note.txt"], "package": {}, "tables": {"people": {"sortedBy": [], "indexes": {"name": [], "id": []}}}, "codec": "none"}"#;
+    let writer = update_of(&path, None, null(), Some(options)).unwrap();
+    assert_eq!(
+        finish(writer).unwrap(),
+        r#"[{"table":"staff","rowCount":10,"inserted":0,"updated":0,"deleted":0}]"#
+    );
+    unsafe { jazmin_writer_free(writer) };
+    let (rows, file) = seen(&path, Some(c"staff"), c"{\"$rows\":\"id\"}");
+    assert_eq!(rows.unwrap(), "[7,4,9,6,1,2,5,10,3,8]", "with no order, the rows stay where they are");
+    assert!(file.contains(r#""rowCount":10,"sortedBy":[],"indexes":[]}],"#), "{file}");
+    assert!(file.contains(r#""links":[]"#) && !file.contains("years"), "{file}");
+    assert_eq!(seen(&path, None, c"\"ids\"").0.unwrap_err().0, JAZMIN_VALIDATION);
+    assert_eq!(note(&path).unwrap_err(), JAZMIN_VALIDATION);
+    assert_eq!(described(c"package"), "{}");
+
+    // A table added under the name another had: rows for that name are the new table's, and the table of the file
+    // takes its rows under the name it gets. So too when the table of that name is removed.
+    let ids = pieces_of("js-plain.jzm", Some(c"{\"select\":[\"id\"],\"limit\":2}")).concat();
+    let more = r#""addTables": [{"name": "staff", "columns": [{"name": "id", "type": "int"}]}]"#;
+    let writer = update_of(&path, None, null(), Some(&format!(r#"{{"renameTables": {{"staff": "people"}}, {more}}}"#))).unwrap();
+    ok(rows_for(writer, c"staff", c"insert", &ids));
+    ok(rows_for(writer, c"people", c"insert", &some_rows(11, 1)));
+    assert_eq!(
+        finish(writer).unwrap(),
+        r#"[{"table":"people","rowCount":11,"inserted":1,"updated":0,"deleted":0},{"table":"staff","rowCount":2,"inserted":2,"updated":0,"deleted":0}]"#
+    );
+    unsafe { jazmin_writer_free(writer) };
+    let writer = update_of(&path, None, null(), Some(&format!(r#"{{"removeTables": ["staff"], {more}}}"#))).unwrap();
+    ok(rows_for(writer, c"staff", c"insert", &ids[..ids.len() / 2]));
+    ok(rows_for(writer, c"staff", c"insert", &ids[ids.len() / 2..]));
+    ok(rows_for(writer, c"staff", c"insert", &ids));
+    assert_eq!(
+        finish(writer).unwrap(),
+        r#"[{"table":"people","rowCount":11,"inserted":0,"updated":0,"deleted":0},{"table":"staff","rowCount":4,"inserted":4,"updated":0,"deleted":0}]"#
+    );
+    unsafe { jazmin_writer_free(writer) };
+}
+
+#[test]
+fn an_update_holds_the_files_lock_and_one_that_is_given_up_or_fails_leaves_the_file_as_it_was() {
+    let folder = Folder::new("update-given-up");
+    let path = folder.file("kept.jzm");
+    plain_file(&path, 7);
+    let before = std::fs::read(path.to_str().unwrap()).unwrap();
+    let same = || {
+        assert!(std::fs::read(path.to_str().unwrap()).unwrap() == before, "the file is as it was");
+        assert_eq!(folder.names(), ["kept.jzm"], "no lock, and nothing beside the file");
+    };
+
+    // While an update has the file, neither another update nor an append gets it; once it is freed, the next does.
+    let first = update_of(&path, None, null(), Some(r#"{"tables": {"": {"delete": {}}}}"#)).unwrap();
+    ok(rows_as(first, c"insert", &some_rows(7, 3)));
+    for second in [update_of(&path, None, null(), None), append_to(&path, None, null(), None)] {
+        let second = second.unwrap_err();
+        assert_eq!(second.0, JAZMIN_IO, "{}", second.1);
+        assert!(second.1.contains("Another writer is changing"), "{}", second.1);
+    }
+    unsafe { jazmin_writer_free(first) };
+    same();
+
+    // Rows to upsert with no key columns: refused at the end. The writer takes nothing more, and has given the lock back.
+    let writer = update_of(&path, None, null(), None).unwrap();
+    ok(rows_as(writer, c"upsert", &some_rows(5, 2)));
+    assert_eq!(finish(writer).unwrap_err().0, JAZMIN_VALIDATION);
+    let after = (JAZMIN_VALIDATION, "The writer failed earlier, and takes nothing more: free it".to_owned());
+    assert_eq!(rows_as(writer, c"insert", &some_rows(7, 1)), after);
+    assert_eq!(finish(writer).unwrap_err(), after);
+    assert_eq!(store(writer, r#"{"path": "a.txt"}"#, b"x", None), after);
+    same();
+    let next = update_of(
+        &path,
+        None,
+        null(),
+        Some(r#"{"addTables": [{"name": "more", "columns": [{"name": "id", "type": "int"}]}]}"#),
+    );
+    let next = next.unwrap();
+    unsafe { jazmin_writer_free(writer) };
+
+    // What is refused at once, and leaves the update as it was.
+    let ids = pieces_of("js-plain.jzm", Some(c"{\"select\":[\"id\"],\"limit\":2}")).concat();
+    assert_eq!(
+        rows_as(next, c"replace", &some_rows(7, 1)),
+        (JAZMIN_VALIDATION, "how is \"insert\" or \"upsert\"".to_owned())
+    );
+    assert_eq!(
+        rows_for(next, c"more", c"upsert", &ids),
+        (JAZMIN_VALIDATION, "how is \"insert\" for a table that the update adds".to_owned())
+    );
+    assert_eq!(
+        rows_for(next, c"jzk1-secret", c"insert", &ids),
+        (JAZMIN_VALIDATION, "The file has no table of that name, and the update adds none".to_owned())
+    );
+    assert_eq!(store(next, r#"{"path": 7}"#, b"x", None).0, JAZMIN_VALIDATION);
+    ok(rows_for(next, c"more", c"insert", &ids));
+    // Damaged Arrow data ends it.
+    assert_eq!(
+        rows_as(next, c"insert", b"not an Arrow stream"),
+        (JAZMIN_FORMAT, "The Arrow data is damaged".to_owned())
+    );
+    assert_eq!(rows_for(next, c"more", c"insert", &ids), after);
+    unsafe { jazmin_writer_free(next) };
+    same();
+
+    // Half a message at the end, a file that is not there, and changes the core refuses: each fails at the end.
+    let alice = generated(c"accessKey", Some(&generated(c"key", None)));
+    let secrets = secrets_of(&[("alice", &alice)]);
+    let half = some_rows(7, 2);
+    let writer = update_of(&path, None, null(), None).unwrap();
+    ok(rows_as(writer, c"insert", &half[..half.len() / 2]));
+    assert_eq!(
+        finish(writer).unwrap_err(),
+        (JAZMIN_VALIDATION, "The Arrow data ends in the middle of a message".to_owned())
+    );
+    unsafe { jazmin_writer_free(writer) };
+    same();
+    let writer = update_of(&path, None, null(), None).unwrap();
+    ok(store(writer, r#"{"path": "gone.txt"}"#, &[], Some(&folder.file("not-there.txt"))));
+    assert_eq!(finish(writer).unwrap_err().0, JAZMIN_IO);
+    unsafe { jazmin_writer_free(writer) };
+    same();
+    for (options, message) in [
+        (r#"{"tables": {"no such table": {"delete": {}}}}"#, "The file has no table 'no such table'"),
+        (r#"{"removeTables": ["no such table"]}"#, "remove_tables: the file has no table 'no such table'"),
+        (
+            r#"{"tables": {"": {"delete": {"no such column": 1}}}}"#,
+            "Invalid filter: unknown column 'no such column'",
+        ),
+        (r#"{"tables": {"": {"indexes": {"id": ["hash"]}}}}"#, "Column 'id': unknown index kind 'hash'"),
+        (
+            r#"{"tables": {"": {"masks": {"name": {"lock": "pay"}}}}}"#,
+            "The table: masks need a file shared with access keys (spec 7.6.8)",
+        ),
+        (r#"{"revoke": ["alice"]}"#, "grants and revoke apply only to files shared with access keys"),
+    ] {
+        let writer = update_of(&path, None, secrets, Some(options)).unwrap();
+        assert_eq!(finish(writer).unwrap_err(), (JAZMIN_VALIDATION, message.to_owned()), "{options}");
+        unsafe { jazmin_writer_free(writer) };
+        same();
+    }
+
+    unsafe { jazmin_secrets_free(secrets) };
+
+    // A file that is not there: nothing is made.
+    assert_eq!(update_of(&folder.file("none.jzm"), None, null(), None).unwrap_err().0, JAZMIN_IO);
+    same();
+}
+
+#[test]
+fn an_update_is_refused_for_what_is_wrong_with_its_options_and_no_message_repeats_a_value() {
+    let folder = Folder::new("update-refused");
+    let path = folder.file("kept.jzm");
+    plain_file(&path, 3);
+    let before = std::fs::read(path.to_str().unwrap()).unwrap();
+    for (options, message) in [
+        (
+            r#"{"table": "jzk1-secret"}"#,
+            r#"options_json has no option 'table': the options are tables, addTables, removeTables, renameTables, links, metadata, removeFiles, package, addShapes, removeShapes, grants, revoke, locks, removeLocks, codec, level, chunkRows, chunkBytes, compactIndexes"#,
+        ),
+        (r#"[]"#, r#"options_json is not a JSON object"#),
+        (r#"{"tables": ["jzk1-secret"]}"#, r#"tables is not an object of changes by table name"#),
+        (r#"{"tables": {"jzk1-secret": "jzk1-secret"}}"#, r#"tables[0] is not a JSON object"#),
+        (
+            r#"{"tables": {"jzk1-secret": {"insert": []}}}"#,
+            r#"tables[0] has no option 'insert': the options are delete, set, where, keyColumns, sortedBy, indexes, columns, masks, unmask"#,
+        ),
+        (
+            r#"{"tables": {"": {"delete": "jzk1-secret"}}}"#,
+            r#"tables[0]: delete is not a filter: a JSON object"#,
+        ),
+        (
+            r#"{"tables": {"": {"where": ["jzk1-secret"]}}}"#,
+            r#"tables[0]: where is not a filter: a JSON object"#,
+        ),
+        (
+            r#"{"tables": {"": {"set": ["jzk1-secret"]}}}"#,
+            r#"tables[0].set is not an object of values by column name"#,
+        ),
+        (
+            r#"{"tables": {"": {"set": {"score": 1}}}}"#,
+            "tables[0]: set and where go together: the values to set, and a filter of the rows they are set in ({} for every row)",
+        ),
+        (
+            r#"{"tables": {"": {"where": {}}}}"#,
+            "tables[0]: set and where go together: the values to set, and a filter of the rows they are set in ({} for every row)",
+        ),
+        (
+            r#"{"tables": {"": {"keyColumns": "jzk1-secret"}}}"#,
+            r#"tables[0].keyColumns is not a list of column names"#,
+        ),
+        (
+            r#"{"tables": {"": {"sortedBy": [{"nocase": true}]}}}"#,
+            r#"tables[0].sortedBy[0] needs its column"#,
+        ),
+        (
+            r#"{"tables": {"": {"indexes": {"jzk1-secret": "jzk1-secret"}}}}"#,
+            r#"tables[0].indexes[0] is not a list of kinds of index: "sorted", "trigram""#,
+        ),
+        (
+            r#"{"tables": {"": {"columns": [{"name": "extra", "type": "object", "index": "sorted"}]}}}"#,
+            r#"tables[0].columns[0].index is not a list of kinds of index: "sorted", "trigram""#,
+        ),
+        (
+            r#"{"tables": {"": {"masks": {"jzk1-secret": {"show": {"last": 2}}}}}}"#,
+            r#"tables[0].masks[0] needs its lock: the id of one of locks"#,
+        ),
+        (
+            r#"{"tables": {"": {"masks": ["jzk1-secret"]}}}"#,
+            r#"tables[0].masks is not an object of masks by column name"#,
+        ),
+        (r#"{"tables": {"": {"unmask": [7]}}}"#, r#"tables[0].unmask is not a list of column names"#),
+        (r#"{"addTables": [{"name": "jzk1-secret"}]}"#, r#"addTables[0] needs its columns"#),
+        (r#"{"addTables": {"name": "jzk1-secret"}}"#, r#"addTables is not a list of tables"#),
+        (r#"{"removeTables": "jzk1-secret"}"#, r#"removeTables is not a list of table names"#),
+        (r#"{"renameTables": {"jzk1-secret": 7}}"#, r#"renameTables: [0] is not text"#),
+        (
+            r#"{"renameTables": ["jzk1-secret"]}"#,
+            r#"renameTables is not an object of new names by the names the tables have"#,
+        ),
+        (
+            r#"{"links": [{"name": "of", "from": "jzk1-secret"}]}"#,
+            r#"Link 'of': from needs { table, columns }"#,
+        ),
+        (r#"{"metadata": "jzk1-secret"}"#, r#"options_json: metadata is not a JSON object"#),
+        (r#"{"removeFiles": ["a", 7]}"#, r#"removeFiles is not a list of stored paths"#),
+        (r#"{"package": "jzk1-secret"}"#, r#"package is not a JSON object"#),
+        (r#"{"addShapes": [{"name": "jzk1-secret"}]}"#, r#"addShapes[0] needs its name and its shape"#),
+        (r#"{"removeShapes": "jzk1-secret"}"#, r#"removeShapes is not a list of names of saved shapes"#),
+        (
+            r#"{"grants": [{"key": "jzk1-secret"}]}"#,
+            r#"grants[0]: key is the name of a secret, and the secrets that were given have none of that name"#,
+        ),
+        (
+            r#"{"revoke": ["jzk1-secret"]}"#,
+            r#"revoke: [0] is the name of a secret, and the secrets that were given have none of that name"#,
+        ),
+        (r#"{"revoke": "jzk1-secret"}"#, r#"revoke is not a list of names of secrets"#),
+        (
+            r#"{"locks": [{"id": "pay", "online": "jzk1-secret"}]}"#,
+            r#"locks[0]: online is not true or false"#,
+        ),
+        (
+            r#"{"locks": [{"id": "pay", "password": "jzk1-secret"}]}"#,
+            r#"locks[0]: password is the name of a secret, and the secrets that were given have none of that name"#,
+        ),
+        (r#"{"removeLocks": [7]}"#, r#"removeLocks is not a list of ids of locks"#),
+        (r#"{"codec": "jzk1-secret"}"#, r#"options_json: codec is not "deflate" or "none""#),
+        (r#"{"level": 11}"#, r#"options_json: level is not 0 (fastest) to 10 (smallest)"#),
+        (r#"{"chunkRows": 0}"#, r#"options_json: chunkRows is not a whole number from 1"#),
+        (r#"{"chunkBytes": -1}"#, r#"options_json: chunkBytes is not a whole number from 0"#),
+        (r#"{"compactIndexes": "jzk1-secret"}"#, r#"options_json: compactIndexes is not true or false"#),
+        // What only the file's table can tell: said when the file is opened, and the lock is given back.
+        (
+            r#"{"tables": {"": {"set": {"jzk1-secret": 1}, "where": {}}}}"#,
+            r#"tables[0].set[0] is for a column the table has not"#,
+        ),
+        (
+            r#"{"tables": {"": {"set": {"id": "jzk1-secret"}, "where": {}}}}"#,
+            r#"tables[0].set[0] is not a whole number that an int holds"#,
+        ),
+        (
+            r#"{"tables": {"": {"set": {"joined": "jzk1-secret"}, "where": {}}}}"#,
+            r#"tables[0].set[0] is not a date and time as text, such as "2026-03-14T22:00:00.000Z""#,
+        ),
+    ] {
+        let got = update_of(&path, None, null(), Some(options)).unwrap_err();
+        assert_eq!(got, (JAZMIN_VALIDATION, message.to_owned()), "{options}");
+        assert!(!got.1.contains("jzk1-secret"), "{options}: {}", got.1);
+        assert!(std::fs::read(path.to_str().unwrap()).unwrap() == before);
+        assert_eq!(folder.names(), ["kept.jzm"], "{options}");
+    }
+    // New fields for a column the table has not: the core's message, which names the column. The lock is given back.
+    let grown = r#"{"tables": {"": {"columns": [{"name": "more", "type": "object", "fields": [{"name": "a", "type": "int"}]}]}}}"#;
+    assert_eq!(
+        update_of(&path, None, null(), Some(grown)).unwrap_err(),
+        (JAZMIN_VALIDATION, "columns: unknown column 'more'".to_owned())
+    );
+    assert_eq!(folder.names(), ["kept.jzm"]);
+}
+
+#[test]
+fn a_shared_file_is_updated_by_its_owner_who_grants_revokes_and_changes_locks_and_masks() {
+    let folder = Folder::new("update-shared");
+    let path = folder.file("staff.jzm");
+    let stream = pieces_of("js-plain.jzm", None).concat();
+    let owner = generated(c"key", None);
+    let [alice, bob, carol] = [(); 3].map(|_| generated(c"accessKey", Some(&owner)));
+    let seal = generated(c"fileUnlockToken", None);
+    let secrets = secrets_of(&[
+        ("alice", &alice),
+        ("bob", &bob),
+        ("carol", &carol),
+        ("names password", c"three blind mice"),
+        ("new names password", c"see how they run"),
+        ("seal token", &seal),
+    ]);
+    let options = format!(
+        r#"{{{STAFF}, "regroup": true, "access": {{"partitionBy": "country", "grants": [
+            {{"key": "alice", "rows": ["ZA"], "columns": ["*"]}},
+            {{"key": "bob", "rows": "*", "columns": ["*", "mask.name"]}}]}},
+        "locks": [{{"id": "names", "password": "names password", "iterations": 1000}}, {{"id": "seal", "unlockToken": "seal token"}}]}}"#
+    );
+    let writer = create_with(&path, Some(&owner), secrets, &options).unwrap();
+    ok(rows(writer, None, &stream));
+    ok(store(writer, r#"{"path": "note.txt", "lock": "seal"}"#, b"for all", None));
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    let count = |key: &CStr| {
+        opened(&path, key, None)
+            .map(|reader| {
+                let count = count_of(reader);
+                unsafe { jazmin_reader_free(reader) };
+                count
+            })
+            .map_err(|error| error.0)
+    };
+    assert_eq!(
+        (count(&owner), count(&alice), count(&bob), count(&carol)),
+        (Ok(500), Ok(80), Ok(500), Err(JAZMIN_KEY))
+    );
+    // Bob's first name, masked and as it is: with a password for the lock, and what the lock made of that password.
+    let bob_sees = |password: &CStr| {
+        let reader = opened(&path, &bob, None).unwrap();
+        let unlocked = outcome(|error| unsafe { jazmin_unlock(reader, c"names".as_ptr(), password.as_ptr(), null(), error) }).0;
+        let one = c"{\"filter\":{\"id\":1}}";
+        let name_of = |shape: &CStr| {
+            bytes_of(|out, error| unsafe { jazmin_export(reader, null(), shape.as_ptr(), one.as_ptr(), out, error) })
+                .map(|b| String::from_utf8(b).unwrap())
+                .map_err(|error| error.0)
+        };
+        let got = (
+            unlocked,
+            name_of(c"{\"$rows\":\"name_shown\"}"),
+            name_of(c"{\"$rows\":\"name\"}"),
+            column_names(reader),
+        );
+        unsafe { jazmin_reader_free(reader) };
+        got
+    };
+    let seen = bob_sees(c"three blind mice");
+    assert_eq!(
+        (seen.0, seen.1.as_deref(), seen.2.as_deref()),
+        (JAZMIN_OK, Ok("[\"••••ith\"]"), Ok("[\"Person 1 Smith\"]"))
+    );
+
+    // An access key can't update, and neither can no key. The file's lock is not left by either.
+    assert_eq!(update_of(&path, Some(&alice), null(), None).unwrap_err().0, JAZMIN_KEY);
+    assert_eq!(update_of(&path, None, null(), None).unwrap_err().0, JAZMIN_KEY);
+    assert_eq!(folder.names(), ["staff.jzm"]);
+
+    // The owner takes Alice's key away, grants Carol the rows of NA, gives the lock a new password, shows more of the
+    // masked name, and deletes the rows of ZW.
+    let options = r#"{"revoke": ["alice"], "grants": [{"key": "carol", "rows": ["NA"], "label": "Carol"}],
+        "locks": [{"id": "names", "password": "new names password", "iterations": 1000}, {"id": "seal", "online": true}],
+        "tables": {"": {"delete": {"country": "ZW"}, "masks": {"name": {"lock": "names", "show": {"last": 5}}}}}}"#;
+    let writer = update_of(&path, Some(&owner), secrets, Some(options)).unwrap();
+    let done = finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    assert_eq!(done, r#"[{"table":"","rowCount":400,"inserted":0,"updated":0,"deleted":100}]"#);
+    assert_eq!(
+        (count(&owner), count(&alice), count(&bob), count(&carol)),
+        (Ok(400), Err(JAZMIN_KEY), Ok(400), Ok(100)),
+        "Alice's key opens nothing of the new version, and Carol's the rows of NA"
+    );
+    // The old password no longer opens the lock, and the new one does. Bob, who had the name masked, has the new mask.
+    let old = bob_sees(c"three blind mice");
+    assert_eq!((old.0, old.1.as_deref(), old.2), (JAZMIN_KEY, Ok("[\"••••Smith\"]"), Err(JAZMIN_VALIDATION)));
+    let new = bob_sees(c"see how they run");
+    assert_eq!(
+        (new.0, new.1.as_deref(), new.2.as_deref()),
+        (JAZMIN_OK, Ok("[\"••••Smith\"]"), Ok("[\"Person 1 Smith\"]"))
+    );
+
+    // The online lock went on with the token it had.
+    let reader = opened(&path, &bob, None).unwrap();
+    assert_eq!(stored_file(reader, c"note.txt").unwrap_err().0, JAZMIN_FILE_LOCKED);
+    ok(outcome(|error| unsafe {
+        jazmin_unlock(reader, c"seal".as_ptr(), null(), seal.as_ptr(), error)
+    }));
+    assert_eq!(stored_file(reader, c"note.txt").unwrap(), b"for all");
+    unsafe { jazmin_reader_free(reader) };
+
+    // Then the mask is taken away, and its lock with it: Bob reads the name as it is, with no password. With null
+    // for the secrets, as nothing here names one.
+    let options = r#"{"tables": {"": {"masks": {"name": null}}}, "removeLocks": ["names", "seal"]}"#;
+    let writer = update_of(&path, Some(&owner), null(), Some(options)).unwrap();
+    assert_eq!(finish(writer).unwrap(), r#"[{"table":"","rowCount":400,"inserted":0,"updated":0,"deleted":0}]"#);
+    unsafe { jazmin_writer_free(writer) };
+    let plain = bob_sees(c"see how they run");
+    assert_eq!(
+        (plain.0, plain.1, plain.2.as_deref()),
+        (JAZMIN_VALIDATION, Err(JAZMIN_VALIDATION), Ok("[\"Person 1 Smith\"]"))
+    );
+    assert_eq!(plain.3, ["id", "name", "country", "score", "balance", "joined", "active", "blob", "extra"]);
+    let reader = opened(&path, &bob, None).unwrap();
+    // The file that was under the lock that was removed stays, and is read with no token.
+    assert_eq!(describe_text(reader, c"locks").unwrap(), "[]");
+    assert_eq!(stored_file(reader, c"note.txt").unwrap(), b"for all");
+    unsafe { jazmin_reader_free(reader) };
+
+    // "unmask" says the same as a mask of null, and a key to revoke is the name of a secret.
+    let again = r#"{"tables": {"": {"masks": {"name": {"lock": "names", "show": {"last": 3}}}}},
+        "locks": [{"id": "names", "password": "names password", "iterations": 1000}]}"#;
+    let writer = update_of(&path, Some(&owner), secrets, Some(again)).unwrap();
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    assert_eq!(bob_sees(c"three blind mice").1.as_deref(), Ok("[\"••••ith\"]"));
+    let options = r#"{"tables": {"": {"unmask": ["name"]}}, "revoke": ["carol"]}"#;
+    let writer = update_of(&path, Some(&owner), secrets, Some(options)).unwrap();
+    unsafe { jazmin_secrets_free(secrets) };
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    let plain = bob_sees(c"three blind mice");
+    assert_eq!((plain.1, plain.2.as_deref()), (Err(JAZMIN_VALIDATION), Ok("[\"Person 1 Smith\"]")));
+    assert!(!plain.3.contains(&"name_shown".to_owned()), "{:?}", plain.3);
+    assert_eq!((count(&bob), count(&carol)), (Ok(400), Err(JAZMIN_KEY)));
+    assert_eq!(folder.names(), ["staff.jzm"]);
+}
+
+#[test]
+fn an_update_gives_a_column_new_fields_and_sets_lists_and_objects_from_json() {
+    let folder = Folder::new("update-nested");
+    let path = folder.file("nested.jzm");
+    let stream = pieces_of("js-nested.jzm", None).concat();
+    let writer = create(&path, None, None, &columns_for(&stream)).unwrap();
+    ok(rows(writer, None, &stream));
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    let first = seen(&path, None, c"{\"$rows\":\"id\",\"$limit\":1}").0.unwrap();
+    let id = first.trim_matches(['[', ']']);
+
+    // The head office gets a postal code: a new field, at the end of the object. A value that is set has it; the
+    // rows of the file read null in it. Values in lists and objects are given as filters have them.
+    let options = format!(
+        r#"{{"tables": {{"": {{"columns": [{{"name": "head", "type": "object", "fields": [{{"name": "city", "type": "string"}},
+                {{"name": "at", "type": "object", "fields": [{{"name": "lat", "type": "float"}}, {{"name": "lng", "type": "float"}}]}},
+                {{"name": "zip", "type": "string"}}]}}],
+            "where": {{"id": {id}}}, "set": {{
+                "head": {{"city": "Durban", "at": {{"lat": -29.5, "lng": 31.25}}, "zip": "4001"}},
+                "staff": [{{"name": "Ayanda", "active": true, "pay": "1.50", "since": "2020-01-02", "photo": "AQ==", "extra": [1],
+                    "tags": ["x"], "projects": [{{"code": "p", "hours": "7"}}, null]}}],
+                "grid": [[1, null], []]}}}}}}}}"#
+    );
+    let writer = update_of(&path, None, null(), Some(&options)).unwrap();
+    // Rows as the file had them, with no postal code, are still taken.
+    ok(rows_as(writer, c"insert", &stream));
+    assert_eq!(
+        finish(writer).unwrap(),
+        r#"[{"table":"","rowCount":300,"inserted":150,"updated":1,"deleted":0}]"#
+    );
+    unsafe { jazmin_writer_free(writer) };
+    let shape = CString::new(format!(
+        r#"{{"$filter":{{"id":{id}}},"$rows":{{"h":"head","s":"staff","g":"grid"}},"$limit":1}}"#
+    ))
+    .unwrap();
+    assert_eq!(
+        seen(&path, None, &shape).0.unwrap(),
+        concat!(
+            r#"[{"h":{"city":"Durban","at":{"lat":-29.5,"lng":31.25},"zip":"4001"},"#,
+            r#""s":[{"name":"Ayanda","active":true,"score":null,"pay":1.50,"since":"2020-01-02T00:00:00.000Z","photo":"AQ==","extra":[1],"#,
+            r#""tags":["x"],"projects":[{"code":"p","hours":7},null]}],"g":[[1,null],[]]}]"#
+        )
+    );
+    assert_eq!(
+        seen(
+            &path,
+            None,
+            c"{\"$filter\":{\"head\":{\"match\":{\"at\":{\"match\":{\"lng\":30.875}}}}},\"$rows\":\"head\",\"$limit\":1}"
+        )
+        .0
+        .unwrap(),
+        r#"[{"city":"Durban","at":{"lat":-29.25,"lng":30.875},"zip":null}]"#,
+        "a row of the file reads null in the new field"
+    );
+}
+
+#[test]
+fn how_a_version_is_written_is_read_from_its_four_options() {
+    let (mut codec, mut level, mut chunk_rows, mut chunk_bytes) = (None, None, None, None);
+    for (member, value) in [("codec", "\"none\""), ("level", "7"), ("chunkRows", "300"), ("chunkBytes", "4096")] {
+        let value = Json::parse(value).unwrap();
+        crate::appending::written("options_json", member, &value, (&mut codec, &mut level, &mut chunk_rows, &mut chunk_bytes)).unwrap();
+    }
+    assert!(matches!(codec, Some(jazmin::Codec::None)));
+    assert_eq!((level, chunk_rows, chunk_bytes), (Some(7), Some(300), Some(4096)));
+    let deflate = Json::parse("\"deflate\"").unwrap();
+    crate::appending::written("options_json", "codec", &deflate, (&mut codec, &mut level, &mut chunk_rows, &mut chunk_bytes)).unwrap();
+    assert!(matches!(codec, Some(jazmin::Codec::Deflate)));
+}

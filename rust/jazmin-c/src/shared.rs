@@ -26,7 +26,7 @@ pub(crate) fn items(place: &str, value: Json, of: &str) -> Result<Vec<Json>, Err
 }
 
 /// The members of a member that is an object of things by name: any name may be there.
-fn named(place: &str, value: Json, of: &str) -> Result<Vec<(String, Json)>, Error> {
+pub(crate) fn named(place: &str, value: Json, of: &str) -> Result<Vec<(String, Json)>, Error> {
     match value {
         Json::Object(members) => Ok(members),
         _ => Err(invalid(format!("{place} is not an object of {of}"))),
@@ -40,6 +40,12 @@ pub(crate) fn names(place: &str, value: Json, of: &str) -> Result<Vec<String>, E
         _ => Err(invalid(format!("{place} is not a list of {of}"))),
     });
     texts.collect()
+}
+
+/// The secrets that a list names, each by its name.
+pub fn secrets_named(place: &str, value: Json, secrets: Secrets) -> Result<Vec<String>, Error> {
+    let named = items(place, value, "names of secrets")?.into_iter().enumerate();
+    named.map(|(n, name)| secret(place, &format!("[{n}]"), name, secrets)).collect()
 }
 
 /// The secret that a member names. The message has the member and never the name: a caller may have put the secret
@@ -196,13 +202,21 @@ pub fn mask(place: &str, column: &str, given: Json) -> Result<Mask, Error> {
 
 /// The locks of stored files and masked columns (spec 6.8.1): each with its `id`, and a `password`, an `unlockToken`
 /// or both, by their names among the secrets.
-pub fn locks(value: Json, secrets: Secrets) -> Result<Vec<FileLock>, Error> {
+///
+/// `update`: the locks are those of an update, which may have `"online": true`: a lock that goes on with the unlock
+/// token it has.
+pub fn locks(value: Json, secrets: Secrets, update: bool) -> Result<Vec<FileLock>, Error> {
     let mut locks = Vec::new();
     for (n, given) in items("locks", value, "locks")?.into_iter().enumerate() {
         let place = format!("locks[{n}]");
         let mut lock = FileLock::new("");
         let mut has_id = false;
-        for (member, value) in object(&place, given, &["id", "password", "unlockToken", "iterations", "keyService"])? {
+        let known: &[&str] = if update {
+            &["id", "password", "unlockToken", "online", "iterations", "keyService"]
+        } else {
+            &["id", "password", "unlockToken", "iterations", "keyService"]
+        };
+        for (member, value) in object(&place, given, known)? {
             match member.as_str() {
                 "id" => {
                     lock.id = string(&place, "id", value)?;
@@ -210,6 +224,7 @@ pub fn locks(value: Json, secrets: Secrets) -> Result<Vec<FileLock>, Error> {
                 }
                 "password" => lock.password = Some(secret(&place, "password", value, secrets)?),
                 "unlockToken" => lock.unlock_token = Some(secret(&place, "unlockToken", value, secrets)?),
+                "online" => lock.online = flag(&place, "online", &value)?,
                 // What does not fit is refused by the core as out of range.
                 "iterations" => lock.iterations = u32::try_from(whole(&place, "iterations", &value)?).unwrap_or(0),
                 _ => lock.key_service = Some(string(&place, "keyService", value)?),
@@ -388,10 +403,10 @@ fn groups(place: &str, value: Json) -> Result<Vec<String>, Error> {
 }
 
 /// Export shapes for the file to keep by name (spec 6.8).
-pub fn shapes(value: Json) -> Result<Vec<SaveShape>, Error> {
+pub fn shapes(option: &str, value: Json) -> Result<Vec<SaveShape>, Error> {
     let mut shapes = Vec::new();
-    for (n, given) in items("shapes", value, "saved shapes")?.into_iter().enumerate() {
-        let place = format!("shapes[{n}]");
+    for (n, given) in items(option, value, "saved shapes")?.into_iter().enumerate() {
+        let place = format!("{option}[{n}]");
         let mut kept = SaveShape::new("", Json::Null);
         let (mut has_name, mut has_shape) = (false, false);
         for (member, value) in object(&place, given, &["name", "shape", "description", "default", "table", "groups"])? {

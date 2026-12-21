@@ -429,17 +429,49 @@ jazmin_status jazmin_append(const char *path,
                             struct jazmin_error **error);
 
 /*
+ Starts an update: the file at path written again, with changes. key or password is the file's, or both NULL; a
+ file shared with access keys takes its owner key. secrets may be NULL.
+
+ The file's lock is taken and held as for jazmin_append. The rows and files that are given are held in memory until
+ jazmin_writer_finish, which writes the new version beside the file and puts it in its place. Until then, and if
+ the writer is given up or the update fails, the file is as it was.
+
+ options_json, or NULL to write the file again as it is: {"tables": {"people": {...}}, "addTables", "removeTables",
+ "renameTables": {"people": "staff"}, "links", "metadata", "removeFiles", "package", "addShapes", "removeShapes",
+ "grants", "revoke", "locks", "removeLocks", "codec", "level", "chunkRows", "chunkBytes", "compactIndexes"}.
+
+ "tables" has each table's changes by the name it has now ("" for a table with no name): {"delete": a filter,
+ "set": {"status": "closed"}, "where": a filter for the rows that are set ({} for every row), "keyColumns" for the
+ rows given as "upsert", "sortedBy", "indexes": {"name": ["sorted", "trigram"]}, "columns" (lists and objects given
+ new fields), "masks": {"card": {"lock", "show", "rows"}, "iban": null} (null takes a mask away, as "unmask":
+ ["iban"] does)}. A value in "set" is as filters have it: a decimal as text, an int as a number or as text, a
+ datetime as ISO 8601 text, binary as Base64.
+
+ "addTables" are tables as in jazmin_create's "tables"; "package", "locks" and a grant as in jazmin_create, a lock
+ also with "online": true to go on with the unlock token it has. "revoke" is a list of access keys, and like a
+ grant's "key" each is the name it was given under in secrets.
+ */
+jazmin_status jazmin_update(const char *path,
+                            const char *key,
+                            const char *password,
+                            const struct jazmin_secrets *secrets,
+                            const char *options_json,
+                            struct jazmin_writer **out,
+                            struct jazmin_error **error);
+
+/*
  A piece of an Arrow IPC stream with rows for a table; table may be NULL for the first, or the only one. The pieces
  may be cut anywhere, a message need not be whole in one call, and the mark that ends the stream may be left out.
  Another stream for the same table may follow one that has ended.
 
- how is "insert"; in an append also "upsert": the row replaces the rows with the same values in the options'
- "keyColumns", or is added when there are none. The rows to insert and those to upsert are two streams: pieces of
+ how is "insert"; in an append or an update also "upsert": the row replaces the rows with the same values in the
+ "keyColumns" of the options (in an update, of the table's changes), or is added when there are none. The rows to insert and those to upsert are two streams: pieces of
  the one may come between pieces of the other.
 
  In a new file, rows go to one table after another, in any order: once rows are given for another table, the one
  before takes no more. A table that is given no rows is written with none. An append is to one table: table is NULL
- or its name. An Arrow column is written to the column of its name, and a column the Arrow data has not is null; a
+ or its name. An update takes rows for any table of the file, by the name it has now or the one the update gives
+ it, and rows to insert for the tables it adds, in any order. An Arrow column is written to the column of its name, and a column the Arrow data has not is null; a
  value of another type is taken when nothing is lost.
 
  After an error the writer takes nothing more: free it. Nothing is left of a new file, and a file that was being
@@ -464,8 +496,8 @@ jazmin_status jazmin_writer_rows(struct jazmin_writer *writer,
  In a new file: a file that is refused as not fit to store (JAZMIN_VALIDATION), or whose from_path can't be opened
  (JAZMIN_IO), is not stored, and the writer goes on. After any other error the writer takes nothing more: free it.
 
- In an append the file is kept until jazmin_writer_finish, which is where one that can't be stored is refused, and
- nothing is appended then. A file whose path is stored already takes its place.
+ In an append or an update the file is kept until jazmin_writer_finish, which is where one that can't be stored is
+ refused, and nothing is changed then. A file whose path is stored already takes its place.
  */
 jazmin_status jazmin_writer_file(struct jazmin_writer *writer,
                                  const char *file_json,
@@ -475,11 +507,11 @@ jazmin_status jazmin_writer_file(struct jazmin_writer *writer,
                                  struct jazmin_error **error);
 
 /*
- Does the work. A new file is ended, flushed to storage and put at its path; an append is added to its file, and
- the file's lock is given back. Gives what was done as JSON text: [{"table", "rowCount", "inserted", "updated",
+ Does the work. A new file is ended, flushed to storage and put at its path; an append is added to its file, an
+ update writes its file again, and the file's lock is given back. Gives what was done as JSON text: [{"table", "rowCount", "inserted", "updated",
  "deleted"}], a table with no name as ""; for an append also "appendCount" (the file's appends since it was last
  written whole), "deletedRowCount" (the table's deleted rows, which stay in the file until then) and
- "expiredGrantsRemoved". The writer takes nothing more, also after an error, and is still to be freed.
+ "expiredGrantsRemoved"; for an update every table of the file as it is afterwards. The writer takes nothing more, also after an error, and is still to be freed.
  */
 jazmin_status jazmin_writer_finish(struct jazmin_writer *writer,
                                    struct jazmin_buffer *out,
@@ -487,7 +519,7 @@ jazmin_status jazmin_writer_finish(struct jazmin_writer *writer,
 
 /*
  Frees a writer. One that was not finished is given up: nothing is left of what it wrote, a file that was at its
- path is as it was, and the lock of a file that was being appended to is given back.
+ path is as it was, and the lock of a file that was being appended to or updated is given back.
  */
 void jazmin_writer_free(struct jazmin_writer *writer);
 
