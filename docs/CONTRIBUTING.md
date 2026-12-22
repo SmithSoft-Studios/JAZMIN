@@ -54,7 +54,8 @@ cargo build --release --locked --package jazmin-c --features test-roots   # test
 python jazmin-c/tests/conformance.py target/release/libjazmin_c.so        # the suite through the built library; needs pyarrow
 
 # Java library (in java/; Java 22 or later and Maven; the C library built as above, with test-roots)
-JAZMIN_LIBRARY=$PWD/../rust/target/release/libjazmin_c.so mvn -B test   # its tests and the suite's reading levels
+JAZMIN_LIBRARY=$PWD/../rust/target/release/libjazmin_c.so mvn -B test   # its tests and the suite, reading and writing
+# The jar with the C library inside is built by .github/workflows/java-package.yml (java/README.md, "How the jar is built")
 
 # Python package (in python/, in a virtual environment with maturin)
 maturin develop --release      # builds the module into python/jazmin

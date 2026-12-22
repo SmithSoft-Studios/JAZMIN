@@ -4,18 +4,50 @@ Reads and writes JAZMIN files from Java by calling the C interface on the Rust c
 No Java code knows the file format, so Java reads and writes exactly what Python and C do, and passes the same
 conformance suite. The design is in [docs/design/java.md](../docs/design/java.md).
 
-**Not published yet.** Reading and writing are built (steps 1 and 2 of the design). The C library inside the jar, so
-that nothing is built by hand, is step 3. Until then you build both from the repository.
+**Not published yet.** All three steps of the design are built: reading, writing, and a jar with the C library
+inside. The jar is built by CI and kept with each run of the workflow "Java package" (the file `jazmin-java-jar`);
+it is on no package site until the owner publishes it. You can also build everything from the repository.
 
 ## What you need
 
 - Java 22 or later (it uses `java.lang.foreign`). It is tested on Java 22 and Java 25.
-- The C library, built from this repository: `cd rust && cargo build --release --package jazmin-c`
-  (`target/release/libjazmin_c.so`, `jazmin_c.dll` or `libjazmin_c.dylib`).
 - No other library. Apache Arrow is used by the tests only.
 
-Start Java with `--enable-native-access=ALL-UNNAMED` (Java warns without it), and name the C library with the
-system property `jazmin.library`:
+Start Java with `--enable-native-access=ALL-UNNAMED` (Java warns without it; as a module the library is
+`za.co.smithsoft.jazmin`).
+
+### With the jar
+
+```bash
+java --enable-native-access=ALL-UNNAMED -cp jazmin.jar examples/Quickstart.java ../spec/fixtures
+```
+
+The jar (13.6 MB) has the C library for five systems inside, and nothing has to be installed or named:
+
+| System | Built for |
+|---|---|
+| Linux, x86-64 and arm64 | glibc 2.28 or later (Debian 10, Ubuntu 18.10, RHEL 8 and later) |
+| macOS, arm64 and x86-64 | |
+| Windows, x86-64 | |
+
+On first use the library copies the C library for the system to a new folder of the temporary folder
+(`java.io.tmpdir`), loads it and removes the copy. That takes about 40 ms, once for a program: asking for the
+version first took 120 to 136 ms from the jar and 79 to 89 ms with a named library (Linux, 10 programs each).
+
+- The new folder (`jazmin-native-…`) has a name that cannot be known before, and on Linux and macOS only the user
+  can read or write it, so no other user can put a library of their own where it is loaded from. On Windows the
+  temporary folder is the user's own.
+- On Linux and macOS the copy is removed as soon as it is loaded. Windows does not let go of a loaded library's
+  file: the copy (7 MB) stays while the program runs, and a later program removes copies older than ten minutes.
+  Only a folder of that name, and in it only the library's file, is ever removed.
+- On another system (Alpine Linux, which has another C library; Windows on arm64), or where the temporary folder
+  may not hold programs, the message says so. Name another folder with `-Djava.io.tmpdir=...`, or build the C
+  library and name it with `-Djazmin.library=...`, which is always used when it is given.
+
+### From the repository
+
+Build the C library: `cd rust && cargo build --release --package jazmin-c` (`target/release/libjazmin_c.so`,
+`jazmin_c.dll` or `libjazmin_c.dylib`), and name it with the system property `jazmin.library`:
 
 ```bash
 cd java
@@ -117,6 +149,16 @@ that is read. To make Arrow data from values of your own, see
   `JazminValidationException` and `JazminUnsupportedException`. A file that cannot be read from disk is an
   `IOException`.
 - A C library of another interface version is refused when it is loaded, with a message that names both versions.
+
+## How the jar is built
+
+The workflow [java-package.yml](../.github/workflows/java-package.yml) builds the C library on each of the five
+systems (on Linux in an image with glibc 2.28, and it checks that no later one is asked for), puts the five files in
+`java/natives/` and runs `mvn package`, which puts them in the jar at `za/co/smithsoft/jazmin/native/<system>/`.
+It checks that the library inside is the one that is given out, without the function for the test certificates, and
+prints the SHA-256 of each. Then both examples run from the jar alone on each system, with Java 25, and with Java 22
+on Linux and Windows. To do the same by hand for one system, put its library in `java/natives/<system>/` (the
+folder is not in git) and run `mvn package -DskipTests`.
 
 ## Speed and memory
 
