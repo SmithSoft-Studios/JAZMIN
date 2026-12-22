@@ -41,7 +41,8 @@ impl RowsIn {
             Piece::Arrow(data) => self.arrow(data, columns, row),
             Piece::Csv(None, _) => match self.csv.take() {
                 Some((rows, _)) => rows.end(row),
-                None => Ok(()),
+                // Text of no bytes at all: as everywhere, CSV with no header is not CSV.
+                None => Err(invalid("CSV has no header row")),
             },
             Piece::Csv(Some([]), _) => Ok(()),
             Piece::Csv(Some(data), delimiter) => {
@@ -225,10 +226,6 @@ impl NewFile {
                 found.ok_or_else(|| invalid(format!("The file has no table '{name}'")))?
             }
         };
-        // The end of a text for a table that is given none: there is nothing to end, and the table is not gone to.
-        if matches!(data, Piece::Csv(None, _)) && index != self.current {
-            return Ok(());
-        }
         match self.take(index, data) {
             Ok(()) => Ok(()),
             Err(error) => self.fail(error),

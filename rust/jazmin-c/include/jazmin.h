@@ -546,7 +546,8 @@ jazmin_status jazmin_writer_rows(struct jazmin_writer *writer,
  CSV has no mark for its end: after the last piece, a call with data NULL (and len 0) ends the text, and its last
  record need not end with a line end. Text that is not ended is refused by jazmin_writer_finish, by rows for another
  table of a new file, and by jazmin_writer_rows for the same rows. Another text may follow one that has ended. A
- piece of no bytes (len 0, data not NULL) is nothing.
+ piece of no bytes (len 0, data not NULL) is nothing; text that is ended with nothing in it has no header, and is
+ refused as such.
 
  The first record of each text is its header: it names the table's columns its fields are of, in any order, and a
  column it leaves out is null. An unquoted empty field is null, and "" is the empty text. A record may have fewer

@@ -66,6 +66,19 @@ final class Native {
     static final MethodHandle WRITE_CHANGES = status("jazmin_write_changes", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle APPLY_CHANGES = status("jazmin_apply_changes", ADDRESS, ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
 
+    /**
+     * The functions for CSV, looked up when CSV is first asked for: a C library built before it had them (one named
+     * with jazmin.library) still loads, and does all else.
+     */
+    static final class Csv {
+        static final MethodHandle COLUMNS = status("jazmin_csv_columns", ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle WRITER = status("jazmin_writer_csv", ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS);
+        static final MethodHandle EXPORT = status("jazmin_export_csv", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+
+        private Csv() {
+        }
+    }
+
     private Native() {
     }
 

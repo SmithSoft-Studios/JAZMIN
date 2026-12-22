@@ -351,6 +351,77 @@ static void writing(void) {
     jazmin_secrets_free(NULL);
 }
 
+/* CSV: a table's rows written as CSV text, a new file made from that text a block at a time, and its rows as CSV
+ * again, which are the text that was read. */
+static void csv(void) {
+    const char *text = "csv-by-every-function.csv", *out = "csv-by-every-function.jzm";
+    const char *semicolon = "{\"delimiter\": \";\"}", *as_written = "{\"delimiter\": \";\", \"newline\": \"\\n\"}";
+    static char options[8192];
+    static uint8_t block[4096];
+    jazmin_reader *reader = open_file("js-plain.jzm", NULL);
+    jazmin_stream *stream = NULL;
+    jazmin_writer *writer = NULL;
+    jazmin_buffer buffer = {NULL, 0, NULL}, columns;
+    jazmin_error *error = NULL;
+    size_t length, written = 0, again = 0;
+    FILE *file = fopen(text, "wb");
+
+    CHECK(file != NULL);
+    if (file == NULL) {
+        jazmin_reader_free(reader);
+        return;
+    }
+    CHECK(GOOD(jazmin_export_csv(reader, NULL, "{\"select\": [\"id\", \"name\", \"score\", \"active\"]}", as_written, &stream, &error)));
+    while (GOOD(jazmin_stream_next(stream, &buffer, &error)) && buffer.len > 0) {
+        /* A piece is whole records. */
+        CHECK(buffer.data[buffer.len - 1] == '\n');
+        written += fwrite(buffer.data, 1, buffer.len, file);
+        jazmin_buffer_free(&buffer);
+    }
+    jazmin_stream_free(stream);
+    jazmin_reader_free(reader);
+    fclose(file);
+    stream = NULL;
+    CHECK(jazmin_export_csv(NULL, NULL, NULL, NULL, &stream, NULL) == JAZMIN_VALIDATION && stream == NULL);
+
+    /* The columns the text makes, from the file on disk and from memory. */
+    CHECK(GOOD(jazmin_csv_columns(NULL, 0, text, semicolon, &columns, &error)));
+    CHECK(strstr((const char *)columns.data, "{\"name\":\"score\",\"type\":\"float\",\"nullable\":true}") != NULL);
+    CHECK(snprintf(options, sizeof options, "{\"columns\": %s}", (const char *)columns.data) < (int)sizeof options);
+    jazmin_buffer_free(&columns);
+    CHECK(GOOD(jazmin_csv_columns((const uint8_t *)"a,b\n1,x\n", 8, NULL, NULL, &columns, &error)));
+    CHECK(holds(&columns, "{\"name\":\"a\",\"type\":\"int\",\"nullable\":false}"));
+    CHECK(jazmin_csv_columns(NULL, 0, NULL, NULL, &columns, NULL) == JAZMIN_VALIDATION && columns.data == NULL);
+
+    /* A file of those columns, from the text a block at a time. A call with data NULL ends the text. */
+    CHECK(GOOD(jazmin_create(out, NULL, NULL, NULL, options, &writer, &error)));
+    file = fopen(text, "rb");
+    CHECK(file != NULL);
+    while (file != NULL && (length = fread(block, 1, sizeof block, file)) > 0) {
+        CHECK(GOOD(jazmin_writer_csv(writer, NULL, "insert", block, length, semicolon, &error)));
+    }
+    if (file != NULL) {
+        fclose(file);
+    }
+    CHECK(jazmin_writer_csv(writer, NULL, "insert", NULL, 1, NULL, NULL) == JAZMIN_VALIDATION);
+    CHECK(GOOD(jazmin_writer_csv(writer, NULL, "insert", NULL, 0, NULL, &error)));
+    CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)) && holds(&buffer, "\"rowCount\":500"));
+    jazmin_writer_free(writer);
+
+    reader = NULL;
+    CHECK(GOOD(jazmin_open_path(out, NULL, NULL, NULL, NULL, &reader, &error)));
+    CHECK(GOOD(jazmin_export_csv(reader, NULL, NULL, as_written, &stream, &error)));
+    while (GOOD(jazmin_stream_next(stream, &buffer, &error)) && buffer.len > 0) {
+        again += buffer.len;
+        jazmin_buffer_free(&buffer);
+    }
+    jazmin_stream_free(stream);
+    jazmin_reader_free(reader);
+    CHECK(written > 10000 && again == written);
+    remove(out);
+    remove(text);
+}
+
 static void errors(void) {
     jazmin_reader *reader = NULL;
     jazmin_buffer buffer = {NULL, 0, NULL};
@@ -378,6 +449,7 @@ int main(int count, char **arguments) {
     stored_files_and_locks();
     links_and_publisher();
     writing();
+    csv();
     errors();
     printf(failures == 0 ? "every function works, version %s\n" : "there are failures, version %s\n", jazmin_version());
     return failures == 0 ? 0 : 1;

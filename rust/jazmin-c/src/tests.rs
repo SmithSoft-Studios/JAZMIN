@@ -2827,7 +2827,6 @@ fn a_file_is_written_from_csv_text_however_it_is_cut_and_gives_that_text_back() 
     ok(csv(writer, None, c"insert", Some(b"id,name\n1,Ann\n2,\"B"), None));
     ok(csv(writer, None, c"insert", Some(b"ob\"\n3,"), None));
     ok(csv(writer, None, c"insert", None, None));
-    ok(csv(writer, None, c"insert", None, None)); // nothing to end: nothing happens
     ok(csv(writer, None, c"insert", Some(b"name;id\r\nDee;4\r\n"), Some(c"{\"delimiter\":\";\"}")));
     ok(csv(writer, None, c"insert", Some(b";5"), Some(c"{\"delimiter\":\";\"}")));
     ok(csv(writer, None, c"insert", None, Some(c"{\"delimiter\":\";\"}")));
@@ -2895,6 +2894,18 @@ fn csv_text_that_is_wrong_or_not_ended_is_refused_and_the_writer_takes_nothing_m
         },
         "CSV has no header row",
     );
+    // So is text with nothing in it at all, which is what an end with no piece before it says: also after a text
+    // that has ended, and after pieces of no bytes.
+    refused(&|writer| csv(writer, None, c"insert", None, None), "CSV has no header row");
+    refused(
+        &|writer| {
+            ok(csv(writer, None, c"insert", Some(b"id\n1\n"), None));
+            ok(csv(writer, None, c"insert", None, None));
+            ok(csv(writer, None, c"insert", Some(b""), None));
+            csv(writer, None, c"insert", None, None)
+        },
+        "CSV has no header row",
+    );
     // Text that was not ended: the file is not finished with it, and Arrow rows do not follow it.
     refused(
         &|writer| {
@@ -2944,6 +2955,7 @@ fn csv_text_that_is_wrong_or_not_ended_is_refused_and_the_writer_takes_nothing_m
             "options_json has no option 'inferTypes': the options are delimiter",
         ),
         (c"insert", None, Some(c"{\"x\":1}"), "options_json has no option 'x': the options are delimiter"),
+        (c"upsert", None, None, "how is \"insert\" for a new file"),
         (c"upsert", Some(&b"id\n1\n"[..]), None, "how is \"insert\" for a new file"),
     ] {
         let got = csv(writer, None, how, data, text);

@@ -167,6 +167,46 @@ public final class JazminReader implements AutoCloseable {
         });
     }
 
+    /** Every row and column of the first table as CSV text: see {@link #exportCsv(Query, CsvOptions)}. */
+    public RowStream exportCsv() throws IOException {
+        return exportCsv(null, null);
+    }
+
+    /** The rows a query selects as CSV text, with a comma between its fields: see {@link #exportCsv(Query, CsvOptions)}. */
+    public RowStream exportCsv(Query query) throws IOException {
+        return exportCsv(query, null);
+    }
+
+    /**
+     * The rows a query selects as CSV text (RFC 4180, UTF-8), read a piece at a time, so that a table of any size is
+     * never held. Close the stream. The query and the options may be null.
+     *
+     * <pre>{@code
+     * try (RowStream csv = reader.exportCsv(); OutputStream out = Files.newOutputStream(path)) {
+     *     csv.transferTo(out);
+     * }
+     * }</pre>
+     *
+     * <p>The first record is the header, the columns' names. A null is an empty field, and text that is empty is
+     * {@code ""}. A datetime is ISO 8601 in UTC, binary is Base64, and a json, list or object value is its JSON text.
+     * A masked column is one column, as viewers show it: with its values when its lock is open ({@link #unlock}),
+     * else with what its mask shows; see {@link CsvOptions#revealMasked} and {@link CsvOptions#maskedAsStored}.
+     *
+     * @throws JazminValidationException for a table or a column the key does not see, or a filter the table cannot answer
+     */
+    public RowStream exportCsv(Query query, CsvOptions options) throws IOException {
+        String table = query == null ? null : query.table;
+        String json = query == null ? null : query.json();
+        String how = options == null ? null : options.exportJson();
+        return call((arena, reader, error) -> {
+            MemorySegment out = arena.allocate(ValueLayout.ADDRESS);
+            out.set(ValueLayout.ADDRESS, 0, MemorySegment.NULL);
+            int status = (int) Native.Csv.EXPORT.invokeExact(reader, Native.text(arena, table), Native.text(arena, json), Native.text(arena, how), out, error);
+            Native.check(status, error);
+            return new RowStream(out.get(ValueLayout.ADDRESS, 0));
+        });
+    }
+
     /** One row of the first table by its number, from 0, as a whole Arrow IPC stream of one row. */
     public byte[] getRow(long row) throws IOException {
         return getRow(null, row);
