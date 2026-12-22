@@ -347,6 +347,34 @@ hand (Actions, "Release (Python)", Run workflow).
 To build and test a Linux wheel yourself, the way the workflow does (needs Docker), from the repository root:
 `docker run --rm -v "$PWD:/io" -w /io quay.io/pypa/manylinux_2_28_x86_64 sh .github/scripts/python-wheel-linux.sh manylinux_2_28`.
 
+### Releasing the Java library
+
+The Java library (`za.co.smithsoft:jazmin` on Maven Central) has its own version, in `java/pom.xml`, and is released
+by the workflow that builds and tests its jar, `.github/workflows/java-package.yml`. Its tags start with `java-v`,
+so they start no other release. **A version on Maven Central can never be changed or taken away.**
+
+Every run of the workflow builds the jar with the C library for five systems inside, uses it on each of them, and
+makes the bundle Maven Central takes, signed with a key made for that run and thrown away. Only a run that a tag
+started goes further: it checks that the tag matches the version, waits for approval, signs the files that were
+tested with the release key, sends them, and waits for Maven Central's own checks. Maven Central then holds the
+version until **Publish** is clicked.
+
+**Once, before the first release (owner):**
+- **Release environment:** allow the tag pattern `java-v*` (Settings, Environments, `release`, Deployment branches
+  and tags), and give the environment four secrets: `MAVEN_GPG_PRIVATE_KEY`, `MAVEN_GPG_PASSPHRASE`,
+  `CENTRAL_TOKEN_USERNAME` and `CENTRAL_TOKEN_PASSWORD`.
+- **Maven Central:** the namespace `za.co.smithsoft` is verified at central.sonatype.com, and the public half of
+  the signing key is on a public keyserver.
+
+**Each release:**
+1. On `main`: set the version in `java/pom.xml` (no `-SNAPSHOT`), move the Java entries of `CHANGELOG.md` under
+   that version, and merge.
+2. Tag and push: `git tag java-v0.1.0 && git push origin java-v0.1.0`.
+3. Approve the run when it asks. When it is green, Maven Central has checked the version and holds it.
+4. At central.sonatype.com, **Publishing**, **Deployments**: look at what was sent, then **Publish** (or **Drop**, and
+   nothing is public).
+5. On `main`: set the next version with `-SNAPSHOT`.
+
 ## Release checklist
 
 - [ ] `npm test`, `npm run typecheck`, `dotnet test` all pass on a clean checkout

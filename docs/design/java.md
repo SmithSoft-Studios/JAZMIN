@@ -151,4 +151,5 @@ What was recommended, and what was not chosen:
    which is proved through GitHub and not through the domain.
 6. **Not published until the owner says so.** Steps 1 and 2 build and test it in the repository, as the C interface
    is today. Publishing to Maven Central needs an account, the proof of decision 5 and a signing key, which are the
-   owner's and are never in this repository. Step 3 stops at a jar that CI builds.
+   owner's and are never in this repository. Step 3 stops at a jar that CI builds. How a release is made:
+   [CONTRIBUTING](../CONTRIBUTING.md), "Releasing the Java library".
