@@ -322,6 +322,17 @@ jobs:
           python -m pip install pyarrow
           python jazmin-c/tests/conformance.py target/release/libjazmin_c.so write
           test "$(ls "$JAZMIN_WRITTEN/c" | wc -l)" -ge 9
+      # The Java library writes the write level and the sequences level, each case step by step, into its own folder.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: The Java library writes the write and sequences levels
+        working-directory: java
+        run: |
+          JAZMIN_LIBRARY="$GITHUB_WORKSPACE/rust/target/release/libjazmin_c.so" mvn -B test -Dtest=WriteConformanceTest
+          test "$(ls "$JAZMIN_WRITTEN/java" | wc -l)" -ge 62
       - name: Each of them was written in this run
         run: |
           git status --porcelain -- spec/fixtures
@@ -402,8 +413,8 @@ jobs:
         run: python quickstart.py
 
   # The Java library (java/): Java classes that call the C interface through java.lang.foreign. The conformance
-  # suite's reading levels run through it, with Apache Arrow reading the rows, on the oldest Java it supports and the
-  # newest. The C library is built here with the function for the test certificates.
+  # suite's reading and writing levels run through it, with Apache Arrow reading and making the rows, on the oldest
+  # Java it supports and the newest. The C library is built here with the function for the test certificates.
   java:
     name: Java library (${{ matrix.os }}, Java ${{ matrix.java }})
     runs-on: ${{ matrix.os }}
@@ -446,6 +457,7 @@ jobs:
         working-directory: java
         run: |
           java --enable-native-access=ALL-UNNAMED "-Djazmin.library=$GITHUB_WORKSPACE/rust/target/release/${{ matrix.library }}" -cp target/classes examples/Quickstart.java
+          java --enable-native-access=ALL-UNNAMED "-Djazmin.library=$GITHUB_WORKSPACE/rust/target/release/${{ matrix.library }}" -cp target/classes examples/Write.java
 
   # The next .NET release, while it is a preview: the .NET 10 build runs on the newer runtime, so problems show up
   # before it ships. It does not block pull requests.

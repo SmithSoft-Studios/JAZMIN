@@ -55,6 +55,20 @@ final class Native {
     static final MethodHandle VERIFY = status("jazmin_verify", ADDRESS, ADDRESS);
     static final MethodHandle CHECK_LINKS = status("jazmin_check_links", ADDRESS, JAVA_LONG, ADDRESS);
     static final MethodHandle VERIFY_PUBLISHER = status("jazmin_verify_publisher", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+    static final MethodHandle GENERATE = status("jazmin_generate", ADDRESS, ADDRESS, ADDRESS);
+    static final MethodHandle SECRETS_NEW = status("jazmin_secrets_new", ADDRESS);
+    static final MethodHandle SECRETS_SET = status("jazmin_secrets_set", ADDRESS, ADDRESS, ADDRESS);
+    static final MethodHandle SECRETS_FREE = function("jazmin_secrets_free", FunctionDescriptor.ofVoid(ADDRESS));
+    static final MethodHandle ARROW_COLUMNS = status("jazmin_arrow_columns", ADDRESS, JAVA_LONG, ADDRESS);
+    static final MethodHandle CREATE = status("jazmin_create", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+    static final MethodHandle APPEND = status("jazmin_append", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+    static final MethodHandle UPDATE = status("jazmin_update", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+    static final MethodHandle WRITER_ROWS = status("jazmin_writer_rows", ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG);
+    static final MethodHandle WRITER_FILE = status("jazmin_writer_file", ADDRESS, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS);
+    static final MethodHandle WRITER_FINISH = status("jazmin_writer_finish", ADDRESS, ADDRESS);
+    static final MethodHandle WRITER_FREE = function("jazmin_writer_free", FunctionDescriptor.ofVoid(ADDRESS));
+    static final MethodHandle WRITE_CHANGES = status("jazmin_write_changes", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+    static final MethodHandle APPLY_CHANGES = status("jazmin_apply_changes", ADDRESS, ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
 
     private Native() {
     }

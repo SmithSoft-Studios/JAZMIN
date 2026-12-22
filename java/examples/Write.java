@@ -1,0 +1,93 @@
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+import za.co.smithsoft.jazmin.AppendOptions;
+import za.co.smithsoft.jazmin.Applied;
+import za.co.smithsoft.jazmin.ApplyOptions;
+import za.co.smithsoft.jazmin.Changes;
+import za.co.smithsoft.jazmin.ColumnSpec;
+import za.co.smithsoft.jazmin.CreateOptions;
+import za.co.smithsoft.jazmin.ExportOptions;
+import za.co.smithsoft.jazmin.Filter;
+import za.co.smithsoft.jazmin.Grant;
+import za.co.smithsoft.jazmin.Jazmin;
+import za.co.smithsoft.jazmin.JazminReader;
+import za.co.smithsoft.jazmin.JazminWriter;
+import za.co.smithsoft.jazmin.OpenOptions;
+import za.co.smithsoft.jazmin.Query;
+import za.co.smithsoft.jazmin.RowStream;
+import za.co.smithsoft.jazmin.TableChange;
+import za.co.smithsoft.jazmin.UpdateOptions;
+import za.co.smithsoft.jazmin.Written;
+
+/**
+ * A tour of writing JAZMIN files from Java. Rows are Arrow IPC data; here they come from a file that is read, so no
+ * Arrow library is needed. Run it from the folder java/:
+ *
+ * <pre>
+ * mvn -q compile
+ * java --enable-native-access=ALL-UNNAMED -Djazmin.library=/path/to/libjazmin_c.so -cp target/classes examples/Write.java
+ * </pre>
+ */
+public final class Write {
+    public static void main(String[] arguments) throws Exception {
+        Path source = Path.of(arguments.length > 0 ? arguments[0] : "../spec/fixtures").resolve("js-plain.jzm");
+        Path folder = Files.createTempDirectory("jazmin-java-example-");
+        Path path = folder.resolve("people.jzm");
+        String ownerKey = Jazmin.newKey();          // keep it: the file cannot be read without it
+        String bobsKey = Jazmin.newAccessKey(ownerKey);
+
+        try (JazminReader from = Jazmin.open(source)) {
+            // 1. A new file, shared with access keys: the columns of the file that is read, partitioned by country.
+            //    Bob's key opens the rows of ZA, with every column, and the document lets keys send back changes to the name.
+            List<ColumnSpec> columns = from.describe().tables().get(0).columns().stream().map(ColumnSpec::from).toList();
+            CreateOptions options = new CreateOptions().columns(columns).key(ownerKey).metadata(Map.of("title", "People"))
+                    .partitionBy("country").regroup(true).grant(Grant.key(bobsKey).rows("ZA").allColumns().label("Bob"))
+                    .packageSettings(Map.of("edit", Map.of("key", List.of("id"), "columns", List.of("name"), "add", false, "delete", false)));
+            try (JazminWriter writer = Jazmin.create(path, options);
+                    RowStream rows = from.query(new Query().filter("{\"country\": {\"in\": [\"ZA\", \"NA\"]}}"))) {
+                Written done = writer.rows(rows).finish();     // the Arrow stream, a piece at a time
+                System.out.println("1. Written: " + done.tables().get(0).rowCount() + " rows, " + Files.size(path) + " bytes");
+            }
+
+            // 2. An append: more rows after the file's last version, without writing it again.
+            try (JazminWriter writer = Jazmin.append(path, new AppendOptions().key(ownerKey));
+                    RowStream rows = from.query(new Query().filter("{\"country\": \"BW\"}"))) {
+                Written.TableWritten done = writer.rows(rows).finish().tables().get(0);
+                System.out.println("2. Appended " + done.inserted() + " rows: " + done.rowCount() + " now");
+            }
+        }
+
+        // 3. An update: the file written again with changes. Rows deleted, a value set, and an index added.
+        TableChange change = new TableChange().delete(Filter.json("{\"id\": {\"lt\": 50}}")).set(Map.of("active", false))
+                .where(Filter.json("{\"country\": \"BW\"}")).index("name", "sorted");
+        try (JazminWriter writer = Jazmin.update(path, new UpdateOptions().key(ownerKey).table("", change))) {
+            Written.TableWritten done = writer.finish().table("");
+            System.out.println("3. Updated: " + done.deleted() + " rows deleted, " + done.rowCount() + " left");
+        }
+
+        // 4. Bob opens it with his key, sees his rows only, and sends back a change.
+        byte[] changeFile;
+        try (JazminReader bob = Jazmin.open(path, OpenOptions.key(bobsKey))) {
+            String first = bob.export("{\"$rows\": \"id\", \"$limit\": 1}", new ExportOptions());
+            long id = Long.parseLong(first.replaceAll("[^0-9]", ""));
+            System.out.println("4. Bob reads " + bob.count() + " rows, and renames row " + id);
+            changeFile = bob.writeChanges(new Changes().update(Map.of("id", id, "name", "Renamed by Bob")));
+        }
+
+        // 5. The owner applies it: first a dry run, then for real.
+        Applied would = Jazmin.applyChanges(path, changeFile, new ApplyOptions().key(ownerKey).dryRun(true));
+        Applied done = Jazmin.applyChanges(path, changeFile, new ApplyOptions().key(ownerKey));
+        System.out.println("5. Applied: " + done.updated() + " row updated (the dry run said " + would.updated() + "), from key " + done.sender().length()
+                + " digits long, " + done.conflicts().size() + " held, " + done.refused().size() + " refused");
+
+        try (JazminReader owner = Jazmin.open(path, OpenOptions.key(ownerKey))) {
+            System.out.println("6. The owner reads " + owner.count() + " rows; renamed: " + owner.count(Filter.json("{\"name\": \"Renamed by Bob\"}"))
+                    + "; the file checks out: " + owner.verify().checkedBy());
+        }
+        Files.delete(path);
+        Files.delete(folder);
+    }
+}

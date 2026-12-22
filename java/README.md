@@ -1,10 +1,10 @@
 # JAZMIN for Java
 
-Reads JAZMIN files from Java by calling the C interface on the Rust core ([rust/jazmin-c](../rust/jazmin-c/README.md)).
-No Java code knows the file format, so Java reads exactly what Python and C read, and passes the same conformance
-suite. The design is in [docs/design/java.md](../docs/design/java.md).
+Reads and writes JAZMIN files from Java by calling the C interface on the Rust core ([rust/jazmin-c](../rust/jazmin-c/README.md)).
+No Java code knows the file format, so Java reads and writes exactly what Python and C do, and passes the same
+conformance suite. The design is in [docs/design/java.md](../docs/design/java.md).
 
-**Not published yet.** This is step 1 of the design: reading. Writing is step 2; the C library inside the jar, so
+**Not published yet.** Reading and writing are built (steps 1 and 2 of the design). The C library inside the jar, so
 that nothing is built by hand, is step 3. Until then you build both from the repository.
 
 ## What you need
@@ -58,10 +58,58 @@ Filters and shapes are JSON text, as in the user guide (sections 8 and 21). Text
 `JazminValidationException` before the C library is asked. A key, a password or an unlock token is never put in
 JSON, and no message or `toString()` repeats one.
 
+## Writing
+
+Rows are given as Arrow IPC data, which an Arrow library makes (Apache Arrow's `ArrowStreamWriter`, for one), or
+which a reader gives (`reader.query()`). Nothing is done to a file until `finish()`: a writer that is closed
+without it is given up, and a file that was there is as it was.
+
+```java
+List<ColumnSpec> columns = List.of(ColumnSpec.of("id", "int").nullable(false).index("sorted"), ColumnSpec.of("name", "string"));
+try (JazminWriter writer = Jazmin.create(Path.of("people.jzm"), new CreateOptions().columns(columns).key(key))) {
+    writer.rows(arrowStream);                 // an InputStream or bytes; all at once or a piece at a time
+    Written done = writer.finish();
+}
+try (JazminWriter writer = Jazmin.append(path, new AppendOptions().key(key).keyColumns("id"))) {
+    writer.rows(more).upsert(changed).finish();
+}
+UpdateOptions changes = new UpdateOptions().key(key)
+        .table("", new TableChange().delete(Filter.json("{\"status\": \"spam\"}")).index("name", "sorted", "trigram"));
+try (JazminWriter writer = Jazmin.update(path, changes)) {
+    writer.finish();
+}
+```
+
+| Call | What it does |
+|---|---|
+| `Jazmin.create(path, CreateOptions)` | A new file: one table (`columns`) or several (`tables`), with a key or a password, metadata, links, sort orders and indexes |
+| `CreateOptions.partitionBy`, `columnGroup`, `grant(Grant)`, `shared()` | A file shared with access keys: which rows, columns and stored files each key opens, until when, online or not, and what it may send back |
+| `CreateOptions.lock(LockSpec)`, `ColumnSpec.mask(Mask)`, `packageSettings`, `shape(ShapeSpec)` | Locks, masked columns, the document's settings and saved export shapes |
+| `Jazmin.append(path, AppendOptions)` | Rows added after the file's last version, without writing it again: inserts, upserts by key columns, deletes, new grants, new fields in list and object columns |
+| `Jazmin.update(path, UpdateOptions)` | The file written again with changes: per table (`TableChange`: delete, set where, upsert, order, indexes, masks), tables added, removed and renamed, files, settings, shapes, grants given and revoked, locks |
+| `JazminWriter.rows`, `upsert`, `file(FileSpec, bytes or path)`, `finish()` | Rows for a table, stored files, and the work itself; `finish()` gives `Written`: the rows each table has, and those inserted, updated and deleted |
+| `reader.writeChanges(Changes)`, `Jazmin.applyChanges(path, changeFile, ApplyOptions)` | A change file made by the holder of a key, and applied by the file's owner: `Applied` has the rows changed, the changes held and those refused |
+| `Jazmin.newKey()`, `newAccessKey(ownerKey)`, `newUnlockToken()`, `newFileUnlockToken()` | New secrets |
+| `Jazmin.arrowColumns(arrowBytes)` | The columns of a table made for Arrow data, from the start of its stream |
+
+A `Grant` must say what its key opens: `rows(...)` or `allRows()`, and `columns(...)` or `allColumns()`. One that
+does not is refused with `JazminValidationException` before anything is written, so that no key is given the whole
+file because a call was left out. Stored files are opened only with `files(...)` or `allFiles()`.
+
+Every option is a method of a Java class; no caller writes JSON for options. Keys, passwords and tokens are given to
+the options as text, and the library hands each to the C library apart from the options' JSON: none is ever in it,
+in a message or in a `toString()`. A writer is for one thread at a time. While an append or an update is open the
+file's lock (`people.jzm.lock`) is held, and another writer of the same file is refused.
+
+A runnable tour is [examples/Write.java](examples/Write.java). It needs no Arrow library: its rows come from a file
+that is read. To make Arrow data from values of your own, see
+[ArrowData.java](src/test/java/za/co/smithsoft/jazmin/ArrowData.java) in the tests, which uses Apache Arrow.
+
 ## Closing, threads and errors
 
-- `JazminReader` and `RowStream` are `AutoCloseable`. Close them (try-with-resources); one that is never closed is
-  freed when Java collects it. Closing twice is fine. A call on a closed reader throws `IllegalStateException`.
+- `JazminReader`, `RowStream` and `JazminWriter` are `AutoCloseable`. Close them (try-with-resources); one that is
+  never closed is freed when Java collects it, and a writer is then given up. Closing twice is fine. A call on a
+  closed reader or writer throws `IllegalStateException`.
 - One reader can be used by several threads at once. A stream of rows is read by one thread at a time. A stream
   can be read after its reader is closed.
 - Errors are `JazminException` (unchecked) and its kinds: `JazminFormatException`, `JazminKeyException` (with
@@ -84,6 +132,15 @@ Arrow stream of 22.2 MB, on Linux in Docker, 10 runs each in one process:
 A piece of the stream is copied once, from the C library's memory into the caller's array. An earlier form copied it
 twice, through a Java array per piece: the same time, but the process grew to 331 to 349 MB over the ten reads.
 
+Writing: 1,000,000 rows of three columns (an int, a string, a float) from an Arrow stream of 28.0 MB in a file, read
+64 KiB at a time, to a file of 2.8 MB; the same place, 5 runs each (Java: three processes of 5 runs).
+
+| | Time | Most memory of the process |
+|---|---|---|
+| C, `jazmin_writer_rows` a piece at a time | 443 to 466 ms | 16.3 to 16.6 MB (12.3 to 12.6 MB before the write) |
+| Java 25, `writer.rows(InputStream)` ([bench/WriteStream.java](bench/WriteStream.java)) | 385 to 524 ms | 148 to 166 MB, of which 119 to 130 MB before the first write (the Java machine) |
+| Python, `jazmin.write` of a pyarrow reader of the same stream | 492 to 543 ms | 64.5 to 64.9 MB (53.2 to 53.9 MB before the write) |
+
 ## Tests
 
 ```bash
@@ -93,5 +150,8 @@ cd ../java && JAZMIN_LIBRARY=$PWD/../rust/target/release/libjazmin_c.so mvn -B t
 
 The tests run the conformance suite's reading levels (`plain`, `query`, `encrypted`, `shared`, `files`, `signed`)
 through the library, with each file opened by its path and from memory in turn, and Apache Arrow reading the rows.
+They also run its writing levels (`write`, `sequences`): each case is written with the option classes and Arrow
+data from Apache Arrow, changed step by step, and read back. With `JAZMIN_WRITTEN` set to a folder the files are
+kept in its folder `java/`, where CI has the JavaScript and .NET libraries read them.
 The feature `test-roots` adds the one function the suite's test certificates need; a library built without it runs
 everything except `ConformanceTest`.

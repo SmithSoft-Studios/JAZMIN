@@ -87,6 +87,148 @@ public final class Jazmin {
         }
     }
 
+    /** A new key for a file ("jzk1-..."): keep it, the file cannot be read without it. */
+    public static String newKey() {
+        return generated("key", null);
+    }
+
+    /** A new access key ("jza1-...") of a shared file's owner key, to grant with {@link Grant#key}. */
+    public static String newAccessKey(String ownerKey) {
+        return generated("accessKey", java.util.Objects.requireNonNull(ownerKey, "ownerKey"));
+    }
+
+    /** A new unlock token ("jzu1-...") for an online grant ({@link Grant#unlockToken}). */
+    public static String newUnlockToken() {
+        return generated("unlockToken", null);
+    }
+
+    /** A new unlock token ("jzf1-...") for a lock ({@link LockSpec#unlockToken}). */
+    public static String newFileUnlockToken() {
+        return generated("fileUnlockToken", null);
+    }
+
+    private static String generated(String what, String ownerKey) {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment key = Native.secret(arena, ownerKey);
+            MemorySegment out = Native.bufferPlace(arena);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.GENERATE.invokeExact(Native.text(arena, what), key, out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            } finally {
+                Native.wipe(key);
+            }
+            Native.check(status, error);
+            return Native.takenText(out);
+        } catch (IOException failed) {
+            throw new JazminException(failed.getMessage());
+        }
+    }
+
+    /**
+     * The columns of a table made for Arrow data, from the start of an Arrow IPC stream (its schema; more may
+     * follow). Change them before giving them to {@link CreateOptions#columns}: a description, an index.
+     *
+     * @throws JazminValidationException for an Arrow type that JAZMIN has none for, by its name
+     */
+    public static java.util.List<ColumnSpec> arrowColumns(byte[] arrow) {
+        java.util.Objects.requireNonNull(arrow, "arrow");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment data = arrow.length == 0 ? arena.allocate(1) : arena.allocateFrom(ValueLayout.JAVA_BYTE, arrow);
+            MemorySegment out = Native.bufferPlace(arena);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.ARROW_COLUMNS.invokeExact(data, (long) arrow.length, out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            }
+            Native.check(status, error);
+            return Json.list(Json.parse(Native.takenText(out))).stream().map(column -> ColumnSpec.from(Json.object(column))).toList();
+        } catch (IOException failed) {
+            throw new JazminException(failed.getMessage());
+        }
+    }
+
+    /**
+     * Starts a new file at a path. Nothing is at the path until {@link JazminWriter#finish}; a file that was there is
+     * there, as it was, until then, and if the writer is given up.
+     *
+     * @throws JazminValidationException when the options are not right: no columns, a type that is not one
+     */
+    public static JazminWriter create(Path path, CreateOptions options) throws IOException {
+        return started(Native.CREATE, path, java.util.Objects.requireNonNull(options, "options"), true);
+    }
+
+    /**
+     * Starts an append: rows added to the file at a path, after its last version, without writing it again. The
+     * file's lock (the file path + ".lock") is held until the writer is finished or closed.
+     */
+    public static JazminWriter append(Path path, AppendOptions options) throws IOException {
+        return started(Native.APPEND, path, options == null ? new AppendOptions() : options, false);
+    }
+
+    /** Starts an update: the file at a path written again, with changes. Its lock is held as for an append. */
+    public static JazminWriter update(Path path, UpdateOptions options) throws IOException {
+        return started(Native.UPDATE, path, options == null ? new UpdateOptions() : options, false);
+    }
+
+    private static JazminWriter started(java.lang.invoke.MethodHandle function, Path path, WriteOptions<?> options, boolean always) throws IOException {
+        java.util.Objects.requireNonNull(path, "path");
+        SecretSet named = new SecretSet();
+        java.util.Map<String, Object> members = options.members(named);
+        String json = members.isEmpty() && !always ? null : Json.write(members);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment secrets = named.make(arena);
+            MemorySegment key = Native.secret(arena, options.key);
+            MemorySegment password = Native.secret(arena, options.password);
+            MemorySegment out = arena.allocate(ValueLayout.ADDRESS);
+            out.set(ValueLayout.ADDRESS, 0, MemorySegment.NULL);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) function.invokeExact(Native.text(arena, path.toString()), key, password, secrets, Native.text(arena, json), out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            } finally {
+                Native.wipe(key, password);
+                SecretSet.free(secrets);
+            }
+            Native.check(status, error);
+            return new JazminWriter(out.get(ValueLayout.ADDRESS, 0));
+        }
+    }
+
+    /**
+     * Applies a change file ({@link JazminReader#writeChanges}) to the file at a path, as the file's document allows
+     * changes now. The changes that can be applied are written; those held and those refused are in the answer.
+     */
+    public static Applied applyChanges(Path path, byte[] changeFile, ApplyOptions given) throws IOException {
+        java.util.Objects.requireNonNull(path, "path");
+        java.util.Objects.requireNonNull(changeFile, "changeFile");
+        ApplyOptions options = given == null ? new ApplyOptions() : given;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment change = changeFile.length == 0 ? arena.allocate(1) : arena.allocateFrom(ValueLayout.JAVA_BYTE, changeFile);
+            MemorySegment key = Native.secret(arena, options.key);
+            MemorySegment password = Native.secret(arena, options.password);
+            MemorySegment out = Native.bufferPlace(arena);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.APPLY_CHANGES.invokeExact(Native.text(arena, path.toString()), change, (long) changeFile.length, key, password,
+                        Native.text(arena, options.json()), out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            } finally {
+                Native.wipe(key, password);
+            }
+            Native.check(status, error);
+            return Applied.from(Json.parse(Native.takenText(out)));
+        }
+    }
+
     /** Checks who published a file, with no key. */
     public static PublisherResult verifyPublisher(Path path) throws IOException {
         return verifyPublisher(path, null);

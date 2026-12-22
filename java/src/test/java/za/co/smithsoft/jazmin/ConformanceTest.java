@@ -54,8 +54,10 @@ import org.junit.jupiter.api.Test;
 class ConformanceTest {
     static final Path SPEC = Path.of("..", "spec").toAbsolutePath().normalize();
     static final List<String> LEVELS = List.of("plain", "query", "encrypted", "shared", "files", "signed");
-    /** Levels the Java library does not claim yet: writing (step 2 of docs/design/java.md), and a masked column as one column. */
-    static final List<String> NOT_YET = List.of("write", "sequences", "merged");
+    /** A level the Java library does not claim: a masked column as one column. The C interface gives rows as Arrow, with masked columns as they are stored. */
+    static final List<String> NOT_YET = List.of("merged");
+    /** The levels that write: WriteConformanceTest runs them. */
+    static final List<String> WRITING = List.of("write", "sequences");
     private static final BufferAllocator ALLOCATOR = new RootAllocator();
 
     /** A refusal that is the runner's own conclusion, with the kind the suite names. */
@@ -438,6 +440,21 @@ class ConformanceTest {
         return Map.of("publisher", publisher);
     }
 
+    /** The rows that an action updates, adds and deletes, as the library takes them. */
+    static Changes changes(Map<String, Object> action) {
+        Changes changes = new Changes();
+        for (Object row : Json.list(action.get("update"))) {
+            changes.update(Json.object(row));
+        }
+        for (Object row : Json.list(action.get("add"))) {
+            changes.add(Json.object(row));
+        }
+        for (Object row : Json.list(action.get("delete"))) {
+            changes.delete(Json.object(row));
+        }
+        return changes;
+    }
+
     /** Opens the file and does the case's one operation: the result as the suite writes it. */
     static Map<String, Object> perform(Map<String, Object> testCase, Path path, boolean fromMemory) throws Throwable {
         Map<String, Object> action = Json.object(testCase.get("do"));
@@ -476,6 +493,10 @@ class ConformanceTest {
             }
             switch (op) {
                 case "open":
+                    return Map.of();
+                case "send":
+                    // A change file made with this key (spec 7.9): nothing when the key may send these changes, else the refusal.
+                    reader.writeChanges(changes(action));
                     return Map.of();
                 case "describe":
                     return Map.of("describe", describe(reader, name));
@@ -644,11 +665,16 @@ class ConformanceTest {
 
     /** Why a case fails for one file, or null when it passes. */
     static String failure(Map<String, Object> testCase, String file, boolean fromMemory) throws IOException {
+        return failure(testCase, SPEC.resolve("fixtures").resolve(file), fromMemory);
+    }
+
+    /** As above, for a file anywhere: one that a test wrote. */
+    static String failure(Map<String, Object> testCase, Path path, boolean fromMemory) throws IOException {
         Map<String, Object> expected = Json.object(resolve(testCase.get("expect")));
         String kind = (String) expected.getOrDefault("error", expected.get("errorIfAny"));
         Map<String, Object> actual;
         try {
-            actual = perform(testCase, SPEC.resolve("fixtures").resolve(file), fromMemory);
+            actual = perform(testCase, path, fromMemory);
         } catch (AssertionError wrong) {
             return "the runner's own check failed: " + wrong.getMessage();
         } catch (Throwable error) {
@@ -694,6 +720,7 @@ class ConformanceTest {
         // A new level in the suite must be claimed here or named as not passed yet: none goes unnoticed.
         Set<String> known = new TreeSet<>(LEVELS);
         known.addAll(NOT_YET);
+        known.addAll(WRITING);
         try (Stream<Path> levels = Files.list(SPEC.resolve("conformance").resolve("cases"))) {
             assertEquals(known, new TreeSet<>(levels.map(level -> level.getFileName().toString()).toList()));
         }

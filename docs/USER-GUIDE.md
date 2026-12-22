@@ -51,7 +51,7 @@ They read and write exactly the same files. A **Python** package reads and write
 26. [Publisher signatures: who published a file](#26-publisher-signatures-who-published-a-file)
 27. [Python guide](#27-python-guide)
 28. [Reading from C](#28-reading-from-c)
-29. [Reading from Java](#29-reading-from-java)
+29. [Java: reading and writing](#29-java-reading-and-writing)
 
 ---
 
@@ -6862,12 +6862,13 @@ while (jazmin_stream_next(stream, &piece, &error) == JAZMIN_OK && piece.len > 0)
 - Queries, options and descriptions are JSON text. The filters are those of section 8.
 - A key, a password or an unlock token has a parameter of its own. Never put one in the JSON.
 
-## 29. Reading from Java
+## 29. Java: reading and writing
 
-The repository has a Java library, [java/](../java/README.md), that reads JAZMIN files by calling the C library of
-section 28. It needs Java 22 or later and no other library. It reads what the C interface reads: rows, filters,
-export shapes, stored files, locks, masked columns, links and publisher signatures. Writing comes next. It is not
-published yet: you build it and the C library from the repository, as its README says.
+The repository has a Java library, [java/](../java/README.md), that reads and writes JAZMIN files by calling the C
+library of section 28. It needs Java 22 or later and no other library. It reads what the C interface reads: rows,
+filters, export shapes, stored files, locks, masked columns, links and publisher signatures. It writes what the C
+interface writes: new files, appends, updates and change files (below). It is not published yet: you build it and
+the C library from the repository, as its README says.
 
 ```java
 import za.co.smithsoft.jazmin.*;
@@ -6899,3 +6900,37 @@ try (JazminReader reader = Jazmin.open(Path.of("people.jzm"), OpenOptions.key("j
   `IOException`.
 
 A runnable tour is [java/examples/Quickstart.java](../java/examples/Quickstart.java).
+
+**Writing.** Rows are Arrow IPC data: from an Arrow library, or from a reader's `query()`.
+
+```java
+String ownerKey = Jazmin.newKey();
+String bobsKey = Jazmin.newAccessKey(ownerKey);
+CreateOptions options = new CreateOptions()
+        .columns(ColumnSpec.of("id", "int").nullable(false), ColumnSpec.of("name", "string"), ColumnSpec.of("country", "string"))
+        .key(ownerKey).partitionBy("country").grant(Grant.key(bobsKey).rows("ZA").allColumns().label("Bob"));   // shared (section 15)
+try (JazminWriter writer = Jazmin.create(Path.of("people.jzm"), options)) {
+    writer.rows(arrowStream);                    // an InputStream or bytes, all at once or a piece at a time
+    Written done = writer.finish();              // nothing is at the path until here
+}
+try (JazminWriter writer = Jazmin.append(path, new AppendOptions().key(ownerKey).keyColumns("id"))) {
+    writer.rows(newRows).upsert(changedRows).finish();
+}
+try (JazminWriter writer = Jazmin.update(path, new UpdateOptions().key(ownerKey).revoke(bobsKey)
+        .table("", new TableChange().delete(Filter.json("{\"country\": \"XX\"}")).index("name", "sorted")))) {
+    writer.finish();
+}
+```
+
+- `Jazmin.create` writes a new file, `Jazmin.append` adds to one without writing it again, and `Jazmin.update`
+  writes one again with changes (sections 17 and 16 say what each does). A writer closed without `finish()` is given
+  up, and the file is as it was.
+- A `Grant` says which rows and which columns its key opens (`rows(...)` or `allRows()`, `columns(...)` or
+  `allColumns()`): one that does not is refused, so no key gets the whole file by a call left out.
+- Options are Java classes: `ColumnSpec`, `TableSpec`, `Grant`, `LockSpec`, `Mask`, `ShapeSpec`, `FileSpec`,
+  `TableChange`. Keys, passwords and tokens are given to them as text; none is put in JSON or in a message.
+- `writer.file(FileSpec.path("docs/a.pdf").lock("board"), bytes)` stores a file (section 19).
+- `reader.writeChanges(new Changes().update(Map.of("id", 7, "status", "closed")))` makes a change file with a key,
+  and `Jazmin.applyChanges(path, changeFile, new ApplyOptions().key(ownerKey))` applies it for the owner (section 27.10 describes change files).
+
+A runnable tour of writing is [java/examples/Write.java](../java/examples/Write.java).
