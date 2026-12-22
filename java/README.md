@@ -4,9 +4,18 @@ Reads and writes JAZMIN files from Java by calling the C interface on the Rust c
 No Java code knows the file format, so Java reads and writes exactly what Python and C do, and passes the same
 conformance suite. The design is in [docs/design/java.md](../docs/design/java.md).
 
-**Not published yet.** All three steps of the design are built: reading, writing, and a jar with the C library
-inside. The jar is built by CI and kept with each run of the workflow "Java package" (the file `jazmin-java-jar`);
-it is on no package site until the owner publishes it. You can also build everything from the repository.
+It is on Maven Central as `za.co.smithsoft:jazmin` (since 0.1.0). Until 1.0 a method may still change between
+versions.
+
+```xml
+<dependency>
+  <groupId>za.co.smithsoft</groupId>
+  <artifactId>jazmin</artifactId>
+  <version>0.1.0</version>
+</dependency>
+```
+
+Gradle: `implementation("za.co.smithsoft:jazmin:0.1.0")`. You can also build everything from the repository.
 
 ## What you need
 
@@ -18,8 +27,10 @@ Start Java with `--enable-native-access=ALL-UNNAMED` (Java warns without it; as 
 
 ### With the jar
 
+With the jar from Maven Central (`jazmin-0.1.0.jar`) on the class path:
+
 ```bash
-java --enable-native-access=ALL-UNNAMED -cp jazmin.jar examples/Quickstart.java ../spec/fixtures
+java --enable-native-access=ALL-UNNAMED -cp jazmin-0.1.0.jar examples/Quickstart.java ../spec/fixtures
 ```
 
 The jar (13.6 MB) has the C library for five systems inside, and nothing has to be installed or named:

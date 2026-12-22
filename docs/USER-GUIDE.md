@@ -6872,10 +6872,20 @@ while (jazmin_stream_next(stream, &piece, &error) == JAZMIN_OK && piece.len > 0)
 The repository has a Java library, [java/](../java/README.md), that reads and writes JAZMIN files by calling the C
 library of section 28. It needs Java 22 or later and no other library. It reads what the C interface reads: rows,
 filters, export shapes, stored files, locks, masked columns, links and publisher signatures. It writes what the C
-interface writes: new files, appends, updates and change files (below). It is not published yet. CI builds a jar
-with the C library inside for Linux (x86-64 and arm64, glibc 2.28 or later), macOS (arm64 and x86-64) and Windows
-(x86-64): with that jar nothing else is installed, and the library is copied out and loaded on first use. Or build it
-and the C library from the repository; its README says how, and what to do on another system.
+interface writes: new files, appends, updates and change files (below). It is on Maven Central as
+`za.co.smithsoft:jazmin` (since 0.1.0; Gradle: `implementation("za.co.smithsoft:jazmin:0.1.0")`):
+
+```xml
+<dependency>
+  <groupId>za.co.smithsoft</groupId>
+  <artifactId>jazmin</artifactId>
+  <version>0.1.0</version>
+</dependency>
+```
+
+The jar has the C library inside for Linux (x86-64 and arm64, glibc 2.28 or later), macOS (arm64 and x86-64) and
+Windows (x86-64): nothing else is installed, and the library is copied out and loaded on first use. Or build it and
+the C library from the repository; its README says how, and what to do on another system.
 
 ```java
 import za.co.smithsoft.jazmin.*;
@@ -6891,8 +6901,8 @@ try (JazminReader reader = Jazmin.open(Path.of("people.jzm"), OpenOptions.key("j
 }
 ```
 
-- Start Java with `--enable-native-access=ALL-UNNAMED`, and name the C library with the system property
-  `jazmin.library`.
+- Start Java with `--enable-native-access=ALL-UNNAMED`. On a system the jar has no C library for, build one and
+  name it with the system property `jazmin.library`.
 - Rows come as an Arrow stream (`RowStream`, an `InputStream`), a piece at a time, so a large table does not have
   to fit in memory. For rows without an Arrow library, `export` gives them as JSON or XML text in the shape you ask
   for (section 21).
