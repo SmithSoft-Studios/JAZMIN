@@ -371,6 +371,8 @@ pub(crate) struct Bundle {
     pub submission: Option<Secret>,
     /// An access key's limit on what it sends back (spec 7.9.1), as the slot holds it: read when it is used.
     pub edit: Option<Json>,
+    /// The names of an access key's partitions, in the slot's order: what the key is told it opens. No secret.
+    pub partition_names: Vec<String>,
 }
 
 fn secret_of(value: &Json) -> Result<Secret> {
@@ -421,6 +423,11 @@ pub(crate) fn unseal(sealed: &[u8], secret: &Secret, share: Option<&Secret>, sal
         expires,
         submission: bundle.get("submission").and_then(|value| secret_of(value).ok()),
         edit: bundle.get("edit").cloned(),
+        partition_names: bundle
+            .get("partitionNames")
+            .and_then(Json::as_object)
+            .map(|names| names.iter().filter_map(|(_, name)| name.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default(),
     })
 }
 

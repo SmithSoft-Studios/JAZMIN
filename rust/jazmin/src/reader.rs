@@ -93,6 +93,9 @@ struct Inner {
     shapes: Vec<OnceLock<Vec<SavedShape>>>,
     /// The owner directory's locks and masked columns, once they were asked for: none unless the key is the owner's.
     owner: OnceLock<OwnerDirectory>,
+    /// The owner directory's partitions and grants (spec 7.6.5), once they were asked for, each grant by its key's
+    /// id: the keys themselves are not kept.
+    grants: OnceLock<(Vec<String>, Vec<crate::access_info::GrantInfo>)>,
     /// The keys of the locks that `unlock` has opened, by lock id (spec 6.8.1). They last while the file is open.
     unlocked: Mutex<BTreeMap<String, crypto::Secret>>,
     /// How many of them opened a masked column (spec 7.6.8).
@@ -109,6 +112,11 @@ struct Shared {
     masks: Masks,
     /// What an access key sends back with (spec 7.8, 7.9.1); `None` for the owner key.
     sender: Option<Sender>,
+    /// What an access key is told of itself (spec 7.6.4, 7.7): the names of its partitions, when it expires, and
+    /// whether it is an online key. No secret.
+    partition_names: Vec<String>,
+    expires: Option<i64>,
+    online: bool,
 }
 
 /// What an append by the owner of a shared file keeps and needs (spec 11.2).
@@ -238,6 +246,35 @@ impl Inner {
             index.check()?;
         }
         Ok(self.files.get_or_init(|| index))
+    }
+
+    /// The owner directory's partitions and grants (spec 7.6.5), for the owner key: each grant with its key's id in
+    /// place of its key. Read once, when first asked for.
+    fn owner_grants(&self, limits_file: bool) -> Result<&(Vec<String>, Vec<crate::access_info::GrantInfo>)> {
+        if let Some(known) = self.grants.get() {
+            return Ok(known);
+        }
+        let directory = self.header.access.as_ref().and_then(|access| access.owner_directory);
+        let r = directory.ok_or_else(|| bad("The file has no owner directory: its grants are not known"))?;
+        let text = self.section(r, "owner", Scope::Owner)?;
+        let directory = std::str::from_utf8(&text)
+            .ok()
+            .and_then(Json::parse_unique)
+            .ok_or_else(|| bad("The owner directory is not valid JSON, or repeats a name in one object"))?;
+        let names = |value: Option<&Json>| -> Vec<String> {
+            let list = value.and_then(Json::as_array).unwrap_or_default();
+            list.iter().filter_map(Json::as_str).map(str::to_owned).collect()
+        };
+        let mut grants = Vec::new();
+        for grant in directory.get("grants").and_then(Json::as_array).unwrap_or_default() {
+            let key = grant
+                .get("key")
+                .and_then(Json::as_str)
+                .ok_or_else(|| bad("A grant of the owner directory has no key"))?;
+            let id = files::hex(&access::slot_id(keys::parse_any_key(key)?.secret()));
+            grants.push(crate::access_info::grant_info(grant, id, limits_file)?);
+        }
+        Ok(self.grants.get_or_init(|| (names(directory.get("partitions")), grants)))
     }
 
     /// What the owner directory keeps (spec 7.6.5) of locks and masked columns: the owner holds every lock's key.
@@ -481,6 +518,7 @@ impl Reader {
             files: OnceLock::new(),
             shapes: vec![OnceLock::new()],
             owner: OnceLock::new(),
+            grants: OnceLock::new(),
             unlocked: Mutex::new(BTreeMap::new()),
             unmasked: AtomicUsize::new(0),
         };
@@ -1417,6 +1455,9 @@ fn open_shared(inner: &mut Inner, preamble: &[u8], trailer: &Trailer, options: &
         signature: trailer.signature,
         masks: bundle.masks,
         sender,
+        partition_names: bundle.partition_names,
+        expires: bundle.expires,
+        online,
     });
     let expires = bundle.expires.map(|expires| (expires, LastSeen::new(key.secret(), &inner.file_id, &id)));
     Ok((header, expires))
@@ -2494,6 +2535,51 @@ impl Table {
             });
         }
         Ok(list)
+    }
+
+    /// How the table is shared, as the key that opened the file is told (spec 7.6): `None` for a file that is not
+    /// shared with access keys. With the owner key: every grant, by its key's id and never by its key, and the
+    /// columns of each column group. With an access key: its own id, its partitions and column groups, whether it
+    /// is an online key, when it expires and its limit on what it sends back (spec 7.9.1).
+    pub fn access(&self) -> Result<Option<crate::AccessInfo>> {
+        let inner = &self.inner;
+        let Some(shared) = &inner.shared else { return Ok(None) };
+        let definition = self.def();
+        let column_groups: Vec<String> = definition.column_groups.iter().map(|group| group.name.clone()).collect();
+        let reader = Reader { inner: Arc::clone(inner) };
+        let limits_file = reader.has_edit_limits()?;
+        let mut info = crate::AccessInfo {
+            is_owner: shared.sender.is_none(),
+            partition_by: definition.partition_by.clone(),
+            visible_partitions: shared.partition_names.clone(),
+            visible_column_groups: Vec::new(),
+            column_groups,
+            owner: None,
+            key: None,
+        };
+        if let Some(sender) = &shared.sender {
+            // The groups the key has the secret of: the others have no columns here.
+            let visible = info.column_groups.iter().zip(&self.groups).filter(|(_, columns)| !columns.is_empty());
+            info.visible_column_groups = visible.map(|(group, _)| group.clone()).collect();
+            let (edit, lost, unreadable) = crate::access_info::limit_of(sender.edit.as_ref(), limits_file);
+            info.key = Some(crate::KeyAccess {
+                key_id: files::hex(&sender.key_id),
+                online: shared.online,
+                expires: shared.expires,
+                edit,
+                edit_lost: lost || unreadable,
+            });
+            return Ok(Some(info));
+        }
+        let (partitions, grants) = inner.owner_grants(limits_file)?;
+        info.visible_partitions = partitions.clone();
+        info.visible_column_groups = info.column_groups.clone();
+        let named = |places: &Vec<usize>| places.iter().map(|at| self.columns[*at].name.clone()).collect();
+        info.owner = Some(crate::OwnerAccess {
+            grants: grants.clone(),
+            group_columns: info.column_groups.iter().cloned().zip(self.groups.iter().map(named)).collect(),
+        });
+        Ok(Some(info))
     }
 
     /// The table's masked columns as its key is told of them (spec 7.6.8).

@@ -559,6 +559,15 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
             };
             result("files", Json::Array(reader.files()?.iter().map(file).collect()))
         }
+        "access" => {
+            // Who the file is shared with (spec 7.6.5), in the core's own JSON; the partitions in the order of their
+            // names as text.
+            let Some(mut info) = table.access()? else {
+                return Ok(result("access", Json::Null));
+            };
+            info.visible_partitions.sort();
+            result("access", Json::parse(&info.json()).expect("the core's JSON is JSON"))
+        }
         "locks" => result("locks", Json::Array(reader.locks()?.iter().map(lock_json).collect())),
         "merged" => {
             // Each masked column as one column (spec 7.6.8), as exports give it; a table with none, as it is.
