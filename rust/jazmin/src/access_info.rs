@@ -259,3 +259,172 @@ impl AccessInfo {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grant(text: &str, limits_file: bool) -> Result<GrantInfo> {
+        grant_info(&Json::parse(text).unwrap(), "0123456789abcdef".into(), limits_file)
+    }
+
+    fn named(names: &[&str]) -> Granted {
+        Granted::Named(names.iter().map(|name| (*name).to_owned()).collect())
+    }
+
+    /// What a grant opens: `"*"`, names, or every one when it does not say (spec 7.6.5).
+    #[test]
+    fn a_grant_says_what_it_opens() {
+        let all = grant(r#"{"key": "never read here"}"#, false).unwrap();
+        assert_eq!((all.rows.clone(), all.columns.clone(), all.files.clone()), (Granted::All, Granted::All, None));
+        assert_eq!((all.label.as_deref(), all.online, all.expires), (None, false, None));
+        assert_eq!((all.edit.clone(), all.edit_lost, all.edit_unreadable), (None, false, false));
+        assert_eq!(all.key_id, "0123456789abcdef");
+
+        let some = grant(
+            r#"{"rows": ["ZA", ""], "columns": ["*"], "files": ["docs"], "label": "Bob", "mode": "online"}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            (some.rows, some.columns, some.files),
+            (named(&["ZA", ""]), named(&["*"]), Some(named(&["docs"])))
+        );
+        assert_eq!((some.label.as_deref(), some.online), (Some("Bob"), true));
+
+        let stars = grant(r#"{"rows": "*", "columns": "*", "files": "*", "mode": "offline"}"#, false).unwrap();
+        assert_eq!(
+            (stars.rows, stars.columns, stars.files, stars.online),
+            (Granted::All, Granted::All, Some(Granted::All), false)
+        );
+        // No rows and no files is not every row and every file.
+        let none = grant(r#"{"rows": [], "columns": [], "files": []}"#, false).unwrap();
+        assert_eq!((none.rows, none.columns, none.files), (named(&[]), named(&[]), Some(named(&[]))));
+    }
+
+    /// The groups of a key's masked columns are kept apart in the directory (spec 7.6.8) and given with its others;
+    /// `allColumns` is every group, whatever else is there.
+    #[test]
+    fn masked_groups_are_among_the_columns() {
+        let masked = grant(r#"{"columns": ["*"], "maskedColumns": ["mask.score", "mask.name"]}"#, false).unwrap();
+        assert_eq!(masked.columns, named(&["*", "mask.score", "mask.name"]));
+        let all = grant(r#"{"columns": ["*"], "maskedColumns": ["mask.score"], "allColumns": true}"#, false).unwrap();
+        assert_eq!(all.columns, Granted::All);
+        let not_all = grant(r#"{"columns": ["*"], "allColumns": false}"#, false).unwrap();
+        assert_eq!(not_all.columns, named(&["*"]));
+        // Every group stays every group; masked columns that are no list are not read as one.
+        assert_eq!(
+            grant(r#"{"columns": "*", "maskedColumns": ["mask.score"]}"#, false).unwrap().columns,
+            Granted::All
+        );
+        assert_eq!(grant(r#"{"columns": ["a"], "maskedColumns": "x"}"#, false).unwrap().columns, named(&["a"]));
+    }
+
+    #[test]
+    fn an_expiry_is_a_time_as_text_or_in_milliseconds() {
+        let at = 4_070_908_800_000;
+        assert_eq!(grant(r#"{"expires": "2099-01-01T00:00:00.000Z"}"#, false).unwrap().expires, Some(at));
+        assert_eq!(grant(r#"{"expires": 4070908800000}"#, false).unwrap().expires, Some(at));
+        assert_eq!(grant(r#"{"expires": null}"#, false).unwrap().expires, None);
+        for bad in [r#"{"expires": "soon"}"#, r#"{"expires": 1.5}"#, r#"{"expires": true}"#] {
+            assert!(matches!(grant(bad, false), Err(Error::Format(message)) if message.contains("expiry")), "{bad}");
+        }
+    }
+
+    /// What is not a name is refused: a list is never read as fewer names than it has.
+    #[test]
+    fn names_that_are_not_names_are_refused() {
+        for bad in [
+            r#"{"rows": [1]}"#,
+            r#"{"rows": "ZA"}"#,
+            r#"{"columns": {"a": 1}}"#,
+            r#"{"files": [null]}"#,
+            r#"{"columns": ["a"], "maskedColumns": [2]}"#,
+        ] {
+            assert!(matches!(grant(bad, false), Err(Error::Format(_))), "{bad}");
+        }
+    }
+
+    /// A limit as a change file's sender's is read (spec 7.9.1): one that narrows something; none; lost in a file
+    /// whose grants have limits; there but not readable.
+    #[test]
+    fn a_limit_is_read_lost_or_unreadable() {
+        let limited = grant(r#"{"edit": {"columns": ["note"], "add": false}}"#, true).unwrap();
+        let expected = EditLimit {
+            columns: Some(vec!["note".into()]),
+            add: Some(false),
+            delete: None,
+        };
+        assert_eq!((limited.edit, limited.edit_lost, limited.edit_unreadable), (Some(expected), false, false));
+        let none = grant(r#"{"edit": {}}"#, true).unwrap();
+        assert_eq!((none.edit, none.edit_lost, none.edit_unreadable), (None, false, false));
+        let lost = grant("{}", true).unwrap();
+        assert_eq!((lost.edit, lost.edit_lost, lost.edit_unreadable), (None, true, false));
+        let no_limits = grant("{}", false).unwrap();
+        assert_eq!((no_limits.edit, no_limits.edit_lost, no_limits.edit_unreadable), (None, false, false));
+        for unreadable in [r#"{"edit": {"columns": "note"}}"#, r#"{"edit": {"more": 1}}"#, r#"{"edit": 7}"#] {
+            let grant = grant(unreadable, false).unwrap();
+            assert_eq!((grant.edit, grant.edit_lost, grant.edit_unreadable), (None, false, true), "{unreadable}");
+        }
+    }
+
+    /// The JSON has a member only for what there is, text is escaped, and no key is in it.
+    #[test]
+    fn the_json_says_what_there_is() {
+        let key = AccessInfo {
+            is_owner: false,
+            partition_by: None,
+            column_groups: vec!["*".into(), "p\"ii".into()],
+            visible_partitions: vec![String::new(), "ZA".into()],
+            visible_column_groups: vec!["*".into()],
+            owner: None,
+            key: Some(KeyAccess {
+                key_id: "00ff".into(),
+                online: true,
+                expires: Some(4_070_908_800_000),
+                edit: Some(EditLimit {
+                    columns: Some(Vec::new()),
+                    add: None,
+                    delete: Some(true),
+                }),
+                edit_lost: true,
+            }),
+        };
+        assert_eq!(
+            key.json(),
+            r#"{"isOwner":false,"partitionBy":null,"columnGroups":["*","p\"ii"],"visiblePartitions":["","ZA"],"visibleColumnGroups":["*"],"keyId":"00ff","online":true,"expires":"2099-01-01T00:00:00.000Z","edit":{"columns":[],"delete":true},"editLost":true}"#
+        );
+        let plain = grant(r#"{"key": "jza1-secret"}"#, false).unwrap();
+        let full = grant(
+            r#"{"key": "jza1-secret", "rows": ["ZA"], "files": "*", "label": "B\n", "mode": "online", "expires": 0, "edit": {"add": true}}"#,
+            true,
+        )
+        .unwrap();
+        let unreadable = grant(r#"{"edit": 1}"#, true).unwrap();
+        let owner = AccessInfo {
+            is_owner: true,
+            partition_by: Some("country".into()),
+            column_groups: vec!["*".into()],
+            visible_partitions: Vec::new(),
+            visible_column_groups: vec!["*".into()],
+            owner: Some(OwnerAccess {
+                grants: vec![plain, full, unreadable, grant("{}", true).unwrap()],
+                group_columns: vec![("*".into(), vec!["id".into(), "name".into()]), ("none".into(), Vec::new())],
+            }),
+            key: None,
+        };
+        let json = owner.json();
+        assert_eq!(
+            json,
+            concat!(
+                r#"{"isOwner":true,"partitionBy":"country","columnGroups":["*"],"visiblePartitions":[],"visibleColumnGroups":["*"],"grants":["#,
+                r#"{"keyId":"0123456789abcdef","rows":"*","columns":"*","mode":"offline"},"#,
+                r#"{"keyId":"0123456789abcdef","rows":["ZA"],"columns":"*","label":"B\n","mode":"online","expires":"1970-01-01T00:00:00.000Z","files":"*","edit":{"add":true}},"#,
+                r#"{"keyId":"0123456789abcdef","rows":"*","columns":"*","mode":"offline","editUnreadable":true},"#,
+                r#"{"keyId":"0123456789abcdef","rows":"*","columns":"*","mode":"offline","editLost":true}"#,
+                r#"],"groupColumns":{"*":["id","name"],"none":[]}}"#
+            )
+        );
+        assert!(!json.contains("jza1") && Json::parse(&json).is_some());
+    }
+}
