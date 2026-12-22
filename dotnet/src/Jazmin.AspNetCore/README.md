@@ -2,8 +2,8 @@
 
 ASP.NET Core endpoints for [JAZMIN](https://github.com/SmithSoft-Studios/JAZMIN) (`.jzm`) files,
 written by the .NET ([`Jazmin`](https://www.nuget.org/packages/Jazmin)), JavaScript
-([`@smithsoft-studios/jazmin`](https://www.npmjs.com/package/@smithsoft-studios/jazmin)) or Python
-([`jazmin`](https://pypi.org/project/jazmin/)) library.
+([`@smithsoft-studios/jazmin`](https://www.npmjs.com/package/@smithsoft-studios/jazmin)), Python
+([`jazmin`](https://pypi.org/project/jazmin/)) or Java ([`za.co.smithsoft:jazmin`](https://central.sonatype.com/artifact/za.co.smithsoft/jazmin)) library.
 
 **[Website](https://jazmin.smithsoft.co.za/)** · **[Try it in your browser](https://jazmin.smithsoft.co.za/#playground)** · **[Demos](https://jazmin.smithsoft.co.za/demos.html)** ·
 **[Developers](https://jazmin.smithsoft.co.za/developers.html)** · **[JAZMIN Scout for VS Code](https://jazmin.smithsoft.co.za/scout.html)**

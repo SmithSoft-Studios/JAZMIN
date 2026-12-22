@@ -11,7 +11,7 @@
     <RootNamespace>Jazmin</RootNamespace>
     <PackageId>Jazmin</PackageId>
     <Version>1.8.9</Version>
-    <Description>JAZMIN (Javascript Secure Zipped Multi Index Notation): compact, indexed, optionally encrypted tabular file format with JSON/CSV/XML conversion and a Newtonsoft-style serializer API. The .NET, JavaScript and Python libraries read and write the same files.</Description>
+    <Description>JAZMIN (Javascript Secure Zipped Multi Index Notation): compact, indexed, optionally encrypted tabular file format with JSON/CSV/XML conversion and a Newtonsoft-style serializer API. The .NET, JavaScript, Python and Java libraries read and write the same files.</Description>
     <Authors>SmithSoft Pty Ltd</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://jazmin.smithsoft.co.za/</PackageProjectUrl>

@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "jazmin"
 dynamic = ["version"] # from Cargo.toml
-description = "Reads, writes and updates JAZMIN files: a compact, indexed, optionally encrypted file format for tables of data. The Python, JavaScript and .NET libraries read and write the same files."
+description = "Reads, writes and updates JAZMIN files: a compact, indexed, optionally encrypted file format for tables of data. The Python, JavaScript, .NET and Java libraries read and write the same files."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
