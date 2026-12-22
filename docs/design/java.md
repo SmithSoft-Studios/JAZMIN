@@ -1,7 +1,8 @@
 # JAZMIN for Java
 
 Status: **approved by the owner, 2026-12-22 (the six decisions at the end). All three steps are built (reading, writing, and the jar with the C library
-inside, which CI builds): [java/](../../java/README.md). Not published.** Step 3 of [c-header.md](c-header.md) (issue
+inside, which CI builds): [java/](../../java/README.md). Released as 0.1.0 on Maven Central
+(`za.co.smithsoft:jazmin`).** Step 3 of [c-header.md](c-header.md) (issue
 #337, TASKS L-1): "Java, as the plan says, with a short design of its own". No change to the file format, to the Rust
 core or to the C interface.
 

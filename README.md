@@ -4,7 +4,7 @@
 
 **Javascript Secure Zipped Multi Index Notation** is a compact, indexed,
 optionally encrypted file format for lists of records, with libraries for
-**JavaScript/TypeScript**, **.NET** and **Python** that read and write the same files.
+**JavaScript/TypeScript**, **.NET**, **Python** and **Java** that read and write the same files.
 
 [![npm](https://img.shields.io/npm/v/@smithsoft-studios/jazmin?label=npm)](https://www.npmjs.com/package/@smithsoft-studios/jazmin)
 [![NuGet](https://img.shields.io/nuget/v/Jazmin?label=NuGet)](https://www.nuget.org/packages/Jazmin)
@@ -77,11 +77,12 @@ npm install @smithsoft-studios/jazmin   # Node.js 22.23.4, 24.22.1 or 26.15.1 an
 dotnet add package Jazmin               # .NET 10
 dotnet add package Jazmin.AspNetCore    # .NET: serve embedded files from ASP.NET Core
 pip install jazmin                      # Python 3.9 and later: reads, writes and updates files
+# Java 22 and later (Maven Central): za.co.smithsoft:jazmin:0.1.0, see java/README.md
 ```
 
 ## Documentation
 
-- [User guide](docs/USER-GUIDE.md): JavaScript, TypeScript, .NET and [Python](docs/USER-GUIDE.md#27-python-guide) examples; migrating from Newtonsoft; benchmarks; security
+- [User guide](docs/USER-GUIDE.md): JavaScript, TypeScript, .NET, [Python](docs/USER-GUIDE.md#27-python-guide) and [Java](docs/USER-GUIDE.md#29-java-reading-and-writing) examples; migrating from Newtonsoft; benchmarks; security
 - [Samples and demos](docs/SAMPLES.md): where each feature is shown, in code (JavaScript and .NET) and in the demo gallery
 - [Format specification (RFC draft)](docs/rfc/draft-jazmin-format-03.md) and its [Protocol Buffers schema](spec/jazmin.proto)
 - [Research summary](docs/RESEARCH.md): JSON/XML/CSV, BSON/MongoDB, Parquet, compression and cryptography

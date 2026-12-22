@@ -1,8 +1,8 @@
 # Changelog
 
 Both libraries share a version number. File format versions are listed separately and
-are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md). The Python package has its own version numbers:
-its releases are under "Python package" headings.
+are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md). The Python package and the Java library have their own version
+numbers: their releases are under "Python package" and "Java library" headings.
 
 ## Unreleased
 
@@ -18,33 +18,6 @@ its releases are under "Python package" headings.
   suite's level `shared` has 19 new cases, which all six implementations pass. For the owner, the first ask takes
   about 1.5 ms for 1,000 grants and 16 to 20 ms for 10,000 (JavaScript: 3 to 9 ms and 20 to 53 ms). No change to
   any file.
-- **A jar of the Java library with the C library inside** (TASKS L-1, issue #337; step 3 of
-  [docs/design/java.md](docs/design/java.md)): for Linux (x86-64 and arm64, glibc 2.28 or later), macOS (arm64 and
-  x86-64) and Windows (x86-64). With it nothing but Java is needed: on first use the library for the system is
-  copied to a new folder that only the user can use, loaded, and removed (about 40 ms, once). `jazmin.library`
-  still names a library to use instead. A new workflow, "Java package", builds the jar and runs both examples from
-  it on each of the five systems. The sources jar, the Javadoc jar and the project details that Maven Central asks
-  for are built and checked with it. Not published: publishing to Maven Central is the owner's.
-- **The Java library writes JAZMIN files** (TASKS L-1, issue #337; step 2 of
-  [docs/design/java.md](docs/design/java.md)): `Jazmin.create`, `Jazmin.append` and `Jazmin.update` give a
-  `JazminWriter` that takes rows as Arrow IPC data (bytes or an `InputStream`) and stored files;
-  `reader.writeChanges` and `Jazmin.applyChanges` make and apply change files; `Jazmin.newKey` and the like make
-  new secrets. Every option is a Java class (`CreateOptions`, `ColumnSpec`, `Grant`, `LockSpec`, `Mask`,
-  `TableChange` and others); keys, passwords and tokens are never put in JSON, in a message or in a `toString()`.
-  A `Grant` must say which rows and which columns its key opens (`rows(...)` or `allRows()`, `columns(...)` or
-  `allColumns()`); one that does not is refused, so no key is given the whole file by a call left out.
-  The conformance suite's `write` level (15 cases) and `sequences` level (53 cases) pass through it, and in CI the
-  JavaScript and .NET libraries read the files it writes. 1,000,000 rows of three columns are written in 385 to 524
-  ms, against 443 to 466 ms through C. A new example, [Write.java](java/examples/Write.java).
-- **A Java library that reads JAZMIN files** (TASKS L-1, issue #337; step 1 of
-  [docs/design/java.md](docs/design/java.md)): [java/](java/README.md), for Java 22 and later, with no other library
-  needed. It calls the C interface through `java.lang.foreign`, so no Java code knows the file format. It reads
-  rows as an Arrow stream a piece at a time, filters, counts, one row, export shapes as JSON or XML, stored files,
-  locks, masked columns, links, the whole-file check and publisher signatures. The conformance suite's reading
-  levels (714 cases) pass through it on Linux, Windows and macOS with Java 22 and Java 25, with Apache Arrow reading
-  the rows. 200,000 rows read as an Arrow stream of 22.2 MB take 214 to 255 ms, against 195 to 252 ms from C. An
-  example, [Quickstart.java](java/examples/Quickstart.java), and section 29 of the user guide. Not published:
-  writing (step 2) and a jar with the C library inside (step 3) come first.
 - **Shared vectors for CSV** ([spec/conformance/csv.json](spec/conformance/csv.json)): 31 CSV texts with the
   columns and rows they give, or their refusal, and 7 exports of the fixtures. The JavaScript and .NET libraries,
   the Rust core and the Python package each run them. The spec (10.2) now says in full what they pin: line ends,
@@ -109,6 +82,44 @@ its releases are under "Python package" headings.
   library. Rows come as an Arrow stream, a piece at a time; queries, options and descriptions are JSON text. It reads
   everything the other libraries read; writing comes later. It is not published: you build it from this repository
   ([how](rust/jazmin-c/README.md)). 200,000 rows of nine columns read in 121 to 130 ms with at most 7.7 MB of memory.
+
+## Java library 0.1.0 - 2026-12-22 (file format 1.0)
+
+`za.co.smithsoft:jazmin:0.1.0` on Maven Central. **The first release of the Java library:** it reads and writes
+JAZMIN files from Java 22 and later, with no other library needed. The jar has the C library on the Rust core inside
+for Linux (x86-64 and arm64, glibc 2.28 or later), macOS (arm64 and x86-64) and Windows (x86-64), so Java reads and
+writes exactly what Python and C do. It passes the conformance suite's reading levels (733 cases), its `write`
+level and its `sequences` level. `reader.access()` (who a shared file is shared with; under "Unreleased" below for
+the other libraries) is in it. Section 29 of the [user guide](docs/USER-GUIDE.md) and
+[java/README.md](java/README.md) show each call. Until 1.0 a method may still change between versions.
+
+### New
+- **A jar of the Java library with the C library inside** (TASKS L-1, issue #337; step 3 of
+  [docs/design/java.md](docs/design/java.md)): for Linux (x86-64 and arm64, glibc 2.28 or later), macOS (arm64 and
+  x86-64) and Windows (x86-64). With it nothing but Java is needed: on first use the library for the system is
+  copied to a new folder that only the user can use, loaded, and removed (about 40 ms, once). `jazmin.library`
+  still names a library to use instead. A new workflow, "Java package", builds the jar and runs both examples from
+  it on each of the five systems. The sources jar, the Javadoc jar and the project details that Maven Central asks
+  for are built and checked with it.
+- **The Java library writes JAZMIN files** (TASKS L-1, issue #337; step 2 of
+  [docs/design/java.md](docs/design/java.md)): `Jazmin.create`, `Jazmin.append` and `Jazmin.update` give a
+  `JazminWriter` that takes rows as Arrow IPC data (bytes or an `InputStream`) and stored files;
+  `reader.writeChanges` and `Jazmin.applyChanges` make and apply change files; `Jazmin.newKey` and the like make
+  new secrets. Every option is a Java class (`CreateOptions`, `ColumnSpec`, `Grant`, `LockSpec`, `Mask`,
+  `TableChange` and others); keys, passwords and tokens are never put in JSON, in a message or in a `toString()`.
+  A `Grant` must say which rows and which columns its key opens (`rows(...)` or `allRows()`, `columns(...)` or
+  `allColumns()`); one that does not is refused, so no key is given the whole file by a call left out.
+  The conformance suite's `write` level (15 cases) and `sequences` level (53 cases) pass through it, and in CI the
+  JavaScript and .NET libraries read the files it writes. 1,000,000 rows of three columns are written in 385 to 524
+  ms, against 443 to 466 ms through C. A new example, [Write.java](java/examples/Write.java).
+- **A Java library that reads JAZMIN files** (TASKS L-1, issue #337; step 1 of
+  [docs/design/java.md](docs/design/java.md)): [java/](java/README.md), for Java 22 and later, with no other library
+  needed. It calls the C interface through `java.lang.foreign`, so no Java code knows the file format. It reads
+  rows as an Arrow stream a piece at a time, filters, counts, one row, export shapes as JSON or XML, stored files,
+  locks, masked columns, links, the whole-file check and publisher signatures. The conformance suite's reading
+  levels (714 cases) pass through it on Linux, Windows and macOS with Java 22 and Java 25, with Apache Arrow reading
+  the rows. 200,000 rows read as an Arrow stream of 22.2 MB take 214 to 255 ms, against 195 to 252 ms from C. An
+  example, [Quickstart.java](java/examples/Quickstart.java), and section 29 of the user guide.
 
 ## 1.8.9 - 2026-12-21 (file format 1.0)
 Fixes for files shared with access keys: change files, limits on what a key may send back, and masks. No change to the
