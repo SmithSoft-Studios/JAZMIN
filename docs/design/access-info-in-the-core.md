@@ -64,3 +64,24 @@ has just made.
    language's style, say in the guide that they are the way to open everything, and warn once when a grant says
    neither; refuse it in the next major version. The spec's rule (7.6: a grant that names none opens all) stays, so
    no file changes.
+
+## Two more gaps of the C interface, for the same decision
+
+Both are things Python has and C and Java do not. Both add to the C header, whose functions the owner approved one
+by one ([c-header.md](c-header.md), [c-header-writing.md](c-header-writing.md)), so they are asked here and not just
+added. Neither changes a file.
+
+6. **A masked column as one column, in Arrow output (TASKS H-73, points 3 and 5).** Viewers, exports and Python's
+   `find` give a masked column as one column (spec 7.6.8, "As one column"); the C interface and Python's
+   `to_arrow` give the columns as the file stores them, and C and Java do not claim the suite's level `merged`.
+   Recommended: one more member of the query's JSON in C, `"masked": "merge"` with `"reveal"` (true, false or
+   names), and the same two arguments for Python's `to_arrow`, `to_pandas` and `to_columns`. The default stays
+   "as stored", so every caller of today gets what it gets today. A merged column is text unless its lock is open
+   and it is revealed, as the rule says. C and Java then pass `merged`.
+7. **CSV through C and Java.** Python reads and writes CSV with the core (`to_csv`, `read_csv`, `csv_columns`); C
+   and Java have rows as Arrow only. Recommended: three functions, each a thin call of what the core has:
+   `jazmin_csv_columns` (the columns a CSV text would make), `jazmin_writer_csv` (rows for a table from CSV text,
+   a piece at a time, as `jazmin_writer_rows` takes Arrow), and `jazmin_export_csv` (the rows a query selects as
+   CSV, read a piece at a time as an Arrow stream is). The interface version stays 1: functions are added and none
+   changes. Java gets `reader.exportCsv`, `writer.csv` and `Jazmin.csvColumns`. The shared CSV vectors
+   (`spec/conformance/csv.json`) are run through C and Java.
