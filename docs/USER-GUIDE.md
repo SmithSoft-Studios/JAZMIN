@@ -6867,8 +6867,10 @@ while (jazmin_stream_next(stream, &piece, &error) == JAZMIN_OK && piece.len > 0)
 The repository has a Java library, [java/](../java/README.md), that reads and writes JAZMIN files by calling the C
 library of section 28. It needs Java 22 or later and no other library. It reads what the C interface reads: rows,
 filters, export shapes, stored files, locks, masked columns, links and publisher signatures. It writes what the C
-interface writes: new files, appends, updates and change files (below). It is not published yet: you build it and
-the C library from the repository, as its README says.
+interface writes: new files, appends, updates and change files (below). It is not published yet. CI builds a jar
+with the C library inside for Linux (x86-64 and arm64, glibc 2.28 or later), macOS (arm64 and x86-64) and Windows
+(x86-64): with that jar nothing else is installed, and the library is copied out and loaded on first use. Or build it
+and the C library from the repository; its README says how, and what to do on another system.
 
 ```java
 import za.co.smithsoft.jazmin.*;

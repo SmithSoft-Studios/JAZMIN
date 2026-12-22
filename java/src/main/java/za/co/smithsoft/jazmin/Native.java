@@ -1,7 +1,6 @@
 package za.co.smithsoft.jazmin;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -12,10 +11,7 @@ import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.util.Locale;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
@@ -94,16 +90,28 @@ final class Native {
     private static SymbolLookup load() {
         Path library;
         String named = System.getProperty("jazmin.library");
+        boolean inside = named == null || named.isEmpty();
         try {
-            library = named != null && !named.isEmpty() ? Path.of(named) : bundled();
+            library = inside ? Bundled.copyOut() : Path.of(named);
         } catch (IOException error) {
-            throw new UnsatisfiedLinkError("The JAZMIN C library could not be copied out of the jar: " + error.getMessage());
+            throw new UnsatisfiedLinkError("The JAZMIN C library could not be copied out of the jar to the temporary folder (java.io.tmpdir): " + error
+                    + ". Name another folder with java.io.tmpdir, or a library with the system property jazmin.library");
         }
         SymbolLookup lookup;
         try {
             lookup = SymbolLookup.libraryLookup(library, Arena.global());
         } catch (IllegalArgumentException error) {
+            if (inside) {
+                throw new UnsatisfiedLinkError("The JAZMIN C library inside this jar (" + Bundled.name()[0] + ") could not be loaded: " + error.getMessage()
+                        + ". It is built for Linux with glibc 2.28 or later, macOS and Windows. Where the temporary folder may not hold programs,"
+                        + " name another with java.io.tmpdir; on another system (Alpine Linux, for one) build rust/jazmin-c and name the library"
+                        + " with the system property jazmin.library");
+            }
             throw new UnsatisfiedLinkError("The JAZMIN C library " + library + " could not be loaded: " + error.getMessage());
+        } finally {
+            if (inside) {
+                Bundled.remove(library); // loaded or not, the copy has done its work
+            }
         }
         MemorySegment abi = lookup.find("jazmin_abi_version")
                 .orElseThrow(() -> new UnsatisfiedLinkError(library + " is not the JAZMIN C library: it has no jazmin_abi_version"));
@@ -118,37 +126,6 @@ final class Native {
                     + ", and this Java library was built for version " + ABI_VERSION);
         }
         return lookup;
-    }
-
-    /** The folder of the jar, and the file name, of the C library for this system. */
-    static String[] bundledName() {
-        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
-        String cpu = arch.equals("amd64") || arch.equals("x86_64") ? "x64" : arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : arch;
-        if (os.contains("win")) {
-            return new String[] {"windows-" + cpu, "jazmin_c.dll"};
-        }
-        if (os.contains("mac") || os.contains("darwin")) {
-            return new String[] {"macos-" + cpu, "libjazmin_c.dylib"};
-        }
-        return new String[] {"linux-" + cpu, "libjazmin_c.so"};
-    }
-
-    private static Path bundled() throws IOException {
-        String[] name = bundledName();
-        String resource = "native/" + name[0] + "/" + name[1];
-        try (InputStream in = Native.class.getResourceAsStream(resource)) {
-            if (in == null) {
-                throw new UnsatisfiedLinkError("This jar has no JAZMIN C library for this system (" + name[0]
-                        + "). Build rust/jazmin-c and name the library with the system property jazmin.library");
-            }
-            Path folder = Files.createTempDirectory("jazmin");
-            Path library = folder.resolve(name[1]);
-            Files.copy(in, library, StandardCopyOption.REPLACE_EXISTING);
-            library.toFile().deleteOnExit();
-            folder.toFile().deleteOnExit();
-            return library;
-        }
     }
 
     /** Text for C, in the arena; NULL for null. */

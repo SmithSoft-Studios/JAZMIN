@@ -1,0 +1,177 @@
+name: Java package
+
+# Builds the jar of the Java library (java/) with the C library (rust/jazmin-c) inside for five systems, and then
+# uses that jar on each of them, with nothing else installed but Java (docs/design/java.md, step 3):
+#   Linux    x86-64 and arm64, for glibc 2.28 or later
+#   macOS    arm64 and x86-64
+#   Windows  x86-64
+# The C library inside is the one that is given out: built without the function for the test certificates.
+#
+# Nothing is published here. The jar is kept with the run ("jazmin-java-jar") for anyone who wants to try it.
+# Publishing to Maven Central is a release, and is the owner's (docs/design/java.md, decision 6).
+#
+# The tests of the Java library itself run in ci.yml, against a C library built on the spot.
+on:
+  push:
+    branches: [main]
+    paths:
+      - java/**
+      - rust/**
+      - .github/workflows/java-package.yml
+      - .github/scripts/java-native-linux.sh
+  pull_request:
+    paths:
+      - java/**
+      - rust/jazmin-c/**
+      - rust/Cargo.lock
+      - rust/rust-toolchain.toml
+      - .github/workflows/java-package.yml
+      - .github/scripts/java-native-linux.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-linux:
+    name: C library (linux-${{ matrix.cpu }})
+    runs-on: ${{ matrix.cpu == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build it in the image with glibc 2.28
+        run: |
+          docker run --rm -v "$PWD:/io" -w /io "quay.io/pypa/manylinux_2_28_${{ matrix.cpu == 'arm64' && 'aarch64' || 'x86_64' }}" \
+            sh .github/scripts/java-native-linux.sh "linux-${{ matrix.cpu }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: java-native-linux-${{ matrix.cpu }}
+          path: java/natives
+          if-no-files-found: error
+
+  native-desktop:
+    name: C library (${{ matrix.system }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: macos-arm64, os: macos-latest, file: libjazmin_c.dylib }
+          - { system: macos-x64, os: macos-15-intel, file: libjazmin_c.dylib }
+          - { system: windows-x64, os: windows-latest, file: jazmin_c.dll }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build it
+        working-directory: rust
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked --package jazmin-c
+          if grep -a -q jazmin_test_verify_publisher "target/release/${{ matrix.file }}"; then
+            echo "The library has the function for the test certificates" >&2
+            exit 1
+          fi
+          mkdir -p "../java/natives/${{ matrix.system }}"
+          cp "target/release/${{ matrix.file }}" "../java/natives/${{ matrix.system }}/"
+          ls -l "../java/natives/${{ matrix.system }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: java-native-${{ matrix.system }}
+          path: java/natives
+          if-no-files-found: error
+
+  jar:
+    name: The jar
+    needs: [native-linux, native-desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: java-native-*
+          path: java/natives
+          merge-multiple: true
+      - name: Build the jar
+        working-directory: java
+        run: |
+          find natives -type f | sort
+          mvn -B package -DskipTests
+          mkdir -p "$RUNNER_TEMP/jar"
+          cp target/jazmin-*.jar "$RUNNER_TEMP/jar/jazmin.jar"
+      - name: What is inside
+        run: |
+          cd "$RUNNER_TEMP/jar"
+          unzip -l jazmin.jar | grep native/ || true
+          for file in linux-x64/libjazmin_c.so linux-arm64/libjazmin_c.so macos-arm64/libjazmin_c.dylib macos-x64/libjazmin_c.dylib windows-x64/jazmin_c.dll; do
+            unzip -p jazmin.jar "za/co/smithsoft/jazmin/native/$file" > one
+            test "$(wc -c < one)" -gt 1000000
+            ! grep -a -q jazmin_test_verify_publisher one
+            echo "$(sha256sum < one | cut -c1-64)  $file"
+          done
+          rm one
+          test "$(unzip -l jazmin.jar | grep -c 'native/.*jazmin_c\.')" -eq 5
+          unzip -p jazmin.jar META-INF/MANIFEST.MF | grep -q '^Automatic-Module-Name: za.co.smithsoft.jazmin'
+          # Nothing of the tests is in it.
+          ! unzip -l jazmin.jar | grep -q -i 'test\|arrow\|junit'
+          ls -l jazmin.jar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jazmin-java-jar
+          path: ${{ runner.temp }}/jar/jazmin.jar
+          if-no-files-found: error
+
+  # The jar and Java, and nothing else: no Rust, no C library named, no Maven.
+  use:
+    name: Use the jar (${{ matrix.system }}, Java ${{ matrix.java }})
+    needs: jar
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux-x64, os: ubuntu-latest, java: '25' }
+          - { system: linux-x64, os: ubuntu-latest, java: '22' }
+          - { system: linux-arm64, os: ubuntu-24.04-arm, java: '25' }
+          - { system: macos-arm64, os: macos-latest, java: '25' }
+          - { system: macos-x64, os: macos-15-intel, java: '25' }
+          - { system: windows-x64, os: windows-latest, java: '25' }
+          - { system: windows-x64, os: windows-latest, java: '22' }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: jazmin-java-jar
+          path: jar
+      - name: Both examples, with the jar alone
+        run: |
+          mkdir "$RUNNER_TEMP/copies"
+          for example in Quickstart Write; do
+            java --enable-native-access=ALL-UNNAMED "-Djava.io.tmpdir=$RUNNER_TEMP/copies" -cp jar/jazmin.jar "java/examples/$example.java" spec/fixtures > out.txt
+            tail -3 out.txt
+          done
+          grep -q '^6. The owner reads 252 rows; renamed: 1' out.txt
+          ls "$RUNNER_TEMP/copies"
+      # Linux and macOS: the copy of the C library is gone as soon as it is loaded. Windows keeps a loaded library's
+      # file; a later program removes it once it is ten minutes old.
+      - name: No copy of the C library is left behind
+        if: runner.os != 'Windows'
+        run: test -z "$(ls "$RUNNER_TEMP/copies" | grep jazmin-native || true)"
