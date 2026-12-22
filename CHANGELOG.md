@@ -7,6 +7,15 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### New
+- **The Java library writes JAZMIN files** (TASKS L-1, issue #337; step 2 of
+  [docs/design/java.md](docs/design/java.md)): `Jazmin.create`, `Jazmin.append` and `Jazmin.update` give a
+  `JazminWriter` that takes rows as Arrow IPC data (bytes or an `InputStream`) and stored files;
+  `reader.writeChanges` and `Jazmin.applyChanges` make and apply change files; `Jazmin.newKey` and the like make
+  new secrets. Every option is a Java class (`CreateOptions`, `ColumnSpec`, `Grant`, `LockSpec`, `Mask`,
+  `TableChange` and others); keys, passwords and tokens are never put in JSON, in a message or in a `toString()`.
+  The conformance suite's `write` level (15 cases) and `sequences` level (53 cases) pass through it, and in CI the
+  JavaScript and .NET libraries read the files it writes. 1,000,000 rows of three columns are written in 385 to 524
+  ms, against 443 to 466 ms through C. A new example, [Write.java](java/examples/Write.java).
 - **A Java library that reads JAZMIN files** (TASKS L-1, issue #337; step 1 of
   [docs/design/java.md](docs/design/java.md)): [java/](java/README.md), for Java 22 and later, with no other library
   needed. It calls the C interface through `java.lang.foreign`, so no Java code knows the file format. It reads

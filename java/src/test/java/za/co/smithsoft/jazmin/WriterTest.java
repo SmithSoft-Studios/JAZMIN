@@ -225,6 +225,9 @@ class WriterTest {
             assertEquals("index.html", reader.packageSettings().get("entry"));
             assertEquals(List.of("By country", "Ids"), reader.shapes().stream().map(SavedShape::name).toList());
             assertTrue(reader.shapes().get(0).isDefault());
+            // A shape like one that was read: to keep it in another file.
+            assertEquals("{\"name\":\"By country\",\"shape\":" + reader.shapes().get(0).shape() + ",\"description\":\"Names by country\",\"default\":true}",
+                    Json.write(ShapeSpec.from(reader.shapes().get(0)).members()));
             assertEquals("[1,2,3,4]", reader.exportSaved("Ids"));
         }
         // The locks, for the holder of an access key: one with a password, one with a token.
@@ -344,7 +347,7 @@ class WriterTest {
                 .addShape(ShapeSpec.of("Countries", "{\"$rows\": \"country\"}").table("people")).removeShapes("Names")
                 .lock(LockSpec.id("cards").password("second")).removeLocks("gone").compactIndexes(true).metadata(Map.of("updated", 1));
         try (JazminWriter writer = Jazmin.update(path, update)) {
-            writer.upsert("people", ArrowData.stream(PEOPLE, List.of(row("id", "3", "name", "Person 30", "country", "ZA", "card", "c"))));
+            writer.upsert("people", new ByteArrayInputStream(ArrowData.stream(PEOPLE, List.of(row("id", "3", "name", "Person 30", "country", "ZA", "card", "c")))));
             writer.rows("people", ArrowData.stream(PEOPLE, people(10, 1)));
             writer.rows("extra", ArrowData.stream(notes, List.of(row("id", "9", "text", "added"))));
             Written done = writer.finish();

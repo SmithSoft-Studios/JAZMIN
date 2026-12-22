@@ -215,8 +215,10 @@ class WriteConformanceTest {
         Files.delete(folder);
     }
 
-    static Path fileOf(Path folder, Map<String, Object> testCase) {
-        return folder.resolve(((String) testCase.get("id")).replace("/", "--") + ".jzm");
+    static Path fileOf(Path folder, Map<String, Object> testCase) throws IOException {
+        Path path = folder.resolve(((String) testCase.get("id")).replace("/", "--") + ".jzm");
+        Files.deleteIfExists(path); // a kept folder may have the file of an earlier run
+        return path;
     }
 
     static List<String> checks(Map<String, Object> testCase, Path path) throws IOException {

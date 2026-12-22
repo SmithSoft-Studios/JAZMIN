@@ -103,6 +103,9 @@ viewer.
 - **Java (reading):** [`java/examples/Quickstart.java`](../java/examples/Quickstart.java): a file described,
   counted, exported as JSON and read as an Arrow stream; an encrypted file with stored files; who published a file
   (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
+- **Java (writing):** [`java/examples/Write.java`](../java/examples/Write.java): a shared file written from the rows
+  of another, appended to, updated, and changed by a change file that a key sends and the owner applies (USER-GUIDE
+  29). CI runs it on Linux, Windows and macOS.
 - **Python (writing):** the last step of the same quickstart writes a file of rows and reads it back
   (`jazmin.Writer`, `jazmin.write`).
 - **Python (an online key with no token):** step 27 of the same quickstart: `file_id` and `key_id` of

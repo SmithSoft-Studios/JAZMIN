@@ -426,6 +426,7 @@ class ReaderTest {
         assertEquals("{\"a\":[1,-2.5,1000.0,12345678901234567890,true,false,null,\"t\u00e9\\n\\\"\ud83d\ude00\"],\"b\":{},\"c\":[]}", Json.write(read));
         assertEquals(read, Json.parse(Json.write(read)));
         assertEquals("\"\\u0001\\t\\\\\"", Json.write("\u0001\t\\"));
+        assertEquals("[1000,12.50,7,8]", Json.write(List.of(new java.math.BigDecimal("1E+3"), new java.math.BigDecimal("12.50"), (short) 7, (byte) 8)));
         assertEquals(Long.MIN_VALUE, Json.parse("-9223372036854775808"));
         assertEquals(Long.MAX_VALUE, Json.parse("9223372036854775807"));
         for (String wrong : List.of("", " ", "{\"a\"}", "[1,]", "{,}", "tru", "1.", "-", "\"a", "\"\\x\"", "\"\t\"", "01", "[1] 2", "{\"a\":1,}", "+1", ".5", "\"\\u12g4\"")) {
