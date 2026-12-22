@@ -179,7 +179,7 @@ fn text_that_is_wrong_is_refused_by_name_and_never_repeated() {
     refused(c"{\"reverse\":1}", "query_json: reverse is not true or false");
     refused(
         c"{\"where\":{}}",
-        "query_json has no option 'where': the options are filter, select, offset, limit, reverse",
+        "query_json has no option 'where': the options are filter, select, offset, limit, reverse, masked, reveal",
     );
     for query in [c"{\"select\":[\"nobody\"]}", c"{\"filter\":{\"nobody\":1}}", c"{\"filter\":7}"] {
         assert_eq!(query_of(reader, None, Some(query)).unwrap_err().0, JAZMIN_VALIDATION, "{query:?}");
@@ -2753,20 +2753,7 @@ fn a_tables_rows_are_given_as_csv_a_piece_at_a_time() {
 #[test]
 fn a_masked_column_is_one_column_in_csv_unless_the_columns_are_asked_for_as_stored() {
     let folder = Folder::new("csv-masked");
-    let path = folder.file("masked.jzm");
-    let owner = generated(c"key", None);
-    let alice = generated(c"accessKey", Some(&owner));
-    let secrets = secrets_of(&[("alice", &alice), ("lock", c"open sesame")]);
-    let options = r#"{"columns": [{"name": "id", "type": "int"},
-            {"name": "card", "type": "string", "mask": {"lock": "cards", "show": {"last": 4}}}],
-        "access": {"grants": [{"key": "alice", "rows": "*", "columns": ["*", "mask.card"]}]},
-        "locks": [{"id": "cards", "password": "lock", "iterations": 1000}]}"#;
-    let writer = create_with(&path, Some(&owner), secrets, options).unwrap();
-    unsafe { jazmin_secrets_free(secrets) };
-    ok(csv(writer, None, c"insert", Some(b"id,card\n1,4111111111111111\n2,5500005555555559\n"), None));
-    ok(csv(writer, None, c"insert", None, None));
-    finish(writer).unwrap();
-    unsafe { jazmin_writer_free(writer) };
+    let (path, alice) = cards(&folder);
     let reader = opened(&path, &alice, None).unwrap();
     let text = |options: Option<&CStr>| csv_pieces(reader, None, None, options).unwrap().concat();
     // The lock is shut: one column, with what the mask shows.
@@ -2787,6 +2774,117 @@ fn a_masked_column_is_one_column_in_csv_unless_the_columns_are_asked_for_as_stor
     let stored = column_names(reader);
     assert_eq!(raw.lines().next().unwrap().split(',').collect::<Vec<_>>(), stored);
     assert!(stored.len() > 2, "{stored:?}");
+    unsafe { jazmin_reader_free(reader) };
+}
+
+/// A shared file of two cards, the card masked (its last four characters show) until the lock "cards" is opened
+/// with "open sesame": its path, and the access key that was granted the masked column.
+fn cards(folder: &Folder) -> (CString, CString) {
+    let path = folder.file("masked.jzm");
+    let owner = generated(c"key", None);
+    let alice = generated(c"accessKey", Some(&owner));
+    let secrets = secrets_of(&[("alice", &alice), ("lock", c"open sesame")]);
+    let options = r#"{"columns": [{"name": "id", "type": "int"},
+            {"name": "card", "type": "string", "mask": {"lock": "cards", "show": {"last": 4}}}],
+        "access": {"grants": [{"key": "alice", "rows": "*", "columns": ["*", "mask.card"]}]},
+        "locks": [{"id": "cards", "password": "lock", "iterations": 1000}]}"#;
+    let writer = create_with(&path, Some(&owner), secrets, options).unwrap();
+    unsafe { jazmin_secrets_free(secrets) };
+    ok(csv(writer, None, c"insert", Some(b"id,card\n1,4111111111111111\n2,5500005555555559\n"), None));
+    ok(csv(writer, None, c"insert", None, None));
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    (path, alice)
+}
+
+/// With "masked": "merge" in the query a masked column is one column of the Arrow stream, as it is in CSV; without
+/// it the stream is what it was, the columns as the file stores them.
+#[test]
+fn a_masked_column_is_one_column_of_an_arrow_stream_when_the_query_asks_for_it() {
+    let folder = Folder::new("arrow-masked");
+    let (path, alice) = cards(&folder);
+    let reader = opened(&path, &alice, None).unwrap();
+    let stream = |query: Option<&CStr>| drain(query_of(reader, None, query).unwrap());
+    // The stream's columns, as jazmin_arrow_columns reads them from its schema: name and type.
+    let columns = |stream: &[u8]| {
+        let columns = bytes_of(|out, error| unsafe { jazmin_arrow_columns(stream.as_ptr(), stream.len(), out, error) }).unwrap();
+        let columns = Json::parse(std::str::from_utf8(&columns).unwrap()).unwrap();
+        let text = |column: &Json, name: &str| column.get(name).and_then(Json::as_str).unwrap().to_owned();
+        let all = columns.as_array().unwrap().iter();
+        all.map(|column| format!("{}:{}", text(column, "name"), text(column, "type")))
+            .collect::<Vec<_>>()
+    };
+    let has = |stream: &[u8], text: &str| stream.windows(text.len()).any(|part| part == text.as_bytes());
+    let (first, second) = ("4111111111111111", "5500005555555559");
+
+    // Nothing asked, or "raw": the columns as stored, byte for byte what the stream was before.
+    let stored = stream(None);
+    assert!(stream(Some(c"{\"masked\":\"raw\"}")) == stored);
+    assert_eq!(columns(&stored), ["id:int", "card_shown:string"]);
+    // The lock is shut: one column, with what the mask shows, and never the value.
+    let shut = stream(Some(c"{\"masked\":\"merge\"}"));
+    assert_eq!(columns(&shut), ["id:int", "card:string"]);
+    assert!(has(&shut, "••••1111") && has(&shut, "••••5559") && !has(&shut, first) && !has(&shut, second));
+    assert!(
+        stream(Some(c"{\"masked\":\"merge\",\"reveal\":true}")) == shut,
+        "a column whose lock is shut is not revealed"
+    );
+    // select names the view's columns, in the order asked; the filter names the columns as the file stores them.
+    let picked = stream(Some(
+        c"{\"masked\":\"merge\",\"select\":[\"card\",\"id\"],\"filter\":{\"card_shown\":\"••••5559\"}}",
+    ));
+    assert_eq!(columns(&picked), ["card:string", "id:int"]);
+    assert!(has(&picked, "••••5559") && !has(&picked, "••••1111"));
+    // What the view does not have is refused, and so is what is wrong with how it is asked.
+    for (query, message) in [
+        (c"{\"masked\":\"merge\",\"select\":[\"card_shown\"]}", "Unknown column 'card_shown'"),
+        (c"{\"masked\":\"merge\",\"select\":[\"nothing\"]}", "Unknown column 'nothing'"),
+        (c"{\"reveal\":true}", "query_json: reveal is for \"masked\": \"merge\""),
+        (c"{\"masked\":\"raw\",\"reveal\":false}", "query_json: reveal is for \"masked\": \"merge\""),
+        (
+            c"{\"masked\":\"one\"}",
+            "query_json: masked is not \"merge\" (each masked column as one column) or \"raw\" (as stored)",
+        ),
+        (
+            c"{\"masked\":true}",
+            "query_json: masked is not \"merge\" (each masked column as one column) or \"raw\" (as stored)",
+        ),
+        (
+            c"{\"masked\":\"merge\",\"reveal\":\"card\"}",
+            "query_json: reveal is not true, false or a list of column names",
+        ),
+        (
+            c"{\"masked\":\"merge\",\"reveal\":[1]}",
+            "query_json: reveal is not true, false or a list of column names",
+        ),
+    ] {
+        assert_eq!(
+            query_of(reader, None, Some(query)).unwrap_err(),
+            (JAZMIN_VALIDATION, message.to_owned()),
+            "{query:?}"
+        );
+    }
+    // In jazmin_export_csv they are options, not part of the query.
+    let (status, message) = csv_pieces(reader, None, Some(c"{\"masked\":\"merge\"}"), None).unwrap_err();
+    assert_eq!(status, JAZMIN_VALIDATION);
+    assert_eq!(
+        message,
+        "query_json has no option 'masked': the options are filter, select, offset, limit, reverse"
+    );
+
+    // The lock is opened: the values, with the column's own type, unless they are asked not to be revealed.
+    ok(outcome(|error| unsafe {
+        jazmin_unlock(reader, c"cards".as_ptr(), c"open sesame".as_ptr(), null(), error)
+    }));
+    let open = stream(Some(c"{\"masked\":\"merge\"}"));
+    assert_eq!(columns(&open), ["id:int", "card:string"]);
+    assert!(has(&open, first) && has(&open, second) && !has(&open, "••••"));
+    assert!(stream(Some(c"{\"masked\":\"merge\",\"reveal\":[\"card\"]}")) == open);
+    for hidden in [c"{\"masked\":\"merge\",\"reveal\":false}", c"{\"masked\":\"merge\",\"reveal\":[]}"] {
+        assert!(stream(Some(hidden)) == shut, "{hidden:?}");
+    }
+    // As stored there are more columns now, the masked column itself among them.
+    assert!(columns(&stream(None)).len() > 2);
     unsafe { jazmin_reader_free(reader) };
 }
 

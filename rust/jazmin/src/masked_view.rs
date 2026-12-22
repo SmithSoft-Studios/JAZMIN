@@ -1,7 +1,7 @@
 //! Each masked column of a table as one column (spec 7.6.8), as viewers show it and exports give it.
 
 use crate::error::{Error, Result};
-use crate::reader::{Query, Table};
+use crate::reader::{ArrowCursor, Query, Table};
 use crate::value::{Column, Type, Value};
 
 /// What a masked value shows when its column has no shown column.
@@ -56,6 +56,30 @@ impl Table {
     /// taken is not open here: take the table again.
     pub fn masked_view(&self, select: Option<&[String]>, reveal: &RevealMasked) -> Result<Option<MaskedView>> {
         MaskedView::of(self, select, reveal)
+    }
+
+    /// As [`Table::arrow_cursor`], with each masked column as one column (spec 7.6.8): the Arrow IPC stream of the
+    /// rows [`Table::masked_view`] gives, read a piece at a time with [`Table::next_arrow`]. The query's `select`
+    /// names columns of the view, in the order wanted; its filter names the columns as the file stores them.
+    /// `reveal`: which unlocked masked columns give their values. A column that may hold what values show is text
+    /// in the stream. A table of which the key was granted no masked column gives the stream of
+    /// [`Table::arrow_cursor`].
+    pub fn arrow_cursor_merged(&self, query: &Query, reveal: &RevealMasked) -> Result<ArrowCursor> {
+        let view = self.masked_view(query.select.as_deref(), reveal)?;
+        let cursor = match &view {
+            Some(view) => self.cursor(&view.query(query))?,
+            None => self.cursor(query)?,
+        };
+        Ok(ArrowCursor::of(cursor, view))
+    }
+
+    /// The rows a query selects as an Arrow IPC stream, in memory, with each masked column as one column: see
+    /// [`Table::arrow_cursor_merged`].
+    pub fn arrow_merged(&self, query: &Query, reveal: &RevealMasked) -> Result<Vec<u8>> {
+        let mut cursor = self.arrow_cursor_merged(query, reveal)?;
+        let mut out = Vec::new();
+        while self.arrow_piece(&mut cursor, &mut out)? {}
+        Ok(out)
     }
 }
 
