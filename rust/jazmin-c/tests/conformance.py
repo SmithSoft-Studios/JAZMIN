@@ -26,7 +26,7 @@ from pathlib import Path
 import pyarrow as pa
 
 SPEC = Path(__file__).resolve().parents[3] / "spec"
-LEVELS = ["plain", "query", "encrypted", "shared", "files", "signed"]
+LEVELS = ["plain", "query", "encrypted", "shared", "files", "signed", "merged"]
 KINDS = {
     1: "format",
     2: "key",
@@ -153,6 +153,17 @@ class Reader:
         return tables[0] if name is None else next(t for t in tables if t["name"] == name)
 
     def rows(self, table, query):
+        return self.canonical(table, self.stream(table, query))
+
+    def merged(self, table, query):
+        """The table with each masked column as one column (spec 7.6.8): its columns, which the stream's schema
+        says, and its rows."""
+        stream = self.stream(table, {**query, "masked": "merge"})
+        columns = json.loads(given(lib.jazmin_arrow_columns, stream, len(stream)))
+        return {"columns": [{"name": c["name"], "type": c["type"]} for c in columns], "rows": self.canonical(table, stream, columns)}
+
+    def stream(self, table, query):
+        """The rows of a query as a whole Arrow IPC stream, read a piece at a time."""
         stream = ctypes.c_void_p()
         call(lib.jazmin_query, self.handle, text(table), as_json(query), ctypes.byref(stream))
         try:
@@ -161,7 +172,7 @@ class Reader:
         finally:
             lib.jazmin_stream_free(stream)
         assert len(pieces) >= 2, "a schema and an end"
-        return self.canonical(table, b"".join(pieces))
+        return b"".join(pieces)
 
     def csv(self, table=None, query=None, options=None):
         """The rows of a query as CSV text, and how many pieces it came in."""
@@ -174,11 +185,12 @@ class Reader:
             lib.jazmin_stream_free(stream)
         return b"".join(pieces).decode("utf-8"), len(pieces)
 
-    def canonical(self, table, stream):
-        """The rows of an Arrow stream as the suite writes them (README, "Values")."""
+    def canonical(self, table, stream, columns=None):
+        """The rows of an Arrow stream as the suite writes them (README, "Values"). `columns`: the stream's own,
+        when they are not the table's."""
         read = pa.ipc.open_stream(stream).read_all()
         read.validate(full=True)
-        columns = {column["name"]: column for column in self.table(table)["columns"]}
+        columns = {column["name"]: column for column in (self.table(table)["columns"] if columns is None else columns)}
         names = read.column_names
         cells = [[cell(columns[name], value) for value in read.column(i)] for i, name in enumerate(names)]
         return [dict(zip(names, row)) for row in zip(*cells)] if names else []
@@ -377,6 +389,9 @@ def perform(case, path, from_memory):
             if not found:  # a path that is not in the list is the caller's mistake
                 raise Failed("validation", "no such file")
             return {"actions": found[0]["actions"]}
+        if op == "merged":
+            reader.table(name)
+            return {"merged": reader.merged(name, {**query, **({"reveal": action["reveal"]} if "reveal" in action else {})})}
         if op == "masked":
             table = reader.table(name)["name"]
             return {"masked": [{n: v for n, v in m.items() if n != "table"} for m in reader.describe("masked") if m["table"] == table]}
@@ -786,9 +801,7 @@ def csv_vectors():
 
 def main():
     known = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
-    # Not claimed: "merged" (a masked column as one column). This interface gives rows as Arrow, with masked columns
-    # as they are stored.
-    assert known == sorted([*LEVELS, "write", "sequences", "merged"]), f"a level this does not know: {known}"
+    assert known == sorted([*LEVELS, "write", "sequences"]), f"a level this does not know: {known}"
     failures = 0
     for level in [] if sys.argv[2:] == ["write"] else LEVELS:
         cases = [case for path in sorted((SPEC / "conformance" / "cases" / level).glob("*.json")) for case in read_json(path)["cases"]]
