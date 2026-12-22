@@ -71,7 +71,7 @@ pub use access_info::{AccessInfo, GrantInfo, KeyAccess, OwnerAccess};
 pub use append::{append, grown_columns, AddFile, Append, Appended, Appending, FileContent};
 pub use arrow_read::{arrow_piece, ArrowPiece, ArrowRows, ArrowSchema};
 pub use changes::{apply_changes, write_changes, Applied, ApplyOptions, ChangedColumn, Changes, Conflict, ConflictKind, Refusal};
-pub use csv::{csv_columns, write_csv, CsvReader, CsvRecord, CsvRows};
+pub use csv::{csv_columns, write_csv, CsvCursor, CsvPieces, CsvReader, CsvRecord, CsvRows};
 pub use error::{Error, Result};
 pub use export::value_text;
 pub use files::{EmbeddedFile, SavedShape};

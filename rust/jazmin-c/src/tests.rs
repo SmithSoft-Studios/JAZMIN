@@ -2572,3 +2572,460 @@ fn a_shared_files_change_file_is_sealed_for_its_owner_who_learns_the_sender_and_
         )
     );
 }
+
+fn csv_columns(data: Option<&[u8]>, from: Option<&CStr>, options: Option<&CStr>) -> Result<String, (jazmin_status, String)> {
+    let text = |t: Option<&CStr>| t.map_or(null(), CStr::as_ptr);
+    let (at, len) = data.map_or((null(), 0), |data| (data.as_ptr(), data.len()));
+    bytes_of(|out, error| unsafe { jazmin_csv_columns(at, len, text(from), text(options), out, error) }).map(|b| String::from_utf8(b).unwrap())
+}
+
+/// A piece of CSV text for a writer; `None` ends the text.
+fn csv(writer: *mut jazmin_writer, table: Option<&CStr>, how: &CStr, data: Option<&[u8]>, options: Option<&CStr>) -> (jazmin_status, String) {
+    let text = |t: Option<&CStr>| t.map_or(null(), CStr::as_ptr);
+    let (at, len) = data.map_or((null(), 0), |data| (data.as_ptr(), data.len()));
+    outcome(|error| unsafe { jazmin_writer_csv(writer, text(table), how.as_ptr(), at, len, text(options), error) })
+}
+
+/// The pieces of the CSV of a table's rows.
+fn csv_pieces(
+    reader: *const jazmin_reader,
+    table: Option<&CStr>,
+    query: Option<&CStr>,
+    options: Option<&CStr>,
+) -> Result<Vec<String>, (jazmin_status, String)> {
+    let mut stream = null_mut();
+    let text = |t: Option<&CStr>| t.map_or(null(), CStr::as_ptr);
+    let got = outcome(|error| unsafe { jazmin_export_csv(reader, text(table), text(query), text(options), &mut stream, error) });
+    if got.0 != JAZMIN_OK {
+        assert!(stream.is_null());
+        return Err(got);
+    }
+    let mut pieces = Vec::new();
+    loop {
+        let piece = bytes_of(|out, error| unsafe { jazmin_stream_next(stream, out, error) }).unwrap();
+        if piece.is_empty() {
+            // And nothing after the end, however often it is asked.
+            assert!(bytes_of(|out, error| unsafe { jazmin_stream_next(stream, out, error) }).unwrap().is_empty());
+            unsafe { jazmin_stream_free(stream) };
+            return Ok(pieces);
+        }
+        pieces.push(String::from_utf8(piece).unwrap());
+    }
+}
+
+/// The CSV of a file's first table, as written with `options`.
+fn csv_of(path: &CStr, options: Option<&CStr>) -> String {
+    let mut reader = null_mut();
+    ok(outcome(|error| unsafe {
+        jazmin_open_path(path.as_ptr(), null(), null(), null(), null(), &mut reader, error)
+    }));
+    let text = csv_pieces(reader, None, None, options).unwrap().concat();
+    unsafe { jazmin_reader_free(reader) };
+    text
+}
+
+#[test]
+fn the_columns_of_csv_text_are_worked_out_from_memory_or_from_a_file_on_disk() {
+    let folder = Folder::new("csv-columns");
+    let text = "id;name;score;active;\r\n1;Ann;2.5;true;x\r\n2;;-3;FALSE;\r\n";
+    let columns = csv_columns(Some(text.as_bytes()), None, Some(c"{\"delimiter\":\";\"}")).unwrap();
+    assert_eq!(
+        columns,
+        "[{\"name\":\"id\",\"type\":\"int\",\"nullable\":false},{\"name\":\"name\",\"type\":\"string\",\"nullable\":true},\
+         {\"name\":\"score\",\"type\":\"float\",\"nullable\":false},{\"name\":\"active\",\"type\":\"bool\",\"nullable\":false},\
+         {\"name\":\"column5\",\"type\":\"string\",\"nullable\":true}]"
+    );
+    // The same from a file on disk, which is read a block at a time.
+    let path = folder.file("in.csv");
+    std::fs::write(path.to_str().unwrap(), text).unwrap();
+    assert_eq!(csv_columns(None, Some(&path), Some(c"{\"delimiter\":\";\"}")).unwrap(), columns);
+    // Without inference every column is text; with a comma the header is one column.
+    let all_text = csv_columns(Some(text.as_bytes()), None, Some(c"{\"delimiter\":\";\",\"inferTypes\":false}")).unwrap();
+    assert_eq!(all_text.matches("\"type\":\"string\"").count(), 5, "{all_text}");
+    let one = csv_columns(Some(b"a;b\n1;2\n"), None, None).unwrap();
+    assert_eq!(one, "[{\"name\":\"a;b\",\"type\":\"string\",\"nullable\":false}]");
+    // What is wrong.
+    let refused = |data: Option<&[u8]>, from: Option<&CStr>, options: Option<&CStr>| csv_columns(data, from, options).unwrap_err();
+    assert_eq!(refused(None, None, None), (JAZMIN_VALIDATION, "CSV has no header row".to_owned()));
+    assert_eq!(refused(Some(b""), None, None), (JAZMIN_VALIDATION, "CSV has no header row".to_owned()));
+    assert_eq!(
+        refused(Some(b"a\n"), Some(&path), None),
+        (JAZMIN_VALIDATION, "Give the CSV text (data and len) or from_path, not both".to_owned())
+    );
+    assert_eq!(refused(None, Some(&folder.file("none.csv")), None).0, JAZMIN_IO);
+    assert_eq!(
+        refused(Some(b"a\n1,2\n"), None, None),
+        (JAZMIN_VALIDATION, "CSV line 2 has more fields than the header".to_owned())
+    );
+    assert_eq!(refused(Some(b"\xff\n1\n"), None, None), (JAZMIN_VALIDATION, "CSV is not UTF-8 text".to_owned()));
+    for (options, message) in [
+        (
+            c"{\"delimeter\":\";\"}",
+            "options_json has no option 'delimeter': the options are delimiter, inferTypes",
+        ),
+        (c"{\"delimiter\":\"\"}", "options_json: delimiter is not one character"),
+        (c"{\"delimiter\":\";;\"}", "options_json: delimiter is not one character"),
+        (c"{\"delimiter\":1}", "options_json: delimiter is not one character"),
+        (c"{\"delimiter\":\"\\\"\"}", "The CSV delimiter can't be a quote or a line end"),
+        (c"{\"delimiter\":\"\\n\"}", "The CSV delimiter can't be a quote or a line end"),
+        (c"{\"inferTypes\":\"no\"}", "options_json: inferTypes is not true or false"),
+        (c"[]", "options_json is not a JSON object"),
+    ] {
+        assert_eq!(
+            refused(Some(b"a\n1\n"), None, Some(options)),
+            (JAZMIN_VALIDATION, message.to_owned()),
+            "{options:?}"
+        );
+    }
+    let no_out = outcome(|error| unsafe { jazmin_csv_columns(text.as_ptr(), text.len(), null(), null(), null_mut(), error) });
+    assert_eq!(no_out, (JAZMIN_VALIDATION, "out is NULL".to_owned()));
+}
+
+#[test]
+fn a_tables_rows_are_given_as_csv_a_piece_at_a_time() {
+    let reader = open_with("js-plain.jzm", None, None).unwrap();
+    let pieces = csv_pieces(reader, None, None, None).unwrap();
+    let whole = pieces.concat();
+    assert!(whole.starts_with(
+        "id,name,country,score,balance,joined,active,blob,extra\r\n0,,,,,,,,\r\n1,Person 1 Smith,NA,-39.75,1.01,2015-01-01T07:00:00.000Z,false,AQAH,"
+    ));
+    assert_eq!(whole.matches("\r\n").count(), 1 + count_of(reader) as usize);
+    assert!(pieces.iter().all(|piece| piece.ends_with("\r\n")), "a piece is whole records");
+    // A query's rows and columns, another delimiter and another line end.
+    let some = csv_pieces(
+        reader,
+        None,
+        Some(c"{\"filter\":{\"country\":\"NA\"},\"select\":[\"id\",\"name\"],\"limit\":2}"),
+        Some(c"{\"delimiter\":\";\",\"newline\":\"\\n\"}"),
+    );
+    assert_eq!(some.unwrap().concat(), "id;name\n1;Person 1 Smith\n6;Person 6 Ndlovu\n");
+    let none = csv_pieces(reader, None, Some(c"{\"limit\":0,\"select\":[\"id\"]}"), None).unwrap();
+    assert_eq!(none, ["id\r\n"]);
+    // What is wrong is said when the rows are asked for: no stream is given.
+    for (query, options, message) in [
+        (
+            None,
+            Some(c"{\"newline\":\"|\"}"),
+            "options_json: newline is not \"\\r\\n\", \"\\n\" or \"\\r\"",
+        ),
+        (None, Some(c"{\"delimiter\":\"ab\"}"), "options_json: delimiter is not one character"),
+        (None, Some(c"{\"delimiter\":\"\\r\"}"), "The CSV delimiter can't be a quote or a line end"),
+        (
+            None,
+            Some(c"{\"masked\":\"some\"}"),
+            "options_json: masked is not \"merge\" (each masked column as one column) or \"raw\" (as stored)",
+        ),
+        (
+            None,
+            Some(c"{\"reveal\":\"all\"}"),
+            "options_json: reveal is not true, false or a list of column names",
+        ),
+        (
+            None,
+            Some(c"{\"masked\":\"raw\",\"reveal\":true}"),
+            "options_json: reveal is for \"masked\": \"merge\"",
+        ),
+        (
+            None,
+            Some(c"{\"pretty\":true}"),
+            "options_json has no option 'pretty': the options are delimiter, newline, masked, reveal",
+        ),
+        (Some(c"{\"select\":[\"nothing\"]}"), None, "Unknown column 'nothing'"),
+    ] {
+        let refused = csv_pieces(reader, None, query, options).unwrap_err();
+        assert_eq!((refused.0, refused.1.as_str()), (JAZMIN_VALIDATION, message), "{query:?} {options:?}");
+    }
+    let no_table = csv_pieces(reader, Some(c"nothing"), None, None).unwrap_err();
+    assert_eq!(no_table.0, JAZMIN_VALIDATION, "{no_table:?}");
+    let no_out = outcome(|error| unsafe { jazmin_export_csv(reader, null(), null(), null(), null_mut(), error) });
+    assert_eq!(no_out, (JAZMIN_VALIDATION, "out is NULL".to_owned()));
+    let no_reader = outcome(|error| unsafe { jazmin_export_csv(null(), null(), null(), null(), &mut null_mut(), error) });
+    assert_eq!(no_reader, (JAZMIN_VALIDATION, "reader is NULL".to_owned()));
+    // The stream lives on after its reader, as one of Arrow does.
+    let mut stream = null_mut();
+    ok(outcome(|error| unsafe {
+        jazmin_export_csv(reader, null(), null(), null(), &mut stream, error)
+    }));
+    unsafe { jazmin_reader_free(reader) };
+    assert_eq!(String::from_utf8(drain(stream)).unwrap(), whole);
+}
+
+#[test]
+fn a_masked_column_is_one_column_in_csv_unless_the_columns_are_asked_for_as_stored() {
+    let folder = Folder::new("csv-masked");
+    let path = folder.file("masked.jzm");
+    let owner = generated(c"key", None);
+    let alice = generated(c"accessKey", Some(&owner));
+    let secrets = secrets_of(&[("alice", &alice), ("lock", c"open sesame")]);
+    let options = r#"{"columns": [{"name": "id", "type": "int"},
+            {"name": "card", "type": "string", "mask": {"lock": "cards", "show": {"last": 4}}}],
+        "access": {"grants": [{"key": "alice", "rows": "*", "columns": ["*", "mask.card"]}]},
+        "locks": [{"id": "cards", "password": "lock", "iterations": 1000}]}"#;
+    let writer = create_with(&path, Some(&owner), secrets, options).unwrap();
+    unsafe { jazmin_secrets_free(secrets) };
+    ok(csv(writer, None, c"insert", Some(b"id,card\n1,4111111111111111\n2,5500005555555559\n"), None));
+    ok(csv(writer, None, c"insert", None, None));
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    let reader = opened(&path, &alice, None).unwrap();
+    let text = |options: Option<&CStr>| csv_pieces(reader, None, None, options).unwrap().concat();
+    // The lock is shut: one column, with what the mask shows.
+    let shut = text(None);
+    assert_eq!(shut, "id,card\r\n1,••••1111\r\n2,••••5559\r\n");
+    assert!(!text(Some(c"{\"masked\":\"raw\"}")).contains("4111111111111111"));
+    // The lock is opened: the values, unless they are asked not to be revealed, all or by name.
+    ok(outcome(|error| unsafe {
+        jazmin_unlock(reader, c"cards".as_ptr(), c"open sesame".as_ptr(), null(), error)
+    }));
+    assert_eq!(text(None), "id,card\r\n1,4111111111111111\r\n2,5500005555555559\r\n");
+    assert_eq!(text(Some(c"{\"reveal\":true}")), text(None));
+    assert_eq!(text(Some(c"{\"reveal\":false}")), shut);
+    assert_eq!(text(Some(c"{\"reveal\":[]}")), shut);
+    assert_eq!(text(Some(c"{\"masked\":\"merge\",\"reveal\":[\"card\"]}")), text(None));
+    // As stored: the columns the file has, which are more than the one, as jazmin_query gives them.
+    let raw = text(Some(c"{\"masked\":\"raw\"}"));
+    let stored = column_names(reader);
+    assert_eq!(raw.lines().next().unwrap().split(',').collect::<Vec<_>>(), stored);
+    assert!(stored.len() > 2, "{stored:?}");
+    unsafe { jazmin_reader_free(reader) };
+}
+
+#[test]
+fn a_file_is_written_from_csv_text_however_it_is_cut_and_gives_that_text_back() {
+    let folder = Folder::new("csv-cut");
+    let reader = open_with("js-plain.jzm", None, None).unwrap();
+    let whole = csv_pieces(reader, None, None, None).unwrap().concat();
+    // The table's own columns: each value is read as its column's type, and written as it was.
+    let described = Json::parse(&describe_text(reader, c"file").unwrap()).unwrap();
+    let columns = described.get("tables").and_then(Json::as_array).unwrap()[0].get("columns").unwrap().to_string();
+    unsafe { jazmin_reader_free(reader) };
+    let options = CString::new(format!("{{\"columns\":{columns}}}")).unwrap();
+    for cut in [1, 2, 3, 7, 4096, 70_000, usize::MAX] {
+        let path = folder.file(&format!("cut-{cut}.jzm"));
+        let writer = create(&path, None, None, &options).unwrap();
+        for piece in whole.as_bytes().chunks(cut.min(whole.len())) {
+            ok(csv(writer, None, c"insert", Some(piece), None));
+        }
+        // A piece of no bytes is nothing, and does not end the text.
+        ok(csv(writer, None, c"insert", Some(b""), None));
+        ok(csv(writer, None, c"insert", None, None));
+        let done = finish(writer).unwrap();
+        unsafe { jazmin_writer_free(writer) };
+        assert!(done.contains("\"rowCount\":500"), "{done}");
+        assert_eq!(csv_of(&path, None), whole, "cut at {cut}");
+    }
+    // Two texts one after another, each with its own header: its columns in any order, and one left out is null. The
+    // last record needs no line end. A text of another delimiter says so with every piece.
+    let path = folder.file("two.jzm");
+    let writer = create(
+        &path,
+        None,
+        None,
+        c"{\"columns\":[{\"name\":\"id\",\"type\":\"int\"},{\"name\":\"name\",\"type\":\"string\",\"nullable\":true}]}",
+    )
+    .unwrap();
+    ok(csv(writer, None, c"insert", Some(b"id,name\n1,Ann\n2,\"B"), None));
+    ok(csv(writer, None, c"insert", Some(b"ob\"\n3,"), None));
+    ok(csv(writer, None, c"insert", None, None));
+    ok(csv(writer, None, c"insert", None, None)); // nothing to end: nothing happens
+    ok(csv(writer, None, c"insert", Some(b"name;id\r\nDee;4\r\n"), Some(c"{\"delimiter\":\";\"}")));
+    ok(csv(writer, None, c"insert", Some(b";5"), Some(c"{\"delimiter\":\";\"}")));
+    ok(csv(writer, None, c"insert", None, Some(c"{\"delimiter\":\";\"}")));
+    ok(csv(writer, None, c"insert", Some(b"id\n6"), None));
+    ok(csv(writer, None, c"insert", None, None));
+    // Arrow rows follow CSV text that has ended, and CSV text an Arrow stream that has.
+    let arrow = pieces_of("js-plain.jzm", Some(c"{\"select\":[\"id\",\"name\"],\"filter\":{\"id\":7}}")).concat();
+    ok(rows(writer, None, &arrow));
+    ok(csv(writer, None, c"insert", Some(b"id,name\n8,Hal\n"), None));
+    ok(csv(writer, None, c"insert", None, None));
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    assert_eq!(
+        csv_of(&path, Some(c"{\"newline\":\"\\n\"}")),
+        "id,name\n1,Ann\n2,Bob\n3,\n4,Dee\n5,\n6,\n7,Person 7 Zoë 👋\n8,Hal\n"
+    );
+}
+
+#[test]
+fn csv_text_that_is_wrong_or_not_ended_is_refused_and_the_writer_takes_nothing_more() {
+    let folder = Folder::new("csv-refused");
+    let path = folder.file("out.jzm");
+    let options = c"{\"columns\":[{\"name\":\"id\",\"type\":\"int\"},{\"name\":\"name\",\"type\":\"string\",\"nullable\":true}]}";
+    let refused = |steps: &dyn Fn(*mut jazmin_writer) -> (jazmin_status, String), message: &str| {
+        let writer = create(&path, None, None, options).unwrap();
+        let got = steps(writer);
+        assert_eq!((got.0, got.1.as_str()), (JAZMIN_VALIDATION, message));
+        // After it the writer takes nothing more, and nothing is left of the file.
+        let after = csv(writer, None, c"insert", Some(b"id\n1\n"), None);
+        assert_eq!(after.1, "The writer failed earlier, and takes nothing more: free it");
+        assert_eq!(finish(writer).unwrap_err().1, "The writer failed earlier, and takes nothing more: free it");
+        unsafe { jazmin_writer_free(writer) };
+        assert_eq!(folder.names(), Vec::<String>::new());
+    };
+    const NOT_ENDED: &str = "The CSV text was not ended: after its last piece, call jazmin_writer_csv with data NULL";
+    // A value that is not of its column's type, with its line; a column the table has not.
+    refused(
+        &|writer| csv(writer, None, c"insert", Some(b"id,name\n1,Ann\nx,Bob\n3,Cy\n"), None),
+        "CSV line 3, column 'id': not a whole number that an int holds",
+    );
+    refused(
+        &|writer| csv(writer, None, c"insert", Some(b"id,other\n1,Ann\n"), None),
+        "CSV column 'other' is not one of the columns given",
+    );
+    refused(
+        &|writer| csv(writer, None, c"insert", Some(b"id,name\n1,Ann,9\n2,\n"), None),
+        "CSV line 2 has more fields than the header",
+    );
+    refused(
+        &|writer| csv(writer, None, c"insert", Some(b"id,name\n1,\xff\n2,x\n"), None),
+        "CSV is not UTF-8 text",
+    );
+    // Text that ends inside quotes, and text with no header, are refused at its end.
+    refused(
+        &|writer| {
+            ok(csv(writer, None, c"insert", Some(b"id,name\n1,\"Ann\n"), None));
+            csv(writer, None, c"insert", None, None)
+        },
+        "CSV ends inside a quoted field",
+    );
+    refused(
+        &|writer| {
+            ok(csv(writer, None, c"insert", Some(b"\xef\xbb\xbf"), None));
+            csv(writer, None, c"insert", None, None)
+        },
+        "CSV has no header row",
+    );
+    // Text that was not ended: the file is not finished with it, and Arrow rows do not follow it.
+    refused(
+        &|writer| {
+            ok(csv(writer, None, c"insert", Some(b"id,name\n1,Ann\n"), None));
+            let got = bytes_of(|out, error| unsafe { jazmin_writer_finish(writer, out, error) });
+            got.unwrap_err()
+        },
+        NOT_ENDED,
+    );
+    let arrow = pieces_of("js-plain.jzm", Some(c"{\"select\":[\"id\",\"name\"],\"limit\":1}")).concat();
+    refused(
+        &|writer| {
+            ok(csv(writer, None, c"insert", Some(b"id,name\n1,Ann\n"), None));
+            rows(writer, None, &arrow)
+        },
+        NOT_ENDED,
+    );
+    // And CSV text does not start in the middle of an Arrow message.
+    refused(
+        &|writer| {
+            ok(rows(writer, None, &arrow[..arrow.len() / 2]));
+            csv(writer, None, c"insert", Some(b"id\n1\n"), None)
+        },
+        "The Arrow data ends in the middle of a message",
+    );
+    // The delimiter is one for the whole text.
+    refused(
+        &|writer| {
+            ok(csv(writer, None, c"insert", Some(b"id;name\n1;Ann\n"), Some(c"{\"delimiter\":\";\"}")));
+            csv(writer, None, c"insert", Some(b"2;Bob\n"), None)
+        },
+        "options_json: the delimiter is the same for every piece of a CSV text",
+    );
+    // What is wrong with a call is said, and the writer goes on: nothing was taken.
+    let writer = create(&path, None, None, options).unwrap();
+    for (how, data, text, message) in [
+        (
+            c"insert",
+            Some(&b"id\n1\n"[..]),
+            Some(c"{\"delimiter\":\"\"}"),
+            "options_json: delimiter is not one character",
+        ),
+        (
+            c"insert",
+            Some(&b"id\n1\n"[..]),
+            Some(c"{\"inferTypes\":false}"),
+            "options_json has no option 'inferTypes': the options are delimiter",
+        ),
+        (c"insert", None, Some(c"{\"x\":1}"), "options_json has no option 'x': the options are delimiter"),
+        (c"upsert", Some(&b"id\n1\n"[..]), None, "how is \"insert\" for a new file"),
+    ] {
+        let got = csv(writer, None, how, data, text);
+        assert_eq!((got.0, got.1.as_str()), (JAZMIN_VALIDATION, message));
+    }
+    let no_table = csv(writer, Some(c"nothing"), c"insert", Some(b"id\n1\n"), None);
+    assert_eq!(no_table.1, "The file has no table 'nothing'");
+    let null_len = outcome(|error| unsafe { jazmin_writer_csv(writer, null(), c"insert".as_ptr(), null(), 3, null(), error) });
+    assert_eq!(null_len, (JAZMIN_VALIDATION, "data is NULL, which ends the text: len is then 0".to_owned()));
+    let no_how = outcome(|error| unsafe { jazmin_writer_csv(writer, null(), null(), b"id\n".as_ptr(), 3, null(), error) });
+    assert_eq!(no_how, (JAZMIN_VALIDATION, "how is NULL".to_owned()));
+    ok(csv(writer, None, c"insert", Some(b"id\n1\n"), None));
+    ok(csv(writer, None, c"insert", None, None));
+    assert!(finish(writer).unwrap().contains("\"rowCount\":1"));
+    unsafe { jazmin_writer_free(writer) };
+    let no_writer = outcome(|error| unsafe { jazmin_writer_csv(null_mut(), null(), c"insert".as_ptr(), null(), 0, null(), error) });
+    assert_eq!(no_writer, (JAZMIN_VALIDATION, "writer is NULL".to_owned()));
+}
+
+#[test]
+fn csv_rows_are_appended_upserted_and_given_to_the_tables_of_a_file_and_of_an_update() {
+    let folder = Folder::new("csv-append");
+    let path = folder.file("people.jzm");
+    plain_file(&path, 5);
+    let before = ids_of(&path, None);
+    // An append: rows to insert and rows to upsert are two texts, and pieces of the one come between pieces of the other.
+    let writer = append_to(&path, None, null(), Some("{\"keyColumns\":[\"id\"]}")).unwrap();
+    ok(csv(writer, None, c"insert", Some(b"id,name\n100,New "), None));
+    ok(csv(writer, None, c"upsert", Some(b"name,id\nChanged,1\n"), None));
+    ok(csv(writer, None, c"insert", Some(b"One\n"), None));
+    ok(csv(writer, None, c"upsert", None, None));
+    ok(csv(writer, None, c"insert", None, None));
+    let done = finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    assert!(done.contains("\"inserted\":1,\"updated\":1"), "{done}");
+    let text = csv_of(&path, Some(c"{\"newline\":\"\\n\"}"));
+    assert!(text.contains("\n1,Changed,") && text.contains("\n100,New One,"), "{text}");
+    assert_ne!(ids_of(&path, None), before);
+    // An append whose text is not ended changes nothing.
+    let size = std::fs::metadata(path.to_str().unwrap()).unwrap().len();
+    let writer = append_to(&path, None, null(), None).unwrap();
+    ok(csv(writer, None, c"insert", Some(b"id\n200\n"), None));
+    assert_eq!(
+        finish(writer).unwrap_err().1,
+        "The CSV text was not ended: after its last piece, call jazmin_writer_csv with data NULL"
+    );
+    unsafe { jazmin_writer_free(writer) };
+    assert_eq!(std::fs::metadata(path.to_str().unwrap()).unwrap().len(), size);
+    // An update: rows for a table of the file, and for one that it adds.
+    let writer = update_of(
+        &path,
+        None,
+        null(),
+        Some(
+            r#"{"tables": {"": {"keyColumns": ["id"]}}, "renameTables": {"": "people"},
+                "addTables": [{"name": "notes", "columns": [{"name": "n", "type": "int"}, {"name": "note", "type": "string"}]}]}"#,
+        ),
+    )
+    .unwrap();
+    // By the name the table has now, and by the one the update gives it.
+    ok(csv(writer, Some(c""), c"upsert", Some(b"id,name\n2,Two\n300,Three hundred\n"), None));
+    ok(csv(writer, Some(c"people"), c"upsert", None, None));
+    ok(csv(
+        writer,
+        Some(c"notes"),
+        c"insert",
+        Some(b"n\tnote\n1\t\"a\tb\"\n"),
+        Some(c"{\"delimiter\":\"\\t\"}"),
+    ));
+    ok(csv(writer, Some(c"notes"), c"insert", None, None));
+    let done = finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    assert!(done.contains("{\"table\":\"notes\",\"rowCount\":1,\"inserted\":1"), "{done}");
+    let mut reader = null_mut();
+    ok(outcome(|error| unsafe {
+        jazmin_open_path(path.as_ptr(), null(), null(), null(), null(), &mut reader, error)
+    }));
+    let text = csv_pieces(reader, Some(c"people"), None, Some(c"{\"newline\":\"\\n\"}")).unwrap().concat();
+    assert!(text.contains("\n2,Two,") && text.contains("\n300,Three hundred,"), "{text}");
+    assert_eq!(
+        csv_pieces(reader, Some(c"notes"), None, Some(c"{\"delimiter\":\"\\t\"}")).unwrap().concat(),
+        "n\tnote\r\n1\t\"a\tb\"\r\n"
+    );
+    unsafe { jazmin_reader_free(reader) };
+}

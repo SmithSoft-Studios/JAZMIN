@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use jazmin::{csv_columns, write_csv, Column, CsvReader, CsvRecord, CsvRows, Error, Json, Query, Reader, Type, WriteOptions, Writer};
+use jazmin::{csv_columns, write_csv, Column, CsvReader, CsvRecord, CsvRows, Error, Json, Query, Reader, Type, Value, WriteOptions, Writer};
 
 fn spec(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec").join(path)
@@ -241,6 +241,191 @@ fn records_are_the_same_however_the_input_arrives() {
             vec![field("é\r\n§👋\""), field("z")],
         ]
     );
+}
+
+/// The rows of CSV text, or why it is refused: read whole, or given `cut` bytes at a time.
+fn rows_of(csv: &[u8], delimiter: char, columns: &[Column], cut: Option<usize>) -> Result<Vec<Vec<Value>>, String> {
+    let mut all = Vec::new();
+    let read = (|| match cut {
+        None => {
+            let mut rows = CsvRows::new(csv, delimiter, columns.to_vec(), true)?;
+            while let Some(row) = rows.next_row()? {
+                all.push(row);
+            }
+            Ok(())
+        }
+        Some(cut) => {
+            let mut rows = CsvRows::pieces(delimiter, columns.to_vec(), true)?;
+            let mut keep = |row| {
+                all.push(row);
+                Ok(())
+            };
+            for piece in csv.chunks(cut) {
+                rows.take(piece, &mut keep)?;
+            }
+            rows.end(&mut keep)
+        }
+    })();
+    read.map(|()| all).map_err(|error: Error| error.to_string())
+}
+
+/// CSV text that is given a piece at a time, cut anywhere (in a quote's pair, a CRLF, a character, the byte order
+/// mark, the header), gives the rows of the whole text, and is refused for the same reason when it is refused.
+#[test]
+fn csv_given_a_piece_at_a_time_gives_the_rows_of_the_whole_text() {
+    let vectors = vectors();
+    let mut texts: Vec<(String, char)> = vectors
+        .get("reads")
+        .and_then(Json::as_array)
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                text(entry, "csv").unwrap().to_owned(),
+                text(entry, "delimiter").map_or(',', |d| d.chars().next().unwrap()),
+            )
+        })
+        .collect();
+    texts.push(("a§b§c\r\n\"x\"\"§\"§§\"\"\r\r\n§\n\"é\r\n§👋\"\"\"§z§1".to_owned(), '§'));
+    let long = "y".repeat(200_000);
+    texts.push((format!("a,b\n\"{long}\"\"\",{long}\n1,2"), ','));
+    texts.push(("a,b\n1,\"open".to_owned(), ','));
+    texts.push(("\u{feff}".to_owned(), ','));
+    let (mut read, mut refused) = (0, 0);
+    for (csv, delimiter) in &texts {
+        // The columns the text makes, each as text; a text that has none is refused when its rows are asked for.
+        let columns = csv_columns(csv.as_bytes(), *delimiter, false).unwrap_or_else(|_| vec![column("a", Type::String, true)]);
+        let whole = rows_of(csv.as_bytes(), *delimiter, &columns, None);
+        match &whole {
+            Ok(_) => read += 1,
+            Err(_) => refused += 1,
+        }
+        for cut in [1, 2, 3, 5, 7, 4096, 70_000, usize::MAX] {
+            if csv.len() > 10_000 && cut < 7 {
+                continue;
+            }
+            assert_eq!(
+                rows_of(csv.as_bytes(), *delimiter, &columns, Some(cut)),
+                whole,
+                "{cut} bytes at a time: {:?}",
+                &csv[..csv.len().min(80)]
+            );
+        }
+    }
+    assert!(read >= 25 && refused >= 3, "{read} read, {refused} refused");
+    // A value that is not of its column's type is refused with its line, as in the whole text; rows before it were given.
+    let columns = [column("n", Type::Int, true)];
+    let mut rows = CsvRows::pieces(',', columns.to_vec(), true).unwrap();
+    let mut given = Vec::new();
+    let mut keep = |row| {
+        given.push(row);
+        Ok(())
+    };
+    rows.take(b"n\n1\n2\nx", &mut keep).unwrap();
+    assert_eq!(
+        rows.take(b"y\n3\n4\n", &mut keep).unwrap_err().to_string(),
+        "CSV line 4, column 'n': not a whole number that an int holds"
+    );
+    assert_eq!(given, [vec![Value::Int(1)], vec![Value::Int(2)]]);
+    // A header that names a column the table has not is refused when the header has come whole, and not before.
+    let mut rows = CsvRows::pieces(',', columns.to_vec(), true).unwrap();
+    rows.take(b"n,oth", &mut |_| Ok(())).unwrap();
+    assert_eq!(
+        rows.take(b"er\n1,2\n", &mut |_| Ok(())).unwrap_err().to_string(),
+        "CSV column 'other' is not one of the columns given"
+    );
+    // What the caller's own function refuses is what the call gives.
+    let mut rows = CsvRows::pieces(',', columns.to_vec(), true).unwrap();
+    let stopped = rows.take(b"n\n1\n2\n3\n", &mut |_| Err(Error::Validation("enough".into())));
+    assert_eq!(stopped.unwrap_err().to_string(), "enough");
+    // Nothing given at all is no CSV: it has no header.
+    let rows = CsvRows::pieces(',', columns.to_vec(), true).unwrap();
+    assert_eq!(rows.end(&mut |_| Ok(())).unwrap_err().to_string(), "CSV has no header row");
+}
+
+/// The rows a query selects as CSV, a piece at a time: the pieces one after another are the text [`write_csv`] gives,
+/// each ends with a record's end, and none is much larger than a block however many rows a chunk has.
+#[test]
+fn a_tables_csv_a_piece_at_a_time_is_the_text_written_whole() {
+    let vectors = vectors();
+    let writes = vectors.get("writes").and_then(Json::as_array).unwrap();
+    let pieces = |reader: &Reader, table: Option<&str>, query: &Query, delimiter: &str, newline: &str| {
+        let table = reader.table(table).unwrap();
+        let mut cursor = table.csv_cursor(query, delimiter, newline, Some(&jazmin::RevealMasked::All)).unwrap();
+        let mut all = Vec::new();
+        while let Some(piece) = table.next_csv(&mut cursor).unwrap() {
+            assert!(!piece.is_empty(), "a piece has bytes");
+            all.push(String::from_utf8(piece).unwrap());
+        }
+        assert!(table.next_csv(&mut cursor).unwrap().is_none(), "nothing after the end");
+        (all, cursor.rows())
+    };
+    for entry in writes {
+        let reader = Reader::open_path(spec("fixtures").join(text(entry, "fixture").unwrap())).unwrap();
+        let whole = |name: &str| entry.get(name).and_then(Json::as_f64).map(|n| n as u64);
+        let query = Query {
+            select: entry
+                .get("select")
+                .and_then(Json::as_array)
+                .map(|names| names.iter().map(|n| n.as_str().unwrap().to_owned()).collect()),
+            filter: entry.get("filter").cloned(),
+            offset: whole("offset").unwrap_or(0),
+            limit: whole("limit"),
+            reverse: entry.get("reverse").and_then(Json::as_bool).unwrap_or(false),
+        };
+        let (delimiter, newline) = (text(entry, "delimiter").unwrap_or(","), text(entry, "newline").unwrap_or("\r\n"));
+        let (all, rows) = pieces(&reader, text(entry, "table"), &query, delimiter, newline);
+        assert_eq!(all.concat(), text(entry, "csv").unwrap(), "{entry}");
+        assert_eq!(rows, written(&reader, text(entry, "table"), &query, delimiter, newline).1, "{entry}");
+    }
+    // A table of many rows in few chunks: many pieces, each whole records and near a block in size.
+    let mut writer = Writer::new(
+        Vec::new(),
+        vec![column("id", Type::Int, false), column("text", Type::String, true)],
+        &WriteOptions::default(),
+    )
+    .unwrap();
+    for id in 0..60_000 {
+        let text = if id % 5 == 0 {
+            Value::Null
+        } else {
+            Value::String(format!("row {id}, \"quoted\"\r\nand on"))
+        };
+        writer.write_row(vec![Value::Int(id), text]).unwrap();
+    }
+    let reader = Reader::open(writer.finish().unwrap()).unwrap();
+    let (all, rows) = pieces(&reader, None, &Query::default(), ",", "\r\n");
+    let (whole, written_rows) = written(&reader, None, &Query::default(), ",", "\r\n");
+    assert_eq!((rows, written_rows), (60_000, 60_000));
+    assert!(all.concat() == whole, "the pieces are the whole text");
+    assert!(all.len() > 20, "{} pieces", all.len());
+    for piece in &all {
+        assert!(piece.ends_with("\r\n") && piece.len() < 70_000, "a piece of {} bytes", piece.len());
+    }
+    // No rows: the header alone, in one piece.
+    let none = Query {
+        limit: Some(0),
+        ..Query::default()
+    };
+    assert_eq!(pieces(&reader, None, &none, ";", "\n"), (vec!["id;text\n".to_owned()], 0));
+    // What is wrong is said when the rows are asked for, as for the whole text.
+    let table = reader.table(None).unwrap();
+    let refused = |query: &Query, delimiter: &str| table.csv_cursor(query, delimiter, "\n", None).map(|_| ()).unwrap_err().to_string();
+    assert_eq!(refused(&Query::default(), ""), "The CSV delimiter is empty");
+    let unknown = Query {
+        select: Some(vec!["nothing".into()]),
+        ..Query::default()
+    };
+    assert_eq!(
+        refused(&unknown, ","),
+        write_csv(&table, &unknown, ",", "\n", None, &mut Vec::new()).unwrap_err().to_string()
+    );
+    // A cursor is its own table's.
+    let other = Reader::open_path(spec("fixtures/js-plain.jzm")).unwrap().table(None).unwrap();
+    let mut cursor = table.csv_cursor(&Query::default(), ",", "\n", None).unwrap();
+    assert!(other.next_csv(&mut cursor).is_err(), "another table's cursor is refused");
+    // And having given an error, it gives no rows after it: it is never taken for whole.
+    assert!(table.next_csv(&mut cursor).is_err(), "a stream that failed stays failed");
 }
 
 /// What is wrong with the text or with how it is read is refused, with the record and the column.

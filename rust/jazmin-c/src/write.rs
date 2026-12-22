@@ -1,27 +1,66 @@
-//! A file being made (docs/design/c-header-writing.md): rows come as pieces of Arrow IPC streams, cut anywhere, and the
-//! file is written beside its place and put there only when it is whole.
+//! A file being made (docs/design/c-header-writing.md): rows come as pieces of Arrow IPC streams or of CSV text, cut
+//! anywhere, and the file is written beside its place and put there only when it is whole.
 
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::PathBuf;
 
-use jazmin::{arrow_piece, ArrowPiece, ArrowSchema, Column, Error, Json, Value, Writer};
+use jazmin::{arrow_piece, ArrowPiece, ArrowSchema, Column, CsvPieces, CsvRows, Error, Json, Value, Writer};
 
 use crate::create::Create;
 use crate::invalid;
 
-/// Rows that come as pieces of an Arrow IPC stream, cut anywhere: a message need not be whole in one piece.
+/// A piece of a table's rows, as it was given.
+#[derive(Clone, Copy)]
+pub enum Piece<'a> {
+    /// Of an Arrow IPC stream.
+    Arrow(&'a [u8]),
+    /// Of CSV text with this delimiter; no bytes at all (NULL) is the end of the text.
+    Csv(Option<&'a [u8]>, char),
+}
+
+const NOT_ENDED: &str = "The CSV text was not ended: after its last piece, call jazmin_writer_csv with data NULL";
+
+/// Rows that come a piece at a time, as an Arrow IPC stream or as CSV text, cut anywhere: a message, or a record,
+/// need not be whole in one piece.
 #[derive(Default)]
-pub struct ArrowIn {
+pub struct RowsIn {
     /// The schema of the stream that is being given.
     schema: Option<ArrowSchema>,
     /// Bytes of that stream that are not a whole message yet.
     pending: Vec<u8>,
+    /// The CSV text that is being given, and its delimiter. CSV has no mark for its end: the caller says it.
+    csv: Option<(CsvRows<CsvPieces>, char)>,
 }
 
-impl ArrowIn {
-    /// Takes a piece, and gives `row` each row of the messages that are whole now, as values of `columns`.
-    pub fn take(&mut self, data: &[u8], columns: &[Column], row: &mut dyn FnMut(Vec<Value>) -> Result<(), Error>) -> Result<(), Error> {
+impl RowsIn {
+    /// Takes a piece, and gives `row` each row that is whole now, as values of `columns`.
+    pub fn take(&mut self, piece: Piece, columns: &[Column], row: &mut dyn FnMut(Vec<Value>) -> Result<(), Error>) -> Result<(), Error> {
+        match piece {
+            Piece::Arrow(data) if self.csv.is_some() && !data.is_empty() => Err(invalid(NOT_ENDED)),
+            Piece::Arrow(data) => self.arrow(data, columns, row),
+            Piece::Csv(None, _) => match self.csv.take() {
+                Some((rows, _)) => rows.end(row),
+                None => Ok(()),
+            },
+            Piece::Csv(Some([]), _) => Ok(()),
+            Piece::Csv(Some(data), delimiter) => {
+                if self.csv.is_none() {
+                    // Not in the middle of an Arrow message: a stream that was being given is at its end.
+                    self.end()?;
+                    // The header names the columns its fields are of, as an Arrow stream's schema does.
+                    self.csv = Some((CsvRows::pieces(delimiter, columns.to_vec(), true)?, delimiter));
+                }
+                match &mut self.csv {
+                    Some((rows, of)) if *of == delimiter => rows.take(data, row),
+                    _ => Err(invalid("options_json: the delimiter is the same for every piece of a CSV text")),
+                }
+            }
+        }
+    }
+
+    /// A piece of an Arrow IPC stream.
+    fn arrow(&mut self, data: &[u8], columns: &[Column], row: &mut dyn FnMut(Vec<Value>) -> Result<(), Error>) -> Result<(), Error> {
         // Whole messages are read where they are: only what is left of a piece is copied, to wait for the rest.
         if self.pending.is_empty() {
             let used = self.messages(data, columns, row)?;
@@ -61,8 +100,11 @@ impl ArrowIn {
         }
     }
 
-    /// The stream is at an end: no part of a message may be left.
+    /// The rows are at an end: no part of an Arrow message may be left, and CSV text must have been ended.
     pub fn end(&mut self) -> Result<(), Error> {
+        if self.csv.is_some() {
+            return Err(invalid(NOT_ENDED));
+        }
         if !self.pending.is_empty() {
             return Err(invalid("The Arrow data ends in the middle of a message"));
         }
@@ -88,8 +130,8 @@ pub struct NewFile {
     path: PathBuf,
     tables: Vec<TableState>,
     current: usize,
-    /// The Arrow stream that is being given for the current table.
-    arrow: ArrowIn,
+    /// The Arrow stream, or the CSV text, that is being given for the current table.
+    arrow: RowsIn,
     finished: bool,
 }
 
@@ -119,7 +161,7 @@ impl NewFile {
                 path,
                 tables,
                 current: 0,
-                arrow: ArrowIn::default(),
+                arrow: RowsIn::default(),
                 finished: false,
             }),
             // What the core refuses, it refuses before anything is written: nothing is left.
@@ -170,8 +212,8 @@ impl NewFile {
         }
     }
 
-    /// A piece of an Arrow IPC stream with rows for a table.
-    pub fn rows(&mut self, table: Option<&str>, how: &str, data: &[u8]) -> Result<(), Error> {
+    /// A piece of an Arrow IPC stream, or of CSV text, with rows for a table.
+    pub fn rows(&mut self, table: Option<&str>, how: &str, data: Piece) -> Result<(), Error> {
         self.open()?;
         if how != "insert" {
             return Err(invalid("how is \"insert\" for a new file"));
@@ -183,13 +225,17 @@ impl NewFile {
                 found.ok_or_else(|| invalid(format!("The file has no table '{name}'")))?
             }
         };
+        // The end of a text for a table that is given none: there is nothing to end, and the table is not gone to.
+        if matches!(data, Piece::Csv(None, _)) && index != self.current {
+            return Ok(());
+        }
         match self.take(index, data) {
             Ok(()) => Ok(()),
             Err(error) => self.fail(error),
         }
     }
 
-    fn take(&mut self, index: usize, data: &[u8]) -> Result<(), Error> {
+    fn take(&mut self, index: usize, data: Piece) -> Result<(), Error> {
         if index != self.current {
             let name = self.tables[index].name.clone();
             if self.tables[index].left {

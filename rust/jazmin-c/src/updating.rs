@@ -10,7 +10,7 @@ use crate::invalid;
 use crate::request::{flag, json, object, string, wrong};
 use crate::shared::{self, items, named, names, Secrets};
 use crate::values;
-use crate::write::ArrowIn;
+use crate::write::{Piece, RowsIn};
 
 const NAME: &str = "options_json";
 const KNOWN: [&str; 19] = [
@@ -45,8 +45,8 @@ struct Rows {
     /// file's, and its changes are at `at` in `Update::tables`, or have no place there yet (`None`).
     added: bool,
     at: Option<usize>,
-    insert: ArrowIn,
-    upsert: ArrowIn,
+    insert: RowsIn,
+    upsert: RowsIn,
 }
 
 /// An update that is being put together.
@@ -198,8 +198,8 @@ impl Updater {
                 columns,
                 added: false,
                 at,
-                insert: ArrowIn::default(),
-                upsert: ArrowIn::default(),
+                insert: RowsIn::default(),
+                upsert: RowsIn::default(),
             });
         }
         // Changes for a table the file has not are for the core to refuse.
@@ -209,8 +209,8 @@ impl Updater {
                 columns: table.columns.clone(),
                 added: true,
                 at: Some(at),
-                insert: ArrowIn::default(),
-                upsert: ArrowIn::default(),
+                insert: RowsIn::default(),
+                upsert: RowsIn::default(),
             });
         }
         let added = vec![Vec::new(); update.add_tables.len()];
@@ -240,9 +240,9 @@ impl Updater {
         Err(error)
     }
 
-    /// A piece of an Arrow IPC stream with rows for a table of the file, by the name it has now, or for one that the
+    /// A piece of an Arrow IPC stream, or of CSV text, with rows for a table of the file, by the name it has now, or for one that the
     /// update adds: to insert, or in a table of the file to upsert by its changes' key columns.
-    pub fn rows(&mut self, table: Option<&str>, how: &str, data: &[u8]) -> Result<(), Error> {
+    pub fn rows(&mut self, table: Option<&str>, how: &str, data: Piece) -> Result<(), Error> {
         self.open_still()?;
         // A table that is added, by its name; else a table of the file, by the name it has now, or by the one the
         // update gives it: so each can be given rows when one is added under the name another had.

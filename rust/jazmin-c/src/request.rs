@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use jazmin::{AccessState, Error, Json, OpenOptions, PublisherOptions, Query, ShapeOptions, StatusAnswer};
+use jazmin::{AccessState, Error, Json, OpenOptions, PublisherOptions, Query, RevealMasked, ShapeOptions, StatusAnswer};
 
 use crate::invalid;
 
@@ -124,6 +124,71 @@ pub fn export_options(text: Option<&str>) -> Result<(ShapeOptions, Option<String
         return Err(invalid("options_json: root is for XML: give \"format\": \"xml\" too"));
     }
     Ok((out, xml.then(|| root.unwrap_or_else(|| "export".to_owned()))))
+}
+
+/// The delimiter of CSV text: one character, which is not one that CSV itself gives a meaning to.
+fn delimiter(value: &Json) -> Result<char, Error> {
+    const NAME: &str = "options_json";
+    let mut chars = value.as_str().unwrap_or_default().chars();
+    match (chars.next(), chars.next()) {
+        (Some('"' | '\r' | '\n'), None) => Err(invalid("The CSV delimiter can't be a quote or a line end")),
+        (Some(delimiter), None) => Ok(delimiter),
+        _ => Err(wrong(NAME, "delimiter", "one character")),
+    }
+}
+
+/// How CSV text is read: its delimiter, and with `infer` whether its columns' types are worked out, which is asked
+/// only where the columns are.
+pub fn csv_in(text: Option<&str>, infer: bool) -> Result<(char, bool), Error> {
+    const NAME: &str = "options_json";
+    let known: &[&str] = if infer { &["delimiter", "inferTypes"] } else { &["delimiter"] };
+    let mut out = (',', true);
+    for (member, value) in members(NAME, text, known)? {
+        match member.as_str() {
+            "delimiter" => out.0 = delimiter(&value)?,
+            _ => out.1 = flag(NAME, "inferTypes", &value)?,
+        }
+    }
+    Ok(out)
+}
+
+/// How a table's rows are written as CSV: the delimiter, the line end, and how masked columns are given (`None`: as
+/// the file stores them).
+pub fn csv_out(text: Option<&str>) -> Result<(String, String, Option<RevealMasked>), Error> {
+    const NAME: &str = "options_json";
+    let (mut separator, mut newline) = (",".to_owned(), "\r\n".to_owned());
+    let (mut merge, mut reveal) = (true, None);
+    for (member, value) in members(NAME, text, &["delimiter", "newline", "masked", "reveal"])? {
+        match member.as_str() {
+            "delimiter" => separator = delimiter(&value)?.to_string(),
+            "newline" => {
+                newline = match value.as_str() {
+                    Some(end @ ("\r\n" | "\n" | "\r")) => end.to_owned(),
+                    _ => return Err(wrong(NAME, "newline", "\"\\r\\n\", \"\\n\" or \"\\r\"")),
+                }
+            }
+            "masked" => {
+                merge = match value.as_str() {
+                    Some("merge") => true,
+                    Some("raw") => false,
+                    _ => return Err(wrong(NAME, "masked", "\"merge\" (each masked column as one column) or \"raw\" (as stored)")),
+                }
+            }
+            _ => {
+                let names = || -> Option<Vec<String>> { value.as_array()?.iter().map(|name| name.as_str().map(str::to_owned)).collect() };
+                reveal = Some(match value.as_bool() {
+                    Some(true) => RevealMasked::All,
+                    Some(false) => RevealMasked::Nothing,
+                    None => RevealMasked::Only(names().ok_or_else(|| wrong(NAME, "reveal", "true, false or a list of column names"))?),
+                });
+            }
+        }
+    }
+    match (merge, reveal) {
+        (true, reveal) => Ok((separator, newline, Some(reveal.unwrap_or_default()))),
+        (false, None) => Ok((separator, newline, None)),
+        (false, Some(_)) => Err(invalid("options_json: reveal is for \"masked\": \"merge\"")),
+    }
 }
 
 pub fn publisher_options(key: Option<&str>, password: Option<&str>, options: Option<&str>) -> Result<PublisherOptions, Error> {
