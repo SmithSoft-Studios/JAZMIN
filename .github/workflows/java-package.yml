@@ -7,19 +7,29 @@ name: Java package
 #   Windows  x86-64
 # The C library inside is the one that is given out: built without the function for the test certificates.
 #
-# Nothing is published here. The jar is kept with the run ("jazmin-java-jar") for anyone who wants to try it, with
-# the sources jar, the Javadoc jar and the POM that Maven Central asks for beside it.
-# Publishing to Maven Central is a release, and is the owner's (docs/design/java.md, decision 6).
+# The jar is kept with the run ("jazmin-java-jar") for anyone who wants to try it, with the sources jar, the Javadoc
+# jar and the POM that Maven Central asks for beside it. Every run also makes the bundle Maven Central takes from
+# them, signed with a key made for that run and thrown away, so that the day of a release is not the first time.
+#
+# A release: a tag of the Java library's own version line (git tag java-v0.1.0 && git push origin java-v0.1.0; see
+# docs/CONTRIBUTING.md, "Releasing the Java library"). Nothing is sent unless a tag started the run, the tag matches
+# the version in java/pom.xml, and every build and every use of the jar passed. The job that sends uses the
+# "release" environment, which waits for a maintainer's approval and holds the signing key and the Maven Central
+# token. What is sent is the jar that was tested, not one built again. Maven Central checks it and then waits:
+# it is public only when the owner clicks Publish at central.sonatype.com, and a version that is public can never
+# be changed or taken away.
 #
 # The tests of the Java library itself run in ci.yml, against a C library built on the spot.
 on:
   push:
     branches: [main]
+    tags: ['java-v*']
     paths:
       - java/**
       - rust/**
       - .github/workflows/java-package.yml
       - .github/scripts/java-native-linux.sh
+      - .github/scripts/java-central-bundle.sh
   pull_request:
     paths:
       - java/**
@@ -28,6 +38,7 @@ on:
       - rust/rust-toolchain.toml
       - .github/workflows/java-package.yml
       - .github/scripts/java-native-linux.sh
+      - .github/scripts/java-central-bundle.sh
   workflow_dispatch:
 
 permissions:
@@ -145,6 +156,88 @@ jobs:
           name: jazmin-java-jar
           path: ${{ runner.temp }}/jar/
           if-no-files-found: error
+
+  # The bundle Maven Central takes, made and checked with a key that lives for this job only. Nothing is sent.
+  bundle:
+    name: The bundle for Maven Central (a trial)
+    needs: jar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: jazmin-java-jar
+          path: jar
+      - name: Make it, signed with a key made here
+        env:
+          MAVEN_GPG_PASSPHRASE: a trial, not a secret
+          ALLOW_SNAPSHOT: 1
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --pinentry-mode loopback --passphrase "$MAVEN_GPG_PASSPHRASE" --quick-generate-key 'A trial key <trial@example.invalid>' rsa3072 sign 1d
+          bash .github/scripts/java-central-bundle.sh jar "$RUNNER_TEMP/bundle.zip"
+          test "$(unzip -l "$RUNNER_TEMP/bundle.zip" | grep -c 'za/co/smithsoft/jazmin/[^/]*/jazmin-')" -eq 16
+          rm -rf "$GNUPGHOME"
+
+  publish:
+    name: Send to Maven Central
+    needs: [use, bundle]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: jazmin-java-jar
+          path: jar
+      - name: The tag matches the version
+        run: |
+          version=$(sed -n 's:^  <version>\(.*\)</version>$:\1:p' jar/jazmin.pom | head -n 1)
+          if [ "$GITHUB_REF_NAME" != "java-v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME and java/pom.xml $version must match"
+            exit 1
+          fi
+          cmp jar/jazmin.pom java/pom.xml
+      - name: Sign
+        env:
+          MAVEN_GPG_PRIVATE_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          printf '%s\n' "$MAVEN_GPG_PRIVATE_KEY" | gpg --batch --import 2>/dev/null
+          test "$(gpg --batch --list-secret-keys --with-colons | grep -c '^sec:')" -eq 1
+          bash .github/scripts/java-central-bundle.sh jar "$RUNNER_TEMP/bundle.zip"
+          rm -rf "$GNUPGHOME"
+      - name: Send, and wait for Maven Central to check it
+        env:
+          CENTRAL_TOKEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
+          CENTRAL_TOKEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
+        run: |
+          # The token goes in a file only this job can read, not on a command line.
+          umask 077
+          printf 'Authorization: Bearer %s\n' "$(printf '%s:%s' "$CENTRAL_TOKEN_USERNAME" "$CENTRAL_TOKEN_PASSWORD" | base64 -w 0)" > "$RUNNER_TEMP/auth"
+          api=https://central.sonatype.com/api/v1/publisher
+          # USER_MANAGED: checked, then it waits for Publish to be clicked at central.sonatype.com.
+          id=$(curl --silent --show-error --fail-with-body --request POST --header @"$RUNNER_TEMP/auth" \
+            --form "bundle=@$RUNNER_TEMP/bundle.zip;type=application/octet-stream" \
+            "$api/upload?publishingType=USER_MANAGED&name=jazmin-$GITHUB_REF_NAME")
+          echo "Deployment $id"
+          state=PENDING
+          for try in $(seq 1 60); do
+            state=$(curl --silent --show-error --fail-with-body --request POST --header @"$RUNNER_TEMP/auth" "$api/status?id=$id" | tee "$RUNNER_TEMP/status.json" | jq -r .deploymentState)
+            echo "$try: $state"
+            case "$state" in PENDING|VALIDATING) sleep 10 ;; *) break ;; esac
+          done
+          rm -f "$RUNNER_TEMP/auth"
+          if [ "$state" != VALIDATED ]; then
+            jq . "$RUNNER_TEMP/status.json"
+            echo "::error::Maven Central did not accept the bundle: $state"
+            exit 1
+          fi
+          echo "Checked by Maven Central. It is public only when Publish is clicked at https://central.sonatype.com/publishing/deployments" >> "$GITHUB_STEP_SUMMARY"
 
   # The jar and Java, and nothing else: no Rust, no C library named, no Maven.
   use:
