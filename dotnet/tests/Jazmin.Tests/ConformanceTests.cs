@@ -232,6 +232,58 @@ public sealed class ConformanceTests
                         ["path"] = f.Path, ["type"] = f.Type, ["size"] = f.Size, ["sha256"] = f.Sha256,
                     }, "lock", f.Lock?.Id)).ToArray()),
                 };
+            case "access":
+            {
+                // Who the file is shared with (spec 7.6.5), without any key: the suite's names, a member left out when
+                // the library has nothing for it, the partitions in the order of their names as text.
+                var info = reader.Access;
+                if (info is null) return new JsonObject { ["access"] = null };
+                static JsonArray Names(IEnumerable<string> names) => new(names.Select(n => (JsonNode?)n).ToArray());
+                static JsonNode AllOr(IReadOnlyList<string>? names) => names is null ? "*" : Names(names);
+                static string When(DateTimeOffset? t) => t!.Value.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+                static JsonObject Limit(JazminEditLimit limit)
+                {
+                    var o = new JsonObject();
+                    if (limit.Columns is not null) o["columns"] = Names(limit.Columns);
+                    if (limit.Add is not null) o["add"] = limit.Add;
+                    if (limit.Delete is not null) o["delete"] = limit.Delete;
+                    return o;
+                }
+                var access = new JsonObject
+                {
+                    ["isOwner"] = info.IsOwner,
+                    ["partitionBy"] = info.PartitionBy,
+                    ["columnGroups"] = Names(info.ColumnGroups),
+                    ["visiblePartitions"] = Names(info.VisiblePartitions.OrderBy(p => p, StringComparer.Ordinal)),
+                    ["visibleColumnGroups"] = Names(info.VisibleColumnGroups),
+                };
+                if (!info.IsOwner)
+                {
+                    access["keyId"] = info.KeyId;
+                    access["online"] = info.Online;
+                    if (info.Expires is not null) access["expires"] = When(info.Expires);
+                    if (info.Edit is not null) access["edit"] = Limit(info.Edit);
+                    if (info.EditLost) access["editLost"] = true;
+                }
+                else
+                {
+                    access["grants"] = new JsonArray(info.Grants!.Select(g =>
+                    {
+                        var grant = new JsonObject { ["keyId"] = g.KeyId, ["rows"] = AllOr(g.Rows), ["columns"] = AllOr(g.Columns) };
+                        if (g.Label is not null) grant["label"] = g.Label;
+                        grant["mode"] = g.Mode.ToString().ToLowerInvariant();
+                        if (g.Expires is not null) grant["expires"] = When(g.Expires);
+                        if (g.Files is null) grant["files"] = "*";
+                        else if (g.Files.Count > 0) grant["files"] = Names(g.Files);
+                        if (g.Edit is not null) grant["edit"] = Limit(g.Edit);
+                        if (g.EditLost) grant["editLost"] = true;
+                        if (g.EditUnreadable) grant["editUnreadable"] = true;
+                        return (JsonNode?)grant;
+                    }).ToArray());
+                    access["groupColumns"] = new JsonObject(info.GroupColumns!.Select(g => KeyValuePair.Create(g.Key, (JsonNode?)Names(g.Value))));
+                }
+                return new JsonObject { ["access"] = access };
+            }
             case "locks":
                 return new JsonObject
                 {

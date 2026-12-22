@@ -95,6 +95,7 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
     reader.locks                                    # locks of files and masked columns: [{'id': 'contracts', 'kind': 'password', ...}]
     reader.unlock("contracts", password="...")      # opens a lock while the file is open (since 0.3.0)
     reader.masked                                   # masked columns: [{'column': 'salary', 'lock': {...}, 'shown': 'salary_shown', ...}]
+    reader.access                                   # how a shared file is shared: the owner's list of grants, or what this key is (not yet released)
     reader.unlock("pay", password="...")            # a masked column's lock: 'salary' is now in reader.columns (since 0.3.0)
     reader.read_file_range("video.mp4", 0, 65536)   # a part of one: only that part is read
     reader.package                                  # the package settings, a dict, or None (since 0.3.0)
@@ -568,6 +569,12 @@ jazmin.grant_access("team.jzm", owner, sipho)                           # a new 
 jazmin.revoke_access("team.jzm", owner, sipho)
 ```
 
+- **Who the file is shared with** (not yet released). `reader.access` is `None` for a file that is not shared. With the
+  owner key it has `grants`: a list of dicts with `key_id`, `rows`, `columns`, `files`, `label`, `mode`
+  (`'offline'` or `'online'`), `expires`, `edit`, `edit_lost` and `edit_unreadable`, so a grant or a revocation
+  can be checked. A grant is named by its key's id, which `jazmin.access_key_id(key)` gives for a key: no key is
+  in the list, so it can be shown and logged. With an access key it says what that key is: `key_id`,
+  `visible_partitions`, `visible_column_groups`, `online`, `expires`, `edit`.
 - `grant_access` takes `rows` (`"*"` or a list of partitions), `columns` (`"*"` or a list of column groups),
   `label` and `edit` (the key's limit on what it may send back, as a grant takes it; `{}` for none). A key that
   has a grant keeps what is not given: its rows, column groups, label, the time it expires, that it is an online

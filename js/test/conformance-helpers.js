@@ -165,6 +165,14 @@ function perform(reader, action) {
         name, ...(description === undefined ? {} : { description }), ...(first ? { default: true } : {}), ...(table === undefined ? {} : { table }), shape,
       })) };
     }
+    case 'access': {
+      // Who the file is shared with (spec 7.6.5), without any key. The partitions in the order of their names as
+      // text; a time as text.
+      const info = reader.access;
+      if (!info) return { access: null };
+      const names = [...info.visiblePartitions].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      return { access: JSON.parse(JSON.stringify({ ...info, visiblePartitions: names })) };
+    }
     case 'locks': return { locks: reader.locks.map(({ id, kind, unlocked, keyService }) => ({ id, kind, unlocked, ...(keyService === undefined ? {} : { keyService }) })) };
     case 'masked': {
       // How the owner masked a column (its rule, its rows) is the owner's to read, and is not part of this level.

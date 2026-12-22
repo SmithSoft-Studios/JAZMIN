@@ -189,7 +189,7 @@ fn text_that_is_wrong_is_refused_by_name_and_never_repeated() {
         describe_text(reader, c"everything").unwrap_err(),
         (
             JAZMIN_VALIDATION,
-            "what is 'everything', and not one of file, files, locks, masked, package and shapes".to_owned()
+            "what is 'everything', and not one of access, file, files, locks, masked, package and shapes".to_owned()
         )
     );
     let export = |shape: &CStr, options: &CStr| {

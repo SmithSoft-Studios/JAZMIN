@@ -242,6 +242,32 @@ def perform(case, file):
         if op == "files":
             # The suite leaves a file's lock out when it has none; this package gives None.
             return {"files": [{name: f[name] for name in ("path", "type", "size", "sha256", "lock") if f[name] is not None} for f in reader.files]}
+        if op == "access":
+            # Who the file is shared with: the suite's names, a member left out where this package gives None or
+            # False, a time as text, and the partitions in the order of their names as text.
+            info = reader.access
+            if info is None:
+                return {"access": None}
+            names = {"is_owner": "isOwner", "partition_by": "partitionBy", "column_groups": "columnGroups", "visible_partitions": "visiblePartitions",
+                     "visible_column_groups": "visibleColumnGroups", "key_id": "keyId", "edit_lost": "editLost", "edit_unreadable": "editUnreadable",
+                     "group_columns": "groupColumns"}
+            kept = ("isOwner", "partitionBy", "online", "rows", "columns", "mode")  # given whatever they are
+
+            def suite(given):
+                out = {}
+                for name, value in given.items():
+                    name = names.get(name, name)
+                    if name == "expires" and value is not None:
+                        value = value.strftime("%Y-%m-%dT%H:%M:%S.") + f"{value.microsecond // 1000:03d}Z"
+                    if name == "grants":
+                        value = [suite(grant) for grant in value]
+                    if name in kept or (value is not None and value is not False):
+                        out[name] = value
+                return out
+
+            info = suite(info)
+            info["visiblePartitions"] = sorted(info["visiblePartitions"])
+            return {"access": info}
         if op == "locks":
             names = {"id": "id", "kind": "kind", "unlocked": "unlocked", "key_service": "keyService"}
             return {"locks": [{names[name]: value for name, value in lock.items() if value is not None} for lock in reader.locks]}

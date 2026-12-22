@@ -26,6 +26,7 @@
 #![forbid(unsafe_code)]
 
 mod access;
+mod access_info;
 mod append;
 mod arrow;
 mod arrow_read;
@@ -66,6 +67,7 @@ mod write_index;
 mod writer;
 
 pub use access::AccessState;
+pub use access_info::{AccessInfo, GrantInfo, KeyAccess, OwnerAccess};
 pub use append::{append, grown_columns, AddFile, Append, Appended, Appending, FileContent};
 pub use arrow_read::{arrow_piece, ArrowPiece, ArrowRows, ArrowSchema};
 pub use changes::{apply_changes, write_changes, Applied, ApplyOptions, ChangedColumn, Changes, Conflict, ConflictKind, Refusal};

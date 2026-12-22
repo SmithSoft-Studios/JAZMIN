@@ -3,6 +3,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import za.co.smithsoft.jazmin.AccessGrant;
 import za.co.smithsoft.jazmin.AppendOptions;
 import za.co.smithsoft.jazmin.Applied;
 import za.co.smithsoft.jazmin.ApplyOptions;
@@ -86,6 +87,10 @@ public final class Write {
         try (JazminReader owner = Jazmin.open(path, OpenOptions.key(ownerKey))) {
             System.out.println("6. The owner reads " + owner.count() + " rows; renamed: " + owner.count(Filter.json("{\"name\": \"Renamed by Bob\"}"))
                     + "; the file checks out: " + owner.verify().checkedBy());
+            // Who the file is shared with: each grant by its key's id, never by its key.
+            for (AccessGrant grant : owner.access().grants()) {
+                System.out.println("7. Shared with " + grant.label() + ": rows " + grant.rows() + ", key id " + grant.keyId().length() + " digits long");
+            }
         }
         Files.delete(path);
         Files.delete(folder);

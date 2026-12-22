@@ -82,6 +82,7 @@ try (JazminReader reader = Jazmin.open(Path.of("people.jzm"), OpenOptions.key("j
 | `files()`, `readFile(path[, start, end])` | The stored files, and the bytes of one, or of a part of one |
 | `locks()`, `unlock(lock, password, unlockToken)` | The locks, and opening one |
 | `maskedColumns()`, `shapes()`, `packageSettings()` | Masked columns, saved shapes and the document's settings |
+| `access()` | How a shared file is shared (`FileAccess`), or null. With the owner key: every grant by its key's id, never by its key, with its rows, column groups, label, expiry and limit. With an access key: its own id, what it opens, its expiry and its limit |
 | `verify()`, `checkLinks(limit)` | A check of the whole file, and of the links between tables |
 | `Jazmin.verifyPublisher(path[, PublisherOptions])` | Who published a file, and that it has not changed |
 | `describeJson(what)` | Any of the descriptions as the JSON text the C library gives |

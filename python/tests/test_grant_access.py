@@ -33,6 +33,47 @@ class GrantAccess(unittest.TestCase):
         with jazmin.open(self.path, key=key, access_state=False, **options) as reader:
             return [row["id"] for row in reader], [column["name"] for column in reader.columns]
 
+    def test_the_owner_reads_who_the_file_is_shared_with(self):
+        token = jazmin.generate_unlock_token()
+        until = datetime(2099, 1, 1, tzinfo=timezone.utc)
+        self.shared([
+            {"key": self.bob, "rows": ["A"], "columns": ["*"], "label": "Bob", "expires": until, "unlock_token": token},
+            {"key": self.sally},
+        ])
+        with jazmin.open(self.path, key=self.owner) as reader:
+            access = reader.access
+        self.assertEqual(access["is_owner"], True)
+        self.assertEqual(access["partition_by"], "ward")
+        self.assertEqual(access["column_groups"], ["*", "notes"])
+        self.assertEqual(sorted(access["visible_partitions"]), ["A", "B", "C"])
+        self.assertEqual(access["group_columns"], {"*": ["id", "ward"], "notes": ["note"]})
+        bob, sally = access["grants"]
+        self.assertEqual(bob, {"key_id": jazmin.access_key_id(self.bob), "rows": ["A"], "columns": ["*"], "label": "Bob", "mode": "online",
+                               "expires": until, "files": None, "edit": None, "edit_lost": False, "edit_unreadable": False})
+        self.assertEqual(sally, {"key_id": jazmin.access_key_id(self.sally), "rows": "*", "columns": "*", "label": None, "mode": "offline",
+                                 "expires": None, "files": None, "edit": None, "edit_lost": False, "edit_unreadable": False})
+        # No key, and no token, is in it.
+        for secret in (self.owner, self.bob, self.sally, token):
+            self.assertNotIn(secret, repr(access))
+
+        # What a key is told of itself.
+        with jazmin.open(self.path, key=self.bob, unlock_token=token, access_state=False) as reader:
+            mine = reader.access
+        self.assertEqual(mine, {"is_owner": False, "partition_by": "ward", "column_groups": ["*", "notes"], "visible_partitions": ["A"],
+                                "visible_column_groups": ["*"], "key_id": jazmin.access_key_id(self.bob), "online": True, "expires": until,
+                                "edit": None, "edit_lost": False})
+
+        # A revocation and a new grant show in the list.
+        jazmin.revoke_access(self.path, self.owner, self.bob)
+        with jazmin.open(self.path, key=self.owner) as reader:
+            self.assertEqual([grant["key_id"] for grant in reader.access["grants"]], [jazmin.access_key_id(self.sally)])
+
+        # A file that is not shared has nothing to say.
+        plain = os.path.join(self.folder.name, "plain.jzm")
+        jazmin.write(plain, COLUMNS, ROWS, key=self.owner)
+        with jazmin.open(plain, key=self.owner) as reader:
+            self.assertIsNone(reader.access)
+
     def test_a_key_granted_again_keeps_what_it_is_not_given(self):
         token = jazmin.generate_unlock_token()
         until = datetime.now(timezone.utc) + timedelta(days=1)
