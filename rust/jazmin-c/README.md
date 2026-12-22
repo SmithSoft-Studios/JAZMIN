@@ -14,7 +14,8 @@ expiry, online grants, edit limits), masked columns, stored files and their lock
 added and taken out, metadata added to, and keys granted access. **It updates files,** writing them again with
 changes: rows deleted, set, inserted and upserted in each table; tables added, removed and renamed; a new sort order,
 indexes and new fields; and in a shared file grants given and taken away, locks and masks changed. **It makes and
-applies change files:** what the holder of a key wants changed, sent to the file's owner.
+applies change files:** what the holder of a key wants changed, sent to the file's owner. **It reads and writes CSV
+text:** a table's rows as CSV, and rows for a table from CSV, a piece at a time.
 
 It is not published: build it from this repository. Until 1.0 a function may still change between versions.
 
@@ -256,6 +257,53 @@ jazmin_writer_file(writer, "{\"path\": \"contract.pdf\", \"lock\": \"contract\"}
   has made. With an access key it says what that key is. What is the same for every table is given once, and each
   table's partition column and column groups under `tables`. The header has every member.
 
+## CSV
+
+For a program with no Arrow library, or with CSV files to bring in: a table's rows as CSV text, and rows for a table
+from CSV text. Both go a piece at a time, so the text is never held whole.
+
+```c
+/* Out: read as an Arrow stream is. Each piece is whole records, and the pieces one after another are the text. */
+jazmin_export_csv(reader, NULL, "{\"filter\": {\"country\": \"ZA\"}, \"select\": [\"id\", \"name\"]}", NULL, &stream, &error);
+while (jazmin_stream_next(stream, &piece, &error) == JAZMIN_OK && piece.len > 0) {
+    fwrite(piece.data, 1, piece.len, out);
+    jazmin_buffer_free(&piece);
+}
+jazmin_stream_free(stream);
+
+/* In: the columns the text makes, a new file with them, and then the text, cut wherever you like. */
+jazmin_csv_columns(NULL, 0, "rows.csv", NULL, &columns, &error);        /* or the text itself: data and len */
+snprintf(options, sizeof options, "{\"columns\": %s}", (const char *)columns.data);
+jazmin_buffer_free(&columns);
+jazmin_create("rows.jzm", NULL, NULL, NULL, options, &writer, &error);
+while ((length = fread(block, 1, sizeof block, in)) > 0) {
+    jazmin_writer_csv(writer, NULL, "insert", block, length, NULL, &error);
+}
+jazmin_writer_csv(writer, NULL, "insert", NULL, 0, NULL, &error);       /* the text has ended */
+jazmin_writer_finish(writer, &done, &error);
+```
+
+- **The text** is RFC 4180 in UTF-8, as every JAZMIN library reads and writes it (spec 10.2). The first record is the
+  header. An empty field is null and `""` is the empty text. A datetime is ISO 8601 in UTC, binary is Base64, and a
+  `json`, list or object value is its JSON text.
+- **Out:** the query is `jazmin_query`'s. The options are `{"delimiter": ";", "newline": "\n"}`: one character, and
+  `"\r\n"` (when not given), `"\n"` or `"\r"`. A masked column is one column, as viewers show it: with its values
+  once its lock is open, else with what its mask shows. `"reveal": false` (or a list of columns) keeps what the mask
+  shows, and `"masked": "raw"` gives the columns as the file stores them.
+- **In, the columns:** `jazmin_csv_columns` reads the whole text, from memory or from a file a block at a time, and
+  gives the columns as JSON. A column is an int, a float or a bool when every value in it is one, and else a
+  string; `{"inferTypes": false}` makes each a string, which keeps a value such as `0042`. Change them before
+  `jazmin_create` if you like: a decimal, a datetime, an index.
+- **In, the rows:** the header names the table's columns, in any order. A column it leaves out is null, and a name
+  the table does not have is refused. Each value is read as its column's type, so text from `jazmin_export_csv`
+  goes back in with its decimals, dates and bytes. List and object columns are not read from CSV.
+- **CSV has no mark for its end, so you say it:** a call with `data` NULL and `len` 0. While a text is open the
+  file is not finished and no other rows are taken. Text with no header (text of no bytes, too) is refused.
+- `"upsert"` in place of `"insert"` upserts by the key columns, in an append and an update, as for Arrow rows.
+  After an error from the text the writer takes nothing more: free it.
+
+A whole program: [examples/csv.c](examples/csv.c) turns a CSV file into a JAZMIN file, and back.
+
 ## How it is tested
 
 CI builds the library on Linux, Windows and macOS, and on each:
@@ -283,6 +331,13 @@ CI builds the library on Linux, Windows and macOS, and on each:
   lists and objects with a new field; a shared file whose owner revokes a key, grants another, changes a lock's
   password and a column's mask, and takes both away; the lock held against updates and appends; an update given up
   or failed leaves the file the same byte for byte; 42 options that are wrong, each refused with its own message.
+- CSV: `conformance.py` runs the shared CSV vectors ([csv.json](../../spec/conformance/csv.json)): its 31 texts are
+  each read whole and again 1, 2, 3 or 7 bytes at a time, and its 8 exports are written. In `cargo test`: a file's
+  CSV given back cut every 1, 2, 3, 7, 4096 and 70,000 bytes, which makes the same file; texts one after another,
+  and between Arrow streams; a masked column in each way; text that is wrong, has no header or was not ended (the
+  writer then takes nothing more, and no file is left); CSV rows inserted and upserted in an append and an update.
+  CI builds and runs [examples/csv.c](examples/csv.c) on each system. On Linux and macOS it goes from a file to CSV,
+  back to a file and to CSV again, which must be the same text, and text that is not CSV must leave no file.
 - Change files in `cargo test`: one made and applied to a file with a password, with lists and objects; changes
   held because the owner changed the row meanwhile, with the values seen, wanted and there now in every column type;
   applied again, overwritten, and as a dry run; a shared file's sender named, a key that is not the owner's refused,
@@ -330,3 +385,15 @@ A change file for that file of 1,000,000 rows (10,000 rows' values updated, 1,00
 0.7 MB of JSON): made in 94 to 101 ms through C and 98 to 106 ms through Python, and applied in 237 to 244 ms and 249
 to 264 ms, 5 runs each. The two steps added 17.4 to 17.6 MB through C. Through Python they added 14.4 to 14.6 MB,
 which leaves out the changes themselves: Python had them as objects before the measurement began.
+
+CSV: 500,000 rows of six columns as 29.0 MB of CSV text (one record in seven has a quoted field with quotes and a
+line end inside), made into a file of 4.3 MB and written as CSV again; the same place, three processes of 5 runs each
+([rust/bench/c-csv.c](../bench/c-csv.c)). "From CSV" works out the columns and then reads the rows, so the text is
+read twice.
+
+| | From CSV | To CSV | Memory |
+|---|---|---|---|
+| C, 64 KiB at a time | 469 to 520 ms | 206 to 220 ms | the process grew by 4.8 MB from CSV, and by 6.7 to 6.8 MB in all with to CSV after it |
+| Python, `import_csv_file` and `to_csv` to a file | 484 to 578 ms | 233 to 335 ms | 3.6 to 3.8 MB added from CSV, 4.5 MB to CSV, each in a process of its own |
+
+Both give the same CSV text, and files of the same size.

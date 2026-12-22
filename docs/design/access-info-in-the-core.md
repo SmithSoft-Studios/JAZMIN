@@ -1,6 +1,6 @@
 # Who a shared file is shared with: the same answer from every library
 
-Status: **approved by the owner, 2026-12-22 (all seven points). Points 1 to 3 are built; 4 to 7 are still to
+Status: **approved by the owner, 2026-12-22 (all seven points). Points 1 to 3 and 7 are built; 4 to 6 are still to
 build.** Nothing here changes
 what is written in a file, and no spec text changes. It is written down first because it is about who reads what.
 
@@ -86,3 +86,20 @@ added. Neither changes a file.
    CSV, read a piece at a time as an Arrow stream is). The interface version stays 1: functions are added and none
    changes. Java gets `reader.exportCsv`, `writer.csv` and `Jazmin.csvColumns`. The shared CSV vectors
    (`spec/conformance/csv.json`) are run through C and Java.
+
+   **Built (2026-12-23), as proposed.** What was settled while building it:
+   - The stream that `jazmin_export_csv` gives is a `jazmin_stream`: `jazmin_stream_next` and
+     `jazmin_stream_free` serve it as they serve Arrow. A piece is whole records, about 64 KiB of them.
+   - CSV has no mark for its end, as an Arrow stream has. So the caller says it: `jazmin_writer_csv` with `data`
+     NULL and `len` 0. Until then the last record may still be growing. A file is not finished, and rows for
+     another table or Arrow rows are not taken, while a text is open.
+   - The header names the table's columns, in any order, as an Arrow stream's schema does; a column it leaves out
+     is null. So text from `jazmin_export_csv` with a `select` goes back in as it is.
+   - Text with no header is refused, text of no bytes too, as in every other library.
+   - A masked column is one column by default, as in Python's `to_csv`; `"masked": "raw"` gives the columns as
+     stored. (Point 6 does the same for Arrow, where the default stays "as stored".)
+   - In the core: CSV text can be given a piece at a time (`CsvRows::pieces`), and a table's CSV asked for a piece
+     at a time (`Table::csv_cursor`, `Table::next_csv`). `write_csv` is now a loop over the second, and writes
+     the text it wrote before.
+   - In Java a call of `writer.csv` is one whole text, from bytes or a stream: Java says the end. `CsvOptions`
+     holds the delimiter, type inference, the line end and how masked columns are given.

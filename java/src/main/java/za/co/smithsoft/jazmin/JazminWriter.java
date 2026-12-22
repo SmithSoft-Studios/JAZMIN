@@ -12,7 +12,8 @@ import java.util.Objects;
 /**
  * Writes a file: a new one ({@link Jazmin#create}), rows added to one ({@link Jazmin#append}), or one written again
  * with changes ({@link Jazmin#update}). Rows are given as Arrow IPC data, which an Arrow library makes (Apache
- * Arrow's {@code ArrowStreamWriter}, for one); nothing is done to the file until {@link #finish}.
+ * Arrow's {@code ArrowStreamWriter}, for one), or as CSV text ({@link #csv}); nothing is done to the file until
+ * {@link #finish}.
  *
  * <pre>{@code
  * try (JazminWriter writer = Jazmin.create(path, new CreateOptions().columns(columns))) {
@@ -22,10 +23,13 @@ import java.util.Objects;
  * }</pre>
  *
  * <p>A writer that is closed without {@link #finish} is given up: a new file is not there, and a file that was being
- * changed is as it was. One writer is for one thread at a time. After an exception from {@link #rows} the writer
- * takes nothing more: close it.
+ * changed is as it was. One writer is for one thread at a time. After an exception from {@link #rows} or
+ * {@link #csv} the writer takes nothing more: close it.
  */
 public final class JazminWriter implements AutoCloseable {
+    /** How much of a stream, or of text, is given to the C library at a time. */
+    private static final int PIECE = 64 * 1024;
+
     private final Handle handle;
     private final Cleaner.Cleanable cleanable;
 
@@ -85,13 +89,111 @@ public final class JazminWriter implements AutoCloseable {
     }
 
     /** As {@link #upsert(byte[])}, read from a stream to its end. The stream is not closed. */
+    public JazminWriter upsert(InputStream arrow) throws IOException {
+        return upsert(null, arrow);
+    }
+
+    /** As {@link #upsert(byte[])}, for a table, read from a stream to its end. The stream is not closed. */
     public JazminWriter upsert(String table, InputStream arrow) throws IOException {
         return read(table, "upsert", arrow);
     }
 
+    /** Rows for the first table, or the only one, from CSV text with a comma between its fields: see {@link #csv(String, byte[], CsvOptions)}. */
+    public JazminWriter csv(byte[] csv) throws IOException {
+        return csv(null, csv, null);
+    }
+
+    /**
+     * Rows for a table from CSV text (RFC 4180, UTF-8): the whole text, with its header. Another text may follow, with
+     * a header of its own. The table is the first when null, and the options may be null.
+     *
+     * <p>The header names the table's columns its fields are of, in any order, and a column it leaves out is null. An
+     * unquoted empty field is null, and {@code ""} is the empty text. A value is read as its column's type: an int,
+     * a float, true or false, a decimal as its digits, a datetime as ISO 8601 with Z or an offset, binary as Base64,
+     * json as JSON text. List and object columns are not read from CSV. The columns a text would make are
+     * {@link Jazmin#csvColumns}.
+     *
+     * @throws JazminValidationException for a value that is not of its column's type, with its line and its column;
+     *         for a column the table has not; for text that ends inside quotes
+     */
+    public JazminWriter csv(String table, byte[] csv, CsvOptions options) throws IOException {
+        return text(table, "insert", csv, options);
+    }
+
+    /** Rows for the first table from CSV text, read from a stream to its end. The stream is not closed. */
+    public JazminWriter csv(InputStream csv) throws IOException {
+        return csv(null, csv, null);
+    }
+
+    /**
+     * As {@link #csv(String, byte[], CsvOptions)}, read from a stream to its end, a piece at a time: text of any size
+     * is never held. The stream is not closed. When the stream fails, the text is not whole, and the writer is not
+     * finished with what came of it: close it.
+     */
+    public JazminWriter csv(String table, InputStream csv, CsvOptions options) throws IOException {
+        return text(table, "insert", csv, options);
+    }
+
+    /**
+     * In an append or an update: rows from CSV text that replace the rows with the same values in the key columns
+     * of the options, or are added when there are none. As {@link #csv(String, byte[], CsvOptions)}.
+     */
+    public JazminWriter upsertCsv(String table, byte[] csv, CsvOptions options) throws IOException {
+        return text(table, "upsert", csv, options);
+    }
+
+    /** As {@link #upsertCsv(String, byte[], CsvOptions)}, read from a stream to its end. The stream is not closed. */
+    public JazminWriter upsertCsv(String table, InputStream csv, CsvOptions options) throws IOException {
+        return text(table, "upsert", csv, options);
+    }
+
+    private JazminWriter text(String table, String how, byte[] csv, CsvOptions options) throws IOException {
+        Objects.requireNonNull(csv, "csv");
+        String json = options == null ? null : options.writerJson();
+        for (int at = 0; at < csv.length; at += PIECE) {
+            givenCsv(table, how, csv, at, Math.min(PIECE, csv.length - at), json);
+        }
+        return givenCsv(table, how, null, 0, 0, json);
+    }
+
+    private JazminWriter text(String table, String how, InputStream csv, CsvOptions options) throws IOException {
+        Objects.requireNonNull(csv, "csv");
+        String json = options == null ? null : options.writerJson();
+        byte[] piece = new byte[PIECE];
+        for (int count = csv.read(piece); count >= 0; count = csv.read(piece)) {
+            givenCsv(table, how, piece, 0, count, json);
+        }
+        return givenCsv(table, how, null, 0, 0, json);
+    }
+
+    /** A piece of CSV text for the C library; no bytes at all (null) says that the text has ended, which CSV has no mark for. */
+    private synchronized JazminWriter givenCsv(String table, String how, byte[] csv, int offset, int length, String options) throws IOException {
+        MemorySegment writer = open();
+        if (csv != null && length == 0) {
+            return this;
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment data = MemorySegment.NULL;
+            if (csv != null) {
+                data = arena.allocate(length);
+                MemorySegment.copy(csv, offset, data, ValueLayout.JAVA_BYTE, 0, length);
+            }
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.Csv.WRITER.invokeExact(writer, Native.text(arena, table), Native.text(arena, how), data, (long) length,
+                        Native.text(arena, options), error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            }
+            Native.check(status, error);
+        }
+        return this;
+    }
+
     private JazminWriter read(String table, String how, InputStream arrow) throws IOException {
         Objects.requireNonNull(arrow, "arrow");
-        byte[] piece = new byte[64 * 1024];
+        byte[] piece = new byte[PIECE];
         for (int count = arrow.read(piece); count >= 0; count = arrow.read(piece)) {
             given(table, how, piece, 0, count);
         }

@@ -13,6 +13,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * ends the stream. An Arrow library reads it (Apache Arrow's {@code ArrowStreamReader}, for one). Rows are read from
  * the file as the stream is read, so a large table is never whole in memory.
  *
+ * <p>From {@link JazminReader#exportCsv} it is CSV text in UTF-8 instead: the header, then records, read from the
+ * file in the same way.
+ *
  * <p>In the stream an int is a 64-bit integer, a float a double, a datetime a timestamp in milliseconds (UTC), a list
  * a list and an object a struct. A decimal is its text ("12.50"), and a json value its JSON text.
  *

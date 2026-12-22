@@ -152,6 +152,63 @@ public final class Jazmin {
         }
     }
 
+    /** The columns of a table made for CSV text, with a comma between its fields: see {@link #csvColumns(byte[], CsvOptions)}. */
+    public static java.util.List<ColumnSpec> csvColumns(byte[] csv) {
+        return csvColumns(csv, null);
+    }
+
+    /**
+     * The columns of a table made for CSV text (RFC 4180, UTF-8), worked out from every record. The first record is
+     * the header, the names of the columns; a name left out is column1, column2 and so on, by its place. A column is
+     * an int, a float or a bool when every value in it is one, and else a string; it is nullable when a record has
+     * no value in it. With {@link CsvOptions#inferTypes} false every column is a string, which keeps a value such as
+     * 0042 as it is. Change the columns before giving them to {@link CreateOptions#columns}: a decimal, a datetime,
+     * an index. The rows are given with {@link JazminWriter#csv}.
+     *
+     * @throws JazminValidationException for text with no header, or a record with more fields than the header
+     */
+    public static java.util.List<ColumnSpec> csvColumns(byte[] csv, CsvOptions options) {
+        java.util.Objects.requireNonNull(csv, "csv");
+        try {
+            return csvColumns(csv, null, options);
+        } catch (IOException failed) {
+            throw new JazminException(failed.getMessage());
+        }
+    }
+
+    /** The columns of a table made for a file of CSV text, with a comma between its fields. */
+    public static java.util.List<ColumnSpec> csvColumns(Path csv) throws IOException {
+        return csvColumns(csv, null);
+    }
+
+    /**
+     * As {@link #csvColumns(byte[], CsvOptions)}, for a file of CSV text on disk, which is read a block at a time: a
+     * file of any size is never held.
+     *
+     * @throws IOException when the file can't be read
+     */
+    public static java.util.List<ColumnSpec> csvColumns(Path csv, CsvOptions options) throws IOException {
+        java.util.Objects.requireNonNull(csv, "csv");
+        return csvColumns(null, csv, options);
+    }
+
+    private static java.util.List<ColumnSpec> csvColumns(byte[] csv, Path from, CsvOptions options) throws IOException {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment data = csv == null || csv.length == 0 ? MemorySegment.NULL : arena.allocateFrom(ValueLayout.JAVA_BYTE, csv);
+            MemorySegment out = Native.bufferPlace(arena);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.Csv.COLUMNS.invokeExact(data, csv == null ? 0L : (long) csv.length, Native.text(arena, from == null ? null : from.toString()),
+                        Native.text(arena, options == null ? null : options.columnsJson()), out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            }
+            Native.check(status, error);
+            return Json.list(Json.parse(Native.takenText(out))).stream().map(column -> ColumnSpec.from(Json.object(column))).toList();
+        }
+    }
+
     /**
      * Starts a new file at a path. Nothing is at the path until {@link JazminWriter#finish}; a file that was there is
      * there, as it was, until then, and if the writer is given up.

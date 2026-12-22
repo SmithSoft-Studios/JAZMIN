@@ -1,5 +1,6 @@
 //! Rows added to a file after its last version (docs/design/c-header-writing.md): the file's lock is held from the
-//! start, the rows come as pieces of Arrow IPC streams and are kept until the end, and the core appends them then.
+//! start, the rows come as pieces of Arrow IPC streams or of CSV text and are kept until the end, and the core appends
+//! them then.
 //! Until then the file is as it was.
 
 use jazmin::{AddFile, Append, Appending, Codec, Column, Error, FileContent, Json, StoreFile};
@@ -8,7 +9,7 @@ use crate::create;
 use crate::invalid;
 use crate::request::{json, object, string, whole, wrong};
 use crate::shared::{self, Secrets};
-use crate::write::ArrowIn;
+use crate::write::{Piece, RowsIn};
 
 const NAME: &str = "options_json";
 const KNOWN: [&str; 11] = [
@@ -34,8 +35,8 @@ pub struct Appender {
     table: String,
     /// Its columns, with the fields the append gives them: the rows are values of these.
     columns: Vec<Column>,
-    insert: ArrowIn,
-    upsert: ArrowIn,
+    insert: RowsIn,
+    upsert: RowsIn,
     finished: bool,
 }
 
@@ -121,8 +122,8 @@ impl Appender {
             append,
             table,
             columns,
-            insert: ArrowIn::default(),
-            upsert: ArrowIn::default(),
+            insert: RowsIn::default(),
+            upsert: RowsIn::default(),
             finished: false,
         })
     }
@@ -143,8 +144,8 @@ impl Appender {
         Err(error)
     }
 
-    /// A piece of an Arrow IPC stream with rows to insert, or to upsert by the options' key columns.
-    pub fn rows(&mut self, table: Option<&str>, how: &str, data: &[u8]) -> Result<(), Error> {
+    /// A piece of an Arrow IPC stream, or of CSV text, with rows to insert, or to upsert by the options' key columns.
+    pub fn rows(&mut self, table: Option<&str>, how: &str, data: Piece) -> Result<(), Error> {
         self.open_still()?;
         if table.is_some_and(|table| table != self.table) {
             return Err(invalid("An append is to one table: the one its options name, or the first"));

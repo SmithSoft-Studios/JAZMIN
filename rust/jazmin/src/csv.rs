@@ -9,8 +9,8 @@ use std::io::{Read, Write};
 use crate::error::{Error, Result};
 use crate::export::{base64, js_number, value_json};
 use crate::json::Json;
-use crate::masked_view::RevealMasked;
-use crate::reader::{Query, Table};
+use crate::masked_view::{MaskedView, RevealMasked};
+use crate::reader::{Cursor, Query, Table};
 use crate::value::{datetime_text, Column, Type, Value};
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -56,6 +56,45 @@ impl CsvRecord {
     }
 }
 
+/// Whether an error says that the input has no more for now, and not that it failed or ended.
+fn waits(error: &Error) -> bool {
+    matches!(error, Error::Io(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+}
+
+/// CSV text that is given a piece at a time, by a caller that is handed it so: what is read is what was given, and
+/// when that is used up before the text has ended, the reader is told to wait ([`CsvRows::pieces`]).
+#[derive(Debug, Default)]
+pub struct CsvPieces {
+    held: Vec<u8>,
+    at: usize,
+    ended: bool,
+    /// The text gave an error: what is left of it is not read as if it began there.
+    failed: bool,
+}
+
+impl CsvPieces {
+    fn give(&mut self, piece: &[u8]) {
+        if self.at == self.held.len() {
+            self.held.clear();
+            self.at = 0;
+        }
+        self.held.extend_from_slice(piece);
+    }
+}
+
+impl Read for CsvPieces {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let rest = &self.held[self.at..];
+        if rest.is_empty() {
+            return if self.ended { Ok(0) } else { Err(std::io::ErrorKind::WouldBlock.into()) };
+        }
+        let take = rest.len().min(out.len());
+        out[..take].copy_from_slice(&rest[..take]);
+        self.at += take;
+        Ok(take)
+    }
+}
+
 /// Reads the records of CSV text from `input`, a block at a time. A byte order mark at the start is passed over.
 pub struct CsvReader<R> {
     input: R,
@@ -64,6 +103,12 @@ pub struct CsvReader<R> {
     len: usize,
     ended: bool,
     started: bool,
+    /// A record is partly read: the input had no more for now ([`CsvPieces`]), and `next` goes on with it.
+    partial: bool,
+    /// Of that record's field: it began with a quote, it is inside its quotes, and where it starts in the record.
+    quoted: bool,
+    in_quotes: bool,
+    start: usize,
     /// The delimiter's bytes in UTF-8, and how many they are.
     delimiter: [u8; 4],
     delimiter_len: usize,
@@ -89,6 +134,10 @@ impl<R: Read> CsvReader<R> {
             len: 0,
             ended: false,
             started: false,
+            partial: false,
+            quoted: false,
+            in_quotes: false,
+            start: 0,
             delimiter: bytes,
             delimiter_len,
             special,
@@ -116,21 +165,41 @@ impl<R: Read> CsvReader<R> {
     }
 
     /// Reads the next record into `record`: false when there are no more.
+    ///
+    /// Input that has no more for now (it says `WouldBlock`, as [`CsvPieces`] does between its pieces) leaves the
+    /// record as far as it was read: called again with the same `record`, this goes on with it.
     pub fn next(&mut self, record: &mut CsvRecord) -> Result<bool> {
-        record.bytes.clear();
-        record.ends.clear();
+        if !self.partial {
+            record.bytes.clear();
+            record.ends.clear();
+            (self.quoted, self.in_quotes, self.start) = (false, false, 0);
+            self.partial = true;
+        }
+        let more = self.record(record);
+        if !matches!(&more, Err(error) if waits(error)) {
+            self.partial = false;
+        }
+        more
+    }
+
+    /// The rest of the record that is being read.
+    fn record(&mut self, record: &mut CsvRecord) -> Result<bool> {
         if !self.started {
-            self.started = true;
             self.ahead()?;
+            self.started = true;
             if self.block[..self.len].starts_with(&[0xef, 0xbb, 0xbf]) {
                 self.at = 3;
             }
         }
         // The field began with a quote: it is there even when it is empty. In quotes: up to the quote that ends them.
-        let (mut quoted, mut in_quotes) = (false, false);
-        let mut start = 0;
+        let (mut quoted, mut in_quotes) = (self.quoted, self.in_quotes);
+        let mut start = self.start;
         loop {
-            self.ahead()?;
+            if let Err(error) = self.ahead() {
+                // Kept for when there is more of the input.
+                (self.quoted, self.in_quotes, self.start) = (quoted, in_quotes, start);
+                return Err(error);
+            }
             if self.at == self.len {
                 if in_quotes {
                     return Err(invalid("CSV ends inside a quoted field"));
@@ -331,35 +400,51 @@ pub struct CsvRows<R> {
     order: Vec<usize>,
     names: usize,
     n: u64,
+    by_name: bool,
+    /// The header is still to be read: it is, before the first row.
+    header: bool,
 }
 
 impl<R: Read> CsvRows<R> {
     /// `by_name`: the header names its columns, each one of `columns`, in any order; a column the header leaves out
     /// is null in every row. Otherwise the fields are the columns in their order, as [`csv_columns`] gave them.
     pub fn new(input: R, delimiter: char, columns: Vec<Column>, by_name: bool) -> Result<CsvRows<R>> {
-        let mut reader = CsvReader::new(input, delimiter)?;
-        let mut record = CsvRecord::default();
-        if !reader.next(&mut record)? {
+        let mut rows = CsvRows::waiting(input, delimiter, columns, by_name)?;
+        rows.read_header()?;
+        Ok(rows)
+    }
+
+    /// Rows whose header is read with the first of them.
+    fn waiting(input: R, delimiter: char, columns: Vec<Column>, by_name: bool) -> Result<CsvRows<R>> {
+        Ok(CsvRows {
+            reader: CsvReader::new(input, delimiter)?,
+            record: CsvRecord::default(),
+            columns,
+            order: Vec::new(),
+            names: 0,
+            n: 0,
+            by_name,
+            header: true,
+        })
+    }
+
+    fn read_header(&mut self) -> Result<()> {
+        if !self.reader.next(&mut self.record)? {
             return Err(invalid("CSV has no header row"));
         }
-        let names = header_names(&record)?;
-        let order = if by_name {
-            let place = |name: &String| columns.iter().position(|column| column.name == *name);
+        let names = header_names(&self.record)?;
+        self.order = if self.by_name {
+            let place = |name: &String| self.columns.iter().position(|column| column.name == *name);
             let found = names
                 .iter()
                 .map(|name| place(name).ok_or_else(|| invalid(format!("CSV column '{name}' is not one of the columns given"))));
             found.collect::<Result<Vec<usize>>>()?
         } else {
-            (0..names.len().min(columns.len())).collect()
+            (0..names.len().min(self.columns.len())).collect()
         };
-        Ok(CsvRows {
-            reader,
-            record,
-            columns,
-            order,
-            names: names.len(),
-            n: 0,
-        })
+        self.names = names.len();
+        self.header = false;
+        Ok(())
     }
 
     pub fn columns(&self) -> &[Column] {
@@ -368,6 +453,9 @@ impl<R: Read> CsvRows<R> {
 
     /// The next row; `None` when there are no more.
     pub fn next_row(&mut self) -> Result<Option<Vec<Value>>> {
+        if self.header {
+            self.read_header()?;
+        }
         if !self.reader.next(&mut self.record)? {
             return Ok(None);
         }
@@ -382,6 +470,58 @@ impl<R: Read> CsvRows<R> {
             }
         }
         Ok(Some(row))
+    }
+}
+
+impl CsvRows<CsvPieces> {
+    /// The rows of CSV text that is given a piece at a time ([`CsvRows::take`], and [`CsvRows::end`] after the
+    /// last), cut anywhere. `by_name` is as for [`CsvRows::new`]; the header is read when it has come whole.
+    pub fn pieces(delimiter: char, columns: Vec<Column>, by_name: bool) -> Result<CsvRows<CsvPieces>> {
+        CsvRows::waiting(CsvPieces::default(), delimiter, columns, by_name)
+    }
+
+    /// Takes a piece of the text, and gives `row` each row that is whole now. What is left of the piece (a record
+    /// without its end) is kept for the next. After an error it takes no more.
+    pub fn take(&mut self, piece: &[u8], row: &mut dyn FnMut(Vec<Value>) -> Result<()>) -> Result<()> {
+        self.went_well()?;
+        // A block at a time, so that what is kept is never more than a block and the record being read.
+        for part in piece.chunks(BLOCK) {
+            self.reader.input.give(part);
+            self.whole(row)?;
+        }
+        Ok(())
+    }
+
+    /// The text has ended: gives `row` what was waiting for that, which is the last record when no line end
+    /// follows it. Text that ends inside quotes, or that had no header, is refused here, and so is text that gave
+    /// an error before: it is never taken for whole.
+    pub fn end(mut self, row: &mut dyn FnMut(Vec<Value>) -> Result<()>) -> Result<()> {
+        self.went_well()?;
+        self.reader.input.ended = true;
+        self.whole(row)
+    }
+
+    fn went_well(&self) -> Result<()> {
+        if self.reader.input.failed {
+            return Err(invalid("This CSV text gave an error: it takes no more"));
+        }
+        Ok(())
+    }
+
+    /// Gives `row` the rows that can be read of what was given.
+    fn whole(&mut self, row: &mut dyn FnMut(Vec<Value>) -> Result<()>) -> Result<()> {
+        loop {
+            let given = match self.next_row() {
+                Ok(Some(values)) => row(values),
+                Ok(None) => return Ok(()),
+                Err(error) if waits(&error) => return Ok(()),
+                Err(error) => Err(error),
+            };
+            if given.is_err() {
+                self.reader.input.failed = true;
+                return given;
+            }
+        }
     }
 }
 
@@ -429,60 +569,147 @@ pub(crate) fn text(out: &mut String, column: &Column, value: &Value) {
     }
 }
 
+/// The rows a query selects as CSV, a piece at a time: made by [`Table::csv_cursor`], read with [`Table::next_csv`].
+pub struct CsvCursor {
+    cursor: Cursor,
+    view: Option<MaskedView>,
+    columns: Vec<Column>,
+    delimiter: String,
+    newline: String,
+    /// The rows that were read and are not written yet.
+    batch: std::vec::IntoIter<Vec<Value>>,
+    next: CsvPiece,
+    cell: String,
+    rows: u64,
+}
+
+/// What a table's CSV gives next.
+enum CsvPiece {
+    Header,
+    Rows,
+    /// Nothing: it is whole.
+    None,
+    /// Nothing: it gave an error, so it is not whole.
+    Failed,
+}
+
+impl CsvCursor {
+    /// The rows written so far.
+    pub fn rows(&self) -> u64 {
+        self.rows
+    }
+
+    /// Adds to `out` the header, and then records until `out` holds a block or there are no more rows. False when
+    /// it had come to its end before: nothing was added then, and nothing will be.
+    fn fill(&mut self, table: &Table, out: &mut String) -> Result<bool> {
+        match std::mem::replace(&mut self.next, CsvPiece::Failed) {
+            CsvPiece::Header => {
+                for (at, column) in self.columns.iter().enumerate() {
+                    if at > 0 {
+                        out.push_str(&self.delimiter);
+                    }
+                    field(out, &column.name, &self.delimiter);
+                }
+                out.push_str(&self.newline);
+            }
+            CsvPiece::Rows => {}
+            CsvPiece::None => {
+                self.next = CsvPiece::None;
+                return Ok(false);
+            }
+            CsvPiece::Failed => return Err(invalid("This stream of rows gave an error: it has no more to give")),
+        }
+        while out.len() < BLOCK {
+            let Some(row) = self.batch.next() else {
+                match table.next_rows(&mut self.cursor)? {
+                    Some(batch) => self.batch = batch.into_iter(),
+                    None => {
+                        self.next = CsvPiece::None;
+                        return Ok(true);
+                    }
+                }
+                continue;
+            };
+            let row = match &self.view {
+                Some(view) => view.row(row),
+                None => row,
+            };
+            for (at, (column, value)) in self.columns.iter().zip(&row).enumerate() {
+                if at > 0 {
+                    out.push_str(&self.delimiter);
+                }
+                if *value != Value::Null {
+                    self.cell.clear();
+                    text(&mut self.cell, column, value);
+                    field(out, &self.cell, &self.delimiter);
+                }
+            }
+            out.push_str(&self.newline);
+            self.rows += 1;
+        }
+        self.next = CsvPiece::Rows;
+        Ok(true)
+    }
+}
+
+impl Table {
+    /// Starts the rows a query selects as CSV, to be read a piece at a time with [`Table::next_csv`]: what
+    /// [`write_csv`] writes, for a caller that asks for it as it goes. `reveal` is as for [`write_csv`].
+    pub fn csv_cursor(&self, query: &Query, delimiter: &str, newline: &str, reveal: Option<&RevealMasked>) -> Result<CsvCursor> {
+        if delimiter.is_empty() {
+            return Err(invalid("The CSV delimiter is empty"));
+        }
+        let view = match reveal {
+            Some(reveal) => self.masked_view(query.select.as_deref(), reveal)?,
+            None => None,
+        };
+        let cursor = match &view {
+            Some(view) => self.cursor(&view.query(query))?,
+            None => self.cursor(query)?,
+        };
+        let columns = match &view {
+            Some(view) => view.columns().to_vec(),
+            None => cursor.columns().to_vec(),
+        };
+        Ok(CsvCursor {
+            cursor,
+            view,
+            columns,
+            delimiter: delimiter.to_owned(),
+            newline: newline.to_owned(),
+            batch: Vec::new().into_iter(),
+            next: CsvPiece::Header,
+            cell: String::new(),
+            rows: 0,
+        })
+    }
+
+    /// The next piece of the CSV of a cursor made by this table's [`Table::csv_cursor`]: the header and the first
+    /// records, then more records each time, about a block of them; `None` after the last. A piece is whole
+    /// records, and the pieces one after another are the text [`write_csv`] writes. A cursor that gave an error
+    /// gives no more rows: its text is never taken for whole.
+    pub fn next_csv(&self, cursor: &mut CsvCursor) -> Result<Option<Vec<u8>>> {
+        let mut piece = String::new();
+        while cursor.fill(self, &mut piece)? {
+            // The last rows may have filled the piece before exactly: what follows them is then nothing.
+            if !piece.is_empty() {
+                return Ok(Some(piece.into_bytes()));
+            }
+        }
+        Ok(None)
+    }
+}
+
 /// Writes the rows a query selects as CSV: a header of the columns' names, then a record for each row, a null as an
 /// empty field. Rows are written as they are read, a chunk at a time. `reveal`: each masked column (spec 7.6.8) is
 /// written as one column, as viewers show it ([`Table::masked_view`]), an unlocked one with its values or with what
 /// they show; `None`: the columns as the file stores them. Gives the number of rows.
 pub fn write_csv<W: Write>(table: &Table, query: &Query, delimiter: &str, newline: &str, reveal: Option<&RevealMasked>, out: &mut W) -> Result<u64> {
-    if delimiter.is_empty() {
-        return Err(invalid("The CSV delimiter is empty"));
+    let mut cursor = table.csv_cursor(query, delimiter, newline, reveal)?;
+    let mut block = String::new();
+    while cursor.fill(table, &mut block)? {
+        out.write_all(block.as_bytes())?;
+        block.clear();
     }
-    let view = match reveal {
-        Some(reveal) => table.masked_view(query.select.as_deref(), reveal)?,
-        None => None,
-    };
-    let mut cursor = match &view {
-        Some(view) => table.cursor(&view.query(query))?,
-        None => table.cursor(query)?,
-    };
-    let columns = match &view {
-        Some(view) => view.columns().to_vec(),
-        None => cursor.columns().to_vec(),
-    };
-    let mut line = String::new();
-    let mut cell = String::new();
-    for (at, column) in columns.iter().enumerate() {
-        if at > 0 {
-            line.push_str(delimiter);
-        }
-        field(&mut line, &column.name, delimiter);
-    }
-    line.push_str(newline);
-    let mut rows = 0;
-    while let Some(batch) = table.next_rows(&mut cursor)? {
-        rows += batch.len() as u64;
-        for row in batch {
-            let row = match &view {
-                Some(view) => view.row(row),
-                None => row,
-            };
-            for (at, (column, value)) in columns.iter().zip(&row).enumerate() {
-                if at > 0 {
-                    line.push_str(delimiter);
-                }
-                if *value != Value::Null {
-                    cell.clear();
-                    text(&mut cell, column, value);
-                    field(&mut line, &cell, delimiter);
-                }
-            }
-            line.push_str(newline);
-            if line.len() >= BLOCK {
-                out.write_all(line.as_bytes())?;
-                line.clear();
-            }
-        }
-    }
-    out.write_all(line.as_bytes())?;
-    Ok(rows)
+    Ok(cursor.rows)
 }

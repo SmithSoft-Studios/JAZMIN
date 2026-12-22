@@ -276,6 +276,7 @@ jobs:
             tail -3 out.txt
           done
           grep -q '^6. The owner reads 252 rows; renamed: 1' out.txt
+          grep -q '^8. CSV: a file of 252 rows made from ' out.txt
           ls "$RUNNER_TEMP/copies"
       # Linux and macOS: the copy of the C library is gone as soon as it is loaded. Windows keeps a loaded library's
       # file; a later program removes it once it is ten minutes old.

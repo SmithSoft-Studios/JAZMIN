@@ -1,3 +1,5 @@
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -92,6 +94,23 @@ public final class Write {
                 System.out.println("7. Shared with " + grant.label() + ": rows " + grant.rows() + ", key id " + grant.keyId().length() + " digits long");
             }
         }
+        // 8. CSV: the owner's rows as CSV text in a file, and a new file made from that text. Both are read and written
+        //    a piece at a time: neither is ever held whole.
+        Path csv = folder.resolve("people.csv");
+        Path fromCsv = folder.resolve("from-csv.jzm");
+        try (JazminReader owner = Jazmin.open(path, OpenOptions.key(ownerKey));
+                RowStream text = owner.exportCsv(new Query().select("id", "name", "country", "score"));
+                OutputStream out = Files.newOutputStream(csv)) {
+            text.transferTo(out);
+        }
+        List<ColumnSpec> csvColumns = Jazmin.csvColumns(csv);     // worked out from every record of the text
+        try (JazminWriter writer = Jazmin.create(fromCsv, new CreateOptions().columns(csvColumns)); InputStream in = Files.newInputStream(csv)) {
+            Written made = writer.csv(in).finish();
+            System.out.println("8. CSV: a file of " + made.tables().get(0).rowCount() + " rows made from " + Files.size(csv) + " bytes of text; id is "
+                    + csvColumns.get(0).type() + ", score " + csvColumns.get(3).type());
+        }
+        Files.delete(csv);
+        Files.delete(fromCsv);
         Files.delete(path);
         Files.delete(folder);
     }

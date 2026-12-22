@@ -304,7 +304,9 @@ class WriterTest {
             // Another writer of the same file is refused meanwhile.
             assertThrows(Exception.class, () -> Jazmin.append(path, new AppendOptions().key(key)).close());
             writer.rows(ArrowData.stream(PEOPLE, people(7, 2)));
-            writer.upsert(ArrowData.stream(PEOPLE, List.of(row("id", "1", "name", "Changed", "country", "ZA", "card", "x"), row("id", "20", "name", "New", "country", "BW", "card", "y"))));
+            // By the key column, from bytes and from a stream: a row that is there is replaced, and one that is not is added.
+            writer.upsert(ArrowData.stream(PEOPLE, List.of(row("id", "1", "name", "Changed", "country", "ZA", "card", "x"))));
+            writer.upsert(new ByteArrayInputStream(ArrowData.stream(PEOPLE, List.of(row("id", "20", "name", "New", "country", "BW", "card", "y")))));
             writer.file(FileSpec.path("new.txt"), "new".getBytes(StandardCharsets.UTF_8));
             Written done = writer.finish();
             Written.TableWritten table = done.tables().get(0);

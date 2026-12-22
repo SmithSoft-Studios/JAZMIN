@@ -25,7 +25,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use jazmin::{ArrowCursor, Error, Json, Reader, Table};
+use jazmin::{ArrowCursor, CsvCursor, Error, Json, Reader, Table};
 
 /// What a function gives: JAZMIN_OK, or the kind of error.
 pub type jazmin_status = i32;
@@ -61,10 +61,15 @@ pub struct jazmin_reader {
     tables: Mutex<HashMap<String, Arc<Table>>>,
 }
 
-/// The rows of a query, as an Arrow IPC stream.
+/// The rows of a query, as an Arrow IPC stream or as CSV text.
 pub struct jazmin_stream {
     table: Arc<Table>,
-    cursor: ArrowCursor,
+    rows: Rows,
+}
+
+enum Rows {
+    Arrow(ArrowCursor),
+    Csv(CsvCursor),
 }
 
 /// Keys, passwords and tokens for writing, each under a name: the JSON of a writing function gives the name, never
@@ -426,8 +431,8 @@ pub unsafe extern "C" fn jazmin_query(
             let give = place(out, std::ptr::null_mut())?;
             let table = open(reader)?.table(text_or_none("table", table)?)?;
             let query = request::query(text_or_none("query_json", query_json)?)?;
-            let cursor = table.arrow_cursor(&query)?;
-            give(Box::into_raw(Box::new(jazmin_stream { table, cursor })));
+            let rows = Rows::Arrow(table.arrow_cursor(&query)?);
+            give(Box::into_raw(Box::new(jazmin_stream { table, rows })));
             Ok(())
         })
     }
@@ -440,6 +445,9 @@ pub unsafe extern "C" fn jazmin_query(
 /// int is a 64-bit integer, float a double, datetime a timestamp in milliseconds (UTC), list a list and object a
 /// struct. A decimal is its text ("12.50"), and a json value its JSON text.
 ///
+/// The stream of jazmin_export_csv gives CSV text: the header and the first records, then more records each time,
+/// until len is 0. A piece is whole records, and never ends inside one.
+///
 /// A stream that gave an error gives only errors after it: it is not whole.
 #[no_mangle]
 pub unsafe extern "C" fn jazmin_stream_next(stream: *mut jazmin_stream, out: *mut jazmin_buffer, error: *mut *mut jazmin_error) -> jazmin_status {
@@ -447,10 +455,11 @@ pub unsafe extern "C" fn jazmin_stream_next(stream: *mut jazmin_stream, out: *mu
         call(error, || {
             let give = place(out, EMPTY)?;
             let stream = stream.as_mut().ok_or_else(|| invalid("stream is NULL"))?;
-            give(match stream.table.next_arrow(&mut stream.cursor)? {
-                Some(piece) => buffer(piece),
-                None => EMPTY,
-            });
+            let piece = match &mut stream.rows {
+                Rows::Arrow(cursor) => stream.table.next_arrow(cursor)?,
+                Rows::Csv(cursor) => stream.table.next_csv(cursor)?,
+            };
+            give(piece.map_or(EMPTY, buffer));
             Ok(())
         })
     }
@@ -462,6 +471,40 @@ pub unsafe extern "C" fn jazmin_stream_free(stream: *mut jazmin_stream) {
     if !stream.is_null() {
         // SAFETY: a stream the library gave, made by Box::into_raw, and not freed before.
         drop(unsafe { Box::from_raw(stream) });
+    }
+}
+
+/// The rows a query selects as CSV text (RFC 4180): read it with jazmin_stream_next, a piece at a time, so that a table
+/// of any size is never held. table may be NULL for the first; query_json is as for jazmin_query.
+///
+/// The first record is the header, the columns' names. A null is an empty field, and text that is empty is "". A field
+/// is in quotes when it is empty, has a quote, a line end or the delimiter, or begins or ends with white space. A
+/// datetime is ISO 8601 in UTC, binary is Base64, and a json, list or object value is its JSON text.
+///
+/// options_json: {"delimiter": ",", "newline": "\r\n", "masked": "merge", "reveal": true}, each optional, or NULL.
+/// delimiter is one character; newline is "\r\n", "\n" or "\r". A masked column is written as one column, as viewers
+/// show it: with its values when its lock is open (jazmin_unlock), else with what its mask shows. "reveal": false
+/// writes what the mask shows also when the lock is open, and a list of column names reveals those only. "masked":
+/// "raw" writes the columns as the file stores them, as jazmin_query gives them.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_export_csv(
+    reader: *const jazmin_reader,
+    table: *const c_char,
+    query_json: *const c_char,
+    options_json: *const c_char,
+    out: *mut *mut jazmin_stream,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, std::ptr::null_mut())?;
+            let table = open(reader)?.table(text_or_none("table", table)?)?;
+            let query = request::query(text_or_none("query_json", query_json)?)?;
+            let (delimiter, newline, reveal) = request::csv_out(text_or_none("options_json", options_json)?)?;
+            let rows = Rows::Csv(table.csv_cursor(&query, &delimiter, &newline, reveal.as_ref())?);
+            give(Box::into_raw(Box::new(jazmin_stream { table, rows })));
+            Ok(())
+        })
     }
 }
 
@@ -783,6 +826,43 @@ pub unsafe extern "C" fn jazmin_arrow_columns(data: *const u8, len: usize, out: 
     }
 }
 
+/// The columns of a table made for CSV text, as the JSON that jazmin_create takes for "columns": [{"name", "type",
+/// "nullable"}]. The text is data and len; or, when from_path is not NULL, that of the file on disk, which is read a
+/// block at a time (data is then NULL and len 0). All of the text is read: a column's type is that of every value in it.
+///
+/// The first record is the header, the names of the columns; a name left out is column1, column2 and so on, by its
+/// place. A column is an int, a float or a bool when every value in it is one (whole numbers among other numbers make
+/// a float; true and false in any case make a bool), and else a string. It is nullable when a record has no value in
+/// it: an unquoted empty field is null, and "" is the empty text. The text is UTF-8; a byte order mark is passed over.
+///
+/// options_json: {"delimiter": ",", "inferTypes": true}, each optional, or NULL. delimiter is one character. With
+/// "inferTypes": false every column is a string, which keeps a value such as 0042 as it is. The caller may change the
+/// columns before giving them: a decimal, a datetime, a description, an index.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_csv_columns(
+    data: *const u8,
+    len: usize,
+    from_path: *const c_char,
+    options_json: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let (delimiter, infer) = request::csv_in(text_or_none("options_json", options_json)?, true)?;
+            let columns = match text_or_none("from_path", from_path)? {
+                Some(_) if len > 0 => return Err(invalid("Give the CSV text (data and len) or from_path, not both")),
+                Some(from) => jazmin::csv_columns(std::fs::File::open(from)?, delimiter, infer)?,
+                None => jazmin::csv_columns(bytes_of("data", data, len)?, delimiter, infer)?,
+            };
+            let columns = Json::Array(columns.iter().map(describe::column).collect());
+            give(buffer(columns.to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
 /// Starts a new file at path. key and password may be NULL: give one of them to encrypt the file. secrets may be NULL.
 ///
 /// Nothing is at path until jazmin_writer_finish: the file is written beside it, under another name, and takes its
@@ -961,7 +1041,58 @@ pub unsafe extern "C" fn jazmin_writer_rows(
         call(error, || {
             let writer = writer.as_mut().ok_or_else(|| invalid("writer is NULL"))?;
             let (table, how) = (text_or_none("table", table)?, text("how", how)?);
-            let data = bytes_of("data", data, len)?;
+            let data = write::Piece::Arrow(bytes_of("data", data, len)?);
+            match &mut writer.to {
+                Target::New(file) => file.rows(table, how, data),
+                Target::Append(append) => append.rows(table, how, data),
+                Target::Update(update) => update.rows(table, how, data),
+            }
+        })
+    }
+}
+
+/// A piece of CSV text (RFC 4180, UTF-8) with rows for a table: what jazmin_writer_rows is for Arrow data, and table
+/// and how are as there. The text may be cut anywhere: a record, a quoted field or a character need not be whole in
+/// one call. The rows of the records that are whole are taken with each call, so text of any size is never held.
+///
+/// CSV has no mark for its end: after the last piece, a call with data NULL (and len 0) ends the text, and its last
+/// record need not end with a line end. Text that is not ended is refused by jazmin_writer_finish, by rows for another
+/// table of a new file, and by jazmin_writer_rows for the same rows. Another text may follow one that has ended. A
+/// piece of no bytes (len 0, data not NULL) is nothing; text that is ended with nothing in it has no header, and is
+/// refused as such.
+///
+/// The first record of each text is its header: it names the table's columns its fields are of, in any order, and a
+/// column it leaves out is null. An unquoted empty field is null, and "" is the empty text. A record may have fewer
+/// fields than the header, not more. A value is read as its column's type: an int, a float, true or false in any
+/// case, a decimal as its digits, a datetime as ISO 8601 with Z or an offset, binary as Base64, json as JSON text. A
+/// value that is not of its column's type is JAZMIN_VALIDATION, with its line and its column. List and object columns
+/// are not read from CSV.
+///
+/// options_json: {"delimiter": ","}, or NULL for a comma: one character, the same with every piece of a text.
+///
+/// After an error from the text the writer takes nothing more: free it. An error in the call itself (an option, how,
+/// a table that is not there) changes nothing, and the writer goes on.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_writer_csv(
+    writer: *mut jazmin_writer,
+    table: *const c_char,
+    how: *const c_char,
+    data: *const u8,
+    len: usize,
+    options_json: *const c_char,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let writer = writer.as_mut().ok_or_else(|| invalid("writer is NULL"))?;
+            let (table, how) = (text_or_none("table", table)?, text("how", how)?);
+            let (delimiter, _) = request::csv_in(text_or_none("options_json", options_json)?, false)?;
+            let data = match (data.is_null(), len) {
+                (true, 0) => None,
+                (true, _) => return Err(invalid("data is NULL, which ends the text: len is then 0")),
+                (false, _) => Some(bytes_of("data", data, len)?),
+            };
+            let data = write::Piece::Csv(data, delimiter);
             match &mut writer.to {
                 Target::New(file) => file.rows(table, how, data),
                 Target::Append(append) => append.rows(table, how, data),

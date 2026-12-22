@@ -7,6 +7,25 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### New
+- **CSV through C and Java** (TASKS H-75, point 7 of the [design note](docs/design/access-info-in-the-core.md); issue
+  #337). Neither needs an Arrow library for it. **C:** `jazmin_export_csv` gives the rows a query selects as CSV
+  text, read a piece at a time as an Arrow stream is; `jazmin_csv_columns` gives the columns that CSV text makes,
+  from memory or from a file on disk; `jazmin_writer_csv` gives a table rows from CSV text, in pieces cut anywhere,
+  in a new file, an append and an update (`"upsert"` too). **Java:** `reader.exportCsv`, `Jazmin.csvColumns`,
+  `writer.csv`, `writer.upsertCsv` and `CsvOptions`; and `writer.upsert(InputStream)`, which was missing (TASKS
+  H-76). The text and the rules are those of the other libraries (spec 10.2): both run the shared CSV vectors, each
+  text whole and again a few bytes at a time. The header names the table's columns, in any order. CSV has no mark
+  for its end, so the caller says it, and a file is not finished while a text is open; text with no header is
+  refused. The C interface version stays 1: functions are added and none changes. **In the Rust core,** CSV text
+  can be given a piece at a time (`CsvRows::pieces`) and a table's CSV asked for a piece at a time
+  (`Table::csv_cursor`, `Table::next_csv`). `write_csv` writes the text it wrote before, and Python's
+  `import_csv_file` and `to_csv` take the time and the memory they took (measured before and after: 477 to 561 ms
+  and 249 to 357 ms before, 484 to 578 ms and 233 to 335 ms after, within 0.2 MB). 500,000 rows as 29.0 MB of CSV
+  are made into a file in 469 to 520 ms through C and 497 to 524 ms through Java, and written as CSV again in 206
+  to 220 ms and 219 to 243 ms; the C process grows by 6.8 MB. New examples:
+  [csv.c](rust/jazmin-c/examples/csv.c), and a CSV step in [Write.java](java/examples/Write.java). The spec (10.2)
+  now also says how CSV is read when the columns are given, that text of no bytes has no header, and that text
+  given in pieces reads the same. No change to any file.
 - **Who a shared file is shared with, from the Rust core, Python, C and Java** (TASKS H-75,
   [design note](docs/design/access-info-in-the-core.md)). The JavaScript and .NET libraries have given a shared
   file's owner the list of its grants for a long time (`reader.access.grants`, `reader.Access.Grants`); the others
