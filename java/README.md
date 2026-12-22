@@ -22,7 +22,7 @@ Start Java with `--enable-native-access=ALL-UNNAMED` (Java warns without it; as 
 java --enable-native-access=ALL-UNNAMED -cp jazmin.jar examples/Quickstart.java ../spec/fixtures
 ```
 
-The jar has the C library for five systems inside, and nothing has to be installed or named:
+The jar (13.6 MB) has the C library for five systems inside, and nothing has to be installed or named:
 
 | System | Built for |
 |---|---|
