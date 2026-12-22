@@ -12,7 +12,8 @@ its releases are under "Python package" headings.
   x86-64) and Windows (x86-64). With it nothing but Java is needed: on first use the library for the system is
   copied to a new folder that only the user can use, loaded, and removed (about 40 ms, once). `jazmin.library`
   still names a library to use instead. A new workflow, "Java package", builds the jar and runs both examples from
-  it on each of the five systems. Not published: publishing to Maven Central is the owner's.
+  it on each of the five systems. The sources jar, the Javadoc jar and the project details that Maven Central asks
+  for are built and checked with it. Not published: publishing to Maven Central is the owner's.
 - **The Java library writes JAZMIN files** (TASKS L-1, issue #337; step 2 of
   [docs/design/java.md](docs/design/java.md)): `Jazmin.create`, `Jazmin.append` and `Jazmin.update` give a
   `JazminWriter` that takes rows as Arrow IPC data (bytes or an `InputStream`) and stored files;
