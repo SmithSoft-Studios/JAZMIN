@@ -157,7 +157,8 @@ systems (on Linux in an image with glibc 2.28, and it checks that no later one i
 `java/natives/` and runs `mvn package`, which puts them in the jar at `za/co/smithsoft/jazmin/native/<system>/`.
 It checks that the library inside is the one that is given out, without the function for the test certificates, and
 prints the SHA-256 of each. Then both examples run from the jar alone on each system, with Java 25, and with Java 22
-on Linux and Windows. To do the same by hand for one system, put its library in `java/natives/<system>/` (the
+on Linux and Windows. `mvn package` also builds the sources jar and the Javadoc jar that Maven Central asks for, and fails on a broken
+link or broken markup in a comment. To do the same by hand for one system, put its library in `java/natives/<system>/` (the
 folder is not in git) and run `mvn package -DskipTests`.
 
 ## Speed and memory

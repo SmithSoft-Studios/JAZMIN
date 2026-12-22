@@ -17,6 +17,22 @@
       <url>https://github.com/SmithSoft-Studios/JAZMIN/blob/main/LICENSE</url>
     </license>
   </licenses>
+  <developers>
+    <developer>
+      <name>Daniël Smith</name>
+      <organization>SmithSoft Studios</organization>
+      <organizationUrl>https://www.smithsoft.co.za/</organizationUrl>
+    </developer>
+  </developers>
+  <scm>
+    <connection>scm:git:https://github.com/SmithSoft-Studios/JAZMIN.git</connection>
+    <developerConnection>scm:git:https://github.com/SmithSoft-Studios/JAZMIN.git</developerConnection>
+    <url>https://github.com/SmithSoft-Studios/JAZMIN/tree/main/java</url>
+  </scm>
+  <issueManagement>
+    <system>GitHub</system>
+    <url>https://github.com/SmithSoft-Studios/JAZMIN/issues</url>
+  </issueManagement>
 
   <properties>
     <maven.compiler.release>22</maven.compiler.release>
@@ -91,6 +107,45 @@
             <arg>-Werror</arg>
           </compilerArgs>
         </configuration>
+      </plugin>
+      <!-- Maven Central asks for the sources and the Javadoc beside the jar. Built with every package, so that a
+           mistake in a comment fails here and not on the day of a release. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-source-plugin</artifactId>
+        <version>3.3.1</version>
+        <configuration>
+          <!-- The Java sources only: not the C library, which is in the jar itself. -->
+          <excludeResources>true</excludeResources>
+        </configuration>
+        <executions>
+          <execution>
+            <id>sources</id>
+            <goals>
+              <goal>jar-no-fork</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-javadoc-plugin</artifactId>
+        <version>3.11.2</version>
+        <configuration>
+          <quiet>true</quiet>
+          <!-- A broken link or broken markup in a comment fails the build. A comment that says what a method gives
+               in its first sentence, with no @return or @param of its own, is this library's style and is allowed. -->
+          <doclint>all,-missing</doclint>
+          <failOnWarnings>true</failOnWarnings>
+        </configuration>
+        <executions>
+          <execution>
+            <id>javadoc</id>
+            <goals>
+              <goal>jar</goal>
+            </goals>
+          </execution>
+        </executions>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>

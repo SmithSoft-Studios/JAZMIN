@@ -7,7 +7,8 @@ name: Java package
 #   Windows  x86-64
 # The C library inside is the one that is given out: built without the function for the test certificates.
 #
-# Nothing is published here. The jar is kept with the run ("jazmin-java-jar") for anyone who wants to try it.
+# Nothing is published here. The jar is kept with the run ("jazmin-java-jar") for anyone who wants to try it, with
+# the sources jar, the Javadoc jar and the POM that Maven Central asks for beside it.
 # Publishing to Maven Central is a release, and is the owner's (docs/design/java.md, decision 6).
 #
 # The tests of the Java library itself run in ci.yml, against a C library built on the spot.
@@ -109,7 +110,12 @@ jobs:
           find natives -type f | sort
           mvn -B package -DskipTests
           mkdir -p "$RUNNER_TEMP/jar"
-          cp target/jazmin-*.jar "$RUNNER_TEMP/jar/jazmin.jar"
+          version=$(basename target/jazmin-*-sources.jar -sources.jar)
+          version=${version#jazmin-}
+          cp "target/jazmin-$version.jar" "$RUNNER_TEMP/jar/jazmin.jar"
+          cp "target/jazmin-$version-sources.jar" "$RUNNER_TEMP/jar/jazmin-sources.jar"
+          cp "target/jazmin-$version-javadoc.jar" "$RUNNER_TEMP/jar/jazmin-javadoc.jar"
+          cp pom.xml "$RUNNER_TEMP/jar/jazmin.pom"
       - name: What is inside
         run: |
           cd "$RUNNER_TEMP/jar"
@@ -125,11 +131,19 @@ jobs:
           unzip -p jazmin.jar META-INF/MANIFEST.MF | grep -q '^Automatic-Module-Name: za.co.smithsoft.jazmin'
           # Nothing of the tests is in it.
           ! unzip -l jazmin.jar | grep -q -i 'test\|arrow\|junit'
-          ls -l jazmin.jar
+          # What Maven Central asks for beside the jar: the sources (Java files only, no C library) and the Javadoc,
+          # and in the POM a name, a description, a URL, a licence, a developer and where the source is.
+          test "$(unzip -l jazmin-sources.jar | grep -c '\.java$')" -ge 40
+          ! unzip -l jazmin-sources.jar | grep -q 'jazmin_c\.'
+          unzip -l jazmin-javadoc.jar | grep -q 'za/co/smithsoft/jazmin/JazminWriter.html'
+          for element in '<name>' '<description>' '<url>' '<license>' '<developer>' '<connection>' '<developerConnection>'; do
+            grep -q "$element" jazmin.pom
+          done
+          ls -l
       - uses: actions/upload-artifact@v4
         with:
           name: jazmin-java-jar
-          path: ${{ runner.temp }}/jar/jazmin.jar
+          path: ${{ runner.temp }}/jar/
           if-no-files-found: error
 
   # The jar and Java, and nothing else: no Rust, no C library named, no Maven.
