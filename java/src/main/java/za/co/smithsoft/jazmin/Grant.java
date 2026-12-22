@@ -7,17 +7,21 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * What one access key opens in a shared file. A grant opens every row and every column until it is told otherwise.
+ * What one access key opens in a shared file. A grant says which rows and which columns its key opens: one that
+ * does not is refused, so that no key is given the whole file by leaving a call out. Stored files are opened only
+ * when the grant says so.
  *
  * <pre>{@code
  * Grant.key(bobsKey).rows("ZA").columns("*").label("Bob");          // "*" is the group of the columns in no group
- * Grant.key(carolsKey).expires(Instant.parse("2027-01-01T00:00:00Z")).unlockToken(token);   // an online key
+ * Grant.key(carolsKey).allRows().allColumns().expires(Instant.parse("2027-01-01T00:00:00Z")).unlockToken(token);   // an online key
  * }</pre>
  */
 public final class Grant {
     private final String key;
     private List<String> rows;
     private List<String> columns;
+    private boolean allRows;
+    private boolean allColumns;
     private List<String> files;
     private boolean allFiles;
     private String label;
@@ -37,15 +41,31 @@ public final class Grant {
         return new Grant(accessKey);
     }
 
-    /** The partitions whose rows the key opens. Every one, when not said. */
+    /** The partitions whose rows the key opens, by name. */
     public Grant rows(String... partitions) {
         this.rows = List.of(partitions);
+        this.allRows = false;
         return this;
     }
 
-    /** The column groups the key opens. Every one, when not said. */
+    /** The key opens the rows of every partition the file has when it is written. */
+    public Grant allRows() {
+        this.rows = null;
+        this.allRows = true;
+        return this;
+    }
+
+    /** The column groups the key opens, by name: "*" is the group of the columns that are in no group. */
     public Grant columns(String... groups) {
         this.columns = List.of(groups);
+        this.allColumns = false;
+        return this;
+    }
+
+    /** The key opens every column group. */
+    public Grant allColumns() {
+        this.columns = null;
+        this.allColumns = true;
         return this;
     }
 
@@ -117,8 +137,17 @@ public final class Grant {
     Map<String, Object> members(SecretSet secrets) {
         Map<String, Object> members = new LinkedHashMap<>();
         members.put("key", secrets.name(key));
-        members.put("rows", rows == null ? "*" : rows);
-        members.put("columns", columns == null ? "*" : columns);
+        // Least privilege: what a key opens is said, never assumed.
+        if (rows == null && !allRows) {
+            throw new JazminValidationException("A grant" + (label == null ? "" : " (" + label + ")")
+                    + " does not say which rows its key opens: call rows(...) with the partitions, or allRows()");
+        }
+        if (columns == null && !allColumns) {
+            throw new JazminValidationException("A grant" + (label == null ? "" : " (" + label + ")")
+                    + " does not say which columns its key opens: call columns(...) with the column groups, or allColumns()");
+        }
+        members.put("rows", allRows ? "*" : rows);
+        members.put("columns", allColumns ? "*" : columns);
         if (allFiles) {
             members.put("files", "*");
         } else if (files != null) {
@@ -160,7 +189,7 @@ public final class Grant {
     /** Says what the grant opens, and never its key or its token. */
     @Override
     public String toString() {
-        return "Grant[label=" + label + ", rows=" + (rows == null ? "*" : rows) + ", columns=" + (columns == null ? "*" : columns) + ", expires=" + expires
+        return "Grant[label=" + label + ", rows=" + (allRows ? "all" : rows) + ", columns=" + (allColumns ? "all" : columns) + ", expires=" + expires
                 + ", online=" + (unlockToken != null) + "]";
     }
 }

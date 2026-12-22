@@ -12,7 +12,7 @@ import java.util.Map;
  * <pre>{@code
  * new UpdateOptions().key(ownerKey)
  *         .table("people", new TableChange().delete(Filter.json("{\"left\": true}")))
- *         .grant(Grant.key(newKey).rows("ZA"))
+ *         .grant(Grant.key(newKey).rows("ZA").allColumns())
  *         .revoke(oldKey);
  * }</pre>
  */

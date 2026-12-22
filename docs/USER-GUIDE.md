@@ -6908,7 +6908,7 @@ String ownerKey = Jazmin.newKey();
 String bobsKey = Jazmin.newAccessKey(ownerKey);
 CreateOptions options = new CreateOptions()
         .columns(ColumnSpec.of("id", "int").nullable(false), ColumnSpec.of("name", "string"), ColumnSpec.of("country", "string"))
-        .key(ownerKey).partitionBy("country").grant(Grant.key(bobsKey).rows("ZA").label("Bob"));   // shared (section 15)
+        .key(ownerKey).partitionBy("country").grant(Grant.key(bobsKey).rows("ZA").allColumns().label("Bob"));   // shared (section 15)
 try (JazminWriter writer = Jazmin.create(Path.of("people.jzm"), options)) {
     writer.rows(arrowStream);                    // an InputStream or bytes, all at once or a piece at a time
     Written done = writer.finish();              // nothing is at the path until here
@@ -6925,6 +6925,8 @@ try (JazminWriter writer = Jazmin.update(path, new UpdateOptions().key(ownerKey)
 - `Jazmin.create` writes a new file, `Jazmin.append` adds to one without writing it again, and `Jazmin.update`
   writes one again with changes (sections 17 and 16 say what each does). A writer closed without `finish()` is given
   up, and the file is as it was.
+- A `Grant` says which rows and which columns its key opens (`rows(...)` or `allRows()`, `columns(...)` or
+  `allColumns()`): one that does not is refused, so no key gets the whole file by a call left out.
 - Options are Java classes: `ColumnSpec`, `TableSpec`, `Grant`, `LockSpec`, `Mask`, `ShapeSpec`, `FileSpec`,
   `TableChange`. Keys, passwords and tokens are given to them as text; none is put in JSON or in a message.
 - `writer.file(FileSpec.path("docs/a.pdf").lock("board"), bytes)` stores a file (section 19).

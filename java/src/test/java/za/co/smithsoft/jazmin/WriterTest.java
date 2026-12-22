@@ -197,7 +197,7 @@ class WriterTest {
         // Locks and masks are for a file shared with access keys: its owner key then opens it whole.
         String owner = Jazmin.newKey();
         String holder = Jazmin.newAccessKey(owner);
-        CreateOptions options = new CreateOptions().columns(columns).key(owner).grant(Grant.key(holder).allFiles())
+        CreateOptions options = new CreateOptions().columns(columns).key(owner).grant(Grant.key(holder).allRows().allColumns().allFiles())
                 .lock(LockSpec.id("cards").password("open sesame").iterations(1000))
                 .lock(LockSpec.id("board").unlockToken(token).keyService("https://keys.example.com"))
                 .packageSettings(Map.of("entry", "index.html", "title", "People"))
@@ -248,6 +248,32 @@ class WriterTest {
             reader.unlock("cards", "open sesame", null);
             assertTrue(reader.maskedColumns().get(0).lock().unlocked());
         }
+    }
+
+    @Test
+    void aGrantSaysWhatItOpens() {
+        // Least privilege: a grant that does not say which rows, or which columns, is refused before anything is written.
+        Path path = folder.resolve("grants.jzm");
+        String owner = Jazmin.newKey();
+        String key = Jazmin.newAccessKey(owner);
+        for (Grant grant : List.of(Grant.key(key), Grant.key(key).rows("ZA"), Grant.key(key).columns("*"), Grant.key(key).allFiles().label("Bob"),
+                Grant.key(key).allRows(), Grant.key(key).allColumns())) {
+            JazminValidationException refused = assertThrows(JazminValidationException.class,
+                    () -> Jazmin.create(path, new CreateOptions().columns(specs(PEOPLE)).key(owner).partitionBy("country").grant(grant)));
+            assertTrue(refused.getMessage().contains("does not say which"), refused.getMessage());
+            assertFalse(refused.getMessage().contains(key), refused.getMessage());
+            assertThrows(JazminValidationException.class, () -> Jazmin.append(path, new AppendOptions().key(owner).grant(grant)));
+            assertThrows(JazminValidationException.class, () -> Jazmin.update(path, new UpdateOptions().key(owner).grant(grant)));
+        }
+        assertFalse(Files.exists(path));
+        assertTrue(assertThrows(JazminValidationException.class, () -> Grant.key(key).label("Bob").allRows().members(new SecretSet())).getMessage()
+                .startsWith("A grant (Bob) does not say which columns"));
+        assertEquals("{\"key\":\"secret 1\",\"rows\":\"*\",\"columns\":\"*\"}", Json.write(Grant.key(key).allRows().allColumns().members(new SecretSet())));
+        assertEquals("{\"key\":\"secret 1\",\"rows\":[\"ZA\"],\"columns\":[\"pay\"]}",
+                Json.write(Grant.key(key).allRows().allColumns().rows("ZA").columns("pay").members(new SecretSet())));
+        assertEquals("{\"key\":\"secret 1\",\"rows\":\"*\",\"columns\":\"*\"}",
+                Json.write(Grant.key(key).rows("ZA").columns("pay").allRows().allColumns().members(new SecretSet())));
+        assertEquals("Grant[label=null, rows=all, columns=[pay], expires=null, online=false]", Grant.key(key).allRows().columns("pay").toString());
     }
 
     @Test
@@ -328,7 +354,7 @@ class WriterTest {
         List<Object> notes = columnsJson("[{\"name\": \"id\", \"type\": \"int\"}, {\"name\": \"text\", \"type\": \"string\"}]");
         Path path = folder.resolve("update.jzm");
         String holder = Jazmin.newAccessKey(key);
-        CreateOptions create = new CreateOptions().key(key).grant(Grant.key(holder))
+        CreateOptions create = new CreateOptions().key(key).grant(Grant.key(holder).allRows().allColumns())
                 .tables(TableSpec.of("people", specs(PEOPLE)), TableSpec.of("old", specs(notes)), TableSpec.of("notes", specs(notes)))
                 .lock(LockSpec.id("cards").password("first")).lock(LockSpec.id("gone").password("x"))
                 .shape(ShapeSpec.of("Ids", "{\"$rows\": \"id\"}").table("people")).shape(ShapeSpec.of("Names", "{\"$rows\": \"name\"}").table("people"));
@@ -398,7 +424,7 @@ class WriterTest {
         Path path = folder.resolve("shared.jzm");
         CreateOptions create = new CreateOptions().columns(specs(PEOPLE)).key(owner).partitionBy("country").columnGroup("pay", "card").regroup(true)
                 .grant(Grant.key(bob).rows("ZA").columns("*").label("Bob").editColumns("name").editAdd(false).editDelete(false))
-                .grant(Grant.key(carol).label("Carol").expires(Instant.parse("2099-01-01T00:00:00Z")).unlockToken(token).allFiles())
+                .grant(Grant.key(carol).allRows().allColumns().label("Carol").expires(Instant.parse("2099-01-01T00:00:00Z")).unlockToken(token).allFiles())
                 .packageSettings(Map.of("edit", Map.of("key", List.of("id"), "columns", List.of("name", "country"), "add", true, "delete", true)));
         try (JazminWriter writer = Jazmin.create(path, create)) {
             writer.rows(ArrowData.stream(PEOPLE, people(1, 6))).finish();
@@ -429,11 +455,11 @@ class WriterTest {
         assertThrows(JazminException.class, () -> Jazmin.applyChanges(path, new byte[0], new ApplyOptions().key(owner)));
         // The owner revokes bob and grants a new key by an update; carol is given a new grant by an append.
         String dave = Jazmin.newAccessKey(owner);
-        try (JazminWriter writer = Jazmin.update(path, new UpdateOptions().key(owner).revoke(bob).grant(Grant.key(dave).rows("NA")))) {
+        try (JazminWriter writer = Jazmin.update(path, new UpdateOptions().key(owner).revoke(bob).grant(Grant.key(dave).rows("NA").allColumns()))) {
             writer.finish();
         }
         String erin = Jazmin.newAccessKey(owner);
-        try (JazminWriter writer = Jazmin.append(path, new AppendOptions().key(owner).grant(Grant.key(erin).rows("ZA").label("Erin")))) {
+        try (JazminWriter writer = Jazmin.append(path, new AppendOptions().key(owner).grant(Grant.key(erin).rows("ZA").allColumns().label("Erin")))) {
             writer.finish();
         }
         try (JazminReader reader = Jazmin.open(path, OpenOptions.key(erin).withoutAccessState())) {
@@ -441,7 +467,7 @@ class WriterTest {
         }
         // An append cannot narrow a grant: the key could still read what is added. The message names the key by its id only.
         JazminValidationException narrower = assertThrows(JazminValidationException.class, () -> {
-            try (JazminWriter writer = Jazmin.append(path, new AppendOptions().key(owner).grant(Grant.key(carol).rows("ZA")))) {
+            try (JazminWriter writer = Jazmin.append(path, new AppendOptions().key(owner).grant(Grant.key(carol).rows("ZA").allColumns()))) {
                 writer.finish();
             }
         });
@@ -554,7 +580,7 @@ class WriterTest {
     void noSecretIsInTheOptionsJsonOrInAMessage() throws IOException {
         List<String> secrets = List.of("owner-key-7731", "pass-word-7732", "grant-key-7733", "unlock-token-7734", "lock-password-7735", "lock-token-7736",
                 "revoked-key-7737");
-        Grant grant = Grant.key(secrets.get(2)).unlockToken(secrets.get(3)).label("Bob");
+        Grant grant = Grant.key(secrets.get(2)).allRows().allColumns().unlockToken(secrets.get(3)).label("Bob");
         LockSpec lock = LockSpec.id("board").password(secrets.get(4)).unlockToken(secrets.get(5));
         CreateOptions create = new CreateOptions().columns(specs(PEOPLE)).key(secrets.get(0)).password(secrets.get(1)).grant(grant).lock(lock);
         AppendOptions append = new AppendOptions().key(secrets.get(0)).password(secrets.get(1)).grant(grant);

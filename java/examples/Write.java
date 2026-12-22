@@ -41,10 +41,10 @@ public final class Write {
 
         try (JazminReader from = Jazmin.open(source)) {
             // 1. A new file, shared with access keys: the columns of the file that is read, partitioned by country.
-            //    Bob's key opens the rows of ZA, and the document lets keys send back changes to the name.
+            //    Bob's key opens the rows of ZA, with every column, and the document lets keys send back changes to the name.
             List<ColumnSpec> columns = from.describe().tables().get(0).columns().stream().map(ColumnSpec::from).toList();
             CreateOptions options = new CreateOptions().columns(columns).key(ownerKey).metadata(Map.of("title", "People"))
-                    .partitionBy("country").regroup(true).grant(Grant.key(bobsKey).rows("ZA").label("Bob"))
+                    .partitionBy("country").regroup(true).grant(Grant.key(bobsKey).rows("ZA").allColumns().label("Bob"))
                     .packageSettings(Map.of("edit", Map.of("key", List.of("id"), "columns", List.of("name"), "add", false, "delete", false)));
             try (JazminWriter writer = Jazmin.create(path, options);
                     RowStream rows = from.query(new Query().filter("{\"country\": {\"in\": [\"ZA\", \"NA\"]}}"))) {

@@ -40,11 +40,16 @@ class WriteConformanceTest {
 
     static Grant grant(Map<String, Object> given) {
         Grant grant = Grant.key((String) given.get("key"));
+        // A case's grant that names no rows, or no columns, opens them all (spec 7.6): the library has that said.
         if (given.get("rows") instanceof List<?>) {
             grant.rows(Json.texts(given.get("rows")).toArray(new String[0]));
+        } else {
+            grant.allRows();
         }
         if (given.get("columns") instanceof List<?>) {
             grant.columns(Json.texts(given.get("columns")).toArray(new String[0]));
+        } else {
+            grant.allColumns();
         }
         if (given.get("files") instanceof List<?>) {
             grant.files(Json.texts(given.get("files")).toArray(new String[0]));

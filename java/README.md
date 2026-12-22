@@ -92,6 +92,10 @@ try (JazminWriter writer = Jazmin.update(path, changes)) {
 | `Jazmin.newKey()`, `newAccessKey(ownerKey)`, `newUnlockToken()`, `newFileUnlockToken()` | New secrets |
 | `Jazmin.arrowColumns(arrowBytes)` | The columns of a table made for Arrow data, from the start of its stream |
 
+A `Grant` must say what its key opens: `rows(...)` or `allRows()`, and `columns(...)` or `allColumns()`. One that
+does not is refused with `JazminValidationException` before anything is written, so that no key is given the whole
+file because a call was left out. Stored files are opened only with `files(...)` or `allFiles()`.
+
 Every option is a method of a Java class; no caller writes JSON for options. Keys, passwords and tokens are given to
 the options as text, and the library hands each to the C library apart from the options' JSON: none is ever in it,
 in a message or in a `toString()`. A writer is for one thread at a time. While an append or an update is open the

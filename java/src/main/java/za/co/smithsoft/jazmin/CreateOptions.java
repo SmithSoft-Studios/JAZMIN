@@ -11,7 +11,7 @@ import java.util.Map;
  *
  * <pre>{@code
  * new CreateOptions().columns(ColumnSpec.of("id", "int"), ColumnSpec.of("name", "string"));
- * new CreateOptions().columns(columns).key(ownerKey).partitionBy("country").grant(Grant.key(bobsKey).rows("ZA"));
+ * new CreateOptions().columns(columns).key(ownerKey).partitionBy("country").grant(Grant.key(bobsKey).rows("ZA").allColumns());
  * }</pre>
  */
 public final class CreateOptions extends WriteOptions<CreateOptions> {
