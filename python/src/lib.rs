@@ -921,6 +921,79 @@ impl Reader {
         locks.iter().map(|l| lock_dict(py, l)).collect()
     }
 
+    /// How this table is shared with access keys, as the key that opened the file is told: `None` for a file that is
+    /// not shared. Else a dict with `is_owner`, `partition_by`, `column_groups`, `visible_partitions` and
+    /// `visible_column_groups`. With an access key also `key_id` (its id, as the owner's grants list it),
+    /// `online`, `expires` (a `datetime` or `None`), `edit` (its limit on what it sends back: a dict of
+    /// `columns`, `add` and `delete`, those it has, or `None`) and `edit_lost`. With the owner key also
+    /// `grants`, a list of dicts with `key_id`, `rows`, `columns` and `files` (each `'*'` or a list of names;
+    /// `files` is `None` when the grant names none), `label`, `mode` (`'offline'` or `'online'`), `expires`,
+    /// `edit`, `edit_lost` and `edit_unreadable`; and `group_columns`, the columns of each column group. A grant
+    /// is named by its key's id (see `access_key_id`): no key is ever given.
+    #[getter]
+    fn access<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let (_file, table) = self.open_table()?;
+        let Some(info) = py.detach(|| table.access()).map_err(raise)? else { return Ok(None) };
+        let python = Convert::new(py)?;
+        let granted = |granted: &Granted| -> PyResult<Bound<'py, PyAny>> {
+            match granted {
+                Granted::All => Ok(PyString::new(py, "*").into_any()),
+                Granted::Named(names) => Ok(PyList::new(py, names)?.into_any()),
+            }
+        };
+        let limit = |limit: &Option<EditLimit>| -> PyResult<Option<Bound<'py, PyDict>>> {
+            let Some(limit) = limit else { return Ok(None) };
+            let out = PyDict::new(py);
+            if let Some(columns) = &limit.columns {
+                out.set_item("columns", columns)?;
+            }
+            if let Some(add) = limit.add {
+                out.set_item("add", add)?;
+            }
+            if let Some(delete) = limit.delete {
+                out.set_item("delete", delete)?;
+            }
+            Ok(Some(out))
+        };
+        let out = PyDict::new(py);
+        out.set_item("is_owner", info.is_owner)?;
+        out.set_item("partition_by", info.partition_by.as_deref())?;
+        out.set_item("column_groups", &info.column_groups)?;
+        out.set_item("visible_partitions", &info.visible_partitions)?;
+        out.set_item("visible_column_groups", &info.visible_column_groups)?;
+        if let Some(key) = &info.key {
+            out.set_item("key_id", &key.key_id)?;
+            out.set_item("online", key.online)?;
+            out.set_item("expires", moment_or_none(py, &python, key.expires)?)?;
+            out.set_item("edit", limit(&key.edit)?)?;
+            out.set_item("edit_lost", key.edit_lost)?;
+        }
+        if let Some(owner) = &info.owner {
+            let grants = PyList::empty(py);
+            for grant in &owner.grants {
+                let one = PyDict::new(py);
+                one.set_item("key_id", &grant.key_id)?;
+                one.set_item("rows", granted(&grant.rows)?)?;
+                one.set_item("columns", granted(&grant.columns)?)?;
+                one.set_item("label", grant.label.as_deref())?;
+                one.set_item("mode", if grant.online { "online" } else { "offline" })?;
+                one.set_item("expires", moment_or_none(py, &python, grant.expires)?)?;
+                one.set_item("files", grant.files.as_ref().map(&granted).transpose()?)?;
+                one.set_item("edit", limit(&grant.edit)?)?;
+                one.set_item("edit_lost", grant.edit_lost)?;
+                one.set_item("edit_unreadable", grant.edit_unreadable)?;
+                grants.append(one)?;
+            }
+            out.set_item("grants", grants)?;
+            let groups = PyDict::new(py);
+            for (group, columns) in &owner.group_columns {
+                groups.set_item(group, columns)?;
+            }
+            out.set_item("group_columns", groups)?;
+        }
+        Ok(Some(out))
+    }
+
     /// This table's masked columns that the key was granted, in the order of the table's columns: a list of
     /// dicts with `column`, `type`, `group` (the column group it is kept in), `lock` (a dict as in `locks`),
     /// `shown` (the column with what its values show, or `None`), `unmasked` (the column with its values in the

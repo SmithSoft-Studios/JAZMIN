@@ -99,6 +99,29 @@ pub fn describe(file: &jazmin_reader, what: &str) -> Result<Json, Error> {
             }
             Json::Array(all)
         }
+        "access" => {
+            // What is the same for every table once (who the key is, or the grants), then what each table has.
+            const OF_A_TABLE: [&str; 4] = ["partitionBy", "columnGroups", "visibleColumnGroups", "groupColumns"];
+            let mut of_file: Vec<(String, Json)> = Vec::new();
+            let mut tables = Vec::new();
+            for name in reader.tables() {
+                let Some(info) = file.table(Some(name))?.access()? else {
+                    return Ok(Json::Null);
+                };
+                let Some(Json::Object(members)) = Json::parse(&info.json()) else {
+                    return Err(Error::Format("The access details are not an object".into()));
+                };
+                let (of_table, rest): (Vec<_>, Vec<_>) = members.into_iter().partition(|(member, _)| OF_A_TABLE.contains(&member.as_str()));
+                if tables.is_empty() {
+                    of_file = rest;
+                }
+                tables.push(Json::Object(
+                    std::iter::once(("table".to_owned(), Json::String(name.to_owned()))).chain(of_table).collect(),
+                ));
+            }
+            of_file.push(("tables".to_owned(), Json::Array(tables)));
+            Json::Object(of_file)
+        }
         "package" => reader.package()?.unwrap_or(Json::Null),
         "shapes" => {
             let shapes = reader.shapes()?.iter().map(|s| {
@@ -114,7 +137,7 @@ pub fn describe(file: &jazmin_reader, what: &str) -> Result<Json, Error> {
         }
         _ => {
             return Err(invalid(format!(
-                "what is '{what}', and not one of file, files, locks, masked, package and shapes"
+                "what is '{what}', and not one of access, file, files, locks, masked, package and shapes"
             )))
         }
     })

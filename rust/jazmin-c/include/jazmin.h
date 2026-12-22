@@ -196,6 +196,14 @@ void jazmin_reader_free(struct jazmin_reader *reader);
 
  "package": the settings for viewers, an object, or null.
 
+ "access": how the file is shared with access keys, or null for a file that is not. {"isOwner",
+ "visiblePartitions", "tables": [{"table", "partitionBy", "columnGroups", "visibleColumnGroups"}]}; with an access
+ key also "keyId" (the key's id, 16 hexadecimal digits), "online", "expires", "edit" (its limit on what it sends
+ back: {"columns", "add", "delete"}, those it has) and "editLost"; with the owner key also "grants": [{"keyId",
+ "rows", "columns", "label", "mode" ("offline" or "online"), "expires", "files", "edit", "editLost",
+ "editUnreadable"}], where "rows", "columns" and "files" are "*" or a list of names, and for each table
+ "groupColumns": {group: [column names]}. A grant is named by its key's id: no key is ever given.
+
  "shapes": the saved export shapes, [{"name", "description", "default", "table", "shape"}].
 
  A member that has nothing to say is left out. Programs must allow members they do not know.

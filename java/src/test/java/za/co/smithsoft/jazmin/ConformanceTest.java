@@ -559,6 +559,85 @@ class ConformanceTest {
                     }
                     return Map.of("masked", masked);
                 }
+                case "access": {
+                    // Built from the records, so that they are what the suite checks.
+                    FileAccess info = reader.access();
+                    if (info == null) {
+                        return java.util.Collections.singletonMap("access", null);
+                    }
+                    assertEquals(Json.parse(info.json()), Json.parse(reader.describeJson("access")));
+                    TableAccess of = info.table(table(reader, name).name());
+                    java.time.format.DateTimeFormatter time = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(java.time.ZoneOffset.UTC);
+                    java.util.function.Function<EditLimit, Object> limit = (edit) -> {
+                        Map<String, Object> out = new LinkedHashMap<>();
+                        if (edit.columns() != null) {
+                            out.put("columns", new ArrayList<Object>(edit.columns()));
+                        }
+                        if (edit.add() != null) {
+                            out.put("add", edit.add());
+                        }
+                        if (edit.delete() != null) {
+                            out.put("delete", edit.delete());
+                        }
+                        return out;
+                    };
+                    Map<String, Object> access = new LinkedHashMap<>();
+                    access.put("isOwner", info.isOwner());
+                    access.put("partitionBy", of.partitionBy());
+                    access.put("columnGroups", new ArrayList<Object>(of.columnGroups()));
+                    access.put("visiblePartitions", new ArrayList<Object>(info.visiblePartitions().stream().sorted().toList()));
+                    access.put("visibleColumnGroups", new ArrayList<Object>(of.visibleColumnGroups()));
+                    if (!info.isOwner()) {
+                        access.put("keyId", info.keyId());
+                        access.put("online", info.online());
+                        if (info.expires() != null) {
+                            access.put("expires", time.format(info.expires()));
+                        }
+                        if (info.edit() != null) {
+                            access.put("edit", limit.apply(info.edit()));
+                        }
+                        if (info.editLost()) {
+                            access.put("editLost", true);
+                        }
+                        assertTrue(info.grants().isEmpty() && of.groupColumns().isEmpty());
+                    } else {
+                        List<Object> grants = new ArrayList<>();
+                        for (AccessGrant g : info.grants()) {
+                            Map<String, Object> grant = new LinkedHashMap<>();
+                            grant.put("keyId", g.keyId());
+                            grant.put("rows", g.rows() == null ? "*" : new ArrayList<Object>(g.rows()));
+                            grant.put("columns", g.columns() == null ? "*" : new ArrayList<Object>(g.columns()));
+                            if (g.label() != null) {
+                                grant.put("label", g.label());
+                            }
+                            grant.put("mode", g.online() ? "online" : "offline");
+                            if (g.expires() != null) {
+                                grant.put("expires", time.format(g.expires()));
+                            }
+                            if (g.allFiles()) {
+                                grant.put("files", "*");
+                            } else if (!g.files().isEmpty()) {
+                                grant.put("files", new ArrayList<Object>(g.files()));
+                            }
+                            if (g.edit() != null) {
+                                grant.put("edit", limit.apply(g.edit()));
+                            }
+                            if (g.editLost()) {
+                                grant.put("editLost", true);
+                            }
+                            if (g.editUnreadable()) {
+                                grant.put("editUnreadable", true);
+                            }
+                            grants.add(grant);
+                        }
+                        access.put("grants", grants);
+                        Map<String, Object> groups = new LinkedHashMap<>();
+                        of.groupColumns().forEach((group, columns) -> groups.put(group, new ArrayList<Object>(columns)));
+                        access.put("groupColumns", groups);
+                        assertTrue(info.keyId() == null && info.edit() == null && !info.editLost() && !info.online());
+                    }
+                    return Map.of("access", access);
+                }
                 case "locks": {
                     List<Object> raw = Json.list(Json.parse(reader.describeJson("locks")));
                     List<Lock> typed = reader.locks();
