@@ -261,7 +261,7 @@ jazmin_writer_file(writer, "{\"path\": \"contract.pdf\", \"lock\": \"contract\"}
 CI builds the library on Linux, Windows and macOS, and on each:
 
 - [tests/conformance.py](tests/conformance.py) runs every reading level of the
-  [conformance suite](../../spec/conformance/README.md) through the built library (714 cases), and its `write` level
+  [conformance suite](../../spec/conformance/README.md) through the built library (733 cases), and its `write` level
   (15 cases): pyarrow reads the rows, and makes those to write, which are given in pieces cut at every byte in some
   cases. On Linux the JavaScript and .NET libraries then read the files it wrote (CI job "Core writes, JavaScript and
   .NET read").

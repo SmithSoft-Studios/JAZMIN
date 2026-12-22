@@ -2,8 +2,9 @@
 
 Reads, writes and updates [JAZMIN](https://jazmin.smithsoft.co.za/) files: a compact, indexed, optionally encrypted
 file format for tables of data. The libraries for JavaScript and TypeScript (npm:
-[`@smithsoft-studios/jazmin`](https://www.npmjs.com/package/@smithsoft-studios/jazmin)) and .NET (NuGet:
-[`Jazmin`](https://www.nuget.org/packages/Jazmin)) read and write the same files.
+[`@smithsoft-studios/jazmin`](https://www.npmjs.com/package/@smithsoft-studios/jazmin)), .NET (NuGet:
+[`Jazmin`](https://www.nuget.org/packages/Jazmin)) and Java (Maven Central:
+[`za.co.smithsoft:jazmin`](https://central.sonatype.com/artifact/za.co.smithsoft/jazmin)) read and write the same files.
 
 ```python
 import jazmin
