@@ -250,6 +250,11 @@ jazmin_writer_file(writer, "{\"path\": \"contract.pdf\", \"lock\": \"contract\"}
   time. One that is refused is not stored, and the writer goes on.
 - **Rows that come with their partitions mixed:** give `"regroup": true`, or each change of partition starts a chunk.
 - `package` (the document's settings) and `shapes` (saved export shapes) are as `jazmin_describe` gives them.
+- `jazmin_describe(reader, "access", ...)` says how a file is shared with access keys, or `null` for a file that is
+  not. With the owner key it lists every grant by its key's id (16 hexadecimal digits), never by its key, with its
+  rows, column groups, label, kind, expiry, file groups and limit: a program can check a grant or a revocation it
+  has made. With an access key it says what that key is. What is the same for every table is given once, and each
+  table's partition column and column groups under `tables`. The header has every member.
 
 ## How it is tested
 

@@ -624,6 +624,7 @@ group('shared', 'online', 'An online key (spec 7.7): Carol\'s key opens its slot
     add(`${writer}-count`, ['7.6.6', '7.7'], [file], { op: 'count', filter: { country: 'ZA' } }, { open });
     add(`${writer}-find`, ['7.6.6', '7.7', '9.2'], [file], ids({ score: { gte: 50 }, country: 'NA' }), { open });
     add(`${writer}-select-a-hidden-column`, ['7.6.6', '7.7'], [file], { op: 'rows', select: ['id', 'balance'], limit: 2 }, { open });
+    add(`${writer}-access`, ['7.6.5', '7.7'], [file], { op: 'access' }, { open });
     add(`${writer}-the-token-of-another-file`, ['7.7'], [file], { op: 'open' }, { open: { key: CAROL, unlockToken: TOKEN(other) } });
     add(`${writer}-a-mistyped-token`, ['7.7'], [file], { op: 'open' }, { open: { key: CAROL, unlockToken: mistyped(tokens[file].carol) } });
     add(`${writer}-a-token-that-is-not-one`, ['7.7'], [file], { op: 'open' }, { open: { key: CAROL, unlockToken: 'jzu1-AAAA' } });
