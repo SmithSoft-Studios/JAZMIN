@@ -1,0 +1,66 @@
+# Who a shared file is shared with: the same answer from every library
+
+Status: **proposed, 2026-12-22. Waiting for the owner's decision on the five points at the end.** Nothing here changes
+what is written in a file, and no spec text changes. It is written down first because it is about who reads what.
+
+## What is there today
+
+A file shared with access keys (spec 7.6) keeps, for its owner only, a list of its grants: the owner directory. Two
+libraries already give that list to a program that opened the file with the owner key:
+
+| Library | Call | What the owner gets for each grant | What a key holder gets |
+|---|---|---|---|
+| JavaScript | `reader.access.grants` | `keyId`, `rows`, `columns`, `label`, `mode` (offline or online), `expires`, `files`, `edit` | its own `keyId`, `online`, `expires`, `edit` |
+| .NET | `reader.Access.Grants` | the same, as `JazminGrantInfo` | the same |
+| Rust core, Python, C, Java | none | | |
+
+The access key itself is never in the answer: a grant is named by its key's id, which is what `access_key_id` gives
+for a key and what a change file names its sender by. Someone who holds the list cannot open anything with it.
+
+So the gap is not a new feature. It is one that two libraries have and four do not: a program in Python, C or Java
+cannot ask a file "who can open this, what do they see, and until when", and cannot check a grant or a revocation it
+has just made.
+
+## What is proposed
+
+1. **The core gives the same answer.** `Reader::access()` gives `None` for a file that is not shared, and otherwise
+   what JavaScript gives: `is_owner`, `partition_by`, the column groups; for the owner the grants as in the table
+   above and the columns of each group; for a key holder its own key id, whether it is online, its expiry and its
+   limit. Never a key, a secret or anything a key can be made from.
+2. **Python, C and Java pass it on.** Python: `reader.access` (a dict, or `None`). C: `jazmin_describe(reader,
+   "access", ...)`, one more name for a call that is there; the JSON is `null` for a file that is not shared. Java:
+   `reader.access()`, a record, or empty.
+3. **The conformance suite proves it.** The expected results of the level `shared` get an `access` member for each
+   way a file is opened (owner key, access key), written from the JavaScript library, and every library is checked
+   against it. A difference between JavaScript and .NET that this finds is recorded in TASKS and fixed or decided.
+
+## What it costs
+
+- For the owner the list is read from the owner directory, which a reader with the owner key reads already when it
+  needs it. A key id is a hash of each grant's key: the core works it out once for a reader, when the list is first
+  asked for, as JavaScript and .NET do. It will be measured on a file with many grants (1,000 and 10,000) and the
+  figures put in the pull request.
+- No new section, no new flag: files written by every release stay as they are, and every reader reads them.
+
+## What is not proposed
+
+- No call that gives the access keys back. `access_key_of`, which the core has for a key service, stays as it is.
+- No list for a key holder of the other keys.
+- No change to what an expired grant is: it is listed as JavaScript lists it, with its `expires`.
+
+## Decisions for the owner
+
+1. **The same shape as JavaScript and .NET, by key id, never by key.** Recommended: it is what two libraries
+   give today, and a list with no keys in it can be logged and shown.
+2. **The suite checks it for both kinds of key.** Recommended: without it the four new answers are only as right
+   as their own tests.
+3. **One pull request for the core, Python, C and Java, merged by the owner.** It reads the owner directory, so it
+   is in the part of the code the owner merges.
+4. **Then: changing a file's key (rotation) through C and Java, as its own pull request, merged by the owner.** The
+   core does it for Python today; this passes it on. Second, because the list is what lets a test show that a
+   rotation did what it says.
+5. **A grant that does not say its rows or columns (TASKS H-74).** In Java such a grant is refused. For JavaScript,
+   .NET and Python, recommended: in the next minor releases add the words for "all rows" and "all columns" in each
+   language's style, say in the guide that they are the way to open everything, and warn once when a grant says
+   neither; refuse it in the next major version. The spec's rule (7.6: a grant that names none opens all) stays, so
+   no file changes.
