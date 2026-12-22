@@ -275,8 +275,11 @@ final class Json {
     }
 
     private static void write(StringBuilder out, Object value) {
-        if (value == null || value instanceof Boolean || value instanceof Long || value instanceof Integer || value instanceof BigInteger) {
+        if (value == null || value instanceof Boolean || value instanceof Long || value instanceof Integer || value instanceof BigInteger || value instanceof Short
+                || value instanceof Byte) {
             out.append(value);
+        } else if (value instanceof BigDecimal decimal) {
+            out.append(decimal.toPlainString());
         } else if (value instanceof Double || value instanceof Float) {
             double number = ((Number) value).doubleValue();
             if (Double.isNaN(number) || Double.isInfinite(number)) {

@@ -282,6 +282,37 @@ public final class JazminReader implements AutoCloseable {
         });
     }
 
+    /**
+     * A change file: what the holder of this reader's key wants changed in the file, for its owner to apply with
+     * {@link Jazmin#applyChanges}. For a file shared with access keys, opened with the sender's access key, and for a
+     * file with no key. The file's document must let rows change.
+     */
+    public byte[] writeChanges(Changes changes) throws IOException {
+        return writeChanges(changes, null);
+    }
+
+    /**
+     * As {@link #writeChanges(Changes)}, for a file with a key or a password: {@code openedWith} has the one the
+     * file was opened with, which the change file is sealed with.
+     */
+    public byte[] writeChanges(Changes changes, OpenOptions openedWith) throws IOException {
+        java.util.Objects.requireNonNull(changes, "changes");
+        String json = changes.json();
+        return call((arena, reader, error) -> {
+            MemorySegment key = Native.secret(arena, openedWith == null ? null : openedWith.key);
+            MemorySegment password = Native.secret(arena, openedWith == null ? null : openedWith.password);
+            MemorySegment out = Native.bufferPlace(arena);
+            int status;
+            try {
+                status = (int) Native.WRITE_CHANGES.invokeExact(reader, Native.text(arena, json), key, password, out, error);
+            } finally {
+                Native.wipe(key, password);
+            }
+            Native.check(status, error);
+            return Native.taken(out);
+        });
+    }
+
     public boolean isClosed() {
         return handle.isFreed();
     }

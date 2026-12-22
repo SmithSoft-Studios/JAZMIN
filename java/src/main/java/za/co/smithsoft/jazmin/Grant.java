@@ -1,0 +1,166 @@
+package za.co.smithsoft.jazmin;
+
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * What one access key opens in a shared file. A grant opens every row and every column until it is told otherwise.
+ *
+ * <pre>{@code
+ * Grant.key(bobsKey).rows("ZA").columns("*").label("Bob");          // "*" is the group of the columns in no group
+ * Grant.key(carolsKey).expires(Instant.parse("2027-01-01T00:00:00Z")).unlockToken(token);   // an online key
+ * }</pre>
+ */
+public final class Grant {
+    private final String key;
+    private List<String> rows;
+    private List<String> columns;
+    private List<String> files;
+    private boolean allFiles;
+    private String label;
+    private Instant expires;
+    private String unlockToken;
+    private List<String> editColumns;
+    private Boolean editAdd;
+    private Boolean editDelete;
+    private boolean edit;
+
+    private Grant(String key) {
+        this.key = Objects.requireNonNull(key, "key");
+    }
+
+    /** A grant for this access key ("jza1-..."). */
+    public static Grant key(String accessKey) {
+        return new Grant(accessKey);
+    }
+
+    /** The partitions whose rows the key opens. Every one, when not said. */
+    public Grant rows(String... partitions) {
+        this.rows = List.of(partitions);
+        return this;
+    }
+
+    /** The column groups the key opens. Every one, when not said. */
+    public Grant columns(String... groups) {
+        this.columns = List.of(groups);
+        return this;
+    }
+
+    /** The file groups whose stored files the key opens. */
+    public Grant files(String... groups) {
+        this.files = List.of(groups);
+        this.allFiles = false;
+        return this;
+    }
+
+    /** The key opens every stored file. */
+    public Grant allFiles() {
+        this.files = null;
+        this.allFiles = true;
+        return this;
+    }
+
+    /** A name for the key's holder, kept in the file. */
+    public Grant label(String label) {
+        this.label = label;
+        return this;
+    }
+
+    /** When the key stops opening the file. */
+    public Grant expires(Instant at) {
+        this.expires = at;
+        return this;
+    }
+
+    /** Makes the key an online key: it opens the file only with this unlock token ("jzu1-..."). */
+    public Grant unlockToken(String unlockToken) {
+        this.unlockToken = unlockToken;
+        return this;
+    }
+
+    /** Of the columns the document lets keys change, those this key may change. */
+    public Grant editColumns(String... columns) {
+        this.editColumns = List.of(columns);
+        this.edit = true;
+        return this;
+    }
+
+    /**
+     * No limit of this key's own on what it may send back: what the document allows. In an append or an update this
+     * takes away a limit the key had; a grant that says nothing of limits leaves it.
+     */
+    public Grant noEditLimit() {
+        this.editColumns = null;
+        this.editAdd = null;
+        this.editDelete = null;
+        this.edit = true;
+        return this;
+    }
+
+    /** Whether this key may add rows, where the document lets keys add them. */
+    public Grant editAdd(boolean allowed) {
+        this.editAdd = allowed;
+        this.edit = true;
+        return this;
+    }
+
+    /** Whether this key may delete rows, where the document lets keys delete them. */
+    public Grant editDelete(boolean allowed) {
+        this.editDelete = allowed;
+        this.edit = true;
+        return this;
+    }
+
+    Map<String, Object> members(SecretSet secrets) {
+        Map<String, Object> members = new LinkedHashMap<>();
+        members.put("key", secrets.name(key));
+        members.put("rows", rows == null ? "*" : rows);
+        members.put("columns", columns == null ? "*" : columns);
+        if (allFiles) {
+            members.put("files", "*");
+        } else if (files != null) {
+            members.put("files", files);
+        }
+        if (label != null) {
+            members.put("label", label);
+        }
+        if (expires != null) {
+            members.put("expires", expires.toEpochMilli());
+        }
+        if (unlockToken != null) {
+            members.put("unlockToken", secrets.name(unlockToken));
+        }
+        if (edit) {
+            Map<String, Object> limit = new LinkedHashMap<>();
+            if (editColumns != null) {
+                limit.put("columns", editColumns);
+            }
+            if (editAdd != null) {
+                limit.put("add", editAdd);
+            }
+            if (editDelete != null) {
+                limit.put("delete", editDelete);
+            }
+            members.put("edit", limit);
+        }
+        return members;
+    }
+
+    static List<Object> all(List<Grant> grants, SecretSet secrets) {
+        List<Object> out = new java.util.ArrayList<>();
+        for (Grant grant : grants) {
+            out.add(grant.members(secrets));
+        }
+        return out;
+    }
+
+    /** Says what the grant opens, and never its key or its token. */
+    @Override
+    public String toString() {
+        return "Grant[label=" + label + ", rows=" + (rows == null ? "*" : rows) + ", columns=" + (columns == null ? "*" : columns) + ", expires=" + expires
+                + ", online=" + (unlockToken != null) + "]";
+    }
+}
