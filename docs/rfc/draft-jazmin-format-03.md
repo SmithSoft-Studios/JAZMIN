@@ -2199,7 +2199,19 @@ Reading, in full:
   `true` or `false` in any case. Integers among other numbers make the
   column `float`; any other mix, and a column with no value at all, is
   `string`. A column is nullable when a record has no value in it.
-- CSV with no header record is an error.
+- CSV with no header record is an error: text of no bytes, and text that is
+  a byte order mark and nothing else, have none.
+- When the caller gives the columns (those of a table that is there, say),
+  no type is inferred. Each header field names one of the columns, in any
+  order, and a header name that is none of them is an error. A column the
+  header leaves out is null in every row. Each value is read as its
+  column's type from the text forms of 10.1: a `bool` in any case, and a
+  `float` also from `NaN`, `Infinity` and `-Infinity`. `list` and
+  `object` columns are not read from CSV.
+- Text may be given whole or a piece at a time, cut at any byte (inside a
+  character, a quoted field or a CRLF): it reads the same. Text given in
+  pieces has ended only when its giver says so, as CSV has no mark for its
+  end; until then its last record is not taken for whole.
 
 Writing: a field is quoted when it is empty, when it holds a quote, CR, LF
 or the delimiter, and when it begins or ends with white space (so that a

@@ -103,7 +103,8 @@ and those rows written as CSV again (`written`, which says what each value was r
 `limit`, `offset` and `reverse` choose, and the CSV text they make. Every implementation that reads or writes CSV
 must give the same columns, rows and text and refuse the same entries. The JavaScript library writes the file
 (`node js/scripts/make-csv-vectors.mjs`) and its tests fail when it no longer answers so; the .NET library, the Rust
-core and the Python package each run it.
+core, the Python package, the C interface (`rust/jazmin-c/tests/conformance.py`) and the Java library (`CsvTest`)
+each run it. Through C and Java each text is read twice: given whole, and given 1, 2, 3 or 7 bytes at a time.
 
 **The check of an export shape.** [shape-check.json](shape-check.json) is apart from the cases: it needs no file.
 It gives two tables' columns and 72 export shapes (spec 10.4) as JSON text, each read from the table named in

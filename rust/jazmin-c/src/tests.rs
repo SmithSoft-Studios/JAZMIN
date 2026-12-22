@@ -2837,6 +2837,8 @@ fn a_file_is_written_from_csv_text_however_it_is_cut_and_gives_that_text_back() 
     ok(rows(writer, None, &arrow));
     ok(csv(writer, None, c"insert", Some(b"id,name\n8,Hal\n"), None));
     ok(csv(writer, None, c"insert", None, None));
+    // A piece of no bytes begins no text: there is none to end before the file is finished.
+    ok(csv(writer, None, c"insert", Some(b""), None));
     finish(writer).unwrap();
     unsafe { jazmin_writer_free(writer) };
     assert_eq!(

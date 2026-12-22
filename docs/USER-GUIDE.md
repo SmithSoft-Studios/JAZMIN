@@ -1836,8 +1836,11 @@ information through size changes (see RFC §13). For such cases, use
 | Stream to file | `exportFile(reader, 'json' \| 'csv' \| 'xml', path, options)` | `JsonFormat.Write`, `CsvFormat.Write`, `XmlFormat.Write` |
 | Nested JSON / XML (section 21) | `toJSON(reader, { shape })`, `toXML(reader, { shape })`, `exportFile(..., { shape })` | `JazminShape.Parse(json).ToJson(reader)`, `.ToXml(reader)`, `.WriteJson(reader, stream)` |
 
-Python: `reader.to_csv()`, `jazmin.from_csv` and `jazmin.import_csv_file` (section 27.11), with the same rules
-and the same text: the four implementations run one set of CSV vectors (`spec/conformance/csv.json`).
+Python: `reader.to_csv()`, `jazmin.from_csv` and `jazmin.import_csv_file` (section 27.11). C:
+`jazmin_export_csv`, `jazmin_csv_columns` and `jazmin_writer_csv` (section 28). Java: `reader.exportCsv()`,
+`Jazmin.csvColumns` and `writer.csv` (section 29). All have the same rules and write the same text: one set of
+CSV vectors (`spec/conformance/csv.json`) is run by the JavaScript and .NET libraries, the Rust core, the Python
+package, the C interface and the Java library.
 
 Conversion rules worth knowing:
 
@@ -6867,8 +6870,8 @@ For C, and for languages that can call a C library, the repository has a C heade
 columns, links and publisher signatures. It also writes new files: with no key, a key or a password, or shared with
 access keys, with masked columns, stored files, locks, document settings and saved shapes; it appends to files and
 updates them; and it makes and applies change files (its README shows how). `jazmin_describe(reader, "access", ...)`
-says how a shared file is shared: for the owner the list of grants, by key id. It is not published yet: you build the
-library from the repository, as its README says.
+says how a shared file is shared: for the owner the list of grants, by key id. It reads and writes CSV text, a piece
+at a time (below). It is not published yet: you build the library from the repository, as its README says.
 
 ```c
 jazmin_query(reader, NULL, "{\"filter\": {\"country\": \"ZA\"}, \"limit\": 10}", &stream, &error);
@@ -6882,12 +6885,34 @@ while (jazmin_stream_next(stream, &piece, &error) == JAZMIN_OK && piece.len > 0)
 - Queries, options and descriptions are JSON text. The filters are those of section 8.
 - A key, a password or an unlock token has a parameter of its own. Never put one in the JSON.
 
+**CSV**, for a program with no Arrow library, and for CSV files of any size (the rules are those of section 11):
+
+```c
+/* Out: a table's rows as CSV text, read as an Arrow stream is. Each piece is whole records. */
+jazmin_export_csv(reader, NULL, "{\"filter\": {\"country\": \"ZA\"}}", "{\"delimiter\": \";\"}", &stream, &error);
+
+/* In: the columns the text makes (JSON, yours to change), a new file with them, then the text, cut anywhere. */
+jazmin_csv_columns(NULL, 0, "rows.csv", NULL, &columns, &error);
+/* ... jazmin_create with {"columns": ...}, and for each piece of the text: */
+jazmin_writer_csv(writer, NULL, "insert", piece, length, NULL, &error);
+jazmin_writer_csv(writer, NULL, "insert", NULL, 0, NULL, &error);        /* the text has ended */
+```
+
+- The header names the table's columns, in any order. A column it leaves out is null, and a name the table does not
+  have is refused. Each value is read as its column's type.
+- CSV has no mark for its end, so the caller says it: a call with `data` NULL. A file is not finished while a text
+  is open, and text with no header is refused.
+- `"upsert"` in place of `"insert"` upserts by the key columns, in an append and an update.
+- A masked column is one column, as viewers show it. `"reveal": false` (or a list of columns) keeps what the mask
+  shows when the lock is open, and `"masked": "raw"` gives the columns as the file stores them.
+
 ## 29. Java: reading and writing
 
 The repository has a Java library, [java/](../java/README.md), that reads and writes JAZMIN files by calling the C
 library of section 28. It needs Java 22 or later and no other library. It reads what the C interface reads: rows,
 filters, export shapes, stored files, locks, masked columns, links and publisher signatures. It writes what the C
-interface writes: new files, appends, updates and change files (below). It is on Maven Central as
+interface writes: new files, appends, updates and change files (below). After 0.1.0 it also reads and writes CSV text
+(below). It is on Maven Central as
 `za.co.smithsoft:jazmin` (since 0.1.0; Gradle: `implementation("za.co.smithsoft:jazmin:0.1.0")`):
 
 ```xml
@@ -6967,5 +6992,33 @@ try (JazminWriter writer = Jazmin.update(path, new UpdateOptions().key(ownerKey)
   checked; for an access key what it is. It is null for a file that is not shared.
 - `reader.writeChanges(new Changes().update(Map.of("id", 7, "status", "closed")))` makes a change file with a key,
   and `Jazmin.applyChanges(path, changeFile, new ApplyOptions().key(ownerKey))` applies it for the owner (section 27.10 describes change files).
+
+**CSV** (not in 0.1.0: it comes with the next release). Text out and in, by the rules of section 11, a piece at a
+time, so a file of any size is never held:
+
+```java
+try (RowStream csv = reader.exportCsv(new Query().filter("{\"country\": \"ZA\"}").select("id", "name"));
+        OutputStream out = Files.newOutputStream(Path.of("za.csv"))) {
+    csv.transferTo(out);
+}
+List<ColumnSpec> columns = Jazmin.csvColumns(Path.of("rows.csv"));           // worked out from every record
+try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions().columns(columns));
+        InputStream text = Files.newInputStream(Path.of("rows.csv"))) {
+    writer.csv(text).finish();
+}
+```
+
+- `exportCsv(query, new CsvOptions().delimiter(';').newline("\n"))` for another delimiter or line end. A masked
+  column is one column, as viewers show it: with its values once its lock is open, else with what its mask shows.
+  `revealMasked(false)` (or the names of the columns to reveal) keeps what the mask shows, and `maskedAsStored()`
+  gives the columns as the file stores them.
+- `Jazmin.csvColumns(bytes or path, new CsvOptions().inferTypes(false))` makes every column a string, which keeps
+  codes such as `0042`. Change the columns before you give them to `CreateOptions`: a decimal, a datetime, an index.
+- `writer.csv` takes bytes or a stream, each one whole text. Its header names the table's columns, in any order; a
+  column it leaves out is null, and each value is read as its column's type. `writer.upsertCsv(table, text,
+  options)` upserts by the key columns, in an append and an update. Text that is refused (no header, a record with
+  more fields than the header, a value that is not of its column's type) is a `JazminValidationException`, and
+  the writer then takes nothing more.
+- `writer.upsert(InputStream)` is there too now: rows to upsert in the first table, from an Arrow stream.
 
 A runnable tour of writing is [java/examples/Write.java](../java/examples/Write.java).

@@ -89,6 +89,7 @@ try (JazminReader reader = Jazmin.open(Path.of("people.jzm"), OpenOptions.key("j
 | `count([table,] filter)` | The number of rows a filter selects |
 | `query(Query)` | The rows as an Arrow IPC stream (`RowStream`, an `InputStream`), read a piece at a time, so a large table does not have to fit in memory |
 | `getRow([table,] row)` | One row by its number, as a small Arrow stream |
+| `exportCsv([Query[, CsvOptions]])` | The rows as CSV text (`RowStream`), read a piece at a time: see "CSV" below. After 0.1.0 |
 | `export(shape[, ExportOptions])`, `exportSaved(name[, …])` | Rows as JSON or XML text in an export shape, given or saved in the file |
 | `files()`, `readFile(path[, start, end])` | The stored files, and the bytes of one, or of a part of one |
 | `locks()`, `unlock(lock, password, unlockToken)` | The locks, and opening one |
@@ -135,6 +136,7 @@ try (JazminWriter writer = Jazmin.update(path, changes)) {
 | `reader.writeChanges(Changes)`, `Jazmin.applyChanges(path, changeFile, ApplyOptions)` | A change file made by the holder of a key, and applied by the file's owner: `Applied` has the rows changed, the changes held and those refused |
 | `Jazmin.newKey()`, `newAccessKey(ownerKey)`, `newUnlockToken()`, `newFileUnlockToken()` | New secrets |
 | `Jazmin.arrowColumns(arrowBytes)` | The columns of a table made for Arrow data, from the start of its stream |
+| `Jazmin.csvColumns(bytes or path[, CsvOptions])`, `JazminWriter.csv`, `upsertCsv` | The columns of a table made for CSV text, and rows from CSV text: see "CSV" below. After 0.1.0 |
 
 A `Grant` must say what its key opens: `rows(...)` or `allRows()`, and `columns(...)` or `allColumns()`. One that
 does not is refused with `JazminValidationException` before anything is written, so that no key is given the whole
@@ -148,6 +150,37 @@ file's lock (`people.jzm.lock`) is held, and another writer of the same file is 
 A runnable tour is [examples/Write.java](examples/Write.java). It needs no Arrow library: its rows come from a file
 that is read. To make Arrow data from values of your own, see
 [ArrowData.java](src/test/java/za/co/smithsoft/jazmin/ArrowData.java) in the tests, which uses Apache Arrow.
+
+## CSV
+
+Not in 0.1.0: it comes with the next release. Rows out as CSV text and in from it, as every JAZMIN library reads and
+writes it (user guide, section 11), a piece at a time, so that a file of any size is never held. No Arrow library is
+needed.
+
+```java
+try (RowStream csv = reader.exportCsv(new Query().filter("{\"country\": \"ZA\"}").select("id", "name"));
+        OutputStream out = Files.newOutputStream(Path.of("za.csv"))) {
+    csv.transferTo(out);
+}
+List<ColumnSpec> columns = Jazmin.csvColumns(Path.of("rows.csv"));          // worked out from every record
+try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions().columns(columns));
+        InputStream text = Files.newInputStream(Path.of("rows.csv"))) {
+    writer.csv(text).finish();
+}
+```
+
+| Call | What it does |
+|---|---|
+| `reader.exportCsv()`, `exportCsv(Query)`, `exportCsv(Query, CsvOptions)` | The rows a query selects as CSV text: the header, then a record for each row. A null is an empty field and the empty text is `""` |
+| `Jazmin.csvColumns(bytes)`, `csvColumns(path)`, each also with `CsvOptions` | The columns CSV text makes: an int, a float or a bool when every value is one, else a string. A file on disk is read a block at a time |
+| `writer.csv(bytes or InputStream)`, `csv(table, bytes or InputStream, CsvOptions)` | Rows for a table from one whole CSV text. Its header names the table's columns, in any order; a column it leaves out is null, and each value is read as its column's type |
+| `writer.upsertCsv(table, bytes or InputStream, CsvOptions)` | The same, upserted by the key columns, in an append and an update |
+| `CsvOptions.delimiter(char)`, `inferTypes(boolean)`, `newline(String)` | Another delimiter (in and out); every column a string, which keeps a value such as `0042` (for `csvColumns`); the line end written (`"\r\n"` when not given, `"\n"` or `"\r"`) |
+| `CsvOptions.revealMasked(false or names)`, `maskedAsStored()` | A masked column is one column in the text, as viewers show it: with its values once its lock is open, else with what its mask shows. These keep what the mask shows, or give the columns as the file stores them |
+
+Text that is refused (no header, a record with more fields than the header, a header name the table does not have, a
+value that is not of its column's type) is a `JazminValidationException`; the writer then takes nothing more, and a
+new file is not left behind. List and object columns are not read from CSV.
 
 ## Closing, threads and errors
 
@@ -196,6 +229,18 @@ Writing: 1,000,000 rows of three columns (an int, a string, a float) from an Arr
 | Java 25, `writer.rows(InputStream)` ([bench/WriteStream.java](bench/WriteStream.java)) | 385 to 524 ms | 148 to 166 MB, of which 119 to 130 MB before the first write (the Java machine) |
 | Python, `jazmin.write` of a pyarrow reader of the same stream | 492 to 543 ms | 64.5 to 64.9 MB (53.2 to 53.9 MB before the write) |
 
+CSV: 500,000 rows of six columns as 29.0 MB of CSV text, made into a file of 4.3 MB (`Jazmin.csvColumns(path)`, then
+`writer.csv(InputStream)`) and written as CSV again (`reader.exportCsv()` to a file); the same place, three
+processes of 5 runs each ([bench/Csv.java](bench/Csv.java), [rust/bench/c-csv.c](../rust/bench/c-csv.c)).
+
+| | From CSV | To CSV | Most memory of the process |
+|---|---|---|---|
+| C, 64 KiB at a time | 469 to 520 ms | 206 to 220 ms | 6.7 to 6.8 MB more than at its start |
+| Java 25 | 497 to 524 ms | 219 to 243 ms | 160.7 to 163.4 MB, of which 122.3 to 124.9 MB before the first run (the Java machine) |
+| Python, `import_csv_file` and `to_csv` to a file | 484 to 578 ms | 233 to 335 ms | 13.6 to 13.8 MB from CSV and 14.6 to 14.7 MB to CSV (10.0 to 10.2 MB before the first run) |
+
+All three give the same CSV text, and files of the same size.
+
 ## Tests
 
 ```bash
@@ -207,6 +252,7 @@ The tests run the conformance suite's reading levels (`plain`, `query`, `encrypt
 through the library, with each file opened by its path and from memory in turn, and Apache Arrow reading the rows.
 They also run its writing levels (`write`, `sequences`): each case is written with the option classes and Arrow
 data from Apache Arrow, changed step by step, and read back. With `JAZMIN_WRITTEN` set to a folder the files are
-kept in its folder `java/`, where CI has the JavaScript and .NET libraries read them.
+kept in its folder `java/`, where CI has the JavaScript and .NET libraries read them. `CsvTest` runs the shared
+CSV vectors ([csv.json](../spec/conformance/csv.json)), each text whole and again a few bytes at a time.
 The feature `test-roots` adds the one function the suite's test certificates need; a library built without it runs
 everything except `ConformanceTest`.

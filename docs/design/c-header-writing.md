@@ -4,7 +4,9 @@ Status: **approved by the owner on 2026-12-21** (pull request #482). **Built so 
 included (`jazmin_generate`, the secrets, `jazmin_arrow_columns`, `jazmin_create`, `jazmin_writer_rows`,
 `jazmin_writer_file`, `jazmin_writer_finish`, `jazmin_writer_free`), appends (`jazmin_append`), updates
 (`jazmin_update`) and change files (`jazmin_write_changes`, `jazmin_apply_changes`): everything this note planned.
-Java is next, with a short design of its own; see "Steps" below. Step 2 of [c-header.md](c-header.md) (issue #337, TASKS
+Java is next, with a short design of its own; see "Steps" below. Added later, by its own decision
+([access-info-in-the-core.md](access-info-in-the-core.md), point 7): CSV text in and out, with `jazmin_csv_columns`,
+`jazmin_writer_csv` and `jazmin_export_csv`. Step 2 of [c-header.md](c-header.md) (issue #337, TASKS
 L-1). No change to the file format. Reading is built: [rust/jazmin-c](../../rust/jazmin-c/README.md). Everything that
 note decided holds here too: rows as an Arrow IPC stream in bytes, the rest as JSON text, no secret in the JSON, the
 `unsafe` code only in `rust/jazmin-c`, and nothing published yet.

@@ -104,8 +104,8 @@ viewer.
   counted, exported as JSON and read as an Arrow stream; an encrypted file with stored files; who published a file
   (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
 - **Java (writing):** [`java/examples/Write.java`](../java/examples/Write.java): a shared file written from the rows
-  of another, appended to, updated, changed by a change file that a key sends and the owner applies, and asked who it is shared with (USER-GUIDE
-  29). CI runs it on Linux, Windows and macOS.
+  of another, appended to, updated, changed by a change file that a key sends and the owner applies, and asked who it is shared with; its last
+  step writes the owner's rows as CSV text and makes a new file from that text (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
 - **Python (writing):** the last step of the same quickstart writes a file of rows and reads it back
   (`jazmin.Writer`, `jazmin.write`).
 - **Python (an online key with no token):** step 27 of the same quickstart: `file_id` and `key_id` of
@@ -148,6 +148,8 @@ viewer.
   with the changes its options give (rows deleted or set, tables renamed, and so on), or as it is.
 - **C (change files):** [`rust/jazmin-c/examples/changes.c`](../rust/jazmin-c/examples/changes.c): a change file made
   with a key, of rows to update, add and delete, and applied by the file's owner.
+- **C (CSV):** [`rust/jazmin-c/examples/csv.c`](../rust/jazmin-c/examples/csv.c): a JAZMIN file from a CSV file, and
+  a file's rows as CSV, both a piece at a time. CI runs it on Linux, Windows and macOS.
 - **The browser reader in .NET (Blazor):** [`dotnet/samples/Jazmin.Blazor`](../dotnet/samples/Jazmin.Blazor).
 - **A key service with 2FA:** [`dotnet/samples/Jazmin.KeyService`](../dotnet/samples/Jazmin.KeyService).
 - **The command-line tool:** USER-GUIDE section 25.
