@@ -933,7 +933,9 @@ impl Reader {
     #[getter]
     fn access<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         let (_file, table) = self.open_table()?;
-        let Some(info) = py.detach(|| table.access()).map_err(raise)? else { return Ok(None) };
+        let Some(info) = py.detach(|| table.access()).map_err(raise)? else {
+            return Ok(None);
+        };
         let python = Convert::new(py)?;
         let granted = |granted: &Granted| -> PyResult<Bound<'py, PyAny>> {
             match granted {
