@@ -200,6 +200,23 @@ class CsvTest {
             assertEquals("name|id\r\nDee|4\r\n", text(reader.exportCsv(new Query().select("name", "id").filter("{\"id\": 4}"), new CsvOptions().delimiter('|'))));
         }
 
+        // Text of many pieces, as bytes and as a stream: what the file gives back is the text it was made from.
+        StringBuilder many = new StringBuilder("id,note\r\n");
+        for (int id = 0; id < 9000; id++) {
+            many.append(id).append(id % 3 == 0 ? ",\"said \"\"" + id + "\"\", then\r\nleft\"\r\n" : ",note " + id + " Zo\u00eb\r\n");
+        }
+        byte[] large = utf8(many.toString());
+        assertTrue(large.length > 3 * 64 * 1024, large.length + " bytes");
+        for (boolean stream : new boolean[] {false, true}) {
+            Path big = folder.resolve("big-" + stream + ".jzm");
+            try (JazminWriter writer = Jazmin.create(big, new CreateOptions().columns(Jazmin.csvColumns(large)))) {
+                assertEquals(9000, (stream ? writer.csv(new ByteArrayInputStream(large)) : writer.csv(large)).finish().tables().get(0).rowCount());
+            }
+            try (JazminReader reader = Jazmin.open(big)) {
+                assertEquals(many.toString(), text(reader.exportCsv()));
+            }
+        }
+
         // An append: rows inserted, and rows upserted by the key column.
         try (JazminWriter writer = Jazmin.append(path, new AppendOptions().keyColumns("id"))) {
             writer.csv(utf8("id,name\n6,Eve\n")).upsertCsv(null, utf8("id,name\n1,Anna\n7,Flo\n"), null);

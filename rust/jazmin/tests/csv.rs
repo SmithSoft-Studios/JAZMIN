@@ -326,6 +326,10 @@ fn csv_given_a_piece_at_a_time_gives_the_rows_of_the_whole_text() {
         rows.take(b"y\n3\n4\n", &mut keep).unwrap_err().to_string(),
         "CSV line 4, column 'n': not a whole number that an int holds"
     );
+    // After an error it takes no more, and is not ended as if it were whole: the rows after the wrong one are not given.
+    const NO_MORE: &str = "This CSV text gave an error: it takes no more";
+    assert_eq!(rows.take(b"5\n6\n", &mut keep).unwrap_err().to_string(), NO_MORE);
+    assert_eq!(rows.end(&mut keep).unwrap_err().to_string(), NO_MORE);
     assert_eq!(given, [vec![Value::Int(1)], vec![Value::Int(2)]]);
     // A header that names a column the table has not is refused when the header has come whole, and not before.
     let mut rows = CsvRows::pieces(',', columns.to_vec(), true).unwrap();
@@ -338,6 +342,7 @@ fn csv_given_a_piece_at_a_time_gives_the_rows_of_the_whole_text() {
     let mut rows = CsvRows::pieces(',', columns.to_vec(), true).unwrap();
     let stopped = rows.take(b"n\n1\n2\n3\n", &mut |_| Err(Error::Validation("enough".into())));
     assert_eq!(stopped.unwrap_err().to_string(), "enough");
+    assert_eq!(rows.take(b"4\n", &mut |_| Ok(())).unwrap_err().to_string(), NO_MORE);
     // Nothing given at all is no CSV: it has no header.
     let rows = CsvRows::pieces(',', columns.to_vec(), true).unwrap();
     assert_eq!(rows.end(&mut |_| Ok(())).unwrap_err().to_string(), "CSV has no header row");
@@ -402,6 +407,15 @@ fn a_tables_csv_a_piece_at_a_time_is_the_text_written_whole() {
     for piece in &all {
         assert!(piece.ends_with("\r\n") && piece.len() < 70_000, "a piece of {} bytes", piece.len());
     }
+    // Rows that end where a piece does: nothing follows them, and no piece of nothing is given for it.
+    let table = reader.table(None).unwrap();
+    let mut cursor = table.csv_cursor(&Query::default(), ",", "\r\n", None).unwrap();
+    let first = String::from_utf8(table.next_csv(&mut cursor).unwrap().unwrap()).unwrap();
+    let as_many = Query {
+        limit: Some(cursor.rows()),
+        ..Query::default()
+    };
+    assert_eq!(pieces(&reader, None, &as_many, ",", "\r\n"), (vec![first], cursor.rows()));
     // No rows: the header alone, in one piece.
     let none = Query {
         limit: Some(0),

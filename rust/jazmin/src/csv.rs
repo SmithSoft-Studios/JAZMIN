@@ -68,6 +68,8 @@ pub struct CsvPieces {
     held: Vec<u8>,
     at: usize,
     ended: bool,
+    /// The text gave an error: what is left of it is not read as if it began there.
+    failed: bool,
 }
 
 impl CsvPieces {
@@ -481,6 +483,7 @@ impl CsvRows<CsvPieces> {
     /// Takes a piece of the text, and gives `row` each row that is whole now. What is left of the piece (a record
     /// without its end) is kept for the next. After an error it takes no more.
     pub fn take(&mut self, piece: &[u8], row: &mut dyn FnMut(Vec<Value>) -> Result<()>) -> Result<()> {
+        self.went_well()?;
         // A block at a time, so that what is kept is never more than a block and the record being read.
         for part in piece.chunks(BLOCK) {
             self.reader.input.give(part);
@@ -490,20 +493,33 @@ impl CsvRows<CsvPieces> {
     }
 
     /// The text has ended: gives `row` what was waiting for that, which is the last record when no line end
-    /// follows it. Text that ends inside quotes, or that had no header, is refused here.
+    /// follows it. Text that ends inside quotes, or that had no header, is refused here, and so is text that gave
+    /// an error before: it is never taken for whole.
     pub fn end(mut self, row: &mut dyn FnMut(Vec<Value>) -> Result<()>) -> Result<()> {
+        self.went_well()?;
         self.reader.input.ended = true;
         self.whole(row)
+    }
+
+    fn went_well(&self) -> Result<()> {
+        if self.reader.input.failed {
+            return Err(invalid("This CSV text gave an error: it takes no more"));
+        }
+        Ok(())
     }
 
     /// Gives `row` the rows that can be read of what was given.
     fn whole(&mut self, row: &mut dyn FnMut(Vec<Value>) -> Result<()>) -> Result<()> {
         loop {
-            match self.next_row() {
-                Ok(Some(values)) => row(values)?,
+            let given = match self.next_row() {
+                Ok(Some(values)) => row(values),
                 Ok(None) => return Ok(()),
                 Err(error) if waits(&error) => return Ok(()),
-                Err(error) => return Err(error),
+                Err(error) => Err(error),
+            };
+            if given.is_err() {
+                self.reader.input.failed = true;
+                return given;
             }
         }
     }
