@@ -388,6 +388,32 @@ group('shared', 'keys', 'The same file opened with access keys (spec 7.6.6): eac
   add('erin-find', ['7.6.6', '7.7', '9.2'], SHARED, ids({ country: null }), { open: erin });
 });
 
+group('shared', 'access', 'Who a file is shared with (spec 7.6.5), as a reader says it. With the owner key: each grant by its key\'s '
+  + 'id, never by its key, with its rows, column groups, label, kind, expiry, extra file groups and limit, and the columns '
+  + 'of each column group. With an access key: its own id, whether it is an online key, its expiry and its limit. A '
+  + 'file that is not shared gives null.', (add) => {
+  const owner = { key: KEY };
+  add('owner', ['7.6.5'], SHARED, { op: 'access' }, { open: owner });
+  add('bob', ['7.6.5', '7.6.6'], SHARED, { op: 'access' }, { open: { key: BOB } });
+  add('sally', ['7.6.5', '7.6.6'], SHARED, { op: 'access' }, { open: { key: SALLY } });
+  add('erin-who-expires', ['7.6.5', '7.7'], SHARED, { op: 'access' }, { open: { key: ERIN } });
+  add('owner-with-file-groups', ['7.6.5', '6.8'], [...both('files-access'), 'rust-files-access.jzm'], { op: 'access' }, { open: owner });
+  add('owner-with-masked-columns', ['7.6.5', '7.6.8'], [...both('masks-access'), 'rust-masks-access.jzm'], { op: 'access' }, { open: owner });
+  add('bob-with-masked-columns', ['7.6.5', '7.6.8'], [...both('masks-access'), 'rust-masks-access.jzm'], { op: 'access' }, { open: { key: BOB } });
+  add('owner-of-an-appended-file', ['7.6.5', '11.2'], both('appended-access'), { op: 'access' }, { open: owner });
+  add('owner-of-several-tables', ['7.6.5', '6.2'], both('tables-access'), { op: 'access' }, { open: owner, table: 'countries' });
+  add('bob-of-several-tables', ['7.6.5', '6.2'], both('tables-access'), { op: 'access' }, { open: { key: BOB }, table: 'countries' });
+  const LIMITS = ['edit-limits/js-edit-limits.jzm', 'edit-limits/dotnet-edit-limits.jzm', 'edit-limits/rust-edit-limits.jzm'];
+  add('owner-with-limits', ['7.6.5', '7.9.1'], LIMITS, { op: 'access' }, { open: owner });
+  add('sally-with-a-limit', ['7.6.5', '7.9.1'], LIMITS, { op: 'access' }, { open: { key: SALLY } });
+  add('bob-without-a-limit', ['7.6.5', '7.9.1'], LIMITS, { op: 'access' }, { open: { key: BOB } });
+  const LOST = ['edit-limits/js-edit-limits-lost.jzm', 'edit-limits/dotnet-edit-limits-lost.jzm'];
+  add('owner-with-a-lost-limit', ['7.6.5', '7.9.1'], LOST, { op: 'access' }, { open: owner });
+  add('sally-with-a-lost-limit', ['7.6.5', '7.9.1'], LOST, { op: 'access' }, { open: { key: SALLY } });
+  add('a-file-with-one-key', ['7.6'], both('key'), { op: 'access' }, { open: owner });
+  add('a-file-with-no-key', ['7.6'], both('plain'), { op: 'access' });
+});
+
 group('shared', 'refused', 'What does not open an access-controlled file (spec 7.6.6, 7.7): no key, a password, a master key that is '
   + 'not its owner\'s, and an online key without its unlock token.', (add) => {
   add('without-a-key', ['7.6'], SHARED, { op: 'open' });
