@@ -13,13 +13,16 @@ in a JSON array, a CSV file or a database export. A JAZMIN file is:
 - **Convertible:** it turns into JSON, CSV or XML and back, with one call.
 
 Libraries are available for **JavaScript/TypeScript (Node.js)** and **.NET**.
-They read and write exactly the same files. A **Python** package reads and writes them ([section 27](#27-python-guide)).
+They read and write exactly the same files. A **Python** package reads and writes them ([section 27](#27-python-guide)),
+and so does a **Java** library ([section 29](#29-java-reading-and-writing)).
 
 > Every example in this guide is taken from code that runs:
 > [js/examples/quickstart.mjs](../js/examples/quickstart.mjs),
 > [js/examples/typescript/quickstart.ts](../js/examples/typescript/quickstart.ts),
-> [dotnet/samples/Jazmin.Samples/Program.cs](../dotnet/samples/Jazmin.Samples/Program.cs) and
-> [python/examples/quickstart.py](../python/examples/quickstart.py).
+> [dotnet/samples/Jazmin.Samples/Program.cs](../dotnet/samples/Jazmin.Samples/Program.cs),
+> [python/examples/quickstart.py](../python/examples/quickstart.py), and for Java
+> [java/examples/Quickstart.java](../java/examples/Quickstart.java) and
+> [java/examples/Write.java](../java/examples/Write.java).
 
 ## Contents
 
@@ -106,6 +109,18 @@ and macOS, so nothing is compiled on install:
 
 ```bash
 pip install jazmin
+```
+
+**Java** (22 or later, no other library; reads and writes files, see [section 29](#29-java-reading-and-writing)).
+On Maven Central, with the format's core inside the jar for Linux, macOS and Windows. Start Java with
+`--enable-native-access=ALL-UNNAMED`.
+
+```xml
+<dependency>
+  <groupId>za.co.smithsoft</groupId>
+  <artifactId>jazmin</artifactId>
+  <version>0.1.0</version>
+</dependency>
 ```
 
 To use the code in this repository instead, run `npm install ../path/to/JSZMIN/js`,
