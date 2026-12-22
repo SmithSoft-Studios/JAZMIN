@@ -53,9 +53,9 @@ import org.junit.jupiter.api.Test;
  */
 class ConformanceTest {
     static final Path SPEC = Path.of("..", "spec").toAbsolutePath().normalize();
-    static final List<String> LEVELS = List.of("plain", "query", "encrypted", "shared", "files", "signed");
-    /** A level the Java library does not claim: a masked column as one column. The C interface gives rows as Arrow, with masked columns as they are stored. */
-    static final List<String> NOT_YET = List.of("merged");
+    static final List<String> LEVELS = List.of("plain", "query", "encrypted", "shared", "files", "signed", "merged");
+    /** The levels the Java library does not claim: none. */
+    static final List<String> NOT_YET = List.of();
     /** The levels that write: WriteConformanceTest runs them. */
     static final List<String> WRITING = List.of("write", "sequences");
     private static final BufferAllocator ALLOCATOR = new RootAllocator();
@@ -187,12 +187,32 @@ class ConformanceTest {
 
     /** The rows of a whole Arrow IPC stream as the suite writes them. */
     static List<Object> canonical(Table table, InputStream stream) throws IOException {
+        return canonical(table::column, stream);
+    }
+
+    /**
+     * The columns of an Arrow stream that has each masked column as one column: the table's own where the stream has
+     * it with its type, and else a column of the type the stream says (text, for what a mask shows).
+     */
+    static java.util.function.Function<String, Column> columnsOf(JazminReader reader, String name, byte[] stream) throws IOException {
+        Table table = table(reader, name);
+        Map<String, Column> columns = new LinkedHashMap<>();
+        for (ColumnSpec spec : Jazmin.arrowColumns(stream)) {
+            Column own = table.column(spec.name());
+            boolean same = own != null && own.type().equals(spec.type());
+            columns.put(spec.name(), same ? own : new Column(spec.name(), spec.type(), true, null, Map.of(), null, List.of()));
+        }
+        return columns::get;
+    }
+
+    /** The rows of a whole Arrow IPC stream as the suite writes them. `known`: a column of the stream by its name. */
+    static List<Object> canonical(java.util.function.Function<String, Column> known, InputStream stream) throws IOException {
         List<Object> rows = new ArrayList<>();
         try (ArrowStreamReader reader = new ArrowStreamReader(stream, ALLOCATOR)) {
             VectorSchemaRoot root = reader.getVectorSchemaRoot();
             List<Column> columns = new ArrayList<>();
             for (Field field : root.getSchema().getFields()) {
-                Column column = table.column(field.getName());
+                Column column = known.apply(field.getName());
                 assertTrue(column != null, "a column the table does not have: " + field.getName());
                 if (column.type().equals("int")) {
                     assertEquals(new ArrowType.Int(64, true), field.getType(), field.getName());
@@ -233,6 +253,26 @@ class ConformanceTest {
             assertEquals(-1, stream.read(), "nothing after the end");
         }
         return canonical(table(reader, name), new ByteArrayInputStream(whole));
+    }
+
+    /** The table with each masked column as one column (spec 7.6.8): its columns, which the stream's schema says, and its rows. */
+    static Map<String, Object> merged(JazminReader reader, String name, Query query) throws IOException {
+        table(reader, name);
+        byte[] whole;
+        try (RowStream stream = reader.query(query.table(name).maskedAsOne())) {
+            whole = stream.readAllBytes();
+        }
+        List<Object> columns = new ArrayList<>();
+        for (ColumnSpec spec : Jazmin.arrowColumns(whole)) {
+            Map<String, Object> column = new LinkedHashMap<>();
+            column.put("name", spec.name());
+            column.put("type", spec.type());
+            columns.add(column);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("columns", columns);
+        out.put("rows", canonical(columnsOf(reader, name, whole), new ByteArrayInputStream(whole)));
+        return out;
     }
 
     static Map<String, Object> columnOf(Column column) {
@@ -503,6 +543,15 @@ class ConformanceTest {
                 case "rows":
                 case "find":
                     return Map.of("rows", rows(reader, name, query));
+                case "merged": {
+                    Object reveal = action.get("reveal");
+                    if (reveal instanceof Boolean all) {
+                        query.revealMasked(all);
+                    } else if (reveal != null) {
+                        query.revealMasked(Json.texts(reveal).toArray(String[]::new));
+                    }
+                    return Map.of("merged", merged(reader, name, query));
+                }
                 case "count": {
                     Object filter = action.get("filter");
                     return Map.of("count", reader.count(name, filter == null ? null : Filter.json(Json.write(filter))));
@@ -826,7 +875,7 @@ class ConformanceTest {
             total += cases.size();
             System.out.println("level " + level + ": " + (cases.size() - failed.size()) + " of " + cases.size() + " cases pass");
         }
-        assertTrue(total >= 714, "the reading levels have " + total + " cases");
+        assertTrue(total >= 757, "the reading levels have " + total + " cases");
         assertEquals(List.of(), wrong, wrong.size() + " failures:\n" + String.join("\n", wrong));
     }
 }
