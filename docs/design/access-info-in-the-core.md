@@ -1,6 +1,6 @@
 # Who a shared file is shared with: the same answer from every library
 
-Status: **approved by the owner, 2026-12-22 (all seven points). Points 1 to 3 and 7 are built; 4 to 6 are still to
+Status: **approved by the owner, 2026-12-22 (all seven points). Points 1 to 3, 6 and 7 are built; 4 and 5 are still to
 build.** Nothing here changes
 what is written in a file, and no spec text changes. It is written down first because it is about who reads what.
 
@@ -78,7 +78,9 @@ added. Neither changes a file.
    Recommended: one more member of the query's JSON in C, `"masked": "merge"` with `"reveal"` (true, false or
    names), and the same two arguments for Python's `to_arrow`, `to_pandas` and `to_columns`. The default stays
    "as stored", so every caller of today gets what it gets today. A merged column is text unless its lock is open
-   and it is revealed, as the rule says. C and Java then pass `merged`.
+   and it is revealed, as the rule says. C and Java then pass `merged`. **Built 2026-12-23**, with
+   `to_arrow_ipc` in Python too and `Query.maskedAsOne()` in Java. In `jazmin_export_csv` the two members stay
+   in its options, where they were: its query refuses them, so that neither place is passed over without a word.
 7. **CSV through C and Java.** Python reads and writes CSV with the core (`to_csv`, `read_csv`, `csv_columns`); C
    and Java have rows as Arrow only. Recommended: three functions, each a thin call of what the core has:
    `jazmin_csv_columns` (the columns a CSV text would make), `jazmin_writer_csv` (rows for a table from CSV text,

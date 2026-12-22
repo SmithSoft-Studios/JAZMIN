@@ -1,10 +1,13 @@
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import za.co.smithsoft.jazmin.Column;
+import za.co.smithsoft.jazmin.ColumnSpec;
 import za.co.smithsoft.jazmin.ExportOptions;
 import za.co.smithsoft.jazmin.FileDescription;
 import za.co.smithsoft.jazmin.Filter;
@@ -77,5 +80,23 @@ public final class Quickstart {
             System.out.println("9. index.html starts: " + new String(reader.readFile("index.html", 0, 15), StandardCharsets.UTF_8));
         }
         System.out.println("10. Who published js-plain.jzm: " + Jazmin.verifyPublisher(fixtures.resolve("js-plain.jzm")).status());
+
+        // A masked column is stored as two or three columns: what it shows, what is not masked, and the column itself
+        // once its lock is open. A query can ask for each as one column, as viewers show it.
+        Matcher bob = Pattern.compile("\"bob\"\\s*:\\s*\"([^\"]+)\"").matcher(Files.readString(fixtures.resolve("keys.json")));
+        if (!bob.find()) {
+            throw new IllegalStateException("no test access key");
+        }
+        try (JazminReader reader = Jazmin.open(fixtures.resolve("js-masks-access.jzm"), OpenOptions.key(bob.group(1)))) {
+            System.out.println("11. Masked columns as stored: " + names(reader, new Query().limit(1)));
+            System.out.println("    and each as one column: " + names(reader, new Query().limit(1).maskedAsOne()));
+        }
+    }
+
+    /** The names of the columns of the Arrow stream a query gives. */
+    private static List<String> names(JazminReader reader, Query query) throws IOException {
+        try (RowStream rows = reader.query(query)) {
+            return Jazmin.arrowColumns(rows.readAllBytes()).stream().map(ColumnSpec::name).toList();
+        }
     }
 }

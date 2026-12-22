@@ -74,6 +74,13 @@ jazmin_reader_free(reader);
 
 - **Rows are an [Arrow IPC stream](https://arrow.apache.org/docs/format/Columnar.html#ipc-streaming-format)**, a
   piece at a time. Give the pieces, one after another, to your language's Arrow library.
+- **A masked column** comes as the file stores it: the columns with what it shows and what is not masked, and the
+  column itself once `jazmin_unlock` has opened its lock. With `"masked": "merge"` in the query it is one
+  column, as viewers show it and `jazmin_export_csv` writes it: a row's value where it is not masked or the lock
+  is open, else what its mask shows. A column that may hold what a mask shows is text. `"reveal": false`, or a
+  list of column names, keeps what the mask shows when the lock is open. `select` then names the one column; a
+  filter names the columns as stored. `examples/read.c` takes a query: `read pay.jzm rows.arrows '{"masked":
+  "merge"}'`.
 - **Everything else is JSON text:** the query, the options, and what `jazmin_describe` says of a file. An option that
   is not known is an error, so that a mistake in a name shows. A message names an option as you gave it. A file's
   `writtenAt` is its last append or, if it was never appended to, when it was written (an update writes it again).
@@ -286,10 +293,11 @@ jazmin_writer_finish(writer, &done, &error);
 - **The text** is RFC 4180 in UTF-8, as every JAZMIN library reads and writes it (spec 10.2). The first record is the
   header. An empty field is null and `""` is the empty text. A datetime is ISO 8601 in UTC, binary is Base64, and a
   `json`, list or object value is its JSON text.
-- **Out:** the query is `jazmin_query`'s. The options are `{"delimiter": ";", "newline": "\n"}`: one character, and
-  `"\r\n"` (when not given), `"\n"` or `"\r"`. A masked column is one column, as viewers show it: with its values
-  once its lock is open, else with what its mask shows. `"reveal": false` (or a list of columns) keeps what the mask
-  shows, and `"masked": "raw"` gives the columns as the file stores them.
+- **Out:** the query is `jazmin_query`'s, without `masked` and `reveal`, which are options here. The options are
+  `{"delimiter": ";", "newline": "\n"}`: one character, and `"\r\n"` (when not given), `"\n"` or `"\r"`. A masked
+  column is one column, as viewers show it: with its values once its lock is open, else with what its mask shows.
+  `"reveal": false` (or a list of columns) keeps what the mask shows, and `"masked": "raw"` gives the columns as
+  the file stores them.
 - **In, the columns:** `jazmin_csv_columns` reads the whole text, from memory or from a file a block at a time, and
   gives the columns as JSON. A column is an int, a float or a bool when every value in it is one, and else a
   string; `{"inferTypes": false}` makes each a string, which keeps a value such as `0042`. Change them before

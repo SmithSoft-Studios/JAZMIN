@@ -101,8 +101,8 @@ viewer.
 
 - **TypeScript:** [`js/examples/typescript`](../js/examples/typescript).
 - **Java (reading):** [`java/examples/Quickstart.java`](../java/examples/Quickstart.java): a file described,
-  counted, exported as JSON and read as an Arrow stream; an encrypted file with stored files; who published a file
-  (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
+  counted, exported as JSON and read as an Arrow stream; an encrypted file with stored files; who published a file;
+  masked columns as stored and each as one column (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
 - **Java (writing):** [`java/examples/Write.java`](../java/examples/Write.java): a shared file written from the rows
   of another, appended to, updated, changed by a change file that a key sends and the owner applies, and asked who it is shared with; its last
   step writes the owner's rows as CSV text and makes a new file from that text (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
@@ -135,7 +135,8 @@ viewer.
   it (rows inserted, upserted by id and deleted, after the file's last trailer):
   [`rust/jazmin/examples/append_rows.rs`](../rust/jazmin/examples/append_rows.rs) (a file shared with access keys too, appended to by its owner). A document whose rows change, with a change file made and applied (1,000 rows updated, 100 added, 100 deleted): [`rust/jazmin/examples/change_rows.rs`](../rust/jazmin/examples/change_rows.rs).
 - **C (reading, on the Rust core):** [`rust/jazmin-c/examples/read.c`](../rust/jazmin-c/examples/read.c): what is in a
-  file, as JSON, and its rows as an Arrow stream in a file. How to build it:
+  file, as JSON, and its rows as an Arrow stream in a file; with a query as its third argument, such as
+  `'{"masked": "merge"}'` for each masked column as one column. How to build it:
   [`rust/jazmin-c/README.md`](../rust/jazmin-c/README.md).
 - **C (writing a new file):** [`rust/jazmin-c/examples/write.c`](../rust/jazmin-c/examples/write.c): a JAZMIN file from
   the rows of an Arrow stream in a file, read a piece at a time; the columns are taken from the stream's schema.

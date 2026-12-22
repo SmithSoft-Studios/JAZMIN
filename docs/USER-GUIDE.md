@@ -6473,7 +6473,15 @@ revealed, else what it shows (the shown column, or `••••` when the mask 
 what values show is text; one that is revealed has its own type. `select` names the view's columns, in the order
 wanted (the shown and unmasked columns are not among them); a filter names the columns as stored.
 `masked_view(select, reveal)` gives the view's `columns`, as `reader.columns` gives a table's, and the stored
-columns it reads (`select`). `to_pandas`, `to_arrow` and `to_columns` give the columns as stored.
+columns it reads (`select`).
+
+`to_pandas`, `to_arrow`, `to_arrow_ipc` and `to_columns` give the columns as stored too, and take the same two
+arguments (not in 0.6.0: they come with the next release):
+
+```python
+    table = reader.to_arrow(masked="merge")                       # 'account' is a text column until its lock is open
+    frame = reader.to_pandas(masked="merge", reveal_masked=False) # what values show, also once unlocked
+```
 
 ### 27.6 Errors
 
@@ -6883,6 +6891,12 @@ while (jazmin_stream_next(stream, &piece, &error) == JAZMIN_OK && piece.len > 0)
 
 - Rows come as an Arrow stream, a piece at a time, so a large table does not have to fit in memory.
 - Queries, options and descriptions are JSON text. The filters are those of section 8.
+- A masked column (section 15.7) comes as the file stores it: the columns with what it shows and what is not
+  masked, and the column itself once `jazmin_unlock` has opened its lock. With `"masked": "merge"` in the query
+  it is one column, as viewers show it: a row's value where it is not masked or the lock is open, else what its
+  mask shows. A column that may hold what a mask shows is text. `"reveal": false` (or a list of columns) keeps
+  what the mask shows when the lock is open. `select` then names the one column, and a filter the columns as
+  stored.
 - A key, a password or an unlock token has a parameter of its own. Never put one in the JSON.
 
 **CSV**, for a program with no Arrow library, and for CSV files of any size (the rules are those of section 11):
@@ -7008,6 +7022,10 @@ try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions(
 }
 ```
 
+- `reader.query(new Query().maskedAsOne())` gives each masked column as one column of the Arrow stream, as
+  viewers show it, where `reader.query` gives the columns as the file stores them when not asked.
+  `revealMasked(false)` (or the names of the columns to reveal) keeps what the mask shows when the lock is open.
+  In `exportCsv` the options say this, not the query.
 - `exportCsv(query, new CsvOptions().delimiter(';').newline("\n"))` for another delimiter or line end. A masked
   column is one column, as viewers show it: with its values once its lock is open, else with what its mask shows.
   `revealMasked(false)` (or the names of the columns to reveal) keeps what the mask shows, and `maskedAsStored()`
