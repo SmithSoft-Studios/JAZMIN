@@ -102,6 +102,14 @@ public final class JazminReader implements AutoCloseable {
         return Collections.unmodifiableList(out);
     }
 
+    /**
+     * How the file is shared with access keys, as this key is told; null for a file that is not shared. With the
+     * owner key it lists every grant by its key's id, never by its key.
+     */
+    public FileAccess access() throws IOException {
+        return FileAccess.from(describeJson("access"));
+    }
+
     /** The file's settings for viewers, as JSON values; null when it has none. */
     public Map<String, Object> packageSettings() throws IOException {
         Object settings = Json.parse(describeJson("package"));

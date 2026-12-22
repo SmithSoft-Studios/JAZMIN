@@ -366,6 +366,19 @@ def perform(case, path, from_memory):
         if op == "masked":
             table = reader.table(name)["name"]
             return {"masked": [{n: v for n, v in m.items() if n != "table"} for m in reader.describe("masked") if m["table"] == table]}
+        if op == "access":
+            # What is said once for the file, with what is said for the table asked; the partitions in the order of
+            # their names as text.
+            info = reader.describe("access")
+            if info is None:
+                return {"access": None}
+            table = reader.table(name)["name"]
+            of_table = next(t for t in info["tables"] if t["table"] == table)
+            merged = {n: v for n, v in info.items() if n != "tables"} | {n: v for n, v in of_table.items() if n != "table"}
+            order = ["isOwner", "partitionBy", "columnGroups", "visiblePartitions", "visibleColumnGroups", "keyId", "online", "expires", "edit", "editLost", "grants", "groupColumns"]
+            assert set(merged) <= set(order), sorted(merged)
+            merged["visiblePartitions"] = sorted(merged["visiblePartitions"])
+            return {"access": {n: merged[n] for n in order if n in merged}}
         if op in ("locks", "shapes", "package"):
             return {op: reader.describe(op)}
         if op == "shape":

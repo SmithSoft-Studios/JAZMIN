@@ -6701,6 +6701,10 @@ done = jazmin.update("people.jzm",
   Every key that had the column gets it masked, or reads it again once the mask is gone; no other key gets it. Filters,
   `set` and `key_columns` in the same update name the column itself, and find its values in every row.
 
+- Not yet released: `reader.access` says how a shared file is shared, as `reader.access` does in JavaScript
+  (section 15): with the owner key the list of grants, each by its key's id (`jazmin.access_key_id`) and never by
+  its key; with an access key what that key opens, when it expires and its limit. `None` for a file that is not
+  shared.
 - Since version 0.6.0: `jazmin.grant_access("team.jzm", owner, thandi, rows=["ZA", "NA"])` and
   `jazmin.revoke_access("team.jzm", owner, thandi)`, as `grantAccess` and `revokeAccess` in JavaScript (section 15).
   `grant_access` takes `rows`, `columns`, `label` and `edit` (a limit, as a grant takes it; `{}` for none), and
@@ -6847,7 +6851,8 @@ For C, and for languages that can call a C library, the repository has a C heade
 [rust/jazmin-c](../rust/jazmin-c/README.md). It reads files: rows, filters, export shapes, stored files, locks, masked
 columns, links and publisher signatures. It also writes new files: with no key, a key or a password, or shared with
 access keys, with masked columns, stored files, locks, document settings and saved shapes; it appends to files and
-updates them; and it makes and applies change files (its README shows how). It is not published yet: you build the
+updates them; and it makes and applies change files (its README shows how). `jazmin_describe(reader, "access", ...)`
+says how a shared file is shared: for the owner the list of grants, by key id. It is not published yet: you build the
 library from the repository, as its README says.
 
 ```c
@@ -6932,6 +6937,9 @@ try (JazminWriter writer = Jazmin.update(path, new UpdateOptions().key(ownerKey)
 - Options are Java classes: `ColumnSpec`, `TableSpec`, `Grant`, `LockSpec`, `Mask`, `ShapeSpec`, `FileSpec`,
   `TableChange`. Keys, passwords and tokens are given to them as text; none is put in JSON or in a message.
 - `writer.file(FileSpec.path("docs/a.pdf").lock("board"), bytes)` stores a file (section 19).
+- `reader.access()` says how a shared file is shared (section 15): for the owner the grants, each by its key's id
+  and never by its key (`AccessGrant`: rows, columns, label, expiry, limit), so a grant or a revocation can be
+  checked; for an access key what it is. It is null for a file that is not shared.
 - `reader.writeChanges(new Changes().update(Map.of("id", 7, "status", "closed")))` makes a change file with a key,
   and `Jazmin.applyChanges(path, changeFile, new ApplyOptions().key(ownerKey))` applies it for the owner (section 27.10 describes change files).
 

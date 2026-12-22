@@ -104,7 +104,7 @@ viewer.
   counted, exported as JSON and read as an Arrow stream; an encrypted file with stored files; who published a file
   (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
 - **Java (writing):** [`java/examples/Write.java`](../java/examples/Write.java): a shared file written from the rows
-  of another, appended to, updated, and changed by a change file that a key sends and the owner applies (USER-GUIDE
+  of another, appended to, updated, changed by a change file that a key sends and the owner applies, and asked who it is shared with (USER-GUIDE
   29). CI runs it on Linux, Windows and macOS.
 - **Python (writing):** the last step of the same quickstart writes a file of rows and reads it back
   (`jazmin.Writer`, `jazmin.write`).

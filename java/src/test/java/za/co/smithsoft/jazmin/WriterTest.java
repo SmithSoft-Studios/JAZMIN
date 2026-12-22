@@ -429,8 +429,43 @@ class WriterTest {
         try (JazminWriter writer = Jazmin.create(path, create)) {
             writer.rows(ArrowData.stream(PEOPLE, people(1, 6))).finish();
         }
+        // Who the file is shared with, for its owner: each grant by its key's id, and no key anywhere in it.
+        String bobsId;
+        try (JazminReader reader = Jazmin.open(path, OpenOptions.key(owner))) {
+            FileAccess access = reader.access();
+            assertTrue(access.isOwner());
+            assertEquals(List.of("Bob", "Carol"), access.grants().stream().map(AccessGrant::label).toList());
+            AccessGrant bobs = access.grants().get(0);
+            AccessGrant carols = access.grants().get(1);
+            bobsId = bobs.keyId();
+            assertEquals(16, bobsId.length());
+            assertEquals(List.of("ZA"), bobs.rows());
+            assertEquals(List.of("*"), bobs.columns());
+            assertEquals(new EditLimit(List.of("name"), false, false), bobs.edit());
+            assertFalse(bobs.online() || bobs.allFiles() || bobs.editLost() || bobs.editUnreadable());
+            assertNull(bobs.expires());
+            assertNull(carols.rows());
+            assertNull(carols.columns());
+            assertTrue(carols.online() && carols.allFiles());
+            assertEquals(Instant.parse("2099-01-01T00:00:00Z"), carols.expires());
+            assertEquals("country", access.table("").partitionBy());
+            assertEquals(List.of("*", "pay"), access.table("").columnGroups());
+            assertEquals(List.of("card"), access.table("").groupColumns().get("pay"));
+            assertThrows(JazminValidationException.class, () -> access.table("nope"));
+            for (String secret : List.of(owner, bob, carol, token)) {
+                assertFalse(access.json().contains(secret) || access.toString().contains(secret));
+            }
+        }
         byte[] change;
         try (JazminReader reader = Jazmin.open(path, OpenOptions.key(bob).withoutAccessState())) {
+            // What an access key is told of itself: its id as the owner's list has it, and its limit.
+            FileAccess mine = reader.access();
+            assertFalse(mine.isOwner());
+            assertEquals(bobsId, mine.keyId());
+            assertEquals(List.of("ZA"), mine.visiblePartitions());
+            assertEquals(List.of("*"), mine.table("").visibleColumnGroups());
+            assertEquals(new EditLimit(List.of("name"), false, false), mine.edit());
+            assertEquals(List.of(), mine.grants());
             assertEquals(3, reader.count());
             assertNull(reader.describe().tables().get(0).column("card"), "bob is not granted the group pay");
             change = reader.writeChanges(new Changes().update(row("id", 2, "name", "Renamed")));
@@ -472,6 +507,22 @@ class WriterTest {
             }
         });
         assertFalse(narrower.getMessage().contains(carol), narrower.getMessage());
+        // The list shows what was done: bob is gone, dave and erin are there.
+        try (JazminReader reader = Jazmin.open(path, OpenOptions.key(owner))) {
+            List<AccessGrant> grants = reader.access().grants();
+            assertEquals(3, grants.size());
+            assertTrue(grants.stream().noneMatch(grant -> grant.keyId().equals(bobsId)));
+            assertEquals(List.of("NA"), grants.stream().filter(grant -> grant.label() == null).findFirst().orElseThrow().rows());
+            assertEquals(List.of("ZA"), grants.stream().filter(grant -> "Erin".equals(grant.label())).findFirst().orElseThrow().rows());
+        }
+        // A file that is not shared has nothing to say.
+        Path plain = folder.resolve("not-shared.jzm");
+        try (JazminWriter writer = Jazmin.create(plain, new CreateOptions().columns(specs(PEOPLE)).key(owner))) {
+            writer.rows(ArrowData.stream(PEOPLE, people(1, 2))).finish();
+        }
+        try (JazminReader reader = Jazmin.open(plain, OpenOptions.key(owner))) {
+            assertNull(reader.access());
+        }
         assertThrows(JazminKeyException.class, () -> Jazmin.open(path, OpenOptions.key(bob).withoutAccessState()));
         try (JazminReader reader = Jazmin.open(path, OpenOptions.key(dave).withoutAccessState())) {
             assertEquals(3, reader.count());

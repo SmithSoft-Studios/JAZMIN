@@ -7,6 +7,17 @@ its releases are under "Python package" headings.
 ## Unreleased
 
 ### New
+- **Who a shared file is shared with, from the Rust core, Python, C and Java** (TASKS H-75,
+  [design note](docs/design/access-info-in-the-core.md)). The JavaScript and .NET libraries have given a shared
+  file's owner the list of its grants for a long time (`reader.access.grants`, `reader.Access.Grants`); the others
+  gave nothing, so a program there could not check a grant or a revocation it had just made. Now: the core's
+  `Table::access()`, Python's `reader.access`, C's `jazmin_describe(reader, "access", ...)` and Java's
+  `reader.access()`. With the owner key: each grant by its key's id (never its key), with its rows, column groups,
+  label, kind, expiry, file groups and limit, and the columns of each column group. With an access key: its own id,
+  whether it is an online key, its expiry and its limit. A file that is not shared gives nothing. The conformance
+  suite's level `shared` has 19 new cases, which all six implementations pass. For the owner, the first ask takes
+  about 1.5 ms for 1,000 grants and 16 to 20 ms for 10,000 (JavaScript: 3 to 9 ms and 20 to 53 ms). No change to
+  any file.
 - **A jar of the Java library with the C library inside** (TASKS L-1, issue #337; step 3 of
   [docs/design/java.md](docs/design/java.md)): for Linux (x86-64 and arm64, glibc 2.28 or later), macOS (arm64 and
   x86-64) and Windows (x86-64). With it nothing but Java is needed: on first use the library for the system is
