@@ -62,6 +62,19 @@ const READS = [
   ['columns given: a header that names one of them twice', 'id,name,id\n1,x,2\n3,y,\n', { columns: [{ name: 'id', type: 'int' }, { name: 'name', type: 'string' }] }],
   // Names are compared exactly, as text: these are two columns, and the header names each once.
   ['columns given: names that differ only in their case are two columns', 'ID,id\n1,2\n,4\n', { columns: [{ name: 'id', type: 'int', nullable: true }, { name: 'ID', type: 'int', nullable: true }] }],
+  // The text a value is written with. A float: the fewest digits that read back as the same value, with an exponent
+  // only from 1e21 up and below 0.000001, and zero without a sign.
+  [
+    'a float is written with the fewest digits, and with an exponent only from 1e21 up and below 0.000001',
+    'f\n1e21\n1E-7\n0.000001\n-0\n100000000000000000000\n123456789012345680000\n1.5e-7\n5e-324\n1.7976931348623157e308\n0.1\n100\n1234567.125\n-2.5E-10\n1e15\n0.00001\n4.35\n0.30000000000000004\n-1E+22\n',
+  ],
+  // JSON text: no white space, and no escapes but those JSON needs (a quote, a backslash, and the characters below a
+  // space, the last as \b \t \n \f \r or \u00 and two lower-case digits).
+  [
+    'columns given: JSON text is written with the escapes JSON needs and no others',
+    'j\n"{""a"" : ""Zo\\u00eb <b>&\'+ \\u540d\\u524d \\/""}"\n"[""\\ud83d\\ude00"", ""tab\\there"", ""\\u001F\\u0001"", ""q\\""q"", ""back\\\\slash""]"\n"""C\\u00f4te"""\n"{""n"":[1,2.5,-1,1e+21,true,null]}"\n',
+    { columns: [{ name: 'j', type: 'json' }] },
+  ],
 ];
 
 // Each case: a file of spec/fixtures, and what of it is written.

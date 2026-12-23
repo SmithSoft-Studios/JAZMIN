@@ -18,11 +18,12 @@ public class CsvVectorTests
     private static readonly JsonObject Vectors =
         JsonNode.Parse(File.ReadAllText(Path.Combine(ConformanceTests.Spec, "conformance", "csv.json")))!.AsObject();
 
-    private static string Csv(JazminReader reader, JazminFilter? filter = null, JazminQueryOptions? options = null, char delimiter = ',')
+    private static string Csv(JazminReader reader, JazminFilter? filter = null, JazminQueryOptions? options = null, char delimiter = ',', string? newline = null)
     {
         var columns = options?.Select is { } select ? select.Select(name => reader.Columns.First(c => c.Name == name)).ToList() : reader.Columns;
         var output = new StringWriter();
-        CsvFormat.Write(output, columns, reader.Find(filter, options), delimiter);
+        if (newline is null) CsvFormat.Write(output, columns, reader.Find(filter, options), delimiter);
+        else CsvFormat.Write(output, columns, reader.Find(filter, options), delimiter, newline);
         return output.ToString();
     }
 
@@ -78,12 +79,7 @@ public class CsvVectorTests
         var compared = 0;
         foreach (var entry in writes)
         {
-            // This library ends every record with CRLF: an entry with another newline is not for it.
-            if (entry!["newline"] is not null) continue;
-            // This library writes the JSON text of a list or an object with every character past ASCII as an escape
-            // (docs/TASKS.md H-69): the same values, other text.
-            if ((string)entry["fixture"]! == "js-nested.jzm") continue;
-            using var reader = JazminReader.Open(Path.Combine(ConformanceTests.Spec, "fixtures", (string)entry["fixture"]!),
+            using var reader = JazminReader.Open(Path.Combine(ConformanceTests.Spec, "fixtures", (string)entry!["fixture"]!),
                 new JazminReadOptions { Table = (string?)entry["table"] });
             var options = new JazminQueryOptions
             {
@@ -93,9 +89,9 @@ public class CsvVectorTests
                 Reverse = (bool?)entry["reverse"] ?? false,
             };
             var filter = entry["filter"] is { } given ? JazminFilter.Parse(given.ToJsonString()) : null;
-            Assert.Equal((string)entry["csv"]!, Csv(reader, filter, options, ((string?)entry["delimiter"] ?? ",")[0]));
+            Assert.Equal((string)entry["csv"]!, Csv(reader, filter, options, ((string?)entry["delimiter"] ?? ",")[0], (string?)entry["newline"]));
             compared++;
         }
-        Assert.True(compared >= 5, "the vectors were read");
+        Assert.True(compared >= 8, "every vector was read");
     }
 }
