@@ -1851,7 +1851,13 @@ Conversion rules worth knowing:
 - **CSV:** an empty field means *null*, while `""` means an *empty string*,
   so round trips keep the difference. Types are inferred unless you set
   `inferTypes: false`; turn inference off for codes with leading zeros
-  such as `0042`.
+  such as `0042`. Every library writes the same text for the same rows: a
+  float with the fewest digits that read back as the same value (`0.1`,
+  `100`, `1e+21`, `1e-7`), and the JSON text of a `json`, list or object
+  value with no escapes but those JSON needs (the .NET library wrote
+  `1E+21` and `C\u00F4te`, up to 1.8.9). Records end with CRLF unless you
+  ask for another line end: `newline` in JavaScript, and in .NET
+  `CsvFormat.Write(output, columns, rows, delimiter, "\n")`.
 - **XML:** the shape is `<jazmin><row><column>value</column></row></jazmin>`.
   Null values are left out. Column names that are not valid XML names are
   written as `<field name="...">`.
