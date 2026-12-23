@@ -2206,17 +2206,55 @@ Reading, in full:
   `-?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?`, and a `bool` is
   `true` or `false` in any case. Integers among other numbers make the
   column `float`; any other mix, and a column with no value at all, is
-  `string`. A column is nullable when a record has no value in it.
+  `string`. A column is nullable when a record has no value in it. The
+  digits are `0` to `9` and the letters those of `true` and `false` in
+  ASCII: a digit or a letter of another script makes no number and no
+  `bool`.
 - CSV with no header record is an error: text of no bytes, and text that is
   a byte order mark and nothing else, have none.
 - When the caller gives the columns (those of a table that is there, say),
   no type is inferred. Each header field names one of the columns, in any
   order, and a header name that is none of them is an error. When more than
   one thing is wrong with a header, the first from the left is the one
-  reported. A column the header leaves out is null in every row. Each value
-  is read as its column's type from the text forms of 10.1: a `bool` in any
-  case, and a `float` also from `NaN`, `Infinity` and `-Infinity`. `list`
-  and `object` columns are not read from CSV.
+  reported. A column the header leaves out is null in every row.
+- A field that is not null is read as its column's type, from the forms
+  below and from no others, whether the type was inferred or given. **Text
+  that is not of its column's type is an error**, which names the record's
+  line (the header is line 1) and the column. A reader MUST NOT make it
+  into another value (a zero, a NaN, `false`, another day) nor into null,
+  and MUST NOT pass over any of it: white space before or after a value is
+  part of no form but JSON's.
+  - `string`: the text.
+  - `int`: `-?[0-9]+`, a number that a signed 64-bit integer holds. A
+    whole number that it does not hold is an error with inference too: it
+    is not rounded to a `float`. (In a column that is a `float` by its
+    other values, it is read as one.)
+  - `float`: an `int` or a `float` as inference knows them, above, or
+    `NaN`, `Infinity` or `-Infinity`, spelt so. The value is the nearest
+    that a float has: a number too large for one is an infinity, and one
+    too small is zero.
+  - `bool`: `true` or `false` in any case.
+  - `decimal`: `-?[0-9]+(\.[0-9]+)?`, within the limits of 5.1.
+  - `datetime`: a date, which is midnight UTC: `YYYY-MM-DD`, or `YYYY-MM`
+    or `YYYY` for the first day of the month or the year. After it there
+    may be `T` and a time: `HH:MM`, `HH:MM:SS`, or `HH:MM:SS` with a point
+    and one to nine digits, of which those after the third are dropped; and
+    then, always, `Z` or an offset, `+HH:MM` or `-HH:MM`. The month is 01
+    to 12 and the day one that the month has in that year; the hour is 00
+    to 23, the minute and the second 00 to 59, and an offset at most 23:59.
+    A time with no `Z` and no offset is an error: what it means would
+    depend on the reader's time zone. The year has four digits: a datetime
+    before the year 0000 or after 9999, which the format holds and a writer
+    writes with a sign and six digits, is not read from CSV.
+  - `binary`: Base64 [RFC4648], in the alphabet of its section 4 or of its
+    section 5, with its padding or with none. Padding that is not the
+    text's own, a character of neither alphabet (white space is one) and a
+    last character with bits that no encoder leaves set are errors. Text of
+    no characters is a value of no bytes.
+  - `json`: one JSON text [RFC8259], with the white space JSON allows
+    around it. The text `null` is a null (5.1).
+  - `list` and `object` columns are not read from CSV: a value in one is
+    an error.
 - Text may be given whole or a piece at a time, cut at any byte (inside a
   character, a quoted field or a CRLF): it reads the same. Text given in
   pieces has ended only when its giver says so, as CSV has no mark for its
@@ -2624,6 +2662,7 @@ encoding), `roaring` (Roaring bitmap postings and deletes), `bloom-filter`
 - [RFC8174] Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words.
 - [RFC8259] The JavaScript Object Notation (JSON) Data Interchange Format.
 - [RFC4180] Common Format and MIME Type for CSV Files.
+- [RFC4648] The Base16, Base32, and Base64 Data Encodings.
 - [ECMA262] ECMAScript Language Specification, ECMA-262.
 - [RFC1951] DEFLATE Compressed Data Format Specification.
 - [RFC7932] Brotli Compressed Data Format.
@@ -2980,6 +3019,14 @@ indexes, embedded files) written by both reference implementations.
   Releases 1.8.0 to 1.8.9 of the .NET library wrote a grant that lists its
   column groups again without its limit then, so that its key could send
   back what the limit had refused; no key came to read more. No change to
+  files.
+- **Since format 1.0, a clarification (10.2):** what a CSV field is read
+  from, for each type, and that text which is not of its column's type is
+  an error, never another value. Releases up to 1.8.10 of the JavaScript
+  and .NET libraries read much else (an empty text as 0, `1,5` as 15,
+  `yes` as `false`, 30 February as 2 March) or ended in an error of the
+  platform's; the Rust core read `+5` as an `int`, Base64 with padding
+  that was not its own, and the JSON text `null` as a value. No change to
   files.
 
 ## Appendix C. Design Notes (informative)

@@ -99,7 +99,10 @@ does is done after the locks are opened: a masked column that was unlocked is on
 **CSV.** [csv.json](csv.json) is apart from the cases too (spec 10.2). `reads`: CSV texts, each read with a
 delimiter, with or without type inference, or with the columns given; an entry gives the columns, the number of rows
 and those rows written as CSV again (`written`, which says what each value was read as), or it is refused
-(`error`, the JavaScript library's message). `writes`: files of `spec/fixtures`, the rows a filter, `select`,
+(`error`, the JavaScript library's message). Among them, for each type of column, one entry
+with every form a value of it is read from, and one entry for each text that is refused as not of the type (spec
+10.2: an empty text in an `int` column, `1,5` in a `float` column, `yes` in a `bool` column, a time with no zone,
+Base64 with white space in it). `writes`: files of `spec/fixtures`, the rows a filter, `select`,
 `limit`, `offset` and `reverse` choose, and the CSV text they make. Every implementation that reads or writes CSV
 must give the same columns, rows and text and refuse the same entries. The JavaScript library writes the file
 (`node js/scripts/make-csv-vectors.mjs`) and its tests fail when it no longer answers so; the .NET library, the Rust

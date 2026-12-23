@@ -198,4 +198,135 @@ public sealed class CsvStreamTests : IDisposable
         Assert.Contains("Duplicate column 'a'", Assert.Throws<JazminValidationException>(() => JazminConvert.FromCsvFile(File_("a,a\n1,2\n"), output)).Message);
         Assert.False(File.Exists(output));
     }
+
+    [Fact]
+    public void ACsvValueThatIsNotOfItsColumnsType_IsRefusedWithItsLineAndColumn_OnEveryWayIn()
+    {
+        string File_(string text)
+        {
+            var path = Path.Combine(_dir, $"bad-{Guid.NewGuid():N}.csv");
+            File.WriteAllText(path, text);
+            return path;
+        }
+        var output = Path.Combine(_dir, "refused.jzm");
+        // With the columns worked out: a whole number that a long does not hold is not made into another number.
+        const string past = "n\n1\n99999999999999999999\n";
+        Assert.Equal("CSV line 3, column 'n': not a whole number that an int holds", Assert.Throws<JazminValidationException>(() => JazminConvert.FromCsv(past)).Message);
+        Assert.Equal("CSV line 3, column 'n': not a whole number that an int holds",
+            Assert.Throws<JazminValidationException>(() => JazminConvert.FromCsvFile(File_(past), output)).Message);
+        // With the columns given. Each of these was taken before, or ended in an exception that is not the library's:
+        // "1,5" as 15, yes as false, 30 February and a time with no zone as dates, and the rest a FormatException.
+        foreach (var (type, text, wanted) in new[]
+        {
+            (JazminType.Int, "\"\"", "a whole number that an int holds"), (JazminType.Int, " 5", "a whole number that an int holds"),
+            (JazminType.Int, "1e3", "a whole number that an int holds"), (JazminType.Float, "\"1,5\"", "a number"), (JazminType.Float, "abc", "a number"),
+            (JazminType.Bool, "yes", "true or false"), (JazminType.Bool, "1", "true or false"),
+            (JazminType.DateTime, "14 March 2026", "a date and time, such as 2026-03-14T22:00:00.000Z"),
+            (JazminType.DateTime, "2026-03-14T22:00:00", "a date and time, such as 2026-03-14T22:00:00.000Z"),
+            (JazminType.Decimal, "1e3", "a decimal, such as -12.50"), (JazminType.Binary, "!!", "bytes as Base64 text"), (JazminType.Json, "{", "JSON text"),
+        })
+        {
+            var refused = Assert.Throws<JazminValidationException>(() =>
+                JazminConvert.FromCsvFile(File_($"a,v\n1,\n2,{text}\n"), output, columns: [new JazminColumn("v", type), new JazminColumn("a", JazminType.Int)]));
+            Assert.Equal($"CSV line 3, column 'v': not {wanted}", refused.Message);
+            Assert.False(File.Exists(output), $"no file is left of text that was refused: {type} {text}");
+        }
+        // A list or an object column is not read from CSV: said by its name, at its first value.
+        var list = new JazminColumn("v", JazminType.List) { Item = new JazminColumn("item", JazminType.Int) };
+        Assert.Equal("CSV column 'v': a list or an object column is not read from CSV",
+            Assert.Throws<JazminValidationException>(() => JazminConvert.FromCsvFile(File_("v\n\"[1,2]\"\n"), output, columns: [list])).Message);
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
+    public void WhatIsANumberOrABoolInCsv_IsSaidByOneRule_WhetherTheColumnsAreGivenOrWorkedOut()
+    {
+        // The forms of spec 10.2, as the regular expressions of the JavaScript library say them: the digits are 0 to 9
+        // and the letters a to z, whatever else .NET calls a digit or the same letter.
+        var isInt = new System.Text.RegularExpressions.Regex("^-?[0-9]+$");
+        var isFloat = new System.Text.RegularExpressions.Regex(@"^-?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?$");
+        var isBool = new System.Text.RegularExpressions.Regex("^([tT][rR][uU][eE]|[fF][aA][lL][sS][eE])$");
+        string[] alphabet = ["0", "7", "9", "-", "+", ".", "e", "E", "t", "r", "u", "f", "a", "l", "s", "T", "R", "U", "x", " ", "\u0665", "\u017F", "\u212A", "_", ","];
+        var samples = new List<string> { "", "-", ".", "1", "-1", "1.", ".5", "-.5", "1e5", "1E+5", "1e-5", "e5", "1e", "true", "FALSE", "True", "+1", "0x10", " 1", "1 ", "fal\u017Fe", "\u0661\u0662" };
+        var random = new Random(7);
+        for (var n = 0; n < 50_000; n++)
+        {
+            var text = new StringBuilder();
+            for (var k = random.Next(7); k > 0; k--) text.Append(alphabet[random.Next(alphabet.Length)]);
+            samples.Add(text.ToString());
+        }
+        var numbers = 0;
+        foreach (var text in samples)
+        {
+            var expected = isInt.IsMatch(text) ? JazminType.Int : isFloat.IsMatch(text) ? JazminType.Float : isBool.IsMatch(text) ? JazminType.Bool : JazminType.String;
+            Assert.True(TextValues.TypeOf(text) == expected, $"'{text}' is {TextValues.TypeOf(text)}, expected {expected}");
+            if (expected != JazminType.String) numbers++;
+            foreach (var type in new[] { JazminType.Int, JazminType.Float, JazminType.Bool })
+            {
+                var column = new JazminColumn("v", type);
+                var one = expected == type || (type == JazminType.Float && expected == JazminType.Int) || (type == JazminType.Float && text is "NaN" or "Infinity" or "-Infinity");
+                if (one && type == JazminType.Int && !long.TryParse(text, out _)) one = false; // a whole number that a long does not hold
+                if (one) Assert.NotNull(TextValues.FromCsv(column, text, 0));
+                else Assert.StartsWith("CSV line 2, column 'v': not ", Assert.Throws<JazminValidationException>(() => TextValues.FromCsv(column, text, 0)).Message);
+            }
+        }
+        Assert.True(numbers > 800, $"{numbers} texts were numbers or bools");
+    }
+
+    [Fact]
+    public void ADateAndTimeInCsv_IsReadAsDotNetReadsTheSameIsoText_AndNothingElseIsOne()
+    {
+        var random = new Random(11);
+        var first = new DateTimeOffset(1, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        var last = new DateTimeOffset(9999, 12, 31, 23, 59, 59, 999, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        for (var n = 0; n < 20_000; n++)
+        {
+            // Any day of the years 0001 to 9999 (those a DateTimeOffset holds), with a time and an offset, in each form.
+            var ms = random.NextInt64(first, last + 1);
+            var at = DateTimeOffset.FromUnixTimeMilliseconds(ms);
+            var iso = at.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            var (date, time) = (iso[..10], iso[11..23]);
+            Assert.Equal(ms, TextValues.DateTimeMs(iso));
+            Assert.Equal(ms - at.Millisecond, TextValues.DateTimeMs($"{date}T{time[..8]}Z"));
+            Assert.Equal(ms - at.Millisecond - at.Second * 1000, TextValues.DateTimeMs($"{date}T{time[..5]}Z"));
+            Assert.Equal(new DateTimeOffset(at.Year, at.Month, at.Day, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds(), TextValues.DateTimeMs(date));
+            Assert.Equal(new DateTimeOffset(at.Year, at.Month, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds(), TextValues.DateTimeMs(date[..7]));
+            var (hours, minutes, sign) = (random.Next(24), random.Next(60), random.Next(2) == 0 ? '+' : '-');
+            Assert.Equal(ms - (sign == '+' ? 1 : -1) * (hours * 60 + minutes) * 60_000L, TextValues.DateTimeMs($"{date}T{time}{sign}{hours:00}:{minutes:00}"));
+            // A day its month does not have.
+            Assert.Null(TextValues.DateTimeMs($"{date[..8]}{DateTime.DaysInMonth(at.Year, at.Month) + 1:00}"));
+        }
+        // The year 0, which a DateTimeOffset does not hold: the day before the first day of the year 1 is its last.
+        Assert.Equal(first - 86_400_000, TextValues.DateTimeMs("0000-12-31"));
+        Assert.Equal(first - 366L * 86_400_000, TextValues.DateTimeMs("0000")); // a leap year
+        Assert.Equal(first - 366L * 86_400_000 + 59L * 86_400_000, TextValues.DateTimeMs("0000-02-29"));
+        foreach (var text in new[] { "", "2026-03-14T22:00:00", "2026-03-14 22:00:00Z", "2026-02-29", "14 March 2026", "2026-03-14T22:00.5Z", "2026-03-14T22:00:00.Z", "2026-03-14T22:00:00+0200", "2026-03-14Z", "+002026-03-14" })
+            Assert.Null(TextValues.DateTimeMs(text));
+    }
+
+    [Fact]
+    public void Base64InCsv_IsReadFromWhatAnEncoderWrites_InEitherAlphabet_AndFromNothingElse()
+    {
+        var random = new Random(5);
+        for (var n = 0; n < 5000; n++)
+        {
+            var bytes = new byte[random.Next(12)];
+            random.NextBytes(bytes);
+            var standard = Convert.ToBase64String(bytes);
+            var url = standard.Replace('+', '-').Replace('/', '_');
+            foreach (var text in new[] { standard, standard.TrimEnd('='), url, url.TrimEnd('=') }) Assert.Equal(bytes, TextValues.Base64Bytes(text));
+            // One character changed, added or taken away: the bytes of the text that results, or it is refused; never
+            // the bytes of other text, as when a character is passed over.
+            var at = random.Next(standard.Length + 1);
+            var changed = "A= !\n-"[random.Next(6)];
+            foreach (var text in new[] { standard[..at] + changed + standard[at..], at < standard.Length ? standard.Remove(at, 1) : standard })
+            {
+                if (TextValues.Base64Bytes(text) is not { } read) continue;
+                var body = text.TrimEnd('=');
+                Assert.Matches("^[A-Za-z0-9+/_-]*$", body);
+                Assert.Equal(body.Replace('-', '+').Replace('_', '/'), Convert.ToBase64String(read).TrimEnd('='));
+                Assert.True(text.Length == body.Length || text.Length % 4 == 0, text);
+            }
+        }
+    }
 }

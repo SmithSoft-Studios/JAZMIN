@@ -796,8 +796,9 @@ jazmin.import_csv_file("za.csv", "za.jzm", columns=[{"name": "id", "type": "int"
   is none of them, or that is there twice, is refused), a column the header leaves out is null, and each value is
   read as its column's type: a datetime as ISO 8601 with `Z` or an offset, binary as Base64, json as JSON text. So
   a file goes to CSV and back with every value. A value that is not of its type is a `JazminValidationError` with
-  its line and column (`CSV line 3, column 'id': not a whole number that an int holds`); the JavaScript and .NET
-  libraries convert what they can there. List and object columns are not read from CSV.
+  its line and column (`CSV line 3, column 'id': not a whole number that an int holds`), as in every JAZMIN
+  library (the JavaScript and .NET libraries from their next release; they convert what they can up to 1.8.10).
+  List and object columns are not read from CSV.
 - Every other keyword is the `Writer`'s: `metadata`, `indexes`, `sorted_by`, `key`, `password`, `access`,
   `chunk_rows` and the rest. CSV that is refused leaves no file.
 

@@ -68,7 +68,7 @@ public class CsvVectorTests
         {
             Directory.Delete(folder, recursive: true);
         }
-        Assert.True(reads.Count >= 31, "the vectors were read");
+        Assert.True(reads.Count >= 161, "the vectors were read");
         Assert.True(differ.Count == 0, string.Join("\n", differ));
     }
 

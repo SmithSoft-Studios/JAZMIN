@@ -114,7 +114,7 @@ class CsvTest {
     @Test
     void csvTextGivesTheColumnsAndRowsTheOtherLibrariesRead() throws IOException {
         List<Object> reads = Json.list(vectors().get("reads"));
-        assertTrue(reads.size() >= 31, "the vectors were read");
+        assertTrue(reads.size() >= 161, "the vectors were read");
         List<String> differ = new ArrayList<>();
         for (int n = 0; n < reads.size(); n++) {
             Map<String, Object> entry = Json.object(reads.get(n));

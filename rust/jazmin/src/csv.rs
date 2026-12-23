@@ -371,11 +371,36 @@ pub fn csv_columns<R: Read>(input: R, delimiter: char, infer_types: bool) -> Res
         .collect())
 }
 
-/// A field's text as a value of its column. `place` names the record and the column in an error.
+/// Base64 text as a field has it (spec 10.2): either alphabet of RFC 4648, with its padding or with none. Padding
+/// that is not the text's own is refused here; white space, a character of neither alphabet and a last character
+/// with bits that no encoder leaves set are refused by the decoder.
+fn base64_bytes(text: &str) -> Option<Vec<u8>> {
+    let padding = text.len() - text.trim_end_matches('=').len();
+    if padding > 2 || (padding > 0 && !text.len().is_multiple_of(4)) {
+        return None;
+    }
+    crate::keys::base64(text)
+}
+
+/// A date and time as a field has it (spec 10.2), in milliseconds since 1970: what a filter takes, but for a fraction
+/// with no seconds before it (`22:00.5Z`), which a filter reads as half a second and which is not a time here.
+fn datetime_ms(text: &str) -> Option<i64> {
+    let clock = text.split_once('T').and_then(|(_, time)| time.split_once('.')).map(|(clock, _)| clock);
+    if clock.is_some_and(|clock| clock.len() != "22:00:00".len()) {
+        return None;
+    }
+    crate::filter::parse_datetime(text)
+}
+
+/// A field's text as a value of its column (spec 10.2): the forms of the column's type and no others. Text that is
+/// not of the type is refused, and never made into another value. `place` names the record and the column in an
+/// error.
 fn value(column: &Column, text: &str, place: &dyn Fn() -> String) -> Result<Value> {
     let wrong = |wanted: &str| invalid(format!("{}: not {wanted}", place()));
     Ok(match column.column_type {
         Type::String => Value::String(text.to_owned()),
+        // A whole number is written with no `+`, in a column of ints as where the columns are worked out.
+        Type::Int if text.starts_with('+') => return Err(wrong("a whole number that an int holds")),
         Type::Int => Value::Int(text.parse().map_err(|_| wrong("a whole number that an int holds"))?),
         Type::Float => match text {
             "NaN" => Value::Float(f64::NAN),
@@ -387,11 +412,15 @@ fn value(column: &Column, text: &str, place: &dyn Fn() -> String) -> Result<Valu
         Type::Bool if text.eq_ignore_ascii_case("true") => Value::Bool(true),
         Type::Bool if text.eq_ignore_ascii_case("false") => Value::Bool(false),
         Type::Bool => return Err(wrong("true or false")),
-        // Whether the text is a decimal is for the writer to say.
-        Type::Decimal => Value::Decimal(text.to_owned()),
-        Type::DateTime => Value::DateTime(crate::filter::parse_datetime(text).ok_or_else(|| wrong("a date and time, such as 2026-03-14T22:00:00.000Z"))?),
-        Type::Binary => Value::Binary(crate::keys::base64(text).ok_or_else(|| wrong("bytes as Base64 text"))?),
-        Type::Json => Value::Json(Json::parse(text).ok_or_else(|| wrong("JSON text"))?),
+        Type::Decimal if crate::decimal::is_decimal_text(text) => Value::Decimal(text.to_owned()),
+        Type::Decimal => return Err(wrong("a decimal, such as -12.50")),
+        Type::DateTime => Value::DateTime(datetime_ms(text).ok_or_else(|| wrong("a date and time, such as 2026-03-14T22:00:00.000Z"))?),
+        Type::Binary => Value::Binary(base64_bytes(text).ok_or_else(|| wrong("bytes as Base64 text"))?),
+        Type::Json => match Json::parse(text).ok_or_else(|| wrong("JSON text"))? {
+            // The text `null` is a null: a json column has no other null, in any library.
+            Json::Null => Value::Null,
+            json => Value::Json(json),
+        },
         Type::List | Type::Object => {
             return Err(invalid(format!(
                 "CSV column '{}': a list or an object column is not read from CSV",
