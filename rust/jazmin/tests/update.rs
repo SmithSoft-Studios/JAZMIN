@@ -4385,6 +4385,113 @@ fn a_mask_taken_away_takes_its_open_group_from_grants() {
     }
 }
 
+/// A change of masks writes every grant that lists its column groups again, with the masked groups it then has (spec
+/// 7.6.8). The grant keeps everything else it had (11.1), its limit too (7.9.1): .NET 1.8.0 to 1.8.9 lost the limit
+/// here, so its key could send back all that the document allows.
+#[test]
+fn a_grant_keeps_everything_else_when_masks_change() {
+    let folder = Folder::new();
+    let path = folder.0.join("cards.jzm");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let token = jazmin::generate_unlock_token().unwrap();
+    let limit = EditLimit {
+        columns: Some(Vec::new()),
+        add: Some(false),
+        delete: Some(false),
+    };
+    let bob = Grant {
+        key: test_key("bob"),
+        rows: named(&["A"]),
+        columns: named(&["*", "notes"]),
+        label: Some("Bob".into()),
+        expires: Some(now + 86_400_000),
+        unlock_token: Some(token.clone()),
+        files: Some(named(&["board"])),
+        edit: Some(limit.clone()),
+    };
+    let options = WriteOptions {
+        key: Some(test_key("key")),
+        locks: vec![FileLock {
+            password: Some("open the cards".into()),
+            iterations: 1000,
+            ..FileLock::new("cards")
+        }],
+        access: Some(Access {
+            partition_by: Some("ward".into()),
+            column_groups: vec![ColumnGroup {
+                name: "notes".into(),
+                columns: vec!["note".into()],
+            }],
+            grants: vec![bob.clone()],
+            ..Access::default()
+        }),
+        ..WriteOptions::default()
+    };
+    let columns = ["id", "ward", "card", "note"].map(|name| column(name, if name == "id" { Type::Int } else { Type::String }));
+    let mut writer = Writer::new(Vec::new(), columns.to_vec(), &options).unwrap();
+    for (id, ward) in [(1, "A"), (2, "B")] {
+        let text = |text: &str| Value::String(text.into());
+        writer.write_row(vec![Value::Int(id), text(ward), text("x1111"), text("seen")]).unwrap();
+    }
+    std::fs::write(&path, writer.finish().unwrap()).unwrap();
+
+    // The grant as the owner's file has it, without its column groups, and those apart. Its limit is not in it
+    // (`grant_for` gives the limit asked for): the owner's list and the key's own reader say it, below.
+    let stands = |path: &Path| {
+        let opened = Updating::open(path, Some(&test_key("key")), None).unwrap();
+        let grant = opened.grant_for(&test_key("bob"), &GrantChange::default()).unwrap();
+        let Granted::Named(mut groups) = grant.columns.clone() else {
+            panic!("every column group")
+        };
+        groups.sort();
+        let rest = Grant {
+            columns: Granted::All,
+            ..grant
+        };
+        (parts(&rest), groups.join(" "))
+    };
+    let (was, groups) = stands(&path);
+    assert_eq!(groups, "* notes");
+    let masked = |show: MaskShow| TableChanges {
+        masks: vec![Mask {
+            show,
+            ..Mask::new("card", "cards")
+        }],
+        ..TableChanges::default()
+    };
+    let unmasked = TableChanges {
+        unmask: vec!["card".into()],
+        ..TableChanges::default()
+    };
+    for (what, changes, groups) in [
+        ("a column is masked", masked(MaskShow::None), "* mask.card notes"),
+        ("what the mask shows is changed", masked(MaskShow::Last(2)), "* mask.card mask.card.open notes"),
+        ("the mask shows nothing again", masked(MaskShow::None), "* mask.card notes"),
+        ("the mask is taken away", unmasked, "* mask.card notes"),
+    ] {
+        let given = owned(Update {
+            tables: vec![(String::new(), changes)],
+            ..Update::default()
+        });
+        update(&path, &given).unwrap_or_else(|error| panic!("{what}: {error}"));
+        let (now, has) = stands(&path);
+        assert_eq!(now, was, "{what}");
+        assert_eq!(has, groups, "{what}");
+        // The limit: in the owner's list, and told to the key's own reader.
+        let owner = open_as(&path, "key", None).unwrap();
+        assert!(owner.writer_features().iter().any(|feature| feature == "edit-limits"), "{what}");
+        let listed = owner.table(None).unwrap().access().unwrap().unwrap().owner.unwrap().grants;
+        assert_eq!(
+            (listed.len(), listed[0].edit.clone(), listed[0].edit_lost, listed[0].online),
+            (1, Some(limit.clone()), false, true),
+            "{what}"
+        );
+        let reader = open_as(&path, "bob", Some(&token)).unwrap();
+        let key = reader.table(None).unwrap().access().unwrap().unwrap().key.unwrap();
+        assert_eq!((key.edit, key.edit_lost), (Some(limit.clone()), false), "{what}");
+    }
+}
+
 /// `spec/fixtures/updates/rust-updated-mask-changes-access.jzm`: `js-masks-access.jzm` with one mask changed, one taken
 /// away, two given and one kept, by its owner. The JavaScript library makes the same update in its tests and compares
 /// what each key sees; .NET reads it. `JAZMIN_WRITE_FIXTURES=1` writes it again.

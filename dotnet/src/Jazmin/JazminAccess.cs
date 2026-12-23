@@ -55,21 +55,27 @@ public sealed class JazminGrant(JazminAccessKey key)
     /// <summary>Internal: the limit is the file's, kept from before, so it isn't checked against the document again.</summary>
     internal bool EditCarried { get; init; }
 
-    /// <summary>The same grant with an online grant's share (the file's, so tokens stay valid).</summary>
-    internal JazminGrant WithShare(byte[] share) => new(Key)
+    /// <summary>
+    /// A copy of a grant, for its own key or another: every member is carried. A grant that is written again keeps
+    /// everything it had (spec 11.1), so each place that writes one again starts from this copy and says only what
+    /// differs. This is the one list of a grant's members: a member added to the class is added here, and
+    /// GrantCopyTests fails until it is.
+    /// </summary>
+    internal JazminGrant(JazminGrant from, JazminAccessKey key) : this(key)
     {
-        Rows = Rows, AllRows = AllRows, Columns = Columns, AllColumns = AllColumns,
-        Label = Label, Expires = Expires, ExpiresIn = ExpiresIn, Mode = Mode, Files = Files, Share = share,
-        Edit = Edit, EditLost = EditLost, EditCarried = EditCarried,
-    };
+        Rows = from.Rows; AllRows = from.AllRows; Columns = from.Columns; AllColumns = from.AllColumns;
+        Label = from.Label; Expires = from.Expires; ExpiresIn = from.ExpiresIn; Mode = from.Mode; Files = from.Files; Share = from.Share;
+        Edit = from.Edit; EditLost = from.EditLost; EditCarried = from.EditCarried;
+    }
+
+    /// <summary>The same grant with an online grant's share (the file's, so tokens stay valid).</summary>
+    internal JazminGrant WithShare(byte[] share) => new(this, Key) { Share = share };
 
     /// <summary>The same grant with another limit (and whether it was lost, or kept from before).</summary>
-    internal JazminGrant WithEdit(JazminEditLimit? edit, bool lost, bool carried) => new(Key)
-    {
-        Rows = Rows, AllRows = AllRows, Columns = Columns, AllColumns = AllColumns,
-        Label = Label, Expires = Expires, ExpiresIn = ExpiresIn, Mode = Mode, Files = Files, Share = Share,
-        Edit = edit, EditLost = lost, EditCarried = carried,
-    };
+    internal JazminGrant WithEdit(JazminEditLimit? edit, bool lost, bool carried) => new(this, Key) { Edit = edit, EditLost = lost, EditCarried = carried };
+
+    /// <summary>The same grant with other column groups, as a change of masks gives it (spec 7.6.8).</summary>
+    internal JazminGrant WithColumns(IReadOnlyList<string> columns) => new(this, Key) { Columns = columns, AllColumns = false };
 }
 
 /// <summary>

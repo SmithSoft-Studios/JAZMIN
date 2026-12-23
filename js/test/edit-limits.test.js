@@ -11,7 +11,6 @@ import {
   JazminKey, JazminWriter, append, applyChanges, compact, grantAccess, open, rotateOwnerKey, update, write, writeChanges,
 } from '../src/index.js';
 import '../browser/jazmin-browser.js';
-
 const { JazminBrowser } = globalThis;
 
 const tmp = (name) => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-edit-limits-')), name);
@@ -31,14 +30,19 @@ const acks = [
 const EDIT = { key: ['ack'], columns: ['ward', 'ackAction', 'ackNote'], add: true, delete: true };
 const IPC_LIMIT = { columns: ['ackNote'], add: false, delete: false };
 
-/** The hospital's file: a doctor without a limit, infection control (ipc) limited to notes. */
-function hospital({ grants, edit = EDIT, columnGroups } = {}) {
+/**
+ * The hospital's file: a doctor without a limit, infection control (ipc) limited to notes. With a mask, the column
+ * 'result' is masked by the lock 'pay'; locked: the file has that lock, for a mask given later.
+ */
+function hospital({ grants, edit = EDIT, columnGroups, mask, locked } = {}) {
   const file = tmp('acks.jzm');
   const owner = JazminKey.generate();
   const doctor = owner.createAccessKey();
   const ipc = owner.createAccessKey();
   write(file, acks, {
-    columns, key: owner, files: [doc], package: { entry: 'index.html', ...(edit ? { edit } : {}) },
+    columns: mask ? columns.map((c) => (c.name === 'result' ? { ...c, mask } : c)) : columns,
+    ...(mask || locked ? { locks: { pay: { password: 'correct horse', iterations: 1000 } } } : {}),
+    key: owner, files: [doc], package: { entry: 'index.html', ...(edit ? { edit } : {}) },
     access: {
       partitionBy: 'ward', ...(columnGroups ? { columnGroups } : {}),
       grants: grants ? grants(doctor, ipc) : [
@@ -152,6 +156,72 @@ test('settings narrowed and then widened again: the limit holds through every wa
   asIpc.close();
   const change = forged(file, newIpc, [{ 'jazmin.op': 'delete', 'jazmin.set': null, ack: 'A-2' }]);
   assert.deepEqual(applyChanges(file, change, { key: ownerKey }).refused, [{ op: 'delete', key: { ack: 'A-2' }, reason: "this sender's grant doesn't allow deleting rows" }]);
+});
+
+// An update that changes masks writes every grant that lists its column groups again, with the masked groups it now
+// has (spec 7.6.8). The grant keeps everything else (11.1), its limit too (7.9.1): the key is held to it by its own
+// reader, and by the owner who applies a change file made without one. (.NET 1.8.0 to 1.8.9 lost the limit here.)
+for (const [when, before, after] of [
+  ['a column is masked anew', undefined, { lock: 'pay' }],
+  ['a mask is taken away', { lock: 'pay' }, null],
+  ['a mask that shows part of the value is taken away', { lock: 'pay', show: { last: 2 } }, null],
+  ['what a mask shows is changed', { lock: 'pay' }, { lock: 'pay', show: { last: 2 } }],
+]) {
+  test(`a limit is kept when an update changes masks, for a grant that lists its column groups: ${when}`, () => {
+    const expires = '2099-01-01T00:00:00.000Z';
+    const { file, owner, ipc } = hospital({
+      mask: before, locked: true,
+      grants: (d, i) => [
+        { key: d, rows: '*', columns: '*', label: 'Doctor' },
+        { key: i, rows: ['W1'], columns: before ? ['*', 'mask.result'] : ['*'], label: 'Infection control', expires, files: ['lab'], edit: IPC_LIMIT },
+      ],
+    });
+    const said = ({ columns: _, ...rest }) => rest;
+    const was = said(grantsOf(file, owner)['Infection control']);
+    assert.deepEqual(was.edit, IPC_LIMIT);
+
+    update(file, { key: owner, masks: { result: after } });
+
+    const grant = grantsOf(file, owner)['Infection control'];
+    assert.deepEqual(said(grant), was);
+    assert.deepEqual([grant.edit, grant.editLost, grant.rows, grant.files], [IPC_LIMIT, undefined, ['W1'], ['lab']]);
+    assert.ok(featuresOf(file, owner).includes('edit-limits'));
+    const asIpc = openAs(file, ipc);
+    try {
+      assert.deepEqual(asIpc.access.edit, IPC_LIMIT);
+      assert.deepEqual(asIpc.edit, { key: ['ack'], columns: ['ackNote'], add: false, delete: false });
+      assert.throws(() => writeChanges(asIpc, { update: [{ ack: 'A-1', ackAction: 'acknowledged' }] }), /^JazminValidationError: Column 'ackAction' can't be changed with this key$/);
+      assert.throws(() => writeChanges(asIpc, { delete: [{ ack: 'A-2' }] }), /^JazminValidationError: This key can't delete rows$/);
+    } finally {
+      asIpc.close();
+    }
+    // A sender who makes the change file by hand is held to the limit by the owner's side.
+    const change = forged(file, ipc, [
+      { 'jazmin.op': 'update', 'jazmin.set': ['ackAction'], ack: 'A-1', ackAction: 'acknowledged' },
+      { 'jazmin.op': 'update', 'jazmin.set': ['ackNote'], ack: 'A-2', ackNote: 'allowed' },
+    ]);
+    const result = applyChanges(file, change, { key: owner, overwrite: true });
+    assert.deepEqual([result.updated, result.added, result.deleted], [1, 0, 0]);
+    assert.deepEqual(result.refused.map((r) => r.reason), ["column 'ackAction' can't be changed by this sender"]);
+    const rows = rowsOf(file, owner);
+    assert.deepEqual([rows['A-1'].ackAction, rows['A-2'].ackNote], [null, 'allowed']);
+  });
+}
+
+test('a limit that was lost stays lost when an update changes masks', () => {
+  const { file, owner, ipc } = hospital({
+    locked: true,
+    grants: (d, i) => [{ key: d, rows: '*', columns: '*', label: 'Doctor' }, { key: i, rows: '*', columns: ['*'], label: 'ipc', editLost: true }],
+  });
+  assert.equal(grantsOf(file, owner).ipc.editLost, true);
+  update(file, { key: owner, masks: { result: { lock: 'pay' } } });
+  assert.equal(grantsOf(file, owner).ipc.editLost, true);
+  const asIpc = openAs(file, ipc);
+  try {
+    assert.throws(() => writeChanges(asIpc, { update: [{ ack: 'A-1', ackNote: 'x' }] }), /^JazminValidationError: This key's limits were lost: ask the file's owner to grant it again$/);
+  } finally {
+    asIpc.close();
+  }
 });
 
 test('a limit narrows the document for its key: the feature, the grants list, the key holder and reader.edit', () => {

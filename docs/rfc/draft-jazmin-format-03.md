@@ -1687,7 +1687,11 @@ token, or both: the locks of 6.8.1.
   value of each row that doesn't match moves to the unmasked column. A column
   unmasked keeps its group, now given plainly to the grants that had it
   masked; the shown column the writer made goes (one the owner fills stays),
-  and the unmasked column's values move back into the column.
+  and the unmasked column's values move back into the column. Of a grant, a
+  change of masks changes the column groups it names and nothing else: the
+  grant MUST keep its partitions, file groups, label, expiry, mode and
+  share, and its limit (7.9.1), as every grant written again does (11.1). A
+  limit that was lost stays lost.
 - **Older readers** don't know `masks`: to them the masked group is a group
   their key isn't granted, so the column is hidden; the shown and unmasked
   columns are ordinary columns.
@@ -2404,7 +2408,12 @@ one, never a mix.
   keeps its partitions, column groups, file groups, label, expiry, mode and
   share (7.7), so unlock tokens already given out open the new version, and
   its limit (7.9.1). Expired grants are left out. A limit that was lost or
-  cannot be read MUST NOT become no limit.
+  cannot be read MUST NOT become no limit. This holds whatever else the
+  update changes: where a change gives a grant other column groups (masks,
+  7.6.8; a group that no table has any more), the rest of the grant is kept
+  as it was. (A writer that makes a grant again from a list of the members
+  it knows to carry loses, without a sign, a member left off the list. The
+  reference writers copy the whole grant and change what the update asks.)
 - A grant given for a key that has one replaces it, except that the key
   keeps its limit (7.9.1) unless a limit, or none, is given.
 - `set` MUST NOT change a partition column: the rows would leave the

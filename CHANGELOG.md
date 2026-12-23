@@ -6,6 +6,32 @@ numbers: their releases are under "Python package" and "Java library" headings.
 
 ## Unreleased
 
+### Security
+- **.NET: a key lost its limit on what it sends back when an update changed masks** (.NET 1.8.0 to 1.8.9; TASKS
+  H-82). A grant's limit (`JazminGrant.Edit`, spec 7.9.1) narrows what its key may send back through the document:
+  fewer columns, no rows added, none deleted. `JazminFile.Update` with `Masks` wrote every grant that **lists its
+  column groups** (`Columns = [...]`) again without its limit. Run with the released packages: in 1.8.9, when the
+  update masked a column, changed a mask or took one away; in 1.8.0 to 1.8.8, when it masked a column, or changed
+  or took away a mask that shows part of the value or masks only some rows. From then on the key could make change
+  files for every column the document lets change, and add and delete rows where the document does, and
+  `ApplyChanges` took them. A limit that was marked as lost (it allows nothing until the key is granted again)
+  became no limit the same way. **Not affected:** what any key can read; a grant of every column (`AllColumns`, or
+  `Columns` not given), which kept its limit; a file without limits or without masks; and the JavaScript library,
+  the Rust core, the Python package, C and Java, which always kept the limit (run in the same four cases). **If
+  you changed masks with such a release** in a file whose keys have limits: the file keeps no mark of a limit that
+  went, so list the grants with the owner key (`reader.Access.Grants`), and give each key that should have a
+  limit its limit again (`JazminFile.GrantAccess(file, owner, new JazminGrant(key) { Edit = ... })`, which keeps
+  the rest of the grant); and look over the change files applied since the masks changed. **The cause:** the .NET
+  library made the grant again by listing its members, and the list did not have the limit, which came later
+  (1.8.0). Every place that writes a grant again now starts from one copy of the whole grant
+  (`JazminGrant(from, key)`) and says only what differs; a test fails when a member of a grant is not in that
+  copy, and another takes two grants with every member set through each change an owner makes (update, append,
+  compact, masks given, changed and taken away, a new owner key) and compares them after each. The JavaScript
+  library and the Rust core have a matching test each. The spec said already that a grant written again keeps its
+  limit (7.9.1, 11.1); "Changing masks" (7.6.8) now says so in its own words. **Compatibility:** no change to the
+  file format, and every file reads as before; a limit that an older release left out stays out until it is given
+  again.
+
 ### Fixed
 - **Seven checks in CI could not fail, and now can** (TASKS H-83). Each was a line of a step that began with `!`,
   to say that a thing must be refused or must not be there. GitHub runs a step with `bash -e`, which does not stop
