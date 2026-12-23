@@ -84,8 +84,8 @@ write(shared, [{ section: 'A', amount: 1 }, { section: 'B', amount: 2 }], {
   access: {
     partitionBy: 'section',
     grants: [
-      { key: bob, rows: ['B'], expiresIn: '2h', label: 'Bob' },
-      { key: sally, rows: ['A'], expiresIn: '14d', mode: 'online', label: 'Sally' },
+      { key: bob, rows: ['B'], columns: '*', expiresIn: '2h', label: 'Bob' },
+      { key: sally, rows: ['A'], columns: '*', expiresIn: '14d', mode: 'online', label: 'Sally' },
     ],
   },
 });
@@ -261,7 +261,7 @@ const teller = bankOwner.createAccessKey();
 write(branchesFile, [{ id: 1, branch: 'CPT', balance: '1520.75' }, { id: 2, branch: 'JHB', balance: '99.10' }, { id: 3, branch: 'CPT', balance: '0.00' }], {
   columns: [{ name: 'id', type: 'int' }, { name: 'branch', type: 'string' }, { name: 'balance', type: 'decimal' }],
   key: bankOwner,
-  access: { columnGroups: { money: ['balance'] }, grants: [{ key: teller, columns: ['*'], label: 'Teller' }] },
+  access: { columnGroups: { money: ['balance'] }, grants: [{ key: teller, rows: '*', columns: ['*'], label: 'Teller' }] },
   shapes: [
     { name: 'Accounts per branch', default: true, shape: { $groupBy: 'branch', $sort: ['branch'], $rows: { branch: 'branch', accounts: { $count: true } } } },
     { name: 'Balances', groups: ['finance'], shape: { $rows: { id: 'id', balance: 'balance' } } },
@@ -365,7 +365,7 @@ const ann = fieldOwner.createAccessKey();
 const field = path.join(dir, 'field.jzm');
 const fieldColumns = [{ name: 'id', type: 'string', nullable: false }, { name: 'inspector', type: 'string' }, { name: 'note', type: 'string' }];
 write(field, [{ id: 'r1', inspector: 'ann', note: 'roof ok' }], {
-  columns: fieldColumns, key: fieldOwner, access: { partitionBy: 'inspector', grants: [{ key: ann, rows: ['ann'], label: 'Ann' }] },
+  columns: fieldColumns, key: fieldOwner, access: { partitionBy: 'inspector', grants: [{ key: ann, rows: ['ann'], columns: '*', label: 'Ann' }] },
 });
 const annView = open(field, { key: ann });
 const batchFile = path.join(dir, 'batch.jzm');
@@ -385,7 +385,7 @@ const contracts = path.join(dir, 'contracts.jzm');
 write(contracts, [{ id: 1 }], {
   columns: [{ name: 'id', type: 'int' }], key: docsOwner,
   files: [{ path: 'contracts/lease.txt', content: 'The lease', groups: ['legal'] }],
-  access: { grants: [{ key: reviewer, files: ['legal'], label: 'Reviewer' }] },
+  access: { grants: [{ key: reviewer, rows: '*', columns: '*', files: ['legal'], label: 'Reviewer' }] },
 });
 const asOwner = open(contracts, { key: docsOwner });
 console.log('28.', asOwner.access.grants.map((g) => `${g.label}: files ${JSON.stringify(g.files)}`));
@@ -398,7 +398,7 @@ const claimOwner = JazminKey.generate();
 const claimant = claimOwner.createAccessKey();
 const claim = path.join(dir, 'claim.jzm');
 write(claim, [{ id: 1 }], {
-  columns: [{ name: 'id', type: 'int' }], key: claimOwner, access: { grants: [{ key: claimant }] },
+  columns: [{ name: 'id', type: 'int' }], key: claimOwner, access: { grants: [{ key: claimant, rows: '*', columns: '*' }] },
   files: [{ path: 'contract.pdf', content: 'The contract', lock: 'contracts' }, { path: 'scan.png', content: 'The scan', lock: 'medical' }],
   locks: { contracts: { password: 'correct horse battery staple' }, medical: { online: true } },
 });
@@ -439,7 +439,7 @@ const payOwner = JazminKey.generate();
 const payClerk = payOwner.createAccessKey();
 const pay = write(null, [{ id: 1, name: 'Thandi', account: '4821 0393 7712 4821' }], {
   columns: [{ name: 'id', type: 'int' }, { name: 'name', type: 'string' }, { name: 'account', type: 'string', mask: { lock: 'pay', show: { keepFormat: true, last: 4 } } }],
-  key: payOwner, access: { grants: [{ key: payClerk }] }, locks: { pay: { password: 'correct horse battery staple' } },
+  key: payOwner, access: { grants: [{ key: payClerk, rows: '*', columns: '*' }] }, locks: { pay: { password: 'correct horse battery staple' } },
 });
 const payView = open(pay, { key: payClerk });
 const before32 = [...payView.rows()][0];
@@ -513,7 +513,7 @@ write(payslips, [{ id: 1 }], {
     { path: 'payslips.pdf', content: 'Payslips, March', groups: ['hr', 'staff'], groupActions: { hr: { save: true }, staff: { save: false } } },
   ],
   package: { entry: 'index.html' },
-  access: { grants: [{ key: hr36, files: ['hr'], label: 'HR' }, { key: staff36, files: ['staff'], label: 'Staff' }] },
+  access: { grants: [{ key: hr36, rows: '*', columns: '*', files: ['hr'], label: 'HR' }, { key: staff36, rows: '*', columns: '*', files: ['staff'], label: 'Staff' }] },
 });
 for (const [label, accessKey] of [['HR', hr36], ['Staff', staff36]]) {
   const view = open(payslips, { key: accessKey });
@@ -552,7 +552,7 @@ write(bank, { clients: [{ clientId: 'C1', name: 'Acme' }], transactions: [{ clie
     { name: 'transactions', columns: [{ name: 'clientId', type: 'string' }, { name: 'amount', type: 'decimal' }] },
   ],
   key: bankOwner38,
-  access: { grants: [{ key: director, files: ['directors'], label: 'Director' }, { key: clerk, label: 'Clerk' }] },
+  access: { grants: [{ key: director, rows: '*', columns: '*', files: ['directors'], label: 'Director' }, { key: clerk, rows: '*', columns: '*', label: 'Clerk' }] },
   files: [
     { path: 'clients.html', content: '<h1>Clients</h1>' },
     { path: 'summary.html', content: '<h1>Summary</h1>' },
@@ -587,7 +587,7 @@ const clinic = JazminKey.generate();
 const patient = clinic.createAccessKey();
 const visit39 = path.join(dir, 'visit.jzm');
 write(visit39, [{ id: 1 }], {
-  columns: [{ name: 'id', type: 'int' }], key: clinic, access: { grants: [{ key: patient }] },
+  columns: [{ name: 'id', type: 'int' }], key: clinic, access: { grants: [{ key: patient, rows: '*', columns: '*' }] },
   files: [{ path: 'scan.png', content: 'The scan', lock: 'medical' }, { path: 'invoice.pdf', content: 'The invoice', lock: 'billing' }],
   locks: { medical: { online: true, keyService: 'https://keys.medicalaid.example' }, billing: { online: true } },
   package: { keyService: 'https://keys.clinic.example' },
@@ -610,7 +610,7 @@ const clerk40 = hrOwner40.createAccessKey();
 const staffFile = path.join(dir, 'staff.jzm');
 write(staffFile, [{ id: 1, name: 'Thandi', phone: '082 555 0199', salary: '42000.00' }], {
   columns: [{ name: 'id', type: 'int' }, { name: 'name', type: 'string' }, { name: 'phone', type: 'string' }, { name: 'salary', type: 'decimal', mask: { lock: 'hr' } }],
-  key: hrOwner40, access: { grants: [{ key: clerk40 }] }, locks: { hr: { password: 'correct horse battery staple' } },
+  key: hrOwner40, access: { grants: [{ key: clerk40, rows: '*', columns: '*' }] }, locks: { hr: { password: 'correct horse battery staple' } },
 });
 const asClerk = () => {
   const view = open(staffFile, { key: clerk40 });
@@ -630,7 +630,7 @@ const syncOwner = JazminKey.generate();
 const syncs = path.join(dir, 'syncs.jzm');
 write(syncs, [{ person: 'ann', visit: 0 }, { person: 'ben', visit: 0 }], {
   columns: [{ name: 'person', type: 'string' }, { name: 'visit', type: 'int' }], key: syncOwner,
-  access: { partitionBy: 'person', grants: [{ key: syncOwner.createAccessKey(), rows: ['ann'] }, { key: syncOwner.createAccessKey(), rows: ['ben'] }] },
+  access: { partitionBy: 'person', grants: [{ key: syncOwner.createAccessKey(), rows: ['ann'], columns: '*' }, { key: syncOwner.createAccessKey(), rows: ['ben'], columns: '*' }] },
 });
 for (let day = 1; day <= 5; day++) append(syncs, { key: syncOwner, insert: [{ person: 'ann', visit: day }, { person: 'ben', visit: day }] });
 const chunks41 = () => {
@@ -675,8 +675,8 @@ write(acks44, [{ ack: 'A-1', ward: 'W1', ackAction: null, ackNote: null }, { ack
   key: hospital44, files: [{ path: 'index.html', content: '<h1>Critical results</h1>' }],
   package: { entry: 'index.html', edit: { key: ['ack'], columns: ['ackAction', 'ackNote'] } },
   access: { partitionBy: 'ward', grants: [
-    { key: doctor44, rows: '*', label: 'Doctor' },
-    { key: ipc44, rows: '*', label: 'Infection control', edit: { columns: ['ackNote'] } },
+    { key: doctor44, rows: '*', columns: '*', label: 'Doctor' },
+    { key: ipc44, rows: '*', columns: '*', label: 'Infection control', edit: { columns: ['ackNote'] } },
   ] },
 });
 const asIpc44 = open(acks44, { key: ipc44.export(), accessState: false });

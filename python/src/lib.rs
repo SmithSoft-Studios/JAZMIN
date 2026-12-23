@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use pyo3::exceptions::{PyImportError, PyOverflowError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyFutureWarning, PyImportError, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
@@ -1921,11 +1921,36 @@ fn moment_of(given: &Bound<'_, PyAny>, what: &str) -> PyResult<i64> {
     Ok(part("days")? * 86_400_000 + part("seconds")? * 1000 + part("microseconds")? / 1000)
 }
 
+/// Said of a grant that leaves out its rows or its columns (TASKS H-74). It opens them all (spec 7.6), which a line
+/// left out by mistake does too, so the next major version refuses it. A FutureWarning at the caller's line: Python
+/// shows it once for a line, and as an error (`-W error::FutureWarning`) it refuses such a grant now.
+fn warn_open_grant(py: Python<'_>) -> PyResult<()> {
+    let said = c"A grant did not say its rows, or its columns, and so opens all of them. Say '*' for rows and for columns when that is meant, or list them. The next major version of JAZMIN refuses a grant that leaves either out.";
+    PyErr::warn(py, &py.get_type::<PyFutureWarning>(), said, 1)
+}
+
+/// Whether a shared file has a grant for an access key whose time has not passed, as `grant_access` finds it. `None`
+/// when that cannot be read (the wrong key, a file that is not shared): the call itself then says what is wrong.
+fn holds_grant(py: Python<'_>, file: &std::path::Path, owner_key: &str, access_key: &str) -> Option<bool> {
+    let id = core::access_key_id(access_key).ok()?;
+    let open = OpenOptions {
+        key: Some(owner_key.to_owned()),
+        ..OpenOptions::default()
+    };
+    let access = py
+        .detach(|| core::Reader::open_path_with(file, &open).and_then(|reader| reader.table(None)?.access()))
+        .ok()??;
+    let now = i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()?;
+    let held = |grant: &core::GrantInfo| grant.key_id == id && grant.expires.is_none_or(|expires| expires > now);
+    Some(access.owner?.grants.iter().any(held))
+}
+
 /// The grants of a shared file: a list of dicts, each with its `key`.
 fn grants_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<Grant>> {
     let a_grant = || PyTypeError::new_err("A grant is a dict, for example {'key': 'jza1-...', 'rows': ['ZA'], 'columns': '*', 'label': 'Thandi'}");
     let a_token = || PyTypeError::new_err("A grant's unlock_token is text: 'jzu1-...', from jazmin.generate_unlock_token()");
     let mut grants = Vec::new();
+    let mut open = false; // a grant left out its rows or its columns: None is nothing said, as a member left out is
     if given.is_instance_of::<PyString>() || given.is_instance_of::<PyBytes>() || given.is_instance_of::<PyDict>() {
         return Err(a_grant());
     }
@@ -1964,6 +1989,8 @@ fn grants_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<Grant>> {
         let rows_unfit = || PyTypeError::new_err("A grant's rows are '*' or a list of partitions: ['ZA', 'NA']");
         let columns_unfit = || PyTypeError::new_err("A grant's columns are '*' or a list of column groups: ['*', 'pay']");
         let files_unfit = || PyTypeError::new_err("A grant's files are '*' or a list of file groups: ['template']");
+        let said = |value: &Option<Bound<'_, PyAny>>| value.as_ref().is_some_and(|value| !value.is_none());
+        open |= !said(&rows) || !said(&columns);
         grants.push(Grant {
             key: key.ok_or_else(|| invalid("A grant needs its key: an access key (jza1-...)"))?,
             rows: granted_of(rows, true, &rows_unfit)?,
@@ -1974,6 +2001,9 @@ fn grants_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<Grant>> {
             files: files.map(|files| granted_of(Some(files), false, &files_unfit)).transpose()?,
             edit,
         });
+    }
+    if open {
+        warn_open_grant(given.py())?;
     }
     Ok(grants)
 }
@@ -3862,7 +3892,9 @@ fn first_table<'py>(py: Python<'py>, done: &[(String, core::Updated)]) -> PyResu
 /// A key that has a grant keeps what is not given here: its rows, columns, label, the time it expires, that it is an
 /// online key and its unlock token, its file groups and its limit. So granting a key again never widens it by
 /// accident. A key with no grant, or one whose time has passed, gets every row and column group unless told
-/// otherwise. To put a whole grant in the place of the one a key has, use `update(file, grants=[...])`.
+/// otherwise, with a FutureWarning when its rows or its columns are not given (`'*'` says all of them): the next
+/// major version refuses that. To put a whole grant in the place of the one a key has, use
+/// `update(file, grants=[...])`.
 #[pyfunction]
 #[pyo3(signature = (file, owner_key, access_key, *, rows=None, columns=None, label=None, edit=None))]
 #[allow(clippy::too_many_arguments)]
@@ -3894,6 +3926,10 @@ fn grant_access<'py>(
         },
         edit: given(edit).map(|edit| edit_limit_of(&edit, "edit")).transpose()?,
     };
+    // A key with no grant gets every row and column group it is not given: said aloud, as for any grant.
+    if (change.rows.is_none() || change.columns.is_none()) && holds_grant(py, &file, &owner_key, &access_key) == Some(false) {
+        warn_open_grant(py)?;
+    }
     let done = py.detach(|| core::grant_access(&file, &owner_key, &access_key, &change)).map_err(raise)?;
     first_table(py, &done)
 }

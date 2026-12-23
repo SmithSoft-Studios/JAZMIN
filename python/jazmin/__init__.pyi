@@ -269,7 +269,8 @@ class Writer:
     (the string or int column whose value says which partition a row is in), `column_groups` (a dict of lists of
     column names by group name) and `grants`: a list of dicts with `key` (`jza1-...`, from `generate_access_key`),
     `rows` ("*" or a list of partitions), `columns` ("*" or a list of column groups, "*" being the columns in no
-    group), `files` ("*" or a list of file groups whose stored files and saved shapes the key sees, besides the
+    group; say both: a grant that leaves out its rows or its columns opens all of them, with a FutureWarning, and
+    the next major version refuses it), `files` ("*" or a list of file groups whose stored files and saved shapes the key sees, besides the
     group "*" and those named as its partitions), `label`, `expires` (a datetime with a time zone: the key opens the file until then; a grant
     whose time has passed is left out), `unlock_token` (`jzu1-...`, from `generate_unlock_token`: the key then
     opens the file only together with the token) and `edit`, a limit on what the key may send back (spec 7.9.1):
@@ -475,7 +476,9 @@ def grant_access(
     the file is written again, as by `update`. A key that has a grant keeps what is not given here (its rows,
     column groups, label, the time it expires, that it is an online key and its unlock token, its file groups and
     its limit); a key with no grant, or one whose time has passed, gets every row and column group unless told
-    otherwise. `edit` is the key's limit on what it may send back, as a grant takes it; `{}` for none."""
+    otherwise, with a FutureWarning when its rows or its columns are not given ("*" says all of them): the next
+    major version refuses that. `edit` is the key's limit on what it may send back, as a grant takes it; `{}` for
+    none."""
 
 def revoke_access(file: Union[str, "os.PathLike[str]"], owner_key: str, access_key: str) -> _Updated:
     """Takes an access key's access to a file away, as the file's owner: the file is written again with secrets of
@@ -687,7 +690,7 @@ def update(
 
     In a file shared with access keys, opened with its owner key, `grants` is a list of grants as `write` takes them
     and `revoke` a list of access keys. A grant of a key that has one replaces it whole (`rows` and `columns` left out
-    are every one), but for `edit`, which the key keeps unless it is given (`{}` for no limit). Keys not named keep
+    are every one, with a FutureWarning: say "*"), but for `edit`, which the key keeps unless it is given (`{}` for no limit). Keys not named keep
     their grants, an online key its unlock token; a grant that has expired is dropped. A revoked key opens nothing of
     the new version, and a copy of the old one as before.
 

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { warnOpenGrant } from './access.js';
 import { JazminError, JazminKeyError, JazminValidationError } from './errors.js';
 import { growColumns } from './nested.js';
 import { keptShapes } from './saved-shapes.js';
@@ -730,7 +731,10 @@ export function accessFor(owner, grant, revoke) {
     const before = grants.get(id);
     // update({ grant }) replaces the previous grant; grantAccess() keeps what it isn't given (an expiry, online mode and
     // its share, file groups), so that re-granting a key never widens it by accident.
-    let next = g[KEEP_REST] && before && !isPast(before.expires) ? { ...before, ...g, key: g.key } : g[KEEP_REST] ? { rows: '*', columns: '*', ...g } : g;
+    const kept = g[KEEP_REST] && before && !isPast(before.expires);
+    // A key with no grant gets every row and column that grantAccess() was not given: said aloud, as for any grant.
+    if (g[KEEP_REST] && !kept && (g.rows === undefined || g.columns === undefined)) warnOpenGrant();
+    let next = kept ? { ...before, ...g, key: g.key } : g[KEEP_REST] ? { rows: '*', columns: '*', ...g } : g;
     // A grant given again keeps the key's limit on what it sends back unless it gives one; edit: null removes it (7.9.1).
     if (before && !('edit' in g)) next = { ...next, edit: before.edit, editLost: before.editLost, editCarried: true };
     else if ('edit' in g) next = { ...next, editLost: false, editCarried: false };
@@ -781,7 +785,8 @@ const isPast = (expires) => expires !== undefined && expires !== null && new Dat
 
 /**
  * Owner only: lets `accessKey` see the given partitions / column groups (rewrites the file). A key not yet granted gets
- * every partition and column group unless given; a key already granted keeps what isn't given (rows, columns, label,
+ * every partition and column group unless given: say both for such a key ('*' for all), as leaving one out warns, as
+ * for any grant (access.js, warnOpenGrant). A key already granted keeps what isn't given (rows, columns, label,
  * expiry, online mode, file groups, its limit on what it sends back). To replace a grant whole, use update({ grant }).
  * `edit`: a limit on what the key may send back through the document (spec 7.9.1); null removes it.
  */

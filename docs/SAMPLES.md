@@ -68,6 +68,7 @@ viewer.
 | One file, many keys: rows, column groups, file groups (15) | 8 | 7 | `shared.html` |
 | Keys that expire; online keys with 2FA (18, 18.5) | 8 | 7 | `two-factor.html` (with the sample key service) |
 | The owner's list of grants (15.1) | 28 | 29 | |
+| A grant says its rows and its columns, with the words for all of them (15.5) | 8, and every grant after it | 7, and every grant after it | |
 | Records sent back from the field (15.6) | 27 | 28 | `send-back.html`; [`js/examples/filing-service`](../js/examples/filing-service) |
 | Different keys, different changes: limits per key (19.5) | 44 | 44 | |
 | Rows of many partitions in turn, grouped as they are written: `regroup` (15.5) | 47 | 47 | |
@@ -117,6 +118,7 @@ viewer.
   `find(masked="merge")` and `to_csv`.
 - **Python (granting and revoking):** step 23 of the same quickstart: a key given more rows with
   `jazmin.grant_access`, keeping the rest of its grant, and its access taken away with `jazmin.revoke_access`.
+  Every grant of the quickstart says its `"rows"` and its `"columns"`, `"*"` for all of them (USER-GUIDE 15.5).
 - **Python (compacting, progress):** step 22 of the same quickstart: a file written with `progress=`, grown by
   appends, and compacted (`jazmin.compact`).
 - **Python (CSV):** step 21 of the same quickstart: a file to CSV text and to a CSV file (`reader.to_csv`), back

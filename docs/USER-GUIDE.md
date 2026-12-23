@@ -2148,7 +2148,7 @@ view.access;           // { isOwner: false, visiblePartitions: ['ACC000123'], vi
 // Each grant: { keyId, rows, columns, label, mode, expires, files } - files: the key's extra file groups (next
 // release; .NET JazminGrantInfo.Files), so a tool can change a grant without losing them: a new grant replaces it whole.
 // grantAccess() for a key already granted changes only what it is given: Carol keeps her expiry, online mode and file
-// groups below. A key not granted before gets every partition and column group unless given.
+// groups below. A key not granted before gets every partition and column group it is not given: say both (15.5).
 // A label is the owner's note: it is kept in the owner's part of the file, so only the owner key reads it. A key
 // holder's reader, and a document's `jazmin.access`, carry no label; a page that names a role works it out from
 // visibleColumnGroups or visiblePartitions.
@@ -2199,7 +2199,8 @@ using var view = JazminReader.Open("statements.jzm", new JazminReadOptions { Acc
 var mine = view.Query<StatementLine>(l => l.Section == "ACC000123").ToList();   // hidden columns stay default
 Console.WriteLine($"{view.RowCount} visible, {view.HiddenRowCount} hidden");
 
-JazminFile.GrantAccess("statements.jzm", owner, new JazminGrant(carol) { Label = "Auditor" });   // Rows/Columns null = all
+// AllRows and AllColumns are not yet released: until then Rows and Columns left out (null) are all (section 15.5).
+JazminFile.GrantAccess("statements.jzm", owner, new JazminGrant(carol) { AllRows = true, AllColumns = true, Label = "Auditor" });
 JazminFile.RevokeAccess("statements.jzm", owner, bob);
 ```
 
@@ -2242,6 +2243,38 @@ compilation.
 
 ### 15.5 Good to know
 
+- **Say a grant's rows and its columns.** A grant that leaves out its rows opens every partition, and one that
+  leaves out its columns opens every column group (spec 7.6). So a line left out by mistake gives a key the whole
+  file. Say both, with the word for "all" when that is what you mean:
+
+  | Library | Every row | Every column | A grant that leaves one out |
+  |---|---|---|---|
+  | JavaScript | `rows: '*'` | `columns: '*'` | opens all, with a warning (not yet released) |
+  | .NET | `AllRows = true` (not yet released) | `AllColumns = true` (not yet released) | opens all, with a warning (not yet released) |
+  | Python | `"rows": "*"` | `"columns": "*"` | opens all, with a warning (not yet released) |
+  | Java | `allRows()` | `allColumns()` | is refused |
+  | C | `"rows": "*"` | `"columns": "*"` | opens all, and says nothing |
+
+  The next major versions of the JavaScript, .NET and Python libraries refuse such a grant, as Java does. Until
+  then each warns in its own way, and can make it an error now:
+
+  - **JavaScript:** a `DeprecationWarning` with the code `JAZMIN_GRANT_ALL`, once in a process.
+    `node --trace-deprecation` shows where the grant was given and `--no-deprecation` hides it.
+    `node --throw-deprecation` stops the process with it, which suits a test run: Node throws it after the call, so
+    the file has been written by then.
+  - **.NET:** a trace warning (`System.Diagnostics.Trace`), once in a process: the debugger's output shows it, and
+    so does any trace listener the program has. `AppContext.SetSwitch("Jazmin.RequireGrantRowsAndColumns", true)`
+    refuses such a grant now, with a `JazminValidationException`. A grant that says `AllRows` and also lists `Rows`
+    is refused (and so for columns).
+  - **Python:** a `FutureWarning` at the line that gave the grant, shown once for that line.
+    `python -W error::FutureWarning` refuses such a grant now, before anything is written.
+
+  The grants a file has are carried over by an update, an append and a key rotation as they are, with no warning.
+  `grantAccess` (JavaScript) and `grant_access` (Python) change only what they are given for a key that has a
+  grant, and warn of nothing; for a key with no grant they open every row and column they are not given, and say
+  so. In .NET a grant given to `GrantAccess` is a whole grant: say its rows and its columns each time. A grant made
+  again from the owner's list (`reader.Access.Grants`, where `Rows` and `Columns` are null for all) says
+  `AllRows = info.Rows is null` and `AllColumns = info.Columns is null`.
 - **Keep each partition's rows together** (for example `sortedBy` the
   partition column, or `regroup`, below). A chunk belongs to exactly one
   partition, so interleaved rows produce many tiny chunks (section 9.13
@@ -3273,9 +3306,9 @@ write('statement.jzm', rows, {
   key: owner,
   access: {
     grants: [
-      { key: user1, expiresIn: '2h', label: 'user1' },
-      { key: user2, expiresIn: '14d', mode: 'online', label: 'user2' },
-      { key: user3, expiresIn: '5y', label: 'user3' },          // or expires: '2031-10-01T00:00:00Z'
+      { key: user1, rows: '*', columns: '*', expiresIn: '2h', label: 'user1' },
+      { key: user2, rows: '*', columns: '*', expiresIn: '14d', mode: 'online', label: 'user2' },
+      { key: user3, rows: '*', columns: '*', expiresIn: '5y', label: 'user3' },   // or expires: '2031-10-01T00:00:00Z'
     ],
   },
 });
@@ -3302,9 +3335,10 @@ new JazminAccessOptions
 {
     Grants =
     [
-        new JazminGrant(user1) { ExpiresIn = TimeSpan.FromHours(2), Label = "user1" },
-        new JazminGrant(user2) { ExpiresIn = TimeSpan.FromDays(14), Mode = JazminGrantMode.Online, Label = "user2" },
-        new JazminGrant(user3) { Expires = DateTimeOffset.UtcNow.AddYears(5), Label = "user3" },
+        // AllRows, AllColumns: not yet released (section 15.5); until then, left out is all.
+        new JazminGrant(user1) { AllRows = true, AllColumns = true, ExpiresIn = TimeSpan.FromHours(2), Label = "user1" },
+        new JazminGrant(user2) { AllRows = true, AllColumns = true, ExpiresIn = TimeSpan.FromDays(14), Mode = JazminGrantMode.Online, Label = "user2" },
+        new JazminGrant(user3) { AllRows = true, AllColumns = true, Expires = DateTimeOffset.UtcNow.AddYears(5), Label = "user3" },
     ],
 };
 
@@ -3450,7 +3484,10 @@ write('statements.jzm', rows, {
     { path: 'img/logoD.png', file: './logoD.png', groups: ['D'], actions: { save: false } },
   ],
   package: { entry: 'index.html', title: 'Statement', pdf: { format: 'A4' } },   // settings for viewers
-  access: { partitionBy: 'client', grants: [{ key: clientD, rows: ['D'] }, { key: designer, rows: [], files: ['template'] }] },
+  access: { partitionBy: 'client', grants: [
+    { key: clientD, rows: ['D'], columns: '*' },
+    { key: designer, rows: [], columns: '*', files: ['template'] },
+  ] },
 });
 
 const r = open('statements.jzm', { key: clientDText });
@@ -3807,8 +3844,8 @@ another only adds a note; one approves, another only disputes), give a key a
 write('acks.jzm', rows, {
   columns, key: owner, files, package: { entry: 'index.html', edit: { key: ['ack'], columns: ['ackAction', 'ackNote'], add: true } },
   access: { partitionBy: 'ward', grants: [
-    { key: doctor, rows: ['W1', 'W2'] },                                                  // no limit: what the document allows
-    { key: ipc, rows: ['W1', 'W2'], edit: { columns: ['ackNote'], add: false, delete: false } }, // notes only
+    { key: doctor, rows: ['W1', 'W2'], columns: '*' },                                    // no limit: what the document allows
+    { key: ipc, rows: ['W1', 'W2'], columns: '*', edit: { columns: ['ackNote'], add: false, delete: false } }, // notes only
   ] },
 });
 const asIpc = open('acks.jzm', { key: ipcKeyText });
@@ -3819,12 +3856,15 @@ grantAccess('acks.jzm', owner, ipc, { rows: ['W1', 'W2', 'W3'] });           // 
 
 ```csharp
 // .NET: the same.
-new JazminGrant(ipc) { Rows = ["W1", "W2"], Edit = new JazminEditLimit { Columns = ["ackNote"], Add = false, Delete = false } };
+// (AllColumns: not yet released, section 15.5; until then, Columns left out is all.)
+new JazminGrant(ipc) { Rows = ["W1", "W2"], AllColumns = true, Edit = new JazminEditLimit { Columns = ["ackNote"], Add = false, Delete = false } };
 using var asIpc = JazminReader.Open("acks.jzm", new JazminReadOptions { AccessKey = ipc });
 var allowed = asIpc.Edit;      // Columns ["ackNote"], Add false, Delete false
 asIpc.Access!.Edit;            // the limit itself; the owner's Access.Grants[i].Edit, EditLost
-JazminFile.GrantAccess("acks.jzm", owner, new JazminGrant(ipc) { Rows = ["W1", "W2", "W3"] }); // Edit not given: kept
-JazminFile.GrantAccess("acks.jzm", owner, new JazminGrant(ipc) { Edit = JazminEditLimit.None }); // removed
+// A grant given here is a whole grant, but for its limit: say its rows and its columns each time.
+JazminFile.GrantAccess("acks.jzm", owner, new JazminGrant(ipc) { Rows = ["W1", "W2", "W3"], AllColumns = true }); // Edit not given: kept
+JazminFile.GrantAccess("acks.jzm", owner,
+    new JazminGrant(ipc) { Rows = ["W1", "W2", "W3"], AllColumns = true, Edit = JazminEditLimit.None }); // removed
 ```
 
 ```python
@@ -3832,8 +3872,8 @@ JazminFile.GrantAccess("acks.jzm", owner, new JazminGrant(ipc) { Edit = JazminEd
 jazmin.write("acks.jzm", columns, rows, key=owner, files=files,
              package={"entry": "index.html", "edit": {"key": ["ack"], "columns": ["ackAction", "ackNote"], "add": True}},
              access={"partition_by": "ward", "grants": [
-                 {"key": doctor, "rows": ["W1", "W2"]},
-                 {"key": ipc, "rows": ["W1", "W2"], "edit": {"columns": ["ackNote"], "add": False, "delete": False}}]})
+                 {"key": doctor, "rows": ["W1", "W2"], "columns": "*"},
+                 {"key": ipc, "rows": ["W1", "W2"], "columns": "*", "edit": {"columns": ["ackNote"], "add": False, "delete": False}}]})
 ```
 
 The Python package and the Rust core write limits and apply change files against them; they do not grant access
@@ -5132,7 +5172,7 @@ partitioned by client: access follows the link.
 ```js
 new JazminWriter('statements.jzm', {
   key: owner,
-  access: { grants: [{ key: bob, rows: ['C1'] }] },
+  access: { grants: [{ key: bob, rows: ['C1'], columns: '*' }] },
   tables: [
     { name: 'clients', columns: clientColumns, partitionBy: 'clientId', columnGroups: { contact: ['email', 'phone'] } },
     { name: 'transactions', columns: transactionColumns, partitionBy: 'clientId' },
@@ -6601,7 +6641,8 @@ Writing rows:
   "branch", "column_groups": {"pay": ["salary", "bonus"]}, "grants": [{"key": thandi, "rows": ["George"],
   "columns": ["*"]}]})`. The file's `key` is then its owner key, which reads everything;
   `jazmin.generate_access_key(owner)` makes an access key (`jza1-...`), and each grant says which partitions
-  (`rows`) and which column groups (`columns`) its key reads: `"*"`, or left out, is all of them. Give the rows a
+  (`rows`) and which column groups (`columns`) its key reads: `"*"` is all of them. Say both: one left out is all
+  of them too, with a `FutureWarning` (not yet released), and the next major version refuses it (section 15.5). Give the rows a
   partition at a time. With `tables`, each table has its own `partition_by` and `column_groups`. A grant may
   have `"expires"` (a datetime with a time zone: the key opens the file until then) and `"unlock_token"`
   (from `jazmin.generate_unlock_token()`: an online grant, whose key opens the file only together with the
@@ -6668,8 +6709,8 @@ done = jazmin.update("people.jzm",
 - A file with a key or a password needs it, and is written again with it. If anything fails, the file is as it
   was.
 - Since version 0.4.0, a file shared with access keys is updated with its owner key. `revoke=["jza1-..."]` takes keys' access away, and
-  `grants=[{"key": "jza1-...", "rows": ["ZA"], "label": "Thandi"}]` gives access, as in `jazmin.write`. A grant of a
-  key that has one **replaces it whole**: `rows` or `columns` left out mean every one. Only its `edit` limit is kept
+  `grants=[{"key": "jza1-...", "rows": ["ZA"], "columns": "*", "label": "Thandi"}]` gives access, as in `jazmin.write`. A grant of a
+  key that has one **replaces it whole**: `rows` or `columns` left out mean every one (section 15.5). Only its `edit` limit is kept
   unless you give one (`{}` for no limit). Keys not named keep their grants, an online key its unlock token; a grant
   that has expired is dropped. A revoked key opens nothing of the new version, but still opens an old copy.
 - Since version 0.4.0, stored files, the document's settings and saved shapes stay as they are, for the keys that saw
@@ -6743,7 +6784,8 @@ done = jazmin.update("people.jzm",
   the key keeps what is not given: its rows, column groups, label, the time it expires, that it is an online key
   and its unlock token, its file groups and its limit. `grants=[...]` in `jazmin.update` puts a whole grant in the
   place of the old one instead. A key with no grant, or one whose time has passed, gets every row and column
-  group unless told otherwise. Both write the file again with new secrets, and give what `update` gives.
+  group unless told otherwise (not yet released: with a `FutureWarning` when its rows or its columns are not
+  given, section 15.5). Both write the file again with new secrets, and give what `update` gives.
 - Since version 0.6.0, for a key service (section 18): `jazmin.inspect("statement.jzm")` gives what a file says
   with no key, as a dict: `file_id`, `version`, `encrypted`, `password_protected`, `access_controlled` and
   `appended`. With the owner key, `jazmin.issue_unlock_token("statement.jzm", owner, key_id)` gives the unlock
@@ -6804,7 +6846,7 @@ done = jazmin.append("people.jzm",
   online key's unlock token, which it always keeps:
 
   ```python
-  jazmin.append("team.jzm", key=owner, grants=[{"key": thandi, "rows": ["ZA", "NA"], "label": "Thandi"}])
+  jazmin.append("team.jzm", key=owner, grants=[{"key": thandi, "rows": ["ZA", "NA"], "columns": "*", "label": "Thandi"}])
   ```
 
   An append keeps the file's secrets, so it cannot take access back: a grant that opens less than the old one, expires
