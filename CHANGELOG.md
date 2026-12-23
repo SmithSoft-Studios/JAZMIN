@@ -7,6 +7,18 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **XML in: a long value, or a tag that never ends, no longer takes four times the time for twice the bytes**
+  (TASKS H-91; JavaScript). The reader looked at a token that was not at its end again at every block it was
+  given, from the token's first byte, and copied its bytes each time. So one value of 64 MB in a file took 2
+  seconds to read, and one of 128 MB took 6; a file that is one tag with a quote that is not closed took 8.5
+  seconds for 128 MB before it was refused. Now such a token is looked at again when as many bytes more have
+  come as it had. Median of 5 runs each, a process of its own for each run, Node 26.14:
+  - a value of 64 MB: 1,955 → 707 ms, most memory 307 → 243 MB; of 128 MB: 5,972 → 857 ms, 436 → 435 MB;
+  - a tag with no end, 64 MB: 2,236 → 192 ms, 305 → 224 MB; 128 MB: 8,572 → 400 ms, 435 → 434 MB;
+  - a file of ordinary rows (300,000 rows, 59 MB) is read as fast as before: 312 → 313 ms, 133 MB.
+  The same rows are read from every file, and the same texts refused in the same words. The rows after a long
+  value may come from `readXmlRows` a little later than before: when as many bytes have been read after the
+  value began as the value has. No change to any file.
 - **XML in: text that is not XML 1.0 is refused** (TASKS H-87; the JavaScript library, and three kinds of XML
   declaration in .NET). The JavaScript reader took text that no XML reader takes, and read it as something the
   document does not say:

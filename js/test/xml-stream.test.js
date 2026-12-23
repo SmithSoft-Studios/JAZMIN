@@ -598,3 +598,87 @@ test('every XML vector that works its columns out gives the same answer as text 
   }
   assert.ok(compared >= 50, `${compared} vectors were read both ways`);
 });
+
+// ---- a token longer than a block (TASKS H-91) ----
+
+/** The bytes Buffer.concat copied while `run` ran: what the parser copies of a token that is not at its end yet. */
+function copiedBy(run) {
+  const concat = Buffer.concat;
+  let copied = 0;
+  Buffer.concat = (...args) => {
+    const joined = concat.apply(Buffer, args);
+    copied += joined.length;
+    return joined;
+  };
+  try {
+    run();
+  } finally {
+    Buffer.concat = concat;
+  }
+  return copied;
+}
+
+test('a token longer than a block is looked at again when it has doubled, and not at every block', () => {
+  const block = Buffer.alloc(1024, 'x');
+  const blocks = 2000;
+  const length = blocks * block.length;
+  // A value of 2000 blocks is read whole. Its bytes were copied at every block: a thousand times over.
+  const rows = [];
+  const forValue = copiedBy(() => {
+    const parser = new XmlRowParser();
+    rows.push(...parser.push(Buffer.from('<jazmin><row><a>')));
+    for (let i = 0; i < blocks; i++) rows.push(...parser.push(block));
+    rows.push(...parser.push(Buffer.from('</a></row></jazmin>'), true));
+  });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].get(0), 'x'.repeat(length));
+  assert.ok(forValue <= 5 * length, `${forValue} bytes copied for a value of ${length}`);
+  // A tag, a comment, a processing instruction and a CDATA section with no end: refused at the end, with as little copied.
+  for (const start of ['<jazmin><row a="', '<jazmin><!-- ', '<jazmin><?pi ', '<jazmin><row><a><![CDATA[']) {
+    const copied = copiedBy(() => {
+      const parser = new XmlRowParser();
+      parser.push(Buffer.from(start));
+      for (let i = 0; i < blocks; i++) assert.deepEqual(parser.push(block), []);
+      assert.throws(() => parser.push(Buffer.alloc(0), true), refused('Malformed XML'));
+    });
+    assert.ok(copied <= 5 * length, `${JSON.stringify(start)}: ${copied} bytes copied for a token of ${length}`);
+  }
+});
+
+test('rows before and after a long value are the same rows, in blocks of any size', () => {
+  const long = `${'p&amp;q '.repeat(700)}<![CDATA[${'<y>'.repeat(300)}]]>${'é日本 '.repeat(200)}`;
+  const xml = `<?xml version="1.0"?>\n<jazmin>\n<row><a>1</a><b>x</b></row>\n<row><a>2</a><field name="long one">${long}</field><b>y</b></row>\n`
+    + `<!-- ${'c '.repeat(900)}-->\n<row long="${'v'.repeat(1500)}"><b>z</b><a>3</a></row>\n`
+    + `${Array.from({ length: 600 }, (_, n) => `<row><a>${n + 4}</a></row>\n`).join('')}</jazmin>\n`;
+  const bytes = Buffer.from(xml, 'utf8');
+  const atOnce = new XmlRowParser();
+  const whole = atOnce.push(bytes, true).map((row) => [...row]);
+  assert.deepEqual(atOnce.names, ['a', 'b', 'long one']);
+  assert.equal(whole.length, 603);
+  assert.deepEqual(whole.slice(0, 4).map((row) => row.map(([at]) => at)), [[0, 1], [0, 2, 1], [1, 0], [0]]);
+  assert.equal(whole[1][1][1], `${'p&q '.repeat(700)}${'<y>'.repeat(300)}${'é日本 '.repeat(200)}`);
+  for (const size of [1, 2, 3, 7, 64, 100, 1000, 4096, bytes.length]) {
+    const parser = new XmlRowParser();
+    const rows = [];
+    // The block is used again for the next bytes, as a file's is: the parser keeps none of it.
+    const block = Buffer.alloc(size);
+    for (let at = 0; at < bytes.length; at += size) {
+      const read = bytes.copy(block, 0, at, Math.min(at + size, bytes.length));
+      rows.push(...parser.push(block.subarray(0, read)));
+      block.fill(0x21);
+    }
+    // Every row is out before the end is said. A long token is looked at again when as many bytes more have come as
+    // it had, so what follows it is kept back for that long and no longer: here far more bytes follow.
+    assert.equal(rows.length, 603, `blocks of ${size}: the rows that were read before the end`);
+    rows.push(...parser.push(Buffer.alloc(0), true));
+    assert.deepEqual(rows.map((row) => [...row]), whole, `blocks of ${size}`);
+    assert.deepEqual(parser.names, atOnce.names, `blocks of ${size}`);
+  }
+  // And a document that is cut off inside the long value is refused, in blocks of any size.
+  const cut = bytes.subarray(0, bytes.indexOf('<![CDATA[') + 400);
+  for (const size of [1, 7, 100, 1000]) {
+    const parser = new XmlRowParser();
+    for (let at = 0; at < cut.length; at += size) parser.push(Buffer.from(cut.subarray(at, at + size)));
+    assert.throws(() => parser.push(Buffer.alloc(0), true), refused('Malformed XML'), `blocks of ${size}`);
+  }
+});
