@@ -181,6 +181,21 @@ public sealed class CsvStreamTests : IDisposable
             Assert.Throws<JazminValidationException>(() => JazminConvert.FromCsvFile(File_("a,b\n\"1,2\n"), output)).Message);
         Assert.Contains("CSV column 'c' is not one of the columns given", Assert.Throws<JazminValidationException>(() =>
             JazminConvert.FromCsvFile(File_("a,c\n1,2\n"), output, columns: [new JazminColumn("a", JazminType.Int), new JazminColumn("b", JazminType.Int)])).Message);
+        // A header that names a column twice: with the columns given, one of the two values would be lost without a
+        // word. The first thing wrong with a header, from the left, is the one said.
+        foreach (var (text, message) in new[]
+        {
+            ("a,b,a\n1,2,3\n", "CSV column 'a' is in the header more than once"),
+            ("b,b\n", "CSV column 'b' is in the header more than once"),
+            ("a,a,c\n", "CSV column 'a' is in the header more than once"),
+            ("a,c,a\n", "CSV column 'c' is not one of the columns given"),
+        })
+        {
+            Assert.Equal(message, Assert.Throws<JazminValidationException>(() =>
+                JazminConvert.FromCsvFile(File_(text), output, columns: [new JazminColumn("a", JazminType.Int), new JazminColumn("b", JazminType.Int)])).Message);
+        }
+        // With the columns worked out, the table would have two columns of one name.
+        Assert.Contains("Duplicate column 'a'", Assert.Throws<JazminValidationException>(() => JazminConvert.FromCsvFile(File_("a,a\n1,2\n"), output)).Message);
         Assert.False(File.Exists(output));
     }
 }

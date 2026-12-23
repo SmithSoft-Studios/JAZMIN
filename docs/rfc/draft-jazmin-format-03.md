@@ -2191,6 +2191,10 @@ Reading, in full:
   quotes are one quote. Text that ends inside a quoted field is an error.
 - A header field that is null names its column `column<N>`, N being its
   place counted from 1.
+- A header that has the same name twice is an error, whether the columns
+  are worked out or given: a table has one column of a name, and a column
+  one value in a row. Names are compared exactly, as text: `id` and `ID`
+  are two names.
 - A record may have fewer fields than the header: the columns left over are
   null. A line with nothing on it is therefore a record of nulls. A record
   with more fields than the header is an error.
@@ -2203,11 +2207,12 @@ Reading, in full:
   a byte order mark and nothing else, have none.
 - When the caller gives the columns (those of a table that is there, say),
   no type is inferred. Each header field names one of the columns, in any
-  order, and a header name that is none of them is an error. A column the
-  header leaves out is null in every row. Each value is read as its
-  column's type from the text forms of 10.1: a `bool` in any case, and a
-  `float` also from `NaN`, `Infinity` and `-Infinity`. `list` and
-  `object` columns are not read from CSV.
+  order, and a header name that is none of them is an error. When more than
+  one thing is wrong with a header, the first from the left is the one
+  reported. A column the header leaves out is null in every row. Each value
+  is read as its column's type from the text forms of 10.1: a `bool` in any
+  case, and a `float` also from `NaN`, `Infinity` and `-Infinity`. `list`
+  and `object` columns are not read from CSV.
 - Text may be given whole or a piece at a time, cut at any byte (inside a
   character, a quoted field or a CRLF): it reads the same. Text given in
   pieces has ended only when its giver says so, as CSV has no mark for its

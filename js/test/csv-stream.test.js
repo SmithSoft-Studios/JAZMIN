@@ -168,6 +168,20 @@ test('importCSVFile() reports what is wrong with the file', () => {
   assert.throws(() => importCSVFile(file('a,b\n"1,2\n'), null), /CSV ends inside a quoted field/);
   assert.throws(() => importCSVFile(file('a,c\n1,2\n'), null, { columns: [{ name: 'a', type: 'int' }, { name: 'b', type: 'int' }] }),
     /CSV column 'c' is not one of the columns given/);
+  // A header that names a column twice: with the columns given, one of the two values would be lost without a word.
+  // The first thing wrong with a header, from the left, is the one said.
+  const two = { columns: [{ name: 'a', type: 'int' }, { name: 'b', type: 'int' }] };
+  for (const [text, message] of [
+    ['a,b,a\n1,2,3\n', /^CSV column 'a' is in the header more than once$/],
+    ['b,b\n', /^CSV column 'b' is in the header more than once$/],
+    ['a,a,c\n', /^CSV column 'a' is in the header more than once$/],
+    ['a,c,a\n', /^CSV column 'c' is not one of the columns given$/],
+  ]) {
+    assert.throws(() => importCSVFile(file(text), null, two), { name: 'JazminValidationError', message }, text);
+  }
+  // With the columns worked out, the table would have two columns of one name.
+  assert.throws(() => importCSVFile(file('a,a\n1,2\n'), null), /Duplicate column 'a'/);
+  assert.throws(() => fromCSV('a,a\n1,2\n'), /Duplicate column 'a'/);
 });
 
 test('the type of a value worked out from its bytes is the type its text is inferred as', async () => {

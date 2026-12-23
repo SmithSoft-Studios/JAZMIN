@@ -341,8 +341,9 @@ jazmin_writer_finish(writer, &done, &error);
   string; `{"inferTypes": false}` makes each a string, which keeps a value such as `0042`. Change them before
   `jazmin_create` if you like: a decimal, a datetime, an index.
 - **In, the rows:** the header names the table's columns, in any order. A column it leaves out is null, and a name
-  the table does not have is refused. Each value is read as its column's type, so text from `jazmin_export_csv`
-  goes back in with its decimals, dates and bytes. List and object columns are not read from CSV.
+  the table does not have, or one that is there twice, is refused. Each value is read as its column's type, so text
+  from `jazmin_export_csv` goes back in with its decimals, dates and bytes. List and object columns are not read
+  from CSV.
 - **CSV has no mark for its end, so you say it:** a call with `data` NULL and `len` 0. While a text is open the
   file is not finished and no other rows are taken. Text with no header (text of no bytes, too) is refused.
 - `"upsert"` in place of `"insert"` upserts by the key columns, in an append and an update, as for Arrow rows.
@@ -377,7 +378,7 @@ CI builds the library on Linux, Windows and macOS, and on each:
   lists and objects with a new field; a shared file whose owner revokes a key, grants another, changes a lock's
   password and a column's mask, and takes both away; the lock held against updates and appends; an update given up
   or failed leaves the file the same byte for byte; 42 options that are wrong, each refused with its own message.
-- CSV: `conformance.py` runs the shared CSV vectors ([csv.json](../../spec/conformance/csv.json)): its 31 texts are
+- CSV: `conformance.py` runs the shared CSV vectors ([csv.json](../../spec/conformance/csv.json)): its 34 texts are
   each read whole and again 1, 2, 3 or 7 bytes at a time, and its 8 exports are written. In `cargo test`: a file's
   CSV given back cut every 1, 2, 3, 7, 4096 and 70,000 bytes, which makes the same file; texts one after another,
   and between Arrow streams; a masked column in each way; text that is wrong, has no header or was not ended (the

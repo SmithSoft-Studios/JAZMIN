@@ -131,8 +131,16 @@ public static class JazminConvert
                 if (header is null)
                 {
                     header = CsvFormat.HeaderNames(record);
-                    order = header.Select(name => columns.FirstOrDefault(c => c.Name == name)
-                        ?? throw new JazminValidationException($"CSV column '{name}' is not one of the columns given")).ToArray();
+                    // A column has one value in a row: a header that names one twice is refused, as one that names
+                    // none of them is. The first thing wrong, from the left, is the one said.
+                    var named = new HashSet<string>(StringComparer.Ordinal);
+                    order = header.Select(name =>
+                    {
+                        var column = columns.FirstOrDefault(c => c.Name == name)
+                            ?? throw new JazminValidationException($"CSV column '{name}' is not one of the columns given");
+                        if (!named.Add(name)) throw new JazminValidationException($"CSV column '{name}' is in the header more than once");
+                        return column;
+                    }).ToArray();
                     continue;
                 }
                 CsvFormat.CheckFields(record, header, n++);

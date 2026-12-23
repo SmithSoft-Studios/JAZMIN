@@ -1874,7 +1874,7 @@ import { importCSVFile } from '@smithsoft-studios/jazmin';
 importCSVFile('transactions.csv', 'transactions.jzm', { indexes: { account: 'sorted' } });
 
 // With the columns known (here, those of a file it was exported from), each value is read as its column's
-// type and the file is read once. Every header name must be one of the columns.
+// type and the file is read once. Every header name must be one of the columns, and none may be there twice.
 importCSVFile('export.csv', 'back.jzm', { columns: reader.columns });
 ```
 
@@ -6859,9 +6859,9 @@ jazmin.import_csv_file("za.csv", "za.jzm", columns=[{"name": "id", "type": "int"
   every value in it is one, and text otherwise; `infer_types=False` makes every column text, which keeps codes
   such as `0042`. The file is read twice: once for the columns, once for the rows.
 - **In, columns given** (`columns=`, as `Reader.columns` gives them): the header's names are found among them, in
-  any order, and each value is read as its column's type, so a file goes to CSV and back with its decimals, dates
-  and bytes. A value that is not of its type is a `JazminValidationError` naming its line and column. List and
-  object columns are not read from CSV.
+  any order (one that is none of them, or that is there twice, is refused), and each value is read as its column's
+  type, so a file goes to CSV and back with its decimals, dates and bytes. A value that is not of its type is a
+  `JazminValidationError` naming its line and column. List and object columns are not read from CSV.
 - Every other keyword is the writer's (section 27.7): `metadata`, `indexes`, `sorted_by`, `key`, `password`,
   `access`, `chunk_rows` and the rest. CSV that is refused leaves no file.
 - No Python value is made of a cell, either way: 1,000,000 rows take under a second and 19 MB
@@ -6918,7 +6918,7 @@ jazmin_writer_csv(writer, NULL, "insert", NULL, 0, NULL, &error);        /* the 
 ```
 
 - The header names the table's columns, in any order. A column it leaves out is null, and a name the table does not
-  have is refused. Each value is read as its column's type.
+  have, or one that is there twice, is refused. Each value is read as its column's type.
 - CSV has no mark for its end, so the caller says it: a call with `data` NULL. A file is not finished while a text
   is open, and text with no header is refused.
 - `"upsert"` in place of `"insert"` upserts by the key columns, in an append and an update.

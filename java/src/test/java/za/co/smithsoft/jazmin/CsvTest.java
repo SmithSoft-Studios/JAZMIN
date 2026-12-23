@@ -246,6 +246,7 @@ class CsvTest {
         Map<String, String> refused = new LinkedHashMap<>();
         refused.put("id,name\n1,Ann\nx,Bob\n", "CSV line 3, column 'id': not a whole number that an int holds");
         refused.put("id,other\n1,Ann\n", "CSV column 'other' is not one of the columns given");
+        refused.put("id,name,id\n1,Ann,2\n", "CSV column 'id' is in the header more than once");
         refused.put("id,name\n1,Ann,9\n", "CSV line 2 has more fields than the header");
         refused.put("id,name\n1,\"Ann\n", "CSV ends inside a quoted field");
         refused.put("", "CSV has no header row");
@@ -285,6 +286,11 @@ class CsvTest {
         // Options that are not right, and what may not be null.
         assertEquals("The CSV delimiter can't be a quote or a line end",
                 assertThrows(JazminValidationException.class, () -> Jazmin.csvColumns(utf8("a\n1\n"), new CsvOptions().delimiter('"'))).getMessage());
+        // Bytes that are not UTF-8 are refused when the columns are worked out, in any field.
+        byte[] other = "name\nZo\u00eb\n".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        assertEquals("CSV is not UTF-8 text", assertThrows(JazminValidationException.class, () -> Jazmin.csvColumns(other)).getMessage());
+        assertEquals("CSV is not UTF-8 text",
+                assertThrows(JazminValidationException.class, () -> Jazmin.csvColumns(Files.write(folder.resolve("latin1.csv"), other))).getMessage());
         assertThrows(JazminValidationException.class, () -> new CsvOptions().delimiter('\ud83d'));
         assertThrows(JazminValidationException.class, () -> new CsvOptions().newline("|"));
         assertThrows(NullPointerException.class, () -> Jazmin.csvColumns((byte[]) null));

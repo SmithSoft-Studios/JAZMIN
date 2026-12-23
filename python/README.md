@@ -785,12 +785,12 @@ jazmin.import_csv_file("za.csv", "za.jzm", columns=[{"name": "id", "type": "int"
   the column is one (whole numbers among other numbers make a float), and text otherwise; nullable when a record
   has no value there. `infer_types=False` makes every column text, which keeps codes such as `0042`. The CSV is
   read twice: once for the columns, once for the rows.
-- With `columns` (as `Reader.columns` gives them), the header's names are found among them in any order, a column
-  the header leaves out is null, and each value is read as its column's type: a datetime as ISO 8601 with `Z` or
-  an offset, binary as Base64, json as JSON text. So a file goes to CSV and back with every value. A value that is
-  not of its type is a `JazminValidationError` with its line and column (`CSV line 3, column 'id': not a whole
-  number that an int holds`); the JavaScript and .NET libraries convert what they can there. List and object
-  columns are not read from CSV.
+- With `columns` (as `Reader.columns` gives them), the header's names are found among them in any order (one that
+  is none of them, or that is there twice, is refused), a column the header leaves out is null, and each value is
+  read as its column's type: a datetime as ISO 8601 with `Z` or an offset, binary as Base64, json as JSON text. So
+  a file goes to CSV and back with every value. A value that is not of its type is a `JazminValidationError` with
+  its line and column (`CSV line 3, column 'id': not a whole number that an int holds`); the JavaScript and .NET
+  libraries convert what they can there. List and object columns are not read from CSV.
 - Every other keyword is the `Writer`'s: `metadata`, `indexes`, `sorted_by`, `key`, `password`, `access`,
   `chunk_rows` and the rest. CSV that is refused leaves no file.
 

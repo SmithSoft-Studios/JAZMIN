@@ -180,9 +180,9 @@ try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions(
 | `CsvOptions.delimiter(char)`, `inferTypes(boolean)`, `newline(String)` | Another delimiter (in and out); every column a string, which keeps a value such as `0042` (for `csvColumns`); the line end written (`"\r\n"` when not given, `"\n"` or `"\r"`) |
 | `CsvOptions.revealMasked(false or names)`, `maskedAsStored()` | A masked column is one column in the text, as viewers show it: with its values once its lock is open, else with what its mask shows. These keep what the mask shows, or give the columns as the file stores them |
 
-Text that is refused (no header, a record with more fields than the header, a header name the table does not have, a
-value that is not of its column's type) is a `JazminValidationException`; the writer then takes nothing more, and a
-new file is not left behind. List and object columns are not read from CSV.
+Text that is refused (no header, a record with more fields than the header, a header name the table does not have or
+one that is there twice, a value that is not of its column's type) is a `JazminValidationException`; the writer then
+takes nothing more, and a new file is not left behind. List and object columns are not read from CSV.
 
 ## New keys for a file
 
