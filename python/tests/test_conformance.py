@@ -406,7 +406,7 @@ def table_of(given):
     """A table of a write case: its definition for the writer, and its rows."""
     columns = resolve(given["columns"])
     table = {
-        "columns": [{name: value for name, value in column.items() if name != "index"} for column in columns],
+        "columns": [{name: mask_of(value) if name == "mask" else value for name, value in column.items() if name != "index"} for column in columns],
         "indexes": [(column["name"], kind) for column in columns for kind in column.get("index", [])],
         "sorted_by": given.get("sortedBy"),
     }
@@ -414,9 +414,19 @@ def table_of(given):
     return given.get("name", ""), table, rows
 
 
+def mask_of(given):
+    """A column's mask (README, "Sequences") as this package takes it: `keep_format` for the suite's `keepFormat`. None
+    takes a mask away."""
+    if given is None or not isinstance(given.get("show"), dict):
+        return given
+    return {**given, "show": {"keep_format" if name == "keepFormat" else name: value for name, value in given["show"].items()}}
+
+
 def grant_of(given):
     """A grant of a shared file (README, "Sequences"). `rows` and `columns` left out: all. An `edit` of {}: no limit."""
     grant = {"key": resolve(given["key"]), "rows": given.get("rows", "*"), "columns": given.get("columns", "*")}
+    if "expires" in given:
+        grant["expires"] = datetime.strptime(given["expires"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
     return {**grant, **{name: given[name] for name in ("label", "edit") if name in given}}
 
 
@@ -458,6 +468,8 @@ def step(kind, given, columns, key, path):
         changes["revoke"] = [resolve(k) for k in given["revoke"]]
     if "edit" in given:
         changes["package"] = settings_of(given["edit"])
+    if "masks" in given:
+        changes["masks"] = {column: mask_of(mask) for column, mask in given["masks"].items()}
     jazmin.update(path, delete=given.get("delete"), **changes)
 
 
@@ -470,6 +482,10 @@ def write_case(given, path, steps=()):
         options["key"] = key
     if "access" in given:
         options["access"] = {"partition_by": given["access"].get("partitionBy"), "grants": [grant_of(g) for g in given["access"]["grants"]]}
+        if "columnGroups" in given["access"]:
+            options["access"]["column_groups"] = given["access"]["columnGroups"]
+    if "locks" in given:
+        options["locks"] = given["locks"]  # the locks of masked columns, each opened by a password
     if "edit" in given:
         options["package"] = settings_of(given["edit"])
     if "chunkRows" in given:

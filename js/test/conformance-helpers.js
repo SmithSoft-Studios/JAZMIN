@@ -312,14 +312,16 @@ export function writeCase(testCase, target, applied = []) {
   });
   // A shared file (README, "Sequences"): its owner key, its grants, and what its document lets keys send back.
   const key = given.key === undefined ? undefined : JazminKey.parse(resolve(given.key));
-  const grantOf = ({ key: accessKey, rows = '*', columns = '*', label, edit }) => ({
-    key: JazminAccessKey.parse(resolve(accessKey)), rows, columns, ...(label === undefined ? {} : { label }),
+  const grantOf = ({ key: accessKey, rows = '*', columns = '*', label, expires, edit }) => ({
+    key: JazminAccessKey.parse(resolve(accessKey)), rows, columns, ...(label === undefined ? {} : { label }), ...(expires === undefined ? {} : { expires }),
     ...(edit === undefined ? {} : { edit: Object.keys(edit).length ? edit : null }), // {}: no limit
   });
   const settings = (edit) => (edit ? { edit } : {});
   const access = given.access && { ...given.access, grants: given.access.grants.map(grantOf) };
   const options = Object.fromEntries(Object.entries({
     chunkRows: given.chunkRows, codec: given.codec, metadata: resolve(given.metadata), key, access, package: given.edit && settings(given.edit),
+    // The locks of masked columns (README, "Sequences"); a column's own `mask` goes to the writer as the case gives it.
+    locks: given.locks && Object.fromEntries(given.locks.map(({ id, ...lock }) => [id, lock])),
   }).filter(([, v]) => v !== undefined));
   const rowsOf = (columns, rows) => resolve(rows).map((row) => Object.fromEntries(columns.filter((c) => c.name in row).map((c) => [c.name, native(c, row[c.name])])));
   try {
@@ -364,7 +366,7 @@ export function writeCase(testCase, target, applied = []) {
       else {
         update(target, {
           ...changes, ...(s.delete ? { delete: s.delete } : {}), ...(s.revoke ? { revoke: s.revoke.map((k) => JazminAccessKey.parse(resolve(k))) } : {}),
-          ...('edit' in s ? { package: settings(s.edit) } : {}),
+          ...('edit' in s ? { package: settings(s.edit) } : {}), ...(s.masks ? { masks: s.masks } : {}),
         });
       }
     }

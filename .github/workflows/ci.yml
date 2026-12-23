@@ -351,7 +351,7 @@ jobs:
         working-directory: java
         run: |
           JAZMIN_LIBRARY="$GITHUB_WORKSPACE/rust/target/release/libjazmin_c.so" mvn -B test -Dtest=WriteConformanceTest
-          test "$(ls "$JAZMIN_WRITTEN/java" | wc -l)" -ge 62
+          test "$(ls "$JAZMIN_WRITTEN/java" | wc -l)" -ge 79
       - name: Each of them was written in this run
         run: |
           git status --porcelain -- spec/fixtures

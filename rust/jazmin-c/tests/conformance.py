@@ -526,7 +526,12 @@ def write_case(given_case, path, cut):
         for n, grant in enumerate(access.get("grants", [])):
             call(lib.jazmin_secrets_set, secrets, text(f"grant {n}"), text(grant["key"]))
             grant["key"] = f"grant {n}"
+            timed(grant)
         options["access"] = access
+        # The locks of masked columns: each password goes in as a secret too, and the lock names it.
+        for lock in given_case.get("locks", []):
+            call(lib.jazmin_secrets_set, secrets, text(f"lock {lock['id']}"), text(lock["password"]))
+            options.setdefault("locks", []).append({**lock, "password": f"lock {lock['id']}"})
     if "edit" in given_case:
         options["package"] = {"edit": given_case["edit"]}
     writer = ctypes.c_void_p()
@@ -581,6 +586,13 @@ def write_level():
     return cases, wrong
 
 
+def timed(grant):
+    """A grant as the library takes it: the time it ends in milliseconds, where a case gives it as text."""
+    if "expires" in grant:
+        grant["expires"] = milliseconds(grant["expires"])
+    return grant
+
+
 def append_step(case, step, path):
     """An `append` step of a `sequences` case, by the file's owner: rows inserted, and keys granted access."""
     given_case = case["write"]
@@ -591,6 +603,7 @@ def append_step(case, step, path):
         for n, grant in enumerate(options["grants"]):
             call(lib.jazmin_secrets_set, secrets, text(f"grant {n}"), text(grant["key"]))
             grant["key"] = f"grant {n}"
+            timed(grant)
     writer = ctypes.c_void_p()
     try:
         call(lib.jazmin_append, text(str(path)), text(resolve(given_case["key"])), None, secrets, as_json(options), ctypes.byref(writer))
@@ -622,10 +635,13 @@ def update_step(case, step, path):
                 call(lib.jazmin_secrets_set, secrets, text(f"key {names}"), text(entry["key"] if member == "grants" else entry))
                 if member == "grants":
                     entry["key"] = f"key {names}"
+                    timed(entry)
                 else:
                     options[member][n] = f"key {names}"
     if "delete" in step:
         table["delete"] = resolve(step["delete"])
+    if "masks" in step:
+        table["masks"] = step["masks"]  # a mask given or changed; null takes it away
     if table:
         options["tables"] = {"": table}
     if "edit" in step:
@@ -821,7 +837,7 @@ def main():
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     written, checked, wrong = sequences_as_written()
-    assert written >= 53 and checked >= 53, (written, checked)
+    assert written >= 70 and checked >= 70, (written, checked)
     print(f"level sequences: {written} files written, {checked} cases with every step and check done, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
