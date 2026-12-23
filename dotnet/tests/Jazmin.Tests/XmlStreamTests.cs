@@ -310,6 +310,97 @@ public sealed class XmlStreamTests : IDisposable
         Assert.Equal(2, read.RowCount);
     }
 
+    // ---- a name that is not read (TASKS H-87, spec 10.3) ----
+
+    private static string NameNotRead(string name) =>
+        $"XML name '{name}' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)";
+
+    [Fact]
+    public void ANameWithAPrefixOrOutsideAscii_IsNotRead_OfAnElementAnAttributeAndAProcessingInstruction()
+    {
+        static string One(string fields, string attributes = "") => $"<jazmin{attributes}><row>{fields}</row></jazmin>";
+        const string p = " xmlns:p=\"urn:x\"";
+        const string row = "<jazmin><row><a>1</a></row></jazmin>";
+        IReadOnlyList<JazminColumn> columns = [new("a", JazminType.Int)];
+        // Up to 1.8.10 each of these was read: an element with a prefix as the column of its local name (which the
+        // JavaScript library read as the column of the whole name), and a name outside ASCII as it stands (which the
+        // JavaScript library refused).
+        foreach (var (name, xml) in new[]
+        {
+            ("p:a", One("<p:a>1</p:a>", p)), ("p:a", One("<p:a/>", p)), ("p:a", One("<a>1</a><p:a>2</p:a>", p)), ("p:a", One("<p:a xmlns:p=\"urn:x\">1</p:a>")),
+            ("p:row", $"<jazmin{p}><p:row><a>1</a></p:row></jazmin>"), ("p:row", $"<jazmin{p}><row><a>1</a></row><p:row/></jazmin>"), ("p:jazmin", "<p:jazmin xmlns:p=\"urn:x\"><row><a>1</a></row></p:jazmin>"),
+            ("p:jazmin", "<p:jazmin xmlns:p=\"urn:x\"/>"), ("p:field", One("<p:field name=\"x\">1</p:field>", p)), ("xml:a", One("<xml:a>1</xml:a>")),
+            // Two prefixes and one local name were one column twice, and so an error of another kind; a prefix and none were two elements of one column.
+            ("p:a", One("<p:a>1</p:a><q:a>2</q:a>", p + " xmlns:q=\"urn:y\"")),
+            ("na\u00efve", One("<na\u00efve>1</na\u00efve>")), ("\u65e5\u672c", One("<a>1</a><\u65e5\u672c/>")), ("a\u00b7b", One("<a\u00b7b>1</a\u00b7b>")), ("a\u0301", One("<a\u0301>1</a\u0301>")),
+            ("r\u00e5d", "<jazmin><r\u00e5d><a>1</a></r\u00e5d></jazmin>"), ("r\u00e5d", "<jazmin><row><a>1</a></row><r\u00e5d><a>2</a></r\u00e5d></jazmin>"), ("d\u00e4ta", "<d\u00e4ta><row><a>1</a></row></d\u00e4ta>"),
+            ("d\u00e4ta", "<d\u00e4ta/>"),
+            // Attributes: with a prefix that is not XML's own, or outside ASCII; on a value, a row and the root.
+            ("xsi:nil", One("<a xsi:nil=\"true\"/>", " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"")), ("p:x", One("<a p:x=\"1\">1</a>", p)), ("p:name", One("<field p:name=\"x\">1</field>", p)),
+            ("p:name", One("<field name=\"y\" p:name=\"x\">1</field>", p)), ("p:n", $"<jazmin{p}><row p:n=\"1\"><a>1</a></row></jazmin>"), ("p:n", $"<jazmin{p} p:n=\"1\"><row><a>1</a></row></jazmin>"),
+            ("p:n", $"<jazmin{p} p:n=\"1\"/>"), ("p:n", $"<jazmin{p}><row p:n=\"1\"/></jazmin>"),
+            ("\u00e9", One("<a \u00e9=\"1\">1</a>")), ("c\u00e9", One("<a b=\"1\" c\u00e9=\"2\">1</a>")), ("\u00e9", "<jazmin \u00e9=\"1\"><row><a>1</a></row></jazmin>"), ("\u00e9", "<jazmin><row \u00e9=\"1\"><a>1</a></row></jazmin>"),
+            ("xmlns:\u00e9", One("<a>1</a>", " xmlns:\u00e9=\"urn:x\"")), ("xml:\u00e9", One("<a xml:\u00e9=\"1\">1</a>")), ("XML:lang", One("<a XML:lang=\"en\">1</a>", " xmlns:XML=\"urn:x\"")),
+            // Processing instructions: wherever one may stand.
+            ("na\u00efve", $"<?na\u00efve x?>{row}"), ("na\u00efve", $"<?xml version=\"1.0\"?><?na\u00efve?>{row}"), ("na\u00efve", $"{row}<?na\u00efve x?>"), ("na\u00efve", $"{row}\n<!-- c -->\n<?na\u00efve x?>\n"),
+            ("na\u00efve", "<jazmin/><?na\u00efve?>"), ("na\u00efve", One("<a>1<?na\u00efve x?>2</a>")), ("na\u00efve", One("<a><?na\u00efve?></a>")), ("na\u00efve", One("<a>1</a><?na\u00efve?>")),
+            ("na\u00efve", One("<?na\u00efve?><a>1</a>")), ("na\u00efve", "<jazmin><?na\u00efve?><row><a>1</a></row></jazmin>"), ("na\u00efve", "<jazmin><row><a>1</a></row><?na\u00efve?></jazmin>"),
+            ("na\u00efve", "<jazmin><?na\u00efve?></jazmin>"), ("na\u00efve", "<jazmin><row><?na\u00efve?></row></jazmin>"),
+        })
+        {
+            Refused(NameNotRead(name), xml);
+            Refused(NameNotRead(name), xml, columns);
+        }
+        // A field of the name does not make an element of the name one that is read, in a later row.
+        Refused(NameNotRead("na\u00efve"), "<jazmin><row><field name=\"na\u00efve\">1</field></row><row><na\u00efve>2</na\u00efve></row></jazmin>");
+        Refused(NameNotRead("na\u00efve"), "<jazmin><row><field name=\"na\u00efve\">1</field></row><row><field name=\"na\u00efve\">2</field></row><row><a>3</a><na\u00efve/></row></jazmin>");
+        Refused(NameNotRead("p:a"), $"<jazmin{p}><row><field name=\"p:a\">1</field></row><row><p:a>2</p:a></row></jazmin>");
+        // What the parser refuses itself stays refused, in its words: a prefix that is not declared, a name XML has not.
+        foreach (var xml in new[]
+        {
+            One("<p:a>1</p:a>"), One("<a p:x=\"1\">1</a>"), One("<a:b:c>1</a:b:c>"), One("<a>1</a><?a:b x?>"), One("<a\u00d7b>1</a\u00d7b>"), One("<a xml:space=\"bogus\">1</a>"),
+            One("<a>1</a>", " xmlns:p=\"\""), One("<a>1</a>", " xmlns:xmlns=\"urn:x\""), One("<a>1</a>", " xmlns:xml=\"urn:x\""), One("<a>1</a>", " xmlns:p=\"http://www.w3.org/XML/1998/namespace\""),
+        })
+        {
+            Assert.StartsWith("XML is not well-formed: ", Assert.Throws<JazminValidationException>(() => JazminConvert.FromXml(xml)).Message);
+            Assert.StartsWith("XML is not well-formed: ", Assert.Throws<JazminValidationException>(() => JazminConvert.FromXmlFile(XmlFile(xml), Path.Combine(_dir, "no.jzm"))).Message);
+            Assert.False(File.Exists(Path.Combine(_dir, "no.jzm")));
+        }
+        // What is read: plain names; a column of another name as a field; the default namespace and namespace
+        // declarations, which name no element here; the attributes of XML's own; a name that begins with xml.
+        foreach (var (xml, expected) in new[]
+        {
+            ("<_r.o-o_t><Row-1 n=\"1\"><a.b-c_d9 _k.l-m9=\"1\">1</a.b-c_d9><_>2</_><A>3</A></Row-1></_r.o-o_t>", "a.b-c_d9=1,_=2,A=3"),
+            (One("<field name=\"p:a\">1</field><field name=\"na\u00efve\">2</field><field name=\"\u65e5\u672c\">3</field>"), "p:a=1,na\u00efve=2,\u65e5\u672c=3"),
+            ("<jazmin xmlns=\"urn:w\"><row xmlns=\"urn:x\"><a xmlns=\"urn:y\">1</a><b xmlns=\"\">2</b></row></jazmin>", "a=1,b=2"),
+            (One("<a xmlns:q=\"urn:z\">1</a><field xmlns:name=\"urn:x\" name=\"b\">2</field>", " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\""), "a=1,b=2"),
+            (One("<a xml:lang=\"en\" xml:id=\"x\" xml:nonsense=\"1\">1</a><b xml:space=\" preserve&#10;\">2</b><field xml:space=\"default\" name=\"c\">3</field>", " xmlns:xml=\"http://www.w3.org/XML/1998/namespace\""), "a=1,b=2,c=3"),
+            ("<jazmin xml:space=\"preserve\">\n <row>\n  <a>1</a>\n </row>\n</jazmin>", "a=1"),
+            ($"<?a x?><jazmin><?b?><row><?c?><a>1</a><?d?><b>2<?e?></b></row><?f?></jazmin><?g?>\n<?xml-stylesheet href=\"x\"?>", "a=1,b=2"),
+            (One("<xmlThing>1</xmlThing><XML>2</XML><xml>3</xml><xmlns>4</xmlns>"), "xmlThing=1,XML=2,xml=3,xmlns=4"),
+            (One("<field xml:name=\"b\">1</field><field p:nme=\"c\" name=\"d\" xmlns:p=\"urn:x\" />").Replace(" p:nme=\"c\"", ""), "field=1,d="),
+        })
+        {
+            string Shown(JazminReader reader) => string.Join(",", reader.Rows().Single().Select(pair => $"{pair.Key}={pair.Value}"));
+            using var text = JazminReader.Open(JazminConvert.FromXml(xml));
+            Assert.Equal(expected, Shown(text));
+            var output = Path.Combine(_dir, "read.jzm");
+            JazminConvert.FromXmlFile(XmlFile(xml), output);
+            using var file = JazminReader.Open(File.ReadAllBytes(output));
+            Assert.Equal(expected, Shown(file));
+            File.Delete(output);
+        }
+        // A reader of the caller's own is held to the same names: one that knows no namespaces gives the whole name.
+        using var plain = new XmlTextReader(new StringReader(One("<p:a>1</p:a>"))) { Namespaces = false, DtdProcessing = DtdProcessing.Prohibit };
+        Assert.Equal(NameNotRead("p:a"), Assert.Throws<JazminValidationException>(() => XmlFormat.ReadRows(plain, []).ToList()).Message);
+        using var attribute = new XmlTextReader(new StringReader(One("<a p:x=\"1\">1</a>"))) { Namespaces = false, DtdProcessing = DtdProcessing.Prohibit };
+        Assert.Equal(NameNotRead("p:x"), Assert.Throws<JazminValidationException>(() => XmlFormat.ReadRows(attribute, []).ToList()).Message);
+        // And one that was read from already: the root it stands at is looked at too.
+        using var begun = XmlReader.Create(new StringReader("<d\u00e4ta><row><a>1</a></row></d\u00e4ta>"), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit });
+        begun.MoveToContent();
+        Assert.Equal(NameNotRead("d\u00e4ta"), Assert.Throws<JazminValidationException>(() => XmlFormat.ReadRows(begun, []).ToList()).Message);
+    }
+
     // ---- text that is not XML 1.0 is refused (TASKS H-87, spec 10.3) ----
 
     [Fact]

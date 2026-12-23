@@ -65,9 +65,30 @@ function isDeclaration(inside) {
   return more.every(([name, value]) => (name === 'encoding' ? /^[A-Za-z][A-Za-z0-9._-]*$/.test(value) : value === 'yes' || value === 'no'));
 }
 const S = '[ \\t\\r\\n]'; // white space, as XML has it
+// Since 1.8.11 (TASKS H-87): a tag is made of names that may have a colon and characters outside ASCII, so that the
+// name that is not read can be said; a name that is read has neither. Of an attribute's name, xmlns: or xml: may stand
+// before it.
+const WIDE = '[A-Za-z_:\\u0080-\\uFFFF][A-Za-z0-9_.:\\u0080-\\uFFFF-]*';
+const isRead = (name) => /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(name);
+const notRead = (name) => new Error(`XML name '${name}' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name="...">)`);
+const OWN_NAMES = { xml: 'http://www.w3.org/XML/1998/namespace', xmlns: 'http://www.w3.org/2000/xmlns/' };
+/** What XML says of a namespace declaration and of xml:space: the fault of this attribute, or nothing. */
+function ownAttributeFault(name, value) {
+  const declared = /^xmlns(?::(.*))?$/.exec(name);
+  if (declared) {
+    const prefix = declared[1]; // undefined for the default namespace
+    if (prefix !== undefined && value.length === 0) return `the namespace prefix ${prefix} declared as no name`;
+    const taken = prefix === 'xmlns' || value === OWN_NAMES.xmlns || (prefix === 'xml' ? value !== OWN_NAMES.xml : value === OWN_NAMES.xml);
+    return taken ? `the namespace declaration ${name}: the prefixes xml and xmlns and their names are XML's own` : null;
+  }
+  if (name !== 'xml:space') return null;
+  const said = value.replace(/^[ \t\r\n]+/, '').replace(/[ \t\r\n]+$/, '');
+  return said === 'default' || said === 'preserve' ? null : 'xml:space that says neither default nor preserve';
+}
 const TOKEN = new RegExp(`<!--([\\s\\S]*?)-->|<\\?([\\s\\S]*?)\\?>|(<!DOCTYPE)|<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>`
-  + `|<(\\/?)([A-Za-z_][\\w.:-]*)((?:${S}+[A-Za-z_:][\\w.:-]*${S}*=${S}*(?:"[^"<]*"|'[^'<]*'))*)${S}*(\\/?)>|([^<]+)|(<)`, 'g');
-const ATTRIBUTE = new RegExp(`${S}+([A-Za-z_:][\\w.:-]*)${S}*=${S}*(?:"([^"]*)"|'([^']*)')`, 'g');
+  + `|<(\\/?)(${WIDE})((?:${S}+${WIDE}${S}*=${S}*(?:"[^"<]*"|'[^'<]*'))*)${S}*(\\/?)>|([^<]+)|(<)`, 'g');
+const ATTRIBUTE = new RegExp(`${S}+(${WIDE})${S}*=${S}*(?:"([^"]*)"|'([^']*)')`, 'g');
+const TARGET = new RegExp(`^${WIDE}(?=${S}|$)`);
 function referenceParse(text, inferTypes = true) {
   const records = [];
   const names = [];
@@ -94,8 +115,9 @@ function referenceParse(text, inferTypes = true) {
     }
     if (instruction !== undefined) {
       if (!xmlCharacters(instruction)) throw noCharacter();
-      const target = /^[A-Za-z_:][\w.:-]*(?=[ \t\r\n]|$)/.exec(instruction);
+      const target = TARGET.exec(instruction);
       if (!target) throw notWellFormed('a processing instruction with no name');
+      if (!isRead(target[0])) throw notRead(target[0]); // since 1.8.11
       if (/^xml$/i.test(target[0]) && !(first && isDeclaration(instruction))) throw notWellFormed('an XML declaration that is not the first thing, or not of XML 1.0');
       continue;
     }
@@ -115,6 +137,9 @@ function referenceParse(text, inferTypes = true) {
       fieldText += read;
       continue;
     }
+    // Since 1.8.11: the names of a tag are ones that are read, the element's first and then its attributes'.
+    if (!isRead(tag)) throw notRead(tag);
+    for (const [, name] of attrs.matchAll(ATTRIBUTE)) if (!isRead(name.replace(/^xml(?:ns)?:/, ''))) throw notRead(name);
     if (closing && (attrs || selfClosing)) throw new Error('Malformed XML'); // since 1.8.11: an end tag is a name and no more
     if (!closing) {
       depth++;
@@ -131,6 +156,8 @@ function referenceParse(text, inferTypes = true) {
         if (seen.includes(name)) throw notWellFormed(`the attribute ${name} twice`);
         seen.push(name);
         if (name === 'name') named = value;
+        const fault = ownAttributeFault(name, value);
+        if (fault) throw notWellFormed(fault);
       }
       if (depth === 3) {
         fieldName = tag === 'field' && named !== null ? named : tag;
@@ -186,6 +213,15 @@ const FAULTS = ['&', '& ', '&amp', '&#65', '&#;', '&#x;', '&#0;', '&#x1F;', '&#x
 const FAULTY_TAGS = ['<c d="1" d="2">', '<c d="1" e="2" d="3"/>', '<c d="<">', "<c d='x<y'/>", '<c d="&bogus;">', '<c d="a & b"/>', '<c d="&#0;"/>', '<c d="\x01"/>', '<field name="a" name="b">',
   '<c\u00A0d="1">', '<c d="1"\u00A0/>', '<c\x0Cd="1"/>', '<c d="1"e="2"/>', '</c/>', '</c d="1">', '<c d="1" D="2"/>', '<c d="]]>"/>', '<field name="&lt;&#x10FFFF;" id="1">', '</C>'];
 
+// Names (TASKS H-87): elements, attributes and processing instructions with a prefix or outside ASCII, which are not
+// read, and the namespace declarations and attributes of XML's own, which are passed over when they are what XML says.
+const NAMED = ['<p:a>1</p:a>', '<p:a/>', '<na\u00efve>1</na\u00efve>', '<\u65e5\u672c/>', '<a \u00e9="1">1</a>', '<a p:x="1">1</a>', '<a xsi:nil="true"/>', '<:a/>', '<a:/>', '<a:b:c/>', '<a :b="1"/>',
+  '<?p:i x?>', '<?\u00e9 x?>', '<?xml:a?>', '</p:a>', '</na\u00efve>', '<a\u00a0b/>', '<field p:name="x">1</field>', '<xml:a/>', '<a XML:lang="en"/>', '<a xmlns:\u00e9="urn:x"/>', '<a xmlns:a:b="urn:x"/>',
+  '<a xmlns:p="">1</a>', '<a xmlns:xmlns="urn:x"/>', '<a xmlns:xml="urn:x"/>', '<a xmlns:p="http://www.w3.org/XML/1998/namespace"/>', '<a xmlns="http://www.w3.org/2000/xmlns/"/>',
+  '<a xmlns:p="&#104;ttp://www.w3.org/2000/xmlns/"/>', '<a xml:space="bogus">1</a>', '<a xml:space=""/>', '<a xml:space="\u00a0preserve"/>', '<a xmlns:p="urn:x" xmlns:p="urn:y"/>',
+  '<a xmlns:p="urn:x">1</a>', '<a xmlns="urn:x" xmlns:q="urn:y"/>', '<a xmlns="">1</a>', '<a xml:lang="en">1</a>', '<a xml:space=" preserve&#10;"> </a>', '<a xml:space="default"/>',
+  '<a xmlns:xml="http://www.w3.org/XML/1998/namespace">1</a>', '<a xml:id="i" xml:nonsense="1"/>', '<field xmlns:name="urn:x" name="n">1</field>', '<?xml-stylesheet x?>'];
+
 /** Random XML: mostly a document of the canonical shape, with fragments (some invalid) mixed in. */
 function randomXml(rnd) {
   const pick = (list) => list[Math.floor(rnd() * list.length)];
@@ -211,6 +247,11 @@ function randomXml(rnd) {
   // And what may not stand before or after the root.
   if (rnd() < 0.04) xml = pick([' ', '\n', '<!-- c -->', '&#32;', 'x', '<![CDATA[]]>']) + xml;
   if (rnd() < 0.04) xml += pick(['<?xml version="1.0"?>', '<!DOCTYPE j>', '&#32;', '<!-- c -->', '<?pi x?>', '</jazmin>', '<a/>']);
+  // And now and then something with a name in it: in the first row, or where a row would be.
+  if (rnd() < 0.2) {
+    const named = pick(NAMED);
+    xml = xml.includes('<row>') ? xml.replace('<row>', () => `<row>${named}`) : xml.replace('<jazmin>', () => `<jazmin>${named}`);
+  }
   return xml;
 }
 
@@ -246,7 +287,7 @@ test('rows from XML in pieces of any size equal those of the whole text, as the 
     const expected = outcome(() => referenceParse(text));
     assert.deepEqual(outcome(() => parseXml(text)), expected, `seed ${seed}: ${JSON.stringify(text)}`);
     assert.deepEqual(outcome(() => parseInPieces(text, rnd, 6)), expected, `seed ${seed} in pieces: ${JSON.stringify(text)}`);
-    const kind = expected.error ? expected.error.replace(/: &.*|<\/.*|'.*| [a-z]+ twice.*/, '') : 'read';
+    const kind = expected.error ? expected.error.replace(/: &.*|<\/.*|'.*| [a-z:]+ twice.*|(?<=the namespace (?:prefix|declaration)) .*/, '') : 'read';
     counts[kind] = (counts[kind] ?? 0) + 1;
   }
   // The documents are of every kind: many that are read, and each way of not being XML that the parser knows.
@@ -256,9 +297,11 @@ test('rows from XML in pieces of any size equal those of the whole text, as the 
     'XML is not well-formed (an & that does not begin a reference)', 'XML is not well-formed (a reference to a character XML 1.0 has not', 'XML is not well-formed (a character XML 1.0 has not)',
     'XML is not well-formed (]]> in text)', 'XML is not well-formed (-- in a comment)', 'XML is not well-formed (a processing instruction with no name)',
     'XML is not well-formed (an XML declaration that is not the first thing, or not of XML 1.0)', 'XML is not well-formed (the attribute', 'XML is not well-formed (the end tag ',
-    'XML is not well-formed (an end tag ']) {
+    'XML is not well-formed (an end tag ', 'XML name ', 'XML is not well-formed (the namespace prefix', 'XML is not well-formed (the namespace declaration',
+    'XML is not well-formed (xml:space that says neither default nor preserve)']) {
     assert.ok(counts[kind] >= 5, `${counts[kind] ?? 0} documents were refused for: ${kind} (${JSON.stringify(counts)})`);
   }
+  assert.ok(counts['XML name '] >= 300, `${counts['XML name ']} documents were refused for a name that is not read`);
 });
 
 test('a file read in small blocks gives the same rows: tags, entities, CDATA and multi-byte characters split', () => {
@@ -422,6 +465,9 @@ test('text outside a value is refused, CDATA too; a byte order mark is passed ov
 // ---- text that is not XML 1.0 is refused (TASKS H-87, spec 10.3) ----
 test('each fault of XML is refused in words of its own, as text and as a file read in blocks of any size', () => {
   const one = (fields) => `<jazmin><row>${fields}</row></jazmin>`;
+  const nameNotRead = (name) => `XML name '${name}' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name="...">)`;
+  const ownName = (attribute) => `XML is not well-formed (the namespace declaration ${attribute}: the prefixes xml and xmlns and their names are XML's own)`;
+  const xmlSpace = 'XML is not well-formed (xml:space that says neither default nor preserve)';
   const row = one('<a>1</a>');
   const noReference = 'XML is not well-formed (an & that does not begin a reference)';
   const noCharacter = 'XML is not well-formed (a character XML 1.0 has not)';
@@ -470,6 +516,40 @@ test('each fault of XML is refused in words of its own, as text and as a file re
     ['<?xml version="1.0"?>', 'XML is not well-formed (no root element)'], ['\uFEFF', 'XML is not well-formed (no root element)'],
     [one('<a b="x<y">1</a>'), 'Malformed XML'], [one("<a b='x<y'>1</a>"), 'Malformed XML'], [one('<a>1</a/>'), 'Malformed XML'], [one('<a>1</a b="1">'), 'Malformed XML'],
     [one('<a\u00A0b="1">1</a>'), 'Malformed XML'], [one('<a b="1"\u2028c="2">1</a>'), 'Malformed XML'], [one('<a\x0Cb="1">1</a>'), 'Malformed XML'], [one('<a 1b="x">1</a>'), 'Malformed XML'],
+    // A name that is not read (TASKS H-87): with a prefix, or with a character outside ASCII; of an element, of an
+    // attribute, of a processing instruction. The first such name of a tag is the one that is said.
+    [one('<p:a>1</p:a>'), nameNotRead('p:a')], ['<jazmin xmlns:p="urn:x"><row><p:a>1</p:a></row></jazmin>', nameNotRead('p:a')], [one('<p:a/>'), nameNotRead('p:a')], [one('<a>1</p:a>'), nameNotRead('p:a')],
+    ['<p:jazmin><row><a>1</a></row></p:jazmin>', nameNotRead('p:jazmin')], ['<jazmin><p:row><a>1</a></p:row></jazmin>', nameNotRead('p:row')], ['<jazmin><p:row/></jazmin>', nameNotRead('p:row')],
+    [one('<a>1</a><p:field name="x">2</p:field>'), nameNotRead('p:field')], [one('<xml:a>1</xml:a>'), nameNotRead('xml:a')], [one('<:a/>'), nameNotRead(':a')], [one('<a:/>'), nameNotRead('a:')],
+    [one('<a:b:c/>'), nameNotRead('a:b:c')], [one('<a>1</a><b>2</b><c:d>3</c:d>'), nameNotRead('c:d')],
+    [one('<na\u00efve>1</na\u00efve>'), nameNotRead('na\u00efve')], [one('<\u65e5\u672c/>'), nameNotRead('\u65e5\u672c')], [one('<a\u00e9>1</a\u00e9>'), nameNotRead('a\u00e9')],
+    ['<d\u00e4ta><row><a>1</a></row></d\u00e4ta>', nameNotRead('d\u00e4ta')], ['<jazmin><r\u00e5d><a>1</a></r\u00e5d></jazmin>', nameNotRead('r\u00e5d')], [one('<\u{1F600}/>'), nameNotRead('\u{1F600}')],
+    [one('<a\u00a0b/>'), nameNotRead('a\u00a0b')], [one('<a\u2028b>1</a\u2028b>'), nameNotRead('a\u2028b')],
+    ['<jazmin><row><field name="na\u00efve">1</field></row><row><na\u00efve>2</na\u00efve></row></jazmin>', nameNotRead('na\u00efve')],
+    [one('<a p:x="1">1</a>'), nameNotRead('p:x')], [one('<a xsi:nil="true"/>'), nameNotRead('xsi:nil')], [one('<field p:name="x">1</field>'), nameNotRead('p:name')],
+    [one('<field name="x" p:name="y">1</field>'), nameNotRead('p:name')], ['<jazmin p:n="1"><row><a>1</a></row></jazmin>', nameNotRead('p:n')], ['<jazmin><row p:n="1"><a>1</a></row></jazmin>', nameNotRead('p:n')],
+    [one('<a \u00e9="1">1</a>'), nameNotRead('\u00e9')], [one('<a b="1" c\u00e9="2">1</a>'), nameNotRead('c\u00e9')], [one('<a :b="1"/>'), nameNotRead(':b')], [one('<a b:="1"/>'), nameNotRead('b:')],
+    [one('<a XML:lang="en">1</a>'), nameNotRead('XML:lang')], [one('<a XMLNS:p="urn:x">1</a>'), nameNotRead('XMLNS:p')], [one('<a xmlns:a:b="urn:x">1</a>'), nameNotRead('xmlns:a:b')],
+    [one('<a xmlns:\u00e9="urn:x">1</a>'), nameNotRead('xmlns:\u00e9')], [one('<a xml:\u00e9="1">1</a>'), nameNotRead('xml:\u00e9')], [one('<a xml:a:b="1">1</a>'), nameNotRead('xml:a:b')],
+    [one('<a xml:xmlns:p="1">1</a>'), nameNotRead('xml:xmlns:p')], [one('<a xmlns:xml:space="preserve">1</a>'), nameNotRead('xmlns:xml:space')],
+    // The name is said before what else is wrong with the tag; a tag that is no tag at all stays that.
+    [one('<p:a b="1" b="2">1</p:a>'), nameNotRead('p:a')], [one('<a b="&bogus;" p:c="1">1</a>'), nameNotRead('p:c')], [one('<a>1</p:a b="1">'), nameNotRead('p:a')], [one('<p:a b="<">1</p:a>'), 'Malformed XML'],
+    // A name is looked for in the tag and not in the values of its attributes.
+    [one('<a b="\u00e9:x" c=\'q:r \u00e9\' p:d="1">1</a>'), nameNotRead('p:d')], [one('<a b="p:c = \'x\'" \u00e9="1">1</a>'), nameNotRead('\u00e9')],
+    [one('<a>1</a><?p:i x?>'), nameNotRead('p:i')], [`<?\u00e9?>${row}`, nameNotRead('\u00e9')], [`${row}<?na\u00efve x?>`, nameNotRead('na\u00efve')], [one('<a>1<?a\u00e9?>2</a>'), nameNotRead('a\u00e9')],
+    [`<?xml:a?>${row}`, nameNotRead('xml:a')], [`<?:?>${row}`, nameNotRead(':')], [`<?xml version="1.0"?><?p:xml version="1.0"?>${row}`, nameNotRead('p:xml')],
+    // What XML says of its own names holds: a namespace declaration, and xml:space.
+    [one('<a xmlns:p="">1</a>'), 'XML is not well-formed (the namespace prefix p declared as no name)'], [one('<a xmlns:xml="">1</a>'), 'XML is not well-formed (the namespace prefix xml declared as no name)'],
+    [one("<a xmlns:p=''>1</a>"), 'XML is not well-formed (the namespace prefix p declared as no name)'],
+    [one('<a xmlns:xmlns="urn:x">1</a>'), ownName('xmlns:xmlns')], [one('<a xmlns:xmlns="http://www.w3.org/2000/xmlns/">1</a>'), ownName('xmlns:xmlns')], [one('<a xmlns:xml="urn:x">1</a>'), ownName('xmlns:xml')],
+    [one('<a xmlns:xml="http://www.w3.org/2000/xmlns/">1</a>'), ownName('xmlns:xml')], [one('<a xmlns:p="http://www.w3.org/XML/1998/namespace">1</a>'), ownName('xmlns:p')],
+    [one('<a xmlns="http://www.w3.org/XML/1998/namespace">1</a>'), ownName('xmlns')], [one('<a xmlns:p="http://www.w3.org/2000/xmlns/">1</a>'), ownName('xmlns:p')],
+    [one('<a xmlns="http://www.w3.org/2000/xmlns/">1</a>'), ownName('xmlns')], [one('<a xmlns:p="&#104;ttp://www.w3.org/2000/xmlns/">1</a>'), ownName('xmlns:p')],
+    ['<jazmin xmlns:q="http://www.w3.org/XML/1998/namespace"><row><a>1</a></row></jazmin>', ownName('xmlns:q')], [one('<a b="1" c="2" xmlns:xmlns="urn:x">1</a>'), ownName('xmlns:xmlns')],
+    [one('<a xml:space="bogus">1</a>'), xmlSpace], [one('<a xml:space="">1</a>'), xmlSpace], [one('<a xml:space="PRESERVE">1</a>'), xmlSpace], [one('<a xml:space="\u00a0preserve">1</a>'), xmlSpace],
+    [one('<a xml:space="default preserve">1</a>'), xmlSpace], [one('<a xml:space="preserve&#160;">1</a>'), xmlSpace], [one('<a xml:space="p reserve">1</a>'), xmlSpace], ['<jazmin xml:space="keep"/>', xmlSpace],
+    [one('<a xml:space="preserv">1</a>'), xmlSpace], [one('<a xml:space="xdefault">1</a>'), xmlSpace], [one('<a xml:space="\u2003default">1</a>'), xmlSpace], [one('<a xml:space="default\u0085">1</a>'), xmlSpace],
+    [one('<a xml:lang="en" xml:lang="fr">1</a>'), 'XML is not well-formed (the attribute xml:lang twice)'], [one('<a xmlns:p="urn:x" xmlns:p="urn:x">1</a>'), 'XML is not well-formed (the attribute xmlns:p twice)'],
   ]) {
     assert.throws(() => parseXml(xml), refused(message), JSON.stringify(xml));
     assert.throws(() => referenceParse(xml), { message }, `${JSON.stringify(xml)}: the reference`);
@@ -488,7 +568,8 @@ test('each fault of XML is refused in words of its own, as text and as a file re
 
 test('every text of the XML vectors that is not XML is refused in the same words wherever its bytes are cut', () => {
   const vectors = JSON.parse(fs.readFileSync(new URL('../../spec/conformance/xml.json', import.meta.url), 'utf8'));
-  const faults = vectors.reads.filter((entry) => entry.refused);
+  // And every text with a name that is not read (TASKS H-87), which both libraries refuse in the same words.
+  const faults = vectors.reads.filter((entry) => entry.refused || entry.error?.startsWith('XML name '));
   let cuts = 0;
   for (const { name, xml } of faults) {
     const whole = outcome(() => parseXml(xml));
@@ -507,7 +588,8 @@ test('every text of the XML vectors that is not XML is refused in the same words
     }
     assert.deepEqual(inBlocks(Array.from(bytes, (_, i) => bytes.subarray(i, i + 1))), whole, `${name}, a byte at a time`);
   }
-  assert.ok(faults.length >= 125 && cuts >= 6000, `${faults.length} texts, cut ${cuts} times`);
+  assert.ok(faults.length >= 270 && cuts >= 13000, `${faults.length} texts, cut ${cuts} times`);
+  assert.ok(faults.filter((entry) => entry.error).length >= 75, 'the texts with a name that is not read');
 });
 
 test('a line end is read as XML reads it, however the bytes are cut; one written as a character reference is kept', () => {
