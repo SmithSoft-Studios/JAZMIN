@@ -384,7 +384,8 @@ public static class JazminFile
                 // No share: an online grant gets a new one, which the new owner key's unlock tokens use.
                 next.Add(new JazminGrant(accessKey)
                 {
-                    Rows = g.Rows, Columns = g.Columns, Files = g.Files, Label = g.Label, Expires = expires, Mode = g.Mode,
+                    Rows = g.Rows, AllRows = g.AllRows, Columns = g.Columns, AllColumns = g.AllColumns,
+                    Files = g.Files, Label = g.Label, Expires = expires, Mode = g.Mode,
                     Edit = g.Edit, EditLost = g.EditLost, EditCarried = true, // what the key may send back stays as it was (7.9.1)
                 });
             }
@@ -1211,7 +1212,8 @@ public static class JazminFile
     /// <summary>A grant with other column groups, the rest kept.</summary>
     private static JazminGrant WithColumns(JazminGrant g, IReadOnlyList<string> columns) => new(g.Key)
     {
-        Rows = g.Rows, Columns = columns, Label = g.Label, Expires = g.Expires, ExpiresIn = g.ExpiresIn, Mode = g.Mode, Files = g.Files, Share = g.Share,
+        Rows = g.Rows, AllRows = g.AllRows, Columns = columns,
+        Label = g.Label, Expires = g.Expires, ExpiresIn = g.ExpiresIn, Mode = g.Mode, Files = g.Files, Share = g.Share,
     };
 
     /// <summary>
@@ -1969,10 +1971,12 @@ public static class JazminFile
             var key = JazminAccessKey.FromOwnerDirectory((string)node!["key"]!);
             if (byId && revoked.Contains(key.Id)) continue;
             var limit = Changes.EditLimitFrom(node["edit"], reader.LimitsFile);
+            // The file says each grant's rows and columns: no list is all of them.
+            var (rows, columns) = (JazminReader.ListOrAll(node["rows"]), JazminReader.GrantColumns(node));
             grants[byId ? key.Id : (n++).ToString(CultureInfo.InvariantCulture)] = new JazminGrant(key)
             {
-                Rows = JazminReader.ListOrAll(node["rows"]),
-                Columns = JazminReader.GrantColumns(node),
+                Rows = rows, AllRows = rows is null,
+                Columns = columns, AllColumns = columns is null,
                 Label = (string?)node["label"],
                 Expires = node["expires"] is { } expires ? DateTimeOffset.Parse((string)expires!, CultureInfo.InvariantCulture) : null,
                 Mode = (string?)node["mode"] == "online" ? JazminGrantMode.Online : JazminGrantMode.Offline,

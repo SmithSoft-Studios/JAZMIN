@@ -97,8 +97,8 @@ using (var writer = JazminWriter.Create(sharedPath, lineColumns, new JazminWrite
         PartitionBy = "section",
         Grants =
         [
-            new JazminGrant(bob) { Rows = ["B"], ExpiresIn = TimeSpan.FromHours(2), Label = "Bob" },
-            new JazminGrant(sally) { Rows = ["A"], ExpiresIn = TimeSpan.FromDays(14), Mode = JazminGrantMode.Online, Label = "Sally" },
+            new JazminGrant(bob) { Rows = ["B"], AllColumns = true, ExpiresIn = TimeSpan.FromHours(2), Label = "Bob" },
+            new JazminGrant(sally) { Rows = ["A"], AllColumns = true, ExpiresIn = TimeSpan.FromDays(14), Mode = JazminGrantMode.Online, Label = "Sally" },
         ],
     },
 }))
@@ -372,7 +372,7 @@ var branchesPath = Path.Combine(dir, "branches.jzm");
 using (var writer = JazminWriter.Create(branchesPath, [new("id", JazminType.Int), new("branch", JazminType.String), new("balance", JazminType.Decimal)], new JazminWriteOptions
 {
     Key = bankOwner,
-    Access = new JazminAccessOptions { ColumnGroups = new() { ["money"] = ["balance"] }, Grants = [new JazminGrant(teller) { Columns = ["*"], Label = "Teller" }] },
+    Access = new JazminAccessOptions { ColumnGroups = new() { ["money"] = ["balance"] }, Grants = [new JazminGrant(teller) { AllRows = true, Columns = ["*"], Label = "Teller" }] },
     Shapes =
     [
         new JazminSavedShape("Accounts per branch", JsonNode.Parse("""{ "$groupBy": "branch", "$sort": ["branch"], "$rows": { "branch": "branch", "accounts": { "$count": true } } }""")!.AsObject()) { IsDefault = true },
@@ -500,7 +500,7 @@ JazminColumn[] fieldColumns = [new("id", JazminType.String) { Nullable = false }
 using (var writer = JazminWriter.Create(fieldPath, fieldColumns, new JazminWriteOptions
 {
     Key = fieldOwner,
-    Access = new JazminAccessOptions { PartitionBy = "inspector", Grants = [new JazminGrant(ann) { Rows = ["ann"], Label = "Ann" }] },
+    Access = new JazminAccessOptions { PartitionBy = "inspector", Grants = [new JazminGrant(ann) { Rows = ["ann"], AllColumns = true, Label = "Ann" }] },
 }))
 {
     writer.WriteValues("r1", "ann", "roof ok");
@@ -528,7 +528,7 @@ using (var writer = JazminWriter.Create(contractsPath, [new JazminColumn("id", J
 {
     Key = docsOwner,
     Files = [new JazminFileInput("contracts/lease.txt", "The lease"u8.ToArray()) { Groups = ["legal"] }],
-    Access = new JazminAccessOptions { Grants = [new JazminGrant(reviewer) { Files = ["legal"], Label = "Reviewer" }] },
+    Access = new JazminAccessOptions { Grants = [new JazminGrant(reviewer) { AllRows = true, AllColumns = true, Files = ["legal"], Label = "Reviewer" }] },
 }))
 {
     writer.WriteValues(1L);
@@ -547,7 +547,7 @@ var claimPath = Path.Combine(dir, "claim.jzm");
 using (var writer = JazminWriter.Create(claimPath, [new JazminColumn("id", JazminType.Int)], new JazminWriteOptions
 {
     Key = claimOwner,
-    Access = new JazminAccessOptions { Grants = [new JazminGrant(claimant)] },
+    Access = new JazminAccessOptions { Grants = [new JazminGrant(claimant) { AllRows = true, AllColumns = true }] },
     Files = [new JazminFileInput("contract.pdf", "The contract"u8.ToArray()) { Lock = "contracts" }, new JazminFileInput("scan.png", "The scan"u8.ToArray()) { Lock = "medical" }],
     Locks = new Dictionary<string, JazminLockOptions?>
     {
@@ -614,7 +614,7 @@ using (var writer = JazminWriter.Create(payPath,
     ],
     new JazminWriteOptions
     {
-        Key = payOwner, Access = new JazminAccessOptions { Grants = [new JazminGrant(payClerk)] },
+        Key = payOwner, Access = new JazminAccessOptions { Grants = [new JazminGrant(payClerk) { AllRows = true, AllColumns = true }] },
         Locks = new Dictionary<string, JazminLockOptions?> { ["pay"] = new() { Password = "correct horse battery staple" } },
     }))
 {
@@ -729,7 +729,14 @@ using (var writer = JazminWriter.Create(payslipsPath, [new JazminColumn("id", Ja
         },
     ],
     Package = new JazminPackage { Entry = "index.html" },
-    Access = new JazminAccessOptions { Grants = [new JazminGrant(hrKey) { Files = ["hr"], Label = "HR" }, new JazminGrant(staffKey) { Files = ["staff"], Label = "Staff" }] },
+    Access = new JazminAccessOptions
+    {
+        Grants =
+        [
+            new JazminGrant(hrKey) { AllRows = true, AllColumns = true, Files = ["hr"], Label = "HR" },
+            new JazminGrant(staffKey) { AllRows = true, AllColumns = true, Files = ["staff"], Label = "Staff" },
+        ],
+    },
 }))
 {
     writer.WriteValues(1L);
@@ -778,7 +785,14 @@ using (var writer = JazminWriter.Create(bankPath, new JazminWriteOptions
         new JazminTable("transactions", [new JazminColumn("clientId", JazminType.String), new JazminColumn("amount", JazminType.Decimal)]),
     ],
     Key = boardOwner,
-    Access = new JazminAccessOptions { Grants = [new JazminGrant(director) { Files = ["directors"], Label = "Director" }, new JazminGrant(clerk) { Label = "Clerk" }] },
+    Access = new JazminAccessOptions
+    {
+        Grants =
+        [
+            new JazminGrant(director) { AllRows = true, AllColumns = true, Files = ["directors"], Label = "Director" },
+            new JazminGrant(clerk) { AllRows = true, AllColumns = true, Label = "Clerk" },
+        ],
+    },
     Files =
     [
         new JazminFileInput("clients.html", "<h1>Clients</h1>"u8.ToArray()),
@@ -824,7 +838,7 @@ var visitPath = Path.Combine(dir, "visit.jzm");
 using (var writer = JazminWriter.Create(visitPath, [new JazminColumn("id", JazminType.Int)], new JazminWriteOptions
 {
     Key = clinic,
-    Access = new JazminAccessOptions { Grants = [new JazminGrant(patient)] },
+    Access = new JazminAccessOptions { Grants = [new JazminGrant(patient) { AllRows = true, AllColumns = true }] },
     Files = [new JazminFileInput("scan.png", "The scan"u8.ToArray()) { Lock = "medical" }, new JazminFileInput("invoice.pdf", "The invoice"u8.ToArray()) { Lock = "billing" }],
     Locks = new Dictionary<string, JazminLockOptions?>
     {
@@ -860,7 +874,7 @@ using (var writer = JazminWriter.Create(staffPath,
     ],
     new JazminWriteOptions
     {
-        Key = hrOwner, Access = new JazminAccessOptions { Grants = [new JazminGrant(hrClerk)] },
+        Key = hrOwner, Access = new JazminAccessOptions { Grants = [new JazminGrant(hrClerk) { AllRows = true, AllColumns = true }] },
         Locks = new Dictionary<string, JazminLockOptions?> { ["hr"] = new() { Password = "correct horse battery staple" } },
     }))
 {
@@ -892,7 +906,11 @@ using (var writer = JazminWriter.Create(syncsPath, [new JazminColumn("person", J
     Access = new JazminAccessOptions
     {
         PartitionBy = "person",
-        Grants = [new JazminGrant(syncOwner.CreateAccessKey()) { Rows = ["ann"] }, new JazminGrant(syncOwner.CreateAccessKey()) { Rows = ["ben"] }],
+        Grants =
+        [
+            new JazminGrant(syncOwner.CreateAccessKey()) { Rows = ["ann"], AllColumns = true },
+            new JazminGrant(syncOwner.CreateAccessKey()) { Rows = ["ben"], AllColumns = true },
+        ],
     },
 }))
 {
@@ -952,8 +970,8 @@ using (var writer = JazminWriter.Create(acks44,
             PartitionBy = "ward",
             Grants =
             [
-                new JazminGrant(doctor44) { Label = "Doctor" },
-                new JazminGrant(ipc44) { Label = "Infection control", Edit = new JazminEditLimit { Columns = ["ackNote"] } },
+                new JazminGrant(doctor44) { AllRows = true, AllColumns = true, Label = "Doctor" },
+                new JazminGrant(ipc44) { AllRows = true, AllColumns = true, Label = "Infection control", Edit = new JazminEditLimit { Columns = ["ackNote"] } },
             ],
         },
     }))
@@ -979,7 +997,7 @@ using (var asIpc = JazminReader.Open(acks44, new JazminReadOptions { AccessKey =
     note44 = JazminFile.WriteChanges(asIpc, new JazminChanges { Update = [new Dictionary<string, object?> { ["ack"] = "A-1", ["ackNote"] = "isolation started" }] });
 }
 Console.WriteLine($"44. {allowed44} | {refused44} | {JazminFile.ApplyChanges(acks44, note44, new JazminApplyChangesOptions { Key = hospital44 }).Updated} applied");
-JazminFile.GrantAccess(acks44, hospital44, new JazminGrant(ipc44) { Rows = ["W1"], Label = "Infection control" }); // Edit not given: the limit is kept
+JazminFile.GrantAccess(acks44, hospital44, new JazminGrant(ipc44) { Rows = ["W1"], AllColumns = true, Label = "Infection control" }); // Edit not given: the limit is kept
 // 44. ackNote | Column 'ackAction' can't be changed with this key | 1 applied
 
 // 45. Checking a whole file (USER-GUIDE 17.6): a query checks only the sections it reads, so a changed byte in an index

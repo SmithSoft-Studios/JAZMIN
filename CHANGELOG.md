@@ -121,6 +121,26 @@ numbers: their releases are under "Python package" and "Java library" headings.
   everything the other libraries read; writing comes later. It is not published: you build it from this repository
   ([how](rust/jazmin-c/README.md)). 200,000 rows of nine columns read in 121 to 130 ms with at most 7.7 MB of memory.
 
+### Changes
+- **A grant that leaves out its rows or its columns now warns: JavaScript, .NET and Python** (TASKS H-74, point 5 of
+  the [design note](docs/design/access-info-in-the-core.md)). Such a grant opens every row, or every column (spec
+  7.6), so a line left out by mistake gives a key the whole file. **It still opens them, and nothing changes in any
+  file:** the libraries now say so, and their next major versions refuse it, as the Java library does. Say both,
+  with the word for "all" when that is meant. **JavaScript:** `rows: '*'` and `columns: '*'`; a
+  `DeprecationWarning` with the code `JAZMIN_GRANT_ALL`, once in a process (`node --throw-deprecation` makes it an
+  error). **.NET:** two new words, `AllRows = true` and `AllColumns = true` on `JazminGrant` (`Rows` and
+  `Columns` left out still mean all); a trace warning, once in a process;
+  `AppContext.SetSwitch("Jazmin.RequireGrantRowsAndColumns", true)` refuses such a grant now. A grant that says
+  `AllRows` and lists `Rows` is refused, and so for columns. **Python:** `"rows": "*"` and `"columns": "*"`; a
+  `FutureWarning` at the line that gave the grant (`python -W error::FutureWarning` refuses it now, before
+  anything is written). The grants a file has are carried by an update, an append, a compact and a key rotation
+  with no warning. `grantAccess` and `grant_access` warn only for a key with no grant that is not given its rows
+  or its columns; for that Python's `grant_access` reads the file's list of grants first when it is given no rows
+  or no columns (that look takes 0.16 to 0.32 ms on a file of 200,000 rows with 50 grants, three sets of 15 runs;
+  the grant itself takes 96 to 113 ms, three processes of nine runs). The guide, the READMEs and the three
+  quickstarts now say both in every grant: each quickstart runs with the warning made an error. The C interface
+  and the Rust core take such a grant as before.
+
 ## Java library 0.1.0 - 2026-12-22 (file format 1.0)
 
 `za.co.smithsoft:jazmin:0.1.0` on Maven Central. **The first release of the Java library:** it reads and writes

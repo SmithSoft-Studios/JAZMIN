@@ -1,6 +1,7 @@
 # Who a shared file is shared with: the same answer from every library
 
-Status: **approved by the owner, 2026-12-22 (all seven points). Points 1 to 3, 6 and 7 are built; 4 and 5 are still to
+Status: **approved by the owner, 2026-12-22 (all seven points). Points 1 to 3, 6 and 7 are built, and the first
+half of point 5 (the words for "all" and the warning; the refusal waits for the next major versions); 4 is still to
 build.** Nothing here changes
 what is written in a file, and no spec text changes. It is written down first because it is about who reads what.
 

@@ -276,8 +276,9 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   ```
 
   `partition_by` names a `string` or `int` column; a partition is named by the value as text. A grant's `rows`
-  is `"*"` (or left out) for every partition, or a list of them; its `columns` is `"*"` (or left out) for every
-  column group, or a list of their names, where `"*"` in the list is the columns in no group. Give the rows a
+  is `"*"` for every partition, or a list of them; its `columns` is `"*"` for every column group, or a list of
+  their names, where `"*"` in the list is the columns in no group. Say both: one left out is all of them too, with
+  a `FutureWarning` (not yet released; see [Granting and revoking](#updating)). Give the rows a
   partition at a time: a chunk holds rows of one partition, so each change of partition starts a chunk; or give
   `regroup=True`, which stores each partition's rows together in the order the other libraries keep (200,000 rows
   in 100 partitions given mixed: 0.27 s, 30 MB and a file of 1.0 MB, against 5.4 s, 120 MB and 25 MB). With
@@ -510,7 +511,7 @@ done = jazmin.update(
   an append that finds another writer's lock fails with `OSError`. If a program was killed while it wrote, delete the
   lock file. In 0.3.0 to 0.5.0 an update took no lock: rows another program appended meanwhile were lost.
 - A file shared with access keys is updated with its owner key (since 0.4.0). `revoke=["jza1-..."]` takes keys' access away, and
-  `grants=[{"key": "jza1-...", "rows": ["ZA"], "label": "Thandi"}]` gives access, as in `jazmin.write`. A grant of a
+  `grants=[{"key": "jza1-...", "rows": ["ZA"], "columns": "*", "label": "Thandi"}]` gives access, as in `jazmin.write`. A grant of a
   key that has one **replaces it whole**: `rows` or `columns` left out mean every one. Only its `edit` limit is kept
   unless you give one (`{}` for no limit). Keys not named keep their grants, an online key its unlock token; a grant
   that has expired is dropped. A revoked key opens nothing of the new version, but still opens an old copy.
@@ -569,7 +570,7 @@ or more of it, and takes it away, as the JavaScript library's `grantAccess` and 
 ```python
 jazmin.grant_access("team.jzm", owner, thandi, rows=["ZA", "NA"])       # more rows; all else as she has it
 jazmin.grant_access("team.jzm", owner, thandi, label="Thandi (audit)", edit={"columns": ["note"]})
-jazmin.grant_access("team.jzm", owner, sipho)                           # a new key: every row and column group
+jazmin.grant_access("team.jzm", owner, sipho, rows="*", columns="*")    # a new key: say its rows and its columns
 jazmin.revoke_access("team.jzm", owner, sipho)
 ```
 
@@ -585,6 +586,12 @@ jazmin.revoke_access("team.jzm", owner, sipho)
   key and its unlock token, its file groups and its limit. So a key granted again is never widened by accident.
   `jazmin.update(file, grants=[...])` puts a whole grant in the place of the old one instead.
 - A key with no grant, or one whose time has passed, gets every row and column group unless told otherwise.
+- **Say a grant's rows and its columns** (the warning is not yet released). `"*"` is all of them. A grant that
+  leaves out its rows or its columns opens all of them too, so a line left out by mistake gives a key the whole
+  file: `write`, `Writer`, `update` and `append` then give a `FutureWarning` at the line that gave the grant, and
+  so does `grant_access` for a key with no grant. The next major version refuses such a grant, as the Java library
+  does; `python -W error::FutureWarning` refuses it now, before anything is written. A key that has a grant and is
+  granted again by `grant_access` keeps what it is not given, with no warning.
 - Both are updates: the file is written again with secrets of its own, one writer at a time, and what is refused
   (a key that is not the owner's, a column group the file has not) leaves it as it was. A revoked key opens
   nothing of the new version; copies of the old one stay readable to it. They give what `update` gives.
