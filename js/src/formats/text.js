@@ -1,6 +1,98 @@
 // Shared conversions between typed values and their text form (used by CSV and XML).
+import { isUtf8 } from 'node:buffer';
 import { isDecimalText } from '../decimal.js';
 import { JazminValidationError } from '../errors.js';
+
+/**
+ * How many bytes the character has that begins at `from` and is cut by the end of the bytes at `to`, one to three
+ * bytes on; 0 when the bytes there cannot begin a character (they are then not UTF-8, whatever follows). The bytes
+ * after the first are ones that stand inside a character (80 to BF).
+ */
+function cutCharacter(bytes, from, to) {
+  const first = bytes[from];
+  if (first < 0xc2 || first > 0xf4) return 0; // C0, C1 and F5 to FF begin no character
+  const length = first >= 0xf0 ? 4 : first >= 0xe0 ? 3 : 2;
+  if (to - from >= length) return 0; // whole, or more bytes than it has
+  if (to - from > 1) {
+    // The second byte of some characters has a narrower range: no longer form than the shortest (E0, F0), no
+    // surrogate (ED), nothing past U+10FFFF (F4).
+    const second = bytes[from + 1];
+    if (second < (first === 0xe0 ? 0xa0 : first === 0xf0 ? 0x90 : 0x80) || second > (first === 0xed ? 0x9f : first === 0xf4 ? 0x8f : 0xbf)) return 0;
+  }
+  return length;
+}
+
+/**
+ * Holds the bytes of a file that is read to UTF-8 (spec 10.2, 10.3), a block at a time. Decoded the usual way, a byte
+ * that is none of UTF-8 becomes U+FFFD, and a file saved in another encoding is imported as other text than it holds,
+ * with no error: such a file is refused. A character that the end of a block cuts is held until its other bytes come,
+ * so what is read is only ever bytes that were looked at, and the answer is the same wherever the blocks end. Bytes
+ * are refused as soon as they cannot be UTF-8, as a strict decoder refuses them: only that the input ends inside a
+ * character is known at its end.
+ */
+export class Utf8Check {
+  #format;
+  #held = Buffer.alloc(4); // the first bytes of a character that the end of a block cut
+  #have = 0;
+  #want = 0; // how many bytes more that character has
+
+  /** `format`: what the file is, for the message ('CSV', 'XML'). */
+  constructor(format) {
+    this.#format = format;
+  }
+
+  /**
+   * The bytes that `block` makes ready to be read, in order: the character that the end of the block before cut (a
+   * copy), and `block` up to a character that its own end cuts. Throws when the bytes cannot be UTF-8 text; `final`
+   * marks the end of the input.
+   */
+  push(block, final = false) {
+    const ready = [];
+    let from = 0;
+    let to = block.length;
+    if (this.#want > 0) {
+      from = Math.min(this.#want, to);
+      block.copy(this.#held, this.#have, 0, from);
+      this.#have += from;
+      this.#want -= from;
+      if (this.#want === 0) {
+        const character = Buffer.from(this.#held.subarray(0, this.#have));
+        if (!isUtf8(character)) throw this.#refused();
+        ready.push(character);
+      } else {
+        // Still cut: the bytes that came must be ones a character has after its first.
+        for (let i = this.#have - from; i < this.#have; i++) if ((this.#held[i] & 0xc0) !== 0x80) throw this.#refused();
+        if (cutCharacter(this.#held, 0, this.#have) === 0) throw this.#refused();
+      }
+    }
+    if (this.#want === 0) {
+      // The first byte of a character says how many bytes it has. When it is one of the block's last three and
+      // they are too few, the character is cut: it is held, and looked at when the rest has come.
+      for (let i = to - 1; i >= from && i >= to - 3; i--) {
+        const byte = block[i];
+        if (byte < 0x80) break;
+        if (byte < 0xc0) continue; // a byte inside a character
+        const length = cutCharacter(block, i, to);
+        if (length > 0) {
+          block.copy(this.#held, 0, i, to);
+          this.#have = to - i;
+          this.#want = length - this.#have;
+          to = i;
+        }
+        break;
+      }
+      const text = block.subarray(from, to);
+      if (!isUtf8(text)) throw this.#refused();
+      if (text.length > 0) ready.push(text);
+    }
+    if (final && this.#want > 0) throw this.#refused(); // the input ends inside a character
+    return ready;
+  }
+
+  #refused() {
+    return new JazminValidationError(`${this.#format} is not UTF-8 text`);
+  }
+}
 
 /** Text form of a non-null value (lists and objects, given their `column` definition, as JSON). */
 export function valueToText(type, value, column) {

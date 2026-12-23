@@ -102,12 +102,17 @@ and those rows written as CSV again (`written`, which says what each value was r
 (`error`, the JavaScript library's message). Among them, for each type of column, one entry
 with every form a value of it is read from, and one entry for each text that is refused as not of the type (spec
 10.2: an empty text in an `int` column, `1,5` in a `float` column, `yes` in a `bool` column, a time with no zone,
-Base64 with white space in it). `writes`: files of `spec/fixtures`, the rows a filter, `select`,
+Base64 with white space in it). `bytes`: the bytes of files, as hex (`hex`), read as the texts of `reads` are and
+with the same answers. A file is UTF-8 text: an entry whose bytes are not (a byte of Latin-1, a character cut short,
+a longer form than the shortest, half a surrogate pair, a character cut in two by a quote or a delimiter) is refused
+as `CSV is not UTF-8 text`, and is not read with U+FFFD in place of those bytes; beside them are the first and the
+last character of each length, which are read. `writes`: files of `spec/fixtures`, the rows a filter, `select`,
 `limit`, `offset` and `reverse` choose, and the CSV text they make. Every implementation that reads or writes CSV
 must give the same columns, rows and text and refuse the same entries. The JavaScript library writes the file
 (`node js/scripts/make-csv-vectors.mjs`) and its tests fail when it no longer answers so; the .NET library, the Rust
 core, the Python package, the C interface (`rust/jazmin-c/tests/conformance.py`) and the Java library (`CsvTest`)
-each run it. Through C and Java each text is read twice: given whole, and given 1, 2, 3 or 7 bytes at a time.
+each run it, `bytes` as well as `reads`. Through C and Java each text is read twice: given whole, and given 1, 2,
+3 or 7 bytes at a time.
 
 **XML.** [xml.json](xml.json) is the same for XML (spec 10.3). `reads`: XML texts, each read with or without type
 inference, or with the columns given; an entry gives the columns, the number of rows and those rows written as CSV
@@ -120,7 +125,9 @@ one of those faults and are read (`]]>` in an attribute's value, a comment with 
 with a prefix or with a character outside ASCII is an `error` in the same words in every library, when it is the
 name of an element, an attribute or a processing instruction; where the name is one XML does not have, where its
 prefix was never declared, and where a namespace declaration or `xml:space` is not what XML says, the text is
-`refused`; and namespace declarations and `xml:lang` are passed over. The values are those of the CSV vectors: for each type, one entry with every
+`refused`; and namespace declarations and `xml:lang` are passed over. `bytes`: the bytes of files, as hex, as in
+the CSV vectors: a file whose bytes are not UTF-8 is refused as `XML is not UTF-8 text`, wherever they stand (in a
+comment too) and whatever encoding its XML declaration names. The values are those of the CSV vectors: for each type, one entry with every
 form it is read from and one for each text that is refused. `writes`: tables of string columns (`columns`, their
 names) with their rows (`rows`: a text for each column, `null` for none), and `xml`, the XML written for the
 table in the form of "The XML of a shape" below. That form takes the text as an XML reader gives it, so these

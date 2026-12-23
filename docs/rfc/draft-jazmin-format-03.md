@@ -2190,6 +2190,23 @@ Reading, in full:
 
 - A record ends with CRLF, LF or CR; the last record need not end with one.
   A UTF-8 byte order mark before the header is passed over.
+- **The bytes are UTF-8 text, and bytes that are not are an error.** A
+  reader that is given the bytes of CSV (a file, say) MUST refuse them when
+  they are not UTF-8 [RFC3629]: a byte that UTF-8 has not (`FF`), a byte of
+  another encoding (`E9`, an `é` of Latin-1), a character cut short, a
+  longer form of a character than its shortest (`C0 AF`, and `C0 80` for
+  U+0000), half a surrogate pair, a pair written as two characters of three
+  bytes, and a number past U+10FFFF. It MUST NOT read such bytes as U+FFFD,
+  nor as any other character: a file saved in another encoding would be
+  imported as other text than it holds, with no error. This is asked of
+  the bytes as they stand, before anything of CSV is taken out of them: a
+  quote, a delimiter or a line end between two bytes does not make one
+  character of them (`C3 22 A9` is not an `é` with a quote in it). U+FFFD
+  that stands in the text as itself (`EF BF BD`) is a character like any
+  other. A reader need not work out which other encoding the bytes are in.
+  Bytes that have another fault as well (a quoted field that is not ended,
+  say) are an error for either; which of the two a reader names is not
+  fixed here.
 - A quote opens a quoted field only as the first character of the field;
   anywhere else it is a character like any other. Inside a quoted field two
   quotes are one quote. Text that ends inside a quoted field is an error.
@@ -2360,6 +2377,12 @@ Import reads a document of this shape:
   (no bytes): it is not 0, and not a null. `list` and `object` columns are
   not read from XML: a value in one is an error.
 - A byte order mark before everything else is passed over.
+- **The bytes are UTF-8 text, and bytes that are not are an error,** as in
+  10.2, wherever they stand: in a comment and in a processing instruction
+  too, which are otherwise passed over. A reader MUST NOT read such bytes as
+  U+FFFD, nor as any other character. The encoding that an XML declaration
+  names is not used: a document that says `encoding="ISO-8859-1"` is read
+  as UTF-8, and is an error when its bytes are not UTF-8.
 - **The text is XML 1.0, and text that is not is an error.** A reader MUST
   refuse a document that is not well-formed (XML 1.0, section 2.1). It MUST
   NOT read it as other text than it says, nor pass over the fault. So each
@@ -2778,6 +2801,7 @@ encoding), `roaring` (Roaring bitmap postings and deletes), `bloom-filter`
 - [RFC8174] Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words.
 - [RFC8259] The JavaScript Object Notation (JSON) Data Interchange Format.
 - [RFC4180] Common Format and MIME Type for CSV Files.
+- [RFC3629] UTF-8, a transformation format of ISO 10646.
 - [RFC4648] The Base16, Base32, and Base64 Data Encodings.
 - [ECMA262] ECMAScript Language Specification, ECMA-262.
 - [RFC1951] DEFLATE Compressed Data Format Specification.

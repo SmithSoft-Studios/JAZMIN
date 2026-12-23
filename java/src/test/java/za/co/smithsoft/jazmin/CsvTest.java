@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -70,7 +71,8 @@ class CsvTest {
      * its text makes, and that file as CSV again; or the error.
      */
     Map<String, Object> answer(Map<String, Object> entry, Path path, int cut) throws IOException {
-        byte[] csv = utf8((String) entry.get("csv"));
+        // An entry of bytes holds the bytes of a file as hex, which need not be UTF-8.
+        byte[] csv = entry.containsKey("hex") ? HexFormat.of().parseHex((String) entry.get("hex")) : utf8((String) entry.get("csv"));
         CsvOptions options = options(entry);
         Map<String, Object> answer = new LinkedHashMap<>();
         long rows;
@@ -113,8 +115,13 @@ class CsvTest {
 
     @Test
     void csvTextGivesTheColumnsAndRowsTheOtherLibrariesRead() throws IOException {
-        List<Object> reads = Json.list(vectors().get("reads"));
-        assertTrue(reads.size() >= 161, "the vectors were read");
+        Map<String, Object> vectors = vectors();
+        List<Object> reads = new ArrayList<>(Json.list(vectors.get("reads")));
+        // The bytes of files: a file is UTF-8 text, and one with bytes that are not is refused, wherever they stand.
+        List<Object> bytes = Json.list(vectors.get("bytes"));
+        assertTrue(reads.size() >= 161 && bytes.size() >= 92, "the vectors were read");
+        assertTrue(bytes.stream().filter(each -> "CSV is not UTF-8 text".equals(Json.object(each).get("error"))).count() >= 77, "the files that are not UTF-8");
+        reads.addAll(bytes);
         List<String> differ = new ArrayList<>();
         for (int n = 0; n < reads.size(); n++) {
             Map<String, Object> entry = Json.object(reads.get(n));

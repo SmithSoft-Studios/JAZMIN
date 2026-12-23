@@ -54,19 +54,23 @@ class Csv(unittest.TestCase):
 
     def test_csv_text_gives_the_columns_and_rows_the_other_libraries_read(self):
         self.assertGreaterEqual(len(VECTORS["reads"]), 161)
-        for entry in VECTORS["reads"]:
+        # `bytes`: the bytes of files, as hex. A file is UTF-8 text, and one with bytes that are not is refused.
+        self.assertGreaterEqual(len(VECTORS["bytes"]), 92)
+        self.assertGreaterEqual(sum(entry.get("error") == "CSV is not UTF-8 text" for entry in VECTORS["bytes"]), 77)
+        for entry in VECTORS["reads"] + VECTORS["bytes"]:
             expected = {name: entry[name] for name in ("columns", "rows", "written", "error") if name in entry}
             if "error" in expected:
                 expected = {"error": expected["error"]}
             options = self.options(entry)
-            with self.subTest(entry["name"], source="text"):
-                self.assertEqual(self.answer(entry, lambda: jazmin.from_csv(entry["csv"], self.out, **options)), expected)
+            if "csv" in entry:
+                with self.subTest(entry["name"], source="text"):
+                    self.assertEqual(self.answer(entry, lambda: jazmin.from_csv(entry["csv"], self.out, **options)), expected)
+            data = bytes.fromhex(entry["hex"]) if "hex" in entry else entry["csv"].encode("utf-8")
             with self.subTest(entry["name"], source="bytes"):
-                data = entry["csv"].encode("utf-8")
                 self.assertEqual(self.answer(entry, lambda: jazmin.from_csv(data, self.out, **options)), expected)
             with self.subTest(entry["name"], source="file"):
                 source = Path(self.path("in.csv"))
-                source.write_bytes(entry["csv"].encode("utf-8"))
+                source.write_bytes(data)
                 self.assertEqual(self.answer(entry, lambda: jazmin.import_csv_file(source, self.out, **options)), expected)
             if "error" in expected:
                 self.assertFalse(os.path.exists(self.out), entry["name"])

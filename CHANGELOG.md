@@ -132,6 +132,60 @@ numbers: their releases are under "Python package" and "Java library" headings.
     1,805 ms; with the types worked out 1,115 → 1,113 ms; the file with `field` names and attributes 6,343 →
     6,426 ms (single runs 6,173 to 6,558 before, 5,994 to 6,662 after); most memory 84 → 85, 86 → 86 and 84 →
     84 MB.
+- **CSV in and XML in: a file whose bytes are not UTF-8 is refused** (TASKS H-89; every library; the owner's
+  decision of 2026-12-23). A file saved in another encoding was imported as other text than it holds, with no
+  error:
+  - **What was read, up to 1.8.10:** the JavaScript and .NET libraries read each byte that is not UTF-8 as
+    U+FFFD. So `Renée` saved as Latin-1 or Windows-1252, which is what a spreadsheet often writes, was imported
+    as `Ren�e`, from CSV and from XML. Of the 142 files of the new vectors that are not UTF-8, each of the two
+    libraries imported 134; the other 8 have a second fault, which was come to first.
+  - **Now such a file is refused,** in the same words in every library (`CSV is not UTF-8 text`, `XML is not
+    UTF-8 text`), and no file is left. This is `importCSVFile` and `importXMLFile`, .NET's `FromCsvFile` and
+    `FromXmlFile`, and `jazmin convert`, which read the file as one string and now reads it as the two functions
+    do. The whole file is held to UTF-8: in XML a byte in a comment or in a processing instruction refuses it
+    too, and the encoding that an XML declaration names is not used (`encoding="ISO-8859-1"` was read as UTF-8
+    before as well). A UTF-8 byte order mark at the start is passed over, as before. Text given as a string
+    (`fromCSV`, `fromXML`, `FromCsv`, `FromXml`) is not bytes, and is read as before.
+  - **A CSV field whose closing quote stands between the bytes of a character** (`"x<C3>"<A9>`, where `C3 A9`
+    is `é`) was read as `xé` by the JavaScript library and by the Rust core, so by Python 0.6.0, C and Java
+    0.1.0: they put the bytes on the two sides of the quote together. .NET read two U+FFFD. Every library now
+    refuses it: the bytes are held to UTF-8 as they stand, before anything of CSV is taken out of them. The
+    core of `main` reads 7 of the 77 CSV files of the vectors that are not UTF-8, and now refuses all 77.
+  - **Before you upgrade:** a CSV or XML file that is not UTF-8 was imported and is now refused. Save it as
+    UTF-8 first (in Excel, "CSV UTF-8 (Comma delimited)"). A file in UTF-16 or UTF-32 that starts with a byte
+    order mark is still read by the .NET library, and refused by the others (TASKS H-87 point 4).
+  - **The spec says it** (10.2, 10.3), and [csv.json](spec/conformance/csv.json) and
+    [xml.json](spec/conformance/xml.json) have a new list, `bytes`: 92 and 80 files given as hex. 77 and 65 of
+    them are not UTF-8: a byte of Latin-1 in each place a file has; a character cut short by the end of the
+    file, by a delimiter, by a line end and by a quote; a longer form of a character than its shortest; half a
+    surrogate pair; a number past U+10FFFF; UTF-16 with no byte order mark. 30 are UTF-8 and are read. The
+    JavaScript and .NET libraries run both lists; the Rust core, Python, C and Java run the CSV list.
+  - **Checked:** the JavaScript check is run against the platform's strict decoder on every file of the
+    vectors cut at every place, and on 20,000 strings of bytes cut at random places: it takes the same strings,
+    and refuses the others at the same block. In JavaScript every file of the vectors gives one answer however
+    few bytes are read at a time (blocks of 1 to 64 bytes). In both libraries a big file has a character cut by
+    the end of the block that is read (1 MiB in JavaScript; 1, 2 and 5 times 64 KiB in .NET), which is read,
+    and a byte of Latin-1 on each side of that end, which is refused, with no file left (in .NET the file
+    that was read is also seen to be closed). 12,000 files with bytes put in at random places, 5,898 of them
+    not UTF-8, were given to JavaScript and .NET, and the 6,000 CSV files to the core through Python: 4,899
+    are read the same by the two libraries, 6,188 refused in the same words and 913 in other words (a file
+    with two faults, or XML that each parser refuses in its own words), and no file is read by one library
+    and refused by another.
+    Deliberate mistakes: JavaScript 60 of 62 caught, .NET 15 of 15, the core 12 of 14; the four that are not
+    caught cannot change an answer.
+  - **Speed and memory,** on 300,000 rows: CSV of 45.6 MB (ASCII) and 44.6 MB (letters outside ASCII in the
+    text), XML of 78.3 and 77.3 MB. JavaScript (Node 26, median of 9 runs by turns, each a process of its
+    own): `importCSVFile` with the types worked out 793 → 810 ms and 837 → 852 ms; with the columns given 626
+    → 634 and 650 → 667 ms; `importXMLFile` with the columns given 808 → 809 and 842 → 865 ms; reading the
+    records alone 243 → 247 and 276 → 282 ms (CSV), 351 → 358 and 407 → 411 ms (XML); most memory 220 to 227 MB
+    for a CSV import and 173 to 177 MB for an XML import, before and after. .NET (in Docker, where single runs
+    differ a lot; median of 15 runs for CSV, 9 for XML): `FromCsvFile` 659 → 673 and 692 → 673 ms, with the
+    columns given 613 → 647 and 614 → 622 ms (single runs 568 to 754 ms before, 598 to 1,204 ms after);
+    `FromXmlFile` 1,243 → 1,187 and 1,272 → 1,263 ms, with the columns given 1,194 → 1,125 and 1,362 → 1,345
+    ms; most memory 81 to 92 MB before and after. Making text of the bytes alone, 25 runs by turns in one
+    process: 4.8 → 4.8 ms, 6.8 → 6.8 ms and 11.4 → 11.3 ms for the two CSV files and the second XML file. The
+    core, through Python's `import_csv_file` (in Docker, median of 11 runs by turns): 531 → 532 and 431 → 430
+    ms, with the columns given 496 → 494 and 357 → 356 ms; most memory 18 MB before and after.
 - **XML out: a carriage return in a value comes back** (TASKS H-88; every library). An XML reader gives a carriage
   return that stands in a document as a line feed, and CR LF as one line feed. So a value with a carriage return
   did not come back from an XML export:

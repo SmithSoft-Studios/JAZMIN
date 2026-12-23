@@ -669,6 +669,76 @@ internal sealed class Utf8StringWriter() : StringWriter(CultureInfo.InvariantCul
 }
 
 /// <summary>
+/// The text of a file that is read (CSV, XML; spec 10.2, 10.3): UTF-8, and a file with a byte that is none of UTF-8 is
+/// refused. Decoded the usual way, each such byte becomes U+FFFD, and a file saved in another encoding is imported as
+/// other text than it holds, with no error.
+/// </summary>
+internal sealed class Utf8FileText(string path, string format) : TextReader
+{
+    // The byte order mark is this encoding's preamble: the reader passes one over and keeps the encoding. (A mark it
+    // finds by detection it reads with an encoding of its own, which replaces a byte that is none of UTF-8.)
+    private static readonly UTF8Encoding Strict = new(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: true);
+
+    private readonly StreamReader _reader = new(path, Strict, detectEncodingFromByteOrderMarks: true, 1 << 16);
+
+    public override int Read(char[] buffer, int index, int count)
+    {
+        try
+        {
+            return _reader.Read(buffer, index, count);
+        }
+        catch (DecoderFallbackException)
+        {
+            throw NotUtf8();
+        }
+    }
+
+    public override int Read(Span<char> buffer)
+    {
+        try
+        {
+            return _reader.Read(buffer);
+        }
+        catch (DecoderFallbackException)
+        {
+            throw NotUtf8();
+        }
+    }
+
+    public override int Read()
+    {
+        try
+        {
+            return _reader.Read();
+        }
+        catch (DecoderFallbackException)
+        {
+            throw NotUtf8();
+        }
+    }
+
+    public override int Peek()
+    {
+        try
+        {
+            return _reader.Peek();
+        }
+        catch (DecoderFallbackException)
+        {
+            throw NotUtf8();
+        }
+    }
+
+    private JazminValidationException NotUtf8() => new($"{format} is not UTF-8 text");
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _reader.Dispose();
+        base.Dispose(disposing);
+    }
+}
+
+/// <summary>
 /// Canonical tabular XML: &lt;jazmin&gt;&lt;row&gt;&lt;name&gt;Ann&lt;/name&gt;&lt;/row&gt;&lt;/jazmin&gt;.
 /// Nulls are omitted; names that are not valid XML names use &lt;field name="..."&gt;.
 /// </summary>

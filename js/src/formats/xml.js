@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { latin1Slice, utf8Slice } from '../binary.js';
 import { JazminValidationError } from '../errors.js';
 import { setField } from '../schema.js';
-import { inferTextColumns, textAs, valueToText } from './text.js';
+import { Utf8Check, inferTextColumns, textAs, valueToText } from './text.js';
 
 // Canonical XML shape:
 //   <jazmin><row><name>Ann</name><age>31</age></row>...</jazmin>
@@ -471,10 +471,12 @@ export const xmlRecord = (row, width) => Array.from({ length: width }, (_, i) =>
 /**
  * The rows of an XML file of the canonical shape, without loading it: it is read a block at a time. Each row is a
  * Map from column position to its text; `names` (filled as rows are read) holds the columns in order of appearance.
+ * A file whose bytes are not UTF-8 text is refused (spec 10.3).
  */
 export function* readXmlRows(path, { blockSize = 1 << 20, names = [] } = {}) {
   const parser = new XmlRowParser();
   parser.names = names;
+  const utf8 = new Utf8Check('XML');
   const fd = fs.openSync(path, 'r');
   try {
     const block = Buffer.allocUnsafe(blockSize);
@@ -482,8 +484,11 @@ export function* readXmlRows(path, { blockSize = 1 << 20, names = [] } = {}) {
     for (;;) {
       const read = fs.readSync(fd, block, 0, blockSize, position);
       position += read;
-      yield* parser.push(block.subarray(0, read), read === 0);
-      if (read === 0) return;
+      for (const text of utf8.push(block.subarray(0, read), read === 0)) yield* parser.push(text, false);
+      if (read === 0) {
+        yield* parser.push(block.subarray(0, 0), true);
+        return;
+      }
     }
   } finally {
     fs.closeSync(fd);
