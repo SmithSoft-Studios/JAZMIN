@@ -2250,21 +2250,25 @@ compilation.
   | C | `"rows": "*"` | `"columns": "*"` | opens all, and says nothing |
 
   The next major versions of the JavaScript, .NET and Python libraries refuse such a grant, as Java does. Until
-  then each warns in its own way, and each can refuse it now:
+  then each warns in its own way, and can make it an error now:
 
   - **JavaScript:** a `DeprecationWarning` with the code `JAZMIN_GRANT_ALL`, once in a process.
-    `node --throw-deprecation` makes it an error, `--trace-deprecation` shows where the grant was given, and
-    `--no-deprecation` hides it.
-  - **.NET:** a trace warning (`System.Diagnostics.Trace`), once in a process.
-    `AppContext.SetSwitch("Jazmin.RequireGrantRowsAndColumns", true)` refuses such a grant now, with a
-    `JazminValidationException`. A grant that says `AllRows` and also lists `Rows` is refused (and so for columns).
+    `node --trace-deprecation` shows where the grant was given and `--no-deprecation` hides it.
+    `node --throw-deprecation` stops the process with it, which suits a test run: Node throws it after the call, so
+    the file has been written by then.
+  - **.NET:** a trace warning (`System.Diagnostics.Trace`), once in a process: the debugger's output shows it, and
+    so does any trace listener the program has. `AppContext.SetSwitch("Jazmin.RequireGrantRowsAndColumns", true)`
+    refuses such a grant now, with a `JazminValidationException`. A grant that says `AllRows` and also lists `Rows`
+    is refused (and so for columns).
   - **Python:** a `FutureWarning` at the line that gave the grant, shown once for that line.
     `python -W error::FutureWarning` refuses such a grant now, before anything is written.
 
   The grants a file has are carried over by an update, an append and a key rotation as they are, with no warning.
   `grantAccess` (JavaScript) and `grant_access` (Python) change only what they are given for a key that has a
   grant, and warn of nothing; for a key with no grant they open every row and column they are not given, and say
-  so. In .NET a grant given to `GrantAccess` is a whole grant: say its rows and its columns each time.
+  so. In .NET a grant given to `GrantAccess` is a whole grant: say its rows and its columns each time. A grant made
+  again from the owner's list (`reader.Access.Grants`, where `Rows` and `Columns` are null for all) says
+  `AllRows = info.Rows is null` and `AllColumns = info.Columns is null`.
 - **Keep each partition's rows together** (for example `sortedBy` the
   partition column, or `regroup`, below). A chunk belongs to exactly one
   partition, so interleaved rows produce many tiny chunks (section 9.13

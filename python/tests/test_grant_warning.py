@@ -61,6 +61,10 @@ class GrantWarning(unittest.TestCase):
         self.assertEqual(self.seen(self.bob), (2, 3))
         # One warning for a list of grants, however many of them leave something out.
         self.assertEqual(self.warnings_of(lambda: self.shared([{"key": self.bob}, {"key": self.sally, "rows": ["A"]}])), [WARNING])
+        # Whichever grant of the list it is: the first, with the last saying both, and the other way round.
+        both = {"key": self.sally, "rows": "*", "columns": "*"}
+        self.assertEqual(self.warnings_of(lambda: self.shared([{"key": self.bob, "rows": ["A"]}, both])), [WARNING])
+        self.assertEqual(self.warnings_of(lambda: self.shared([both, {"key": self.bob, "columns": ["*"]}])), [WARNING])
 
     def test_rows_without_columns_warns_and_so_does_columns_without_rows(self):
         self.assertEqual(self.warnings_of(lambda: self.shared([{"key": self.bob, "rows": ["A"]}])), [WARNING])

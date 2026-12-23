@@ -127,8 +127,8 @@ numbers: their releases are under "Python package" and "Java library" headings.
   7.6), so a line left out by mistake gives a key the whole file. **It still opens them, and nothing changes in any
   file:** the libraries now say so, and their next major versions refuse it, as the Java library does. Say both,
   with the word for "all" when that is meant. **JavaScript:** `rows: '*'` and `columns: '*'`; a
-  `DeprecationWarning` with the code `JAZMIN_GRANT_ALL`, once in a process (`node --throw-deprecation` makes it an
-  error). **.NET:** two new words, `AllRows = true` and `AllColumns = true` on `JazminGrant` (`Rows` and
+  `DeprecationWarning` with the code `JAZMIN_GRANT_ALL`, once in a process (`node --throw-deprecation` stops a
+  test run with it). **.NET:** two new words, `AllRows = true` and `AllColumns = true` on `JazminGrant` (`Rows` and
   `Columns` left out still mean all); a trace warning, once in a process;
   `AppContext.SetSwitch("Jazmin.RequireGrantRowsAndColumns", true)` refuses such a grant now. A grant that says
   `AllRows` and lists `Rows` is refused, and so for columns. **Python:** `"rows": "*"` and `"columns": "*"`; a
