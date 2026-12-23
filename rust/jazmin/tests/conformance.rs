@@ -266,8 +266,14 @@ fn comparable_xml(text: &str) -> String {
             }
         }
     }
-    // Text with its references resolved, then escaped the one way.
-    fn encode(out: &mut String, mut rest: &str) {
+    // Text with its references resolved, then escaped the one way. First it is made what an XML reader gives for the
+    // text as written (XML 1.0, 2.11 and 3.3.3): a line end is a line feed, and in an attribute's value a tab and a
+    // line end are each a space. A character reference is not text as written: a carriage return that is to come
+    // back is written as one.
+    fn encode(out: &mut String, text: &str, attribute: bool) {
+        let read = text.replace("\r\n", "\n").replace('\r', "\n");
+        let read = if attribute { read.replace(['\t', '\n'], " ") } else { read };
+        let mut rest = read.as_str();
         while let Some(at) = rest.find('&') {
             escaped(out, &rest[..at]);
             let tail = &rest[at + 1..];
@@ -303,7 +309,7 @@ fn comparable_xml(text: &str) -> String {
     let mut rest = text;
     while let Some(at) = rest.find('<') {
         if !rest[..at].trim_matches(SPACE).is_empty() {
-            encode(&mut out, &rest[..at]);
+            encode(&mut out, &rest[..at], false);
         }
         // A tag ends at the first `>` that is not inside an attribute's quotes.
         let tag = &rest[at..];
@@ -338,7 +344,7 @@ fn comparable_xml(text: &str) -> String {
             out.push(' ');
             out.push_str(attributes[..equals].trim_matches(SPACE));
             out.push_str("=\"");
-            encode(&mut out, &value[open + 1..open + 1 + close]);
+            encode(&mut out, &value[open + 1..open + 1 + close], true);
             out.push('"');
             attributes = &value[open + close + 2..];
         }
@@ -348,7 +354,7 @@ fn comparable_xml(text: &str) -> String {
         }
     }
     if !rest.trim_matches(SPACE).is_empty() {
-        encode(&mut out, rest);
+        encode(&mut out, rest, false);
     }
     out
 }

@@ -4224,13 +4224,19 @@
   }
 
   const csvQuote = (text, delimiter) => (text === '' || /["\r\n]/.test(text) || text.includes(delimiter) || text.trim() !== text ? `"${text.replace(/"/g, '""')}"` : text);
+  const XML_ESCAPED = /[&<>"\r]/;
+  // A carriage return is written as a character reference: XML reads one that stands in the text as a line feed, so
+  // it would not come back. In an attribute's value a tab and a line feed are read as spaces, so they are written so
+  // too. (As js/src/formats/xml.js and js/src/shape.js write them.)
   function xmlEscape(text) {
     if (XML_UNWRITABLE.test(text)) throw new JazminValidationError('Value contains characters that XML 1.0 cannot represent');
-    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    if (!XML_ESCAPED.test(text)) return text; // most values
+    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\r/g, '&#xD;');
   }
+  const xmlAttribute = (text) => xmlEscape(text).replace(/\t/g, '&#x9;').replace(/\n/g, '&#xA;');
   const xmlElement = (name) => (XML_NAME.test(name) && !/^xml/i.test(name)
     ? { open: `<${name}>`, close: `</${name}>` }
-    : { open: `<field name="${xmlEscape(name)}">`, close: '</field>' });
+    : { open: `<field name="${xmlAttribute(name)}">`, close: '</field>' });
 
   /**
    * An export's text, piece by piece. options: { filter, select, offset, limit } as for find, the format's own

@@ -11,5 +11,5 @@ const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sc
 
 test('XML vectors: the library gives what spec/conformance/xml.json records', () => {
   const said = execFileSync(process.execPath, [script, '--check'], { encoding: 'utf8' });
-  assert.match(said, /xml\.json: \d+ texts read, as recorded/);
+  assert.match(said, /xml\.json: \d+ texts read, \d+ tables written, as recorded/);
 });

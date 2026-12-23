@@ -676,9 +676,19 @@ public static class XmlFormat
 {
     private static readonly Regex XmlName = new(@"^[A-Za-z_][A-Za-z0-9_.-]*$", RegexOptions.Compiled);
 
+    /// <summary>
+    /// How XML is written (spec 10.3). A carriage return in a value is written as a character reference
+    /// (<c>&amp;#xD;</c>): XML reads one that stands in the text as a line feed, so it would not come back, and the
+    /// writer's own setting made every line end of a value the computer's. A line feed is written as it is.
+    /// </summary>
+    internal static XmlWriterSettings WriterSettings => new()
+    {
+        Indent = true, IndentChars = "  ", Encoding = new UTF8Encoding(false), NewLineHandling = NewLineHandling.Entitize,
+    };
+
     public static void Write(TextWriter output, IReadOnlyList<JazminColumn> columns, IEnumerable<IReadOnlyDictionary<string, object?>> rows)
     {
-        using var w = XmlWriter.Create(output, new XmlWriterSettings { Indent = true, IndentChars = "  ", Encoding = new UTF8Encoding(false) });
+        using var w = XmlWriter.Create(output, WriterSettings);
         w.WriteStartDocument();
         w.WriteStartElement("jazmin");
         foreach (var row in rows)

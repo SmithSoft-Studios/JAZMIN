@@ -326,7 +326,14 @@ class ConformanceTest {
     private static final Pattern XML_ATTRIBUTE = Pattern.compile("[ \\t\\r\\n]([^ \\t\\r\\n=]+)[ \\t\\r\\n]*=[ \\t\\r\\n]*\"([^\"]*)\"");
     private static final Map<String, String> XML_NAMED = Map.of("amp", "&", "lt", "<", "gt", ">", "quot", "\"", "apos", "'");
 
-    private static String xmlText(String part) {
+    /**
+     * Text with its references resolved, then escaped the one way. First it is made what an XML reader gives for the
+     * text as written (XML 1.0, 2.11 and 3.3.3): a line end is a line feed, and in an attribute's value a tab and a
+     * line end are each a space. A character reference is not text as written: a carriage return that is to come
+     * back is written as one.
+     */
+    private static String xmlText(String written, boolean attribute) {
+        String part = attribute ? written.replaceAll("\r\n|[\t\r\n]", " ") : written.replace("\r\n", "\n").replace('\r', '\n');
         Matcher reference = XML_REFERENCE.matcher(part);
         StringBuilder decoded = new StringBuilder();
         while (reference.find()) {
@@ -350,7 +357,7 @@ class ConformanceTest {
             }
             if (t.charAt(0) != '<') {
                 if (!trimXml(t).isEmpty()) {
-                    out.append(xmlText(t));
+                    out.append(xmlText(t, false));
                 }
             } else if (t.charAt(1) == '/') {
                 out.append("</").append(trimXml(t.substring(2, t.length() - 1))).append('>');
@@ -362,7 +369,7 @@ class ConformanceTest {
                 out.append('<').append(name.group());
                 Matcher attribute = XML_ATTRIBUTE.matcher(inner);
                 while (attribute.find()) {
-                    out.append(' ').append(attribute.group(1)).append("=\"").append(xmlText(attribute.group(2))).append('"');
+                    out.append(' ').append(attribute.group(1)).append("=\"").append(xmlText(attribute.group(2), true)).append('"');
                 }
                 out.append('>');
                 if (empty) {

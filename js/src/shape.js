@@ -312,14 +312,22 @@ class JsonSink {
 
 const INVALID_XML_CHARS = /[\x00-\x08\x0B\x0C\x0E-\x1F￾￿]/;
 
+const XML_ESCAPED = /[&<>"\r]/;
+
+// A carriage return is written as a character reference: XML reads one that stands in the text as a line feed (XML
+// 1.0, 2.11), so it would not come back. In an attribute's value a tab and a line feed are read as spaces (3.3.3), so
+// they are written so too. These are the forms the .NET XML writer gives.
 function xmlEscape(text) {
   if (INVALID_XML_CHARS.test(text)) throw new JazminValidationError('Value contains characters that XML 1.0 cannot represent');
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  if (!XML_ESCAPED.test(text)) return text; // most values
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\r/g, '&#xD;');
 }
+
+const xmlAttribute = (text) => xmlEscape(text).replace(/\t/g, '&#x9;').replace(/\n/g, '&#xA;');
 
 const xmlTag = (name) => (XML_NAME.test(name) && !/^xml/i.test(name)
   ? { open: `<${name}>`, close: `</${name}>` }
-  : { open: `<field name="${xmlEscape(name)}">`, close: '</field>' });
+  : { open: `<field name="${xmlAttribute(name)}">`, close: '</field>' });
 
 class XmlSink {
   constructor(root, metadata) {

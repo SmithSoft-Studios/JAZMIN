@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use crate::decimal;
 use crate::error::{Error, Result};
-use crate::export::{js_number, json_string, json_text, value_json, value_xml, xml_escape};
+use crate::export::{js_number, json_string, json_text, value_json, value_xml, xml_attribute, xml_escape};
 use crate::files::{text_order, SavedShape};
 use crate::filter::Filter;
 use crate::json::Json;
@@ -99,7 +99,7 @@ impl Name {
             (format!("<{name}>"), format!("</{name}>"), false)
         } else {
             let mut open = String::from("<field name=\"");
-            let fits = xml_escape(&mut open, name);
+            let fits = xml_attribute(&mut open, name);
             open.push_str("\">");
             (open, String::from("</field>"), !fits)
         };

@@ -311,6 +311,53 @@ public sealed class XmlStreamTests : IDisposable
     }
 
     [Fact]
+    public void ToXml_WritesACarriageReturnAsACharacterReference_SoEveryLineEndOfAValueComesBack()
+    {
+        // The XML writer's own setting wrote every line end of a value as the computer's (CR LF as LF on Linux, LF as
+        // CR LF on Windows), and XML reads a carriage return that stands in the text as a line feed: up to 1.8.10 a
+        // value with one did not come back from an export.
+        var path = Path.Combine(_dir, "line-ends.jzm");
+        JazminColumn[] columns = [new("text", JazminType.String), new("a\tb\nc\rd", JazminType.String) { Nullable = true }];
+        var rows = new[] { new[] { "one\r\ntwo\rthree\nfour\tfive", "\r" }, new[] { "no line end & <none>", null } };
+        using (var writer = JazminWriter.Create(path, columns))
+        {
+            foreach (var row in rows) writer.WriteValues(row);
+        }
+        var bytes = File.ReadAllBytes(path);
+        using var reader = JazminReader.Open(bytes);
+        var shape = JazminShape.Parse("""{ "rows": { "$rows": { "text": "text", "a\tb\nc\rd": "a\tb\nc\rd" } }, "note": { "$value": "x\ry" }, "\r": { "$value": 1 } }""");
+        var table = JazminConvert.ToXml(bytes);
+        var shaped = shape.ToXml(reader);
+        const string field = "<field name=\"a&#x9;b&#xA;c&#xD;d\">&#xD;</field>";
+        foreach (var (xml, written) in new[]
+        {
+            (table, new[] { "<text>one&#xD;\ntwo&#xD;three\nfour\tfive</text>", field, "<text>no line end &amp; &lt;none&gt;</text>" }),
+            (shaped, ["<text>one&#xD;\ntwo&#xD;three\nfour\tfive</text>", field, "<note>x&#xD;y</note>", "<field name=\"&#xD;\">1</field>"]),
+        })
+        {
+            // No carriage return stands in the text but the ones between the elements, where this computer has them.
+            Assert.DoesNotContain('\r', xml.Replace(Environment.NewLine, "\n"));
+            foreach (var one in written) Assert.Contains(one, xml);
+        }
+        Assert.Equal("<export><rows><item><text>one\r\ntwo\rthree\nfour\tfive</text><field name=\"a\tb\nc\rd\">\r</field></item>"
+            + "<item><text>no line end &amp; &lt;none&gt;</text></item></rows><note>x\ry</note><field name=\"\r\">1</field></export>", ConformanceTests.ComparableXml(shaped));
+
+        // Read again, by this library and by an XML reader that knows nothing of it, the values are the ones written.
+        string?[][] Read(JazminReader back) => back.Rows().Select(r => columns.Select(c => (string?)r[c.Name]).ToArray()).ToArray();
+        using (var asText = JazminReader.Open(JazminConvert.FromXml(table, inferTypes: false))) Assert.Equal(rows, Read(asText));
+        var (saved, back) = (Path.Combine(_dir, "line-ends.xml"), Path.Combine(_dir, "line-ends-back.jzm"));
+        File.WriteAllText(saved, table);
+        JazminConvert.FromXmlFile(saved, back, columns: columns);
+        using (var asFile = JazminReader.Open(back)) Assert.Equal(rows, Read(asFile));
+        var document = new XmlDocument { PreserveWhitespace = true }; // a value of white space alone is a value
+        document.Load(saved);
+        var first = document.SelectNodes("/jazmin/row[1]/*")!;
+        Assert.Equal(rows[0][0], first[0]!.InnerText);
+        Assert.Equal(rows[0][1], first[1]!.InnerText);
+        Assert.Equal(columns[1].Name, first[1]!.Attributes!["name"]!.Value);
+    }
+
+    [Fact]
     public void ToXml_DeclaresUtf8_SoTheSavedFileLoadsAnywhere()
     {
         // ToXml used to declare utf-16 (a .NET string's encoding): saved as UTF-8, as File.WriteAllText and web responses

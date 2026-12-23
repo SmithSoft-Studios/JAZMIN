@@ -120,7 +120,12 @@ export function comparableXml(text) {
   const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
   const decode = (s) => s.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/g,
     (_, e) => (e[0] !== '#' ? named[e] : String.fromCodePoint(e[1] === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10))));
-  const encode = (s) => decode(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  // The text as an XML reader gives it (XML 1.0, 2.11 and 3.3.3): a line end as written is a line feed, and in an
+  // attribute's value a tab and a line end as written are each a space. A character reference is not text as
+  // written: a carriage return that is to come back is written as one.
+  const encode = (s) => escape(decode(s.replace(/\r\n?/g, '\n')));
+  const encodeAttribute = (s) => escape(decode(s.replace(/\r\n|[\t\r\n]/g, ' ')));
   let out = '';
   for (const token of text.match(/<\?[^>]*\?>|<[^>"]*(?:"[^"]*"[^>"]*)*>|[^<]+/g) ?? []) {
     if (token.startsWith('<?')) continue;
@@ -132,7 +137,7 @@ export function comparableXml(text) {
       const empty = token.endsWith('/>');
       const inner = token.slice(1, empty ? -2 : -1);
       const name = inner.match(/^[^ \t\r\n]+/)[0];
-      const attributes = [...inner.matchAll(/[ \t\r\n]([^ \t\r\n=]+)[ \t\r\n]*=[ \t\r\n]*"([^"]*)"/g)].map(([, n, v]) => ` ${n}="${encode(v)}"`).join('');
+      const attributes = [...inner.matchAll(/[ \t\r\n]([^ \t\r\n=]+)[ \t\r\n]*=[ \t\r\n]*"([^"]*)"/g)].map(([, n, v]) => ` ${n}="${encodeAttribute(v)}"`).join('');
       out += `<${name}${attributes}>${empty ? `</${name}>` : ''}`;
     }
   }

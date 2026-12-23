@@ -1,5 +1,5 @@
 {
-  "about": "XML (spec 10.3). reads: each entry is XML text (xml), read with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as); or error (the text is refused: the message, which every library gives word for word); or refused (the text is not well-formed XML: every library refuses it, each in the words of its own parser).",
+  "about": "XML (spec 10.3). reads: each entry is XML text (xml), read with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as); or error (the text is refused: the message, which every library gives word for word); or refused (the text is not well-formed XML: every library refuses it, each in the words of its own parser). writes: each entry is a table of string columns (columns: their names) and its rows (rows: a text for each column, null for none), and xml is the XML written for it, in the form the suite compares XML in (README, \"The XML of a shape\"). Read again, the XML an implementation wrote gives the same rows.",
   "reads": [
     {
       "name": "plain",
@@ -563,6 +563,101 @@
       ],
       "rows": 1,
       "written": "name,名前\r\nnaïve café — ☕,👋🏽\r\n"
+    },
+    {
+      "name": "CR LF and CR in the text are read as a line feed",
+      "xml": "<jazmin><row><a>x\r\ny\rz\n\r\r\n</a><b><![CDATA[x\r\ny\rz]]></b><c>\r</c><d>\r\n</d></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "d",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b,c,d\r\n\"x\ny\nz\n\n\n\",\"x\ny\nz\",\"\n\",\"\n\"\r\n"
+    },
+    {
+      "name": "a carriage return written as a character reference is kept",
+      "xml": "<jazmin><row><a>x&#xD;\ny&#13;z&#xd;&#xA;</a><b>&#13;</b><c>&#xD;\r\n</c></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b,c\r\n\"x\r\ny\rz\r\n\",\"\r\",\"\r\n\"\r\n"
+    },
+    {
+      "name": "line ends between elements are white space",
+      "xml": "<jazmin>\r\n  <row>\r\n    <a>1</a>\r    <b>2</b>\r\n  </row>\r</jazmin>\r\n",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b\r\n1,2\r\n"
+    },
+    {
+      "name": "a tab and a line end in the name of a field are each a space",
+      "xml": "<jazmin><row><field name=\"a\tb\nc\rd\r\ne\">1</field></row></jazmin>",
+      "columns": [
+        {
+          "name": "a b c d e",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a b c d e\r\n1\r\n"
+    },
+    {
+      "name": "a tab and a line end in the name of a field, written as character references, are kept",
+      "xml": "<jazmin><row><field name=\"a&#x9;b&#xA;c&#xD;d&#13;&#10;e\">1</field></row></jazmin>",
+      "columns": [
+        {
+          "name": "a\tb\nc\rd\r\ne",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "\"a\tb\nc\rd\r\ne\"\r\n1\r\n"
     },
     {
       "name": "text between rows",
@@ -2267,6 +2362,157 @@
         }
       ],
       "error": "XML row 2, column 'v': not JSON text"
+    }
+  ],
+  "writes": [
+    {
+      "name": "the characters XML escapes",
+      "columns": [
+        "a"
+      ],
+      "rows": [
+        [
+          "a & b < c > d \"e\" 'f'"
+        ],
+        [
+          "&amp; &#65; ]]> <![CDATA[x]]>"
+        ]
+      ],
+      "xml": "<jazmin><row><a>a &amp; b &lt; c &gt; d &quot;e&quot; 'f'</a></row><row><a>&amp;amp; &amp;#65; ]]&gt; &lt;![CDATA[x]]&gt;</a></row></jazmin>"
+    },
+    {
+      "name": "a null is left out, and a text of no characters is an empty element",
+      "columns": [
+        "a",
+        "b"
+      ],
+      "rows": [
+        [
+          "x",
+          null
+        ],
+        [
+          null,
+          ""
+        ],
+        [
+          null,
+          null
+        ],
+        [
+          "",
+          ""
+        ]
+      ],
+      "xml": "<jazmin><row><a>x</a></row><row><b></b></row><row></row><row><a></a><b></b></row></jazmin>"
+    },
+    {
+      "name": "a carriage return is written as a character reference",
+      "columns": [
+        "a",
+        "b"
+      ],
+      "rows": [
+        [
+          "one\r\ntwo\rthree",
+          "\r"
+        ],
+        [
+          "\r\n",
+          "end\r"
+        ],
+        [
+          "\r\r\n\n\r",
+          "\rstart"
+        ]
+      ],
+      "xml": "<jazmin><row><a>one\r\ntwo\rthree</a><b>\r</b></row><row><a>\r\n</a><b>end\r</b></row><row><a>\r\r\n\n\r</a><b>\rstart</b></row></jazmin>"
+    },
+    {
+      "name": "a tab and a line feed are written as they are",
+      "columns": [
+        "a",
+        "b"
+      ],
+      "rows": [
+        [
+          "one\ntwo\tthree",
+          "\n"
+        ],
+        [
+          "\t",
+          " \n\t "
+        ]
+      ],
+      "xml": "<jazmin><row><a>one\ntwo\tthree</a><b></b></row><row><a></a><b></b></row></jazmin>"
+    },
+    {
+      "name": "spaces at the ends of a value are kept",
+      "columns": [
+        "a"
+      ],
+      "rows": [
+        [
+          "  x  "
+        ],
+        [
+          " "
+        ],
+        [
+          "\tx\n"
+        ]
+      ],
+      "xml": "<jazmin><row><a>  x  </a></row><row><a></a></row><row><a>\tx\n</a></row></jazmin>"
+    },
+    {
+      "name": "text beyond ASCII",
+      "columns": [
+        "a"
+      ],
+      "rows": [
+        [
+          "naïve 中文 👋   �"
+        ]
+      ],
+      "xml": "<jazmin><row><a>naïve 中文 👋   �</a></row></jazmin>"
+    },
+    {
+      "name": "a column whose name is not an XML name is a field with the name",
+      "columns": [
+        "first name",
+        "xmlId",
+        "1st",
+        "a&b<c>\"d'e",
+        "é",
+        "dotted.name-1_x"
+      ],
+      "rows": [
+        [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ]
+      ],
+      "xml": "<jazmin><row><field name=\"first name\">1</field><field name=\"xmlId\">2</field><field name=\"1st\">3</field><field name=\"a&amp;b&lt;c&gt;&quot;d'e\">4</field><field name=\"é\">5</field><dotted.name-1_x>6</dotted.name-1_x></row></jazmin>"
+    },
+    {
+      "name": "a tab and a line end in the name of a field are character references",
+      "columns": [
+        "a\tb\nc\rd\r\ne",
+        "\r",
+        " x "
+      ],
+      "rows": [
+        [
+          "1",
+          "2",
+          "3"
+        ]
+      ],
+      "xml": "<jazmin><row><field name=\"a\tb\nc\rd\r\ne\">1</field><field name=\"\r\">2</field><field name=\" x \">3</field></row></jazmin>"
     }
   ]
 }

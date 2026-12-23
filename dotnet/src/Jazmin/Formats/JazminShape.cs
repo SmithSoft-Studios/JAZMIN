@@ -1455,7 +1455,7 @@ public sealed class JazminShape
 
         public XmlSink(TextWriter output, string root)
         {
-            _w = XmlWriter.Create(output, new XmlWriterSettings { Indent = true, IndentChars = "  ", Encoding = new UTF8Encoding(false) });
+            _w = XmlWriter.Create(output, XmlFormat.WriterSettings);
             _root = root;
             _w.WriteStartDocument();
         }

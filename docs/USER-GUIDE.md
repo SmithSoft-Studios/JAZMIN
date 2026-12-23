@@ -1895,6 +1895,20 @@ Conversion rules worth knowing:
 - **XML:** the shape is `<jazmin><row><column>value</column></row></jazmin>`.
   Null values are left out. Column names that are not valid XML names are
   written as `<field name="...">`.
+- **XML out: every line end of a value comes back** (spec 10.3; not yet
+  released). A carriage return in a value is written as `&#xD;`, because
+  an XML reader gives one that stands in a document as a line feed. So
+  `a\r\nb` is written `a&#xD;` and a line feed and `b`, and any XML
+  reader gives `a\r\nb` for it. In the name of a `field` a tab and a line
+  feed are written `&#x9;` and `&#xA;`, as a reader gives them as spaces
+  there. This holds for `toXML`, for an export shape's XML (section 21) and
+  for the browser library, and for `to_xml` in Python, C and Java with
+  their next releases. **Up to 1.8.10 a carriage return in a value did not
+  come back from an XML export:** the .NET library wrote each line end of a
+  value as the line end of the computer (`a\r\nb` as `a\nb` on Linux,
+  `a\nb` as `a\r\nb` on Windows), and the others wrote the carriage
+  return as it was, which an XML reader gives as a line feed. CSV and JSON
+  always kept it.
 - **XML in** (spec 10.3; not yet released, see below what 1.8.10 does):
   - **A null is an element left out.** An empty element (`<n/>` or
     `<n></n>`) is the empty text, not a null.
@@ -1906,6 +1920,10 @@ Conversion rules worth knowing:
   - **A row has one element for a column.** A row such as
     `<row><id>1</id><name>x</name><id>2</id></row>` is refused: `XML row 1
     has more than one element for column 'id'`.
+  - **Line ends are read as XML reads them:** CR LF and a CR alone in a
+    value are a line feed, and `&#xD;` is a carriage return. Up to 1.8.10
+    the JavaScript library kept a carriage return as it stood, where the
+    .NET library and every XML reader gave a line feed.
   - **Text outside the values is refused** (`Unexpected text in XML`), and
     so is an element inside a value, a second root element and text after
     the root. White space, comments and processing instructions may stand

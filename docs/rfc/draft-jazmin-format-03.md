@@ -2303,6 +2303,23 @@ starts with `xml`, is written as `<field name="...">`. Values with characters
 forbidden by XML 1.0 cannot be exported: writers MUST report an error rather
 than corrupt the output.
 
+**Line ends, so that every character of a value comes back.** An XML
+reader gives a carriage return that stands in a document as a line feed, and
+CR LF as one line feed ([XML 1.0] section 2.11); in the value of an
+attribute it gives a tab and a line end as spaces (section 3.3.3). A
+character written as a character reference is given as it is. So:
+
+- a writer MUST write a carriage return in a value as a character reference
+  (`&#xD;` or `&#13;`). A line feed and a tab in the text of an element
+  are written as they are;
+- in the value of a `name` attribute a writer MUST also write a tab and a
+  line feed as character references (`&#x9;`, `&#xA;`);
+- a writer MUST NOT change a line end in a value to the line end of the
+  computer it runs on. The line ends between the elements are the writer's
+  to choose.
+
+The same holds for the XML of an export shape (10.4).
+
 Import reads a document of this shape:
 
 - The root element holds one element for each row, and a row one element
@@ -2321,6 +2338,11 @@ Import reads a document of this shape:
 - An element's text is its character data and its CDATA sections, joined;
   comments and processing instructions in it are passed over. White space
   is part of the text. An element inside it is an error.
+- **Line ends are read as XML reads them.** In an element's text and in a
+  CDATA section, CR LF as written and a CR alone are a line feed. In the
+  value of a `name` attribute a tab, a line feed and a carriage return as
+  written are each a space, and CR LF is one space. A character written as a
+  character reference is kept as it is: `&#xD;` is a carriage return.
 - Between the rows, and between the elements of a row, there may be white
   space, comments and processing instructions. Other text there, and a
   CDATA section there, is an error: a reader MUST NOT pass over it, and
@@ -3056,6 +3078,15 @@ indexes, embedded files) written by both reference implementations.
   column groups again without its limit then, so that its key could send
   back what the limit had refused; no key came to read more. No change to
   files.
+- **Since format 1.0, a clarification (10.3):** line ends in XML. A writer
+  writes a carriage return in a value as a character reference, and in the
+  name of a `field` a tab and a line feed too; a reader reads a line end as
+  XML does. Releases up to 1.8.10 lost the carriage returns of a value in an
+  XML export: the JavaScript library and the Rust core wrote them as they
+  were, which an XML reader gives as line feeds, and the .NET library wrote
+  every line end of a value as the line end of the computer. The JavaScript
+  library read a carriage return as it stood, where the .NET library read a
+  line feed. No change to files.
 - **Since format 1.0, a clarification (10.3):** what an XML import reads.
   A row has one element for a column, and two are an error; an empty
   element is the empty text; an element's text is read from the forms of
