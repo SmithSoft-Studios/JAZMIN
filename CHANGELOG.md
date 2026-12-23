@@ -81,6 +81,42 @@ numbers: their releases are under "Python package" and "Java library" headings.
     ms, 1,025 → 767 ms and 1,522 → 1,351 ms; most memory 197 → 179 MB, 195 → 177 MB and 204 → 199 MB. The checks
     cost less than was saved: a reference is resolved without a function called for each, and the name of a tag
     is no longer made into a new string when it is the name the reader expects there.
+- **XML in: a name with a namespace prefix, or with a character outside ASCII, is refused by both libraries**
+  (TASKS H-87 point 3; the owner's decision of 2026-12-23). One XML file was read as two tables:
+  - **What was read, up to 1.8.10:** for `<p:amount>` the JavaScript library gave the column `p:amount` and
+    the .NET library the column `amount`. So `<p:a>` and `<q:a>` in one row were two columns in JavaScript and
+    "more than one element for column 'a'" in .NET. An element with a letter outside ASCII (`<naïve>`) was
+    read by .NET and refused by JavaScript (`Malformed XML`), and so was an attribute or a processing
+    instruction with such a name. An attribute with a prefix that was never declared was read by JavaScript and
+    refused by .NET. `<a xsi:nil="true"/>`, which says "this is a null", was read as the empty text by both.
+  - **Now a name that is read has the letters A to Z and a to z, digits, `_`, `.` and `-`, and no prefix,**
+    for an element, an attribute and a processing instruction. Any other name refuses the document, in the same
+    words in both libraries: `XML name 'p:amount' is not read: a name has the letters A-Z and a-z, digits,
+    '_', '.' and '-', and no prefix (a column of another name is <field name="...">)`. A column of another
+    name is a `field` with a `name`, as before: that is what `toXML` writes for one.
+  - **What is still passed over:** namespace declarations (`xmlns="..."`, `xmlns:xsi="..."`) and the
+    attributes of XML's own (`xml:lang`, `xml:space`). Run with the .NET library: the XML of
+    `XmlSerializer` for a list of rows, of `DataTable.WriteXml` (which writes `xml:space="preserve"` on a
+    value of spaces) and of a `DataSet` with a namespace are imported as before. The JavaScript library now
+    holds these attributes to what XML says of them, as .NET's parser does: `xmlns:p=""`, a declaration of the
+    prefix `xmlns`, or of `xml` as another name, and `xml:space` that says neither `default` nor
+    `preserve`, are refused.
+  - The spec (10.3) has the rule. `spec/conformance/xml.json` has 165 more texts (487). Of the 142 of them
+    that are now refused, the JavaScript library read 54 and the .NET library 73. Of 10,000 documents made at
+    random with such names in them, each read as text and as a file, the two libraries answer the same for all
+    20,000. 59 deliberate mistakes (JavaScript 34, .NET 25): 56 caught, and three that cannot change an answer.
+  - **Compatibility: XML from elsewhere that was imported may now be refused.** Most likely: elements with a
+    prefix (take the prefix off, or write `<field name="p:amount">`); element names in another script (write
+    `<field name="...">`); `xsi:nil="true"` (leave the element out for a null), which `XmlSerializer` writes
+    for a property marked `IsNullable`. No change to any file, and XML that these libraries write is read as
+    before.
+  - **Speed and memory:** no difference the runs can show. JavaScript parser alone, 300,000 rows, median of 9
+    runs, before and after by turns (Node 26.14): 326 → 328 ms; with CR LF 371 → 372 ms; with references, CDATA
+    and `field` names in every row 790 → 799 ms (single runs 782 to 805 before, 781 to 810 after); most memory
+    128 → 128 MB. .NET `FromXmlFile`, 300,000 rows, median of 9 runs in Docker: with the columns given 1,796 →
+    1,805 ms; with the types worked out 1,115 → 1,113 ms; the file with `field` names and attributes 6,343 →
+    6,426 ms (single runs 6,173 to 6,558 before, 5,994 to 6,662 after); most memory 84 → 85, 86 → 86 and 84 →
+    84 MB.
 - **XML out: a carriage return in a value comes back** (TASKS H-88; every library). An XML reader gives a carriage
   return that stands in a document as a line feed, and CR LF as one line feed. So a value with a carriage return
   did not come back from an XML export:

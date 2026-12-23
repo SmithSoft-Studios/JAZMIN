@@ -802,9 +802,15 @@ public static class XmlFormat
     private static IEnumerable<Dictionary<int, string>> Rows(XmlReader reader, List<string> names)
     {
         var index = new Dictionary<string, int>(StringComparer.Ordinal);
+        var elementSeen = new List<bool>(); // for each column, whether an element of its name was read: its name is checked once
+        string? rowName = null; // the name of the last row, which most rows have: it is checked once too
         long row = 0;
         if (reader.ReadState == ReadState.Initial && reader.Read() && reader.NodeType == XmlNodeType.XmlDeclaration) CheckDeclaration(reader);
-        reader.MoveToContent();
+        if (ToContent(reader) == XmlNodeType.Element)
+        {
+            CheckElementName(reader, ref rowName); // the root
+            if (reader.HasAttributes) Attributes(reader);
+        }
         if (reader.IsEmptyElement)
         {
             reader.Read();
@@ -816,6 +822,8 @@ public static class XmlFormat
             {
                 row++;
                 var record = new Dictionary<int, string>();
+                CheckElementName(reader, ref rowName);
+                if (reader.HasAttributes) Attributes(reader);
                 if (reader.IsEmptyElement)
                 {
                     reader.Read();
@@ -825,13 +833,27 @@ public static class XmlFormat
                     reader.ReadStartElement(); // the row
                     while (AtElement(reader))
                     {
-                        var name = reader.LocalName == "field" && reader.GetAttribute("name") is { } attr ? attr : reader.LocalName;
-                        var value = Value(reader);
+                        // The column is the element's own name, or for a field the value of its name attribute.
+                        var name = reader.LocalName;
+                        if (reader.Prefix.Length != 0) throw NameNotRead(reader.Name);
+                        var ofElement = true;
+                        if (reader.HasAttributes && Attributes(reader) is { } attr && name == "field")
+                        {
+                            name = attr;
+                            ofElement = false;
+                        }
                         if (!index.TryGetValue(name, out var i))
                         {
                             index[name] = i = names.Count;
                             names.Add(name);
+                            elementSeen.Add(false);
                         }
+                        if (ofElement && !elementSeen[i])
+                        {
+                            if (!XmlName.IsMatch(name)) throw NameNotRead(name);
+                            elementSeen[i] = true;
+                        }
+                        var value = Value(reader);
                         // A column has one value in a row: of two elements, neither is the one to drop without a word.
                         if (!record.TryAdd(i, value)) throw new JazminValidationException($"XML row {row} has more than one element for column '{name}'");
                     }
@@ -841,7 +863,85 @@ public static class XmlFormat
             }
             reader.ReadEndElement();
         }
-        while (reader.Read()) { } // what follows the root: the parser refuses all but comments and white space
+        // What follows the root, from the node the reader is at now: the parser refuses all but comments, processing
+        // instructions and white space.
+        do
+        {
+            if (reader.NodeType == XmlNodeType.ProcessingInstruction) CheckInstruction(reader);
+        }
+        while (reader.Read());
+    }
+
+    private static JazminValidationException NameNotRead(string name) => new(
+        $"XML name '{name}' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)");
+
+    /// <summary>
+    /// The element the reader is at has a name that is read (spec 10.3): the letters A to Z and a to z, the digits,
+    /// <c>_ . -</c>, and no namespace prefix. A name with a letter outside ASCII is not read, and neither is one with a
+    /// prefix: what such a name says is not known here, so its document is refused. <paramref name="last"/> is the
+    /// name that was checked last (the reader gives one name as one string, so most names need no second look).
+    /// </summary>
+    private static void CheckElementName(XmlReader reader, ref string? last)
+    {
+        if (reader.Prefix.Length != 0) throw NameNotRead(reader.Name);
+        var name = reader.LocalName;
+        if (ReferenceEquals(name, last)) return;
+        if (!XmlName.IsMatch(name)) throw NameNotRead(name);
+        last = name;
+    }
+
+    /// <summary>
+    /// Looks at each attribute of the element the reader is at, and leaves the reader at the element: an attribute's
+    /// name is one that is read, or it is a namespace declaration (<c>xmlns:p</c>) or an attribute of XML's own
+    /// (<c>xml:lang</c>, <c>xml:space</c>), which are passed over. Gives the value of the attribute <c>name</c>, or
+    /// null when the element has none.
+    /// </summary>
+    private static string? Attributes(XmlReader reader)
+    {
+        string? named = null;
+        while (reader.MoveToNextAttribute())
+        {
+            var prefix = reader.Prefix;
+            var name = reader.LocalName;
+            if (prefix.Length == 0)
+            {
+                if (name == "name") named = reader.Value;
+                else if (!XmlName.IsMatch(name)) throw NameNotRead(name);
+            }
+            else if ((prefix != "xmlns" && prefix != "xml") || !XmlName.IsMatch(name)) throw NameNotRead(reader.Name);
+        }
+        reader.MoveToElement();
+        return named;
+    }
+
+    /// <summary>The processing instruction the reader is at has a name that is read.</summary>
+    private static void CheckInstruction(XmlReader reader)
+    {
+        if (!XmlName.IsMatch(reader.Name)) throw NameNotRead(reader.Name);
+    }
+
+    /// <summary>
+    /// As <see cref="XmlReader.MoveToContent"/>, which passes over white space, comments and processing instructions,
+    /// but a processing instruction is looked at: its name is one that is read.
+    /// </summary>
+    private static XmlNodeType ToContent(XmlReader reader)
+    {
+        do
+        {
+            switch (reader.NodeType)
+            {
+                case XmlNodeType.Element or XmlNodeType.EndElement or XmlNodeType.CDATA or XmlNodeType.Text or XmlNodeType.EntityReference or XmlNodeType.EndEntity:
+                    return reader.NodeType;
+                case XmlNodeType.Attribute:
+                    reader.MoveToElement();
+                    return reader.NodeType;
+                case XmlNodeType.ProcessingInstruction:
+                    CheckInstruction(reader);
+                    break;
+            }
+        }
+        while (reader.Read());
+        return reader.NodeType;
     }
 
     private static readonly Regex EncodingName = new(@"^[A-Za-z][A-Za-z0-9._-]*\z", RegexOptions.Compiled);
@@ -860,7 +960,7 @@ public static class XmlFormat
     /// Whether the next thing at this level is an element: false at the end tag. Text there, which is not white space,
     /// is refused: reading on would leave out it and every row after it.
     /// </summary>
-    private static bool AtElement(XmlReader reader) => reader.MoveToContent() switch
+    private static bool AtElement(XmlReader reader) => ToContent(reader) switch
     {
         XmlNodeType.Element => true,
         XmlNodeType.EndElement => false,
@@ -890,6 +990,9 @@ public static class XmlFormat
                     return joined?.ToString() ?? text ?? "";
                 case XmlNodeType.Element:
                     throw new JazminValidationException("XML is nested deeper than root > row > field");
+                case XmlNodeType.ProcessingInstruction:
+                    CheckInstruction(reader);
+                    break;
             }
         }
         throw new JazminValidationException("XML is not well-formed: it ends inside an element"); // the parser says so before this

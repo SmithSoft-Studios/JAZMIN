@@ -105,9 +105,33 @@ function cdataText(text) {
   return lineEnds(text);
 }
 
+// A name that is read (spec 10.3): the letters A to Z and a to z, the digits, _ . and -, and it begins with a letter
+// or _. A name with a letter outside ASCII is not read, and neither is one with a colon, which is a name with a
+// namespace prefix: what such a name says is not known here, so its document is refused. Two kinds of attribute are
+// passed over: a namespace declaration (xmlns:p) and an attribute of XML's own (xml:lang, xml:space).
+//
 // One attribute of a start tag (TAG has seen that the tag is made of these). White space is the four characters XML
 // has for it, and no other that a regular expression calls so (a no-break space, a form feed).
-const ATTRIBUTE = /[ \t\r\n]+([A-Za-z_:][\w.:-]*)[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/g;
+const ATTRIBUTE = /[ \t\r\n]+((?:xmlns:|xml:)?[A-Za-z_][\w.-]*)[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/g;
+const XML_NAMESPACE = 'http://www.w3.org/XML/1998/namespace';
+const XMLNS_NAMESPACE = 'http://www.w3.org/2000/xmlns/';
+const XML_SPACE = /^[ \t\r\n]*(?:default|preserve)[ \t\r\n]*$/;
+
+/**
+ * What XML says of an attribute whose name begins with `xml`: a namespace declaration (Namespaces in XML 1.0, 2.2 and
+ * 3) gives a prefix a name of at least one character, leaves the prefixes `xml` and `xmlns` and their two names as
+ * XML has them, and `xml:space` says default or preserve (XML 1.0, 2.10). A reader that knows namespaces refuses a
+ * document where it is otherwise, and so does this one.
+ */
+function checkReserved(name, value) {
+  if (name === 'xmlns' || name.startsWith('xmlns:')) {
+    const prefix = name.slice(6); // none for the default namespace
+    if (prefix !== '' && value === '') throw notWellFormed(`the namespace prefix ${prefix} declared as no name`);
+    if (prefix === 'xmlns' || value === XMLNS_NAMESPACE || (value === XML_NAMESPACE) !== (prefix === 'xml')) {
+      throw notWellFormed(`the namespace declaration ${name}: the prefixes xml and xmlns and their names are XML's own`);
+    }
+  } else if (name === 'xml:space' && !XML_SPACE.test(value)) throw notWellFormed('xml:space that says neither default nor preserve');
+}
 
 /**
  * The value of the attribute `name` among a start tag's attributes (null when it has none). Every attribute is looked
@@ -125,13 +149,33 @@ function nameAttribute(attrs) {
     else if (m[1] === first || (more !== null && more.includes(m[1]))) throw notWellFormed(`the attribute ${m[1]} twice`);
     else (more ??= []).push(m[1]);
     if (m[1] === 'name') name = value;
+    else if (m[1].charCodeAt(0) === 120 && m[1].startsWith('xml')) checkReserved(m[1], value);
   }
   return name;
 }
 
+const nameNotRead = (name) => new JazminValidationError(`XML name '${name}' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name="...">)`);
+// What would be a name if a name had colons and characters outside ASCII, and a tag made of such names: only to say
+// which name is not read, where a tag is refused.
+const WIDER_NAME = /[A-Za-z_:\u0080-\uFFFF][\w.:\u0080-\uFFFF-]*/g;
+const WIDER_TAG = /^<\/?[A-Za-z_:\u0080-\uFFFF][\w.:\u0080-\uFFFF-]*(?:[ \t\r\n]+[A-Za-z_:\u0080-\uFFFF][\w.:\u0080-\uFFFF-]*[ \t\r\n]*=[ \t\r\n]*(?:"[^"<]*"|'[^'<]*'))*[ \t\r\n]*\/?>$/;
+const READ_NAME = /^(?:xmlns:|xml:)?[A-Za-z_][\w.-]*$/;
+const ELEMENT_NAME = /^[A-Za-z_][\w.-]*$/;
+
+/** Why the tag `text`, which TAG does not take, is refused: for a name that is not read, or as no XML. */
+function refusedTag(text) {
+  if (WIDER_TAG.test(text)) {
+    const names = text.replace(/"[^"]*"|'[^']*'/g, '""').match(WIDER_NAME); // the element's name, then its attributes'
+    const at = names.findIndex((name, i) => !(i === 0 ? ELEMENT_NAME : READ_NAME).test(name));
+    if (at >= 0) return nameNotRead(names[at]);
+  }
+  return malformed();
+}
+
 // The XML declaration, which stands before everything else: version 1.0, then an encoding and standalone if given.
 const DECLARATION = /^xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.0"|'1\.0')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"[A-Za-z][\w.-]*"|'[A-Za-z][\w.-]*'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*$/;
-const INSTRUCTION = /^([A-Za-z_:][\w.:-]*)(?:[ \t\r\n]|$)/;
+const INSTRUCTION = /^([A-Za-z_][\w.-]*)(?:[ \t\r\n]|$)/;
+const WIDER_INSTRUCTION = /^([A-Za-z_:\u0080-\uFFFF][\w.:\u0080-\uFFFF-]*)(?:[ \t\r\n]|$)/;
 // A line end as XML reads it (XML 1.0, 2.11): CR LF and CR in the text are a line feed, in character data and in CDATA.
 // One written as a character reference (&#xD;) is not text here, and is kept.
 const lineEnds = (text) => (text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text);
@@ -143,7 +187,7 @@ function attributeValue(text) {
   return unescape(/[\t\n\r]/.test(text) ? text.replace(/\r\n|[\t\n\r]/g, ' ') : text);
 }
 // A tag: its name, then its attributes (a name, =, a value in quotes that has no < in it), each after white space.
-const TAG = /^<(\/?)([A-Za-z_][\w.:-]*)((?:[ \t\r\n]+[A-Za-z_:][\w.:-]*[ \t\r\n]*=[ \t\r\n]*(?:"[^"<]*"|'[^'<]*'))*)[ \t\r\n]*(\/?)>$/;
+const TAG = /^<(\/?)([A-Za-z_][\w.-]*)((?:[ \t\r\n]+(?:xmlns:|xml:)?[A-Za-z_][\w.-]*[ \t\r\n]*=[ \t\r\n]*(?:"[^"<]*"|'[^'<]*'))*)[ \t\r\n]*(\/?)>$/;
 const LT = 60;
 const GT = 62;
 const DOUBLE_QUOTE = 34;
@@ -165,13 +209,13 @@ function startsWith(bytes, at, prefix) {
 
 const malformed = () => new JazminValidationError('Malformed XML');
 
-// Bytes of an element name ([A-Za-z_][\w.:-]*) and of the white space ASCII XML uses.
+// Bytes of an element name ([A-Za-z_][\w.-]*) and of the white space ASCII XML uses.
 const NAME_START = new Uint8Array(256);
 const NAME_PART = new Uint8Array(256);
 for (let b = 0; b < 128; b++) {
   const c = String.fromCharCode(b);
   NAME_START[b] = /[A-Za-z_]/.test(c) ? 1 : 0;
-  NAME_PART[b] = /[\w.:-]/.test(c) ? 1 : 0;
+  NAME_PART[b] = /[\w.-]/.test(c) ? 1 : 0;
 }
 const isSpace = (b) => b === 32 || b === 9 || b === 10 || b === 13;
 /** Whether the bytes from `from` to `to`, which are of a tag's name (ASCII), are the name `name`. */
@@ -285,7 +329,10 @@ export class XmlRowParser {
         if (inside.includes('--') || inside.endsWith('-')) throw notWellFormed('-- in a comment');
       } else if (open === INSTRUCTION_OPEN) {
         const target = INSTRUCTION.exec(inside);
-        if (!target) throw notWellFormed('a processing instruction with no name');
+        if (!target) {
+          const wider = WIDER_INSTRUCTION.exec(inside);
+          throw wider ? nameNotRead(wider[1]) : notWellFormed('a processing instruction with no name');
+        }
         // The XML declaration is the first thing in a document or it is not one; XML 1.0 is what is read.
         if (target[1].toLowerCase() === 'xml' && !(this.#first && DECLARATION.test(inside))) throw notWellFormed('an XML declaration that is not the first thing, or not of XML 1.0');
       }
@@ -302,8 +349,10 @@ export class XmlRowParser {
       else if (b === GT) break;
     }
     if (end === bytes.length) return -1;
-    const tag = TAG.exec(utf8Slice(bytes, at, end + 1));
-    if (!tag || (tag[1] && (tag[3] || tag[4]))) throw malformed(); // an end tag has a name and no more
+    const text = utf8Slice(bytes, at, end + 1);
+    const tag = TAG.exec(text);
+    if (!tag) throw refusedTag(text);
+    if (tag[1] && (tag[3] || tag[4])) throw malformed(); // an end tag has a name and no more
     if (tag[1]) this.#end(tag[2], rows);
     else this.#start(tag[2], tag[3], tag[4] !== '', rows);
     return end + 1;

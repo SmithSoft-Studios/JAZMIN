@@ -1,5 +1,5 @@
 {
-  "about": "XML (spec 10.3). reads: each entry is XML text (xml), read with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as); or error (the text is refused: the message, which every library gives word for word); or refused (the text is not well-formed XML: every library refuses it, each in the words of its own parser). writes: each entry is a table of string columns (columns: their names) and its rows (rows: a text for each column, null for none), and xml is the XML written for it, in the form the suite compares XML in (README, \"The XML of a shape\"). Read again, the XML an implementation wrote gives the same rows.",
+  "about": "XML (spec 10.3). reads: each entry is XML text (xml), read with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as); or error (the text is refused: the message, which every library gives word for word); or refused (the text is not well-formed XML, or it has a document type declaration, or a name that is not read which a parser that knows namespaces refuses first: every library refuses it, each in the words of its own parser). writes: each entry is a table of string columns (columns: their names) and its rows (rows: a text for each column, null for none), and xml is the XML written for it, in the form the suite compares XML in (README, \"The XML of a shape\"). Read again, the XML an implementation wrote gives the same rows.",
   "reads": [
     {
       "name": "plain",
@@ -95,6 +95,34 @@
       ],
       "rows": 1,
       "written": "a,b\r\nx,y\r\n"
+    },
+    {
+      "name": "a name on an element that is not a field is not its column",
+      "xml": "<jazmin><row><a name=\"x\">1</a><item name=\"y\">2</item><Field name=\"z\">3</Field><fields name=\"w\">4</fields></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "item",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "Field",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "fields",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,item,Field,fields\r\n1,2,3,4\r\n"
     },
     {
       "name": "a byte order mark is passed over",
@@ -3244,6 +3272,1094 @@
         }
       ],
       "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "names: every ASCII character a name has, in elements",
+      "xml": "<_r.o-o_t><Row-1><a.b-c_d9>1</a.b-c_d9><_>2</_><A>3</A></Row-1></_r.o-o_t>",
+      "columns": [
+        {
+          "name": "a.b-c_d9",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "_",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "A",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a.b-c_d9,_,A\r\n1,2,3\r\n"
+    },
+    {
+      "name": "names: every ASCII character a name has, in attributes and processing instructions",
+      "xml": "<?_a.b-c9 x?><jazmin><row><a _b.c-d9=\"1\" E=\"2\">1</a><?B?></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "names: an element whose name begins with xml, and one named xmlns",
+      "xml": "<jazmin><row><xmlThing>1</xmlThing><XML>2</XML><xml>3</xml><xmlns>4</xmlns></row></jazmin>",
+      "columns": [
+        {
+          "name": "xmlThing",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "XML",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "xml",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "xmlns",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "xmlThing,XML,xml,xmlns\r\n1,2,3,4\r\n"
+    },
+    {
+      "name": "names: a processing instruction whose name begins with xml",
+      "xml": "<jazmin><row><a>1</a><?xml-stylesheet href=\"x\"?><?XmLx?></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "names: an element with a prefix that is declared on the root",
+      "xml": "<jazmin xmlns:p=\"urn:x\"><row><p:a>1</p:a></row></jazmin>",
+      "error": "XML name 'p:a' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an element with a prefix that is declared on itself",
+      "xml": "<jazmin><row><p:a xmlns:p=\"urn:x\">1</p:a></row></jazmin>",
+      "error": "XML name 'p:a' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an empty element with a prefix",
+      "xml": "<jazmin xmlns:p=\"urn:x\"><row><p:a/></row></jazmin>",
+      "error": "XML name 'p:a' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a row with a prefix",
+      "xml": "<jazmin xmlns:p=\"urn:x\"><p:row><a>1</a></p:row></jazmin>",
+      "error": "XML name 'p:row' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: the root with a prefix",
+      "xml": "<p:jazmin xmlns:p=\"urn:x\"><row><a>1</a></row></p:jazmin>",
+      "error": "XML name 'p:jazmin' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: two prefixes and one local name are not one column twice, nor two columns",
+      "xml": "<jazmin xmlns:p=\"urn:x\" xmlns:q=\"urn:y\"><row><p:a>1</p:a><q:a>2</q:a></row></jazmin>",
+      "error": "XML name 'p:a' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a prefix and none and one local name",
+      "xml": "<jazmin xmlns:p=\"urn:x\"><row><a>2</a><p:a>1</p:a></row></jazmin>",
+      "error": "XML name 'p:a' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a field with a prefix",
+      "xml": "<jazmin xmlns:p=\"urn:x\"><row><p:field name=\"x\">1</p:field></row></jazmin>",
+      "error": "XML name 'p:field' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an element with the prefix xml",
+      "xml": "<jazmin><row><xml:a>1</xml:a></row></jazmin>",
+      "error": "XML name 'xml:a' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an element with the prefix xmlns",
+      "xml": "<jazmin><row><xmlns:a>1</xmlns:a></row></jazmin>",
+      "error": "XML name 'xmlns:a' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an element with a prefix in a later row, after a field of the name",
+      "xml": "<jazmin xmlns:p=\"urn:x\"><row><field name=\"p:a\">1</field></row><row><p:a>2</p:a></row></jazmin>",
+      "error": "XML name 'p:a' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an element with a prefix that is not declared",
+      "xml": "<jazmin><row><p:a>1</p:a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: the root with a prefix that is not declared",
+      "xml": "<p:jazmin><row><a>1</a></row></p:jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an end tag with a prefix its start tag has not",
+      "xml": "<jazmin xmlns:p=\"urn:x\"><row><a>1</p:a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an element with two colons",
+      "xml": "<jazmin xmlns:a=\"urn:x\"><row><a:b:c>1</a:b:c></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an element with a colon first",
+      "xml": "<jazmin><row><:a>1</:a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an element with a colon last",
+      "xml": "<jazmin xmlns:a=\"urn:x\"><row><a:>1</a:></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an element that is a colon",
+      "xml": "<jazmin><row><:>1</:></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: the default namespace on the root",
+      "xml": "<jazmin xmlns=\"urn:x\"><row><a>1</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "names: the default namespace on a row and on a value, and taken away",
+      "xml": "<jazmin xmlns=\"urn:w\"><row xmlns=\"urn:x\"><a xmlns=\"urn:y\">1</a><b xmlns=\"\">2</b></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b\r\n1,2\r\n"
+    },
+    {
+      "name": "names: a field named with a prefix, and with letters outside ASCII",
+      "xml": "<jazmin><row><field name=\"p:a\">1</field><field name=\"naïve\">2</field><field name=\"日本\">3</field><field name=\"a b\">4</field></row></jazmin>",
+      "columns": [
+        {
+          "name": "p:a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "naïve",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "日本",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a b",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "p:a,naïve,日本,a b\r\n1,2,3,4\r\n"
+    },
+    {
+      "name": "names: an element outside ASCII in a later row, after a field of the name",
+      "xml": "<jazmin><row><field name=\"naïve\">1</field></row><row><naïve>2</naïve></row></jazmin>",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an element with a letter outside ASCII",
+      "xml": "<jazmin><row><naïve>1</naïve></row></jazmin>",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an empty element with a letter outside ASCII",
+      "xml": "<jazmin><row><a>1</a><naïve/></row></jazmin>",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a row with a letter outside ASCII",
+      "xml": "<jazmin><naïve><a>1</a></naïve></jazmin>",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: the root with a letter outside ASCII",
+      "xml": "<naïve><row><a>1</a></row></naïve>",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an attribute with a letter outside ASCII",
+      "xml": "<jazmin><row><a naïve=\"1\">1</a></row></jazmin>",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an attribute of the root with a letter outside ASCII",
+      "xml": "<jazmin naïve=\"1\"><row><a>1</a></row></jazmin>",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a processing instruction with a letter outside ASCII",
+      "xml": "<jazmin><row><a>1</a><?naïve x?></row></jazmin>",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a namespace declaration whose prefix has a letter outside ASCII",
+      "xml": "<jazmin xmlns:naïve=\"urn:x\"><row><a>1</a></row></jazmin>",
+      "error": "XML name 'xmlns:naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an element with only letters outside ASCII",
+      "xml": "<jazmin><row><日本>1</日本></row></jazmin>",
+      "error": "XML name '日本' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an empty element with only letters outside ASCII",
+      "xml": "<jazmin><row><a>1</a><日本/></row></jazmin>",
+      "error": "XML name '日本' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a row with only letters outside ASCII",
+      "xml": "<jazmin><日本><a>1</a></日本></jazmin>",
+      "error": "XML name '日本' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: the root with only letters outside ASCII",
+      "xml": "<日本><row><a>1</a></row></日本>",
+      "error": "XML name '日本' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an attribute with only letters outside ASCII",
+      "xml": "<jazmin><row><a 日本=\"1\">1</a></row></jazmin>",
+      "error": "XML name '日本' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an attribute of the root with only letters outside ASCII",
+      "xml": "<jazmin 日本=\"1\"><row><a>1</a></row></jazmin>",
+      "error": "XML name '日本' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a processing instruction with only letters outside ASCII",
+      "xml": "<jazmin><row><a>1</a><?日本 x?></row></jazmin>",
+      "error": "XML name '日本' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a namespace declaration whose prefix has only letters outside ASCII",
+      "xml": "<jazmin xmlns:日本=\"urn:x\"><row><a>1</a></row></jazmin>",
+      "error": "XML name 'xmlns:日本' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an element with one letter outside ASCII",
+      "xml": "<jazmin><row><é>1</é></row></jazmin>",
+      "error": "XML name 'é' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an empty element with one letter outside ASCII",
+      "xml": "<jazmin><row><a>1</a><é/></row></jazmin>",
+      "error": "XML name 'é' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a row with one letter outside ASCII",
+      "xml": "<jazmin><é><a>1</a></é></jazmin>",
+      "error": "XML name 'é' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: the root with one letter outside ASCII",
+      "xml": "<é><row><a>1</a></row></é>",
+      "error": "XML name 'é' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an attribute with one letter outside ASCII",
+      "xml": "<jazmin><row><a é=\"1\">1</a></row></jazmin>",
+      "error": "XML name 'é' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an attribute of the root with one letter outside ASCII",
+      "xml": "<jazmin é=\"1\"><row><a>1</a></row></jazmin>",
+      "error": "XML name 'é' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a processing instruction with one letter outside ASCII",
+      "xml": "<jazmin><row><a>1</a><?é x?></row></jazmin>",
+      "error": "XML name 'é' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a namespace declaration whose prefix has one letter outside ASCII",
+      "xml": "<jazmin xmlns:é=\"urn:x\"><row><a>1</a></row></jazmin>",
+      "error": "XML name 'xmlns:é' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an element with a middle dot",
+      "xml": "<jazmin><row><a·b>1</a·b></row></jazmin>",
+      "error": "XML name 'a·b' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an empty element with a middle dot",
+      "xml": "<jazmin><row><a>1</a><a·b/></row></jazmin>",
+      "error": "XML name 'a·b' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a row with a middle dot",
+      "xml": "<jazmin><a·b><a>1</a></a·b></jazmin>",
+      "error": "XML name 'a·b' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: the root with a middle dot",
+      "xml": "<a·b><row><a>1</a></row></a·b>",
+      "error": "XML name 'a·b' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an attribute with a middle dot",
+      "xml": "<jazmin><row><a a·b=\"1\">1</a></row></jazmin>",
+      "error": "XML name 'a·b' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an attribute of the root with a middle dot",
+      "xml": "<jazmin a·b=\"1\"><row><a>1</a></row></jazmin>",
+      "error": "XML name 'a·b' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a processing instruction with a middle dot",
+      "xml": "<jazmin><row><a>1</a><?a·b x?></row></jazmin>",
+      "error": "XML name 'a·b' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a namespace declaration whose prefix has a middle dot",
+      "xml": "<jazmin xmlns:a·b=\"urn:x\"><row><a>1</a></row></jazmin>",
+      "error": "XML name 'xmlns:a·b' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an element with a combining mark",
+      "xml": "<jazmin><row><á>1</á></row></jazmin>",
+      "error": "XML name 'á' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an empty element with a combining mark",
+      "xml": "<jazmin><row><a>1</a><á/></row></jazmin>",
+      "error": "XML name 'á' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a row with a combining mark",
+      "xml": "<jazmin><á><a>1</a></á></jazmin>",
+      "error": "XML name 'á' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: the root with a combining mark",
+      "xml": "<á><row><a>1</a></row></á>",
+      "error": "XML name 'á' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an attribute with a combining mark",
+      "xml": "<jazmin><row><a á=\"1\">1</a></row></jazmin>",
+      "error": "XML name 'á' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an attribute of the root with a combining mark",
+      "xml": "<jazmin á=\"1\"><row><a>1</a></row></jazmin>",
+      "error": "XML name 'á' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a processing instruction with a combining mark",
+      "xml": "<jazmin><row><a>1</a><?á x?></row></jazmin>",
+      "error": "XML name 'á' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a namespace declaration whose prefix has a combining mark",
+      "xml": "<jazmin xmlns:á=\"urn:x\"><row><a>1</a></row></jazmin>",
+      "error": "XML name 'xmlns:á' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an element with a digit outside ASCII",
+      "xml": "<jazmin><row><a٣>1</a٣></row></jazmin>",
+      "error": "XML name 'a٣' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an empty element with a digit outside ASCII",
+      "xml": "<jazmin><row><a>1</a><a٣/></row></jazmin>",
+      "error": "XML name 'a٣' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a row with a digit outside ASCII",
+      "xml": "<jazmin><a٣><a>1</a></a٣></jazmin>",
+      "error": "XML name 'a٣' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: the root with a digit outside ASCII",
+      "xml": "<a٣><row><a>1</a></row></a٣>",
+      "error": "XML name 'a٣' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an attribute with a digit outside ASCII",
+      "xml": "<jazmin><row><a a٣=\"1\">1</a></row></jazmin>",
+      "error": "XML name 'a٣' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an attribute of the root with a digit outside ASCII",
+      "xml": "<jazmin a٣=\"1\"><row><a>1</a></row></jazmin>",
+      "error": "XML name 'a٣' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a processing instruction with a digit outside ASCII",
+      "xml": "<jazmin><row><a>1</a><?a٣ x?></row></jazmin>",
+      "error": "XML name 'a٣' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a namespace declaration whose prefix has a digit outside ASCII",
+      "xml": "<jazmin xmlns:a٣=\"urn:x\"><row><a>1</a></row></jazmin>",
+      "error": "XML name 'xmlns:a٣' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an element with a character that is in no name",
+      "xml": "<jazmin><row><a×b>1</a×b></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an empty element with a character that is in no name",
+      "xml": "<jazmin><row><a>1</a><a×b/></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: a row with a character that is in no name",
+      "xml": "<jazmin><a×b><a>1</a></a×b></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: the root with a character that is in no name",
+      "xml": "<a×b><row><a>1</a></row></a×b>",
+      "refused": true
+    },
+    {
+      "name": "names: an attribute with a character that is in no name",
+      "xml": "<jazmin><row><a a×b=\"1\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an attribute of the root with a character that is in no name",
+      "xml": "<jazmin a×b=\"1\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: a processing instruction with a character that is in no name",
+      "xml": "<jazmin><row><a>1</a><?a×b x?></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: a namespace declaration whose prefix has a character that is in no name",
+      "xml": "<jazmin xmlns:a×b=\"urn:x\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an element with a letter outside the first plane",
+      "xml": "<jazmin><row><𝒜>1</𝒜></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an empty element with a letter outside the first plane",
+      "xml": "<jazmin><row><a>1</a><𝒜/></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: a row with a letter outside the first plane",
+      "xml": "<jazmin><𝒜><a>1</a></𝒜></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: the root with a letter outside the first plane",
+      "xml": "<𝒜><row><a>1</a></row></𝒜>",
+      "refused": true
+    },
+    {
+      "name": "names: an attribute with a letter outside the first plane",
+      "xml": "<jazmin><row><a 𝒜=\"1\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an attribute of the root with a letter outside the first plane",
+      "xml": "<jazmin 𝒜=\"1\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: a processing instruction with a letter outside the first plane",
+      "xml": "<jazmin><row><a>1</a><?𝒜 x?></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: a namespace declaration whose prefix has a letter outside the first plane",
+      "xml": "<jazmin xmlns:𝒜=\"urn:x\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an element with a no-break space",
+      "xml": "<jazmin><row><a b>1</a b></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an empty element with a no-break space",
+      "xml": "<jazmin><row><a>1</a><a b/></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: a row with a no-break space",
+      "xml": "<jazmin><a b><a>1</a></a b></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: the root with a no-break space",
+      "xml": "<a b><row><a>1</a></row></a b>",
+      "refused": true
+    },
+    {
+      "name": "names: an attribute with a no-break space",
+      "xml": "<jazmin><row><a a b=\"1\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an attribute of the root with a no-break space",
+      "xml": "<jazmin a b=\"1\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: a processing instruction with a no-break space",
+      "xml": "<jazmin><row><a>1</a><?a b x?></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: a namespace declaration whose prefix has a no-break space",
+      "xml": "<jazmin xmlns:a b=\"urn:x\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: namespace declarations on the root",
+      "xml": "<jazmin xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\"><row><a>1</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "names: namespace declarations on a row, on a value and on a field, and one prefix again",
+      "xml": "<jazmin xmlns:p=\"urn:x\"><row xmlns:p=\"urn:y\"><a xmlns:q=\"urn:z\">1</a><field xmlns:name=\"urn:x\" name=\"b\">2</field></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b\r\n1,2\r\n"
+    },
+    {
+      "name": "names: a prefix that begins with xml, and one in other case",
+      "xml": "<jazmin xmlns:xmlfoo=\"urn:x\" xmlns:XML=\"urn:y\"><row><a>1</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "names: a prefix declared as a space",
+      "xml": "<jazmin xmlns:p=\" \" xmlns:q=\"&#32;\"><row><a>1</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "names: the prefix xml declared as its own name",
+      "xml": "<jazmin xmlns:xml=\"http://www.w3.org/XML/1998/namespace\"><row><a>1</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "names: a name like the name of xml: a space more, other case, a line feed",
+      "xml": "<jazmin xmlns:p=\"http://www.w3.org/XML/1998/namespace \" xmlns:q=\"HTTP://WWW.W3.ORG/XML/1998/NAMESPACE\" xmlns:r=\"http://www.w3.org/XML/1998/namespace\n\"><row><a>1</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "names: a prefix declared as no name",
+      "xml": "<jazmin xmlns:p=\"\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: the prefix xmlns declared",
+      "xml": "<jazmin xmlns:xmlns=\"urn:x\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: the prefix xmlns declared as its own name",
+      "xml": "<jazmin xmlns:xmlns=\"http://www.w3.org/2000/xmlns/\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: the prefix xml declared as another name",
+      "xml": "<jazmin xmlns:xml=\"urn:x\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: the prefix xml declared as no name",
+      "xml": "<jazmin xmlns:xml=\"\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: another prefix declared as the name of xml",
+      "xml": "<jazmin xmlns:p=\"http://www.w3.org/XML/1998/namespace\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: the default namespace declared as the name of xml",
+      "xml": "<jazmin xmlns=\"http://www.w3.org/XML/1998/namespace\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: another prefix declared as the name of xmlns",
+      "xml": "<jazmin xmlns:p=\"http://www.w3.org/2000/xmlns/\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: the default namespace declared as the name of xmlns",
+      "xml": "<jazmin xmlns=\"http://www.w3.org/2000/xmlns/\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: the name of xmlns written with a character reference",
+      "xml": "<jazmin xmlns:p=\"&#104;ttp://www.w3.org/2000/xmlns/\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: the name of xml on a value",
+      "xml": "<jazmin><row><a xmlns:p='http://www.w3.org/XML/1998/namespace'>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: one prefix declared twice in a tag",
+      "xml": "<jazmin xmlns:p=\"urn:x\" xmlns:p=\"urn:y\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: the default namespace declared twice in a tag",
+      "xml": "<jazmin xmlns=\"urn:x\" xmlns=\"urn:y\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: a declaration with two colons",
+      "xml": "<jazmin xmlns:a:b=\"urn:x\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: a declaration with no prefix after its colon",
+      "xml": "<jazmin xmlns:=\"urn:x\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: XMLNS in capitals declares nothing",
+      "xml": "<jazmin XMLNS:p=\"urn:x\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: xsi:nil on an empty element is not read as the empty text",
+      "xml": "<jazmin xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><row><a xsi:nil=\"true\"/></row></jazmin>",
+      "error": "XML name 'xsi:nil' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: xsi:type",
+      "xml": "<jazmin xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><row><a xsi:type=\"xsd:int\">1</a></row></jazmin>",
+      "error": "XML name 'xsi:type' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an attribute with a prefix that is declared on its element",
+      "xml": "<jazmin><row><a p:x=\"1\" xmlns:p=\"urn:x\">1</a></row></jazmin>",
+      "error": "XML name 'p:x' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an attribute with a prefix on a row",
+      "xml": "<jazmin xmlns:p=\"urn:x\"><row p:n=\"1\"><a>1</a></row></jazmin>",
+      "error": "XML name 'p:n' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: an attribute with a prefix on the root",
+      "xml": "<jazmin xmlns:p=\"urn:x\" p:n=\"1\"><row><a>1</a></row></jazmin>",
+      "error": "XML name 'p:n' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a name with a prefix on a field is not its name",
+      "xml": "<jazmin xmlns:p=\"urn:x\"><row><field p:name=\"x\">1</field></row></jazmin>",
+      "error": "XML name 'p:name' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a name with a prefix and a name on a field",
+      "xml": "<jazmin xmlns:p=\"urn:x\"><row><field p:name=\"x\" name=\"y\">1</field></row></jazmin>",
+      "error": "XML name 'p:name' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: xsi:nil with no declaration",
+      "xml": "<jazmin><row><a xsi:nil=\"true\"/></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: two prefixes of one namespace on one attribute name",
+      "xml": "<jazmin xmlns:p=\"urn:x\" xmlns:q=\"urn:x\"><row><a p:x=\"1\" q:x=\"2\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an attribute with two colons",
+      "xml": "<jazmin xmlns:a=\"urn:x\"><row><a a:b:c=\"1\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an attribute with a colon first",
+      "xml": "<jazmin><row><a :b=\"1\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an attribute with a colon last",
+      "xml": "<jazmin xmlns:b=\"urn:x\"><row><a b:=\"1\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: an attribute that is a colon",
+      "xml": "<jazmin><row><a :=\"1\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: xml:lang, xml:id, xml:base and another of the prefix xml",
+      "xml": "<jazmin><row><a xml:lang=\"en\" xml:id=\"x\" xml:base=\"http://e/\" xml:nonsense=\"1\">1</a><b xml:lang=\"\">2</b></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b\r\n1,2\r\n"
+    },
+    {
+      "name": "names: xml:space on an element changes none of its text",
+      "xml": "<jazmin><row><a xml:space=\"preserve\"> </a><b xml:space=\"default\"> </b><field xml:space=\"preserve\" name=\"c\"> x </field></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b,c\r\n\" \",\" \",\" x \"\r\n"
+    },
+    {
+      "name": "names: xml:space on the root, and white space between the rows",
+      "xml": "<jazmin xml:space=\"preserve\">\n <row>\n  <a>1</a>\n </row>\n</jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "names: xml:space with white space around, as written and by reference",
+      "xml": "<jazmin><row><a xml:space=\" preserve \">1</a><b xml:space=\"&#9;default&#10;&#13;\">2</b><c xml:space=\"\tpreserve\r\n\">3</c><d xml:space=\"&#x70;reserve\">4</d></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "d",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b,c,d\r\n1,2,3,4\r\n"
+    },
+    {
+      "name": "names: xml:name on a field is not its name",
+      "xml": "<jazmin><row><field xml:name=\"b\">1</field></row></jazmin>",
+      "columns": [
+        {
+          "name": "field",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "field\r\n1\r\n"
+    },
+    {
+      "name": "names: xml:space of another value",
+      "xml": "<jazmin><row><a xml:space=\"bogus\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: xml:space of another value on the root",
+      "xml": "<jazmin xml:space=\"keep\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: xml:space of no characters",
+      "xml": "<jazmin><row><a xml:space=\"\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: xml:space in capitals",
+      "xml": "<jazmin><row><a xml:space=\"PRESERVE\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: xml:space with a no-break space",
+      "xml": "<jazmin><row><a xml:space=\" preserve\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: xml:space that says both",
+      "xml": "<jazmin><row><a xml:space=\"default preserve\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: xml:lang twice",
+      "xml": "<jazmin><row><a xml:lang=\"en\" xml:lang=\"fr\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: XML in capitals is a prefix like any other",
+      "xml": "<jazmin><row><a XML:lang=\"en\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: processing instructions everywhere",
+      "xml": "<?a x?><jazmin><?b?><row><?c?><a>1<?d?>2</a><?e?></row><?f?></jazmin><?g?>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n12\r\n"
+    },
+    {
+      "name": "names: a processing instruction outside ASCII before the root",
+      "xml": "<?naïve x?><jazmin><row><a>1</a></row></jazmin>",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a processing instruction outside ASCII after the declaration",
+      "xml": "<?xml version=\"1.0\"?><?naïve?><jazmin><row><a>1</a></row></jazmin>",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a processing instruction outside ASCII after the root",
+      "xml": "<jazmin><row><a>1</a></row></jazmin><?naïve x?>",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a processing instruction outside ASCII after the root and a line end",
+      "xml": "<jazmin><row><a>1</a></row></jazmin>\n<!-- c -->\n<?naïve x?>\n",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a processing instruction outside ASCII after a root with no rows",
+      "xml": "<jazmin/><?naïve x?>",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a processing instruction outside ASCII in a value",
+      "xml": "<jazmin><row><a>1<?naïve x?>2</a></row></jazmin>",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a processing instruction outside ASCII between rows",
+      "xml": "<jazmin><row><a>1</a></row><?naïve?><row><a>2</a></row></jazmin>",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a processing instruction outside ASCII before the first row and after the last",
+      "xml": "<jazmin><?naïve?><row><a>1</a></row></jazmin>",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a processing instruction outside ASCII after the last element of a row",
+      "xml": "<jazmin><row><a>1</a><?naïve?></row></jazmin>",
+      "error": "XML name 'naïve' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "names: a processing instruction with a colon",
+      "xml": "<jazmin><row><a>1</a><?a:b x?></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: a processing instruction with a colon before the root",
+      "xml": "<?a:b x?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: a processing instruction with a colon after the root",
+      "xml": "<jazmin><row><a>1</a></row></jazmin><?a:b x?>",
+      "refused": true
+    },
+    {
+      "name": "names: a processing instruction with a colon in a value",
+      "xml": "<jazmin><row><a>1<?a:b x?>2</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "names: a processing instruction named xml with a prefix",
+      "xml": "<jazmin><row><a>1</a><?p:xml?></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "columns given: an element with a prefix",
+      "xml": "<jazmin xmlns:p=\"urn:x\"><row><id>1</id><p:name>x</p:name></row></jazmin>",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "error": "XML name 'p:name' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "columns given: an element with a letter outside ASCII",
+      "xml": "<jazmin><row><id>1</id><näme>x</näme></row></jazmin>",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "error": "XML name 'näme' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    },
+    {
+      "name": "columns given: an attribute with a prefix",
+      "xml": "<jazmin xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><row><id>1</id><name xsi:nil=\"true\"/></row></jazmin>",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "error": "XML name 'xsi:nil' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
     }
   ],
   "writes": [

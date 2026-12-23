@@ -2378,6 +2378,42 @@ Import reads a document of this shape:
   an encoding by a name and `standalone` as `yes` or `no`; a document
   with no root element. This holds for every attribute, also one that is
   not looked at, and inside comments and processing instructions.
+- **A name that is read has the letters `A` to `Z` and `a` to `z`,
+  the digits, `_`, `.` and `-`, and no colon.** It begins with a letter
+  or `_`: `[A-Za-z_][A-Za-z0-9_.-]*`. This holds for the name of every
+  element, every attribute and every processing instruction. **A document
+  with any other name is an error.** So a reader MUST NOT read an element
+  with a namespace prefix (`<p:a>`) as the column of its whole name, nor
+  as the column of the part after the colon; and it MUST NOT read a name
+  with a character outside ASCII (`<naïve>`). A column of such a name is
+  a `field` with a `name`, which is how a writer writes it. (What a
+  prefix says is in its namespace, which this shape has no place for; and
+  the editions of [XML 1.0] do not give a name the same characters outside
+  ASCII, so two readers would not agree on such a document.) Three things
+  with a colon or of XML's own are passed over, as an attribute that is not
+  looked at is:
+  - a namespace declaration: the attribute `xmlns`, and `xmlns:` with a
+    name that is read after it. The default namespace gives no element a
+    prefix, so an element in it is the column of its name;
+  - an attribute of XML's own: `xml:` with a name that is read after it
+    (`xml:lang`, `xml:space`, `xml:id`). `xml:space` changes no text
+    that is read;
+  - an element, an attribute or a processing instruction whose name begins
+    with `xml` and has no colon.
+
+  Of these a reader MUST hold what XML says, so that a reader which knows
+  namespaces and one which does not refuse the same documents
+  ([XML-NAMES] sections 2.2 and 3; [XML 1.0] section 2.10): a declaration
+  `xmlns:p` has a value of at least one character; the prefix `xmlns` is
+  not declared; the prefix `xml` is declared only as
+  `http://www.w3.org/XML/1998/namespace`, and neither another prefix nor
+  the default namespace as that name; nothing is declared as
+  `http://www.w3.org/2000/xmlns/`; and the value of `xml:space`,
+  without the white space before and after it, is `default` or
+  `preserve`. The value is the one an XML reader gives, with its
+  references read. An attribute with any other prefix is an error
+  (`xsi:nil="true"` says that its element is a null, which here is an
+  element left out: read as it stands, the element would be the empty text).
 - **A document type declaration (`<!DOCTYPE`) is an error,** wherever it
   stands and whatever it holds. Importers MUST NOT process a DTD, and MUST
   NOT pass one over: a DTD declares entities, and gives elements attributes
@@ -2753,6 +2789,7 @@ encoding), `roaring` (Roaring bitmap postings and deletes), `bloom-filter`
 - [FIPS 186-5] Digital Signature Standard (DSS).
 - [PROTOBUF] Protocol Buffers: Encoding (protobuf.dev/programming-guides/encoding).
 - [XML 1.0] Extensible Markup Language (XML) 1.0 (Fifth Edition), W3C.
+- [XML-NAMES] Namespaces in XML 1.0 (Third Edition), W3C.
 - [RFC5280] Internet X.509 Public Key Infrastructure Certificate and CRL Profile.
 - [RFC3161] Internet X.509 PKI Time-Stamp Protocol (TSP).
 - [RFC7515] JSON Web Signature (JWS).
@@ -3109,6 +3146,20 @@ indexes, embedded files) written by both reference implementations.
   every line end of a value as the line end of the computer. The JavaScript
   library read a carriage return as it stood, where the .NET library read a
   line feed. No change to files.
+- **Since format 1.0, a clarification (10.3):** the names an XML import
+  reads. A name has ASCII letters, digits, `_`, `.` and `-`, and no
+  colon; a document with a name that has a namespace prefix, or a character
+  outside ASCII, is an error, whether the name is of an element, an
+  attribute or a processing instruction. Namespace declarations and the
+  attributes of XML's own (`xml:lang`, `xml:space`) are passed over, when
+  they are what XML says they are. Releases up to 1.8.10 read one document
+  as two tables: for `<p:a>` the JavaScript library gave the column
+  `p:a` and the .NET library the column `a`, so two elements `<p:a>`
+  and `<q:a>` of a row were two columns in one and an error in the other.
+  The .NET library read a name with a character outside ASCII and the
+  JavaScript library refused it; the JavaScript library read an attribute
+  with a prefix that was never declared and the .NET library refused it.
+  No change to files.
 - **Since format 1.0, a clarification (10.3):** an XML import reads XML
   1.0. A document that is not well-formed is an error, and so is one with a
   document type declaration. Releases up to 1.8.10 of the JavaScript library
