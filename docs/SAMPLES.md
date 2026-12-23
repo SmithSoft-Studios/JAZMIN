@@ -106,7 +106,11 @@ viewer.
   masked columns as stored and each as one column (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
 - **Java (writing):** [`java/examples/Write.java`](../java/examples/Write.java): a shared file written from the rows
   of another, appended to, updated, changed by a change file that a key sends and the owner applies, and asked who it is shared with; its last
-  step writes the owner's rows as CSV text and makes a new file from that text (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
+  step but one writes the owner's rows as CSV text and makes a new file from that text, and its last gives the file a new
+  owner key and Bob a new access key (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
+- **C (new keys):** [`rust/jazmin-c/examples/rotate.c`](../rust/jazmin-c/examples/rotate.c): a shared file under a new
+  owner key, with the new keys read from the set of secrets by name (USER-GUIDE 28). CI runs it on Linux and macOS, on
+  the file that `share.c` wrote, and builds it on Windows.
 - **Python (writing):** the last step of the same quickstart writes a file of rows and reads it back
   (`jazmin.Writer`, `jazmin.write`).
 - **Python (an online key with no token):** step 27 of the same quickstart: `file_id` and `key_id` of

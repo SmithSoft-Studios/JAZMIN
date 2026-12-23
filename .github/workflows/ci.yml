@@ -214,6 +214,7 @@ jobs:
           cc -std=c11 $flags examples/update.c -o "$RUNNER_TEMP/update" $link
           cc -std=c11 $flags examples/changes.c -o "$RUNNER_TEMP/changes" $link
           cc -std=c11 $flags examples/csv.c -o "$RUNNER_TEMP/csv" $link
+          cc -std=c11 $flags examples/rotate.c -o "$RUNNER_TEMP/rotate" $link
           "$RUNNER_TEMP/from-c" ../../spec/fixtures
           "$RUNNER_TEMP/from-cpp" ../../spec/fixtures
           "$RUNNER_TEMP/read" ../../spec/fixtures/js-plain.jzm "$RUNNER_TEMP/rows.arrows"
@@ -223,10 +224,18 @@ jobs:
           "$RUNNER_TEMP/read" "$RUNNER_TEMP/copy.jzm" "$RUNNER_TEMP/copy.arrows"
           python -c "import pyarrow, sys; a, b = (pyarrow.ipc.open_stream(p).read_all() for p in sys.argv[1:]); assert a.equals(b) and b.num_rows == 500" "$RUNNER_TEMP/rows.arrows" "$RUNNER_TEMP/copy.arrows"
           # The example that shares: the access key it made reads the 80 rows of its grant, and no key reads nothing.
-          access=$("$RUNNER_TEMP/share" "$RUNNER_TEMP/rows.arrows" "$RUNNER_TEMP/shared.jzm" country ZA | sed -n 's/^Access key: //p')
+          access=$("$RUNNER_TEMP/share" "$RUNNER_TEMP/rows.arrows" "$RUNNER_TEMP/shared.jzm" country ZA | tee "$RUNNER_TEMP/shared.txt" | sed -n 's/^Access key: //p')
           JAZMIN_KEY="$access" "$RUNNER_TEMP/read" "$RUNNER_TEMP/shared.jzm" "$RUNNER_TEMP/shared.arrows"
           python -c "import pyarrow, sys; t = pyarrow.ipc.open_stream(sys.argv[1]).read_all(); assert t.num_rows == 80 and set(t['country'].to_pylist()) == {'ZA'}" "$RUNNER_TEMP/shared.arrows"
           ! "$RUNNER_TEMP/read" "$RUNNER_TEMP/shared.jzm" "$RUNNER_TEMP/none.arrows"
+          # The example that gives a shared file new keys: the new access key reads the 80 rows, and the old one nothing.
+          owner=$(sed -n 's/^Owner key:  //p' "$RUNNER_TEMP/shared.txt")
+          new=$(JAZMIN_KEY="$owner" "$RUNNER_TEMP/rotate" "$RUNNER_TEMP/shared.jzm" | sed -n 's/^Access key 0: //p')
+          JAZMIN_KEY="$new" "$RUNNER_TEMP/read" "$RUNNER_TEMP/shared.jzm" "$RUNNER_TEMP/rotated.arrows"
+          python -c "import pyarrow, sys; t = pyarrow.ipc.open_stream(sys.argv[1]).read_all(); assert t.num_rows == 80 and set(t['country'].to_pylist()) == {'ZA'}" "$RUNNER_TEMP/rotated.arrows"
+          for old in "$access" "$owner"; do
+            if JAZMIN_KEY="$old" "$RUNNER_TEMP/read" "$RUNNER_TEMP/shared.jzm" "$RUNNER_TEMP/none.arrows"; then echo "an old key still opens the file"; exit 1; fi
+          done
           # The example that reads, with a query: each masked column as one column, as viewers show it. The test keys are made up.
           bob=$(python -c "import json; print(json.load(open('../../spec/fixtures/keys.json'))['bob'])")
           JAZMIN_KEY="$bob" "$RUNNER_TEMP/read" ../../spec/fixtures/js-masks-access.jzm "$RUNNER_TEMP/merged.arrows" '{"masked": "merge"}' > /dev/null
@@ -283,6 +292,7 @@ jobs:
           cl %FLAGS% /std:c11 examples\update.c /Fe:update.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
           cl %FLAGS% /std:c11 examples\changes.c /Fe:changes.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
           cl %FLAGS% /std:c11 examples\csv.c /Fe:csv.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
+          cl %FLAGS% /std:c11 examples\rotate.c /Fe:rotate.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
           from-c.exe ..\..\spec\fixtures || exit /b 1
           from-cpp.exe ..\..\spec\fixtures || exit /b 1
           read.exe ..\..\spec\fixtures\js-plain.jzm rows.arrows || exit /b 1

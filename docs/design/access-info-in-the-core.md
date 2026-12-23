@@ -1,9 +1,9 @@
 # Who a shared file is shared with: the same answer from every library
 
-Status: **approved by the owner, 2026-12-22 (all seven points). Points 1 to 3, 6 and 7 are built, and the first
-half of point 5 (the words for "all" and the warning; the refusal waits for the next major versions); 4 is still to
-build.** Nothing here changes
-what is written in a file, and no spec text changes. It is written down first because it is about who reads what.
+Status: **approved by the owner, 2026-12-22 (all seven points). Points 1 to 4, 6 and 7 are built, and the first
+half of point 5 (the words for "all" and the warning); the refusal of point 5 waits for the next major versions.**
+Nothing here changes what is written in a file, and no spec text changes. It is written down first because it is
+about who reads what.
 
 ## What is there today
 
@@ -61,6 +61,14 @@ has just made.
 4. **Then: changing a file's key (rotation) through C and Java, as its own pull request, merged by the owner.** The
    core does it for Python today; this passes it on. Second, because the list is what lets a test show that a
    rotation did what it says.
+   **As built (2026-12-23):** `jazmin_rotate_key` and `jazmin_rotate_owner_key` in C, `Jazmin.rotateKey` and
+   `Jazmin.rotateOwnerKey` in Java. Three things were chosen while building, for the owner to confirm in the pull
+   request. (a) The C interface never has a secret in its JSON, and a new owner key makes several secrets at once
+   (the owner key, an access key for each grant, a token for each online grant). So the caller gives an empty
+   `jazmin_secrets`, the new secrets are put in it under names, and the answer has the names and the key ids.
+   (b) That needs one more function, `jazmin_secrets_get`, which reads a secret of a set by its name. Until now a
+   set could only be written to. (c) A set that is not empty is refused before the file is touched, so a new key
+   cannot be lost under a name that was there. Functions are only added, so the interface version stays 1.
 5. **A grant that does not say its rows or columns (TASKS H-74).** In Java such a grant is refused. For JavaScript,
    .NET and Python, recommended: in the next minor releases add the words for "all rows" and "all columns" in each
    language's style, say in the guide that they are the way to open everything, and warn once when a grant says

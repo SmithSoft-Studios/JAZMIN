@@ -286,6 +286,109 @@ public final class Jazmin {
         }
     }
 
+    /**
+     * Writes the file at a path again under another key, or a password: only the new one opens the result. Nothing of
+     * the file's earlier versions is left under the old key, and the new version has an id of its own; copies of the
+     * old version stay readable with the old key. One writer at a time, as for {@link #update}; if anything fails, the
+     * file is as it was.
+     *
+     * <p>A file with no key has none to change, and a file shared with access keys has an owner key:
+     * {@link #rotateOwnerKey(Path, String)} gives it a new one.
+     *
+     * @return the new file's size in bytes
+     * @throws JazminKeyException when what was given does not open the file
+     * @throws JazminValidationException when neither a new key nor a new password is given, or both
+     */
+    public static long rotateKey(Path path, RotateOptions given) throws IOException {
+        java.util.Objects.requireNonNull(path, "path");
+        RotateOptions options = given == null ? new RotateOptions() : given;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment key = Native.secret(arena, options.key);
+            MemorySegment password = Native.secret(arena, options.password);
+            MemorySegment newKey = Native.secret(arena, options.newKey);
+            MemorySegment newPassword = Native.secret(arena, options.newPassword);
+            MemorySegment out = Native.bufferPlace(arena);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.Keys.ROTATE.invokeExact(Native.text(arena, path.toString()), key, password, newKey, newPassword,
+                        Native.text(arena, options.json()), out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            } finally {
+                Native.wipe(key, password, newKey, newPassword);
+            }
+            checkNewKey(status, error);
+            return Json.whole(Json.object(Json.parse(Native.takenText(out))).get("bytes"));
+        }
+    }
+
+    /** Gives a shared file a new owner key, which is made here. See {@link #rotateOwnerKey(Path, String, String)}. */
+    public static OwnerKeyRotation rotateOwnerKey(Path path, String ownerKey) throws IOException {
+        return rotateOwnerKey(path, ownerKey, null);
+    }
+
+    /**
+     * Gives a file shared with access keys a new owner key, for when the old one may be known to someone else. Every
+     * access key is replaced too, since each says which owner it is of: a grant keeps its rows, columns, file groups,
+     * label, the time it expires and its limit, under a new access key, and an online grant gets a new unlock token.
+     * A grant whose time has passed is left out. The old owner key, the old access keys and the old unlock tokens open
+     * nothing of the new version; copies of the old version stay readable with them. One writer at a time, as for
+     * {@link #update}; if anything fails, the file is as it was.
+     *
+     * <p>The answer is the only record of the new keys: keep the owner key, and hand each person theirs.
+     *
+     * @param ownerKey the owner key now
+     * @param newOwnerKey the new owner key ("jzk1-...", from {@link #newKey}), or null for one that is made here
+     * @throws JazminKeyException when ownerKey is not the file's owner key
+     * @throws JazminValidationException when the file is not shared with access keys ({@link #rotateKey} changes the
+     *         key of such a file), or newOwnerKey is not a file's key
+     */
+    public static OwnerKeyRotation rotateOwnerKey(Path path, String ownerKey, String newOwnerKey) throws IOException {
+        java.util.Objects.requireNonNull(path, "path");
+        java.util.Objects.requireNonNull(ownerKey, "ownerKey");
+        try (Arena arena = Arena.ofConfined()) {
+            // The C library puts the new keys in this set and names them in its answer: no key is in the JSON.
+            MemorySegment made = SecretSet.empty(arena);
+            try {
+                MemorySegment key = Native.secret(arena, ownerKey);
+                MemorySegment newKey = Native.secret(arena, newOwnerKey);
+                MemorySegment out = Native.bufferPlace(arena);
+                MemorySegment error = Native.errorPlace(arena);
+                int status;
+                try {
+                    status = (int) Native.Keys.ROTATE_OWNER.invokeExact(Native.text(arena, path.toString()), key, newKey, made, out, error);
+                } catch (Throwable failed) {
+                    throw Native.unexpected(failed);
+                } finally {
+                    Native.wipe(key, newKey);
+                }
+                checkNewKey(status, error);
+                java.util.Map<String, Object> answer = Json.object(Json.parse(Native.takenText(out)));
+                java.util.List<RotatedAccessKey> keys = new java.util.ArrayList<>();
+                for (Object entry : Json.list(answer.get("accessKeys"))) {
+                    java.util.Map<String, Object> one = Json.object(entry);
+                    keys.add(new RotatedAccessKey(Json.text(one.get("previous")), (String) one.get("keyId"), SecretSet.made(arena, made, one.get("key")),
+                            (String) one.get("label"), "online".equals(one.get("mode")), FileAccess.time(one.get("expires")),
+                            SecretSet.made(arena, made, one.get("unlockToken"))));
+                }
+                return new OwnerKeyRotation(SecretSet.made(arena, made, answer.get("ownerKey")), keys);
+            } finally {
+                SecretSet.free(made);
+            }
+        }
+    }
+
+    /** As {@link Native#check}, with the two functions for new keys named as this library names them. */
+    private static void checkNewKey(int status, MemorySegment error) throws IOException {
+        try {
+            Native.check(status, error);
+        } catch (JazminValidationException refused) {
+            String message = refused.getMessage().replace("jazmin_rotate_owner_key", "rotateOwnerKey").replace("jazmin_rotate_key", "rotateKey");
+            throw message.equals(refused.getMessage()) ? refused : new JazminValidationException(message);
+        }
+    }
+
     /** Checks who published a file, with no key. */
     public static PublisherResult verifyPublisher(Path path) throws IOException {
         return verifyPublisher(path, null);

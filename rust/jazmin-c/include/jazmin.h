@@ -389,6 +389,15 @@ jazmin_status jazmin_secrets_set(struct jazmin_secrets *secrets,
                                  struct jazmin_error **error);
 
 /*
+ A secret of the set, as text, by its name: for the secrets that a function put there
+ (jazmin_rotate_owner_key). A name the set has not is refused, and the message does not repeat it.
+ */
+jazmin_status jazmin_secrets_get(const struct jazmin_secrets *secrets,
+                                 const char *name,
+                                 struct jazmin_buffer *out,
+                                 struct jazmin_error **error);
+
+/*
  Frees a set of secrets. A writer that was made with it goes on working: it copied what it needs.
  */
 void jazmin_secrets_free(struct jazmin_secrets *secrets);
@@ -669,6 +678,55 @@ jazmin_status jazmin_apply_changes(const char *path,
                                    const char *options_json,
                                    struct jazmin_buffer *out,
                                    struct jazmin_error **error);
+
+/*
+ Writes the file at path again under another key, or a password (spec 11.1): only the new one opens the result.
+ key or password is what opens the file now. new_key ("jzk1-...", from jazmin_generate) or new_password is what
+ will: one of the two, and the other NULL. options_json, or NULL: {"kdfIterations": the rounds that make a new
+ password into its key (600,000 when not given; 1,000 to 10,000,000)}.
+
+ It is an update with no changes: nothing of the file's earlier versions is left under the old key, and the new
+ version has an id and a salt of its own. Copies of the old version stay readable with the old key. A file with no
+ key has none to change, and a file shared with access keys has an owner key: see jazmin_rotate_owner_key. One
+ writer at a time, as for jazmin_update; if anything fails, the file is as it was.
+
+ Gives, as JSON text: {"bytes": the new file's size}.
+ */
+jazmin_status jazmin_rotate_key(const char *path,
+                                const char *key,
+                                const char *password,
+                                const char *new_key,
+                                const char *new_password,
+                                const char *options_json,
+                                struct jazmin_buffer *out,
+                                struct jazmin_error **error);
+
+/*
+ Gives a file shared with access keys a new owner key, for when the old one may be known to someone else.
+ owner_key is the owner key now. new_owner_key is the new one ("jzk1-...", from jazmin_generate), or NULL for one
+ that is made here. Every access key is replaced too, since each says which owner it is of (spec 7.6.6): a grant
+ keeps its partitions, column groups, file groups, label, the time it expires and its limit, under a new access key,
+ and an online grant gets a new unlock token. A grant whose time has passed is left out. The old owner key, the old
+ access keys and the old unlock tokens open nothing of the new version; copies of the old version stay readable
+ with them. One writer at a time, as for jazmin_update; if anything fails, the file is as it was.
+
+ made is an empty set of secrets (jazmin_secrets_new): the new keys and tokens are put in it, and the answer has
+ their names, never the secrets. Read each with jazmin_secrets_get, and hand each person their new key: the set is
+ the only record of them. A set that holds anything is refused before the file is touched.
+
+ Gives, as JSON text: {"ownerKey": "ownerKey" (the new owner key's name in made), "accessKeys": [{"previous": the id
+ of the key the grant had (16 hexadecimal digits, as jazmin_describe gives it under "access"), "keyId": the new
+ key's id, "key": its name in made, "label", "mode" and "expires" (each as jazmin_describe gives a grant's),
+ "unlockToken": for an online key, its new token's name in made}]}. The grants are in the file's order, and the
+ names are "accessKey.0" and "unlockToken.0" for the first of the list, "accessKey.1" for the second, and so on. A
+ member that has nothing to say is left out.
+ */
+jazmin_status jazmin_rotate_owner_key(const char *path,
+                                      const char *owner_key,
+                                      const char *new_owner_key,
+                                      struct jazmin_secrets *made,
+                                      struct jazmin_buffer *out,
+                                      struct jazmin_error **error);
 
 #ifdef __cplusplus
 }  // extern "C"

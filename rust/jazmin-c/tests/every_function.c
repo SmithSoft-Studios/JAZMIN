@@ -351,6 +351,87 @@ static void writing(void) {
     jazmin_secrets_free(NULL);
 }
 
+/* A buffer's text, copied where it fits; the buffer is freed. */
+static void kept(jazmin_buffer *buffer, char *into, size_t size) {
+    into[0] = 0;
+    if (buffer->data != NULL && buffer->len < size) {
+        snprintf(into, size, "%s", (const char *)buffer->data);
+    }
+    jazmin_buffer_free(buffer);
+}
+
+/* Whether a file opens with a key or a password: the status. */
+static jazmin_status opens(const char *file, const char *key, const char *password) {
+    jazmin_reader *reader = NULL;
+    jazmin_status status = jazmin_open_path(file, key, password, NULL, "{\"accessState\": false}", &reader, NULL);
+    jazmin_reader_free(reader);
+    return status;
+}
+
+/* New keys: a file under another key and under a password, and a shared file under a new owner key, with a new access
+ * key for its grant. The new keys of a shared file are put in a set of secrets, and read from it by name. */
+static void new_keys(void) {
+    const char *out = "rekeyed-by-every-function.jzm";
+    const char *columns = "{\"columns\": [{\"name\": \"id\", \"type\": \"int\"}]}";
+    const char *shared = "{\"columns\": [{\"name\": \"id\", \"type\": \"int\"}],"
+                         " \"access\": {\"grants\": [{\"key\": \"doctor\", \"rows\": \"*\", \"columns\": \"*\", \"label\": \"Doctor\"}]}}";
+    jazmin_secrets *secrets = NULL, *made = NULL;
+    jazmin_writer *writer = NULL;
+    jazmin_buffer buffer = {NULL, 0, NULL};
+    jazmin_error *error = NULL;
+    char first[256], second[256], access[256], owner[256], doctor[256];
+
+    CHECK(GOOD(jazmin_generate("key", NULL, &buffer, &error)));
+    kept(&buffer, first, sizeof first);
+    CHECK(GOOD(jazmin_generate("key", NULL, &buffer, &error)));
+    kept(&buffer, second, sizeof second);
+    CHECK(GOOD(jazmin_create(out, first, NULL, NULL, columns, &writer, &error)));
+    CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)));
+    jazmin_buffer_free(&buffer);
+    jazmin_writer_free(writer);
+
+    /* Another key, then a password: only the new one opens the file. */
+    CHECK(GOOD(jazmin_rotate_key(out, first, NULL, second, NULL, NULL, &buffer, &error)) && holds(&buffer, "{\"bytes\":"));
+    CHECK(opens(out, second, NULL) == JAZMIN_OK && opens(out, first, NULL) == JAZMIN_KEY);
+    CHECK(GOOD(jazmin_rotate_key(out, second, NULL, NULL, "correct horse", "{\"kdfIterations\": 1000}", &buffer, &error)) && holds(&buffer, "{\"bytes\":"));
+    CHECK(opens(out, NULL, "correct horse") == JAZMIN_OK && opens(out, second, NULL) == JAZMIN_KEY);
+    /* Neither a new key nor a new password: refused, and the file is as it was. */
+    CHECK(jazmin_rotate_key(out, NULL, "correct horse", NULL, NULL, NULL, &buffer, NULL) == JAZMIN_VALIDATION && buffer.data == NULL);
+    CHECK(opens(out, NULL, "correct horse") == JAZMIN_OK);
+    remove(out);
+
+    /* A shared file: a new owner key, and a new access key for the doctor's grant. */
+    CHECK(GOOD(jazmin_generate("accessKey", first, &buffer, &error)));
+    kept(&buffer, access, sizeof access);
+    CHECK(GOOD(jazmin_secrets_new(&secrets, &error)));
+    CHECK(GOOD(jazmin_secrets_set(secrets, "doctor", access, &error)));
+    CHECK(GOOD(jazmin_secrets_get(secrets, "doctor", &buffer, &error)) && buffer.len == strlen(access) && holds(&buffer, access));
+    CHECK(jazmin_secrets_get(secrets, "nurse", &buffer, NULL) == JAZMIN_VALIDATION && buffer.data == NULL);
+    writer = NULL;
+    CHECK(GOOD(jazmin_create(out, first, NULL, secrets, shared, &writer, &error)));
+    CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)));
+    jazmin_buffer_free(&buffer);
+    jazmin_writer_free(writer);
+    /* The new keys go in a set that is empty: one that holds anything is refused, and the file is as it was. */
+    CHECK(jazmin_rotate_owner_key(out, first, NULL, secrets, &buffer, NULL) == JAZMIN_VALIDATION && buffer.data == NULL);
+    jazmin_secrets_free(secrets);
+    CHECK(opens(out, first, NULL) == JAZMIN_OK && opens(out, access, NULL) == JAZMIN_OK);
+    CHECK(GOOD(jazmin_secrets_new(&made, &error)));
+    CHECK(GOOD(jazmin_rotate_owner_key(out, first, NULL, made, &buffer, &error)));
+    CHECK(buffer.data != NULL && strstr((const char *)buffer.data, "jzk1-") == NULL && strstr((const char *)buffer.data, "jza1-") == NULL); /* names, not keys */
+    CHECK(holds(&buffer, "{\"ownerKey\":\"ownerKey\",\"accessKeys\":[{\"previous\":\""));
+    CHECK(GOOD(jazmin_secrets_get(made, "ownerKey", &buffer, &error)));
+    kept(&buffer, owner, sizeof owner);
+    CHECK(GOOD(jazmin_secrets_get(made, "accessKey.0", &buffer, &error)));
+    kept(&buffer, doctor, sizeof doctor);
+    jazmin_secrets_free(made);
+    CHECK(strncmp(owner, "jzk1-", 5) == 0 && strcmp(owner, first) != 0);
+    CHECK(strncmp(doctor, "jza1-", 5) == 0 && strcmp(doctor, access) != 0);
+    CHECK(opens(out, owner, NULL) == JAZMIN_OK && opens(out, doctor, NULL) == JAZMIN_OK);
+    CHECK(opens(out, first, NULL) == JAZMIN_KEY && opens(out, access, NULL) != JAZMIN_OK);
+    remove(out);
+}
+
 /* CSV: a table's rows written as CSV text, a new file made from that text a block at a time, and its rows as CSV
  * again, which are the text that was read. */
 static void csv(void) {
@@ -450,6 +531,7 @@ int main(int count, char **arguments) {
     links_and_publisher();
     writing();
     csv();
+    new_keys();
     errors();
     printf(failures == 0 ? "every function works, version %s\n" : "there are failures, version %s\n", jazmin_version());
     return failures == 0 ? 0 : 1;
