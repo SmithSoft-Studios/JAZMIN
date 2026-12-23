@@ -687,6 +687,34 @@ JavaScript library, the same update of the same file: 1.3 to 1.9 s, 188 to 190 M
 same file rewritten with no changes took 420 to 476 ms in the same runs. The time is reading every row, writing it
 again and flushing the file; chunks no change touches are decoded and encoded again (TASKS H-48).
 
+`jazmin::compact` writes a file again in full with no changes: the rows that appends deleted or replaced are left
+out, the versions before the last are gone, and each index is one piece again. It is `update` with nothing to
+change, takes what an update takes, and gives the size of the file before and after:
+
+```rust
+use jazmin::{compact, Update};
+
+let done = compact("people.jzm", &Update::default())?;
+// Compacted { tables: [("people", Updated { row_count, .. })], bytes_before, bytes_after }
+```
+
+`cargo run --release --example compact_file -- people.jzm` does that to a file. Measured on 200,901 rows of nine
+columns in a file that five appends had added rows to and a sixth had deleted 4,099 rows from
+(`rust/bench/make-file.mjs` with `appended`), in Docker on one machine, fifteen runs, each a process of its own:
+335 to 377 ms with 11.3 to 11.6 MB of memory, and a file of 3.14 MB became one of 2.84 MB. The JavaScript library,
+the same file (`rust/bench/compact.mjs`): 452 to 499 ms, 182 to 187 MB, 3.09 MB. The same file with a key: 335 to
+348 ms and 11.4 to 11.7 MB, against 473 to 518 ms and 196 to 200 MB. With indexes (sorted on four columns, a
+trigram index on one): 652 to 670 ms and 40.1 to 40.3 MB, against 796 to 848 ms and 298 to 314 MB. Shared with
+four access keys: 839 to 865 ms and 44.2 to 44.6 MB, against 1.82 to 1.89 s and 404 to 418 MB.
+
+Where that time goes, from a profile of 900,000 rows with no indexes (1.55 to 1.61 s; reading every row of that
+file and writing nothing takes 0.49 to 0.50 s of it): 36% is compressing the new chunks (44% in the file with
+indexes), 11% is the allocator, and most of the rest is decoding the rows and encoding them again. Reading the
+rows on a second thread while the first writes was tried, and was slower: 2.9 to 4.3 s, with 26 to 27 MB against
+11 MB. A row's values are then made by one thread and freed by the other; why that costs so much was not looked
+into. What would save most of the time is not to decode, encode and compress the chunks that no change touches
+(TASKS H-48 and H-71).
+
 ## Appending
 
 `jazmin::append` adds to one table of a file without writing the file again (spec 11.2), as the JavaScript
@@ -1002,6 +1030,9 @@ cargo run --release --example read_all -- ../big-ix.jzm '{"name":{"startsWith":"
 node rust/bench/make-file.mjs big-access.jzm 200000 access   # shared: partitions by country, two access keys (keys.json)
 JAZMIN_KEY=jza1-... cargo run --release --example read_all -- ../big-access.jzm   # the rows of one access key
 node rust/bench/make-file.mjs big-files.jzm 1000 files      # with a key, and two embedded files (64 MiB and 1 MiB)
+node rust/bench/make-file.mjs big-appended.jzm 200000 plain appended   # five appends and a delete: a file to compact
+node rust/bench/compact.mjs big-appended.jzm                           # the JavaScript library's compact, of a copy
+cargo run --release --example compact_file -- ../big-appended.jzm     # the core's, of the file itself
 ```
 
 The example prints the time and, on Linux, the most memory the process held. To see where the time goes on Linux:
