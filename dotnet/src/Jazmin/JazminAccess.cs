@@ -2,17 +2,26 @@ namespace Jazmin;
 
 /// <summary>
 /// Who may see what in an access-controlled file. A grant opens the listed partitions
-/// (values of <see cref="JazminAccessOptions.PartitionBy"/>) and column groups; null means all.
+/// (values of <see cref="JazminAccessOptions.PartitionBy"/>) and column groups, or all of them:
+/// <c>new JazminGrant(key) { Rows = ["ZA"], AllColumns = true }</c>. Say both the rows and the columns. A grant that
+/// leaves one out opens all of them too (spec 7.6), with a trace warning once in a process: the next major version
+/// refuses it. To refuse it now, set the AppContext switch <c>Jazmin.RequireGrantRowsAndColumns</c>.
 /// </summary>
 public sealed class JazminGrant(JazminAccessKey key)
 {
     public JazminAccessKey Key { get; } = key ?? throw new ArgumentNullException(nameof(key));
 
-    /// <summary>Partition names this key may see, or null for all (including partitions added later).</summary>
+    /// <summary>Partition names this key may see. For every row, say <see cref="AllRows"/>.</summary>
     public IReadOnlyList<string>? Rows { get; init; }
 
-    /// <summary>Column group names this key may see ("*" is the default group), or null for all.</summary>
+    /// <summary>true: this key may see every row, also of partitions added later. Then <see cref="Rows"/> is not given.</summary>
+    public bool AllRows { get; init; }
+
+    /// <summary>Column group names this key may see ("*" is the default group). For every column, say <see cref="AllColumns"/>.</summary>
     public IReadOnlyList<string>? Columns { get; init; }
+
+    /// <summary>true: this key may see every column group, also the masked columns'. Then <see cref="Columns"/> is not given.</summary>
+    public bool AllColumns { get; init; }
 
     public string? Label { get; init; }
 
@@ -49,16 +58,44 @@ public sealed class JazminGrant(JazminAccessKey key)
     /// <summary>The same grant with an online grant's share (the file's, so tokens stay valid).</summary>
     internal JazminGrant WithShare(byte[] share) => new(Key)
     {
-        Rows = Rows, Columns = Columns, Label = Label, Expires = Expires, ExpiresIn = ExpiresIn, Mode = Mode, Files = Files, Share = share,
+        Rows = Rows, AllRows = AllRows, Columns = Columns, AllColumns = AllColumns,
+        Label = Label, Expires = Expires, ExpiresIn = ExpiresIn, Mode = Mode, Files = Files, Share = share,
         Edit = Edit, EditLost = EditLost, EditCarried = EditCarried,
     };
 
     /// <summary>The same grant with another limit (and whether it was lost, or kept from before).</summary>
     internal JazminGrant WithEdit(JazminEditLimit? edit, bool lost, bool carried) => new(Key)
     {
-        Rows = Rows, Columns = Columns, Label = Label, Expires = Expires, ExpiresIn = ExpiresIn, Mode = Mode, Files = Files, Share = Share,
+        Rows = Rows, AllRows = AllRows, Columns = Columns, AllColumns = AllColumns,
+        Label = Label, Expires = Expires, ExpiresIn = ExpiresIn, Mode = Mode, Files = Files, Share = Share,
         Edit = edit, EditLost = lost, EditCarried = carried,
     };
+}
+
+/// <summary>
+/// What is said of a grant that leaves out its rows or its columns (TASKS H-74). Such a grant opens them all (spec
+/// 7.6), which a line left out by mistake does too.
+/// </summary>
+internal static class OpenGrant
+{
+    /// <summary>The AppContext switch that refuses such a grant now, as the next major version will.</summary>
+    internal const string Switch = "Jazmin.RequireGrantRowsAndColumns";
+
+    private const string Message = "A grant did not say its rows, or its columns, and so opens all of them. Say AllRows = true and "
+        + "AllColumns = true when that is meant, or list them (Rows, Columns). The next major version of JAZMIN refuses a grant that leaves either out.";
+
+    private static int warned;
+
+    /// <summary>A grant that leaves one out was given: refused when the switch is set, and else warned of, once in a process.</summary>
+    internal static void Seen()
+    {
+        if (AppContext.TryGetSwitch(Switch, out var required) && required)
+            throw new JazminValidationException("A grant does not say its rows, or its columns: say AllRows = true and AllColumns = true to open them all, or list them (Rows, Columns)");
+        if (Interlocked.Exchange(ref warned, 1) == 0) System.Diagnostics.Trace.TraceWarning(Message);
+    }
+
+    /// <summary>For tests: the process as one that has not warned yet.</summary>
+    internal static void Reset() => Volatile.Write(ref warned, 0);
 }
 
 /// <summary>A grant's limit on what its key may send back (spec 7.9.1): each member left null narrows nothing.</summary>

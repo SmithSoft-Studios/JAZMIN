@@ -85,6 +85,9 @@ internal sealed partial class AccessConfig
         {
             n++;
             var limit = grant.EditLost || grant.Edit is null || grant.Edit.IsNone ? null : Changes.CheckLimitShape(grant.Edit, $"grant {n}: edit");
+            if (grant.AllRows && grant.Rows is not null) throw new JazminValidationException("A grant says AllRows and lists Rows: say one of them");
+            if (grant.AllColumns && grant.Columns is not null) throw new JazminValidationException("A grant says AllColumns and lists Columns: say one of them");
+            if ((grant.Rows is null && !grant.AllRows) || (grant.Columns is null && !grant.AllColumns)) OpenGrant.Seen();
             if (grant.Columns is not null)
                 foreach (var c in grant.Columns)
                     if (!groupNames.Contains(c)) throw new JazminValidationException($"Grant: unknown column group '{c}'");

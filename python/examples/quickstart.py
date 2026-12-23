@@ -198,7 +198,7 @@ with tempfile.TemporaryDirectory() as folder:
     access = {"partition_by": "name", "column_groups": {"money": ["paid"]}, "grants": [{"key": thandi, "rows": ["Thandi"], "columns": ["*"]}]}
     # A second key that expires and is an online key: it opens the file only together with its unlock token.
     sipho, token = jazmin.generate_access_key(owner), jazmin.generate_unlock_token()
-    access["grants"].append({"key": sipho, "rows": ["Sipho"], "expires": datetime(2099, 1, 1, tzinfo=timezone.utc), "unlock_token": token})
+    access["grants"].append({"key": sipho, "rows": ["Sipho"], "columns": "*", "expires": datetime(2099, 1, 1, tzinfo=timezone.utc), "unlock_token": token})
     # A stored file for everyone, and one for Thandi's partition only: each key sees the files of its groups.
     files = [{"path": "readme.txt", "content": "Payments"}, {"path": "thandi.txt", "content": "Hers", "groups": ["Thandi"]}]
     jazmin.write(Path(folder) / "shared.jzm", columns[:4], payments, key=owner, access=access, files=files)
@@ -211,7 +211,7 @@ with tempfile.TemporaryDirectory() as folder:
     # Rows that come with their partitions mixed, as they happened: regroup=True stores each partition's rows together,
     # so that a chunk is not ended at nearly every row (each partition's rows in the order given).
     happened = [{"id": i, "name": ["Thandi", "Sipho"][i % 2], "paid": Decimal(i)} for i in range(1, 7)]
-    jazmin.write(Path(folder) / "grouped.jzm", columns[:3], happened, key=owner, access={"partition_by": "name", "grants": [{"key": thandi, "rows": ["Thandi"]}]}, regroup=True)
+    jazmin.write(Path(folder) / "grouped.jzm", columns[:3], happened, key=owner, access={"partition_by": "name", "grants": [{"key": thandi, "rows": ["Thandi"], "columns": "*"}]}, regroup=True)
     with jazmin.open(Path(folder) / "grouped.jzm", key=owner) as grouped:
         print("   regrouped: stored as", [(row["id"], row["name"]) for row in grouped])
     # A stored file behind a lock, and a column masked under the same lock: Thandi's key sees "paid" as "••••50"
@@ -302,15 +302,15 @@ with tempfile.TemporaryDirectory() as folder:
         print("   shared files now: Thandi's key sees", [f["path"] for f in hers.files], "and reads", hers.read_file("notice.txt"))
     # A key can be granted more by an append, or a new key granted some; less only by an update, which makes new secrets.
     lindiwe = jazmin.generate_access_key(owner)
-    jazmin.append(Path(folder) / "shared.jzm", key=owner, grants=[{"key": lindiwe, "rows": "*", "label": "Lindiwe"}])
+    jazmin.append(Path(folder) / "shared.jzm", key=owner, grants=[{"key": lindiwe, "rows": "*", "columns": "*", "label": "Lindiwe"}])
     with jazmin.open(Path(folder) / "shared.jzm", key=lindiwe) as hers:
         print("   shared, granted by an append: Lindiwe's new key reads", len(list(hers)), "rows")
     # An update of a shared file may also change who opens it: here Sipho's key is granted, and Thandi's revoked, which
     # then opens nothing of the new version.
     team = Path(folder) / "team.jzm"
-    jazmin.write(team, [{"name": "id", "type": "int"}], [(1,), (2,)], key=owner, access={"grants": [{"key": thandi}]})
+    jazmin.write(team, [{"name": "id", "type": "int"}], [(1,), (2,)], key=owner, access={"grants": [{"key": thandi, "rows": "*", "columns": "*"}]})
     sipho = jazmin.generate_access_key(owner)
-    jazmin.update(team, key=owner, insert=[(3,)], grants=[{"key": sipho, "label": "Sipho"}], revoke=[thandi])
+    jazmin.update(team, key=owner, insert=[(3,)], grants=[{"key": sipho, "rows": "*", "columns": "*", "label": "Sipho"}], revoke=[thandi])
     with jazmin.open(team, key=sipho) as his:
         print("   shared, updated by its owner: Sipho's new key reads", [row["id"] for row in his])
     try:
@@ -358,7 +358,7 @@ with tempfile.TemporaryDirectory() as folder:
     jazmin.write(ward_claims, [{"name": "claim", "type": "string", "nullable": False},
                                {"name": "ward", "type": "string", "nullable": False}, {"name": "status", "type": "string"}],
                  [("C-1", "W1", "open"), ("C-2", "W2", "open")], key=owner,
-                 access={"partition_by": "ward", "grants": [{"key": thandi, "rows": ["W1"]}]},
+                 access={"partition_by": "ward", "grants": [{"key": thandi, "rows": ["W1"], "columns": "*"}]},
                  package={"edit": {"key": ["claim"], "columns": ["status"]}})
     with jazmin.open(ward_claims, key=thandi) as hers:
         change = jazmin.write_changes(hers, {"update": [{"claim": "C-1", "status": "paid"}]})
@@ -369,8 +369,8 @@ with tempfile.TemporaryDirectory() as folder:
     jazmin.write(limited, [{"name": "claim", "type": "string", "nullable": False}, {"name": "ward", "type": "string", "nullable": False},
                            {"name": "status", "type": "string"}, {"name": "note", "type": "string"}],
                  [("C-1", "W1", "open", None)], key=owner,
-                 access={"partition_by": "ward", "grants": [{"key": thandi, "rows": "*"},
-                                                            {"key": sipho, "rows": "*", "edit": {"columns": ["note"], "add": False}}]},
+                 access={"partition_by": "ward", "grants": [{"key": thandi, "rows": "*", "columns": "*"},
+                                                            {"key": sipho, "rows": "*", "columns": "*", "edit": {"columns": ["note"], "add": False}}]},
                  package={"edit": {"key": ["claim"], "columns": ["status", "note"]}})
     with jazmin.open(limited, key=sipho) as his:
         try:
@@ -431,7 +431,7 @@ with tempfile.TemporaryDirectory() as folder:
     team = Path(folder) / "team.jzm"
     lerato = jazmin.generate_access_key(owner)
     jazmin.write(team, [{"name": "id", "type": "int"}, {"name": "ward", "type": "string"}], [(1, "W1"), (2, "W2")], key=owner,
-                 access={"partition_by": "ward", "grants": [{"key": lerato, "rows": ["W1"], "label": "Lerato"}]})
+                 access={"partition_by": "ward", "grants": [{"key": lerato, "rows": ["W1"], "columns": "*", "label": "Lerato"}]})
     rotated = jazmin.rotate_owner_key(team, owner)
     hers = rotated["access_keys"][0]
     with jazmin.open(team, key=hers["key"]) as reader:
@@ -441,7 +441,7 @@ with tempfile.TemporaryDirectory() as folder:
     online = Path(folder) / "online.jzm"
     sipho = jazmin.generate_access_key(owner)
     jazmin.write(online, [{"name": "id", "type": "int"}], [{"id": 1}, {"id": 2}], key=owner,
-                 access={"grants": [{"key": sipho, "label": "Sipho", "unlock_token": jazmin.generate_unlock_token()}]})
+                 access={"grants": [{"key": sipho, "rows": "*", "columns": "*", "label": "Sipho", "unlock_token": jazmin.generate_unlock_token()}]})
     said = jazmin.inspect(online)
     print("   inspect:", "file", said["file_id"][:8] + "...", "shared" if said["access_controlled"] else "not shared")
     token = jazmin.issue_unlock_token(online, owner, jazmin.access_key_id(sipho))

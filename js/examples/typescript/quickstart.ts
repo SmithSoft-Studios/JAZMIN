@@ -104,8 +104,8 @@ write('timed.jzm', [{ section: 'A', amount: 1 }], {
   key: owner,
   access: {
     grants: [
-      { key: shortTerm, expiresIn: '2h', label: 'user1' },
-      { key: viaService, expiresIn: '14d', mode: 'online', label: 'user2' },
+      { key: shortTerm, rows: '*', columns: '*', expiresIn: '2h', label: 'user1' },
+      { key: viaService, rows: '*', columns: '*', expiresIn: '14d', mode: 'online', label: 'user2' },
     ],
   },
 });
