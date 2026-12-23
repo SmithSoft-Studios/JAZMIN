@@ -63,6 +63,15 @@ using (var reader = JazminReader.Open(bigPath))
 var fromJson = JazminConvert.FromJson("""[{"sku":"A1","qty":3},{"sku":"B2","qty":null}]""");
 Console.WriteLine("5. " + JazminConvert.ToCsv(fromJson).Replace("\r\n", " | "));
 Console.WriteLine("   " + JazminConvert.ToJson(fromJson, new JazminSerializerSettings { NullValueHandling = NullValueHandling.Ignore }));
+// CsvFormat.Write takes another delimiter and line end (here a tab and LF). Every JAZMIN library writes the same text
+// for the same rows: a float as 1e+21 or 0.000001, and JSON text with no escapes but those JSON needs.
+using (var stock = JazminReader.Open(JazminConvert.FromJson("""[{"sku":"A1","mass":1e21,"tags":["Côte","b"]},{"sku":"B2","mass":0.000001,"tags":null}]""")))
+using (var tsv = new StringWriter())
+{
+    CsvFormat.Write(tsv, stock.Columns, stock.Rows(), '\t', "\n");
+    Console.WriteLine("   " + tsv.ToString().Replace("\t", " \\t ").Replace("\n", " \\n "));
+    //    sku \t mass \t tags \n A1 \t 1e+21 \t "[""Côte"",""b""]" \n B2 \t 0.000001 \t  \n
+}
 
 // --- 6. Append small changes cheaply, then compact when you choose (USER-GUIDE 17) -------------------
 var linesPath = Path.Combine(dir, "lines.jzm");

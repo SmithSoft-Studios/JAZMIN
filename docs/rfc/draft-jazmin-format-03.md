@@ -2220,9 +2220,29 @@ Reading, in full:
 
 Writing: a field is quoted when it is empty, when it holds a quote, CR, LF
 or the delimiter, and when it begins or ends with white space (so that a
-program that trims fields reads it whole). A float that is not finite is
-written `NaN`, `Infinity` or `-Infinity`. Records end with CRLF unless the
-caller asks for another line end.
+program that trims fields reads it whole). Records end with CRLF unless the
+caller asks for another line end: LF or CR.
+
+The text of a value, so that the same rows are the same text from every
+writer:
+
+- A `float` has the fewest digits that read back as the same value. It is
+  written plain from 0.000001 up to, and not including, 1e21 (`0.000001`,
+  `100`, `123456789012345680000`), and otherwise as its first digit, a
+  point and the digits after it when there are any, `e`, the sign of the
+  exponent and the exponent (`1e+21`, `1.5e-7`). Zero has no sign. This is
+  how [ECMA262] writes a number (Number::toString). A float that is not
+  finite is written `NaN`, `Infinity` or `-Infinity`.
+- The JSON text of a `json`, `list` or `object` value has no white space.
+  A string in it has the escapes JSON requires and no others: `\"`, `\\`,
+  and for the characters below U+0020 `\b`, `\t`, `\n`, `\f`, `\r` or
+  `\u00` and two lower-case hexadecimal digits. Every other character is
+  written as it is. A float that is an item of a list or a field of an
+  object is written as a float is above, and `null` when it is not finite
+  (10.1).
+- A number inside the value of a `json` column is the one case left open:
+  a writer may keep the text the number was stored with, or write it again
+  from its value.
 
 Vectors for all of this are in `spec/conformance/csv.json`.
 
@@ -2595,6 +2615,7 @@ encoding), `roaring` (Roaring bitmap postings and deletes), `bloom-filter`
 - [RFC8174] Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words.
 - [RFC8259] The JavaScript Object Notation (JSON) Data Interchange Format.
 - [RFC4180] Common Format and MIME Type for CSV Files.
+- [ECMA262] ECMAScript Language Specification, ECMA-262.
 - [RFC1951] DEFLATE Compressed Data Format Specification.
 - [RFC7932] Brotli Compressed Data Format.
 - [RFC8878] Zstandard Compression and the application/zstd Media Type.

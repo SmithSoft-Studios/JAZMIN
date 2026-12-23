@@ -625,6 +625,32 @@
       ],
       "rows": 2,
       "written": "id,ID\r\n2,1\r\n4,\r\n"
+    },
+    {
+      "name": "a float is written with the fewest digits, and with an exponent only from 1e21 up and below 0.000001",
+      "csv": "f\n1e21\n1E-7\n0.000001\n-0\n100000000000000000000\n123456789012345680000\n1.5e-7\n5e-324\n1.7976931348623157e308\n0.1\n100\n1234567.125\n-2.5E-10\n1e15\n0.00001\n4.35\n0.30000000000000004\n-1E+22\n",
+      "columns": [
+        {
+          "name": "f",
+          "type": "float",
+          "nullable": false
+        }
+      ],
+      "rows": 18,
+      "written": "f\r\n1e+21\r\n1e-7\r\n0.000001\r\n0\r\n100000000000000000000\r\n123456789012345680000\r\n1.5e-7\r\n5e-324\r\n1.7976931348623157e+308\r\n0.1\r\n100\r\n1234567.125\r\n-2.5e-10\r\n1000000000000000\r\n0.00001\r\n4.35\r\n0.30000000000000004\r\n-1e+22\r\n"
+    },
+    {
+      "name": "columns given: JSON text is written with the escapes JSON needs and no others",
+      "csv": "j\n\"{\"\"a\"\" : \"\"Zo\\u00eb <b>&'+ \\u540d\\u524d \\/\"\"}\"\n\"[\"\"\\ud83d\\ude00\"\", \"\"tab\\there\"\", \"\"\\u001F\\u0001\"\", \"\"q\\\"\"q\"\", \"\"back\\\\slash\"\"]\"\n\"\"\"C\\u00f4te\"\"\"\n\"{\"\"n\"\":[1,2.5,-1,1e+21,true,null]}\"\n",
+      "columns": [
+        {
+          "name": "j",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "rows": 4,
+      "written": "j\r\n\"{\"\"a\"\":\"\"Zoë <b>&'+ 名前 /\"\"}\"\r\n\"[\"\"😀\"\",\"\"tab\\there\"\",\"\"\\u001f\\u0001\"\",\"\"q\\\"\"q\"\",\"\"back\\\\slash\"\"]\"\r\n\"\"\"Côte\"\"\"\r\n\"{\"\"n\"\":[1,2.5,-1,1e+21,true,null]}\"\r\n"
     }
   ],
   "writes": [
