@@ -115,9 +115,15 @@ inference, or with the columns given; an entry gives the columns, the number of 
 spec's (a row with two elements for one column, a value that is not of its column's type, text outside the values):
 every library gives it word for word. `refused` marks text that is not well-formed XML, which every library
 refuses in the words of its own parser. The values are those of the CSV vectors: for each type, one entry with every
-form it is read from and one for each text that is refused. The JavaScript library writes the file
-(`node js/scripts/make-xml-vectors.mjs`) and its tests fail when it no longer answers so; the .NET library
-(`XmlVectorTests`) runs it, each text as text and as a file. The Rust core does not read XML.
+form it is read from and one for each text that is refused. `writes`: tables of string columns (`columns`, their
+names) with their rows (`rows`: a text for each column, `null` for none), and `xml`, the XML written for the
+table in the form of "The XML of a shape" below. That form takes the text as an XML reader gives it, so these
+entries hold a writer to writing a carriage return as a character reference, and in the name of a `field` a tab
+and a line feed too. An implementation writes the table, compares, and reads its own XML again to the same rows.
+The JavaScript library writes the file (`node js/scripts/make-xml-vectors.mjs`) and its tests fail when it no
+longer answers so; they hold the browser library to the same XML. The .NET library (`XmlVectorTests`) runs it,
+each text as text and as a file. The Rust core does not read XML, and writes it for an export shape only: the case
+`files/shape-xml/line-ends-and-tabs` holds it, and every other library, to the same rule.
 
 **The check of an export shape.** [shape-check.json](shape-check.json) is apart from the cases: it needs no file.
 It gives two tables' columns and 72 export shapes (spec 10.4) as JSON text, each read from the table named in
@@ -168,9 +174,13 @@ implementation wrote, brought to one form:
 - an empty element is a start tag and an end tag: `<a/>` and `<a />` become `<a></a>`;
 - a start tag is `<name>`, or with attributes `<name attr="value">`, one space before each attribute, the
   attributes in the order written, their values in double quotes;
-- in text and in attribute values every character reference is resolved (`&quot;`, `&apos;`, `&#xA;`, `&#10;`)
-  and then `&`, `<`, `>` and `"` are written `&amp;`, `&lt;`, `&gt;` and `&quot;`, and every other character as
-  it is.
+- text is taken as an XML reader gives it (XML 1.0, sections 2.11 and 3.3.3): a line end as written, CR LF or
+  a CR alone, is a line feed; in an attribute's value a tab, a line feed and a carriage return as written are
+  each a space, and CR LF is one space. So a writer that writes a carriage return as it is does not give the
+  `xml` of a case whose value has one: it has to write a character reference (`&#xD;`, spec 10.3);
+- then in text and in attribute values every character reference is resolved (`&quot;`, `&apos;`, `&#xA;`,
+  `&#10;`) and `&`, `<`, `>` and `"` are written `&amp;`, `&lt;`, `&gt;` and `&quot;`, and every other
+  character as it is.
 
 Nothing is written between the pieces. Numbers inside the text are compared as written, as in JSON. A column
 that is a list or an object is its JSON text; the cases use none with text beyond ASCII, where implementations

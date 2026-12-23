@@ -7,6 +7,37 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **XML out: a carriage return in a value comes back** (TASKS H-88; every library). An XML reader gives a carriage
+  return that stands in a document as a line feed, and CR LF as one line feed. So a value with a carriage return
+  did not come back from an XML export:
+  - **.NET wrote every line end of a value as the line end of the computer:** `a\r\nb` as `a\nb` on Linux, and
+    `a\nb` as `a\r\nb` on Windows. Read again by the library itself, `one\r\ntwo\rthree` was `one\ntwo\nthree`.
+  - **JavaScript, the browser library and the Rust core (Python, C, Java) wrote the carriage return as it was.**
+    The JavaScript reader kept it, so the fault did not show there; the .NET reader and every other XML reader
+    gave a line feed.
+  - **Now every writer writes a carriage return as `&#xD;`,** which a reader gives as it is: in a table's XML
+    (`toXML`, `ToXml`) and in an export shape's (`toXML` with a shape, `JazminShape.ToXml`, `to_xml`). A line
+    feed and a tab in a value are written as they are. In the name of a `field` a tab and a line feed are written
+    `&#x9;` and `&#xA;`, because a reader gives them as spaces there.
+  - **The JavaScript reader reads line ends as XML does:** CR LF and a CR alone, as written in a value or in a
+    CDATA section, are a line feed, and `&#xD;` is a carriage return. In the name of a `field` a tab and a line
+    end as written are each a space. So one file gives one value in both libraries.
+  - The spec (10.3) says how a line end is written and read. A new case in `files/shape-xml` holds every library
+    to it, and the form the suite compares XML in now takes the text as an XML reader gives it, so a carriage
+    return written as it stands no longer passes. `spec/conformance/xml.json` has 8 tables that are written (the
+    JavaScript, browser and .NET libraries write the same XML for each, and read the same rows from it) and 5
+    more texts that are read (188).
+  - **Compatibility:** no change to any file. XML that these libraries write is read by every release. XML with a
+    carriage return in a value that the JavaScript library wrote up to 1.8.10 is read with a line feed there from
+    now on, as .NET and every other XML reader always read it. CSV and JSON always kept a carriage return.
+  - **Speed and memory,** a table of 300,000 rows and seven columns (59 MB of XML), each figure the median of 9
+    runs, before and after by turns. JavaScript writes it faster, as a value with nothing to escape is no longer
+    copied four times: a table 670 → 447 ms (most memory 224 → 154 MB), a shape 633 → 437 ms (223 → 157 MB); with
+    CR LF twice in a value of every row, 617 → 491 ms and 633 → 507 ms. JavaScript reads it as fast as before (15
+    runs: 2680 → 2633 ms; with CR LF in every row 2719 → 2785 ms, each well inside the spread of the runs). .NET
+    `ToXml`: 806 → 751 ms, 367 MB before and after. The Rust core through Python's `to_xml`: 343 → 339 ms, 152 →
+    153 MB; its escape now copies runs of text and no longer one character at a time, because with the two new
+    cases added to the old loop it took 382 ms where `main` took 362.
 - **XML in: one value for a column in a row, a value of its column's type, and no row left out** (TASKS H-80;
   JavaScript and .NET, the two libraries that read XML). The spec said of an XML import only that it "infers types
   as for CSV" (10.3). Of 169 XML texts, each read as text and as a file, the two libraries gave the same answer
@@ -32,8 +63,8 @@ numbers: their releases are under "Python package" and "Java library" headings.
     file.
   - 183 vectors in a new `spec/conformance/xml.json` hold the two libraries to it; the values are those of the CSV
     vectors. Left for its own task (H-87): text that is not well-formed XML and that the JavaScript library still
-    reads, 29 kinds of the 169 (an end tag of another name, `&` alone, a control character), and line ends in a
-    value.
+    reads, 29 kinds of the 169 (an end tag of another name, `&` alone, a control character). Line ends in a
+    value: H-88, above.
   - **Compatibility:** no change to any file. XML that was imported before with two elements for a column in a
     row, or with a value that is not of its column's type, is refused now; before, the row was written with another
     value in it. .NET code that catches `XmlException` from `FromXml` or `FromXmlFile` must catch

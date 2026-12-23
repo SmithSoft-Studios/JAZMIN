@@ -8,7 +8,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { JazminValidationError, fromXML, importXMLFile, open, toCSV } from '../src/index.js';
+import assert from 'node:assert/strict';
+import { JazminValidationError, fromXML, importXMLFile, open, toCSV, toXML, write } from '../src/index.js';
+import { comparableXml } from '../test/conformance-helpers.js';
 import { REFUSED, TAKEN } from './value-texts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -62,6 +64,15 @@ const READS = [
   ['CDATA is text as it stands, and joins the text around it', one('<a><![CDATA[a<b&amp;c]]></a><b>x<![CDATA[<]]>y</b><c><![CDATA[  ]]></c><d><![CDATA[]]></d>')],
   ['comments and processing instructions are passed over', '<!-- c --><jazmin><!-- c --><row><a>x<!--c-->y</a><?pi y?><b>x<?pi y?>z</b></row><!-- c --><?pi y?><row><a>p</a></row></jazmin><!-- c -->'],
   ['text of other scripts and beyond the BMP', one('<name>na\u00efve caf\u00e9 \u2014 \u2615</name><field name="\u540d\u524d">\u{1F44B}\u{1F3FD}</field>')],
+  // Line ends, as XML 1.0 reads them (its section 2.11): CR LF and CR in the text are a line feed, in a value and in
+  // CDATA. A carriage return that is meant is written as a character reference, which is kept: a writer writes &#xD;.
+  ['CR LF and CR in the text are read as a line feed', one('<a>x\r\ny\rz\n\r\r\n</a><b><![CDATA[x\r\ny\rz]]></b><c>\r</c><d>\r\n</d>')],
+  ['a carriage return written as a character reference is kept', one('<a>x&#xD;\ny&#13;z&#xd;&#xA;</a><b>&#13;</b><c>&#xD;\r\n</c>')],
+  ['line ends between elements are white space', '<jazmin>\r\n  <row>\r\n    <a>1</a>\r    <b>2</b>\r\n  </row>\r</jazmin>\r\n'],
+  // In an attribute's value a tab, a line feed and a carriage return in the text are each a space (section 3.3.3), and
+  // CR LF is one; written as character references they are kept.
+  ['a tab and a line end in the name of a field are each a space', one('<field name="a\tb\nc\rd\r\ne">1</field>')],
+  ['a tab and a line end in the name of a field, written as character references, are kept', one('<field name="a&#x9;b&#xA;c&#xD;d&#13;&#10;e">1</field>')],
   // What is not the shape.
   ['text between rows', doc('<row><a>1</a></row>text<row><a>2</a></row>')],
   ['text before the first row', doc('text<row><a>1</a></row>')],
@@ -120,6 +131,39 @@ for (const [type, texts] of Object.entries(REFUSED)) {
   for (const text of texts) READS.push([`columns given: ${type}: ${shown(text)} is refused`, rows([TAKEN[type][0], text]), { columns: column(type) }]);
 }
 
+// What is written: a table of string columns (the names) and its rows, a value for each column, null for none. The
+// XML an implementation writes for it is compared in the form the suite compares XML in (README, "The XML of a
+// shape"), which takes the text as an XML reader gives it: so a carriage return has to be written as a character
+// reference, and in the name of a field a tab and a line feed too. Read again, the XML gives the same rows.
+const WRITES = [
+  ['the characters XML escapes', ['a'], [['a & b < c > d "e" \'f\''], ['&amp; &#65; ]]> <![CDATA[x]]>']]],
+  ['a null is left out, and a text of no characters is an empty element', ['a', 'b'], [['x', null], [null, ''], [null, null], ['', '']]],
+  ['a carriage return is written as a character reference', ['a', 'b'], [['one\r\ntwo\rthree', '\r'], ['\r\n', 'end\r'], ['\r\r\n\n\r', '\rstart']]],
+  ['a tab and a line feed are written as they are', ['a', 'b'], [['one\ntwo\tthree', '\n'], ['\t', ' \n\t ']]],
+  ['spaces at the ends of a value are kept', ['a'], [['  x  '], [' '], ['\tx\n']]],
+  ['text beyond ASCII', ['a'], [['na\u00efve \u4e2d\u6587 \ud83d\udc4b \u00a0\u0085\u2028\ufffd']]],
+  ['a column whose name is not an XML name is a field with the name', ['first name', 'xmlId', '1st', 'a&b<c>"d\'e', '\u00e9', 'dotted.name-1_x'],
+    [['1', '2', '3', '4', '5', '6']]],
+  ['a tab and a line end in the name of a field are character references', ['a\tb\nc\rd\r\ne', '\r', ' x '], [['1', '2', '3']]],
+];
+
+const sameRows = (reader, names, rows, how) => assert.deepEqual([...reader.rows()].map((row) => names.map((n) => row[n] ?? null)), rows, how);
+
+function written([name, names, rows]) {
+  const columns = names.map((n) => ({ name: n, type: 'string', nullable: true }));
+  const xml = toXML(open(write(null, rows.map((row) => Object.fromEntries(names.map((n, i) => [n, row[i]]))), { columns })));
+  // Read again it is the same rows: as text, and as a file with the columns given.
+  sameRows(open(fromXML(xml, null, { inferTypes: false })), names, rows, `${name}: read again as text`);
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-xml-'));
+  try {
+    fs.writeFileSync(path.join(folder, 'in.xml'), xml);
+    sameRows(open(importXMLFile(path.join(folder, 'in.xml'), null, { columns })), names, rows, `${name}: read again as a file`);
+  } finally {
+    fs.rmSync(folder, { recursive: true });
+  }
+  return { name, columns: names, rows, xml: comparableXml(xml) };
+}
+
 function read([name, xml, { wellFormed = true, ...options } = {}]) {
   const entry = { name, xml, ...options };
   try {
@@ -147,8 +191,11 @@ function read([name, xml, { wellFormed = true, ...options } = {}]) {
 }
 
 const vectors = {
-  about: 'XML (spec 10.3). reads: each entry is XML text (xml), read with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as); or error (the text is refused: the message, which every library gives word for word); or refused (the text is not well-formed XML: every library refuses it, each in the words of its own parser).',
+  about: 'XML (spec 10.3). reads: each entry is XML text (xml), read with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as); or error (the text is refused: the message, which every library gives word for word); or refused (the text is not well-formed XML: every library refuses it, each in the words of its own parser). '
+    + 'writes: each entry is a table of string columns (columns: their names) and its rows (rows: a text for each column, null for none), and xml is the XML written for it, in the form the suite compares XML in (README, "The XML of a shape"). '
+    + 'Read again, the XML an implementation wrote gives the same rows.',
   reads: READS.map(read),
+  writes: WRITES.map(written),
 };
 const text = `${JSON.stringify(vectors, null, 2)}\n`;
 if (process.argv.includes('--check')) {
@@ -156,8 +203,8 @@ if (process.argv.includes('--check')) {
     console.error('spec/conformance/xml.json is not what this library answers: run node scripts/make-xml-vectors.mjs');
     process.exit(1);
   }
-  console.log(`xml.json: ${vectors.reads.length} texts read, as recorded`);
+  console.log(`xml.json: ${vectors.reads.length} texts read, ${vectors.writes.length} tables written, as recorded`);
 } else {
   fs.writeFileSync(target, text);
-  console.log(`wrote ${target}: ${vectors.reads.length} texts read`);
+  console.log(`wrote ${target}: ${vectors.reads.length} texts read, ${vectors.writes.length} tables written`);
 }

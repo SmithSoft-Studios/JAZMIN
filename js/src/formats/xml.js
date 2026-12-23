@@ -11,15 +11,23 @@ import { inferTextColumns, textAs, valueToText } from './text.js';
 const XML_NAME = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 const INVALID_XML_CHARS = /[\x00-\x08\x0B\x0C\x0E-\x1F￾￿]/;
 
+const ESCAPED = /[&<>"\r]/;
+
+// A carriage return is written as a character reference: XML reads one that stands in the text as a line feed (XML
+// 1.0, 2.11), so it would not come back. In an attribute's value a tab and a line feed are read as spaces (3.3.3), so
+// they are written so too. These are the forms the .NET XML writer gives.
 function escape(text) {
   if (INVALID_XML_CHARS.test(text)) throw new JazminValidationError('Value contains characters that XML 1.0 cannot represent');
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  if (!ESCAPED.test(text)) return text; // most values
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\r/g, '&#xD;');
 }
+
+const escapeAttribute = (text) => escape(text).replace(/\t/g, '&#x9;').replace(/\n/g, '&#xA;');
 
 function elementFor(name) {
   return XML_NAME.test(name) && !/^xml/i.test(name)
     ? { open: `<${name}>`, close: `</${name}>` }
-    : { open: `<field name="${escape(name)}">`, close: '</field>' };
+    : { open: `<field name="${escapeAttribute(name)}">`, close: '</field>' };
 }
 
 export function* xmlPieces(columns, rows, { root = 'jazmin', row: rowName = 'row' } = {}) {
@@ -47,6 +55,11 @@ function unescape(text) {
 }
 
 const NAME_ATTR = /\bname\s*=\s*(?:"([^"]*)"|'([^']*)')/;
+// A line end as XML reads it (XML 1.0, 2.11): CR LF and CR in the text are a line feed, in character data and in CDATA.
+// One written as a character reference (&#xD;) is not text here, and is kept.
+const lineEnds = (text) => (text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text);
+// In an attribute's value a tab and a line end in the text are each a space, and CR LF is one (3.3.3).
+const attributeValue = (text) => unescape(/[\t\n\r]/.test(text) ? text.replace(/\r\n|[\t\n\r]/g, ' ') : text);
 const TAG = /^<(\/?)([A-Za-z_][\w.:-]*)((?:\s+[\w.:-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>$/;
 const LT = 60;
 const GT = 62;
@@ -197,7 +210,7 @@ export class XmlRowParser {
   }
 
   #text(text, cdata) {
-    if (this.#depth === 3) this.#fieldText += cdata ? text : unescape(text);
+    if (this.#depth === 3) this.#fieldText += cdata ? lineEnds(text) : unescape(lineEnds(text));
     // Outside a field there is only white space, which is not given here; CDATA is text whatever is in it.
     else throw new JazminValidationError('Unexpected text in XML');
   }
@@ -213,7 +226,7 @@ export class XmlRowParser {
       if (this.#depth === 2) this.#record = new Map();
       if (this.#depth === 3) {
         const m = tag === 'field' ? NAME_ATTR.exec(attrs) : null;
-        this.#fieldName = m ? unescape(m[1] ?? m[2]) : tag;
+        this.#fieldName = m ? attributeValue(m[1] ?? m[2]) : tag;
         this.#fieldText = '';
       }
       if (this.#depth > 3) throw new JazminValidationError('XML is nested deeper than root > row > field');

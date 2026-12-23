@@ -98,20 +98,44 @@ pub(crate) fn json_text(out: &mut String, value: &Json) {
     }
 }
 
-/// Adds text to XML character data or to an attribute's value, with `&`, `<`, `>` and `"` escaped. `false` when
-/// the text has a character XML 1.0 cannot hold (spec 10.3): what was added is then of no use.
+/// Adds text to XML character data, with `&`, `<`, `>` and `"` escaped, and a carriage return as a character
+/// reference: XML reads one that stands in the text as a line feed (XML 1.0, 2.11), so it would not come back.
+/// `false` when the text has a character XML 1.0 cannot hold (spec 10.3): what was added is then of no use.
 pub(crate) fn xml_escape(out: &mut String, text: &str) -> bool {
-    for c in text.chars() {
-        let code = c as u32;
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ if (code < 0x20 && !matches!(code, 0x9 | 0xA | 0xD)) || code == 0xFFFE || code == 0xFFFF => return false,
-            _ => out.push(c),
-        }
+    xml_text(out, text, false)
+}
+
+/// The same for the value of an attribute, where XML reads a tab and a line feed as spaces (3.3.3): they are
+/// character references too.
+pub(crate) fn xml_attribute(out: &mut String, text: &str) -> bool {
+    xml_text(out, text, true)
+}
+
+/// The text is looked at a byte at a time and added in runs, from one character that is written another way to the
+/// next: most text has none. Every byte looked for is one that no other character's UTF-8 has in that place.
+fn xml_text(out: &mut String, text: &str, attribute: bool) -> bool {
+    let bytes = text.as_bytes();
+    let mut from = 0;
+    for (at, &byte) in bytes.iter().enumerate() {
+        let written = match byte {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\r' => "&#xD;",
+            b'\t' if attribute => "&#x9;",
+            b'\n' if attribute => "&#xA;",
+            b'\t' | b'\n' => continue,
+            0..0x20 => return false,
+            // U+FFFE and U+FFFF, the two other characters XML 1.0 has not: EF BF BE and EF BF BF.
+            0xEF if matches!(bytes.get(at + 1..at + 3), Some([0xBF, 0xBE | 0xBF])) => return false,
+            _ => continue,
+        };
+        out.push_str(&text[from..at]);
+        out.push_str(written);
+        from = at + 1;
     }
+    out.push_str(&text[from..]);
     true
 }
 
@@ -262,13 +286,50 @@ mod tests {
             xml_escape(&mut out, text).then_some(out)
         };
         assert_eq!(escape("a & b < c > d \"e\" 'f'").as_deref(), Some("a &amp; b &lt; c &gt; d &quot;e&quot; 'f'"));
+        // A carriage return is a character reference: as it stands, XML reads it as a line feed.
         assert_eq!(
-            escape("tab\tline\nreturn\r \u{E9} \u{1F44B} \u{FFFD}").as_deref(),
-            Some("tab\tline\nreturn\r \u{E9} \u{1F44B} \u{FFFD}")
+            escape("tab\tline\nreturn\r \r\n \u{E9} \u{1F44B} \u{FFFD}").as_deref(),
+            Some("tab\tline\nreturn&#xD; &#xD;\n \u{E9} \u{1F44B} \u{FFFD}")
         );
+        // In an attribute's value a tab and a line feed are too: there XML reads each as a space.
+        let mut name = String::new();
+        assert!(xml_attribute(&mut name, "a\tb\nc\rd\r\ne \"<&>"));
+        assert_eq!(name, "a&#x9;b&#xA;c&#xD;d&#xD;&#xA;e &quot;&lt;&amp;&gt;");
+        assert!(!xml_attribute(&mut name, "\u{1}"));
         for bad in ["\u{0}", "a\u{8}", "\u{B}", "\u{C}", "\u{E}", "\u{1F}b", "\u{FFFE}", "\u{FFFF}"] {
             assert_eq!(escape(bad), None, "{bad:?}");
         }
+    }
+
+    /// Every character there is, at the start, after a character of two bytes and at the end, in text and in an
+    /// attribute's value: what is written is what the rule gives for it, one character at a time.
+    #[test]
+    fn every_character_is_escaped_for_xml_by_the_rule() {
+        let by_rule = |c: char, attribute: bool| -> Option<String> {
+            let code = c as u32;
+            Some(match c {
+                '&' => "&amp;".to_owned(),
+                '<' => "&lt;".to_owned(),
+                '>' => "&gt;".to_owned(),
+                '"' => "&quot;".to_owned(),
+                '\r' => "&#xD;".to_owned(),
+                '\t' if attribute => "&#x9;".to_owned(),
+                '\n' if attribute => "&#xA;".to_owned(),
+                _ if (code < 0x20 && !matches!(code, 0x9 | 0xA)) || code == 0xFFFE || code == 0xFFFF => return None,
+                _ => c.to_string(),
+            })
+        };
+        let mut checked = 0;
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            for attribute in [false, true] {
+                let expected = by_rule(c, attribute).map(|written| format!("{written}\u{E9}{written}x{written}"));
+                let mut out = String::new();
+                let fits = xml_text(&mut out, &format!("{c}\u{E9}{c}x{c}"), attribute);
+                assert_eq!(fits.then_some(out), expected, "U+{:04X}", c as u32);
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 2 * (0x110000 - 0x800));
     }
 
     #[test]

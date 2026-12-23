@@ -8,6 +8,10 @@ import { test } from 'node:test';
 import { JazminValidationError, fromXML, importXMLFile, open, readXmlRows, toCSV, toXML, write } from '../src/index.js';
 import { XmlRowParser, parseXml, xmlObject, xmlRecord } from '../src/formats/xml.js';
 import { inferTextColumns } from '../src/formats/text.js';
+import { comparableXml } from './conformance-helpers.js';
+import '../browser/jazmin-browser.js';
+
+const { JazminBrowser } = globalThis;
 
 /** Positional text rows as objects of `columns`, each value read as its column's type (spec 10.3). */
 const toObjects = (columns, rows) => rows.map((row, n) => xmlObject(columns, row, n));
@@ -40,7 +44,8 @@ function referenceParse(text, inferTypes = true) {
     const [, cdata, closing, tag, attrs, selfClosing, chars, stray] = match;
     if (stray) throw new Error('Malformed XML');
     if (cdata !== undefined || chars !== undefined) {
-      if (depth === 3) fieldText += cdata ?? referenceUnescape(chars);
+      // Since 1.8.11: a line end as written is a line feed, as XML reads it; one written as a reference is kept.
+      if (depth === 3) fieldText += cdata !== undefined ? cdata.replace(/\r\n?/g, '\n') : referenceUnescape(chars.replace(/\r\n?/g, '\n'));
       else if (cdata !== undefined || /[^ \t\r\n]/.test(chars)) throw new Error('Unexpected text in XML'); // since 1.8.11: CDATA too
       continue;
     }
@@ -51,7 +56,8 @@ function referenceParse(text, inferTypes = true) {
       if (depth === 2) record = new Map();
       if (depth === 3) {
         const m = tag === 'field' ? NAME_ATTR.exec(attrs) : null;
-        fieldName = m ? referenceUnescape(m[1] ?? m[2]) : tag;
+        // Since 1.8.11: in an attribute's value a tab and a line end as written are each a space.
+        fieldName = m ? referenceUnescape((m[1] ?? m[2]).replace(/\r\n|[\t\r\n]/g, ' ')) : tag;
         fieldText = '';
       }
       if (depth > 3) throw new Error('XML is nested deeper than root > row > field');
@@ -84,7 +90,9 @@ function random(seed) {
 
 const FRAGMENTS = ['<a>', '</a>', '<b>', '</b>', '<a/>', '<field name="x y">', '</field>', "<field name='q&amp;r'>", 'text', ' ', '\n', '42',
   '2.5', 'true', '&amp;', '&lt;', '&#233;', '&#x1F600;', '&bogus;', 'é', '日本', '<![CDATA[x<y]]>', '<!-- c > d -->', '<?pi x?>',
-  '<!DOCTYPE j>', '<', '>', '"', "'", '<row>', '</row>', '<row/>', '<c d="e>f">', '</c>'];
+  '<!DOCTYPE j>', '<', '>', '"', "'", '<row>', '</row>', '<row/>', '<c d="e>f">', '</c>', '<field name="x\r\ny\tz\rw&#13;&#10;">', '\r', '\r\n'];
+// What a value is made of: text, references, CDATA, and line ends in every form.
+const VALUES = [...FRAGMENTS.slice(8, 22), '\r', '\r\n', 'p\rq', '&#13;', '&#xD;&#xA;', '<![CDATA[p\r\nq\r]]>'];
 
 /** Random XML: mostly a document of the canonical shape, with fragments (some invalid) mixed in. */
 function randomXml(rnd) {
@@ -96,7 +104,7 @@ function randomXml(rnd) {
     const names = ['a', 'b', 'c'];
     for (let f = Math.floor(rnd() * 4); f > 0; f--) {
       const name = rnd() < 0.05 ? pick(['a', 'b', 'c']) : names.splice(Math.floor(rnd() * names.length), 1)[0];
-      xml += rnd() < 0.15 ? `<${name}/>` : `<${name}>${pick(FRAGMENTS.slice(8, 22))}${rnd() < 0.3 ? pick(FRAGMENTS.slice(8, 22)) : ''}</${name}>`;
+      xml += rnd() < 0.15 ? `<${name}/>` : `<${name}>${pick(VALUES)}${rnd() < 0.3 ? pick(VALUES) : ''}${rnd() < 0.1 ? pick(VALUES) : ''}</${name}>`;
     }
     if (rnd() < 0.2) xml += pick(FRAGMENTS);
     xml += '</row>';
@@ -294,6 +302,69 @@ test('text outside a value is refused, CDATA too; a byte order mark is passed ov
   for (const blockSize of [1, 2, 3, 4, 1 << 20]) assert.equal([...readXmlRows(xmlFile(marked), { blockSize })].length, 1, `block ${blockSize}`);
   assert.deepEqual([...readXmlRows(xmlFile(''), { blockSize: 1 })], []);
   assert.deepEqual([...readXmlRows(xmlFile('\uFEFF'), { blockSize: 1 })], []);
+});
+
+test('a line end is read as XML reads it, however the bytes are cut; one written as a character reference is kept', () => {
+  // CR LF and CR as written are a line feed, in text and in CDATA (XML 1.0, 2.11). A CR at the end of text and a LF
+  // at the start of the CDATA after it are two line ends: they are not next to each other in the document.
+  const text = '<jazmin>\r\n<row>\r<a>x\r\ny\rz\n\r\r\n</a><b><![CDATA[x\r\ny\rz]]></b><c>p\r<![CDATA[\nq]]>\r</c><d>&#13;\n&#xD;&#xA;\r&#10;</d>'
+    + '<field name="one\r\ntwo\tthree\rfour\nfive">1</field><field name=\'kept&#13;&#10;&#9;\'>2</field></row>\r\n</jazmin>\r\n';
+  const expected = { a: 'x\ny\nz\n\n\n', b: 'x\ny\nz', c: 'p\n\nq\n', d: '\r\n\r\n\n\n', 'one two three four five': '1', 'kept\r\n\t': '2' };
+  assert.deepEqual([...open(fromXML(text, null, { inferTypes: false })).rows()], [expected]);
+  assert.deepEqual(referenceParse(text, false).rows, [expected]);
+  const file = xmlFile(text);
+  for (const blockSize of [1, 2, 3, 5, 7, 1 << 20]) {
+    const names = [];
+    const rows = [...readXmlRows(file, { blockSize, names })].map((row) => xmlRecord(row, names.length));
+    assert.deepEqual(rows.map((row) => Object.fromEntries(names.map((n, i) => [n, row[i]]))), [expected], `block ${blockSize}`);
+  }
+  assert.deepEqual([...open(importXMLFile(file, null, { columns: Object.keys(expected).map((name) => ({ name, type: 'string' })) })).rows()], [expected]);
+});
+
+test('an export writes a carriage return as a character reference, and in the name of a field a tab and a line feed too', async () => {
+  const columns = [{ name: 'text', type: 'string' }, { name: 'a\tb\nc\rd', type: 'string', nullable: true }];
+  const rows = [{ text: 'one\r\ntwo\rthree\nfour\tfive', 'a\tb\nc\rd': '\r' }, { text: 'no line end & <none>', 'a\tb\nc\rd': null }];
+  const bytes = write(null, rows, { columns });
+  const field = '<field name="a&#x9;b&#xA;c&#xD;d">';
+  // The table: what any XML reader gives for this text is the values, carriage returns and all.
+  const table = toXML(open(bytes));
+  assert.equal(table, '<?xml version="1.0" encoding="UTF-8"?>\n<jazmin>\n'
+    + `  <row><text>one&#xD;\ntwo&#xD;three\nfour\tfive</text>${field}&#xD;</field></row>\n`
+    + '  <row><text>no line end &amp; &lt;none&gt;</text></row>\n</jazmin>\n');
+  assert.equal(table.includes('\r'), false);
+  assert.deepEqual([...open(fromXML(table, null, { inferTypes: false })).rows()], rows);
+  assert.deepEqual([...open(importXMLFile(xmlFile(table), null, { columns })).rows()], rows);
+  // An export shape: the same forms, in a value, in a literal and in a name.
+  const shape = { rows: { $rows: { text: 'text', 'a\tb\nc\rd': 'a\tb\nc\rd' } }, note: { $value: 'x\ry' }, '\r': { $value: 1 } };
+  const shaped = toXML(open(bytes), { shape });
+  assert.equal(shaped.includes('\r'), false);
+  assert.equal(comparableXml(shaped), '<export><rows><item><text>one\r\ntwo\rthree\nfour\tfive</text><field name="a\tb\nc\rd">\r</field></item>'
+    + '<item><text>no line end &amp; &lt;none&gt;</text></item></rows><note>x\ry</note><field name="\r">1</field></export>');
+  for (const written of ['<text>one&#xD;\ntwo&#xD;three\nfour\tfive</text>', `${field}&#xD;</field>`, '<note>x&#xD;y</note>', '<field name="&#xD;">1</field>']) {
+    assert.ok(shaped.includes(written), `${written} in ${JSON.stringify(shaped)}`);
+  }
+  // The browser library writes the same text, of the table and of the shape.
+  const browser = await JazminBrowser.open(bytes);
+  assert.equal(await JazminBrowser.toXML(browser), table);
+  assert.equal(await JazminBrowser.toXML(browser, { shape }), shaped);
+});
+
+test('every table of the XML vectors is written as recorded by the browser library too, and read again in blocks of any size', async () => {
+  const vectors = JSON.parse(fs.readFileSync(new URL('../../spec/conformance/xml.json', import.meta.url), 'utf8'));
+  for (const entry of vectors.writes) {
+    const columns = entry.columns.map((name) => ({ name, type: 'string', nullable: true }));
+    const bytes = write(null, entry.rows.map((row) => Object.fromEntries(entry.columns.map((n, i) => [n, row[i]]))), { columns });
+    const xml = toXML(open(bytes));
+    assert.equal(comparableXml(xml), entry.xml, entry.name);
+    assert.equal(await JazminBrowser.toXML(await JazminBrowser.open(bytes)), xml, `${entry.name}: the browser library`);
+    const file = xmlFile(xml);
+    for (const blockSize of [1, 2, 3, 7, 1 << 20]) {
+      const names = [];
+      const read = [...readXmlRows(file, { blockSize, names })].map((row) => xmlRecord(row, names.length));
+      assert.deepEqual(read.map((row) => entry.columns.map((n) => row[names.indexOf(n)] ?? null)), entry.rows, `${entry.name}, block ${blockSize}`);
+    }
+  }
+  assert.ok(vectors.writes.length >= 8, `${vectors.writes.length} tables were written`);
 });
 
 test('every XML vector that works its columns out gives the same answer as text and as a file', () => {

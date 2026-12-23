@@ -414,8 +414,12 @@ public sealed class ConformanceTests
     /// </summary>
     internal static string ComparableXml(string text)
     {
-        static string Encode(string s)
+        // The text as an XML reader gives it (XML 1.0, 2.11 and 3.3.3): a line end as written is a line feed, and in
+        // an attribute's value a tab and a line end as written are each a space. A character reference is not text
+        // as written: a carriage return that is to come back is written as one.
+        static string Encode(string s, bool attribute = false)
         {
+            s = attribute ? Regex.Replace(s, "\r\n|[\t\r\n]", " ") : s.Replace("\r\n", "\n").Replace('\r', '\n');
             var decoded = Regex.Replace(s, "&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);", m =>
             {
                 var e = m.Groups[1].Value;
@@ -445,7 +449,7 @@ public sealed class ConformanceTests
                 var name = Regex.Match(inner, "^[^ \\t\\r\\n]+").Value;
                 result.Append('<').Append(name);
                 foreach (Match attribute in Regex.Matches(inner, "[ \\t\\r\\n]([^ \\t\\r\\n=]+)[ \\t\\r\\n]*=[ \\t\\r\\n]*\"([^\"]*)\""))
-                    result.Append(' ').Append(attribute.Groups[1].Value).Append("=\"").Append(Encode(attribute.Groups[2].Value)).Append('"');
+                    result.Append(' ').Append(attribute.Groups[1].Value).Append("=\"").Append(Encode(attribute.Groups[2].Value, attribute: true)).Append('"');
                 result.Append('>');
                 if (empty) result.Append("</").Append(name).Append('>');
             }

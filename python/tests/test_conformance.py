@@ -138,7 +138,11 @@ def comparable_xml(text):
             return named[entity]
         return chr(int(entity[2:], 16) if entity[1] == "x" else int(entity[1:]))
 
-    def encode(part):
+    def encode(part, attribute=False):
+        # The text as an XML reader gives it (XML 1.0, 2.11 and 3.3.3): a line end as written is a line feed, and in
+        # an attribute's value a tab and a line end as written are each a space. A character reference is not text
+        # as written: a carriage return that is to come back is written as one.
+        part = re.sub(r"\r\n|[\t\r\n]", " ", part) if attribute else part.replace("\r\n", "\n").replace("\r", "\n")
         part = re.sub(r"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);", decode, part)
         return part.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
@@ -155,7 +159,7 @@ def comparable_xml(text):
             empty = token.endswith("/>")
             inner = token[1 : -2 if empty else -1]
             name = re.match(r"[^ \t\r\n]+", inner).group(0)
-            attributes = "".join(f' {n}="{encode(v)}"' for n, v in re.findall(r'[ \t\r\n]([^ \t\r\n=]+)[ \t\r\n]*=[ \t\r\n]*"([^"]*)"', inner))
+            attributes = "".join(f' {n}="{encode(v, True)}"' for n, v in re.findall(r'[ \t\r\n]([^ \t\r\n=]+)[ \t\r\n]*=[ \t\r\n]*"([^"]*)"', inner))
             out.append(f"<{name}{attributes}>" + (f"</{name}>" if empty else ""))
     return "".join(out)
 

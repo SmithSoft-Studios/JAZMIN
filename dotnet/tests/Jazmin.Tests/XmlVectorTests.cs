@@ -83,7 +83,59 @@ public class XmlVectorTests
         {
             Directory.Delete(folder, recursive: true);
         }
-        Assert.True(reads.Count >= 183, "the vectors were read");
+        Assert.True(reads.Count >= 188, "the vectors were read");
+        Assert.True(differ.Count == 0, string.Join("\n", differ));
+    }
+
+    /// <summary>
+    /// A table is written as the XML every library writes for it, compared in the form the suite compares XML in
+    /// (which takes the text as an XML reader gives it, so a carriage return has to be a character reference), and
+    /// read again the XML gives the same rows: as text, and as a file with the columns given.
+    /// </summary>
+    [Fact]
+    public void ATableIsWrittenAsTheXmlOfEveryLibrary_AndReadAgainItGivesTheSameRows()
+    {
+        var folder = Directory.CreateTempSubdirectory("jazmin-xml-").FullName;
+        var differ = new List<string>();
+        var writes = Vectors["writes"]!.AsArray();
+        static string Shown(IEnumerable<IEnumerable<string?>> rows) =>
+            new JsonArray(rows.Select(row => (JsonNode)new JsonArray(row.Select(v => (JsonNode?)v).ToArray())).ToArray()).ToJsonString();
+        try
+        {
+            foreach (var entry in writes)
+            {
+                var name = (string)entry!["name"]!;
+                var names = entry["columns"]!.AsArray().Select(c => (string)c!).ToList();
+                var columns = names.Select(n => new JazminColumn(n, JazminType.String) { Nullable = true }).ToList();
+                var rows = entry["rows"]!.AsArray().Select(row => row!.AsArray().Select(v => (string?)v).ToList()).ToList();
+                var (table, input, output) = (Path.Combine(folder, "table.jzm"), Path.Combine(folder, "in.xml"), Path.Combine(folder, "out.jzm"));
+                File.Delete(table);
+                using (var writer = JazminWriter.Create(table, columns))
+                {
+                    foreach (var row in rows) writer.WriteValues(row.Cast<object?>().ToArray());
+                }
+                var xml = JazminConvert.ToXml(File.ReadAllBytes(table));
+                var comparable = ConformanceTests.ComparableXml(xml);
+                if (comparable != (string)entry["xml"]!) differ.Add($"{name}, written:\n  found    {comparable}\n  expected {(string)entry["xml"]!}");
+
+                var expected = Shown(rows);
+                string Rows(JazminReader reader) => Shown(reader.Rows().Select(row => names.Select(n => row.TryGetValue(n, out var v) ? (string?)v : null)));
+                using (var asText = JazminReader.Open(JazminConvert.FromXml(xml, inferTypes: false)))
+                {
+                    if (Rows(asText) != expected) differ.Add($"{name}, read again as text:\n  found    {Rows(asText)}\n  expected {expected}");
+                }
+                File.WriteAllBytes(input, Encoding.UTF8.GetBytes(xml));
+                File.Delete(output);
+                JazminConvert.FromXmlFile(input, output, columns: columns);
+                using var asFile = JazminReader.Open(File.ReadAllBytes(output));
+                if (Rows(asFile) != expected) differ.Add($"{name}, read again as a file:\n  found    {Rows(asFile)}\n  expected {expected}");
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+        Assert.True(writes.Count >= 8, "the vectors were written");
         Assert.True(differ.Count == 0, string.Join("\n", differ));
     }
 }

@@ -942,6 +942,9 @@ group('files', 'shape-xml', 'Export shapes run to XML (spec 10.3, 10.4): the sam
   add('a-root-name-that-starts-with-xml', ['10.3', '10.4'], DATA, xml({ rows: { $count: true } }, { root: 'xmlExport' }));
   add('items-by-name', ['10.4'], DATA, xml({ people: { $rows: { id: 'id', name: 'name' }, $xmlItem: 'person', $limit: 2 }, ids: { $rows: 'id', $limit: 3 }, named: { $rows: 'id', $limit: 2, $xmlItem: 'id' } }));
   add('names-that-are-not-xml-names', ['10.3', '10.4'], DATA, xml({ $rows: { 'first name': 'name', xmlId: 'id', XMLid: 'id', '1st': 'id', 'a&b<c>"d\'e': 'country', 'dotted.name-1_x': 'id', '': 'id', 'é': 'id' }, $limit: 1, $filter: { id: 1 } }));
+  // A carriage return is written as a character reference, and in the name of a field a tab and a line feed too: as
+  // they stand, XML reads the first as a line feed and the others as spaces, so the text would not come back.
+  add('line-ends-and-tabs', ['10.3'], DATA, xml({ text: { $value: 'one\r\ntwo\rthree\nfour\tfive' }, 'a\tb\nc\rd\r\ne': { $value: 'x' }, only: { $value: '\r' } }));
   add('an-empty-shape', ['10.4'], DATA, xml({}));
   add('empty-objects-and-lists', ['10.4'], DATA, xml({ none: { $rows: 'id', $limit: 0 }, empty: {}, deep: { empty: {}, none: { $rows: { id: 'id' }, $filter: { id: { lt: 0 } } } } }));
   add('literals-and-metadata', ['10.4'], DATA, xml({ title: { $meta: 'title' }, version: { $meta: 'version' }, missing: { $meta: 'nothing' }, n: 3, half: 2.5, yes: true, no: false, none: null,
