@@ -1871,7 +1871,13 @@ Conversion rules worth knowing:
   UTF-8 (Comma delimited)"). The whole file is looked at, so in XML a byte
   in a comment refuses it too, and the encoding that an XML declaration
   names is not used. A byte order mark of UTF-8 at the start is passed
-  over. **Up to 1.8.10, Python 0.6.0 and Java 0.1.0:** the JavaScript and
+  over. A file in UTF-16 or UTF-32 is refused as well, with its byte order
+  mark as without: it is not UTF-8 (Windows PowerShell 5 writes UTF-16 with
+  `>` and `Out-File`; in .NET, `File.WriteAllText(path,
+  File.ReadAllText(path))` makes UTF-8 of such a file). **Up to 1.8.10,**
+  the .NET library read a file in UTF-16 or UTF-32 that began with its byte
+  order mark, and the other libraries refused it.
+  **Up to 1.8.10, Python 0.6.0 and Java 0.1.0:** the JavaScript and
   .NET libraries read each byte that is not UTF-8 as `�` (U+FFFD) with no
   error, so `Renée` saved as Latin-1 was imported as `Ren�e`; and the
   JavaScript library and the Rust core (so Python, C and Java) read a CSV
@@ -2011,9 +2017,8 @@ Conversion rules worth knowing:
 They read it twice: first to work out the column types, as `fromCSV` and
 `fromXML` do, then to write the rows. CSV and XML files are read as UTF-8,
 and one whose bytes are not UTF-8 is refused (section 11); for XML that is
-whatever encoding its XML declaration names. (The .NET library also reads
-a file in UTF-16 that starts with a byte order mark; the JavaScript library
-refuses one. TASKS H-87.)
+whatever encoding its XML declaration names. A file in UTF-16 or UTF-32 is
+refused too, by every library, with a byte order mark as without.
 
 ```js
 import { importCSVFile } from '@smithsoft-studios/jazmin';

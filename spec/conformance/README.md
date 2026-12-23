@@ -104,7 +104,8 @@ with every form a value of it is read from, and one entry for each text that is 
 10.2: an empty text in an `int` column, `1,5` in a `float` column, `yes` in a `bool` column, a time with no zone,
 Base64 with white space in it). `bytes`: the bytes of files, as hex (`hex`), read as the texts of `reads` are and
 with the same answers. A file is UTF-8 text: an entry whose bytes are not (a byte of Latin-1, a character cut short,
-a longer form than the shortest, half a surrogate pair, a character cut in two by a quote or a delimiter) is refused
+a longer form than the shortest, half a surrogate pair, a character cut in two by a quote or a delimiter, a file in
+UTF-16 or UTF-32 with its byte order mark and without) is refused
 as `CSV is not UTF-8 text`, and is not read with U+FFFD in place of those bytes; beside them are the first and the
 last character of each length, which are read. `writes`: files of `spec/fixtures`, the rows a filter, `select`,
 `limit`, `offset` and `reverse` choose, and the CSV text they make. Every implementation that reads or writes CSV

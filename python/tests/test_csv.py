@@ -55,8 +55,8 @@ class Csv(unittest.TestCase):
     def test_csv_text_gives_the_columns_and_rows_the_other_libraries_read(self):
         self.assertGreaterEqual(len(VECTORS["reads"]), 161)
         # `bytes`: the bytes of files, as hex. A file is UTF-8 text, and one with bytes that are not is refused.
-        self.assertGreaterEqual(len(VECTORS["bytes"]), 92)
-        self.assertGreaterEqual(sum(entry.get("error") == "CSV is not UTF-8 text" for entry in VECTORS["bytes"]), 77)
+        self.assertGreaterEqual(len(VECTORS["bytes"]), 109)
+        self.assertGreaterEqual(sum(entry.get("error") == "CSV is not UTF-8 text" for entry in VECTORS["bytes"]), 94)
         for entry in VECTORS["reads"] + VECTORS["bytes"]:
             expected = {name: entry[name] for name in ("columns", "rows", "written", "error") if name in entry}
             if "error" in expected:

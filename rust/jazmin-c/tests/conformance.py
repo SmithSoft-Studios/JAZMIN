@@ -800,7 +800,7 @@ def csv_vectors():
     vectors = read_json(SPEC / "conformance" / "csv.json")
     wrong = []
     reads = vectors["reads"] + vectors["bytes"]
-    if sum(entry.get("error") == "CSV is not UTF-8 text" for entry in vectors["bytes"]) < 77:
+    if sum(entry.get("error") == "CSV is not UTF-8 text" for entry in vectors["bytes"]) < 94:
         wrong.append("csv: the files that are not UTF-8 are not in the vectors")
     with tempfile.TemporaryDirectory(prefix="jazmin-c-csv-") as folder:
         for n, entry in enumerate(reads):
@@ -958,7 +958,7 @@ def main():
     grown_columns()
     print("an append that gives a column a new field: its rows are read back")
     reads, writes, wrong = csv_vectors()
-    assert reads >= 253 and writes >= 8, (reads, writes)
+    assert reads >= 270 and writes >= 8, (reads, writes)
     print(f"csv: {reads} texts and files of bytes read and {writes} files written, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
