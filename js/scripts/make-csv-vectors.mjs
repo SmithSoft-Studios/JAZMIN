@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JazminValidationError, fromCSV, importCSVFile, open, toCSV } from '../src/index.js';
+import { REFUSED, TAKEN } from './value-texts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const spec = path.resolve(here, '../../spec');
@@ -88,33 +89,6 @@ const READS = [
 // With the columns given, a value is read as its column's type, and text that is not of that type is refused: it is
 // never made into another value, and never into null. What each type is read from, in one case for a type; then one
 // case for each text that is refused, on the line after a value that is read.
-const TAKEN = {
-  int: ['5', '-5', '007', '-0', '9223372036854775807', '-9223372036854775808'],
-  float: ['1.5', '5', '-.5', '1.', '1e3', '1E+3', '0.1e-5', '-0', 'NaN', 'Infinity', '-Infinity', '1e999', '-1e999', '1e-999'],
-  bool: ['true', 'FALSE', 'True', 'tRuE'],
-  decimal: ['12.50', '-0.01', '5', '0012.5', '-0', '0.10', '0.0000000000000000001', '123456789012345678901234567890', `0.${'1'.repeat(255)}`, '9'.repeat(256)],
-  datetime: [
-    '2026-03-14T22:00:00.000Z', '2026-03-14T22:00:00Z', '2026-03-14T22:00Z', '2026-03-14', '2026-03', '2026', '2026-03T22:00Z', '2026-03-14T22:00:00+02:00',
-    '2026-03-14T22:00:00-05:30', '2026-03-14T00:30+23:59', '2026-03-14T22:00:00.1Z', '2026-03-14T22:00:00.123456789Z', '2026-03-14T22:00:00.9999Z', '2024-02-29', '2000-02-29', '0001-01-01T00:00:00Z',
-    '9999-12-31T23:59:59.999Z', '1969-12-31T23:59:59.999Z',
-  ],
-  binary: ['AQID', 'AQI=', 'AQ==', 'AQ', 'AQI', 'AQIDBA', '-_-_', '+/+/', 'QQ==', ''],
-  json: ['{"a":1}', ' {"a":1} ', '"x"', '1', 'true', '[]', '{}', '\t[1]\n', 'null'],
-};
-const REFUSED = {
-  int: ['+5', '1.5', '5.0', 'x', '', ' 5', '5 ', '1e3', '0x10', '1_000', '9223372036854775808', '-9223372036854775809', '\u0665', '--1', '-', 'true'],
-  float: ['+1.5', 'nan', 'inf', 'infinity', '+Infinity', 'abc', '', ' 1.5', '1,5', '0x10', '1_0', '.', '1e', '\u0661.\u0665', '1.5f'],
-  bool: ['yes', '1', '0', '', ' true', 't'],
-  decimal: ['+5', '.5', '5.', '1e3', 'abc', '', ' 1', '1,5', 'NaN', `0.${'1'.repeat(256)}`, '9'.repeat(257)],
-  datetime: [
-    '2026-03-14T22:00:00', '2026-03-14T22:00', '2026-03-14 22:00:00Z', '2026-03-14T22:00:00.1234567890Z', '14 March 2026', '2026-02-30', '2026-02-29', '1900-02-29',
-    '2026-13-01', '2026-00-10', '2026-03-00', '2026-03-14T24:00:00Z', '2026-03-14T23:59:60Z', '', 'x', '1773525600000', '2026-03-14t22:00:00z', '2026-03-14T22:00:00+0200',
-    '2026-03-14T22:00:00.Z', '2026-3-14', '2026-03-14T22:00:00+02', '2026-03-14T22:00:00 Z', '2026-03-14T', '2026-03-14Z', '20260314', '2026-03-14T22:00:00+24:00',
-    '2026-03-14T22:00:00+02:60', ' 2026-03-14', '2026-03-14T22:00.5Z', '2026-03-14T22Z', '+275760-09-13T00:00:00.000Z', '-000001-01-01T00:00:00.000Z',
-  ],
-  binary: ['A', '!!', 'AQ ID', 'AQID\n', 'AQ=', 'AQ===', '=', '====', 'AQID====', 'A=ID', 'AQ==ID', 'QR==', 'AQIDB'],
-  json: ['{', '{"a":1,}', "'x'", '01', 'x', '', '[1,2', '{"a":1}{"b":2}', 'NaN', '[1,]', 'True', '"a\tb"', '-', '1.', '.5', '+1', '"\\x"', '{"a"}', '{1:2}', '{"a":/*c*/1}'],
-};
 const field = (text) => (text === '' || /[",\r\n]/.test(text) || text.trim() !== text ? `"${text.replace(/"/g, '""')}"` : text);
 const shown = (text) => (text.length > 40 ? `${text.slice(0, 12)}... (${text.length} characters)` : JSON.stringify(text));
 for (const [type, texts] of Object.entries(TAKEN)) {

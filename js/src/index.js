@@ -3,14 +3,14 @@ import { JazminValidationError } from './errors.js';
 import { checkCsvFields, csvHeaderNames, csvObject, csvPieces, parseCsv, readCsvRecords, readCsvTypes } from './formats/csv.js';
 import { jsonPieces, parseJsonRows } from './formats/json.js';
 import { readJsonObjects } from './formats/json-stream.js';
-import { parseXml, readXmlRows, xmlPieces, xmlRecord } from './formats/xml.js';
+import { parseXml, readXmlRows, xmlPieces, xmlRecord, xmlValue } from './formats/xml.js';
 import { JazminReader, fileSource } from './reader.js';
 import { openFileAsync } from './open-retry.js';
 import { maskedView, selectedColumns } from './masks.js';
 import { verifyPublisher as verifyWith } from './publisher.js';
 import { PREAMBLE_SIZE } from './constants.js';
 import { inferSchema } from './schema.js';
-import { TextColumnInference, textToValue } from './formats/text.js';
+import { TextColumnInference } from './formats/text.js';
 import { setField } from './schema.js';
 import { writeShape } from './shape.js';
 import { JazminWriter, PROGRESS_TOTAL } from './writer.js';
@@ -252,6 +252,7 @@ export function importXMLFile(inputPath, target, options = {}) {
 function* xmlRows(inputPath, columns, byName) {
   const names = [];
   const order = [];
+  let n = 0;
   for (const row of readXmlRows(inputPath, { names })) {
     while (order.length < names.length) {
       const column = byName ? columns.find((c) => c.name === names[order.length]) : columns[order.length];
@@ -260,7 +261,8 @@ function* xmlRows(inputPath, columns, byName) {
     }
     const out = {};
     for (const c of columns) setField(out, c.name, null);
-    for (const [i, text] of row) setField(out, order[i].name, textToValue(order[i].type, text));
+    for (const [i, text] of row) setField(out, order[i].name, xmlValue(order[i], text, n));
+    n++;
     yield out;
   }
 }

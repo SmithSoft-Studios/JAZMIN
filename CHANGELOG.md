@@ -7,6 +7,44 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **XML in: one value for a column in a row, a value of its column's type, and no row left out** (TASKS H-80;
+  JavaScript and .NET, the two libraries that read XML). The spec said of an XML import only that it "infers types
+  as for CSV" (10.3). Of 169 XML texts, each read as text and as a file, the two libraries gave the same answer
+  for 165 of the 289 readings, and 94 in .NET and 7 in JavaScript ended in an error that was not the library's.
+  Now the spec says what is read, and both libraries read it so:
+  - **A row with two elements for one column is refused** (`XML row 2 has more than one element for column
+    'id'`). Both libraries kept the later one and dropped the other without a word.
+  - **A value is read by the rule CSV has** (H-70, below), and text that is not of its column's type is refused
+    with its row and its column: `XML row 3, column 'id': not a whole number that an int holds`. An empty element
+    (`<id/>`) is the empty text: in an `int` or `float` column it was 0 in JavaScript and a `FormatException` in
+    .NET, and it is refused now. With the columns given, `1,5` in a `float` column was 15 in .NET and NaN in
+    JavaScript, and `yes` in a `bool` column `false` in both.
+  - **.NET: text between two rows ended the reading, and every row after it was left out, with no error.** So did
+    a CDATA section there, and text after the last row. It is refused now (`Unexpected text in XML`), as the
+    JavaScript library refused it. What follows the root element is read too: text there, or a second root, was
+    passed over.
+  - **JavaScript: the rows of a second root element were read as more rows of the table,** and a CDATA section
+    between two rows was passed over. Both are refused now.
+  - **.NET: XML that is not well-formed is a `JazminValidationException`,** as it is a `JazminValidationError` in
+    JavaScript: `XML is not well-formed: ` and the parser's words, with the `XmlException` as its
+    `InnerException`. An element inside a value is refused in the JavaScript library's words (`XML is nested deeper
+    than root > row > field`). A byte order mark before the text given to `FromXml` is passed over, as it is in a
+    file.
+  - 183 vectors in a new `spec/conformance/xml.json` hold the two libraries to it; the values are those of the CSV
+    vectors. Left for its own task (H-87): text that is not well-formed XML and that the JavaScript library still
+    reads, 29 kinds of the 169 (an end tag of another name, `&` alone, a control character), and line ends in a
+    value.
+  - **Compatibility:** no change to any file. XML that was imported before with two elements for a column in a
+    row, or with a value that is not of its column's type, is refused now; before, the row was written with another
+    value in it. .NET code that catches `XmlException` from `FromXml` or `FromXmlFile` must catch
+    `JazminValidationException`. With the columns worked out, a whole number that 64 bits do not hold is refused in
+    .NET (it was a float, rounded, up to 1.8.10), as in JavaScript.
+  - **Speed and memory**, an XML file of 300,000 rows of eight columns (one of each type, 66 MB), nine runs before
+    and nine after, by turns, each in a process of its own; the median, and the least and the most. JavaScript
+    `importXMLFile` with the columns given: 1440 ms (1412 to 1556) before and 1451 ms (1438 to 1488) after, 260 MB
+    and 267 MB at most; with the columns worked out: 2144 ms (2054 to 2369) and 2187 ms (2043 to 2358), 260 MB and
+    262 MB. .NET `FromXmlFile` with the columns given: 1794 ms (1770 to 1849) and 1781 ms (1759 to 1811), 86 MB
+    and 84 MB; worked out: 1094 ms (1068 to 1507) and 1096 ms (1074 to 1543), 86 MB and 84 MB.
 - **CSV: a value that is not of its column's type is refused, by one rule in every library** (TASKS H-70). The
   spec said only that a value "is read as its column's type" (10.2), and each library read it with what its
   platform had. With the columns given, the JavaScript library took an empty text (`""`) in an `int` or `float`

@@ -2301,8 +2301,44 @@ Vectors for all of this are in `spec/conformance/csv.json`.
 Null cells are omitted. A column whose name is not a valid XML name, or that
 starts with `xml`, is written as `<field name="...">`. Values with characters
 forbidden by XML 1.0 cannot be exported: writers MUST report an error rather
-than corrupt the output. Import infers types as for CSV, and importers MUST
-disable DTD processing.
+than corrupt the output.
+
+Import reads a document of this shape:
+
+- The root element holds one element for each row, and a row one element
+  for each of its cells that is not null. The root and the rows may have any
+  name. A `field` element with a `name` attribute is the column of that
+  name; any other element is the column of its own name. Other attributes
+  are not looked at. Names are compared exactly.
+- The columns are those the rows name, in the order they first appear. **A
+  null is an element left out:** a column is nullable when a row has no
+  element for it. An empty element (`<n/>`, `<n></n>`) is the text of no
+  characters, which could not be written otherwise.
+- **A row has at most one element for a column.** A row with two (two
+  elements of one name, or an element and a `field` with its name) is an
+  error, which names the row (the first is row 1). A reader MUST NOT keep
+  one of them and drop the other.
+- An element's text is its character data and its CDATA sections, joined;
+  comments and processing instructions in it are passed over. White space
+  is part of the text. An element inside it is an error.
+- Between the rows, and between the elements of a row, there may be white
+  space, comments and processing instructions. Other text there, and a
+  CDATA section there, is an error: a reader MUST NOT pass over it, and
+  MUST NOT end its reading at it. What follows the root element is read
+  too: a second root element, or text there, is an error.
+- Types are inferred as for CSV (10.2), from the elements' text. An empty
+  element is the empty text, so its column is `string`. With the columns
+  given, each element MUST name one of them, and a column that no row names
+  is null in every row.
+- A text is read as its column's type from the forms of 10.2 and from no
+  others, whether the type was inferred or given. **Text that is not of its
+  column's type is an error**, which names the row and the column; it is
+  never made into another value, nor into null. So an empty element is an
+  error in a column of any type but `string` (the empty text) and `binary`
+  (no bytes): it is not 0, and not a null. `list` and `object` columns are
+  not read from XML: a value in one is an error.
+- A byte order mark before everything else is passed over. Importers MUST
+  disable DTD processing.
 
 ### 10.4. Export Shapes
 
@@ -3020,6 +3056,16 @@ indexes, embedded files) written by both reference implementations.
   column groups again without its limit then, so that its key could send
   back what the limit had refused; no key came to read more. No change to
   files.
+- **Since format 1.0, a clarification (10.3):** what an XML import reads.
+  A row has one element for a column, and two are an error; an empty
+  element is the empty text; an element's text is read from the forms of
+  10.2, and other text is an error, never another value; text between the
+  rows or after the root is an error. Releases up to 1.8.10 of the
+  JavaScript and .NET libraries kept the later of two elements. The
+  JavaScript library read an empty element in a number column as 0, and the
+  rows of a second root element as more rows; the .NET library ended its
+  reading at text between two rows, and left out every row after it. No
+  change to files.
 - **Since format 1.0, a clarification (10.2):** what a CSV field is read
   from, for each type, and that text which is not of its column's type is
   an error, never another value. Releases up to 1.8.10 of the JavaScript

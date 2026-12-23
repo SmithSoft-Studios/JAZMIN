@@ -109,6 +109,16 @@ must give the same columns, rows and text and refuse the same entries. The JavaS
 core, the Python package, the C interface (`rust/jazmin-c/tests/conformance.py`) and the Java library (`CsvTest`)
 each run it. Through C and Java each text is read twice: given whole, and given 1, 2, 3 or 7 bytes at a time.
 
+**XML.** [xml.json](xml.json) is the same for XML (spec 10.3). `reads`: XML texts, each read with or without type
+inference, or with the columns given; an entry gives the columns, the number of rows and those rows written as CSV
+(`written`, which says what each value was read as), or it is refused. `error` is the message where the rule is the
+spec's (a row with two elements for one column, a value that is not of its column's type, text outside the values):
+every library gives it word for word. `refused` marks text that is not well-formed XML, which every library
+refuses in the words of its own parser. The values are those of the CSV vectors: for each type, one entry with every
+form it is read from and one for each text that is refused. The JavaScript library writes the file
+(`node js/scripts/make-xml-vectors.mjs`) and its tests fail when it no longer answers so; the .NET library
+(`XmlVectorTests`) runs it, each text as text and as a file. The Rust core does not read XML.
+
 **The check of an export shape.** [shape-check.json](shape-check.json) is apart from the cases: it needs no file.
 It gives two tables' columns and 72 export shapes (spec 10.4) as JSON text, each read from the table named in
 `reads`. A shape is accepted (`ok`), or refused with the place of its first mistake (`at`; an empty string is the

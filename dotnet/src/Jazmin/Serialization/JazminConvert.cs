@@ -227,6 +227,7 @@ public static class JazminConvert
         {
             var names = new List<string>();
             var order = new List<int>(); // a name's position -> its column's
+            long n = 0;
             foreach (var row in Rows(names))
             {
                 while (order.Count < names.Count)
@@ -237,7 +238,8 @@ public static class JazminConvert
                     order.Add(at);
                 }
                 var values = new object?[columns.Count];
-                foreach (var (i, text) in row) values[order[i]] = TextValues.FromText(columns[order[i]].Type, text);
+                foreach (var (i, text) in row) values[order[i]] = TextValues.FromXml(columns[order[i]], text, n);
+                n++;
                 writer.WriteValues(values);
             }
             writer.Finish();

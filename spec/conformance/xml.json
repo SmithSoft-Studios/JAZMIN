@@ -1,0 +1,2272 @@
+{
+  "about": "XML (spec 10.3). reads: each entry is XML text (xml), read with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as); or error (the text is refused: the message, which every library gives word for word); or refused (the text is not well-formed XML: every library refuses it, each in the words of its own parser).",
+  "reads": [
+    {
+      "name": "plain",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<jazmin>\n  <row><id>1</id><name>Ann</name><score>2.5</score><active>true</active></row>\n  <row><id>2</id><name>Bob</name><score>-3</score><active>FALSE</active></row>\n</jazmin>\n",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "score",
+          "type": "float",
+          "nullable": false
+        },
+        {
+          "name": "active",
+          "type": "bool",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "id,name,score,active\r\n1,Ann,2.5,true\r\n2,Bob,-3,false\r\n"
+    },
+    {
+      "name": "a column whose name is no XML name is a field with its name",
+      "xml": "<jazmin><row><id>1</id><field name=\"first name\">Bob</field><field name='x y'>2</field></row></jazmin>",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "first name",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "x y",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,first name,x y\r\n1,Bob,2\r\n"
+    },
+    {
+      "name": "the name of a field is read with its entities",
+      "xml": "<jazmin><row><field name=\"a&amp;b &#65;&#x42;\">1</field></row></jazmin>",
+      "columns": [
+        {
+          "name": "a&b AB",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a&b AB\r\n1\r\n"
+    },
+    {
+      "name": "a field with no name is the column field",
+      "xml": "<jazmin><row><field>Bob</field></row></jazmin>",
+      "columns": [
+        {
+          "name": "field",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "field\r\nBob\r\n"
+    },
+    {
+      "name": "another attribute of a field, and attributes of the root and the rows, are not looked at",
+      "xml": "<jazmin version=\"1\"><row n=\"1\"><a type=\"int\">x</a><field kind=\"k\" name=\"b\">y</field></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b\r\nx,y\r\n"
+    },
+    {
+      "name": "a byte order mark is passed over",
+      "xml": "﻿<jazmin><row><id>1</id><name>Zoë</name></row></jazmin>",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,name\r\n1,Zoë\r\n"
+    },
+    {
+      "name": "the root and the rows may have any name",
+      "xml": "<data><item><id>1</id></item><line><id>2</id></line></data>",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "id\r\n1\r\n2\r\n"
+    },
+    {
+      "name": "names are compared exactly: these are two columns",
+      "xml": "<jazmin><row><a>1</a><A>2</A></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "A",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,A\r\n1,2\r\n"
+    },
+    {
+      "name": "no rows",
+      "xml": "<jazmin/>",
+      "error": "At least one column is required"
+    },
+    {
+      "name": "no rows, and white space",
+      "xml": "<jazmin>\n</jazmin>\n",
+      "error": "At least one column is required"
+    },
+    {
+      "name": "only rows with no elements",
+      "xml": "<jazmin><row/><row></row></jazmin>",
+      "error": "At least one column is required"
+    },
+    {
+      "name": "a row with no elements is a row of nulls",
+      "xml": "<jazmin><row><id>1</id></row><row/><row></row></jazmin>",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "rows": 3,
+      "written": "id\r\n1\r\n\r\n\r\n"
+    },
+    {
+      "name": "a column that first comes in a later row is nullable",
+      "xml": "<jazmin><row><id>1</id></row><row><id>2</id><name>x</name></row></jazmin>",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "rows": 2,
+      "written": "id,name\r\n1,\r\n2,x\r\n"
+    },
+    {
+      "name": "the columns are in the order they first come in",
+      "xml": "<jazmin><row><b>1</b></row><row><a>x</a><b>2</b></row><row><c>true</c><a>y</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "b",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "c",
+          "type": "bool",
+          "nullable": true
+        }
+      ],
+      "rows": 3,
+      "written": "b,a,c\r\n1,,\r\n2,x,\r\n,y,true\r\n"
+    },
+    {
+      "name": "an empty element is the empty text, not a null",
+      "xml": "<jazmin><row><id>1</id><n/></row><row><id>2</id><n></n></row><row><id>3</id></row></jazmin>",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "n",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "rows": 3,
+      "written": "id,n\r\n1,\"\"\r\n2,\"\"\r\n3,\r\n"
+    },
+    {
+      "name": "an empty element among numbers makes the column text",
+      "xml": "<jazmin><row><n>1</n></row><row><n/></row></jazmin>",
+      "columns": [
+        {
+          "name": "n",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "n\r\n1\r\n\"\"\r\n"
+    },
+    {
+      "name": "white space is part of a value",
+      "xml": "<jazmin><row><a>  x  </a><b>   </b><c>\n</c><d>x\ny</d><e>x\ty</e></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "d",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "e",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b,c,d,e\r\n\"  x  \",\"   \",\"\n\",\"x\ny\",x\ty\r\n"
+    },
+    {
+      "name": "a row with an element twice",
+      "xml": "<jazmin><row><id>1</id><name>x</name><id>2</id></row></jazmin>",
+      "error": "XML row 1 has more than one element for column 'id'"
+    },
+    {
+      "name": "a row with an element twice, the same value",
+      "xml": "<jazmin><row><id>1</id><id>1</id></row></jazmin>",
+      "error": "XML row 1 has more than one element for column 'id'"
+    },
+    {
+      "name": "a later row with an element twice",
+      "xml": "<jazmin><row><id>1</id></row><row><id>2</id></row><row><id>3</id><name>x</name><name>y</name></row></jazmin>",
+      "error": "XML row 3 has more than one element for column 'name'"
+    },
+    {
+      "name": "an element and a field of its name are one column twice",
+      "xml": "<jazmin><row><id>1</id><field name=\"id\">2</field></row></jazmin>",
+      "error": "XML row 1 has more than one element for column 'id'"
+    },
+    {
+      "name": "columns given: a row with an element twice",
+      "xml": "<jazmin><row><id>1</id></row><row><id>2</id><id>3</id></row></jazmin>",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2 has more than one element for column 'id'"
+    },
+    {
+      "name": "types: int, float (int with float), bool, string",
+      "xml": "<jazmin><row><a>1</a><b>1</b><c>true</c><d>x</d></row><row><a>-2</a><b>2.5</b><c>False</c><d>1</d></row><row><a>007</a><b>1e3</b><c>TRUE</c><d>true</d></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "float",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "bool",
+          "nullable": false
+        },
+        {
+          "name": "d",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 3,
+      "written": "a,b,c,d\r\n1,1,true,x\r\n-2,2.5,false,1\r\n7,1000,true,true\r\n"
+    },
+    {
+      "name": "what is no number is text",
+      "xml": "<jazmin><row><a>+1</a><b>1.2.3</b><c>0x10</c><d>1e</d><e>NaN</e><f> 5 </f><g>\n  5\n</g></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "d",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "e",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "f",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "g",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b,c,d,e,f,g\r\n+1,1.2.3,0x10,1e,NaN,\" 5 \",\"\n  5\n\"\r\n"
+    },
+    {
+      "name": "one value of another type makes the column text",
+      "xml": "<jazmin><row><a>1.5</a><b>true</b><c>1</c></row><row><a>.</a><b>1</b><c>true</c></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "a,b,c\r\n1.5,true,1\r\n.,1,true\r\n"
+    },
+    {
+      "name": "leading zeros kept without type inference",
+      "xml": "<jazmin><row><zip>0042</zip><n>1</n></row><row><zip>0007</zip><n>true</n></row></jazmin>",
+      "inferTypes": false,
+      "columns": [
+        {
+          "name": "zip",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "n",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "zip,n\r\n0042,1\r\n0007,true\r\n"
+    },
+    {
+      "name": "a large whole number",
+      "xml": "<jazmin><row><n>9007199254740993</n></row><row><n>-9223372036854775808</n></row><row><n>9223372036854775807</n></row></jazmin>",
+      "columns": [
+        {
+          "name": "n",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 3,
+      "written": "n\r\n9007199254740993\r\n-9223372036854775808\r\n9223372036854775807\r\n"
+    },
+    {
+      "name": "a whole number past 64 bits is refused",
+      "xml": "<jazmin><row><n>1</n></row><row><n>99999999999999999999</n></row></jazmin>",
+      "error": "XML row 2, column 'n': not a whole number that an int holds"
+    },
+    {
+      "name": "a whole number past 64 bits among floats is a float",
+      "xml": "<jazmin><row><n>1.5</n></row><row><n>99999999999999999999</n></row></jazmin>",
+      "columns": [
+        {
+          "name": "n",
+          "type": "float",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "n\r\n1.5\r\n100000000000000000000\r\n"
+    },
+    {
+      "name": "digits of another script are text",
+      "xml": "<jazmin><row><n>٥</n><f>١.٥</f></row></jazmin>",
+      "columns": [
+        {
+          "name": "n",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "f",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "n,f\r\n٥,١.٥\r\n"
+    },
+    {
+      "name": "the five entities and character references",
+      "xml": "<jazmin><row><a>&amp;&lt;&gt;&quot;&apos;</a><b>&#65;&#x42;&#x1F44B;</b><c>a > b</c></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b,c\r\n\"&<>\"\"'\",AB👋,a > b\r\n"
+    },
+    {
+      "name": "CDATA is text as it stands, and joins the text around it",
+      "xml": "<jazmin><row><a><![CDATA[a<b&amp;c]]></a><b>x<![CDATA[<]]>y</b><c><![CDATA[  ]]></c><d><![CDATA[]]></d></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "d",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b,c,d\r\na<b&amp;c,x<y,\"  \",\"\"\r\n"
+    },
+    {
+      "name": "comments and processing instructions are passed over",
+      "xml": "<!-- c --><jazmin><!-- c --><row><a>x<!--c-->y</a><?pi y?><b>x<?pi y?>z</b></row><!-- c --><?pi y?><row><a>p</a></row></jazmin><!-- c -->",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "rows": 2,
+      "written": "a,b\r\nxy,xz\r\np,\r\n"
+    },
+    {
+      "name": "text of other scripts and beyond the BMP",
+      "xml": "<jazmin><row><name>naïve café — ☕</name><field name=\"名前\">👋🏽</field></row></jazmin>",
+      "columns": [
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "名前",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "name,名前\r\nnaïve café — ☕,👋🏽\r\n"
+    },
+    {
+      "name": "text between rows",
+      "xml": "<jazmin><row><a>1</a></row>text<row><a>2</a></row></jazmin>",
+      "error": "Unexpected text in XML"
+    },
+    {
+      "name": "text before the first row",
+      "xml": "<jazmin>text<row><a>1</a></row></jazmin>",
+      "error": "Unexpected text in XML"
+    },
+    {
+      "name": "text after the last row",
+      "xml": "<jazmin><row><a>1</a></row>text</jazmin>",
+      "error": "Unexpected text in XML"
+    },
+    {
+      "name": "text between the elements of a row",
+      "xml": "<jazmin><row><a>1</a>text<b>2</b></row></jazmin>",
+      "error": "Unexpected text in XML"
+    },
+    {
+      "name": "text after the last element of a row",
+      "xml": "<jazmin><row><a>1</a>text</row></jazmin>",
+      "error": "Unexpected text in XML"
+    },
+    {
+      "name": "CDATA between rows",
+      "xml": "<jazmin><row><a>1</a></row><![CDATA[x]]><row><a>2</a></row></jazmin>",
+      "error": "Unexpected text in XML"
+    },
+    {
+      "name": "an element in a value",
+      "xml": "<jazmin><row><a>x<b>y</b></a></row></jazmin>",
+      "error": "XML is nested deeper than root > row > field"
+    },
+    {
+      "name": "an empty element in a value",
+      "xml": "<jazmin><row><a>x<b/>y</a></row></jazmin>",
+      "error": "XML is nested deeper than root > row > field"
+    },
+    {
+      "name": "not well-formed: the root is not ended",
+      "xml": "<jazmin><row><a>1</a></row>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a row is not ended",
+      "xml": "<jazmin><row><a>1</a></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an element is not ended",
+      "xml": "<jazmin><row><a>1</row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a tag is not ended",
+      "xml": "<jazmin><row><a>1</a></row><row",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: no XML at all",
+      "xml": "id,name\n1,x\n",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: text after the root",
+      "xml": "<jazmin><row><a>1</a></row></jazmin>text",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: text after the root and a line end",
+      "xml": "<jazmin><row><a>1</a></row></jazmin>\n text",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a second root",
+      "xml": "<jazmin><row><a>1</a></row></jazmin>\n<jazmin><row><a>2</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a second root after one with no rows",
+      "xml": "<jazmin/>\n<jazmin><row><a>2</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an end tag too many",
+      "xml": "<jazmin><row><a>1</a></row></jazmin></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a byte order mark that is not at the start",
+      "xml": "\n﻿<jazmin><row><id>1</id></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a name that starts with a digit",
+      "xml": "<jazmin><row><1a>1</1a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an attribute with no quotes",
+      "xml": "<jazmin><row><field name=n>1</field></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an entity that is not one of the five",
+      "xml": "<jazmin><row><a>&nbsp;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "columns given: every type that text holds",
+      "xml": "<jazmin><row><when>2026-03-14T22:00:00.000Z</when><id>7</id><amount>12.50</amount><photo>AQID</photo><extra>{\"a\":[1,null]}</extra><name>Ann</name><ok>true</ok><ratio>0.5</ratio></row><row/><row><ratio>1e3</ratio><when>2020-01-01T00:00:00.000Z</when><id>-1</id><amount>-0.01</amount><photo/><extra>[]</extra><name/><ok>FALSE</ok></row></jazmin>",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "ratio",
+          "type": "float",
+          "nullable": true
+        },
+        {
+          "name": "ok",
+          "type": "bool",
+          "nullable": true
+        },
+        {
+          "name": "amount",
+          "type": "decimal",
+          "nullable": true
+        },
+        {
+          "name": "when",
+          "type": "datetime",
+          "nullable": true
+        },
+        {
+          "name": "photo",
+          "type": "binary",
+          "nullable": true
+        },
+        {
+          "name": "extra",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "rows": 3,
+      "written": "id,name,ratio,ok,amount,when,photo,extra\r\n7,Ann,0.5,true,12.50,2026-03-14T22:00:00.000Z,AQID,\"{\"\"a\"\":[1,null]}\"\r\n,,,,,,,\r\n-1,\"\",1000,false,-0.01,2020-01-01T00:00:00.000Z,\"\",[]\r\n"
+    },
+    {
+      "name": "columns given: one that no row has is null",
+      "xml": "<jazmin><row><id>1</id></row><row><id>2</id></row></jazmin>",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "rows": 2,
+      "written": "id,name\r\n1,\r\n2,\r\n"
+    },
+    {
+      "name": "columns given: an element that is not one of them",
+      "xml": "<jazmin><row><id>1</id><nme>x</nme></row></jazmin>",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "error": "XML element 'nme' is not one of the columns given"
+    },
+    {
+      "name": "columns given: text that looks like a number stays text",
+      "xml": "<jazmin><row><code>0042</code></row><row><code>true</code></row></jazmin>",
+      "columns": [
+        {
+          "name": "code",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "rows": 2,
+      "written": "code\r\n0042\r\ntrue\r\n"
+    },
+    {
+      "name": "columns given: no rows",
+      "xml": "<jazmin/>",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "rows": 0,
+      "written": "id,name\r\n"
+    },
+    {
+      "name": "columns given: a list column is not read from XML",
+      "xml": "<jazmin><row><v>[1]</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "list",
+          "nullable": true,
+          "item": {
+            "type": "int"
+          }
+        }
+      ],
+      "error": "XML column 'v': a list or an object column is not read from XML"
+    },
+    {
+      "name": "columns given: an object column is not read from XML",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "object",
+          "nullable": true,
+          "fields": [
+            {
+              "name": "a",
+              "type": "int"
+            }
+          ]
+        }
+      ],
+      "error": "XML column 'v': a list or an object column is not read from XML"
+    },
+    {
+      "name": "columns given: what an int is read from",
+      "xml": "<jazmin><row><v>5</v></row><row><v>-5</v></row><row><v>007</v></row><row><v>-0</v></row><row><v>9223372036854775807</v></row><row><v>-9223372036854775808</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "rows": 6,
+      "written": "v\r\n5\r\n-5\r\n7\r\n0\r\n9223372036854775807\r\n-9223372036854775808\r\n"
+    },
+    {
+      "name": "columns given: what a float is read from",
+      "xml": "<jazmin><row><v>1.5</v></row><row><v>5</v></row><row><v>-.5</v></row><row><v>1.</v></row><row><v>1e3</v></row><row><v>1E+3</v></row><row><v>0.1e-5</v></row><row><v>-0</v></row><row><v>NaN</v></row><row><v>Infinity</v></row><row><v>-Infinity</v></row><row><v>1e999</v></row><row><v>-1e999</v></row><row><v>1e-999</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "rows": 14,
+      "written": "v\r\n1.5\r\n5\r\n-0.5\r\n1\r\n1000\r\n1000\r\n0.000001\r\n0\r\nNaN\r\nInfinity\r\n-Infinity\r\nInfinity\r\n-Infinity\r\n0\r\n"
+    },
+    {
+      "name": "columns given: what a bool is read from",
+      "xml": "<jazmin><row><v>true</v></row><row><v>FALSE</v></row><row><v>True</v></row><row><v>tRuE</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "bool",
+          "nullable": true
+        }
+      ],
+      "rows": 4,
+      "written": "v\r\ntrue\r\nfalse\r\ntrue\r\ntrue\r\n"
+    },
+    {
+      "name": "columns given: what a decimal is read from",
+      "xml": "<jazmin><row><v>12.50</v></row><row><v>-0.01</v></row><row><v>5</v></row><row><v>0012.5</v></row><row><v>-0</v></row><row><v>0.10</v></row><row><v>0.0000000000000000001</v></row><row><v>123456789012345678901234567890</v></row><row><v>0.111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111</v></row><row><v>9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal",
+          "nullable": true
+        }
+      ],
+      "rows": 10,
+      "written": "v\r\n12.50\r\n-0.01\r\n5\r\n12.5\r\n0\r\n0.10\r\n0.0000000000000000001\r\n123456789012345678901234567890\r\n0.111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\r\n9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999\r\n"
+    },
+    {
+      "name": "columns given: what a datetime is read from",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14T22:00:00Z</v></row><row><v>2026-03-14T22:00Z</v></row><row><v>2026-03-14</v></row><row><v>2026-03</v></row><row><v>2026</v></row><row><v>2026-03T22:00Z</v></row><row><v>2026-03-14T22:00:00+02:00</v></row><row><v>2026-03-14T22:00:00-05:30</v></row><row><v>2026-03-14T00:30+23:59</v></row><row><v>2026-03-14T22:00:00.1Z</v></row><row><v>2026-03-14T22:00:00.123456789Z</v></row><row><v>2026-03-14T22:00:00.9999Z</v></row><row><v>2024-02-29</v></row><row><v>2000-02-29</v></row><row><v>0001-01-01T00:00:00Z</v></row><row><v>9999-12-31T23:59:59.999Z</v></row><row><v>1969-12-31T23:59:59.999Z</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "rows": 18,
+      "written": "v\r\n2026-03-14T22:00:00.000Z\r\n2026-03-14T22:00:00.000Z\r\n2026-03-14T22:00:00.000Z\r\n2026-03-14T00:00:00.000Z\r\n2026-03-01T00:00:00.000Z\r\n2026-01-01T00:00:00.000Z\r\n2026-03-01T22:00:00.000Z\r\n2026-03-14T20:00:00.000Z\r\n2026-03-15T03:30:00.000Z\r\n2026-03-13T00:31:00.000Z\r\n2026-03-14T22:00:00.100Z\r\n2026-03-14T22:00:00.123Z\r\n2026-03-14T22:00:00.999Z\r\n2024-02-29T00:00:00.000Z\r\n2000-02-29T00:00:00.000Z\r\n0001-01-01T00:00:00.000Z\r\n9999-12-31T23:59:59.999Z\r\n1969-12-31T23:59:59.999Z\r\n"
+    },
+    {
+      "name": "columns given: what a binary is read from",
+      "xml": "<jazmin><row><v>AQID</v></row><row><v>AQI=</v></row><row><v>AQ==</v></row><row><v>AQ</v></row><row><v>AQI</v></row><row><v>AQIDBA</v></row><row><v>-_-_</v></row><row><v>+/+/</v></row><row><v>QQ==</v></row><row><v></v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary",
+          "nullable": true
+        }
+      ],
+      "rows": 10,
+      "written": "v\r\nAQID\r\nAQI=\r\nAQ==\r\nAQ==\r\nAQI=\r\nAQIDBA==\r\n+/+/\r\n+/+/\r\nQQ==\r\n\"\"\r\n"
+    },
+    {
+      "name": "columns given: what a json is read from",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v> {\"a\":1} </v></row><row><v>\"x\"</v></row><row><v>1</v></row><row><v>true</v></row><row><v>[]</v></row><row><v>{}</v></row><row><v>\t[1]\n</v></row><row><v>null</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "rows": 9,
+      "written": "v\r\n\"{\"\"a\"\":1}\"\r\n\"{\"\"a\"\":1}\"\r\n\"\"\"x\"\"\"\r\n1\r\ntrue\r\n[]\r\n{}\r\n[1]\r\n\r\n"
+    },
+    {
+      "name": "columns given: int: \"+5\" is refused",
+      "xml": "<jazmin><row><v>5</v></row><row><v>+5</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"1.5\" is refused",
+      "xml": "<jazmin><row><v>5</v></row><row><v>1.5</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"5.0\" is refused",
+      "xml": "<jazmin><row><v>5</v></row><row><v>5.0</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"x\" is refused",
+      "xml": "<jazmin><row><v>5</v></row><row><v>x</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"\" is refused",
+      "xml": "<jazmin><row><v>5</v></row><row><v></v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \" 5\" is refused",
+      "xml": "<jazmin><row><v>5</v></row><row><v> 5</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"5 \" is refused",
+      "xml": "<jazmin><row><v>5</v></row><row><v>5 </v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"1e3\" is refused",
+      "xml": "<jazmin><row><v>5</v></row><row><v>1e3</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"0x10\" is refused",
+      "xml": "<jazmin><row><v>5</v></row><row><v>0x10</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"1_000\" is refused",
+      "xml": "<jazmin><row><v>5</v></row><row><v>1_000</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"9223372036854775808\" is refused",
+      "xml": "<jazmin><row><v>5</v></row><row><v>9223372036854775808</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"-9223372036854775809\" is refused",
+      "xml": "<jazmin><row><v>5</v></row><row><v>-9223372036854775809</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"٥\" is refused",
+      "xml": "<jazmin><row><v>5</v></row><row><v>٥</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"--1\" is refused",
+      "xml": "<jazmin><row><v>5</v></row><row><v>--1</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"-\" is refused",
+      "xml": "<jazmin><row><v>5</v></row><row><v>-</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"true\" is refused",
+      "xml": "<jazmin><row><v>5</v></row><row><v>true</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: float: \"+1.5\" is refused",
+      "xml": "<jazmin><row><v>1.5</v></row><row><v>+1.5</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"nan\" is refused",
+      "xml": "<jazmin><row><v>1.5</v></row><row><v>nan</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"inf\" is refused",
+      "xml": "<jazmin><row><v>1.5</v></row><row><v>inf</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"infinity\" is refused",
+      "xml": "<jazmin><row><v>1.5</v></row><row><v>infinity</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"+Infinity\" is refused",
+      "xml": "<jazmin><row><v>1.5</v></row><row><v>+Infinity</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"abc\" is refused",
+      "xml": "<jazmin><row><v>1.5</v></row><row><v>abc</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"\" is refused",
+      "xml": "<jazmin><row><v>1.5</v></row><row><v></v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \" 1.5\" is refused",
+      "xml": "<jazmin><row><v>1.5</v></row><row><v> 1.5</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"1,5\" is refused",
+      "xml": "<jazmin><row><v>1.5</v></row><row><v>1,5</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"0x10\" is refused",
+      "xml": "<jazmin><row><v>1.5</v></row><row><v>0x10</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"1_0\" is refused",
+      "xml": "<jazmin><row><v>1.5</v></row><row><v>1_0</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \".\" is refused",
+      "xml": "<jazmin><row><v>1.5</v></row><row><v>.</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"1e\" is refused",
+      "xml": "<jazmin><row><v>1.5</v></row><row><v>1e</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"١.٥\" is refused",
+      "xml": "<jazmin><row><v>1.5</v></row><row><v>١.٥</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"1.5f\" is refused",
+      "xml": "<jazmin><row><v>1.5</v></row><row><v>1.5f</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a number"
+    },
+    {
+      "name": "columns given: bool: \"yes\" is refused",
+      "xml": "<jazmin><row><v>true</v></row><row><v>yes</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "bool",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not true or false"
+    },
+    {
+      "name": "columns given: bool: \"1\" is refused",
+      "xml": "<jazmin><row><v>true</v></row><row><v>1</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "bool",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not true or false"
+    },
+    {
+      "name": "columns given: bool: \"0\" is refused",
+      "xml": "<jazmin><row><v>true</v></row><row><v>0</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "bool",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not true or false"
+    },
+    {
+      "name": "columns given: bool: \"\" is refused",
+      "xml": "<jazmin><row><v>true</v></row><row><v></v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "bool",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not true or false"
+    },
+    {
+      "name": "columns given: bool: \" true\" is refused",
+      "xml": "<jazmin><row><v>true</v></row><row><v> true</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "bool",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not true or false"
+    },
+    {
+      "name": "columns given: bool: \"t\" is refused",
+      "xml": "<jazmin><row><v>true</v></row><row><v>t</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "bool",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not true or false"
+    },
+    {
+      "name": "columns given: decimal: \"+5\" is refused",
+      "xml": "<jazmin><row><v>12.50</v></row><row><v>+5</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: \".5\" is refused",
+      "xml": "<jazmin><row><v>12.50</v></row><row><v>.5</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: \"5.\" is refused",
+      "xml": "<jazmin><row><v>12.50</v></row><row><v>5.</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: \"1e3\" is refused",
+      "xml": "<jazmin><row><v>12.50</v></row><row><v>1e3</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: \"abc\" is refused",
+      "xml": "<jazmin><row><v>12.50</v></row><row><v>abc</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: \"\" is refused",
+      "xml": "<jazmin><row><v>12.50</v></row><row><v></v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: \" 1\" is refused",
+      "xml": "<jazmin><row><v>12.50</v></row><row><v> 1</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: \"1,5\" is refused",
+      "xml": "<jazmin><row><v>12.50</v></row><row><v>1,5</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: \"NaN\" is refused",
+      "xml": "<jazmin><row><v>12.50</v></row><row><v>NaN</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: 0.1111111111... (258 characters) is refused",
+      "xml": "<jazmin><row><v>12.50</v></row><row><v>0.1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: 999999999999... (257 characters) is refused",
+      "xml": "<jazmin><row><v>12.50</v></row><row><v>99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00:00\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14T22:00:00</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14T22:00</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14 22:00:00Z\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14 22:00:00Z</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00:00.1234567890Z\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14T22:00:00.1234567890Z</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"14 March 2026\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>14 March 2026</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-02-30\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-02-30</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-02-29\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-02-29</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"1900-02-29\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>1900-02-29</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-13-01\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-13-01</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-00-10\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-00-10</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-00\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-00</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T24:00:00Z\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14T24:00:00Z</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T23:59:60Z\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14T23:59:60Z</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v></v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"x\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>x</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"1773525600000\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>1773525600000</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14t22:00:00z\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14t22:00:00z</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00:00+0200\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14T22:00:00+0200</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00:00.Z\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14T22:00:00.Z</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-3-14\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-3-14</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00:00+02\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14T22:00:00+02</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00:00 Z\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14T22:00:00 Z</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14T</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14Z\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14Z</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"20260314\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>20260314</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00:00+24:00\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14T22:00:00+24:00</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00:00+02:60\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14T22:00:00+02:60</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \" 2026-03-14\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v> 2026-03-14</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00.5Z\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14T22:00.5Z</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22Z\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>2026-03-14T22Z</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"+275760-09-13T00:00:00.000Z\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>+275760-09-13T00:00:00.000Z</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"-000001-01-01T00:00:00.000Z\" is refused",
+      "xml": "<jazmin><row><v>2026-03-14T22:00:00.000Z</v></row><row><v>-000001-01-01T00:00:00.000Z</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: binary: \"A\" is refused",
+      "xml": "<jazmin><row><v>AQID</v></row><row><v>A</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"!!\" is refused",
+      "xml": "<jazmin><row><v>AQID</v></row><row><v>!!</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"AQ ID\" is refused",
+      "xml": "<jazmin><row><v>AQID</v></row><row><v>AQ ID</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"AQID\\n\" is refused",
+      "xml": "<jazmin><row><v>AQID</v></row><row><v>AQID\n</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"AQ=\" is refused",
+      "xml": "<jazmin><row><v>AQID</v></row><row><v>AQ=</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"AQ===\" is refused",
+      "xml": "<jazmin><row><v>AQID</v></row><row><v>AQ===</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"=\" is refused",
+      "xml": "<jazmin><row><v>AQID</v></row><row><v>=</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"====\" is refused",
+      "xml": "<jazmin><row><v>AQID</v></row><row><v>====</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"AQID====\" is refused",
+      "xml": "<jazmin><row><v>AQID</v></row><row><v>AQID====</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"A=ID\" is refused",
+      "xml": "<jazmin><row><v>AQID</v></row><row><v>A=ID</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"AQ==ID\" is refused",
+      "xml": "<jazmin><row><v>AQID</v></row><row><v>AQ==ID</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"QR==\" is refused",
+      "xml": "<jazmin><row><v>AQID</v></row><row><v>QR==</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"AQIDB\" is refused",
+      "xml": "<jazmin><row><v>AQID</v></row><row><v>AQIDB</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: json: \"{\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>{</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"{\\\"a\\\":1,}\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>{\"a\":1,}</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"'x'\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>'x'</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"01\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>01</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"x\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>x</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v></v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"[1,2\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>[1,2</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"{\\\"a\\\":1}{\\\"b\\\":2}\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>{\"a\":1}{\"b\":2}</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"NaN\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>NaN</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"[1,]\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>[1,]</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"True\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>True</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"\\\"a\\tb\\\"\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>\"a\tb\"</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"-\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>-</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"1.\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>1.</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \".5\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>.5</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"+1\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>+1</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"\\\"\\\\x\\\"\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>\"\\x\"</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"{\\\"a\\\"}\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>{\"a\"}</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"{1:2}\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>{1:2}</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"{\\\"a\\\":/*c*/1}\" is refused",
+      "xml": "<jazmin><row><v>{\"a\":1}</v></row><row><v>{\"a\":/*c*/1}</v></row></jazmin>",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "error": "XML row 2, column 'v': not JSON text"
+    }
+  ]
+}

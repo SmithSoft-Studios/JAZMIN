@@ -1,7 +1,6 @@
 // Shared conversions between typed values and their text form (used by CSV and XML).
 import { isDecimalText } from '../decimal.js';
 import { JazminValidationError } from '../errors.js';
-import { setField } from '../schema.js';
 
 /** Text form of a non-null value (lists and objects, given their `column` definition, as JSON). */
 export function valueToText(type, value, column) {
@@ -298,9 +297,9 @@ export function base64Bytes(text) {
 /**
  * Text as a value of a column of a known type (spec 10.2): the forms of that type and no others. Text that is not of
  * the type is refused, and never made into another value (Number('') is 0, and Date.parse reads much that is no
- * date). `place(n, name)` names the record and the column for the error.
+ * date). `place(n, name)` names the record and the column for the error, and `format` what the text is of.
  */
-export function textAs(column, text, n, place) {
+export function textAs(column, text, n, place, format = 'CSV') {
   if (text === null || text === undefined) return null;
   const not = (wanted) => new JazminValidationError(`${place(n, column.name)}: not ${wanted}`);
   switch (column.type) {
@@ -344,34 +343,6 @@ export function textAs(column, text, n, place) {
         throw not('JSON text');
       }
     default:
-      throw new JazminValidationError(`CSV column '${column.name}': a list or an object column is not read from CSV`);
+      throw new JazminValidationError(`${format} column '${column.name}': a list or an object column is not read from ${format}`);
   }
-}
-
-/** Converts a text value into the column's type. */
-export function textToValue(type, text) {
-  if (text === null || text === undefined) return null;
-  switch (type) {
-    case 'int': {
-      const n = Number(text);
-      return Number.isSafeInteger(n) ? n : BigInt(text);
-    }
-    case 'float': return Number(text);
-    case 'bool': return text.toLowerCase() === 'true';
-    case 'binary': return Buffer.from(text, 'base64'); // as valueToText writes them
-    case 'json': return JSON.parse(text);
-    default: return text; // strings, and datetimes and decimals, which the writer reads from their text
-  }
-}
-
-/** One positional text row as an object keyed by column name. */
-export function toObject(columns, row) {
-  const out = {};
-  for (let i = 0; i < columns.length; i++) setField(out, columns[i].name, textToValue(columns[i].type, row[i] ?? null));
-  return out;
-}
-
-/** Turns positional text rows into objects keyed by column name. */
-export function toObjects(columns, rows) {
-  return rows.map((row) => toObject(columns, row));
 }

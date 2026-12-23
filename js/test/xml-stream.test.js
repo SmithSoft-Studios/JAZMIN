@@ -5,9 +5,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fromXML, importXMLFile, open, readXmlRows, toXML, write } from '../src/index.js';
-import { XmlRowParser, parseXml, xmlRecord } from '../src/formats/xml.js';
-import { inferTextColumns, toObjects } from '../src/formats/text.js';
+import { JazminValidationError, fromXML, importXMLFile, open, readXmlRows, toCSV, toXML, write } from '../src/index.js';
+import { XmlRowParser, parseXml, xmlObject, xmlRecord } from '../src/formats/xml.js';
+import { inferTextColumns } from '../src/formats/text.js';
+
+/** Positional text rows as objects of `columns`, each value read as its column's type (spec 10.3). */
+const toObjects = (columns, rows) => rows.map((row, n) => xmlObject(columns, row, n));
 
 const tmp = (name) => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-xml-')), name);
 
@@ -27,22 +30,24 @@ function referenceParse(text, inferTypes = true) {
   const names = [];
   const nameIndex = new Map();
   let depth = 0;
+  let roots = 0;
   let record = null;
   let fieldName = null;
   let fieldText = '';
   let match;
-  TOKEN.lastIndex = 0;
+  TOKEN.lastIndex = text.startsWith('\uFEFF') ? 1 : 0; // a byte order mark is passed over
   while ((match = TOKEN.exec(text))) {
     const [, cdata, closing, tag, attrs, selfClosing, chars, stray] = match;
     if (stray) throw new Error('Malformed XML');
     if (cdata !== undefined || chars !== undefined) {
       if (depth === 3) fieldText += cdata ?? referenceUnescape(chars);
-      else if ((chars ?? '').trim() !== '' && depth !== 3) throw new Error('Unexpected text in XML');
+      else if (cdata !== undefined || /[^ \t\r\n]/.test(chars)) throw new Error('Unexpected text in XML'); // since 1.8.11: CDATA too
       continue;
     }
     if (!tag) continue;
     if (!closing) {
       depth++;
+      if (depth === 1 && roots++ > 0) throw new Error('XML is not well-formed (more than one root element)'); // since 1.8.11
       if (depth === 2) record = new Map();
       if (depth === 3) {
         const m = tag === 'field' ? NAME_ATTR.exec(attrs) : null;
@@ -57,6 +62,8 @@ function referenceParse(text, inferTypes = true) {
         nameIndex.set(fieldName, names.length);
         names.push(fieldName);
       }
+      // Since 1.8.11: a row has one element for a column.
+      if (record.has(nameIndex.get(fieldName))) throw new Error(`XML row ${records.length + 1} has more than one element for column '${fieldName}'`);
       record.set(nameIndex.get(fieldName), fieldText);
     } else if (depth === 2) {
       records.push(record);
@@ -86,8 +93,9 @@ function randomXml(rnd) {
   xml += '<jazmin>';
   for (let r = Math.floor(rnd() * 4); r > 0; r--) {
     xml += '<row>';
+    const names = ['a', 'b', 'c'];
     for (let f = Math.floor(rnd() * 4); f > 0; f--) {
-      const name = pick(['a', 'b', 'c']);
+      const name = rnd() < 0.05 ? pick(['a', 'b', 'c']) : names.splice(Math.floor(rnd() * names.length), 1)[0];
       xml += rnd() < 0.15 ? `<${name}/>` : `<${name}>${pick(FRAGMENTS.slice(8, 22))}${rnd() < 0.3 ? pick(FRAGMENTS.slice(8, 22)) : ''}</${name}>`;
     }
     if (rnd() < 0.2) xml += pick(FRAGMENTS);
@@ -190,4 +198,126 @@ test('importXMLFile() reports what is wrong with the file', () => {
   assert.throws(() => importXMLFile(file('<jazmin><row><a>1</a></row><!-- unclosed'), null), /Malformed XML/);
   assert.throws(() => importXMLFile(file('<jazmin><row><c>1</c></row></jazmin>'), null, { columns: [{ name: 'a', type: 'int' }] }),
     /XML element 'c' is not one of the columns given/);
+});
+
+// ---- one value for a column in a row, and a value of its column's type (TASKS H-80, spec 10.3) ----
+const refused = (message) => (error) => error instanceof JazminValidationError && error.message === message;
+const xmlFile = (text) => {
+  const f = tmp('in.xml');
+  fs.writeFileSync(f, text);
+  return f;
+};
+
+test('a row with two elements for one column is refused with its row, on every way in, and no file is left', () => {
+  const twice = '<jazmin><row><id>1</id><name>x</name></row><row><id>2</id><name>y</name><id>3</id></row></jazmin>';
+  const wrong = refused("XML row 2 has more than one element for column 'id'");
+  const columns = [{ name: 'id', type: 'int' }, { name: 'name', type: 'string' }];
+  assert.throws(() => parseXml(twice), wrong);
+  assert.throws(() => fromXML(twice, null), wrong);
+  assert.throws(() => fromXML(twice, null, { inferTypes: false }), wrong);
+  for (const options of [{}, { columns }]) {
+    const out = tmp('out.jzm');
+    assert.throws(() => importXMLFile(xmlFile(twice), out, options), wrong);
+    assert.equal(fs.existsSync(out), false, 'no file is left of text that was refused');
+  }
+  // Wherever the bytes are cut, and whether the second is an element of the name or a field with it.
+  for (const blockSize of [1, 2, 3, 7, 1 << 20]) assert.throws(() => [...readXmlRows(xmlFile(twice), { blockSize })], wrong, `block ${blockSize}`);
+  assert.throws(() => parseXml('<jazmin><row><a b>1</a b><field name="a b">2</field></row></jazmin>'), /Malformed XML/);
+  assert.throws(() => parseXml('<jazmin><row><field name="a b">1</field><field name=\'a b\'>2</field></row></jazmin>'),
+    refused("XML row 1 has more than one element for column 'a b'"));
+  assert.throws(() => parseXml('<jazmin><row><id/><id/></row></jazmin>'), refused("XML row 1 has more than one element for column 'id'"));
+  // The same name in two rows is what a table is.
+  assert.equal(parseXml('<jazmin><row><id>1</id></row><row><id>2</id></row></jazmin>').rows.length, 2);
+});
+
+test('an XML value that is not of its column\'s type is refused with its row and column, on every way in', () => {
+  const columns = (type) => ({ columns: [{ name: 'v', type }, { name: 'a', type: 'int' }] });
+  const out = tmp('out.jzm');
+  // An empty element is the text of no characters: no number, no date, no JSON. It was read as 0 in a number column.
+  for (const [type, wanted] of [
+    ['int', 'a whole number that an int holds'], ['float', 'a number'], ['bool', 'true or false'], ['decimal', 'a decimal, such as -12.50'],
+    ['datetime', 'a date and time, such as 2026-03-14T22:00:00.000Z'], ['json', 'JSON text'],
+  ]) {
+    for (const empty of ['<v/>', '<v></v>', '<v><![CDATA[]]></v>']) {
+      assert.throws(() => importXMLFile(xmlFile(`<jazmin><row><a>1</a></row><row><a>2</a>${empty}</row></jazmin>`), out, columns(type)),
+        refused(`XML row 2, column 'v': not ${wanted}`), `${type} ${empty}`);
+      assert.equal(fs.existsSync(out), false, 'no file is left of text that was refused');
+    }
+  }
+  // In a string column it is the empty text, and in a binary column no bytes; an element left out is a null.
+  const kept = open(importXMLFile(xmlFile('<jazmin><row><s/><b/></row><row/></jazmin>'), null,
+    { columns: [{ name: 's', type: 'string' }, { name: 'b', type: 'binary' }] }));
+  assert.deepEqual([...kept.rows()], [{ s: '', b: Buffer.alloc(0) }, { s: null, b: null }]);
+  // Text that is of another type, by the rule CSV has: never another value.
+  for (const [type, text, wanted] of [
+    ['int', '1.5', 'a whole number that an int holds'], ['int', ' 5 ', 'a whole number that an int holds'], ['int', '+5', 'a whole number that an int holds'],
+    ['float', '1,5', 'a number'], ['float', 'abc', 'a number'], ['bool', 'yes', 'true or false'], ['decimal', '1e3', 'a decimal, such as -12.50'],
+    ['datetime', '2026-02-30', 'a date and time, such as 2026-03-14T22:00:00.000Z'], ['datetime', '2026-03-14T22:00:00', 'a date and time, such as 2026-03-14T22:00:00.000Z'],
+    ['binary', '!!', 'bytes as Base64 text'], ['binary', 'AQ ID', 'bytes as Base64 text'], ['json', '{', 'JSON text'],
+  ]) {
+    assert.throws(() => importXMLFile(xmlFile(`<jazmin><row><a>1</a></row><row><v>${text}</v></row></jazmin>`), out, columns(type)),
+      refused(`XML row 2, column 'v': not ${wanted}`), `${type} ${text}`);
+    assert.equal(fs.existsSync(out), false);
+  }
+  // With the columns worked out, every value is of its column's type but a whole number that 64 bits do not hold.
+  const large = '<jazmin><row><n>1</n></row><row><n>2</n></row><row><n>99999999999999999999</n></row></jazmin>';
+  const tooLarge = refused("XML row 3, column 'n': not a whole number that an int holds");
+  assert.throws(() => parseXml(large), tooLarge);
+  assert.throws(() => fromXML(large, null), tooLarge);
+  assert.throws(() => importXMLFile(xmlFile(large), out), tooLarge);
+  assert.equal(fs.existsSync(out), false);
+  // A list or an object column is not read from XML: said by its name, at its first value.
+  const list = { columns: [{ name: 'v', type: 'list', item: { type: 'int' } }] };
+  assert.throws(() => importXMLFile(xmlFile('<jazmin><row><v>[1,2]</v></row></jazmin>'), null, list),
+    refused("XML column 'v': a list or an object column is not read from XML"));
+});
+
+test('text outside a value is refused, CDATA too; a byte order mark is passed over at the start only', () => {
+  const stray = refused('Unexpected text in XML');
+  for (const text of [
+    '<jazmin><row><a>1</a></row>x<row><a>2</a></row></jazmin>', '<jazmin><row><a>1</a></row><![CDATA[x]]><row><a>2</a></row></jazmin>',
+    '<jazmin><row><a>1</a></row><![CDATA[ ]]></jazmin>', '<jazmin><row><a>1</a><![CDATA[]]></row></jazmin>', '<jazmin><row><a>1</a>\u00a0</row></jazmin>',
+    '<jazmin><row><a>1</a></row></jazmin>x', '\n\uFEFF<jazmin><row><a>1</a></row></jazmin>', '<jazmin>\uFEFF<row><a>1</a></row></jazmin>',
+  ]) {
+    assert.throws(() => parseXml(text), stray, JSON.stringify(text));
+    for (const blockSize of [1, 2, 5, 1 << 20]) assert.throws(() => [...readXmlRows(xmlFile(text), { blockSize })], stray, `${JSON.stringify(text)}, block ${blockSize}`);
+  }
+  // A document has one root: the rows of a second one were read as more rows of the table.
+  for (const text of ['<jazmin><row><a>1</a></row></jazmin><jazmin><row><a>2</a></row></jazmin>', '<jazmin/>\n<jazmin><row><a>2</a></row></jazmin>', '<a/><b/>']) {
+    assert.throws(() => parseXml(text), refused('XML is not well-formed (more than one root element)'), text);
+    for (const blockSize of [1, 3, 1 << 20]) {
+      assert.throws(() => [...readXmlRows(xmlFile(text), { blockSize })], refused('XML is not well-formed (more than one root element)'), `${text}, block ${blockSize}`);
+    }
+  }
+  const marked = '\uFEFF<jazmin><row><a>1</a></row></jazmin>';
+  assert.deepEqual(parseXml(marked).rows, [{ a: 1 }]);
+  for (const blockSize of [1, 2, 3, 4, 1 << 20]) assert.equal([...readXmlRows(xmlFile(marked), { blockSize })].length, 1, `block ${blockSize}`);
+  assert.deepEqual([...readXmlRows(xmlFile(''), { blockSize: 1 })], []);
+  assert.deepEqual([...readXmlRows(xmlFile('\uFEFF'), { blockSize: 1 })], []);
+});
+
+test('every XML vector that works its columns out gives the same answer as text and as a file', () => {
+  const vectors = JSON.parse(fs.readFileSync(new URL('../../spec/conformance/xml.json', import.meta.url), 'utf8'));
+  let compared = 0;
+  for (const entry of vectors.reads) {
+    if (entry.columns && !('rows' in entry) && !entry.error) continue;
+    if (entry.name.startsWith('columns given')) continue;
+    const options = 'inferTypes' in entry ? { inferTypes: entry.inferTypes } : {};
+    const out = tmp('out.jzm');
+    const answer = (run) => {
+      try {
+        const reader = run();
+        return { columns: reader.columns.map((c) => ({ name: c.name, type: c.type, nullable: c.nullable })), rows: reader.rowCount, written: toCSV(reader) };
+      } catch (error) {
+        assert.ok(error instanceof JazminValidationError, `${entry.name}: ${error}`);
+        return entry.refused ? { refused: true } : { error: error.message };
+      }
+    };
+    const expected = entry.refused ? { refused: true } : entry.error ? { error: entry.error } : { columns: entry.columns, rows: entry.rows, written: entry.written };
+    assert.deepEqual(answer(() => open(fromXML(entry.xml, null, options))), expected, `${entry.name}, as text`);
+    assert.deepEqual(answer(() => open(importXMLFile(xmlFile(entry.xml), out, options) ?? fs.readFileSync(out))), expected, `${entry.name}, as a file`);
+    if (!('rows' in entry)) assert.equal(fs.existsSync(out), false, `${entry.name}: no file is left`);
+    compared++;
+  }
+  assert.ok(compared >= 50, `${compared} vectors were read both ways`);
 });
