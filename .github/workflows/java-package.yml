@@ -134,18 +134,20 @@ jobs:
           for file in linux-x64/libjazmin_c.so linux-arm64/libjazmin_c.so macos-arm64/libjazmin_c.dylib macos-x64/libjazmin_c.dylib windows-x64/jazmin_c.dll; do
             unzip -p jazmin.jar "za/co/smithsoft/jazmin/native/$file" > one
             test "$(wc -c < one)" -gt 1000000
-            ! grep -a -q jazmin_test_verify_publisher one
+            # The function for the test certificates is not in the library that is given out. (grep -c: a count, tested.)
+            test "$(grep -a -c jazmin_test_verify_publisher one)" -eq 0
+            test "$(grep -a -c jazmin_verify_publisher one)" -ge 1
             echo "$(sha256sum < one | cut -c1-64)  $file"
           done
           rm one
           test "$(unzip -l jazmin.jar | grep -c 'native/.*jazmin_c\.')" -eq 5
           unzip -p jazmin.jar META-INF/MANIFEST.MF | grep -q '^Automatic-Module-Name: za.co.smithsoft.jazmin'
           # Nothing of the tests is in it.
-          ! unzip -l jazmin.jar | grep -q -i 'test\|arrow\|junit'
+          test "$(unzip -l jazmin.jar | grep -c -i 'test\|arrow\|junit')" -eq 0
           # What Maven Central asks for beside the jar: the sources (Java files only, no C library) and the Javadoc,
           # and in the POM a name, a description, a URL, a licence, a developer and where the source is.
           test "$(unzip -l jazmin-sources.jar | grep -c '\.java$')" -ge 40
-          ! unzip -l jazmin-sources.jar | grep -q 'jazmin_c\.'
+          test "$(unzip -l jazmin-sources.jar | grep -c 'jazmin_c\.')" -eq 0
           unzip -l jazmin-javadoc.jar | grep -q 'za/co/smithsoft/jazmin/JazminWriter.html'
           for element in '<name>' '<description>' '<url>' '<license>' '<developer>' '<connection>' '<developerConnection>'; do
             grep -q "$element" jazmin.pom
