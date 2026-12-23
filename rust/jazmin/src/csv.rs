@@ -47,6 +47,12 @@ impl CsvRecord {
         there.then(|| &self.bytes[start..end])
     }
 
+    /// Whether every field is UTF-8 text. The fields' bytes are one after another, so they are looked at once: all of
+    /// them are text when the whole is and no field ends inside a character.
+    fn is_text(&self) -> bool {
+        self.bytes.is_ascii() || std::str::from_utf8(&self.bytes).is_ok_and(|text| self.ends.iter().all(|(end, _)| text.is_char_boundary(*end)))
+    }
+
     /// A field as text; `None` for one that is null, and for one the record has not.
     pub fn field(&self, at: usize) -> Result<Option<&str>> {
         match self.bytes(at) {
@@ -338,6 +344,10 @@ pub fn csv_columns<R: Read>(input: R, delimiter: char, infer_types: bool) -> Res
     while reader.next(&mut record)? {
         check_fields(&record, names.len(), n)?;
         n += 1;
+        // Said here, and not only when the rows are read: the columns are of this text or of none.
+        if !record.is_text() {
+            return Err(invalid("CSV is not UTF-8 text"));
+        }
         for at in 0..names.len() {
             let Some(bytes) = record.bytes(at) else {
                 nullable[at] = true;
@@ -435,10 +445,18 @@ impl<R: Read> CsvRows<R> {
         let names = header_names(&self.record)?;
         self.order = if self.by_name {
             let place = |name: &String| self.columns.iter().position(|column| column.name == *name);
-            let found = names
-                .iter()
-                .map(|name| place(name).ok_or_else(|| invalid(format!("CSV column '{name}' is not one of the columns given"))));
-            found.collect::<Result<Vec<usize>>>()?
+            // A column has one value in a row: a header that names one twice is refused, as one that names none of
+            // them is. The first thing wrong, from the left, is the one said.
+            let mut named = vec![false; self.columns.len()];
+            let mut order = Vec::with_capacity(names.len());
+            for name in &names {
+                let to = place(name).ok_or_else(|| invalid(format!("CSV column '{name}' is not one of the columns given")))?;
+                if std::mem::replace(&mut named[to], true) {
+                    return Err(invalid(format!("CSV column '{name}' is in the header more than once")));
+                }
+                order.push(to);
+            }
+            order
         } else {
             (0..names.len().min(self.columns.len())).collect()
         };

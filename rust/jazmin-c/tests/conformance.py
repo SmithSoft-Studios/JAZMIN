@@ -828,7 +828,7 @@ def main():
     grown_columns()
     print("an append that gives a column a new field: its rows are read back")
     reads, writes, wrong = csv_vectors()
-    assert reads >= 31 and writes >= 8, (reads, writes)
+    assert reads >= 34 and writes >= 8, (reads, writes)
     print(f"csv: {reads} texts read and {writes} files written, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
