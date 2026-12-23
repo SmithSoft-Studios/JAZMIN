@@ -2974,6 +2974,13 @@ indexes, embedded files) written by both reference implementations.
   groups, release 1.8.8 and earlier kept it when the mask had no shown or
   unmasked column, and Python 0.5.0 and earlier always did. No change to
   files.
+- **Since format 1.0, a clarification (7.6.8, 11.1):** a change of masks
+  changes the column groups a grant names and nothing else: its partitions,
+  file groups, label, expiry, mode, share and limit (7.9.1) are kept.
+  Releases 1.8.0 to 1.8.9 of the .NET library wrote a grant that lists its
+  column groups again without its limit then, so that its key could send
+  back what the limit had refused; no key came to read more. No change to
+  files.
 
 ## Appendix C. Design Notes (informative)
 
