@@ -1862,6 +1862,21 @@ Conversion rules worth knowing:
   `1E+21` and `C\u00F4te`, up to 1.8.9). Records end with CRLF unless you
   ask for another line end: `newline` in JavaScript, and in .NET
   `CsvFormat.Write(output, columns, rows, delimiter, "\n")` (since 1.8.10).
+- **CSV in and XML in: a file that is not UTF-8 is refused** (`CSV is not
+  UTF-8 text`, `XML is not UTF-8 text`), and no file is left. This is
+  `importCSVFile` and `importXMLFile`, .NET's `FromCsvFile` and
+  `FromXmlFile`, `jazmin convert`, and CSV given as bytes or as a file in
+  Python, C and Java. A file from a spreadsheet is often in another
+  encoding (Windows-1252, Latin-1): save it as UTF-8 first (in Excel, "CSV
+  UTF-8 (Comma delimited)"). The whole file is looked at, so in XML a byte
+  in a comment refuses it too, and the encoding that an XML declaration
+  names is not used. A byte order mark of UTF-8 at the start is passed
+  over. **Up to 1.8.10, Python 0.6.0 and Java 0.1.0:** the JavaScript and
+  .NET libraries read each byte that is not UTF-8 as `�` (U+FFFD) with no
+  error, so `Renée` saved as Latin-1 was imported as `Ren�e`; and the
+  JavaScript library and the Rust core (so Python, C and Java) read a CSV
+  field whose closing quote stood between the bytes of a character as if
+  the quote were not there.
 - **CSV in: a value that is not of its column's type is refused,** with
   its line and its column (`CSV line 3, column 'id': not a whole number
   that an int holds`), and no file is left. It is never made into another
@@ -1994,8 +2009,9 @@ Conversion rules worth knowing:
 `importCSVFile` and `importXMLFile` (.NET `JazminConvert.FromCsvFile` and
 `FromXmlFile`) read a file a block at a time, so its size doesn't matter.
 They read it twice: first to work out the column types, as `fromCSV` and
-`fromXML` do, then to write the rows. XML files are read as UTF-8,
-whatever encoding their XML declaration names. (The .NET library also reads
+`fromXML` do, then to write the rows. CSV and XML files are read as UTF-8,
+and one whose bytes are not UTF-8 is refused (section 11); for XML that is
+whatever encoding its XML declaration names. (The .NET library also reads
 a file in UTF-16 that starts with a byte order mark; the JavaScript library
 refuses one. TASKS H-87.)
 

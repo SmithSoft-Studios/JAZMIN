@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { JazminValidationError, fromXML, importXMLFile, open, toCSV, toXML, write } from '../src/index.js';
 import { comparableXml } from '../test/conformance-helpers.js';
+import { NOT_UTF8, UTF8, bytes } from './utf8-bytes.mjs';
 import { REFUSED, TAKEN } from './value-texts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -430,6 +431,47 @@ const WRITES = [
   ['a tab and a line end in the name of a field are character references', ['a\tb\nc\rd\r\ne', '\r', ' x '], [['1', '2', '3']]],
 ];
 
+// Each case: the bytes of a file, and how it is read. A file is UTF-8 text (spec 10.3): one with bytes that are not is
+// refused, wherever they stand (in a comment too, which is not looked at), and is not read with U+FFFD in their place.
+// The encoding that an XML declaration names is not used.
+const E9 = [0xe9];
+const ID_A = [{ name: 'id', type: 'int' }, { name: 'a', type: 'string' }];
+const BYTES = [
+  ...NOT_UTF8.flatMap(([what, bad]) => [
+    [`not UTF-8: ${what} in a value`, ['<jazmin><row><id>1</id><a>x', bad, 'y</a></row></jazmin>']],
+    [`not UTF-8: ${what} at the end of a value`, ['<jazmin><row><id>1</id><a>x', bad, '</a></row></jazmin>']],
+  ]),
+  ...UTF8.map(([what, good]) => [`UTF-8: ${what} in a value`, ['<jazmin><row><id>1</id><a>x', good, 'y</a></row></jazmin>']]),
+  ['not UTF-8: E9 in the name of a field', ['<jazmin><row><field name="caf', E9, '">1</field></row></jazmin>']],
+  ['not UTF-8: E9 in an attribute that is passed over', ['<jazmin><row><a k="', E9, '">1</a></row></jazmin>']],
+  ['not UTF-8: E9 in a comment', ['<jazmin><!-- caf', E9, ' --><row><a>1</a></row></jazmin>']],
+  ['not UTF-8: E9 in a comment before the root', ['<!-- caf', E9, ' --><jazmin><row><a>1</a></row></jazmin>']],
+  ['not UTF-8: E9 in a comment after the root', ['<jazmin><row><a>1</a></row></jazmin><!-- ', E9, ' -->']],
+  ['not UTF-8: E9 in a processing instruction', ['<jazmin><?pi caf', E9, '?><row><a>1</a></row></jazmin>']],
+  ['not UTF-8: E9 in CDATA', ['<jazmin><row><a><![CDATA[caf', E9, ']]></a></row></jazmin>']],
+  ['not UTF-8: E9 in a value of a later row', ['<jazmin><row><a>x</a></row><row><a>y</a></row><row><a>caf', E9, '</a></row><row><a>z</a></row></jazmin>']],
+  ['not UTF-8: E9 in white space between rows', ['<jazmin><row><a>1</a></row>\n', E9, '\n<row><a>2</a></row></jazmin>']],
+  ['not UTF-8: E9 after a byte order mark', [[0xef, 0xbb, 0xbf], '<jazmin><row><a>caf', E9, '</a></row></jazmin>']],
+  ['not UTF-8: the file ends inside a character (C3)', ['<jazmin><row><a>1</a></row></jazmin>\n', [0xc3]]],
+  ['not UTF-8: E9 after the root and a line end', ['<jazmin><row><a>1</a></row></jazmin>\n', E9]],
+  ['not UTF-8: E9 as the first byte', [E9, '<jazmin><row><a>1</a></row></jazmin>']],
+  ['not UTF-8: E9 as the only byte', [E9]],
+  ['not UTF-8: a character cut in two by a tag (C3 </a> A9)', ['<jazmin><row><a>x', [0xc3], '</a><b>', [0xa9], 'y</b></row></jazmin>']],
+  ['not UTF-8: ISO-8859-1 declared, and text in it', ['<?xml version="1.0" encoding="ISO-8859-1"?><jazmin><row><a>caf', E9, '</a></row></jazmin>']],
+  ['not UTF-8: windows-1252 declared, and text in it', ['<?xml version="1.0" encoding="windows-1252"?><jazmin><row><a>', [0x93], 'x', [0x94], '</a></row></jazmin>']],
+  ['not UTF-8: UTF-16 with no byte order mark', [[...Buffer.from('<jazmin><row><a>caf\u00e9</a></row></jazmin>', 'utf16le')]]],
+  ['not UTF-8: Latin-1 text, a file of another encoding', [[...Buffer.from('<jazmin><row><id>1</id><name>Ren\u00e9e Fran\u00e7ois</name></row><row><id>2</id><name>J\u00fcrgen</name></row></jazmin>', 'latin1')]]],
+  ['columns given: not UTF-8: E9 in a value', ['<jazmin><row><id>1</id><a>caf', E9, '</a></row></jazmin>'], { columns: ID_A }],
+  ['columns given: not UTF-8: E9 in a value of a later row', ['<jazmin><row><id>1</id><a>x</a></row><row><id>2</id><a>caf', E9, '</a></row></jazmin>'], { columns: ID_A }],
+  ['columns given: not UTF-8: E9 in a comment', ['<jazmin><row><id>1</id><a>x</a></row><!--', E9, '--></jazmin>'], { columns: ID_A }],
+  ['not UTF-8: E9 in a value, with the types not worked out', ['<jazmin><row><id>1</id><a>caf', E9, '</a></row></jazmin>'], { inferTypes: false }],
+  ['UTF-8: a byte order mark, then text outside ASCII', [[0xef, 0xbb, 0xbf], '<jazmin><row><id>1</id><name>Ren\u00e9e \u{1F44B}</name></row></jazmin>']],
+  ['UTF-8: text outside ASCII in a comment, an attribute, CDATA and the name of a field', ['<jazmin><!-- caf\u00e9 --><row k="\u65e5\u672c"><field name="caf\u00e9"><![CDATA[\u{1F44B}]]></field></row></jazmin>']],
+  ['UTF-8: ISO-8859-1 declared, and text that is UTF-8', ['<?xml version="1.0" encoding="ISO-8859-1"?><jazmin><row><a>caf\u00e9</a></row></jazmin>']],
+  ['UTF-8: ISO-8859-1 declared, and only ASCII', ['<?xml version="1.0" encoding="ISO-8859-1"?><jazmin><row><a>cafe</a></row></jazmin>']],
+  ['columns given: UTF-8: text outside ASCII', ['<jazmin><row><id>1</id><a>caf\u00e9 \u{1F44B}</a></row></jazmin>'], { columns: ID_A }],
+];
+
 const sameRows = (reader, names, rows, how) => assert.deepEqual([...reader.rows()].map((row) => names.map((n) => row[n] ?? null)), rows, how);
 
 function written([name, names, rows]) {
@@ -448,15 +490,20 @@ function written([name, names, rows]) {
 }
 
 function read([name, xml, { wellFormed = true, ...options } = {}]) {
-  const entry = { name, xml, ...options };
+  // The bytes of a file are given as a list of parts, and stand in the entry as hex.
+  const data = typeof xml === 'string' ? null : bytes(...xml);
+  const entry = data ? { name, hex: data.toString('hex'), ...options } : { name, xml, ...options };
   try {
     let reader;
-    if (options.columns) {
+    if (data || options.columns) {
       const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-xml-'));
-      fs.writeFileSync(path.join(folder, 'in.xml'), xml);
+      fs.writeFileSync(path.join(folder, 'in.xml'), data ?? xml);
       try {
         importXMLFile(path.join(folder, 'in.xml'), path.join(folder, 'out.jzm'), options);
         reader = open(fs.readFileSync(path.join(folder, 'out.jzm')));
+      } catch (e) {
+        if (fs.existsSync(path.join(folder, 'out.jzm'))) throw new Error(`'${name}': a file is left of a file that was refused`);
+        throw e;
       } finally {
         fs.rmSync(folder, { recursive: true });
       }
@@ -475,9 +522,11 @@ function read([name, xml, { wellFormed = true, ...options } = {}]) {
 
 const vectors = {
   about: 'XML (spec 10.3). reads: each entry is XML text (xml), read with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as); or error (the text is refused: the message, which every library gives word for word); or refused (the text is not well-formed XML, or it has a document type declaration, or a name that is not read which a parser that knows namespaces refuses first: every library refuses it, each in the words of its own parser). '
+    + 'bytes: each entry is the bytes of a file (hex), read as the entries of reads are, with the same answers: a file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place; the encoding an XML declaration names is not used. '
     + 'writes: each entry is a table of string columns (columns: their names) and its rows (rows: a text for each column, null for none), and xml is the XML written for it, in the form the suite compares XML in (README, "The XML of a shape"). '
     + 'Read again, the XML an implementation wrote gives the same rows.',
   reads: READS.map(read),
+  bytes: BYTES.map(read),
   writes: WRITES.map(written),
 };
 const text = `${JSON.stringify(vectors, null, 2)}\n`;
@@ -486,8 +535,8 @@ if (process.argv.includes('--check')) {
     console.error('spec/conformance/xml.json is not what this library answers: run node scripts/make-xml-vectors.mjs');
     process.exit(1);
   }
-  console.log(`xml.json: ${vectors.reads.length} texts read, ${vectors.writes.length} tables written, as recorded`);
+  console.log(`xml.json: ${vectors.reads.length} texts read, ${vectors.bytes.length} files of bytes read, ${vectors.writes.length} tables written, as recorded`);
 } else {
   fs.writeFileSync(target, text);
-  console.log(`wrote ${target}: ${vectors.reads.length} texts read, ${vectors.writes.length} tables written`);
+  console.log(`wrote ${target}: ${vectors.reads.length} texts read, ${vectors.bytes.length} files of bytes read, ${vectors.writes.length} tables written`);
 }

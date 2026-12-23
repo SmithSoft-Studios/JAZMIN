@@ -11,5 +11,5 @@ const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sc
 
 test('CSV vectors: the library gives what spec/conformance/csv.json records', () => {
   const said = execFileSync(process.execPath, [script, '--check'], { encoding: 'utf8' });
-  assert.match(said, /csv\.json: \d+ texts read, \d+ files written, as recorded/);
+  assert.match(said, /csv\.json: \d+ texts read, \d+ files of bytes read, \d+ files written, as recorded/);
 });

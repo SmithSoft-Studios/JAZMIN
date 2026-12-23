@@ -37,13 +37,16 @@ public class XmlVectorTests
     {
         var folder = Directory.CreateTempSubdirectory("jazmin-xml-").FullName;
         var differ = new List<string>();
-        var reads = Vectors["reads"]!.AsArray();
+        var (reads, bytes) = (Vectors["reads"]!.AsArray(), Vectors["bytes"]!.AsArray());
         try
         {
-            foreach (var entry in reads)
+            // Each text of reads, and each file of bytes (hex: a file is UTF-8 text, and one with bytes that are not is
+            // refused, not read with U+FFFD in their place).
+            foreach (var entry in reads.Concat(bytes))
             {
                 var name = (string)entry!["name"]!;
-                var xml = (string)entry["xml"]!;
+                var data = entry["hex"] is { } hex ? Convert.FromHexString((string)hex!) : null;
+                var xml = data is null ? (string)entry["xml"]! : "";
                 var infer = (bool?)entry["inferTypes"] ?? true;
                 var (input, output) = (Path.Combine(folder, "in.xml"), Path.Combine(folder, "out.jzm"));
                 var given = name.StartsWith("columns given", StringComparison.Ordinal) ? entry["columns"]!.AsArray().Select(c => Column(c!)).ToList() : null;
@@ -67,14 +70,14 @@ public class XmlVectorTests
 
                 var asFile = Answer(() =>
                 {
-                    File.WriteAllBytes(input, Encoding.UTF8.GetBytes(xml));
+                    File.WriteAllBytes(input, data ?? Encoding.UTF8.GetBytes(xml));
                     File.Delete(output);
                     JazminConvert.FromXmlFile(input, output, inferTypes: infer, columns: given);
                     return JazminReader.Open(File.ReadAllBytes(output));
                 });
                 if (asFile != expected) differ.Add($"{name}, as a file:\n  found    {asFile}\n  expected {expected}");
                 if (asFile.StartsWith("refused", StringComparison.Ordinal)) Assert.False(File.Exists(output), name);
-                if (given is not null) continue; // text is read with its columns worked out
+                if (given is not null || data is not null) continue; // text is read with its columns worked out
                 var asText = Answer(() => JazminReader.Open(JazminConvert.FromXml(xml, inferTypes: infer)));
                 if (asText != expected) differ.Add($"{name}, as text:\n  found    {asText}\n  expected {expected}");
             }
@@ -83,7 +86,8 @@ public class XmlVectorTests
         {
             Directory.Delete(folder, recursive: true);
         }
-        Assert.True(reads.Count >= 487, "the vectors were read");
+        Assert.True(reads.Count >= 487 && bytes.Count >= 80, "the vectors were read");
+        Assert.True(bytes.Count(entry => (string?)entry!["error"] == "XML is not UTF-8 text") >= 65, "the files that are not UTF-8");
         Assert.True(differ.Count == 0, string.Join("\n", differ));
     }
 

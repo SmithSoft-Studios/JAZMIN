@@ -766,8 +766,8 @@ def sequences_as_written():
 def csv_read(entry, path, cut):
     """What the library makes of a `reads` entry of the CSV vectors, in the entry's own form: the columns and the
     rows of the file its text makes, and that file as CSV again; or the error. The text is given `cut` bytes at a
-    time, wherever that falls."""
-    data = entry["csv"].encode("utf-8")
+    time, wherever that falls. An entry of `bytes` holds the bytes of a file as hex, which need not be UTF-8."""
+    data = bytes.fromhex(entry["hex"]) if "hex" in entry else entry["csv"].encode("utf-8")
     options = {name: entry[name] for name in ("delimiter",) if name in entry}
     try:
         if entry["name"].startswith("columns given"):
@@ -796,11 +796,14 @@ def csv_read(entry, path, cut):
 
 def csv_vectors():
     """The CSV vectors (spec/conformance/csv.json, spec 10.2): what CSV text gives, and the CSV text that files give.
-    Gives (texts read, files written, failures as text)."""
+    Gives (texts and files of bytes read, files written, failures as text)."""
     vectors = read_json(SPEC / "conformance" / "csv.json")
     wrong = []
+    reads = vectors["reads"] + vectors["bytes"]
+    if sum(entry.get("error") == "CSV is not UTF-8 text" for entry in vectors["bytes"]) < 77:
+        wrong.append("csv: the files that are not UTF-8 are not in the vectors")
     with tempfile.TemporaryDirectory(prefix="jazmin-c-csv-") as folder:
-        for n, entry in enumerate(vectors["reads"]):
+        for n, entry in enumerate(reads):
             expected = {name: entry[name] for name in ("columns", "rows", "written", "error") if name in entry}
             if "error" in expected:
                 expected = {"error": expected["error"]}
@@ -821,7 +824,7 @@ def csv_vectors():
             written, _pieces = reader.csv(entry.get("table"), query or None, options or None)
         if written != entry["csv"]:
             wrong.append(f"csv write {json.dumps({n: v for n, v in entry.items() if n != 'csv'})}: {short(written)}")
-    return len(vectors["reads"]), len(vectors["writes"]), wrong
+    return len(reads), len(vectors["writes"]), wrong
 
 
 def seen(path, **options):
@@ -955,8 +958,8 @@ def main():
     grown_columns()
     print("an append that gives a column a new field: its rows are read back")
     reads, writes, wrong = csv_vectors()
-    assert reads >= 36 and writes >= 8, (reads, writes)
-    print(f"csv: {reads} texts read and {writes} files written, {len(wrong)} wrong")
+    assert reads >= 253 and writes >= 8, (reads, writes)
+    print(f"csv: {reads} texts and files of bytes read and {writes} files written, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     rekeyed, owners, followed, wrong = new_keys()

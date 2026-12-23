@@ -99,7 +99,7 @@ public static class JazminConvert
         settings ??= new JazminSerializerSettings();
         IEnumerable<string?[]> Records()
         {
-            using var reader = new StreamReader(inputPath, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, 1 << 16);
+            using var reader = new Utf8FileText(inputPath, "CSV");
             foreach (var record in CsvFormat.ReadRecords(reader, delimiter)) yield return record;
         }
         if (columns is null)
@@ -204,7 +204,7 @@ public static class JazminConvert
             // Read as text, UTF-8 unless a byte order mark says otherwise (as the JavaScript importer reads it): the XML
             // declaration's encoding is not used. Text from ToXml before 1.1.1 declares UTF-16 (a .NET string's encoding)
             // but is usually saved as UTF-8, which a reader that trusts the declaration refuses.
-            using var text = new StreamReader(inputPath, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, 1 << 16);
+            using var text = new Utf8FileText(inputPath, "XML");
             using var reader = System.Xml.XmlReader.Create(text, XmlFormat.ReaderSettings);
             foreach (var row in XmlFormat.ReadRows(reader, names)) yield return row;
         }

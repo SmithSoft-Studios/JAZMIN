@@ -1,5 +1,5 @@
 {
-  "about": "CSV (spec 10.2). reads: each entry is CSV text (csv), read with the delimiter (a comma when not given), with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives the columns and the number of rows, and written is those rows written as CSV again with a comma and CRLF, which says what each value was read as; or it is refused (error: the JavaScript library's message, which a library may use but need not). writes: a file of spec/fixtures (and a table of it), the rows a filter, select, limit, offset and reverse choose, and the CSV text they make with the delimiter and the newline given (a comma and CRLF when not). Every library must give the same columns, rows and text, and refuse the same entries.",
+  "about": "CSV (spec 10.2). reads: each entry is CSV text (csv), read with the delimiter (a comma when not given), with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives the columns and the number of rows, and written is those rows written as CSV again with a comma and CRLF, which says what each value was read as; or it is refused (error: the JavaScript library's message, which a library may use but need not). bytes: each entry is the bytes of a file (hex), read as the entries of reads are, with the same answers: a file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place. writes: a file of spec/fixtures (and a table of it), the rows a filter, select, limit, offset and reverse choose, and the CSV text they make with the delimiter and the newline given (a comma and CRLF when not). Every library must give the same columns, rows and text, and refuse the same entries.",
   "reads": [
     {
       "name": "plain",
@@ -2044,6 +2044,720 @@
         }
       ],
       "error": "CSV line 3, column 'v': not JSON text"
+    }
+  ],
+  "bytes": [
+    {
+      "name": "not UTF-8: a byte of Latin-1 (E9) in a field",
+      "hex": "69642c610a312c78e9790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte of Latin-1 (E9) at the end of a quoted field",
+      "hex": "69642c610a312c2278e9220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: two quotes of Windows-1252 (93 94) in a field",
+      "hex": "69642c610a312c789394790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: two quotes of Windows-1252 (93 94) at the end of a quoted field",
+      "hex": "69642c610a312c22789394220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte from inside a character, alone (80) in a field",
+      "hex": "69642c610a312c7880790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte from inside a character, alone (80) at the end of a quoted field",
+      "hex": "69642c610a312c227880220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of two bytes cut short (C3) in a field",
+      "hex": "69642c610a312c78c3790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of two bytes cut short (C3) at the end of a quoted field",
+      "hex": "69642c610a312c2278c3220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes cut short (E2 82) in a field",
+      "hex": "69642c610a312c78e282790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes cut short (E2 82) at the end of a quoted field",
+      "hex": "69642c610a312c2278e282220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of four bytes cut short (F0 9F 98) in a field",
+      "hex": "69642c610a312c78f09f98790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of four bytes cut short (F0 9F 98) at the end of a quoted field",
+      "hex": "69642c610a312c2278f09f98220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of two bytes whose second is none (C3 28) in a field",
+      "hex": "69642c610a312c78c328790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of two bytes whose second is none (C3 28) at the end of a quoted field",
+      "hex": "69642c610a312c2278c328220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes whose third is none (E2 82 28) in a field",
+      "hex": "69642c610a312c78e28228790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes whose third is none (E2 82 28) at the end of a quoted field",
+      "hex": "69642c610a312c2278e28228220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form of an ASCII character (C0 AF) in a field",
+      "hex": "69642c610a312c78c0af790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form of an ASCII character (C0 AF) at the end of a quoted field",
+      "hex": "69642c610a312c2278c0af220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form of an ASCII character (C1 BF) in a field",
+      "hex": "69642c610a312c78c1bf790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form of an ASCII character (C1 BF) at the end of a quoted field",
+      "hex": "69642c610a312c2278c1bf220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: U+0000 in two bytes, as Java writes it (C0 80) in a field",
+      "hex": "69642c610a312c78c080790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: U+0000 in two bytes, as Java writes it (C0 80) at the end of a quoted field",
+      "hex": "69642c610a312c2278c080220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form in three bytes (E0 80 AF) in a field",
+      "hex": "69642c610a312c78e080af790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form in three bytes (E0 80 AF) at the end of a quoted field",
+      "hex": "69642c610a312c2278e080af220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form in four bytes (F0 80 80 AF) in a field",
+      "hex": "69642c610a312c78f08080af790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form in four bytes (F0 80 80 AF) at the end of a quoted field",
+      "hex": "69642c610a312c2278f08080af220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: half a surrogate pair (ED A0 80) in a field",
+      "hex": "69642c610a312c78eda080790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: half a surrogate pair (ED A0 80) at the end of a quoted field",
+      "hex": "69642c610a312c2278eda080220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the other half of a pair (ED BF BF) in a field",
+      "hex": "69642c610a312c78edbfbf790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the other half of a pair (ED BF BF) at the end of a quoted field",
+      "hex": "69642c610a312c2278edbfbf220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a surrogate pair as two characters of three bytes (ED A0 BD ED B8 80) in a field",
+      "hex": "69642c610a312c78eda0bdedb880790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a surrogate pair as two characters of three bytes (ED A0 BD ED B8 80) at the end of a quoted field",
+      "hex": "69642c610a312c2278eda0bdedb880220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: past the last character, U+10FFFF (F4 90 80 80) in a field",
+      "hex": "69642c610a312c78f4908080790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: past the last character, U+10FFFF (F4 90 80 80) at the end of a quoted field",
+      "hex": "69642c610a312c2278f4908080220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a first byte past the last there is (F5 80 80 80) in a field",
+      "hex": "69642c610a312c78f5808080790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a first byte past the last there is (F5 80 80 80) at the end of a quoted field",
+      "hex": "69642c610a312c2278f5808080220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a form of five bytes (F8 88 80 80 80) in a field",
+      "hex": "69642c610a312c78f888808080790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a form of five bytes (F8 88 80 80 80) at the end of a quoted field",
+      "hex": "69642c610a312c2278f888808080220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte no UTF-8 has (FE) in a field",
+      "hex": "69642c610a312c78fe790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte no UTF-8 has (FE) at the end of a quoted field",
+      "hex": "69642c610a312c2278fe220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte no UTF-8 has (FF) in a field",
+      "hex": "69642c610a312c78ff790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte no UTF-8 has (FF) at the end of a quoted field",
+      "hex": "69642c610a312c2278ff220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "UTF-8: the first character of two bytes (C2 80) in a field",
+      "hex": "69642c610a312c78c280790a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,xy\r\n"
+    },
+    {
+      "name": "UTF-8: the last character of two bytes (DF BF) in a field",
+      "hex": "69642c610a312c78dfbf790a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x߿y\r\n"
+    },
+    {
+      "name": "UTF-8: the first character of three bytes (E0 A0 80) in a field",
+      "hex": "69642c610a312c78e0a080790a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,xࠀy\r\n"
+    },
+    {
+      "name": "UTF-8: the last character before the surrogates (ED 9F BF) in a field",
+      "hex": "69642c610a312c78ed9fbf790a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x퟿y\r\n"
+    },
+    {
+      "name": "UTF-8: the first character after the surrogates (EE 80 80) in a field",
+      "hex": "69642c610a312c78ee8080790a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,xy\r\n"
+    },
+    {
+      "name": "UTF-8: U+FFFD itself (EF BF BD) in a field",
+      "hex": "69642c610a312c78efbfbd790a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x�y\r\n"
+    },
+    {
+      "name": "UTF-8: a byte order mark that is not first (EF BB BF) in a field",
+      "hex": "69642c610a312c78efbbbf790a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x﻿y\r\n"
+    },
+    {
+      "name": "UTF-8: the first character of four bytes (F0 90 80 80) in a field",
+      "hex": "69642c610a312c78f0908080790a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x𐀀y\r\n"
+    },
+    {
+      "name": "UTF-8: the last character, U+10FFFF (F4 8F BF BF) in a field",
+      "hex": "69642c610a312c78f48fbfbf790a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x􏿿y\r\n"
+    },
+    {
+      "name": "UTF-8: text of three scripts and a character of four bytes in a field",
+      "hex": "69642c610a312c786e61c3af766520e697a5e69cace8aa9e20d180d183d18120f09f918b790a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,xnaïve 日本語 рус 👋y\r\n"
+    },
+    {
+      "name": "not UTF-8: E9 in a name of the header",
+      "hex": "69642c636166e90a312c780a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a quoted name of the header",
+      "hex": "69642c22636166e9220a312c780a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a column of numbers",
+      "hex": "69642c6e0a312c320a322c33e90a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 alone as a field",
+      "hex": "69642c610a312ce90a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 as the last byte, with no line end",
+      "hex": "69642c610a312c78e9",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the file ends inside a character (C3)",
+      "hex": "69642c610a312c780ac3",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the file ends inside a character of four bytes (F0 9F 91)",
+      "hex": "69642c610a312c78f09f91",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a later row",
+      "hex": "69642c610a312c780a322c790a332c636166e90a342c7a0a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 after the quote that closes a field",
+      "hex": "69642c610a312c227822e90a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a quoted field with a doubled quote and a line end",
+      "hex": "69642c610a312c2278202222e922220d0a79220a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 after a byte order mark",
+      "hex": "efbbbf69642c610a312c636166e90a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 as the first byte",
+      "hex": "e969642c610a312c780a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 as the only byte",
+      "hex": "e9",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character cut in two by the delimiter (C3 , A9)",
+      "hex": "69642c610a31c32ca90a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character cut in two by a line end (C3 LF A9)",
+      "hex": "610a78c30aa9790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character cut in two by a quote (C3 \" A9)",
+      "hex": "610a2278c322a90a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 where the delimiter would be",
+      "hex": "6964e9610a31e9780a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a field, read with a semicolon",
+      "hex": "69643b610a313b636166e90a",
+      "delimiter": ";",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a field, read with a delimiter outside ASCII",
+      "hex": "6964c2a7610a31c2a7636166e90a",
+      "delimiter": "§",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the file ends inside a character, read with a delimiter outside ASCII",
+      "hex": "6964c2a7610a31c2a778c3",
+      "delimiter": "§",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the file ends inside a character of four bytes, read with a delimiter outside ASCII",
+      "hex": "6964c2a7610a31c2a7780af09f91",
+      "delimiter": "§",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: half of a delimiter outside ASCII (C2)",
+      "hex": "6964c2a7610a31c2780a",
+      "delimiter": "§",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a field, with the types not worked out",
+      "hex": "69642c610a312c636166e90a",
+      "inferTypes": false,
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 with no byte order mark",
+      "hex": "690064002c0061000d000a0031002c00630061006600e9000d000a00",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: Latin-1 text, a file of another encoding",
+      "hex": "69642c6e616d650d0a312c52656ee965204672616ee76f69730d0a322c4afc7267656e0d0a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: E9 in a field",
+      "hex": "69642c610a312c636166e90a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: E9 in a later row",
+      "hex": "69642c610a312c780a322c636166e90a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: E9 in a name of the header",
+      "hex": "69642c636166e90a312c780a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: E9 in a column of numbers",
+      "hex": "69642c6e0a312c32e90a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "n",
+          "type": "int"
+        }
+      ],
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "UTF-8: a byte order mark, then text outside ASCII",
+      "hex": "efbbbf69642c6e616d650a312c52656ec3a96520f09f918b0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,name\r\n1,Renée 👋\r\n"
+    },
+    {
+      "name": "UTF-8: text outside ASCII in the header, in a quoted field and at the very end",
+      "hex": "69642c22636166c3a9222ce697a5e69cac0a312c22c3a92cc3a9222cf09f918b",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "café",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "日本",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,café,日本\r\n1,\"é,é\",👋\r\n"
+    },
+    {
+      "name": "UTF-8: text outside ASCII, read with a delimiter outside ASCII",
+      "hex": "6964c2a7610a31c2a7636166c3a920f09f918b0a",
+      "delimiter": "§",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,café 👋\r\n"
+    },
+    {
+      "name": "columns given: not UTF-8: a character cut in two by a quote (C3 \" A9)",
+      "hex": "69642c610a312c2278c322a90a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of four bytes cut in two by a quote (F0 9F \" 91 8B)",
+      "hex": "610a22f09f22918b0a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of four bytes cut by a quote after its first byte (F0 \" 9F 91 8B)",
+      "hex": "610a2278f0229f918b0a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of four bytes cut by a quote before its last byte (F0 9F 91 \" 8B)",
+      "hex": "610a22f09f91228b0a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes cut by a quote after its first byte (E2 \" 82 AC)",
+      "hex": "612c620a312c2278e22282ac0a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes cut by a quote before its last byte (E2 82 \" AC)",
+      "hex": "612c620a312c22e28222ac790a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "UTF-8: whole characters on the two sides of a quote",
+      "hex": "610a2278c3a922e282acf09f918b0a",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\nxé€👋\r\n"
+    },
+    {
+      "name": "columns given: UTF-8: text outside ASCII",
+      "hex": "69642c610a312c636166c3a920f09f918b0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,café 👋\r\n"
     }
   ],
   "writes": [

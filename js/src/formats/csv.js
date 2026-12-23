@@ -3,7 +3,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { utf8Slice } from '../binary.js';
 import { JazminValidationError } from '../errors.js';
 import { setField } from '../schema.js';
-import { inferTextColumns, textAs, textType, textTypeOfBytes, valueToText } from './text.js';
+import { Utf8Check, inferTextColumns, textAs, textType, textTypeOfBytes, valueToText } from './text.js';
 
 // RFC 4180 CSV. Convention: an unquoted empty field is null; a quoted empty field ("") is an empty string.
 
@@ -262,7 +262,7 @@ const BOM_BYTES = Buffer.from([0xef, 0xbb, 0xbf]);
 /**
  * The records of a CSV file, without loading it: it is read a block at a time (memory: one block and the record
  * being read). A byte order mark at the start is skipped. The delimiter is one character; an ASCII one (as usual) is
- * found in the bytes, another in the decoded text.
+ * found in the bytes, another in the decoded text. A file whose bytes are not UTF-8 text is refused (spec 10.2).
  */
 export function readCsvRecords(path, { delimiter = ',', blockSize = 1 << 20 } = {}) {
   return readCsv(path, delimiter, blockSize, false);
@@ -283,13 +283,17 @@ function* readCsv(path, delimiter, blockSize, types) {
     const head = Buffer.alloc(3);
     let position = fs.readSync(fd, head, 0, 3, 0) === 3 && head.equals(BOM_BYTES) ? 3 : 0;
     const block = Buffer.allocUnsafe(blockSize);
+    const utf8 = new Utf8Check('CSV');
     if (ascii) {
       const parser = new CsvByteParser(delimiter.charCodeAt(0), types ? textTypeOfBytes : utf8Slice);
       for (;;) {
         const read = fs.readSync(fd, block, 0, blockSize, position);
         position += read;
-        yield* parser.push(block.subarray(0, read), read === 0);
-        if (read === 0) return;
+        for (const text of utf8.push(block.subarray(0, read), read === 0)) yield* parser.push(text, false);
+        if (read === 0) {
+          yield* parser.push(block.subarray(0, 0), true);
+          return;
+        }
       }
     }
     // Another delimiter: the text is decoded, and fields cut from it are copied, for the reason CsvByteParser gives.
@@ -301,9 +305,13 @@ function* readCsv(path, delimiter, blockSize, types) {
     for (;;) {
       const read = fs.readSync(fd, block, 0, blockSize, position);
       position += read;
-      const text = read === 0 ? decoder.end() : decoder.write(block.subarray(0, read));
-      for (const record of parser.push(text, read === 0)) yield record.map(own);
-      if (read === 0) return;
+      for (const bytes of utf8.push(block.subarray(0, read), read === 0)) {
+        for (const record of parser.push(decoder.write(bytes), false)) yield record.map(own);
+      }
+      if (read === 0) {
+        for (const record of parser.push(decoder.end(), true)) yield record.map(own);
+        return;
+      }
     }
   } finally {
     fs.closeSync(fd);
