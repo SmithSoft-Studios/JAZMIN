@@ -186,6 +186,32 @@ numbers: their releases are under "Python package" and "Java library" headings.
     process: 4.8 → 4.8 ms, 6.8 → 6.8 ms and 11.4 → 11.3 ms for the two CSV files and the second XML file. The
     core, through Python's `import_csv_file` (in Docker, median of 11 runs by turns): 531 → 532 and 431 → 430
     ms, with the columns given 496 → 494 and 357 → 356 ms; most memory 18 MB before and after.
+- **.NET, CSV in and XML in: a file in UTF-16 or UTF-32 is refused, as every other library refuses it** (TASKS
+  H-87 point 4; the owner's decision of 2026-12-23: a file that is read is UTF-8, in every library).
+  - **What was read, up to 1.8.10:** `FromCsvFile` and `FromXmlFile` looked at how a file begins, and read one
+    that begins with the byte order mark of UTF-16 or UTF-32 in that encoding. The JavaScript library and the
+    Rust core (Python, C, Java) refused the same file, as not UTF-8. Of 64 files tried in UTF-16 and UTF-32,
+    28 were read by .NET and refused by JavaScript.
+  - **Now no encoding is found by a byte order mark.** Such a file is refused in the words of the entry above
+    (`CSV is not UTF-8 text`, `XML is not UTF-8 text`), with its byte order mark as without, whatever an XML
+    declaration says, and no file is left. A UTF-8 byte order mark is passed over, as before. Of the 64 files
+    none is now read by one library and refused by another (the core was given the 27 CSV files).
+  - **Before you upgrade (.NET):** a CSV or XML file in UTF-16 that was imported is now refused. Windows
+    PowerShell 5 writes UTF-16 with `>` and `Out-File`, and .NET with `Encoding.Unicode`. Make UTF-8 of the
+    file first: `File.WriteAllText(path, File.ReadAllText(path))` does it (a test runs this line).
+  - **The spec says it** (10.2, 10.3), and the `bytes` lists of [csv.json](spec/conformance/csv.json) and
+    [xml.json](spec/conformance/xml.json) have 17 and 18 more files (109 and 98 now, 94 and 83 of them not
+    UTF-8): UTF-16 and UTF-32, little-endian and big-endian, each with its byte order mark, with text outside
+    ASCII and with ASCII only, the mark and nothing else, with the columns given, and for XML with a
+    declaration that names UTF-16.
+  - **Not changed, and recorded:** a CSV file in UTF-16 with no byte order mark and only ASCII letters is
+    UTF-8 as bytes go, and is read with U+0000 in every name and value, the same by every library (TASKS
+    H-96). JSON files are as before (TASKS H-92).
+  - **Speed and memory,** .NET in Docker, 300,000 rows, median of 9 runs by turns: `FromCsvFile` 675 → 671 ms
+    and 664 → 679 ms (a file of ASCII, and one with letters outside ASCII), with the columns given 736 → 710
+    and 614 → 618 ms; `FromXmlFile` 1,008 → 1,010 and 1,108 → 1,125 ms, with the columns given 991 → 991 and
+    1,207 → 1,191 ms; most memory 79 to 90 MB before and after. Single runs: 599 to 1,216 ms before, 596 to
+    1,207 ms after, and one of 13,957 ms after, while Windows was making a shadow copy of the disk.
 - **XML out: a carriage return in a value comes back** (TASKS H-88; every library). An XML reader gives a carriage
   return that stands in a document as a line feed, and CR LF as one line feed. So a value with a carriage return
   did not come back from an XML export:

@@ -88,9 +88,9 @@ fn csv_text_gives_the_columns_and_rows_the_other_libraries_read() {
     let reads = vectors.get("reads").and_then(Json::as_array).unwrap();
     // The bytes of files: a file is UTF-8 text, and one with bytes that are not is refused, wherever they stand.
     let bytes = vectors.get("bytes").and_then(Json::as_array).unwrap();
-    assert!(reads.len() >= 161 && bytes.len() >= 92, "the vectors were read");
+    assert!(reads.len() >= 161 && bytes.len() >= 109, "the vectors were read");
     let not_utf8 = bytes.iter().filter(|entry| text(entry, "error") == Some("CSV is not UTF-8 text")).count();
-    assert!(not_utf8 >= 77, "the files that are not UTF-8");
+    assert!(not_utf8 >= 94, "the files that are not UTF-8");
     let mut differ = Vec::new();
     for entry in reads.iter().chain(bytes.iter()) {
         let name = text(entry, "name").unwrap();

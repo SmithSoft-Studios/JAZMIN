@@ -1,5 +1,5 @@
 {
-  "about": "CSV (spec 10.2). reads: each entry is CSV text (csv), read with the delimiter (a comma when not given), with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives the columns and the number of rows, and written is those rows written as CSV again with a comma and CRLF, which says what each value was read as; or it is refused (error: the JavaScript library's message, which a library may use but need not). bytes: each entry is the bytes of a file (hex), read as the entries of reads are, with the same answers: a file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place. writes: a file of spec/fixtures (and a table of it), the rows a filter, select, limit, offset and reverse choose, and the CSV text they make with the delimiter and the newline given (a comma and CRLF when not). Every library must give the same columns, rows and text, and refuse the same entries.",
+  "about": "CSV (spec 10.2). reads: each entry is CSV text (csv), read with the delimiter (a comma when not given), with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives the columns and the number of rows, and written is those rows written as CSV again with a comma and CRLF, which says what each value was read as; or it is refused (error: the JavaScript library's message, which a library may use but need not). bytes: each entry is the bytes of a file (hex), read as the entries of reads are, with the same answers: a file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place; a file in UTF-16 or UTF-32 is such a file, with its byte order mark as without. writes: a file of spec/fixtures (and a table of it), the rows a filter, select, limit, offset and reverse choose, and the CSV text they make with the delimiter and the newline given (a comma and CRLF when not). Every library must give the same columns, rows and text, and refuse the same entries.",
   "reads": [
     {
       "name": "plain",
@@ -2566,6 +2566,131 @@
     {
       "name": "not UTF-8: Latin-1 text, a file of another encoding",
       "hex": "69642c6e616d650d0a312c52656ee965204672616ee76f69730d0a322c4afc7267656e0d0a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 little-endian with its byte order mark (FF FE)",
+      "hex": "fffe690064002c0061000d000a0031002c00630061006600e9000d000a00",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 little-endian with its byte order mark, and only ASCII in the text",
+      "hex": "fffe690064002c0061000d000a0031002c0041006e006e000d000a00",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the byte order mark of UTF-16 little-endian and nothing else",
+      "hex": "fffe",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: UTF-16 little-endian with its byte order mark",
+      "hex": "fffe690064002c0061000d000a0031002c0041006e006e000d000a00",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 big-endian with its byte order mark (FE FF)",
+      "hex": "feff00690064002c0061000d000a0031002c00630061006600e9000d000a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 big-endian with its byte order mark, and only ASCII in the text",
+      "hex": "feff00690064002c0061000d000a0031002c0041006e006e000d000a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the byte order mark of UTF-16 big-endian and nothing else",
+      "hex": "feff",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: UTF-16 big-endian with its byte order mark",
+      "hex": "feff00690064002c0061000d000a0031002c0041006e006e000d000a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-32 little-endian with its byte order mark (FF FE 00 00)",
+      "hex": "fffe000069000000640000002c000000610000000d0000000a000000310000002c000000630000006100000066000000e90000000d0000000a000000",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-32 little-endian with its byte order mark, and only ASCII in the text",
+      "hex": "fffe000069000000640000002c000000610000000d0000000a000000310000002c000000410000006e0000006e0000000d0000000a000000",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the byte order mark of UTF-32 little-endian and nothing else",
+      "hex": "fffe0000",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: UTF-32 little-endian with its byte order mark",
+      "hex": "fffe000069000000640000002c000000610000000d0000000a000000310000002c000000410000006e0000006e0000000d0000000a000000",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-32 big-endian with its byte order mark (00 00 FE FF)",
+      "hex": "0000feff00000069000000640000002c000000610000000d0000000a000000310000002c000000630000006100000066000000e90000000d0000000a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-32 big-endian with its byte order mark, and only ASCII in the text",
+      "hex": "0000feff00000069000000640000002c000000610000000d0000000a000000310000002c000000410000006e0000006e0000000d0000000a",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the byte order mark of UTF-32 big-endian and nothing else",
+      "hex": "0000feff",
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: UTF-32 big-endian with its byte order mark",
+      "hex": "0000feff00000069000000640000002c000000610000000d0000000a000000310000002c000000410000006e0000006e0000000d0000000a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "CSV is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte order mark of UTF-8, then one of UTF-16 (EF BB BF FF FE)",
+      "hex": "efbbbffffe690064002c0061000d000a0031002c0041006e006e000d000a00",
       "error": "CSV is not UTF-8 text"
     },
     {

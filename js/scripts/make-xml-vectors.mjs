@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { JazminValidationError, fromXML, importXMLFile, open, toCSV, toXML, write } from '../src/index.js';
 import { comparableXml } from '../test/conformance-helpers.js';
-import { NOT_UTF8, UTF8, bytes } from './utf8-bytes.mjs';
+import { NOT_UTF8, OTHER_ENCODINGS, UTF8, bytes, inEncoding } from './utf8-bytes.mjs';
 import { REFUSED, TAKEN } from './value-texts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -461,6 +461,16 @@ const BYTES = [
   ['not UTF-8: windows-1252 declared, and text in it', ['<?xml version="1.0" encoding="windows-1252"?><jazmin><row><a>', [0x93], 'x', [0x94], '</a></row></jazmin>']],
   ['not UTF-8: UTF-16 with no byte order mark', [[...Buffer.from('<jazmin><row><a>caf\u00e9</a></row></jazmin>', 'utf16le')]]],
   ['not UTF-8: Latin-1 text, a file of another encoding', [[...Buffer.from('<jazmin><row><id>1</id><name>Ren\u00e9e Fran\u00e7ois</name></row><row><id>2</id><name>J\u00fcrgen</name></row></jazmin>', 'latin1')]]],
+  // A file in UTF-16 or UTF-32 is not UTF-8, with its byte order mark as without: no encoding is found by a mark,
+  // nor by what the declaration names.
+  ...OTHER_ENCODINGS.flatMap(([what, encoding, mark]) => [
+    [`not UTF-8: ${what} with its byte order mark (${mark})`, [inEncoding('<jazmin><row><id>1</id><a>caf\u00e9</a></row></jazmin>', encoding)]],
+    [`not UTF-8: ${what} with its byte order mark, and only ASCII in the text`, [inEncoding('<jazmin><row><id>1</id><a>Ann</a></row></jazmin>', encoding)]],
+    [`not UTF-8: the byte order mark of ${what} and nothing else`, [inEncoding('', encoding)]],
+    [`columns given: not UTF-8: ${what} with its byte order mark`, [inEncoding('<jazmin><row><id>1</id><a>Ann</a></row></jazmin>', encoding)], { columns: ID_A }],
+  ]),
+  ['not UTF-8: UTF-16 with its byte order mark, which its declaration names too', [inEncoding('<?xml version="1.0" encoding="UTF-16"?><jazmin><row><id>1</id><a>caf\u00e9</a></row></jazmin>', 'utf16le')]],
+  ['not UTF-8: a byte order mark of UTF-8, then one of UTF-16 (EF BB BF FF FE)', [[0xef, 0xbb, 0xbf], inEncoding('<jazmin><row><id>1</id><a>Ann</a></row></jazmin>', 'utf16le')]],
   ['columns given: not UTF-8: E9 in a value', ['<jazmin><row><id>1</id><a>caf', E9, '</a></row></jazmin>'], { columns: ID_A }],
   ['columns given: not UTF-8: E9 in a value of a later row', ['<jazmin><row><id>1</id><a>x</a></row><row><id>2</id><a>caf', E9, '</a></row></jazmin>'], { columns: ID_A }],
   ['columns given: not UTF-8: E9 in a comment', ['<jazmin><row><id>1</id><a>x</a></row><!--', E9, '--></jazmin>'], { columns: ID_A }],
@@ -522,7 +532,7 @@ function read([name, xml, { wellFormed = true, ...options } = {}]) {
 
 const vectors = {
   about: 'XML (spec 10.3). reads: each entry is XML text (xml), read with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as); or error (the text is refused: the message, which every library gives word for word); or refused (the text is not well-formed XML, or it has a document type declaration, or a name that is not read which a parser that knows namespaces refuses first: every library refuses it, each in the words of its own parser). '
-    + 'bytes: each entry is the bytes of a file (hex), read as the entries of reads are, with the same answers: a file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place; the encoding an XML declaration names is not used. '
+    + 'bytes: each entry is the bytes of a file (hex), read as the entries of reads are, with the same answers: a file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place; a file in UTF-16 or UTF-32 is such a file, with its byte order mark as without; the encoding an XML declaration names is not used. '
     + 'writes: each entry is a table of string columns (columns: their names) and its rows (rows: a text for each column, null for none), and xml is the XML written for it, in the form the suite compares XML in (README, "The XML of a shape"). '
     + 'Read again, the XML an implementation wrote gives the same rows.',
   reads: READS.map(read),
