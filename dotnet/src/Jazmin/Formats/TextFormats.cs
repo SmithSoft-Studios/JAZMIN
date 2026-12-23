@@ -21,9 +21,10 @@ internal static class TextValues
     {
         DateTime dt => dt.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
         byte[] bytes => System.Convert.ToBase64String(bytes),
-        JsonNode node => node.ToJsonString(),
+        // A json value is most often as it was read; the value of a list or an object was made here from its items and fields.
+        JsonNode node => type == JazminType.Json ? JavaScriptText.JsonColumn(node) : JavaScriptText.Json(node),
         bool b => b ? "true" : "false",
-        double d => d.ToString("R", CultureInfo.InvariantCulture),
+        double d => JavaScriptText.Number(d),
         IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
         _ => value.ToString() ?? "",
     };
@@ -326,10 +327,15 @@ public static class JsonFormat
 /// <summary>RFC 4180 CSV. An unquoted empty field is null; a quoted empty field ("") is an empty string.</summary>
 public static class CsvFormat
 {
-    public static void Write(TextWriter output, IReadOnlyList<JazminColumn> columns, IEnumerable<IReadOnlyDictionary<string, object?>> rows, char delimiter = ',')
+    public static void Write(TextWriter output, IReadOnlyList<JazminColumn> columns, IEnumerable<IReadOnlyDictionary<string, object?>> rows, char delimiter = ',') =>
+        Write(output, columns, rows, delimiter, "\r\n");
+
+    /// <summary>Writes the rows as CSV with the line end given: <c>"\r\n"</c>, <c>"\n"</c> or <c>"\r"</c>.</summary>
+    public static void Write(TextWriter output, IReadOnlyList<JazminColumn> columns, IEnumerable<IReadOnlyDictionary<string, object?>> rows, char delimiter, string newline)
     {
+        if (newline is not ("\r\n" or "\n" or "\r")) throw new JazminValidationException("The line end of CSV is \"\\r\\n\", \"\\n\" or \"\\r\"");
         output.Write(string.Join(delimiter, columns.Select(c => Quote(c.Name, delimiter))));
-        output.Write("\r\n");
+        output.Write(newline);
         foreach (var row in rows)
         {
             for (var i = 0; i < columns.Count; i++)
@@ -338,7 +344,7 @@ public static class CsvFormat
                 row.TryGetValue(columns[i].Name, out var value);
                 if (value is not null) output.Write(Quote(TextValues.ToText(columns[i].Type, Nested.ForOutput(columns[i], value)!), delimiter));
             }
-            output.Write("\r\n");
+            output.Write(newline);
         }
     }
 

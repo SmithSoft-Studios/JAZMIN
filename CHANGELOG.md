@@ -7,6 +7,20 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **.NET: CSV has the same text as the other libraries write** (TASKS H-69). The values were the same and read back
+  the same, and the text was not: a float was written `1E+21`, `1E-07`, `1E+15` and `-0` where JavaScript, the
+  Rust core, Python, C and Java write `1e+21`, `1e-7`, `1000000000000000` and `0`; and the JSON text of a
+  `json`, list or object value had every character past ASCII, and `<`, `>`, `&`, `'`, `+` and `"`, as a
+  `\u` escape (`C\u00F4te` for `Côte`). `CsvFormat.Write` now writes both as the others do, and so does the XML
+  export, which uses the same texts. New: `CsvFormat.Write(output, columns, rows, delimiter, newline)` ends each
+  record with `"\n"` or `"\r"` where the default is `"\r\n"`, as `newline` does in JavaScript. The spec says how
+  a float and JSON text are written (10.2), with two new vectors in `spec/conformance/csv.json` (36 texts), and
+  the .NET library now runs every vector (it left out two of the eight files written). **Compatibility:** CSV
+  and XML text written by .NET changes for such values; every library reads the old text and the new. Measured
+  (200,000 rows, three processes of five runs, before and after in turn): a file with `json`, list and object
+  columns 574 to 1252 ms and 605 MB allocated a run before, 584 to 992 ms and 591 to 592 MB after; a file of
+  whole numbers, floats and text 54 to 63 ms before and 55 to 63 ms after, 96 MB allocated both times. The most
+  memory of the process was 143 to 145 MB before and 149 to 157 MB after.
 - **CSV: a header that names a column twice is refused** (TASKS H-77). When the caller gives the columns
   (`importCSVFile` with `columns` in JavaScript, `JazminConvert.FromCsvFile` with `columns` in .NET, `columns=` in
   Python, `jazmin_writer_csv` in C, `writer.csv` in Java), a header such as `id,name,id` was taken, and both fields

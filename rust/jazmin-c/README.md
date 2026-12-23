@@ -378,7 +378,7 @@ CI builds the library on Linux, Windows and macOS, and on each:
   lists and objects with a new field; a shared file whose owner revokes a key, grants another, changes a lock's
   password and a column's mask, and takes both away; the lock held against updates and appends; an update given up
   or failed leaves the file the same byte for byte; 42 options that are wrong, each refused with its own message.
-- CSV: `conformance.py` runs the shared CSV vectors ([csv.json](../../spec/conformance/csv.json)): its 34 texts are
+- CSV: `conformance.py` runs the shared CSV vectors ([csv.json](../../spec/conformance/csv.json)): its 36 texts are
   each read whole and again 1, 2, 3 or 7 bytes at a time, and its 8 exports are written. In `cargo test`: a file's
   CSV given back cut every 1, 2, 3, 7, 4096 and 70,000 bytes, which makes the same file; texts one after another,
   and between Arrow streams; a masked column in each way; text that is wrong, has no header or was not ended (the
