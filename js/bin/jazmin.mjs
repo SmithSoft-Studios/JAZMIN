@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { JazminError, JazminFormatError, JazminKey, exportFile, fromCSV, fromXML, importJSONFile, inspect, open, portableScript } from '../src/index.js';
+import { JazminError, JazminFormatError, JazminKey, exportFile, importCSVFile, importJSONFile, importXMLFile, inspect, open, portableScript } from '../src/index.js';
 import { writeShape } from '../src/shape.js';
 import { verifyFiles } from './verify.mjs';
 
@@ -317,8 +317,8 @@ const commands = {
     const { key, password } = keyOptions(values);
     const options = Object.fromEntries(Object.entries({ key, password, sortedBy: values['sorted-by']?.split(',').map((c) => c.trim()) }).filter(([, v]) => v !== undefined));
     if (from === 'json' || from === 'jsonl') importJSONFile(input, output, options);
-    else if (from === 'csv') fromCSV(fs.readFileSync(input, 'utf8'), output, options);
-    else if (from === 'xml') fromXML(fs.readFileSync(input, 'utf8'), output, options);
+    else if (from === 'csv') importCSVFile(input, output, options);
+    else if (from === 'xml') importXMLFile(input, output, options);
     else throw new UsageError('Convert .json, .jsonl, .csv or .xml to .jzm');
   },
 

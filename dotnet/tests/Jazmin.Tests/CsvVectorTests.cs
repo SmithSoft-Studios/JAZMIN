@@ -27,19 +27,23 @@ public class CsvVectorTests
         return output.ToString();
     }
 
+    /// <summary>
+    /// Each text of <c>reads</c>, and each file of <c>bytes</c> (hex: a file is UTF-8 text, and one with bytes that
+    /// are not is refused, not read with U+FFFD in their place).
+    /// </summary>
     [Fact]
     public void CsvTextGivesTheColumnsAndRowsOfEveryLibrary()
     {
         var folder = Directory.CreateTempSubdirectory("jazmin-csv-").FullName;
         var differ = new List<string>();
-        var reads = Vectors["reads"]!.AsArray();
+        var (reads, bytes) = (Vectors["reads"]!.AsArray(), Vectors["bytes"]!.AsArray());
         try
         {
-            foreach (var entry in reads)
+            foreach (var entry in reads.Concat(bytes))
             {
                 var name = (string)entry!["name"]!;
                 var (input, output) = (Path.Combine(folder, "in.csv"), Path.Combine(folder, "out.jzm"));
-                File.WriteAllBytes(input, Encoding.UTF8.GetBytes((string)entry["csv"]!));
+                File.WriteAllBytes(input, entry["hex"] is { } hex ? Convert.FromHexString((string)hex!) : Encoding.UTF8.GetBytes((string)entry["csv"]!));
                 File.Delete(output);
                 var given = name.StartsWith("columns given", StringComparison.Ordinal)
                     ? entry["columns"]!.AsArray().Select(c => new JazminColumn((string)c!["name"]!, Enum.Parse<JazminType>((string)c["type"]!, ignoreCase: true))).ToList()
@@ -68,7 +72,8 @@ public class CsvVectorTests
         {
             Directory.Delete(folder, recursive: true);
         }
-        Assert.True(reads.Count >= 161, "the vectors were read");
+        Assert.True(reads.Count >= 161 && bytes.Count >= 92, "the vectors were read");
+        Assert.True(bytes.Count(entry => (string?)entry!["error"] == "CSV is not UTF-8 text") >= 77, "the files that are not UTF-8");
         Assert.True(differ.Count == 0, string.Join("\n", differ));
     }
 

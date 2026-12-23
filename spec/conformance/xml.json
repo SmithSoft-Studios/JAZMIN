@@ -1,5 +1,5 @@
 {
-  "about": "XML (spec 10.3). reads: each entry is XML text (xml), read with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as); or error (the text is refused: the message, which every library gives word for word); or refused (the text is not well-formed XML, or it has a document type declaration, or a name that is not read which a parser that knows namespaces refuses first: every library refuses it, each in the words of its own parser). writes: each entry is a table of string columns (columns: their names) and its rows (rows: a text for each column, null for none), and xml is the XML written for it, in the form the suite compares XML in (README, \"The XML of a shape\"). Read again, the XML an implementation wrote gives the same rows.",
+  "about": "XML (spec 10.3). reads: each entry is XML text (xml), read with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as); or error (the text is refused: the message, which every library gives word for word); or refused (the text is not well-formed XML, or it has a document type declaration, or a name that is not read which a parser that knows namespaces refuses first: every library refuses it, each in the words of its own parser). bytes: each entry is the bytes of a file (hex), read as the entries of reads are, with the same answers: a file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place; the encoding an XML declaration names is not used. writes: each entry is a table of string columns (columns: their names) and its rows (rows: a text for each column, null for none), and xml is the XML written for it, in the form the suite compares XML in (README, \"The XML of a shape\"). Read again, the XML an implementation wrote gives the same rows.",
   "reads": [
     {
       "name": "plain",
@@ -4360,6 +4360,619 @@
         }
       ],
       "error": "XML name 'xsi:nil' is not read: a name has the letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column of another name is <field name=\"...\">)"
+    }
+  ],
+  "bytes": [
+    {
+      "name": "not UTF-8: a byte of Latin-1 (E9) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78e9793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte of Latin-1 (E9) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78e93c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: two quotes of Windows-1252 (93 94) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e789394793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: two quotes of Windows-1252 (93 94) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e7893943c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte from inside a character, alone (80) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e7880793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte from inside a character, alone (80) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78803c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of two bytes cut short (C3) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78c3793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of two bytes cut short (C3) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78c33c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes cut short (E2 82) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78e282793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes cut short (E2 82) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78e2823c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of four bytes cut short (F0 9F 98) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78f09f98793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of four bytes cut short (F0 9F 98) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78f09f983c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of two bytes whose second is none (C3 28) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78c328793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of two bytes whose second is none (C3 28) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78c3283c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes whose third is none (E2 82 28) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78e28228793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes whose third is none (E2 82 28) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78e282283c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form of an ASCII character (C0 AF) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78c0af793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form of an ASCII character (C0 AF) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78c0af3c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form of an ASCII character (C1 BF) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78c1bf793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form of an ASCII character (C1 BF) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78c1bf3c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: U+0000 in two bytes, as Java writes it (C0 80) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78c080793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: U+0000 in two bytes, as Java writes it (C0 80) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78c0803c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form in three bytes (E0 80 AF) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78e080af793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form in three bytes (E0 80 AF) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78e080af3c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form in four bytes (F0 80 80 AF) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78f08080af793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form in four bytes (F0 80 80 AF) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78f08080af3c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: half a surrogate pair (ED A0 80) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78eda080793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: half a surrogate pair (ED A0 80) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78eda0803c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the other half of a pair (ED BF BF) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78edbfbf793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the other half of a pair (ED BF BF) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78edbfbf3c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a surrogate pair as two characters of three bytes (ED A0 BD ED B8 80) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78eda0bdedb880793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a surrogate pair as two characters of three bytes (ED A0 BD ED B8 80) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78eda0bdedb8803c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: past the last character, U+10FFFF (F4 90 80 80) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78f4908080793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: past the last character, U+10FFFF (F4 90 80 80) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78f49080803c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a first byte past the last there is (F5 80 80 80) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78f5808080793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a first byte past the last there is (F5 80 80 80) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78f58080803c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a form of five bytes (F8 88 80 80 80) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78f888808080793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a form of five bytes (F8 88 80 80 80) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78f8888080803c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte no UTF-8 has (FE) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78fe793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte no UTF-8 has (FE) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78fe3c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte no UTF-8 has (FF) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78ff793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte no UTF-8 has (FF) at the end of a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78ff3c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "UTF-8: the first character of two bytes (C2 80) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78c280793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,xy\r\n"
+    },
+    {
+      "name": "UTF-8: the last character of two bytes (DF BF) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78dfbf793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x߿y\r\n"
+    },
+    {
+      "name": "UTF-8: the first character of three bytes (E0 A0 80) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78e0a080793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,xࠀy\r\n"
+    },
+    {
+      "name": "UTF-8: the last character before the surrogates (ED 9F BF) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78ed9fbf793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x퟿y\r\n"
+    },
+    {
+      "name": "UTF-8: the first character after the surrogates (EE 80 80) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78ee8080793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,xy\r\n"
+    },
+    {
+      "name": "UTF-8: U+FFFD itself (EF BF BD) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78efbfbd793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x�y\r\n"
+    },
+    {
+      "name": "UTF-8: a byte order mark that is not first (EF BB BF) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78efbbbf793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x﻿y\r\n"
+    },
+    {
+      "name": "UTF-8: the first character of four bytes (F0 90 80 80) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78f0908080793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x𐀀y\r\n"
+    },
+    {
+      "name": "UTF-8: the last character, U+10FFFF (F4 8F BF BF) in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e78f48fbfbf793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x􏿿y\r\n"
+    },
+    {
+      "name": "UTF-8: text of three scripts and a character of four bytes in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e786e61c3af766520e697a5e69cace8aa9e20d180d183d18120f09f918b793c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,xnaïve 日本語 рус 👋y\r\n"
+    },
+    {
+      "name": "not UTF-8: E9 in the name of a field",
+      "hex": "3c6a617a6d696e3e3c726f773e3c6669656c64206e616d653d22636166e9223e313c2f6669656c643e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in an attribute that is passed over",
+      "hex": "3c6a617a6d696e3e3c726f773e3c61206b3d22e9223e313c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a comment",
+      "hex": "3c6a617a6d696e3e3c212d2d20636166e9202d2d3e3c726f773e3c613e313c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a comment before the root",
+      "hex": "3c212d2d20636166e9202d2d3e3c6a617a6d696e3e3c726f773e3c613e313c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a comment after the root",
+      "hex": "3c6a617a6d696e3e3c726f773e3c613e313c2f613e3c2f726f773e3c2f6a617a6d696e3e3c212d2d20e9202d2d3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a processing instruction",
+      "hex": "3c6a617a6d696e3e3c3f706920636166e93f3e3c726f773e3c613e313c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in CDATA",
+      "hex": "3c6a617a6d696e3e3c726f773e3c613e3c215b43444154415b636166e95d5d3e3c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a value of a later row",
+      "hex": "3c6a617a6d696e3e3c726f773e3c613e783c2f613e3c2f726f773e3c726f773e3c613e793c2f613e3c2f726f773e3c726f773e3c613e636166e93c2f613e3c2f726f773e3c726f773e3c613e7a3c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in white space between rows",
+      "hex": "3c6a617a6d696e3e3c726f773e3c613e313c2f613e3c2f726f773e0ae90a3c726f773e3c613e323c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 after a byte order mark",
+      "hex": "efbbbf3c6a617a6d696e3e3c726f773e3c613e636166e93c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the file ends inside a character (C3)",
+      "hex": "3c6a617a6d696e3e3c726f773e3c613e313c2f613e3c2f726f773e3c2f6a617a6d696e3e0ac3",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 after the root and a line end",
+      "hex": "3c6a617a6d696e3e3c726f773e3c613e313c2f613e3c2f726f773e3c2f6a617a6d696e3e0ae9",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 as the first byte",
+      "hex": "e93c6a617a6d696e3e3c726f773e3c613e313c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 as the only byte",
+      "hex": "e9",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character cut in two by a tag (C3 </a> A9)",
+      "hex": "3c6a617a6d696e3e3c726f773e3c613e78c33c2f613e3c623ea9793c2f623e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: ISO-8859-1 declared, and text in it",
+      "hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d2249534f2d383835392d31223f3e3c6a617a6d696e3e3c726f773e3c613e636166e93c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: windows-1252 declared, and text in it",
+      "hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d2277696e646f77732d31323532223f3e3c6a617a6d696e3e3c726f773e3c613e9378943c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 with no byte order mark",
+      "hex": "3c006a0061007a006d0069006e003e003c0072006f0077003e003c0061003e00630061006600e9003c002f0061003e003c002f0072006f0077003e003c002f006a0061007a006d0069006e003e00",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: Latin-1 text, a file of another encoding",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c6e616d653e52656ee965204672616ee76f69733c2f6e616d653e3c2f726f773e3c726f773e3c69643e323c2f69643e3c6e616d653e4afc7267656e3c2f6e616d653e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: E9 in a value",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e636166e93c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: E9 in a value of a later row",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e783c2f613e3c2f726f773e3c726f773e3c69643e323c2f69643e3c613e636166e93c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: E9 in a comment",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e783c2f613e3c2f726f773e3c212d2de92d2d3e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a value, with the types not worked out",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e636166e93c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "inferTypes": false,
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "UTF-8: a byte order mark, then text outside ASCII",
+      "hex": "efbbbf3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c6e616d653e52656ec3a96520f09f918b3c2f6e616d653e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,name\r\n1,Renée 👋\r\n"
+    },
+    {
+      "name": "UTF-8: text outside ASCII in a comment, an attribute, CDATA and the name of a field",
+      "hex": "3c6a617a6d696e3e3c212d2d20636166c3a9202d2d3e3c726f77206b3d22e697a5e69cac223e3c6669656c64206e616d653d22636166c3a9223e3c215b43444154415bf09f918b5d5d3e3c2f6669656c643e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "café",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "café\r\n👋\r\n"
+    },
+    {
+      "name": "UTF-8: ISO-8859-1 declared, and text that is UTF-8",
+      "hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d2249534f2d383835392d31223f3e3c6a617a6d696e3e3c726f773e3c613e636166c3a93c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\ncafé\r\n"
+    },
+    {
+      "name": "UTF-8: ISO-8859-1 declared, and only ASCII",
+      "hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d2249534f2d383835392d31223f3e3c6a617a6d696e3e3c726f773e3c613e636166653c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\ncafe\r\n"
+    },
+    {
+      "name": "columns given: UTF-8: text outside ASCII",
+      "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c613e636166c3a920f09f918b3c2f613e3c2f726f773e3c2f6a617a6d696e3e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,café 👋\r\n"
     }
   ],
   "writes": [

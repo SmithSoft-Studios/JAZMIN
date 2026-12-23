@@ -28,6 +28,9 @@ pub struct CsvRecord {
     bytes: Vec<u8>,
     /// Where each field ends in `bytes`, and whether it is there.
     ends: Vec<(usize, bool)>,
+    /// A quote closed a field inside a character. The quote is not in `bytes`, where the bytes on its two sides
+    /// stand together and may make a character that the text has not: the text is not UTF-8.
+    cut: bool,
 }
 
 impl CsvRecord {
@@ -50,16 +53,38 @@ impl CsvRecord {
     /// Whether every field is UTF-8 text. The fields' bytes are one after another, so they are looked at once: all of
     /// them are text when the whole is and no field ends inside a character.
     fn is_text(&self) -> bool {
+        if self.cut {
+            return false;
+        }
         self.bytes.is_ascii() || std::str::from_utf8(&self.bytes).is_ok_and(|text| self.ends.iter().all(|(end, _)| text.is_char_boundary(*end)))
     }
 
     /// A field as text; `None` for one that is null, and for one the record has not.
     pub fn field(&self, at: usize) -> Result<Option<&str>> {
+        if self.cut {
+            return Err(invalid("CSV is not UTF-8 text"));
+        }
         match self.bytes(at) {
             Some(bytes) => std::str::from_utf8(bytes).map(Some).map_err(|_| invalid("CSV is not UTF-8 text")),
             None => Ok(None),
         }
     }
+}
+
+/// Whether the bytes end inside a character: with the first byte of a character of two to four bytes, and fewer bytes
+/// after it than it says.
+fn ends_inside_character(bytes: &[u8]) -> bool {
+    for (after, byte) in bytes.iter().rev().take(3).enumerate() {
+        let length = match *byte {
+            0..0x80 => return false,
+            0x80..0xc0 => continue, // a byte inside a character
+            0xc0..0xe0 => 2,
+            0xe0..0xf0 => 3,
+            _ => 4,
+        };
+        return after + 1 < length;
+    }
+    false
 }
 
 /// Whether an error says that the input has no more for now, and not that it failed or ended.
@@ -178,6 +203,7 @@ impl<R: Read> CsvReader<R> {
         if !self.partial {
             record.bytes.clear();
             record.ends.clear();
+            record.cut = false;
             (self.quoted, self.in_quotes, self.start) = (false, false, 0);
             self.partial = true;
         }
@@ -231,6 +257,7 @@ impl<R: Read> CsvReader<R> {
                     } else {
                         in_quotes = false;
                         self.at += 1;
+                        record.cut |= ends_inside_character(&record.bytes[start..]);
                     }
                 }
                 continue;

@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JazminValidationError, fromCSV, importCSVFile, open, toCSV } from '../src/index.js';
+import { NOT_UTF8, UTF8, bytes } from './utf8-bytes.mjs';
 import { REFUSED, TAKEN } from './value-texts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -98,6 +99,57 @@ for (const [type, texts] of Object.entries(REFUSED)) {
   for (const text of texts) READS.push([`columns given: ${type}: ${shown(text)} is refused`, `v\n${field(TAKEN[type][0])}\n${field(text)}\n`, { columns: [{ name: 'v', type }] }]);
 }
 
+// Each case: the bytes of a file, and how it is read. A file is UTF-8 text (spec 10.2): one with bytes that are not is
+// refused, wherever they stand, and is not read with U+FFFD in their place.
+const E9 = [0xe9];
+const BYTES = [
+  ...NOT_UTF8.flatMap(([what, bad]) => [
+    [`not UTF-8: ${what} in a field`, ['id,a\n1,x', bad, 'y\n']],
+    [`not UTF-8: ${what} at the end of a quoted field`, ['id,a\n1,"x', bad, '"\n']],
+  ]),
+  ...UTF8.map(([what, good]) => [`UTF-8: ${what} in a field`, ['id,a\n1,x', good, 'y\n']]),
+  ['not UTF-8: E9 in a name of the header', ['id,caf', E9, '\n1,x\n']],
+  ['not UTF-8: E9 in a quoted name of the header', ['id,"caf', E9, '"\n1,x\n']],
+  ['not UTF-8: E9 in a column of numbers', ['id,n\n1,2\n2,3', E9, '\n']],
+  ['not UTF-8: E9 alone as a field', ['id,a\n1,', E9, '\n']],
+  ['not UTF-8: E9 as the last byte, with no line end', ['id,a\n1,x', E9]],
+  ['not UTF-8: the file ends inside a character (C3)', ['id,a\n1,x\n', [0xc3]]],
+  ['not UTF-8: the file ends inside a character of four bytes (F0 9F 91)', ['id,a\n1,x', [0xf0, 0x9f, 0x91]]],
+  ['not UTF-8: E9 in a later row', ['id,a\n1,x\n2,y\n3,caf', E9, '\n4,z\n']],
+  ['not UTF-8: E9 after the quote that closes a field', ['id,a\n1,"x"', E9, '\n']],
+  ['not UTF-8: E9 in a quoted field with a doubled quote and a line end', ['id,a\n1,"x ""', E9, '""\r\ny"\n']],
+  ['not UTF-8: E9 after a byte order mark', [[0xef, 0xbb, 0xbf], 'id,a\n1,caf', E9, '\n']],
+  ['not UTF-8: E9 as the first byte', [E9, 'id,a\n1,x\n']],
+  ['not UTF-8: E9 as the only byte', [E9]],
+  ['not UTF-8: a character cut in two by the delimiter (C3 , A9)', ['id,a\n1', [0xc3], ',', [0xa9], '\n']],
+  ['not UTF-8: a character cut in two by a line end (C3 LF A9)', ['a\nx', [0xc3], '\n', [0xa9], 'y\n']],
+  ['not UTF-8: a character cut in two by a quote (C3 " A9)', ['a\n"x', [0xc3], '"', [0xa9], '\n']],
+  ['not UTF-8: E9 where the delimiter would be', ['id', E9, 'a\n1', E9, 'x\n']],
+  ['not UTF-8: E9 in a field, read with a semicolon', ['id;a\n1;caf', E9, '\n'], { delimiter: ';' }],
+  ['not UTF-8: E9 in a field, read with a delimiter outside ASCII', ['id\u00a7a\n1\u00a7caf', E9, '\n'], { delimiter: '\u00a7' }],
+  ['not UTF-8: the file ends inside a character, read with a delimiter outside ASCII', ['id\u00a7a\n1\u00a7x', [0xc3]], { delimiter: '\u00a7' }],
+  ['not UTF-8: the file ends inside a character of four bytes, read with a delimiter outside ASCII', ['id\u00a7a\n1\u00a7x\n', [0xf0, 0x9f, 0x91]], { delimiter: '\u00a7' }],
+  ['not UTF-8: half of a delimiter outside ASCII (C2)', ['id\u00a7a\n1', [0xc2], 'x\n'], { delimiter: '\u00a7' }],
+  ['not UTF-8: E9 in a field, with the types not worked out', ['id,a\n1,caf', E9, '\n'], { inferTypes: false }],
+  ['not UTF-8: UTF-16 with no byte order mark', [[...Buffer.from('id,a\r\n1,caf\u00e9\r\n', 'utf16le')]]],
+  ['not UTF-8: Latin-1 text, a file of another encoding', [[...Buffer.from('id,name\r\n1,Ren\u00e9e Fran\u00e7ois\r\n2,J\u00fcrgen\r\n', 'latin1')]]],
+  ['columns given: not UTF-8: E9 in a field', ['id,a\n1,caf', E9, '\n'], { columns: [{ name: 'id', type: 'int' }, { name: 'a', type: 'string' }] }],
+  ['columns given: not UTF-8: E9 in a later row', ['id,a\n1,x\n2,caf', E9, '\n'], { columns: [{ name: 'id', type: 'int' }, { name: 'a', type: 'string' }] }],
+  ['columns given: not UTF-8: E9 in a name of the header', ['id,caf', E9, '\n1,x\n'], { columns: [{ name: 'id', type: 'int' }, { name: 'a', type: 'string' }] }],
+  ['columns given: not UTF-8: E9 in a column of numbers', ['id,n\n1,2', E9, '\n'], { columns: [{ name: 'id', type: 'int' }, { name: 'n', type: 'int' }] }],
+  ['UTF-8: a byte order mark, then text outside ASCII', [[0xef, 0xbb, 0xbf], 'id,name\n1,Ren\u00e9e \u{1F44B}\n']],
+  ['UTF-8: text outside ASCII in the header, in a quoted field and at the very end', ['id,"caf\u00e9",\u65e5\u672c\n1,"\u00e9,\u00e9",\u{1F44B}']],
+  ['UTF-8: text outside ASCII, read with a delimiter outside ASCII', ['id\u00a7a\n1\u00a7caf\u00e9 \u{1F44B}\n'], { delimiter: '\u00a7' }],
+  ['columns given: not UTF-8: a character cut in two by a quote (C3 " A9)', ['id,a\n1,"x', [0xc3], '"', [0xa9], '\n'], { columns: [{ name: 'id', type: 'int' }, { name: 'a', type: 'string' }] }],
+  ['not UTF-8: a character of four bytes cut in two by a quote (F0 9F " 91 8B)', ['a\n"', [0xf0, 0x9f], '"', [0x91, 0x8b], '\n']],
+  ['not UTF-8: a character of four bytes cut by a quote after its first byte (F0 " 9F 91 8B)', ['a\n"x', [0xf0], '"', [0x9f, 0x91, 0x8b], '\n']],
+  ['not UTF-8: a character of four bytes cut by a quote before its last byte (F0 9F 91 " 8B)', ['a\n"', [0xf0, 0x9f, 0x91], '"', [0x8b], '\n']],
+  ['not UTF-8: a character of three bytes cut by a quote after its first byte (E2 " 82 AC)', ['a,b\n1,"x', [0xe2], '"', [0x82, 0xac], '\n']],
+  ['not UTF-8: a character of three bytes cut by a quote before its last byte (E2 82 " AC)', ['a,b\n1,"', [0xe2, 0x82], '"', [0xac], 'y\n']],
+  ['UTF-8: whole characters on the two sides of a quote', ['a\n"x\u00e9"\u20ac\u{1F44B}\n']],
+  ['columns given: UTF-8: text outside ASCII', ['id,a\n1,caf\u00e9 \u{1F44B}\n'], { columns: [{ name: 'id', type: 'int' }, { name: 'a', type: 'string' }] }],
+];
+
 // Each case: a file of spec/fixtures, and what of it is written.
 const WRITES = [
   ['js-plain.jzm', { limit: 6 }],
@@ -110,17 +162,27 @@ const WRITES = [
   ['js-tables.jzm', { limit: 3, table: 'countries' }],
 ];
 
-function read([name, csv, options = {}]) {
-  const entry = { name, csv, ...options };
+/** The file that importCSVFile makes of a file with these bytes (or this text). */
+function ofFile(data, options) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-csv-'));
   try {
-    let reader;
-    if (options.columns) {
-      const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-csv-'));
-      fs.writeFileSync(path.join(folder, 'in.csv'), csv);
-      importCSVFile(path.join(folder, 'in.csv'), path.join(folder, 'out.jzm'), options);
-      reader = open(fs.readFileSync(path.join(folder, 'out.jzm')));
-      fs.rmSync(folder, { recursive: true });
-    } else reader = open(fromCSV(csv, null, options));
+    fs.writeFileSync(path.join(folder, 'in.csv'), data);
+    importCSVFile(path.join(folder, 'in.csv'), path.join(folder, 'out.jzm'), options);
+    return open(fs.readFileSync(path.join(folder, 'out.jzm')));
+  } catch (e) {
+    if (fs.existsSync(path.join(folder, 'out.jzm'))) throw new Error('a file is left of a file that was refused');
+    throw e;
+  } finally {
+    fs.rmSync(folder, { recursive: true });
+  }
+}
+
+function read([name, csv, options = {}]) {
+  // The bytes of a file are given as a list of parts, and stand in the entry as hex.
+  const data = typeof csv === 'string' ? null : bytes(...csv);
+  const entry = data ? { name, hex: data.toString('hex'), ...options } : { name, csv, ...options };
+  try {
+    const reader = data || options.columns ? ofFile(data ?? csv, options) : open(fromCSV(csv, null, options));
     entry.columns = reader.columns.map((c) => ({ name: c.name, type: c.type, nullable: c.nullable }));
     entry.rows = reader.rowCount;
     entry.written = toCSV(reader);
@@ -138,8 +200,9 @@ function written([fixture, { table, ...options }]) {
 }
 
 const vectors = {
-  about: 'CSV (spec 10.2). reads: each entry is CSV text (csv), read with the delimiter (a comma when not given), with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives the columns and the number of rows, and written is those rows written as CSV again with a comma and CRLF, which says what each value was read as; or it is refused (error: the JavaScript library\'s message, which a library may use but need not). writes: a file of spec/fixtures (and a table of it), the rows a filter, select, limit, offset and reverse choose, and the CSV text they make with the delimiter and the newline given (a comma and CRLF when not). Every library must give the same columns, rows and text, and refuse the same entries.',
+  about: 'CSV (spec 10.2). reads: each entry is CSV text (csv), read with the delimiter (a comma when not given), with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives the columns and the number of rows, and written is those rows written as CSV again with a comma and CRLF, which says what each value was read as; or it is refused (error: the JavaScript library\'s message, which a library may use but need not). bytes: each entry is the bytes of a file (hex), read as the entries of reads are, with the same answers: a file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place. writes: a file of spec/fixtures (and a table of it), the rows a filter, select, limit, offset and reverse choose, and the CSV text they make with the delimiter and the newline given (a comma and CRLF when not). Every library must give the same columns, rows and text, and refuse the same entries.',
   reads: READS.map(read),
+  bytes: BYTES.map(read),
   writes: WRITES.map(written),
 };
 const text = `${JSON.stringify(vectors, null, 2)}\n`;
@@ -148,8 +211,8 @@ if (process.argv.includes('--check')) {
     console.error('spec/conformance/csv.json is not what this library answers: run node scripts/make-csv-vectors.mjs');
     process.exit(1);
   }
-  console.log(`csv.json: ${vectors.reads.length} texts read, ${vectors.writes.length} files written, as recorded`);
+  console.log(`csv.json: ${vectors.reads.length} texts read, ${vectors.bytes.length} files of bytes read, ${vectors.writes.length} files written, as recorded`);
 } else {
   fs.writeFileSync(target, text);
-  console.log(`wrote ${target}: ${vectors.reads.length} texts read, ${vectors.writes.length} files written`);
+  console.log(`wrote ${target}: ${vectors.reads.length} texts read, ${vectors.bytes.length} files of bytes read, ${vectors.writes.length} files written`);
 }

@@ -289,7 +289,8 @@ through the library, with each file opened by its path and from memory in turn, 
 They also run its writing levels (`write`, `sequences`): each case is written with the option classes and Arrow
 data from Apache Arrow, changed step by step, and read back. With `JAZMIN_WRITTEN` set to a folder the files are
 kept in its folder `java/`, where CI has the JavaScript and .NET libraries read them. `CsvTest` runs the shared
-CSV vectors ([csv.json](../spec/conformance/csv.json)), each text whole and again a few bytes at a time.
+CSV vectors ([csv.json](../spec/conformance/csv.json)), each text and each file of bytes (those that are not UTF-8
+are refused) whole and again a few bytes at a time.
 `RotateTest` gives files new keys: what each old and new key then opens, each grant as it was under its new key's
 id, and that what is refused leaves the file the same byte for byte.
 The feature `test-roots` adds the one function the suite's test certificates need; a library built without it runs

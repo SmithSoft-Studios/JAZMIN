@@ -17,6 +17,14 @@ fn text<'a>(entry: &'a Json, name: &str) -> Option<&'a str> {
     entry.get(name).and_then(Json::as_str)
 }
 
+/// The bytes of an entry: its text (`csv`), or the bytes of a file, which stand in the entry as hex (`hex`).
+fn bytes_of(entry: &Json) -> Vec<u8> {
+    match text(entry, "hex") {
+        Some(hex) => (0..hex.len()).step_by(2).map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap()).collect(),
+        None => text(entry, "csv").unwrap().as_bytes().to_vec(),
+    }
+}
+
 fn type_named(name: &str) -> Type {
     [
         Type::Int,
@@ -78,11 +86,15 @@ fn written(reader: &Reader, table: Option<&str>, query: &Query, delimiter: &str,
 fn csv_text_gives_the_columns_and_rows_the_other_libraries_read() {
     let vectors = vectors();
     let reads = vectors.get("reads").and_then(Json::as_array).unwrap();
-    assert!(reads.len() >= 161, "the vectors were read");
+    // The bytes of files: a file is UTF-8 text, and one with bytes that are not is refused, wherever they stand.
+    let bytes = vectors.get("bytes").and_then(Json::as_array).unwrap();
+    assert!(reads.len() >= 161 && bytes.len() >= 92, "the vectors were read");
+    let not_utf8 = bytes.iter().filter(|entry| text(entry, "error") == Some("CSV is not UTF-8 text")).count();
+    assert!(not_utf8 >= 77, "the files that are not UTF-8");
     let mut differ = Vec::new();
-    for entry in reads {
+    for entry in reads.iter().chain(bytes.iter()) {
         let name = text(entry, "name").unwrap();
-        let csv = text(entry, "csv").unwrap();
+        let csv = bytes_of(entry);
         let delimiter = text(entry, "delimiter").map_or(',', |d| d.chars().next().unwrap());
         let infer = entry.get("inferTypes").and_then(Json::as_bool).unwrap_or(true);
         let given = entry.get("columns").filter(|_| entry.get("written").is_none() || entry.get("rows").is_some());
@@ -94,7 +106,7 @@ fn csv_text_gives_the_columns_and_rows_the_other_libraries_read() {
                 .map(|c| column(text(c, "name").unwrap(), type_named(text(c, "type").unwrap()), true))
                 .collect::<Vec<_>>()
         });
-        let file = file_of(csv.as_bytes(), delimiter, infer, given);
+        let file = file_of(&csv, delimiter, infer, given);
         match (file, text(entry, "error")) {
             (Err(Error::Validation(message)), Some(expected)) => {
                 if message != expected {
@@ -516,8 +528,45 @@ fn csv_that_does_not_fit_its_columns_is_refused_by_line_and_column() {
     // The last two: a character cut in two by the delimiter, whose halves are text only when put together again.
     let cut = ["a,b\nx".as_bytes(), b"\xc3,\xa9y\n"].concat();
     let cut_in_quotes = ["a,b\n\"x".as_bytes(), b"\xe5\x90\",\"\x8d\"\n"].concat();
+    // A character cut in two by the quote that closes a field: the quote is not in the field, and the bytes on its
+    // two sides are one character only when it is left out.
+    let cut_by_quote = ["a\n\"x".as_bytes(), b"\xc3\"\xa9\n"].concat();
+    let cut_by_quote_of_three = ["a,b\n1,\"".as_bytes(), b"\xe2\x82\"\xac\n"].concat();
+    let cut_by_quote_of_four = ["a\n\"".as_bytes(), b"\xf0\"\x9f\x91\x8b\n"].concat();
+    let cut_by_quote_at_the_last = ["a\n\"".as_bytes(), b"\xf0\x9f\x91\"\x8b\n"].concat();
+    let cut_by_quote_after_the_first_of_three = ["a\n\"x".as_bytes(), b"\xe2\"\x82\xac\n"].concat();
+    for csv in [
+        &cut_by_quote,
+        &cut_by_quote_of_three,
+        &cut_by_quote_of_four,
+        &cut_by_quote_at_the_last,
+        &cut_by_quote_after_the_first_of_three,
+    ] {
+        for given in [None, Some(vec![column("a", Type::String, true), column("b", Type::String, true)])] {
+            let refused = file_of(csv, ',', true, given).map(|file| file.len());
+            assert_eq!(refused.map_err(|error| error.to_string()), Err("CSV is not UTF-8 text".to_owned()), "{csv:?}");
+        }
+    }
+    // The same characters whole, on either side of the quote, are read.
+    let whole = "a\n\"x\u{e9}\"\u{20ac}\u{1f44b}\n\"\u{1f44b}\"\n".as_bytes();
+    let file = file_of(whole, ',', true, None).unwrap();
+    assert_eq!(
+        written(&Reader::open(file).unwrap(), None, &Query::default(), ",", "\n").0,
+        "a\nx\u{e9}\u{20ac}\u{1f44b}\n\u{1f44b}\n"
+    );
+    // A record after one that is not text is looked at for itself: a reader that goes on is not told that every
+    // later record is cut too.
+    let mut records = CsvReader::new(&b"\"x\xc3\"\xa9,y\n\"x\xc3\xa9\",y\n"[..], ',').unwrap();
+    let mut record = CsvRecord::default();
+    assert!(records.next(&mut record).unwrap());
+    assert_eq!(record.field(1).map_err(|error| error.to_string()), Err("CSV is not UTF-8 text".to_owned()));
+    assert!(records.next(&mut record).unwrap());
+    assert_eq!((record.field(0).unwrap(), record.field(1).unwrap()), (Some("x\u{e9}"), Some("y")));
     for csv in [
         &b"a\n\xff\n"[..],
+        &cut_by_quote,
+        &cut_by_quote_of_three,
+        &cut_by_quote_of_four,
         b"a,b\nx,\xc3\x28\n",
         b"\xff\n1\n",
         b"a\n1\n\"\xff\"\n",
