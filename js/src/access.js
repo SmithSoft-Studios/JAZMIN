@@ -21,6 +21,22 @@ export function partitionName(value) {
   return value === null || value === undefined ? '' : String(value);
 }
 
+const OPEN_GRANT = "A grant did not say its rows, or its columns, and so opens all of them. Say rows: '*' and columns: '*' "
+  + 'when that is meant, or list them. The next major version of JAZMIN refuses a grant that leaves either out.';
+let warnedOfOpenGrant = false;
+
+/**
+ * A grant that leaves out its rows or its columns opens them all (spec 7.6), which a call left out by mistake does
+ * too. It is said once in a process, as a DeprecationWarning with the code JAZMIN_GRANT_ALL: Node's flags apply
+ * (--no-deprecation, --trace-deprecation, --throw-deprecation). The Java library refuses such a grant, and the next
+ * major version of this one will (TASKS H-74).
+ */
+export function warnOpenGrant() {
+  if (warnedOfOpenGrant) return;
+  warnedOfOpenGrant = true;
+  process.emitWarning(OPEN_GRANT, { type: 'DeprecationWarning', code: 'JAZMIN_GRANT_ALL' });
+}
+
 function normalizeGrantList(value, what) {
   if (value === undefined || value === '*') return '*';
   if (!Array.isArray(value)) throw new JazminValidationError(`grant ${what} must be '*' or an array`);
@@ -87,6 +103,7 @@ export function normalizeGrants(list, groupNames, now) {
   const grants = (list ?? []).map((g, n) => {
     const key = parseAnyKey(g?.key);
     if (!(key instanceof JazminAccessKey)) throw new JazminValidationError(`grant ${n}: key must be an access key (jza1-...)`);
+    if (g.rows === undefined || g.columns === undefined) warnOpenGrant();
     const cols = normalizeGrantList(g.columns, 'columns');
     if (cols !== '*') {
       for (const c of cols) if (!groupNames.has(c)) throw new JazminValidationError(`grant ${n}: unknown column group '${c}'`);

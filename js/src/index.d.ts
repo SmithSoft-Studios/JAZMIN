@@ -59,12 +59,16 @@ export interface JazminColumn {
 
 export type KeyInput = JazminKey | JazminAccessKey | string | Uint8Array;
 
-/** A grant in an access-controlled file. '*' (or omitted) means all. */
+/**
+ * A grant in an access-controlled file. Say both its rows and its columns: '*' means all. One that is left out means
+ * all too, with a DeprecationWarning (code JAZMIN_GRANT_ALL) once in a process: the next major version refuses a
+ * grant that leaves either out.
+ */
 export interface Grant {
   key: JazminAccessKey | string;
-  /** Partition names (values of partitionBy) this key may see. */
+  /** Partition names (values of partitionBy) this key may see, or '*' for every row, also of partitions added later. */
   rows?: '*' | string[];
-  /** Column group names ('*' is the default group) this key may see. */
+  /** Column group names (in a list, '*' is the default group) this key may see, or '*' alone for every column. */
   columns?: '*' | string[];
   label?: string;
   /** Absolute end of access (Date, ISO string or epoch ms). */
@@ -1122,8 +1126,9 @@ export function rotateOwnerKey(path: string, options: { key: KeyInput; newKey?: 
 };
 /**
  * Owner only: lets accessKey see the given partitions / column groups (rewrites the file). A key not yet granted gets
- * every partition and column group unless given; a key already granted keeps what isn't given (rows, columns, label,
- * expiry, online mode, file groups). update({ grant }) replaces a grant whole.
+ * every partition and column group unless given: say rows and columns for such a key ('*' for all), as leaving one
+ * out warns, as for any grant. A key already granted keeps what isn't given (rows, columns, label, expiry, online
+ * mode, file groups). update({ grant }) replaces a grant whole.
  */
 export function grantAccess(path: string, ownerKey: KeyInput, accessKey: JazminAccessKey | string,
   grant?: { rows?: '*' | string[]; columns?: '*' | string[]; label?: string; edit?: EditLimit | null }): UpdateResult;
