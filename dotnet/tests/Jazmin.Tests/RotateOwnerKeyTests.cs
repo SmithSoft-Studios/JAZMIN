@@ -74,12 +74,13 @@ public sealed class RotateOwnerKeyTests : IDisposable
         using (var writer = JazminWriter.Create(path, Columns, options))
             for (var i = 0; i < 600; i++) writer.WriteValues([Countries[i % 3], (long)i, $"Person {i}", $"{i}.50", i % 5 == 0 ? null : $"note {i}"]);
 
+        var oldToken = JazminFile.IssueUnlockToken(path, owner, carol.Id, T0);
         var before = new
         {
             Owner = View(path, new() { Key = owner }),
             Alice = View(path, new() { AccessKey = alice }),
             Bob = View(path, new() { AccessKey = bob }),
-            Carol = View(path, new() { AccessKey = carol, UnlockToken = JazminFile.IssueUnlockToken(path, owner, carol.Id, T0) }),
+            Carol = View(path, new() { AccessKey = carol, UnlockToken = oldToken }),
         };
 
         var result = JazminFile.RotateOwnerKey(path, owner, now: T0.AddHours(3));
@@ -92,6 +93,10 @@ public sealed class RotateOwnerKeyTests : IDisposable
         Assert.Equal(before.Bob, View(path, new() { AccessKey = next["Bob"] }));
         var token = JazminFile.IssueUnlockToken(path, result.OwnerKey, next["Carol"].Id, T0.AddHours(3));
         Assert.Equal(before.Carol, View(path, new() { AccessKey = next["Carol"], UnlockToken = token }));
+        // An online key's share is new: an unlock token given out before opens nothing, also with the new key.
+        Assert.NotEqual(oldToken, token);
+        Assert.ThrowsAny<JazminException>(() => View(path, new() { AccessKey = next["Carol"], UnlockToken = oldToken }));
+        Assert.ThrowsAny<JazminException>(() => View(path, new() { AccessKey = carol, UnlockToken = oldToken }));
         Assert.Equal(new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero), result.AccessKeys[2].Expires);
 
         Assert.Throws<JazminKeyException>(() => View(path, new() { Key = owner }));

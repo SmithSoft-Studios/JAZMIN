@@ -3913,6 +3913,16 @@ to a file that is already written, nor read a key's limit back yet.
   way doesn't come back, and the file can't show that it is gone: if you ever
   allowed less and then more, look at `reader.access.grants`, and grant the
   keys again with their `edit`.
+- **Kept when masks change** (.NET: since 1.8.10): a grant that lists its
+  column groups is written again when you mask a column, change a mask or
+  take one away (section 15.7), and keeps its limit. The .NET library, 1.8.0
+  to 1.8.9, left the limit out there (`JazminFile.Update` with `Masks`, for
+  a grant with `Columns = [...]`; a grant of every column kept it), and the
+  key could then send everything the document allows. The JavaScript library
+  and the Python package always kept it. Upgrade the .NET programs that
+  write the file. Such a limit doesn't come back either: if you changed masks
+  with one of those releases, look at `reader.Access.Grants`, and grant the
+  keys again with their `Edit`.
 
 **Older releases.** A file with limits takes changes only through 1.8 or
 later. While any grant has a limit that can narrow something (`columns`, `add:

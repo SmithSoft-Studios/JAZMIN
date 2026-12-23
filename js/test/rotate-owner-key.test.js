@@ -58,11 +58,12 @@ test('every access key is replaced, keeping what it opened; the old keys open no
       ],
     },
   });
+  const oldToken = issueUnlockToken(file, owner, carol, { now: T0 });
   const before = {
     owner: view(file, { key: owner }),
     alice: view(file, { key: alice }),
     bob: view(file, { key: bob }),
-    carol: view(file, { key: carol, unlockToken: issueUnlockToken(file, owner, carol, { now: T0 }) }),
+    carol: view(file, { key: carol, unlockToken: oldToken }),
   };
 
   const result = rotateOwnerKey(file, { key: owner, now: T0 + 3 * 3_600_000 });
@@ -76,6 +77,10 @@ test('every access key is replaced, keeping what it opened; the old keys open no
   assert.deepEqual(view(file, { key: next.bob }), before.bob);
   const token = issueUnlockToken(file, result.ownerKey, next.carol, { now: T0 + 3 * 3_600_000 });
   assert.deepEqual(view(file, { key: next.carol, unlockToken: token }), before.carol);
+  // An online key's share is new: an unlock token given out before opens nothing, also with the new key.
+  assert.notEqual(oldToken, token);
+  assert.throws(() => view(file, { key: next.carol, unlockToken: oldToken }), JazminKeyError);
+  assert.throws(() => view(file, { key: carol, unlockToken: oldToken }), JazminKeyError);
   assert.equal(result.accessKeys[2].expires.toISOString(), '2099-01-01T00:00:00.000Z');
 
   for (const old of [owner, alice, bob, carol, dave]) assert.throws(() => view(file, { key: old }), JazminKeyError);

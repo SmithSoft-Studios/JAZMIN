@@ -33,16 +33,19 @@ public class EditLimitsTests
     private sealed record Hospital(string File, JazminKey Owner, JazminAccessKey Doctor, JazminAccessKey Ipc);
 
     private static Hospital Make(Func<JazminAccessKey, JazminAccessKey, List<JazminGrant>>? grants = null, JazminEditSettings? edit = null,
-        Dictionary<string, string[]>? columnGroups = null, bool noEdit = false)
+        Dictionary<string, string[]>? columnGroups = null, bool noEdit = false, JazminMask? mask = null, bool locked = false)
     {
+        // With a mask, the column 'result' is masked by the lock 'pay'; locked: the file has that lock, for a mask given later.
+        var columns = mask is null ? Columns : Columns.Select(c => c.Name == "result" ? new JazminColumn(c.Name, c.Type) { Mask = mask } : c).ToArray();
         var file = Path.Combine(Directory.CreateTempSubdirectory("jazmin-edit-limits-").FullName, "acks.jzm");
         var owner = JazminKey.Generate();
         var doctor = owner.CreateAccessKey();
         var ipc = owner.CreateAccessKey();
-        using var writer = JazminWriter.Create(file, Columns, new JazminWriteOptions
+        using var writer = JazminWriter.Create(file, columns, new JazminWriteOptions
         {
             Key = owner,
             Files = [Doc],
+            Locks = locked || mask is not null ? new Dictionary<string, JazminLockOptions?> { ["pay"] = new() { Password = "correct horse", Iterations = 1000 } } : null,
             Package = new JazminPackage { Entry = "index.html", Edit = noEdit ? null : edit ?? Edit },
             Access = new JazminAccessOptions
             {
@@ -318,6 +321,145 @@ public class EditLimitsTests
         JazminFile.GrantAccess(h.File, rotation.OwnerKey, new JazminGrant(newIpc) { Label = "Infection control", Edit = JazminEditLimit.None }); // removed
         Assert.Equal("none", LimitOf(rotation.OwnerKey));
         Assert.Empty(FeaturesOf(h.File, rotation.OwnerKey));
+    }
+
+    /// <summary>
+    /// An update that changes masks writes every grant that lists its column groups again, with the masked groups it
+    /// now has (spec 7.6.8). The grant keeps everything else (11.1), its limit too (7.9.1): the key is held to it by its
+    /// own reader, and by the owner who applies a change file made without one.
+    /// </summary>
+    [Theory]
+    [InlineData("a column is masked anew")]
+    [InlineData("a mask is taken away")]
+    [InlineData("a mask that shows part of the value is taken away")]
+    [InlineData("what a mask shows is changed")]
+    public void ALimit_IsKept_WhenAnUpdateChangesMasks_ForAGrantThatListsItsColumnGroups(string when)
+    {
+        var showsPart = new JazminMask("pay") { Show = JazminMaskShow.LastOf(2) };
+        var (before, after) = when switch
+        {
+            "a column is masked anew" => ((JazminMask?)null, (JazminMask?)new JazminMask("pay")),
+            "a mask is taken away" => (new JazminMask("pay"), null),
+            "a mask that shows part of the value is taken away" => (showsPart, null),
+            _ => (new JazminMask("pay"), showsPart),
+        };
+        var ends = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        string[] listed = before is null ? ["*"] : ["*", "mask.result"];
+        var h = Make((d, i) =>
+        [
+            new JazminGrant(d) { Label = "Doctor", AllRows = true, AllColumns = true },
+            new JazminGrant(i) { Label = "Infection control", Rows = ["W1"], Columns = listed, Expires = ends, Files = ["lab"], Edit = IpcLimit },
+        ], mask: before, locked: true);
+        Assert.Equal(Show(IpcLimit), Show(GrantsOf(h.File, h.Owner)["Infection control"].Edit));
+
+        JazminFile.Update(h.File, new JazminUpdate { Key = h.Owner, Masks = new Dictionary<string, JazminMask?> { ["result"] = after } });
+
+        var grant = GrantsOf(h.File, h.Owner)["Infection control"];
+        Assert.Equal(Show(IpcLimit), Show(grant.Edit));
+        Assert.False(grant.EditLost);
+        Assert.Equal(["W1"], grant.Rows);
+        Assert.Equal(ends, grant.Expires);
+        Assert.Equal(["lab"], grant.Files);
+        Assert.Equal(JazminGrantMode.Offline, grant.Mode);
+        Assert.Contains("edit-limits", FeaturesOf(h.File, h.Owner));
+        using (var ipc = As(h.File, h.Ipc))
+        {
+            Assert.Equal(Show(IpcLimit), Show(ipc.Access!.Edit));
+            Assert.Equal("ack|ackNote|False|False", Show(ipc.Edit));
+            Assert.Equal("Column 'ackAction' can't be changed with this key",
+                Assert.Throws<JazminValidationException>(() => JazminFile.WriteChanges(ipc, new JazminChanges { Update = [Update("A-1", "ackAction", "acknowledged")] })).Message);
+            Assert.Equal("This key can't delete rows",
+                Assert.Throws<JazminValidationException>(() => JazminFile.WriteChanges(ipc, new JazminChanges { Delete = [new Dictionary<string, object?> { ["ack"] = "A-2" }] })).Message);
+        }
+        // A sender who makes the change file by hand is held to the limit by the owner's side.
+        var forged = Forged(h.File, h.Ipc, Change("update", "A-1", ["ackAction"], ("ackAction", "acknowledged")), Change("update", "A-2", ["ackNote"], ("ackNote", "allowed")));
+        var result = JazminFile.ApplyChanges(h.File, forged, new JazminApplyChangesOptions { Key = h.Owner, Overwrite = true });
+        Assert.Equal((1L, 0L, 0L), (result.Updated, result.Added, result.Deleted));
+        Assert.Equal("column 'ackAction' can't be changed by this sender", Assert.Single(result.Refused).Reason);
+        var rows = RowsOf(h.File, h.Owner);
+        Assert.Equal((null, "allowed"), ((string?)rows["A-1"]["ackAction"], (string?)rows["A-2"]["ackNote"]));
+    }
+
+    /// <summary>Everything the owner's list says of a grant, as text, but its key id (a new owner key gives new keys) and
+    /// its column groups (a change of masks changes them). A member added to the list later is compared too.</summary>
+    private static string Said(JazminGrantInfo grant) => string.Join("; ", typeof(JazminGrantInfo).GetProperties()
+        .Where(p => p.Name is not (nameof(JazminGrantInfo.KeyId) or nameof(JazminGrantInfo.Columns)))
+        .Select(p => p.Name + "=" + (p.GetValue(grant) switch
+        {
+            null => "null",
+            JazminEditLimit limit => Show(limit),
+            IEnumerable<string> list => string.Join(",", list),
+            DateTimeOffset at => at.ToString("O"),
+            var value => value.ToString(),
+        })));
+
+    /// <summary>
+    /// Every change the owner makes writes the file's grants again, and each grant keeps what it had (spec 11.1). Two
+    /// grants with every member set, one of them online, go through each kind of change and are compared afterwards.
+    /// </summary>
+    [Fact]
+    public void EveryChangeTheOwnerMakes_KeepsEveryMemberOfAGrant()
+    {
+        var ends = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var h = Make((d, i) =>
+        [
+            new JazminGrant(d) { Label = "Doctor", Rows = ["W2"], Columns = ["*", "notes"], Expires = ends.AddYears(1), Files = ["ward"], Mode = JazminGrantMode.Online, Edit = new JazminEditLimit { Delete = false } },
+            new JazminGrant(i) { Label = "Infection control", Rows = ["W1"], Columns = ["*", "notes"], Expires = ends, Files = ["lab"], Edit = IpcLimit },
+        ], columnGroups: new() { ["notes"] = ["ackNote"] }, locked: true);
+        var owner = h.Owner;
+        var said = GrantsOf(h.File, owner).ToDictionary(g => g.Key, g => Said(g.Value));
+        Assert.Contains("Edit=" + Show(IpcLimit), said["Infection control"]);
+        Assert.Contains("Mode=Online", said["Doctor"]);
+
+        void Kept(string after, params string[] columns)
+        {
+            var now = GrantsOf(h.File, owner);
+            Assert.Equal(["Doctor", "Infection control"], now.Keys.Order(StringComparer.Ordinal));
+            foreach (var (label, grant) in now)
+            {
+                Assert.True(said[label] == Said(grant), $"after {after}, {label} is no longer what it was:\n  was {said[label]}\n  now {Said(grant)}");
+                Assert.True(columns.Order(StringComparer.Ordinal).SequenceEqual(grant.Columns!.Order(StringComparer.Ordinal)), $"after {after}, {label} has the column groups {string.Join(",", grant.Columns!)}");
+            }
+            Assert.Contains("edit-limits", FeaturesOf(h.File, owner));
+        }
+        JazminUpdate Masked(JazminMask? mask) => new() { Key = owner, Masks = new Dictionary<string, JazminMask?> { ["result"] = mask } };
+
+        Kept("it was written", "*", "notes");
+        JazminFile.Update(h.File, new JazminUpdate { Key = owner, Insert = [Row("A-4", "W2", "pH 7.0")] });
+        Kept("an update that adds a row", "*", "notes");
+        JazminFile.Append(h.File, new JazminAppend { Key = owner, Insert = [Row("A-5", "W1", "Glu 1.9")] });
+        Kept("an append", "*", "notes");
+        JazminFile.Compact(h.File, owner);
+        Kept("a compact", "*", "notes");
+        JazminFile.Update(h.File, Masked(new JazminMask("pay")));
+        Kept("a column is masked", "*", "notes", "mask.result");
+        JazminFile.Update(h.File, Masked(new JazminMask("pay") { Show = JazminMaskShow.LastOf(2) }));
+        Kept("what the mask shows is changed", "*", "notes", "mask.result", "mask.result.open");
+        JazminFile.Update(h.File, Masked(new JazminMask("pay")));
+        Kept("the mask shows nothing again", "*", "notes", "mask.result");
+        JazminFile.Update(h.File, Masked(null));
+        Kept("the mask is taken away", "*", "notes", "mask.result");
+        JazminFile.Update(h.File, new JazminUpdate { Key = owner, Delete = Query.JazminFilter.Eq("ack", "A-4") });
+        Kept("an update that deletes a row", "*", "notes", "mask.result");
+
+        owner = JazminFile.RotateOwnerKey(h.File, owner).OwnerKey;
+        Kept("a new owner key", "*", "notes", "mask.result");
+    }
+
+    /// <summary>A limit that was lost allows nothing (7.9.1), and an update MUST NOT make it no limit (11.1).</summary>
+    [Fact]
+    public void ALimitThatWasLost_StaysLost_WhenAnUpdateChangesMasks()
+    {
+        var h = Make((d, i) =>
+        [
+            new JazminGrant(d) { Label = "Doctor", AllRows = true, AllColumns = true },
+            new JazminGrant(i) { Label = "ipc", AllRows = true, Columns = ["*"], EditLost = true },
+        ], locked: true);
+        JazminFile.Update(h.File, new JazminUpdate { Key = h.Owner, Masks = new Dictionary<string, JazminMask?> { ["result"] = new("pay") } });
+        Assert.True(GrantsOf(h.File, h.Owner)["ipc"].EditLost);
+        using var ipc = As(h.File, h.Ipc);
+        Assert.Equal("This key's limits were lost: ask the file's owner to grant it again",
+            Assert.Throws<JazminValidationException>(() => JazminFile.WriteChanges(ipc, new JazminChanges { Update = [Update("A-1", "ackNote", "x")] })).Message);
     }
 
     [Fact]

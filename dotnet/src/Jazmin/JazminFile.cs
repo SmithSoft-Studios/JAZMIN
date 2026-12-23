@@ -382,12 +382,8 @@ public static class JazminFile
                 var accessKey = owner.CreateAccessKey();
                 issued.Add(new JazminReissuedKey(g.Key.Id, accessKey, g.Label, g.Mode, expires));
                 // No share: an online grant gets a new one, which the new owner key's unlock tokens use.
-                next.Add(new JazminGrant(accessKey)
-                {
-                    Rows = g.Rows, AllRows = g.AllRows, Columns = g.Columns, AllColumns = g.AllColumns,
-                    Files = g.Files, Label = g.Label, Expires = expires, Mode = g.Mode,
-                    Edit = g.Edit, EditLost = g.EditLost, EditCarried = true, // what the key may send back stays as it was (7.9.1)
-                });
+                // Everything else stays as it was, what the key may send back too (7.9.1).
+                next.Add(new JazminGrant(g, accessKey) { Share = null });
             }
             return next;
         }
@@ -1206,15 +1202,8 @@ public static class JazminFile
         var columns = g.Columns.ToList();
         foreach (var m in moves) if (columns.Contains(m.From) && !columns.Contains(m.To)) columns.Add(m.To);
         columns.RemoveAll(gone.Contains);
-        return WithColumns(g, columns);
+        return g.WithColumns(columns);
     }
-
-    /// <summary>A grant with other column groups, the rest kept.</summary>
-    private static JazminGrant WithColumns(JazminGrant g, IReadOnlyList<string> columns) => new(g.Key)
-    {
-        Rows = g.Rows, AllRows = g.AllRows, Columns = columns,
-        Label = g.Label, Expires = g.Expires, ExpiresIn = g.ExpiresIn, Mode = g.Mode, Files = g.Files, Share = g.Share,
-    };
 
     /// <summary>
     /// Applies changes by appending them to the end of the file instead of rewriting it (spec 11.2).
