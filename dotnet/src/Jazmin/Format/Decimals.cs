@@ -57,6 +57,17 @@ internal static class Decimals
         return (negative ? -m : m, fraction.Length);
     }
 
+    /// <summary>Whether text is a decimal that a file holds: what <see cref="Parse"/> reads without an error.</summary>
+    public static bool IsText(string text)
+    {
+        var body = text.StartsWith('-') ? text.AsSpan(1) : text.AsSpan();
+        var point = body.IndexOf('.');
+        var whole = point < 0 ? body : body[..point];
+        var fraction = point < 0 ? ReadOnlySpan<char>.Empty : body[(point + 1)..];
+        if (whole.Length == 0 || (point >= 0 && fraction.Length == 0) || !AllDigits(whole) || !AllDigits(fraction) || fraction.Length > MaxScale) return false;
+        return whole.Length + fraction.Length <= MaxDigits || whole.TrimStart('0').Length + fraction.Length <= MaxDigits;
+    }
+
     private static bool AllDigits(ReadOnlySpan<char> s)
     {
         foreach (var c in s) if (c is < '0' or > '9') return false;

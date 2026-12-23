@@ -651,6 +651,1399 @@
       ],
       "rows": 4,
       "written": "j\r\n\"{\"\"a\"\":\"\"Zoë <b>&'+ 名前 /\"\"}\"\r\n\"[\"\"😀\"\",\"\"tab\\there\"\",\"\"\\u001f\\u0001\"\",\"\"q\\\"\"q\"\",\"\"back\\\\slash\"\"]\"\r\n\"\"\"Côte\"\"\"\r\n\"{\"\"n\"\":[1,2.5,-1,1e+21,true,null]}\"\r\n"
+    },
+    {
+      "name": "a whole number past 64 bits is refused",
+      "csv": "n\n1\n99999999999999999999\n",
+      "error": "CSV line 3, column 'n': not a whole number that an int holds"
+    },
+    {
+      "name": "a whole number below the least int is refused",
+      "csv": "n\n-9223372036854775809\n",
+      "error": "CSV line 2, column 'n': not a whole number that an int holds"
+    },
+    {
+      "name": "a whole number past 64 bits among floats is a float",
+      "csv": "n\n1.5\n99999999999999999999\n",
+      "columns": [
+        {
+          "name": "n",
+          "type": "float",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "n\r\n1.5\r\n100000000000000000000\r\n"
+    },
+    {
+      "name": "digits of another script are text",
+      "csv": "n,f\n٥,١.٥\n１２,1٠\n",
+      "columns": [
+        {
+          "name": "n",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "f",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "n,f\r\n٥,١.٥\r\n１２,1٠\r\n"
+    },
+    {
+      "name": "true and false are spelt with the letters a to z",
+      "csv": "b,c\ntrue,FALSE\nfalſe,True\n",
+      "columns": [
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "bool",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "b,c\r\ntrue,false\r\nfalſe,true\r\n"
+    },
+    {
+      "name": "columns given: what an int is read from",
+      "csv": "v\n5\n-5\n007\n-0\n9223372036854775807\n-9223372036854775808\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "rows": 6,
+      "written": "v\r\n5\r\n-5\r\n7\r\n0\r\n9223372036854775807\r\n-9223372036854775808\r\n"
+    },
+    {
+      "name": "columns given: what a float is read from",
+      "csv": "v\n1.5\n5\n-.5\n1.\n1e3\n1E+3\n0.1e-5\n-0\nNaN\nInfinity\n-Infinity\n1e999\n-1e999\n1e-999\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float",
+          "nullable": true
+        }
+      ],
+      "rows": 14,
+      "written": "v\r\n1.5\r\n5\r\n-0.5\r\n1\r\n1000\r\n1000\r\n0.000001\r\n0\r\nNaN\r\nInfinity\r\n-Infinity\r\nInfinity\r\n-Infinity\r\n0\r\n"
+    },
+    {
+      "name": "columns given: what a bool is read from",
+      "csv": "v\ntrue\nFALSE\nTrue\ntRuE\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "bool",
+          "nullable": true
+        }
+      ],
+      "rows": 4,
+      "written": "v\r\ntrue\r\nfalse\r\ntrue\r\ntrue\r\n"
+    },
+    {
+      "name": "columns given: what a decimal is read from",
+      "csv": "v\n12.50\n-0.01\n5\n0012.5\n-0\n0.10\n0.0000000000000000001\n123456789012345678901234567890\n0.111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\n9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal",
+          "nullable": true
+        }
+      ],
+      "rows": 10,
+      "written": "v\r\n12.50\r\n-0.01\r\n5\r\n12.5\r\n0\r\n0.10\r\n0.0000000000000000001\r\n123456789012345678901234567890\r\n0.111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\r\n9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999\r\n"
+    },
+    {
+      "name": "columns given: what a datetime is read from",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14T22:00:00Z\n2026-03-14T22:00Z\n2026-03-14\n2026-03\n2026\n2026-03T22:00Z\n2026-03-14T22:00:00+02:00\n2026-03-14T22:00:00-05:30\n2026-03-14T00:30+23:59\n2026-03-14T22:00:00.1Z\n2026-03-14T22:00:00.123456789Z\n2026-03-14T22:00:00.9999Z\n2024-02-29\n2000-02-29\n0001-01-01T00:00:00Z\n9999-12-31T23:59:59.999Z\n1969-12-31T23:59:59.999Z\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime",
+          "nullable": true
+        }
+      ],
+      "rows": 18,
+      "written": "v\r\n2026-03-14T22:00:00.000Z\r\n2026-03-14T22:00:00.000Z\r\n2026-03-14T22:00:00.000Z\r\n2026-03-14T00:00:00.000Z\r\n2026-03-01T00:00:00.000Z\r\n2026-01-01T00:00:00.000Z\r\n2026-03-01T22:00:00.000Z\r\n2026-03-14T20:00:00.000Z\r\n2026-03-15T03:30:00.000Z\r\n2026-03-13T00:31:00.000Z\r\n2026-03-14T22:00:00.100Z\r\n2026-03-14T22:00:00.123Z\r\n2026-03-14T22:00:00.999Z\r\n2024-02-29T00:00:00.000Z\r\n2000-02-29T00:00:00.000Z\r\n0001-01-01T00:00:00.000Z\r\n9999-12-31T23:59:59.999Z\r\n1969-12-31T23:59:59.999Z\r\n"
+    },
+    {
+      "name": "columns given: what a binary is read from",
+      "csv": "v\nAQID\nAQI=\nAQ==\nAQ\nAQI\nAQIDBA\n-_-_\n+/+/\nQQ==\n\"\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary",
+          "nullable": true
+        }
+      ],
+      "rows": 10,
+      "written": "v\r\nAQID\r\nAQI=\r\nAQ==\r\nAQ==\r\nAQI=\r\nAQIDBA==\r\n+/+/\r\n+/+/\r\nQQ==\r\n\"\"\r\n"
+    },
+    {
+      "name": "columns given: what a json is read from",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n\" {\"\"a\"\":1} \"\n\"\"\"x\"\"\"\n1\ntrue\n[]\n{}\n\"\t[1]\n\"\nnull\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true
+        }
+      ],
+      "rows": 9,
+      "written": "v\r\n\"{\"\"a\"\":1}\"\r\n\"{\"\"a\"\":1}\"\r\n\"\"\"x\"\"\"\r\n1\r\ntrue\r\n[]\r\n{}\r\n[1]\r\n\r\n"
+    },
+    {
+      "name": "columns given: int: \"+5\" is refused",
+      "csv": "v\n5\n+5\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"1.5\" is refused",
+      "csv": "v\n5\n1.5\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"5.0\" is refused",
+      "csv": "v\n5\n5.0\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"x\" is refused",
+      "csv": "v\n5\nx\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"\" is refused",
+      "csv": "v\n5\n\"\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \" 5\" is refused",
+      "csv": "v\n5\n\" 5\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"5 \" is refused",
+      "csv": "v\n5\n\"5 \"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"1e3\" is refused",
+      "csv": "v\n5\n1e3\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"0x10\" is refused",
+      "csv": "v\n5\n0x10\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"1_000\" is refused",
+      "csv": "v\n5\n1_000\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"9223372036854775808\" is refused",
+      "csv": "v\n5\n9223372036854775808\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"-9223372036854775809\" is refused",
+      "csv": "v\n5\n-9223372036854775809\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"٥\" is refused",
+      "csv": "v\n5\n٥\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"--1\" is refused",
+      "csv": "v\n5\n--1\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"-\" is refused",
+      "csv": "v\n5\n-\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: int: \"true\" is refused",
+      "csv": "v\n5\ntrue\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "int"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a whole number that an int holds"
+    },
+    {
+      "name": "columns given: float: \"+1.5\" is refused",
+      "csv": "v\n1.5\n+1.5\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"nan\" is refused",
+      "csv": "v\n1.5\nnan\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"inf\" is refused",
+      "csv": "v\n1.5\ninf\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"infinity\" is refused",
+      "csv": "v\n1.5\ninfinity\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"+Infinity\" is refused",
+      "csv": "v\n1.5\n+Infinity\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"abc\" is refused",
+      "csv": "v\n1.5\nabc\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"\" is refused",
+      "csv": "v\n1.5\n\"\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \" 1.5\" is refused",
+      "csv": "v\n1.5\n\" 1.5\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"1,5\" is refused",
+      "csv": "v\n1.5\n\"1,5\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"0x10\" is refused",
+      "csv": "v\n1.5\n0x10\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"1_0\" is refused",
+      "csv": "v\n1.5\n1_0\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \".\" is refused",
+      "csv": "v\n1.5\n.\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"1e\" is refused",
+      "csv": "v\n1.5\n1e\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"١.٥\" is refused",
+      "csv": "v\n1.5\n١.٥\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a number"
+    },
+    {
+      "name": "columns given: float: \"1.5f\" is refused",
+      "csv": "v\n1.5\n1.5f\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "float"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a number"
+    },
+    {
+      "name": "columns given: bool: \"yes\" is refused",
+      "csv": "v\ntrue\nyes\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "bool"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not true or false"
+    },
+    {
+      "name": "columns given: bool: \"1\" is refused",
+      "csv": "v\ntrue\n1\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "bool"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not true or false"
+    },
+    {
+      "name": "columns given: bool: \"0\" is refused",
+      "csv": "v\ntrue\n0\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "bool"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not true or false"
+    },
+    {
+      "name": "columns given: bool: \"\" is refused",
+      "csv": "v\ntrue\n\"\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "bool"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not true or false"
+    },
+    {
+      "name": "columns given: bool: \" true\" is refused",
+      "csv": "v\ntrue\n\" true\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "bool"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not true or false"
+    },
+    {
+      "name": "columns given: bool: \"t\" is refused",
+      "csv": "v\ntrue\nt\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "bool"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not true or false"
+    },
+    {
+      "name": "columns given: decimal: \"+5\" is refused",
+      "csv": "v\n12.50\n+5\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: \".5\" is refused",
+      "csv": "v\n12.50\n.5\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: \"5.\" is refused",
+      "csv": "v\n12.50\n5.\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: \"1e3\" is refused",
+      "csv": "v\n12.50\n1e3\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: \"abc\" is refused",
+      "csv": "v\n12.50\nabc\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: \"\" is refused",
+      "csv": "v\n12.50\n\"\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: \" 1\" is refused",
+      "csv": "v\n12.50\n\" 1\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: \"1,5\" is refused",
+      "csv": "v\n12.50\n\"1,5\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: \"NaN\" is refused",
+      "csv": "v\n12.50\nNaN\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: 0.1111111111... (258 characters) is refused",
+      "csv": "v\n12.50\n0.1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: decimal: 999999999999... (257 characters) is refused",
+      "csv": "v\n12.50\n99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "decimal"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a decimal, such as -12.50"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00:00\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14T22:00:00\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14T22:00\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14 22:00:00Z\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14 22:00:00Z\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00:00.1234567890Z\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14T22:00:00.1234567890Z\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"14 March 2026\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n14 March 2026\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-02-30\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-02-30\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-02-29\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-02-29\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"1900-02-29\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n1900-02-29\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-13-01\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-13-01\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-00-10\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-00-10\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-00\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-00\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T24:00:00Z\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14T24:00:00Z\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T23:59:60Z\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14T23:59:60Z\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n\"\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"x\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\nx\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"1773525600000\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n1773525600000\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14t22:00:00z\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14t22:00:00z\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00:00+0200\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14T22:00:00+0200\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00:00.Z\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14T22:00:00.Z\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-3-14\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-3-14\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00:00+02\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14T22:00:00+02\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00:00 Z\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14T22:00:00 Z\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14T\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14Z\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14Z\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"20260314\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n20260314\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00:00+24:00\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14T22:00:00+24:00\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00:00+02:60\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14T22:00:00+02:60\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \" 2026-03-14\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n\" 2026-03-14\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22:00.5Z\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14T22:00.5Z\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"2026-03-14T22Z\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n2026-03-14T22Z\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"+275760-09-13T00:00:00.000Z\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n+275760-09-13T00:00:00.000Z\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: datetime: \"-000001-01-01T00:00:00.000Z\" is refused",
+      "csv": "v\n2026-03-14T22:00:00.000Z\n-000001-01-01T00:00:00.000Z\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "datetime"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z"
+    },
+    {
+      "name": "columns given: binary: \"A\" is refused",
+      "csv": "v\nAQID\nA\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"!!\" is refused",
+      "csv": "v\nAQID\n!!\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"AQ ID\" is refused",
+      "csv": "v\nAQID\nAQ ID\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"AQID\\n\" is refused",
+      "csv": "v\nAQID\n\"AQID\n\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"AQ=\" is refused",
+      "csv": "v\nAQID\nAQ=\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"AQ===\" is refused",
+      "csv": "v\nAQID\nAQ===\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"=\" is refused",
+      "csv": "v\nAQID\n=\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"====\" is refused",
+      "csv": "v\nAQID\n====\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"AQID====\" is refused",
+      "csv": "v\nAQID\nAQID====\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"A=ID\" is refused",
+      "csv": "v\nAQID\nA=ID\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"AQ==ID\" is refused",
+      "csv": "v\nAQID\nAQ==ID\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"QR==\" is refused",
+      "csv": "v\nAQID\nQR==\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: binary: \"AQIDB\" is refused",
+      "csv": "v\nAQID\nAQIDB\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "binary"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not bytes as Base64 text"
+    },
+    {
+      "name": "columns given: json: \"{\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n{\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"{\\\"a\\\":1,}\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n\"{\"\"a\"\":1,}\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"'x'\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n'x'\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"01\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n01\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"x\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\nx\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n\"\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"[1,2\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n\"[1,2\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"{\\\"a\\\":1}{\\\"b\\\":2}\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n\"{\"\"a\"\":1}{\"\"b\"\":2}\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"NaN\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\nNaN\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"[1,]\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n\"[1,]\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"True\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\nTrue\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"\\\"a\\tb\\\"\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n\"\"\"a\tb\"\"\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"-\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n-\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"1.\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n1.\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \".5\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n.5\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"+1\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n+1\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"\\\"\\\\x\\\"\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n\"\"\"\\x\"\"\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"{\\\"a\\\"}\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n\"{\"\"a\"\"}\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"{1:2}\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n{1:2}\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
+    },
+    {
+      "name": "columns given: json: \"{\\\"a\\\":/*c*/1}\" is refused",
+      "csv": "v\n\"{\"\"a\"\":1}\"\n\"{\"\"a\"\":/*c*/1}\"\n",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json"
+        }
+      ],
+      "error": "CSV line 3, column 'v': not JSON text"
     }
   ],
   "writes": [

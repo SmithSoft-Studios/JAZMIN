@@ -78,7 +78,7 @@ fn written(reader: &Reader, table: Option<&str>, query: &Query, delimiter: &str,
 fn csv_text_gives_the_columns_and_rows_the_other_libraries_read() {
     let vectors = vectors();
     let reads = vectors.get("reads").and_then(Json::as_array).unwrap();
-    assert!(reads.len() >= 31, "the vectors were read");
+    assert!(reads.len() >= 161, "the vectors were read");
     let mut differ = Vec::new();
     for entry in reads {
         let name = text(entry, "name").unwrap();
@@ -479,14 +479,27 @@ fn csv_that_does_not_fit_its_columns_is_refused_by_line_and_column() {
         ),
         ("v\n!!\n", Type::Binary, "CSV line 2, column 'v': not bytes as Base64 text"),
         ("v\n{\n", Type::Json, "CSV line 2, column 'v': not JSON text"),
+        // What other readers of numbers, dates and Base64 take, and a field of CSV is not: a sign that is not written,
+        // half a second with no seconds before it, and padding that is not the text's own.
+        ("v\n+5\n", Type::Int, "CSV line 2, column 'v': not a whole number that an int holds"),
+        ("v\n1.5.5\n", Type::Decimal, "CSV line 2, column 'v': not a decimal, such as -12.50"),
+        (
+            "v\n2026-03-14T22:00.5Z\n",
+            Type::DateTime,
+            "CSV line 2, column 'v': not a date and time, such as 2026-03-14T22:00:00.000Z",
+        ),
+        ("v\nAQ=\n", Type::Binary, "CSV line 2, column 'v': not bytes as Base64 text"),
+        ("v\nAQID====\n", Type::Binary, "CSV line 2, column 'v': not bytes as Base64 text"),
         ("v\n[1]\n", Type::List, "CSV column 'v': a list or an object column is not read from CSV"),
     ] {
         assert_eq!(refused(csv, column_type), message, "{csv:?}");
     }
     assert_eq!(refused("v\n1,5\n", Type::Decimal), "CSV line 2 has more fields than the header");
-    // A decimal that is none is the writer's to refuse.
+    // The JSON text null is a null, as a field left empty is: a json column has no other null.
+    let file = file_of(b"v\nnull\n1\n\n", ',', true, Some(vec![column("v", Type::Json, true)])).unwrap();
+    assert_eq!(written(&Reader::open(file).unwrap(), None, &Query::default(), ",", "\n").0, "v\n\n1\n\n");
     assert!(matches!(
-        file_of(b"v\n1.5.5\n", ',', true, Some(vec![column("v", Type::Decimal, true)])),
+        file_of(b"v\nnull\n", ',', true, Some(vec![column("v", Type::Json, false)])),
         Err(Error::Validation(_))
     ));
     // A float that is no number is read back as it is written.

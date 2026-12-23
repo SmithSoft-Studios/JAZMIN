@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { JazminValidationError } from './errors.js';
-import { checkCsvFields, csvHeaderNames, csvPieces, parseCsv, readCsvRecords, readCsvTypes } from './formats/csv.js';
+import { checkCsvFields, csvHeaderNames, csvObject, csvPieces, parseCsv, readCsvRecords, readCsvTypes } from './formats/csv.js';
 import { jsonPieces, parseJsonRows } from './formats/json.js';
 import { readJsonObjects } from './formats/json-stream.js';
 import { parseXml, readXmlRows, xmlPieces, xmlRecord } from './formats/xml.js';
@@ -10,7 +10,7 @@ import { maskedView, selectedColumns } from './masks.js';
 import { verifyPublisher as verifyWith } from './publisher.js';
 import { PREAMBLE_SIZE } from './constants.js';
 import { inferSchema } from './schema.js';
-import { TextColumnInference, textToValue, toObject } from './formats/text.js';
+import { TextColumnInference, textToValue } from './formats/text.js';
 import { setField } from './schema.js';
 import { writeShape } from './shape.js';
 import { JazminWriter, PROGRESS_TOTAL } from './writer.js';
@@ -219,8 +219,8 @@ function* csvRows(records, columns, byName) {
       }
       continue;
     }
-    checkCsvFields(record, names, n++);
-    yield toObject(order ?? columns, record);
+    checkCsvFields(record, names, n);
+    yield csvObject(order ?? columns, record, n++);
   }
   if (!names) throw new JazminValidationError('CSV has no header row');
 }

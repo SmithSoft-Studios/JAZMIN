@@ -29,17 +29,70 @@ internal static class TextValues
         _ => value.ToString() ?? "",
     };
 
-    private static readonly Regex Int = new(@"^-?\d+$", RegexOptions.Compiled);
-    private static readonly Regex Float = new(@"^-?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$", RegexOptions.Compiled);
+    /// <summary>The digits 0 to 9 from <paramref name="at"/> on: where they end. (A digit of another script is not one.)</summary>
+    private static int DigitsEnd(string v, int at)
+    {
+        while (at < v.Length && v[at] is >= '0' and <= '9') at++;
+        return at;
+    }
 
-    /// <summary>A column is int/float/bool only when every present value matches; otherwise string.</summary>
-    public static TabularData FromText(IReadOnlyList<string> names, IReadOnlyList<string?[]> rows, bool inferTypes)
+    /// <summary>A whole number as text has it (spec 10.2): <c>-?[0-9]+</c>.</summary>
+    internal static bool IsIntText(string v)
+    {
+        var start = v.Length > 0 && v[0] == '-' ? 1 : 0;
+        return v.Length > start && DigitsEnd(v, start) == v.Length;
+    }
+
+    /// <summary>A number as text has it (spec 10.2): <c>-?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?</c>, which every whole number is too.</summary>
+    internal static bool IsFloatText(string v)
+    {
+        var i = v.Length > 0 && v[0] == '-' ? 1 : 0;
+        var whole = DigitsEnd(v, i);
+        if (whole > i)
+        {
+            i = whole;
+            if (i < v.Length && v[i] == '.') i = DigitsEnd(v, i + 1);
+        }
+        else if (i < v.Length && v[i] == '.' && DigitsEnd(v, i + 1) > i + 1) i = DigitsEnd(v, i + 1);
+        else return false;
+        if (i < v.Length && v[i] is 'e' or 'E')
+        {
+            i++;
+            if (i < v.Length && v[i] is '+' or '-') i++;
+            var exponent = DigitsEnd(v, i);
+            if (exponent == i) return false;
+            i = exponent;
+        }
+        return i == v.Length;
+    }
+
+    /// <summary><paramref name="word"/> (in lower case) in any case of the letters a to z. (A letter of another script is not one of them.)</summary>
+    private static bool IsWord(string v, string word)
+    {
+        if (v.Length != word.Length) return false;
+        for (var i = 0; i < v.Length; i++) if ((v[i] | 0x20) != word[i] || v[i] > 'z') return false;
+        return true;
+    }
+
+    /// <summary>
+    /// A column is int/float/bool only when every present value matches; otherwise string. <paramref name="csv"/>: the
+    /// rows are CSV records, and a value that is not of its column's type is refused with its line (spec 10.2).
+    /// </summary>
+    public static TabularData FromText(IReadOnlyList<string> names, IReadOnlyList<string?[]> rows, bool inferTypes, bool csv = false)
     {
         var inference = new TextColumnInference(names, inferTypes);
         foreach (var row in rows) inference.Add(row);
         var columns = inference.Columns();
-        var values = rows.Select(row => ToValues(columns, row)).ToList();
+        var values = csv ? rows.Select((row, n) => CsvValues(columns, row, n)).ToList() : rows.Select(row => ToValues(columns, row)).ToList();
         return new TabularData(columns, values);
+    }
+
+    /// <summary>A CSV record (<paramref name="n"/>, from 0) as values of <paramref name="columns"/> (positional; a missing field is null).</summary>
+    public static object?[] CsvValues(IReadOnlyList<JazminColumn> columns, string?[] row, long n)
+    {
+        var values = new object?[columns.Count];
+        for (var i = 0; i < values.Length; i++) values[i] = FromCsv(columns[i], i < row.Length ? row[i] : null, n);
+        return values;
     }
 
     /// <summary>A text record as values of <paramref name="columns"/> (positional; a missing field is null).</summary>
@@ -50,12 +103,178 @@ internal static class TextValues
         return values;
     }
 
-    /// <summary>The type a present text value is inferred as: int (fitting a long), float, bool or string.</summary>
+    /// <summary>
+    /// The type a present text value is inferred as: int, float, bool or string (spec 10.2). A whole number is an int
+    /// whether or not a long holds it: one that it does not hold is refused when the value is read, never rounded.
+    /// </summary>
     public static JazminType TypeOf(string v) =>
-        Int.IsMatch(v) && long.TryParse(v, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _) ? JazminType.Int
-        : Float.IsMatch(v) ? JazminType.Float
-        : v.Equals("true", StringComparison.OrdinalIgnoreCase) || v.Equals("false", StringComparison.OrdinalIgnoreCase) ? JazminType.Bool
+        IsIntText(v) ? JazminType.Int
+        : IsFloatText(v) ? JazminType.Float
+        : IsWord(v, "true") || IsWord(v, "false") ? JazminType.Bool
         : JazminType.String;
+
+    private static JazminValidationException NotOf(JazminColumn column, long n, string wanted) =>
+        new($"CSV line {n + 2}, column '{column.Name}': not {wanted}");
+
+    /// <summary>
+    /// A CSV field (of the record <paramref name="n"/>, from 0) as a value of its column (spec 10.2): the forms of the
+    /// column's type and no others. Text that is not of the type is refused with its line and column, and never made
+    /// into another value (double.Parse reads "1,5" as 15, and DateTimeOffset.Parse much that is no date here).
+    /// </summary>
+    public static object? FromCsv(JazminColumn column, string? text, long n)
+    {
+        if (text is null) return null;
+        switch (column.Type)
+        {
+            case JazminType.String:
+                return text;
+            case JazminType.Int:
+                return IsIntText(text) && long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var whole)
+                    ? whole
+                    : throw NotOf(column, n, "a whole number that an int holds");
+            case JazminType.Float:
+                return IsFloatText(text) ? double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture)
+                    : text == "NaN" ? double.NaN
+                    : text == "Infinity" ? double.PositiveInfinity
+                    : text == "-Infinity" ? double.NegativeInfinity
+                    : throw NotOf(column, n, "a number");
+            case JazminType.Bool:
+                return IsWord(text, "true") ? true : IsWord(text, "false") ? false : throw NotOf(column, n, "true or false");
+            case JazminType.Decimal:
+                return Decimals.IsText(text) ? text : throw NotOf(column, n, "a decimal, such as -12.50"); // the writer reads it from its text
+            case JazminType.DateTime:
+                return DateTimeMs(text) ?? throw NotOf(column, n, "a date and time, such as 2026-03-14T22:00:00.000Z");
+            case JazminType.Binary:
+                return Base64Bytes(text) ?? throw NotOf(column, n, "bytes as Base64 text");
+            case JazminType.Json:
+                try
+                {
+                    return JsonNode.Parse(text); // the text null is a null: a json column has no other null
+                }
+                catch (JsonException)
+                {
+                    throw NotOf(column, n, "JSON text");
+                }
+            default:
+                throw new JazminValidationException($"CSV column '{column.Name}': a list or an object column is not read from CSV");
+        }
+    }
+
+    private static int? Digits(string text, int at, int count)
+    {
+        if (at + count > text.Length) return null;
+        var value = 0;
+        for (var i = at; i < at + count; i++)
+        {
+            if (text[i] is < '0' or > '9') return null;
+            value = value * 10 + (text[i] - '0');
+        }
+        return value;
+    }
+
+    /// <summary>
+    /// A date and time as CSV has it (spec 10.2), in milliseconds since 1970, or null for any other text: a date
+    /// (<c>2026-03-14</c>, <c>2026-03</c>, <c>2026</c>), which is midnight UTC, and after it, if any, <c>T</c>, a time
+    /// (<c>22:00</c>, <c>22:00:00</c>, <c>22:00:00.000</c>) and <c>Z</c> or an offset (<c>+02:00</c>). A time with no
+    /// <c>Z</c> and no offset is not one: what it means would depend on the computer's time zone. The day is one its
+    /// month has.
+    /// </summary>
+    internal static long? DateTimeMs(string text)
+    {
+        if (Digits(text, 0, 4) is not { } year) return null;
+        int at = 4, month = 1, day = 1;
+        if (at < text.Length && text[at] == '-')
+        {
+            if (Digits(text, at + 1, 2) is not { } m) return null;
+            (month, at) = (m, at + 3);
+            if (at < text.Length && text[at] == '-')
+            {
+                if (Digits(text, at + 1, 2) is not { } d) return null;
+                (day, at) = (d, at + 3);
+            }
+        }
+        if (month is < 1 or > 12) return null;
+        var leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        ReadOnlySpan<int> daysInMonth = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        if (day < 1 || day > daysInMonth[month - 1] + (month == 2 && leap ? 1 : 0)) return null;
+        // Days since 1970-01-01 (the civil-from-days arithmetic, with March as the first month of the year). The year
+        // is 0 to 9999, so no division here is of a number below zero but that of the year before year 0.
+        long y = month <= 2 ? year - 1 : year;
+        var era = y >= 0 ? y / 400 : -1;
+        var yearOfEra = y - era * 400;
+        long dayOfYear = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+        var ms = (era * 146_097 + yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear - 719_468) * 86_400_000;
+        if (at == text.Length) return ms;
+        if (text[at] != 'T' || Digits(text, at + 1, 2) is not { } hour || at + 3 >= text.Length || text[at + 3] != ':' || Digits(text, at + 4, 2) is not { } minute) return null;
+        at += 6;
+        int second = 0, millis = 0;
+        if (at < text.Length && text[at] == ':')
+        {
+            if (Digits(text, at + 1, 2) is not { } s) return null;
+            (second, at) = (s, at + 3);
+            if (at < text.Length && text[at] == '.')
+            {
+                var end = DigitsEnd(text, at + 1);
+                var digits = end - at - 1;
+                if (digits is < 1 or > 9) return null;
+                // Digits after the third are dropped: a value in a file has whole milliseconds.
+                for (var i = 0; i < 3; i++) millis = millis * 10 + (i < digits ? text[at + 1 + i] - '0' : 0);
+                at = end;
+            }
+        }
+        if (hour > 23 || minute > 59 || second > 59 || at >= text.Length) return null;
+        var offset = 0;
+        if (text[at] == 'Z') at++;
+        else if (text[at] is '+' or '-')
+        {
+            if (Digits(text, at + 1, 2) is not { } hours || at + 3 >= text.Length || text[at + 3] != ':' || Digits(text, at + 4, 2) is not { } minutes) return null;
+            if (hours > 23 || minutes > 59) return null;
+            offset = (hours * 60 + minutes) * (text[at] == '-' ? -1 : 1);
+            at += 6;
+        }
+        else return null;
+        return at == text.Length ? ms + ((hour * 60L + minute - offset) * 60 + second) * 1000 + millis : null;
+    }
+
+    /// <summary>The value of a character of Base64 text, in either alphabet of RFC 4648, or -1.</summary>
+    private static int Base64Value(char c) => c switch
+    {
+        >= 'A' and <= 'Z' => c - 'A',
+        >= 'a' and <= 'z' => c - 'a' + 26,
+        >= '0' and <= '9' => c - '0' + 52,
+        '+' or '-' => 62,
+        '/' or '_' => 63,
+        _ => -1,
+    };
+
+    /// <summary>
+    /// The bytes of Base64 text as CSV has it (spec 10.2), or null for any other text: either alphabet of RFC 4648, with
+    /// its padding or with none. Nothing is passed over: white space, a character of neither alphabet, padding that is
+    /// not the text's own, and a last character with bits that no encoder leaves set are all refused.
+    /// </summary>
+    internal static byte[]? Base64Bytes(string text)
+    {
+        var end = text.Length;
+        while (end > 0 && text[end - 1] == '=') end--;
+        var padding = text.Length - end;
+        if (padding > 2 || (padding > 0 && text.Length % 4 != 0) || end % 4 == 1) return null;
+        var bytes = new byte[end * 3 / 4];
+        int held = 0, bits = 0, to = 0;
+        for (var i = 0; i < end; i++)
+        {
+            var value = Base64Value(text[i]);
+            if (value < 0) return null;
+            held = (held << 6) | value;
+            bits += 6;
+            if (bits >= 8)
+            {
+                bits -= 8;
+                bytes[to++] = (byte)(held >> bits);
+                held &= (1 << bits) - 1;
+            }
+        }
+        return held == 0 ? bytes : null; // the bits left over are padding, and are zero in text that an encoder wrote
+    }
 
     /// <summary>A text value as a value of a column of <paramref name="type"/>, the reverse of <see cref="ToText"/>.</summary>
     public static object? FromText(JazminType type, string? text) => text is null ? null : type switch
@@ -360,7 +579,7 @@ public static class CsvFormat
         var names = HeaderNames(records[0]);
         var data = records.Skip(1).ToList();
         for (var n = 0; n < data.Count; n++) CheckFields(data[n], names, n);
-        return TextValues.FromText(names, data, inferTypes);
+        return TextValues.FromText(names, data, inferTypes, csv: true);
     }
 
     /// <summary>Column names from a CSV header record (an empty name becomes column1, column2, ...).</summary>

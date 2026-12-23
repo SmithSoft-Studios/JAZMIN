@@ -53,7 +53,7 @@ class Csv(unittest.TestCase):
             return {"columns": columns, "rows": rows, "written": reader.to_csv()}
 
     def test_csv_text_gives_the_columns_and_rows_the_other_libraries_read(self):
-        self.assertGreaterEqual(len(VECTORS["reads"]), 31)
+        self.assertGreaterEqual(len(VECTORS["reads"]), 161)
         for entry in VECTORS["reads"]:
             expected = {name: entry[name] for name in ("columns", "rows", "written", "error") if name in entry}
             if "error" in expected:

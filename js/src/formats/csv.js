@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { utf8Slice } from '../binary.js';
 import { JazminValidationError } from '../errors.js';
-import { inferTextColumns, textType, textTypeOfBytes, toObjects, valueToText } from './text.js';
+import { setField } from '../schema.js';
+import { inferTextColumns, textAs, textType, textTypeOfBytes, valueToText } from './text.js';
 
 // RFC 4180 CSV. Convention: an unquoted empty field is null; a quoted empty field ("") is an empty string.
 
@@ -317,6 +318,18 @@ export function checkCsvFields(record, names, n) {
   if (record.length > names.length) throw new JazminValidationError(`CSV line ${n + 2} has more fields than the header`);
 }
 
+const csvPlace = (n, name) => `CSV line ${n + 2}, column '${name}'`;
+
+/**
+ * A data record (`n`, from 0) as an object: each field as a value of the column at its place in `columns`, read as
+ * that column's type (spec 10.2). Text that is not of the type is refused with its line and column.
+ */
+export function csvObject(columns, record, n) {
+  const out = {};
+  for (let i = 0; i < columns.length; i++) setField(out, columns[i].name, textAs(columns[i], record[i] ?? null, n, csvPlace));
+  return out;
+}
+
 /** Parses CSV (first line = header) into { columns, rows }. */
 export function parseCsv(text, { delimiter = ',', inferTypes = true } = {}) {
   const records = parseCsvRecords(text.replace(/^\uFEFF/, ''), delimiter);
@@ -325,5 +338,5 @@ export function parseCsv(text, { delimiter = ',', inferTypes = true } = {}) {
   const names = csvHeaderNames(header);
   data.forEach((r, n) => checkCsvFields(r, names, n));
   const columns = inferTextColumns(names, data, inferTypes);
-  return { columns, rows: toObjects(columns, data) };
+  return { columns, rows: data.map((record, n) => csvObject(columns, record, n)) };
 }

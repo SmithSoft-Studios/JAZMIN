@@ -20,6 +20,28 @@ export function parseDecimal(value, column = 'decimal') {
   return { m: sign && m !== 0n ? -m : m, s: fraction.length };
 }
 
+/** Whether text is a decimal that a file holds: digits, a point and digits after it if any, within the limits (5.1). */
+export function isDecimalText(text) {
+  const n = text.length;
+  const start = text.charCodeAt(0) === 45 ? 1 : 0; // '-'
+  let i = start;
+  while (i < n && text.charCodeAt(i) >= 48 && text.charCodeAt(i) <= 57) i++;
+  const whole = i - start;
+  if (whole === 0) return false;
+  let fraction = 0;
+  if (i < n) {
+    if (text.charCodeAt(i) !== 46) return false; // '.'
+    const point = i++;
+    while (i < n && text.charCodeAt(i) >= 48 && text.charCodeAt(i) <= 57) i++;
+    fraction = i - point - 1;
+    if (fraction === 0 || i < n || fraction > MAX_SCALE) return false;
+  }
+  if (whole + fraction <= MAX_DIGITS) return true;
+  let zeros = start; // the zeros the whole part begins with are not significant
+  while (zeros < start + whole && text.charCodeAt(zeros) === 48) zeros++;
+  return start + whole - zeros + fraction <= MAX_DIGITS;
+}
+
 /** Canonical text of m × 10^-s: no leading zeros, no sign on zero, the scale's digits after the point. */
 export function formatDecimal(m, s) {
   const negative = m < 0n;

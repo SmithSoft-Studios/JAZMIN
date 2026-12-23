@@ -7,6 +7,42 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **CSV: a value that is not of its column's type is refused, by one rule in every library** (TASKS H-70). The
+  spec said only that a value "is read as its column's type" (10.2), and each library read it with what its
+  platform had. With the columns given, the JavaScript library took an empty text (`""`) in an `int` or `float`
+  column as 0, `1e3` and `0x10` in an `int` column as 1000 and 16, `abc` in a `float` column as NaN, `!!` in a
+  `binary` column as no bytes, and `2026-02-30` in a `datetime` column as 2 March; the .NET library took `1,5` in
+  a `float` column as 15; both took `yes` and `1` in a `bool` column as `false`, and a time with no zone and
+  `14 March 2026` as dates, the first of them in the time zone of the computer in JavaScript. Other text ended in
+  an error that was not the library's (`SyntaxError`; `FormatException`, `OverflowException`,
+  `JsonReaderException`), with no line and no column. Of 195 texts tried in a column of each type, the three
+  libraries gave the same answer for 86; 28 ended in such an error in JavaScript and 65 in .NET. **Now** each type
+  is read from the forms the spec lists, and from no others: any other text is refused with its line and column
+  (`CSV line 3, column 'id': not a whole number that an int holds`), and no file is left. 125 new vectors in
+  `spec/conformance/csv.json` (161 in all) hold the six libraries to it: one for each type with every form it is
+  read from, and one for each text that is refused.
+  - **With the columns worked out too:** a whole number that 64 bits do not hold was made a float by the .NET
+    library, rounded (`99999999999999999999` became `100000000000000000000`). It is refused, as the others
+    refused it: `inferTypes: false` keeps such numbers as text. And a column of digits of another script (`٥`,
+    `１２`) ended in a `FormatException` in .NET: it is text, as in the other libraries.
+  - **The Rust core, Python, C and Java** refused nearly all of this already. Four things change: `+5` in an
+    `int` column is refused (a `float` column never took it); Base64 with padding that is not its own (`AQ=`,
+    `AQID====`) is refused; a time with a fraction and no seconds (`22:00.5Z`) is refused; and the JSON text
+    `null` in a `json` column is a null, as spec 5.1 says, where it was stored as a value. A decimal that is none
+    is now refused with its line, as the other types are.
+  - **Compatibility:** no change to any file. CSV that was imported before with a value that is not of its
+    column's type is refused now; before, the row was written with another value in it. A CSV export with a
+    datetime before the year 0000 or after 9999, which is written with a sign and six digits, went back in through
+    the JavaScript library and no longer does (no other library read it, and .NET cannot hold such a date).
+  - **Speed and memory**, a CSV file of 300,000 rows of eight columns (one of each type), nine runs before and nine
+    after, by turns, each in a process of its own; the median, and the least and the most. JavaScript with the columns
+    given: 1067 ms (1033 to 1084) before and 1061 ms (1048 to 1087) after, 305 MB and 302 MB at most; with the columns
+    worked out: 1203 ms (1167 to 1235) and 1230 ms (1198 to 1244), 337 MB and 336 MB. A date is read in 40 ns where
+    the runtime's own reader took 104 ns; the check of a whole number or of a float costs about 7 ns a value, of a
+    decimal 12 ns and of Base64 11 ns. .NET with the columns given: 1398 ms (1314 to 1413) and 1409 ms (1343 to 1452),
+    78 MB and 75 MB; worked out: 635 ms (629 to 643) and 622 ms (618 to 672), 80 MB and 79 MB. The Rust core, the rows
+    read with the columns given (three processes of nine runs, the medians): 170 to 174 ms before and 174 to 177 ms
+    after; read and written as a file, 496 to 498 ms and 503 to 505 ms; 43 MB at most both times.
 - **Seven checks in CI could not fail, and now can** (TASKS H-83). Each was a line of a step that began with `!`,
   to say that a thing must be refused or must not be there. GitHub runs a step with `bash -e`, which does not stop
   for a command whose result is turned round, so the lines checked nothing. Four were of the C examples (a shared

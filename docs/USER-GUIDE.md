@@ -1862,6 +1862,36 @@ Conversion rules worth knowing:
   `1E+21` and `C\u00F4te`, up to 1.8.9). Records end with CRLF unless you
   ask for another line end: `newline` in JavaScript, and in .NET
   `CsvFormat.Write(output, columns, rows, delimiter, "\n")` (since 1.8.10).
+- **CSV in: a value that is not of its column's type is refused,** with
+  its line and its column (`CSV line 3, column 'id': not a whole number
+  that an int holds`), and no file is left. It is never made into another
+  value. Every library reads a value from the same forms (spec 10.2), with
+  no white space around it:
+
+  | Type | Read from | Refused, for example |
+  |---|---|---|
+  | `int` | `5`, `-5`, `007` | `+5`, `1.5`, `1e3`, an empty text (`""`), a number that 64 bits do not hold |
+  | `float` | `1.5`, `5`, `.5`, `1e3`, `NaN`, `Infinity`, `-Infinity` | `1,5`, `+1.5`, `nan`, `abc` |
+  | `bool` | `true` or `false`, in any case | `yes`, `1`, `0` |
+  | `decimal` | `12.50`, `-0.01`, `5` | `.5`, `5.`, `1e3`, `+5` |
+  | `datetime` | `2026-03-14T22:00:00.000Z`, `2026-03-14T22:00+02:00`, `2026-03-14`, `2026-03`, `2026` | a time with no `Z` and no offset, `14 March 2026`, `2026-02-30`, a year of more than four digits |
+  | `binary` | Base64, in either alphabet, with its padding or with none | white space in it, any other character |
+  | `json` | JSON text; `null` is a null | text that is not JSON |
+
+  A date alone is midnight UTC. A time must say its zone, as what it means
+  would otherwise depend on the computer that reads it. The digits are `0`
+  to `9`: digits of another script are text. **Not yet released in
+  JavaScript and .NET:** up to 1.8.10 they read much else (an empty text in
+  an `int` column as 0, `1,5` in a `float` column as 15 in .NET and NaN in
+  JavaScript, `yes` as `false`, `2026-02-30` as 2 March in JavaScript), or
+  ended in an error that was not the library's (`SyntaxError`,
+  `FormatException`). And with the columns worked out, a whole number that
+  64 bits do not hold became a float in .NET, rounded: now it is refused
+  there too, as it was in JavaScript (set `inferTypes: false` to keep such
+  numbers as text). Python, C and Java refused nearly all of this already;
+  with their next releases they also refuse `+5` in an `int` column,
+  Base64 with padding that is not its own and a time with a fraction but
+  no seconds (`22:00.5Z`), and read the JSON text `null` as a null.
 - **XML:** the shape is `<jazmin><row><column>value</column></row></jazmin>`.
   Null values are left out. Column names that are not valid XML names are
   written as `<field name="...">`.

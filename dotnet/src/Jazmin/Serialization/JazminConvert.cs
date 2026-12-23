@@ -143,8 +143,8 @@ public static class JazminConvert
                     }).ToArray();
                     continue;
                 }
-                CsvFormat.CheckFields(record, header, n++);
-                writer.WriteValues(ToColumnOrder(columns, order!, record));
+                CsvFormat.CheckFields(record, header, n);
+                writer.WriteValues(ToColumnOrder(columns, order!, record, n++));
             }
             if (header is null) throw new JazminValidationException("CSV has no header row");
             writer.Finish();
@@ -157,14 +157,17 @@ public static class JazminConvert
         }
     }
 
-    /// <summary>A CSV record (in the header's order) as values in the order of <paramref name="columns"/>.</summary>
-    private static object?[] ToColumnOrder(IReadOnlyList<JazminColumn> columns, JazminColumn[] order, string?[] record)
+    /// <summary>
+    /// A CSV record (<paramref name="n"/>, from 0; in the header's order) as values in the order of
+    /// <paramref name="columns"/>, each read as its column's type (spec 10.2).
+    /// </summary>
+    private static object?[] ToColumnOrder(IReadOnlyList<JazminColumn> columns, JazminColumn[] order, string?[] record, long n)
     {
         var values = new object?[columns.Count];
         for (var i = 0; i < order.Length && i < record.Length; i++)
         {
             var at = IndexOf(columns, order[i]);
-            values[at] = TextValues.FromText(order[i].Type, record[i]);
+            values[at] = TextValues.FromCsv(order[i], record[i], n);
         }
         return values;
     }
