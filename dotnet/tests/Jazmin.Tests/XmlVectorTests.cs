@@ -83,7 +83,7 @@ public class XmlVectorTests
         {
             Directory.Delete(folder, recursive: true);
         }
-        Assert.True(reads.Count >= 188, "the vectors were read");
+        Assert.True(reads.Count >= 322, "the vectors were read");
         Assert.True(differ.Count == 0, string.Join("\n", differ));
     }
 

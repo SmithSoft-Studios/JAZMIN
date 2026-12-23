@@ -7,6 +7,47 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **XML in: text that is not XML 1.0 is refused** (TASKS H-87; the JavaScript library, and three kinds of XML
+  declaration in .NET). The JavaScript reader took text that no XML reader takes, and read it as something the
+  document does not say:
+  - **What it read, up to 1.8.10:** a reference to a character XML has not, as that character (`&#0;` put
+    U+0000 in the value, `&#xD800;` half a pair); an `&` that begins no reference, as text (`x & y`,
+    `&amp` with no `;`); an end tag as the end of whatever element was open (`<a>1</b>`); of an attribute
+    written twice, the first; control characters, `]]>` in a value, `--` in a comment, `<` in an attribute, an
+    XML declaration anywhere and of any version. **An entity named as a member that every JavaScript object has
+    was read as that member's text:** `&constructor;` gave `function Object() { [native code] }`. A reference
+    past the last character (`&#x110000;`) ended in a `RangeError`, which is no error of the library. And a
+    `<!DOCTYPE` that named no entities was passed over.
+  - **Now each of these is a `JazminValidationError`** that says what is wrong: `XML is not well-formed (an &
+    that does not begin a reference)`, `(a reference to a character XML 1.0 has not: &#0;)`, `(a character
+    XML 1.0 has not)`, `(the end tag </b> where </a> is due)`, `(the attribute x twice)`, `(]]> in text)`,
+    `(-- in a comment)`, `(an XML declaration that is not the first thing, or not of XML 1.0)`, `(no root
+    element)`, `Unknown XML entity &nbsp;`. It is the same as text (`fromXML`) and as a file
+    (`importXMLFile`), wherever the file's bytes are cut into blocks, and no file is left.
+  - **A document with a `<!DOCTYPE` is refused,** wherever it stands: `XML with a document type declaration
+    (DOCTYPE) is not read`. No DTD was ever read. But a DTD can declare entities and give an element attributes
+    it does not write, so a document with one can say other text than was read. The .NET library always refused
+    them.
+  - **.NET: an XML declaration that is not of XML 1.0 is refused.** The platform's parser took version `1.00`,
+    and an encoding of no characters or one that is no name (`encoding="8859"`). Now:
+    `XML is not well-formed: its declaration is not of version 1.0, or the encoding it names is not a name`.
+  - The spec (10.3) says that a reader refuses text that is not well-formed XML 1.0, lists the faults, and says
+    that a document type declaration is an error. `spec/conformance/xml.json` has 134 more texts (322): 114
+    that every library refuses (the JavaScript reader read 97 of them and ended 2 in a `RangeError`; .NET read
+    5) and 20 that look like one of the faults and are read. Of 10,000 documents made at random with these
+    faults in them, each read as text and as a file, the two libraries now answer the same for all 20,000
+    (before: differently for 1,170).
+  - **Compatibility:** no change to any file, and XML that these libraries write is read as before. **XML from
+    elsewhere that is not well-formed is no longer imported by the JavaScript library:** most often an `&` in
+    a value that is not written `&amp;` (`AT&T`), an entity of HTML (`&nbsp;`, write `&#160;`), a control
+    character, or a `<!DOCTYPE` line (take it out). The .NET library refused all of these already.
+  - **Speed and memory,** the JavaScript parser alone on 300,000 rows of seven columns, each figure the median
+    of 9 runs, before and after by turns (Node 26.14): 59 MB of XML 532 → 308 ms; with CR LF in every row 573 →
+    351 ms; with references, CDATA and two `field` names in every row (97 MB) 1,023 → 785 ms. Most memory 156
+    → 140 MB, 156 → 138 MB and 159 → 139 MB. A whole import with the columns given (`importXMLFile`): 971 → 730
+    ms, 1,025 → 767 ms and 1,522 → 1,351 ms; most memory 197 → 179 MB, 195 → 177 MB and 204 → 199 MB. The checks
+    cost less than was saved: a reference is resolved without a function called for each, and the name of a tag
+    is no longer made into a new string when it is the name the reader expects there.
 - **XML out: a carriage return in a value comes back** (TASKS H-88; every library). An XML reader gives a carriage
   return that stands in a document as a line feed, and CR LF as one line feed. So a value with a carriage return
   did not come back from an XML export:

@@ -2359,8 +2359,30 @@ Import reads a document of this shape:
   error in a column of any type but `string` (the empty text) and `binary`
   (no bytes): it is not 0, and not a null. `list` and `object` columns are
   not read from XML: a value in one is an error.
-- A byte order mark before everything else is passed over. Importers MUST
-  disable DTD processing.
+- A byte order mark before everything else is passed over.
+- **The text is XML 1.0, and text that is not is an error.** A reader MUST
+  refuse a document that is not well-formed (XML 1.0, section 2.1). It MUST
+  NOT read it as other text than it says, nor pass over the fault. So each
+  of these is an error: an `&` that does not begin a reference, and a
+  reference that does not end with `;`; a reference to an entity other
+  than `amp`, `lt`, `gt`, `quot` and `apos` (a document without a
+  DTD has no others); a character reference to a character XML 1.0 has not
+  (`&#0;`, a control character other than tab, line feed and carriage
+  return, half a surrogate pair, U+FFFE, U+FFFF, a number past U+10FFFF),
+  and such a character as it stands; `]]>` in text; `--` in a comment; a
+  processing instruction with no name; an attribute twice in one tag, `<`
+  in an attribute's value, and white space in a tag that is not a space, a
+  tab, a line feed or a carriage return; an end tag that does not name the
+  element it ends; an XML declaration that is not the first thing in the
+  document, or that does not say version `1.0` and then, if it has them,
+  an encoding by a name and `standalone` as `yes` or `no`; a document
+  with no root element. This holds for every attribute, also one that is
+  not looked at, and inside comments and processing instructions.
+- **A document type declaration (`<!DOCTYPE`) is an error,** wherever it
+  stands and whatever it holds. Importers MUST NOT process a DTD, and MUST
+  NOT pass one over: a DTD declares entities, and gives elements attributes
+  that they do not write (a `name` for a `field`), so a document with one
+  can say other text than a reader without it reads.
 
 ### 10.4. Export Shapes
 
@@ -3087,6 +3109,16 @@ indexes, embedded files) written by both reference implementations.
   every line end of a value as the line end of the computer. The JavaScript
   library read a carriage return as it stood, where the .NET library read a
   line feed. No change to files.
+- **Since format 1.0, a clarification (10.3):** an XML import reads XML
+  1.0. A document that is not well-formed is an error, and so is one with a
+  document type declaration. Releases up to 1.8.10 of the JavaScript library
+  read such documents: a reference to a character XML has not as that
+  character, an `&` that begins no reference as text, an end tag as the
+  end of whatever element was open, and an entity named as a member that
+  every JavaScript object has (`&constructor;`) as the text of that
+  member; they passed over a document type declaration that named no
+  entities. The .NET library refused all of these but an XML declaration of
+  version `1.00` or with an encoding that is no name. No change to files.
 - **Since format 1.0, a clarification (10.3):** what an XML import reads.
   A row has one element for a column, and two are an error; an empty
   element is the empty text; an element's text is read from the forms of
