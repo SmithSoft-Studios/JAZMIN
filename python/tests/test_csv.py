@@ -142,6 +142,10 @@ class Csv(unittest.TestCase):
             ("id\n1\nx\n", {"columns": typed}, "CSV line 3, column 'id': not a whole number that an int holds"),
             ("when,id\n14 March,1\n", {"columns": typed}, "CSV line 2, column 'when': not a date and time, such as 2026-03-14T22:00:00.000Z"),
             ("id,other\n1,2\n", {"columns": typed}, "CSV column 'other' is not one of the columns given"),
+            # A header that names a column twice: one of the two values would be lost without a word.
+            ("id,when,id\n1,,2\n", {"columns": typed}, "CSV column 'id' is in the header more than once"),
+            ("id,id,other\n", {"columns": typed}, "CSV column 'id' is in the header more than once"),
+            ("id,id\n1,2\n", {}, "Duplicate column 'id'"),
             ("a\n1,2\n", {}, "CSV line 2 has more fields than the header"),
             ("a\n1\n", {"delimiter": '"'}, "The CSV delimiter can't be a quote or a line end"),
             ("a\n1\n", {"delimiter": ";;"}, "The CSV delimiter is one character"),
@@ -155,6 +159,12 @@ class Csv(unittest.TestCase):
         with self.assertRaises(jazmin.JazminValidationError) as refused:
             jazmin.from_csv(b"a\n\xff\n", self.out)
         self.assertEqual(str(refused.exception), "CSV is not UTF-8 text")
+        # The columns are worked out from every field, and one that is not UTF-8 is refused then.
+        for csv in (b"a\n\xff\n", b"a,b\nx,\xc3\x28\n", b"\xff\n1\n"):
+            with self.subTest(csv=csv), self.assertRaises(jazmin.JazminValidationError) as refused:
+                jazmin.from_csv(csv, self.out)
+            self.assertEqual(str(refused.exception), "CSV is not UTF-8 text")
+            self.assertFalse(os.path.exists(self.out))
         with self.assertRaises(FileNotFoundError):
             jazmin.import_csv_file(self.path("none.csv"), self.out)
         with self.assertRaises(TypeError):

@@ -57,6 +57,11 @@ const READS = [
   ['columns given: one the header leaves out is null', 'id\n1\n2\n', { columns: [{ name: 'id', type: 'int' }, { name: 'name', type: 'string' }] }],
   ['columns given: a header name that is not one of them', 'id,nme\n1,x\n', { columns: [{ name: 'id', type: 'int' }, { name: 'name', type: 'string' }] }],
   ['columns given: text that looks like a number stays text', 'code\n0042\ntrue\n', { columns: [{ name: 'code', type: 'string' }] }],
+  // A header that names a column twice: a table has one column of a name, and a column one value in a row.
+  ['a header that names a column twice', 'id,name,id\n1,x,2\n'],
+  ['columns given: a header that names one of them twice', 'id,name,id\n1,x,2\n3,y,\n', { columns: [{ name: 'id', type: 'int' }, { name: 'name', type: 'string' }] }],
+  // Names are compared exactly, as text: these are two columns, and the header names each once.
+  ['columns given: names that differ only in their case are two columns', 'ID,id\n1,2\n,4\n', { columns: [{ name: 'id', type: 'int', nullable: true }, { name: 'ID', type: 'int', nullable: true }] }],
 ];
 
 // Each case: a file of spec/fixtures, and what of it is written.

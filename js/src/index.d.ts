@@ -1533,7 +1533,8 @@ export function readJsonObjects(path: string, options?: { blockSize?: number }):
 
 /**
  * Converts a CSV file of any size to JAZMIN without loading it. Read twice (column types, then rows) unless
- * options.columns is given; then every header name must be one of those columns, and it is read once.
+ * options.columns is given; then every header name must be one of those columns, none of them twice, and it is
+ * read once.
  */
 export function importCSVFile(inputPath: string, target: null, options?: WriteOptions & { delimiter?: string; inferTypes?: boolean }): Buffer;
 export function importCSVFile(inputPath: string, target: string, options?: WriteOptions & { delimiter?: string; inferTypes?: boolean }): undefined;

@@ -6,6 +6,26 @@ numbers: their releases are under "Python package" and "Java library" headings.
 
 ## Unreleased
 
+### Fixed
+- **CSV: a header that names a column twice is refused** (TASKS H-77). When the caller gives the columns
+  (`importCSVFile` with `columns` in JavaScript, `JazminConvert.FromCsvFile` with `columns` in .NET, `columns=` in
+  Python, `jazmin_writer_csv` in C, `writer.csv` in Java), a header such as `id,name,id` was taken, and both fields
+  went to the one column. One of the two values was dropped without a word: the later field won in JavaScript and
+  .NET, and in the Rust core the later one when it had a value. Now every library refuses it: `CSV column 'id' is
+  in the header more than once`. With the columns worked out it was refused already (`Duplicate column 'id'`), and
+  still is. The spec says so now (10.2), and three vectors in `spec/conformance/csv.json` hold every library to it
+  (34 texts; the third says that names are compared exactly, so `id` and `ID` are two columns).
+  **Compatibility:** a CSV file with such a header that was imported before is refused now; before, one value of
+  every row was left out.
+- **The Rust core, Python, C and Java: CSV bytes that are not UTF-8 are refused when the columns are worked out**
+  (TASKS H-77). Only the header was looked at then, so such text gave a column of strings and was refused later,
+  when its rows were read (`CSV is not UTF-8 text`); no file was ever written from it. Measured through C
+  (`jazmin_csv_columns` of a file, three processes of five runs): 500,000 rows as 29.0 MB take 40 to 45 ms where
+  they took 34 to 39 ms, and 42.2 MB with letters that are not ASCII in every text field 53 to 56 ms where they
+  took 37 to 41 ms; the most memory of the process was 3.2 MB (3.4 MB before). The import of either file as a whole
+  (Python's `import_csv_file`, six processes of five runs on the same machine, which was not quiet) took 512 to
+  1447 ms.
+
 ### New
 - **A masked column as one column in Arrow output: C, Java and Python** (TASKS H-73 points 3 and 5, and H-75,
   point 6 of the [design note](docs/design/access-info-in-the-core.md)). Viewers, CSV and Python's `find` give a

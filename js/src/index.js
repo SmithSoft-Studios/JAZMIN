@@ -171,8 +171,8 @@ export function importJSONFile(inputPath, target, options = {}) {
 /**
  * Converts a CSV file of any size to JAZMIN without loading it: the file is read twice, a block at a time (column
  * types, then rows), so memory stays at about one chunk of rows. Column types are inferred as fromCSV() infers them
- * unless options.columns is given: then every header name must be one of those columns, each value is read as its
- * column's type, and the file is read once.
+ * unless options.columns is given: then every header name must be one of those columns, none of them twice, each
+ * value is read as its column's type, and the file is read once.
  */
 export function importCSVFile(inputPath, target, options = {}) {
   const { delimiter = ',', inferTypes = true } = options;
@@ -208,9 +208,12 @@ function* csvRows(records, columns, byName) {
     if (!names) {
       names = csvHeaderNames(record);
       if (byName) {
-        order = names.map((name) => {
+        // A column has one value in a row: a header that names one twice is refused, as one that names none of
+        // them is. The first thing wrong, from the left, is the one said.
+        order = names.map((name, at) => {
           const column = columns.find((c) => c.name === name);
           if (!column) throw new JazminValidationError(`CSV column '${name}' is not one of the columns given`);
+          if (names.indexOf(name) !== at) throw new JazminValidationError(`CSV column '${name}' is in the header more than once`);
           return column;
         });
       }

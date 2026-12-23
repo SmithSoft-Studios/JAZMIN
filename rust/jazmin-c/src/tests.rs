@@ -2658,6 +2658,14 @@ fn the_columns_of_csv_text_are_worked_out_from_memory_or_from_a_file_on_disk() {
         (JAZMIN_VALIDATION, "CSV line 2 has more fields than the header".to_owned())
     );
     assert_eq!(refused(Some(b"\xff\n1\n"), None, None), (JAZMIN_VALIDATION, "CSV is not UTF-8 text".to_owned()));
+    // Every field is looked at, not the header's alone: from bytes and from a file.
+    assert_eq!(
+        refused(Some(b"a,b\n1,x\n2,\xff\n"), None, None),
+        (JAZMIN_VALIDATION, "CSV is not UTF-8 text".to_owned())
+    );
+    let other = folder.file("latin1.csv");
+    std::fs::write(other.to_str().unwrap(), b"name\nZo\xeb\n").unwrap();
+    assert_eq!(refused(None, Some(&other), None), (JAZMIN_VALIDATION, "CSV is not UTF-8 text".to_owned()));
     for (options, message) in [
         (
             c"{\"delimeter\":\";\"}",
@@ -2970,6 +2978,11 @@ fn csv_text_that_is_wrong_or_not_ended_is_refused_and_the_writer_takes_nothing_m
     refused(
         &|writer| csv(writer, None, c"insert", Some(b"id,other\n1,Ann\n"), None),
         "CSV column 'other' is not one of the columns given",
+    );
+    // A header that names a column twice: one of the two values would be lost without a word.
+    refused(
+        &|writer| csv(writer, None, c"insert", Some(b"id,name,id\n1,Ann,2\n"), None),
+        "CSV column 'id' is in the header more than once",
     );
     refused(
         &|writer| csv(writer, None, c"insert", Some(b"id,name\n1,Ann,9\n2,\n"), None),
