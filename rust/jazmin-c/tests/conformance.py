@@ -1,5 +1,5 @@
-"""The conformance suite (spec/conformance) through the C interface: every reading level, the write level and the
-CSV vectors, with each call made to the built library as a C program makes it. The rows are read from the Arrow streams by pyarrow, and
+"""The conformance suite (spec/conformance) through the C interface: every reading level, the write level, the
+CSV vectors and new keys for the fixtures, with each call made to the built library as a C program makes it. The rows are read from the Arrow streams by pyarrow, and
 those to write are made by it, so it also shows that an Arrow library reads and makes them.
 
     cargo build --release --package jazmin-c --features test-roots
@@ -18,6 +18,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -80,6 +81,10 @@ for name, arguments in {
     "jazmin_csv_columns": [TEXT, ctypes.c_size_t, TEXT, TEXT, OUT],
     "jazmin_writer_csv": [POINTER, TEXT, TEXT, TEXT, ctypes.c_size_t, TEXT],
     "jazmin_export_csv": [POINTER, TEXT, TEXT, TEXT, ERROR],
+    "jazmin_secrets_get": [POINTER, TEXT, OUT],
+    "jazmin_rotate_key": [TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, OUT],
+    "jazmin_rotate_owner_key": [TEXT, TEXT, TEXT, POINTER, OUT],
+    "jazmin_generate": [TEXT, TEXT, OUT],
 }.items():
     function = getattr(lib, name)
     function.argtypes, function.restype = [*arguments, ERROR], ctypes.c_int32
@@ -815,6 +820,108 @@ def csv_vectors():
     return len(vectors["reads"]), len(vectors["writes"]), wrong
 
 
+def seen(path, **options):
+    """What a key reads of a file: every table's columns and rows as the suite writes them, or the kind of error."""
+    try:
+        with Reader(path, options, from_memory=False) as reader:
+            tables = reader.describe("file")["tables"]
+            return [(t.get("name"), [c["name"] for c in t["columns"]], reader.rows(t.get("name") or None, None)) for t in tables]
+    except Failed as failed:
+        return failed.kind
+
+
+def key_id(path, key):
+    """The id of an access key that opens the file with no unlock token and whose time has not passed; else None."""
+    try:
+        with Reader(path, {"key": key}, from_memory=False) as reader:
+            return reader.describe("access")["keyId"]
+    except Failed:
+        return None
+
+
+def grants_of(path, owner):
+    with Reader(path, {"key": owner}, from_memory=False) as reader:
+        return reader.describe("access")["grants"]
+
+
+def new_keys():
+    """New keys for copies of the fixtures (spec 11.1, 7.6.6): every file with a key or a password is written again
+    under another key and under a password, and every shared file under a new owner key. What each key read before,
+    its new key reads after, and the old ones open nothing. Gives (files given a new key, shared files given a new
+    owner key, grants followed to their new keys, failures as text)."""
+    keys = read_json(SPEC / "fixtures" / "keys.json")
+    people = [keys[name] for name in ("bob", "sally", "carol", "erin")]
+    new_key = given(lib.jazmin_generate, b"key", None).decode("ascii")
+    now = datetime.now(timezone.utc)
+    rekeyed, owners, followed, wrong = 0, 0, 0, []
+    with tempfile.TemporaryDirectory(prefix="jazmin-c-keys-") as folder:
+        for fixture in sorted((SPEC / "fixtures").glob("*.jzm")):
+            path = Path(folder) / fixture.name
+            shutil.copyfile(fixture, path)
+            before = seen(path, key=keys["key"])
+            opened_with = {"key": keys["key"]}
+            if before == "key":
+                before, opened_with = seen(path, password=keys["password"]), {"password": keys["password"]}
+            if isinstance(before, str):
+                continue  # no key opens it (a file with none, or one made to be refused)
+            with Reader(path, opened_with, from_memory=False) as reader:
+                shared = reader.describe("access") is not None
+            if not shared:
+                # Another key, then a password, then what opened it at first: the rows are those there were each time.
+                for opens in ({"key": new_key}, {"password": "battery staple"}, dict(opened_with)):
+                    rounds = b'{"kdfIterations": 1000}' if "password" in opens else None
+                    done = json.loads(given(lib.jazmin_rotate_key, text(str(path)), text(opened_with.get("key")), text(opened_with.get("password")),
+                                            text(opens.get("key")), text(opens.get("password")), rounds))
+                    if done != {"bytes": path.stat().st_size}:
+                        wrong.append(f"new key [{fixture.name}]: the answer is {done}")
+                    if seen(path, **opens) != before:
+                        wrong.append(f"new key [{fixture.name}]: the rows are not those there were, with a new {list(opens)[0]}")
+                    if seen(path, **opened_with) != "key":
+                        wrong.append(f"new key [{fixture.name}]: what opened the file before still opens it")
+                    opened_with = opens
+                rekeyed += 1
+                continue
+            grants = grants_of(path, keys["key"])
+            lasting = [g for g in grants if "expires" not in g or datetime.fromisoformat(g["expires"].replace("Z", "+00:00")) > now]
+            read_by = {key_id(path, key): (key, seen(path, key=key)) for key in people if key_id(path, key)}
+            made = ctypes.c_void_p()
+            call(lib.jazmin_secrets_new, ctypes.byref(made))
+            try:
+                answer = given(lib.jazmin_rotate_owner_key, text(str(path)), text(keys["key"]), None, made).decode("utf-8")
+                if any(mark in answer for mark in ("jzk1-", "jza1-", "jzu1-")):
+                    wrong.append(f"new owner key [{fixture.name}]: a key or a token is in the answer")
+                answer = json.loads(answer)
+                owner = given(lib.jazmin_secrets_get, made, text(answer["ownerKey"])).decode("ascii")
+                if [k["previous"] for k in answer["accessKeys"]] != [g["keyId"] for g in lasting]:
+                    wrong.append(f"new owner key [{fixture.name}]: the keys are not those of the grants whose time has not passed, in their order")
+                    continue
+                if seen(path, key=owner) != before or seen(path, key=keys["key"]) != "key":
+                    wrong.append(f"new owner key [{fixture.name}]: the new owner key does not read what the old one read, or the old one still opens the file")
+                # The owner's list: each grant as it was, under its new key's id.
+                ids = {k["previous"]: k["keyId"] for k in answer["accessKeys"]}
+                if grants_of(path, owner) != [{**g, "keyId": ids[g["keyId"]]} for g in lasting]:
+                    wrong.append(f"new owner key [{fixture.name}]: a grant is not as it was")
+                for new in answer["accessKeys"]:
+                    if (new.get("label"), new["mode"], new.get("expires")) != next((g.get("label"), g["mode"], g.get("expires")) for g in lasting if g["keyId"] == new["previous"]):
+                        wrong.append(f"new owner key [{fixture.name}]: a key's label, kind or time is not its grant's")
+                    if ("unlockToken" in new) != (new["mode"] == "online"):
+                        wrong.append(f"new owner key [{fixture.name}]: an online key has no new token, or another key has one")
+                    if new["previous"] not in read_by:
+                        continue  # an online key, or one of no person of keys.json
+                    old, read = read_by[new["previous"]]
+                    key = given(lib.jazmin_secrets_get, made, text(new["key"])).decode("ascii")
+                    if seen(path, key=key) != read or seen(path, key=old) == read:
+                        wrong.append(f"new owner key [{fixture.name}]: a new access key does not read what the old one read, or the old one still does")
+                    followed += 1
+                owners += 1
+            finally:
+                lib.jazmin_secrets_free(made)
+        left = sorted(p.name for p in Path(folder).iterdir() if p.suffix != ".jzm")
+        if left:
+            wrong.append(f"new keys: left beside the files: {left}")
+    return rekeyed, owners, followed, wrong
+
+
 def main():
     known = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
     assert known == sorted([*LEVELS, "write", "sequences"]), f"a level this does not know: {known}"
@@ -846,6 +953,12 @@ def main():
     reads, writes, wrong = csv_vectors()
     assert reads >= 36 and writes >= 8, (reads, writes)
     print(f"csv: {reads} texts read and {writes} files written, {len(wrong)} wrong")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
+    rekeyed, owners, followed, wrong = new_keys()
+    assert rekeyed >= 10 and owners >= 20 and followed >= 20, (rekeyed, owners, followed)
+    print(f"new keys: {rekeyed} files under another key and a password, {owners} shared files under a new owner key "
+          f"with {followed} grants followed to their new keys, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     sys.exit(1 if failures else 0)

@@ -79,6 +79,19 @@ final class Native {
         }
     }
 
+    /**
+     * The functions for new keys, looked up when a new key is first asked for: a C library built before it had them
+     * (one named with jazmin.library) still loads, and does all else.
+     */
+    static final class Keys {
+        static final MethodHandle ROTATE = status("jazmin_rotate_key", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle ROTATE_OWNER = status("jazmin_rotate_owner_key", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle SECRETS_GET = status("jazmin_secrets_get", ADDRESS, ADDRESS, ADDRESS);
+
+        private Keys() {
+        }
+    }
+
     private Native() {
     }
 
