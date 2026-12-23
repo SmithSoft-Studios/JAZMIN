@@ -434,6 +434,14 @@ impl Rows {
             None => Ok(false),
         }
     }
+
+    /// A row as it is given: through the view, when each masked column is one column.
+    fn given(&self, values: Vec<Value>) -> Vec<Value> {
+        match &self.view {
+            Some(view) => view.row(values),
+            None => values,
+        }
+    }
 }
 
 #[pymethods]
@@ -451,10 +459,7 @@ impl Rows {
     fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         loop {
             if let Some(values) = self.ready.next() {
-                let values = match &self.view {
-                    Some(view) => view.row(values),
-                    None => values,
-                };
+                let values = self.given(values);
                 let row = PyDict::new(py);
                 for ((name, column), value) in self.names.iter().zip(&self.columns).zip(values) {
                     row.set_item(name.bind(py), self.python.value(py, column, value)?)?;
@@ -522,6 +527,30 @@ impl Reader {
         let file = self.shared.file()?;
         let table = file.table(&self.table)?;
         Ok((file, table))
+    }
+
+    /// The rows of a query as an Arrow IPC stream; with `masked` 'merge', each masked column as one column (see
+    /// `reveal_of`).
+    #[allow(clippy::too_many_arguments)]
+    fn arrow_stream(
+        &self,
+        py: Python<'_>,
+        filter: Option<&Bound<'_, PyAny>>,
+        select: Option<Vec<String>>,
+        offset: u64,
+        limit: Option<u64>,
+        reverse: bool,
+        masked: &str,
+        reveal_masked: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Vec<u8>> {
+        let reveal = reveal_of(masked, reveal_masked)?;
+        let (_file, table) = self.open_table()?;
+        let query = query(filter, select, offset, limit, reverse)?;
+        py.detach(|| match &reveal {
+            Some(reveal) => table.arrow_merged(&query, reveal),
+            None => table.arrow(&query),
+        })
+        .map_err(raise)
     }
 }
 
@@ -1069,8 +1098,13 @@ impl Reader {
         Ok(out)
     }
 
-    /// The rows of a query as a dict of lists, one list for each column: what `to_pandas` is made from.
-    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false))]
+    /// The rows of a query as a dict of lists, one list for each column: what `to_pandas` is made from. With
+    /// `masked='merge'` each masked column is one column, as viewers show it and `find` gives it so (see
+    /// `masked_view`): `select` then names columns of that view, and `reveal_masked` says which unlocked ones give
+    /// their values: True (all), False (none) or a list of names. The default, `masked='raw'`, gives the columns as
+    /// the file stores them.
+    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false, masked="raw", reveal_masked=None))]
+    #[allow(clippy::too_many_arguments)]
     fn to_columns<'py>(
         &self,
         py: Python<'py>,
@@ -1079,12 +1113,15 @@ impl Reader {
         offset: u64,
         limit: Option<u64>,
         reverse: bool,
+        masked: &str,
+        reveal_masked: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let mut rows = Rows::new(py, self, &query(filter, select, offset, limit, reverse)?, None)?;
+        let reveal = reveal_of(masked, reveal_masked)?;
+        let mut rows = Rows::new(py, self, &query(filter, select, offset, limit, reverse)?, reveal.as_ref())?;
         let lists: Vec<Bound<'py, PyList>> = rows.columns.iter().map(|_| PyList::empty(py)).collect();
         while rows.read(py)? {
-            for values in rows.ready.by_ref() {
-                for ((list, column), value) in lists.iter().zip(&rows.columns).zip(values) {
+            while let Some(values) = rows.ready.next() {
+                for ((list, column), value) in lists.iter().zip(&rows.columns).zip(rows.given(values)) {
                     list.append(rows.python.value(py, column, value)?)?;
                 }
             }
@@ -1100,7 +1137,10 @@ impl Reader {
     /// the table that has rows to give. Any Arrow library reads it, and no Python value is made for a cell.
     /// `int` is int64, `float` double, `datetime` a timestamp in milliseconds (UTC), `list` a list and `object`
     /// a struct; a `decimal` is its text (`"12.50"`) and a `json` value its JSON text. Needs no other package.
-    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false))]
+    /// `masked` and `reveal_masked` are `to_columns`': with `masked='merge'` each masked column is one column of
+    /// the stream, which is text unless its lock is open and it is revealed.
+    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false, masked="raw", reveal_masked=None))]
+    #[allow(clippy::too_many_arguments)]
     fn to_arrow_ipc<'py>(
         &self,
         py: Python<'py>,
@@ -1109,15 +1149,17 @@ impl Reader {
         offset: u64,
         limit: Option<u64>,
         reverse: bool,
+        masked: &str,
+        reveal_masked: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let (_file, table) = self.open_table()?;
-        let query = query(filter, select, offset, limit, reverse)?;
-        let stream = py.detach(|| table.arrow(&query)).map_err(raise)?;
+        let stream = self.arrow_stream(py, filter, select, offset, limit, reverse, masked, reveal_masked)?;
         Ok(PyBytes::new(py, &stream))
     }
 
-    /// The rows of a query as a pyarrow `Table`. Needs pyarrow: `pip install jazmin[arrow]`.
-    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false))]
+    /// The rows of a query as a pyarrow `Table`. Needs pyarrow: `pip install jazmin[arrow]`. `masked` and
+    /// `reveal_masked` are `to_columns`'.
+    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false, masked="raw", reveal_masked=None))]
+    #[allow(clippy::too_many_arguments)]
     fn to_arrow<'py>(
         &self,
         py: Python<'py>,
@@ -1126,13 +1168,13 @@ impl Reader {
         offset: u64,
         limit: Option<u64>,
         reverse: bool,
+        masked: &str,
+        reveal_masked: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let pyarrow = py
             .import("pyarrow")
             .map_err(|_| PyImportError::new_err("to_arrow needs pyarrow, which is not installed: pip install jazmin[arrow]"))?;
-        let (_file, table) = self.open_table()?;
-        let query = query(filter, select, offset, limit, reverse)?;
-        let stream = py.detach(|| table.arrow(&query)).map_err(raise)?;
+        let stream = self.arrow_stream(py, filter, select, offset, limit, reverse, masked, reveal_masked)?;
         // pyarrow is given the core's buffer itself, kept alive by the object that owns it: the stream is not copied
         // into a `bytes`, and the table's columns are that buffer.
         let (address, size) = (stream.as_ptr() as usize, stream.len());
@@ -1142,8 +1184,10 @@ impl Reader {
         reader.call_method0("read_all")
     }
 
-    /// The rows of a query as a pandas `DataFrame`. Needs pandas: `pip install jazmin[pandas]`.
-    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false))]
+    /// The rows of a query as a pandas `DataFrame`. Needs pandas: `pip install jazmin[pandas]`. `masked` and
+    /// `reveal_masked` are `to_columns`'.
+    #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false, masked="raw", reveal_masked=None))]
+    #[allow(clippy::too_many_arguments)]
     fn to_pandas<'py>(
         &self,
         py: Python<'py>,
@@ -1152,13 +1196,15 @@ impl Reader {
         offset: u64,
         limit: Option<u64>,
         reverse: bool,
+        masked: &str,
+        reveal_masked: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let pandas = py
             .import("pandas")
             .map_err(|_| PyImportError::new_err("to_pandas needs pandas, which is not installed: pip install jazmin[pandas]"))?;
         pandas
             .getattr("DataFrame")?
-            .call1((self.to_columns(py, filter, select, offset, limit, reverse)?,))
+            .call1((self.to_columns(py, filter, select, offset, limit, reverse, masked, reveal_masked)?,))
     }
 
     /// Closes the file, for every reader of it. Rows that were not read yet can no longer be read.

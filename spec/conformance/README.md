@@ -10,10 +10,10 @@ then reads and may send back (below, "Sequences").
 The JavaScript and .NET libraries both pass every case, on every build
 (`js/test/conformance.test.js` and `conformance-write.test.js`, `dotnet/tests/Jazmin.Tests/ConformanceTests.cs`).
 The Rust core and the Python package pass every case too (`rust/jazmin/tests/conformance.rs`,
-`python/tests/test_conformance.py`). The C interface (`rust/jazmin-c/tests/conformance.py`) passes every level but
-`merged`: it gives rows as Arrow, with masked columns as they are stored. The Java library
-(`java/src/test/java/za/co/smithsoft/jazmin/ConformanceTest.java` and `WriteConformanceTest.java`) passes every
-level but `merged` through the C interface.
+`python/tests/test_conformance.py`). The C interface (`rust/jazmin-c/tests/conformance.py`) passes every level:
+it gives rows as Arrow, and for `merged` its query asks for each masked column as one column
+(`"masked": "merge"`). The Java library (`java/src/test/java/za/co/smithsoft/jazmin/ConformanceTest.java` and
+`WriteConformanceTest.java`) passes every level through the C interface.
 
 The format itself is specified in [`docs/rfc`](../../docs/rfc/draft-jazmin-format-03.md). The `spec` member of each
 case lists the sections it proves.

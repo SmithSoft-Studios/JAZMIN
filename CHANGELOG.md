@@ -7,6 +7,25 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### New
+- **A masked column as one column in Arrow output: C, Java and Python** (TASKS H-73 points 3 and 5, and H-75,
+  point 6 of the [design note](docs/design/access-info-in-the-core.md)). Viewers, CSV and Python's `find` give a
+  masked column as one column (spec 7.6.8). Rows as Arrow came only as the file stores them: for each masked
+  column, the columns that hold what it shows and what is not masked, and the column itself once its lock is open.
+  Now a caller can ask for the one column. **C:** `"masked": "merge"` in the query of `jazmin_query`, with
+  `"reveal"` (true, false or a list of column names). **Java:** `new Query().maskedAsOne()`, with
+  `revealMasked(false)` or `revealMasked("card")`. **Python:** `masked="merge"` and `reveal_masked=` for
+  `to_arrow`, `to_arrow_ipc`, `to_pandas` and `to_columns`, as `find` and `rows` have them. A row gives its
+  value when it is not masked there or when the column's lock is open, and else what its mask shows. A column that
+  may hold what a mask shows is text; one that is revealed has its own type. `select` names the view's columns
+  and a filter the columns as stored. **Nothing changes for a caller of today:** without the option the stream is
+  the one it was, and the same bytes (checked against the build before, on three files). In
+  `jazmin_export_csv` and Java's `exportCsv` the options say how masked columns are written, as before, and a
+  query that says it is refused. C and Java now pass the conformance suite's level `merged` (24 cases), so every
+  implementation passes every level. Measured through C on 500,000 rows of six columns, two of them masked, three
+  processes of five runs: as stored 148 to 158 ms with the lock shut and 182 to 201 ms with it open (149 to 173 ms
+  and 182 to 198 ms before this change); as one column 171 to 185 ms shut, 171 to 182 ms open, and 216 to 234 ms
+  open with nothing revealed. The process grows by 6.7 to 7.7 MB in each (7.0 to 8.0 MB before). In the Rust
+  core: `Table::arrow_cursor_merged` and `Table::arrow_merged`. No change to any file.
 - **CSV through C and Java** (TASKS H-75, point 7 of the [design note](docs/design/access-info-in-the-core.md); issue
   #337). Neither needs an Arrow library for it. **C:** `jazmin_export_csv` gives the rows a query selects as CSV
   text, read a piece at a time as an Arrow stream is; `jazmin_csv_columns` gives the columns that CSV text makes,

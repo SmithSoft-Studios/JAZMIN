@@ -447,11 +447,12 @@ with tempfile.TemporaryDirectory() as folder:
     token = jazmin.issue_unlock_token(online, owner, jazmin.access_key_id(sipho))
     with jazmin.open(online, key=sipho, unlock_token=token) as reader:
         print("   issue_unlock_token: with it", jazmin.list_unlock_tokens(online, owner)[0]["label"], "reads", reader.row_count, "rows")
-    print("26. A masked column as one column, as viewers show it (rows and CSV)")
+    print("26. A masked column as one column, as viewers show it (rows, columns and CSV)")
     with jazmin.open(Path(folder) / "locked.jzm", key=thandi) as hers:
         print("   as stored:", hers.rows().columns)
         print("   merged:   ", hers.rows(masked="merge").columns, "->", next(iter(hers.find(masked="merge")))["paid"])
         print("   to_csv writes it merged:", hers.to_csv(limit=1, newline=" | ").strip(" |"))
+        print("   to_columns, as to_arrow and to_pandas, when asked:", list(hers.to_columns(masked="merge")), "not", list(hers.to_columns()))
 
     print("27. An online key with no token: the error says what to ask the key service for")
     try:

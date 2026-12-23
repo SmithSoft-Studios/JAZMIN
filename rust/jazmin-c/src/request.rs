@@ -80,11 +80,46 @@ pub fn open_options(key: Option<&str>, password: Option<&str>, unlock_token: Opt
     Ok(out)
 }
 
-pub fn query(text: Option<&str>) -> Result<Query, Error> {
+/// "masked": each masked column as one column ("merge"), or the columns as the file stores them ("raw").
+fn merge(name: &str, value: &Json) -> Result<bool, Error> {
+    match value.as_str() {
+        Some("merge") => Ok(true),
+        Some("raw") => Ok(false),
+        _ => Err(wrong(name, "masked", "\"merge\" (each masked column as one column) or \"raw\" (as stored)")),
+    }
+}
+
+/// "reveal": which unlocked masked columns give their values.
+fn reveal(name: &str, value: &Json) -> Result<RevealMasked, Error> {
+    let names = || -> Option<Vec<String>> { value.as_array()?.iter().map(|name| name.as_str().map(str::to_owned)).collect() };
+    Ok(match value.as_bool() {
+        Some(true) => RevealMasked::All,
+        Some(false) => RevealMasked::Nothing,
+        None => RevealMasked::Only(names().ok_or_else(|| wrong(name, "reveal", "true, false or a list of column names"))?),
+    })
+}
+
+/// How masked columns are given, of what was asked: `None` for the columns as the file stores them.
+fn masked(name: &str, merge: bool, reveal: Option<RevealMasked>) -> Result<Option<RevealMasked>, Error> {
+    match (merge, reveal) {
+        (true, reveal) => Ok(Some(reveal.unwrap_or_default())),
+        (false, None) => Ok(None),
+        (false, Some(_)) => Err(invalid(format!("{name}: reveal is for \"masked\": \"merge\""))),
+    }
+}
+
+/// The rows asked for. `with_masked`: the query may also say how masked columns are given ("masked" and "reveal"),
+/// which is its second answer: `None` for the columns as the file stores them, as when it says nothing.
+pub fn query(text: Option<&str>, with_masked: bool) -> Result<(Query, Option<RevealMasked>), Error> {
     const NAME: &str = "query_json";
+    const ROWS: [&str; 5] = ["filter", "select", "offset", "limit", "reverse"];
+    const ALL: [&str; 7] = ["filter", "select", "offset", "limit", "reverse", "masked", "reveal"];
     let mut out = Query::default();
-    for (member, value) in members(NAME, text, &["filter", "select", "offset", "limit", "reverse"])? {
+    let (mut merged, mut revealed) = (false, None);
+    for (member, value) in members(NAME, text, if with_masked { &ALL } else { &ROWS })? {
         match member.as_str() {
+            "masked" => merged = merge(NAME, &value)?,
+            "reveal" => revealed = Some(reveal(NAME, &value)?),
             "filter" => out.filter = Some(value),
             "select" => {
                 let names = value.as_array().and_then(|names| names.iter().map(|n| n.as_str().map(str::to_owned)).collect());
@@ -95,7 +130,7 @@ pub fn query(text: Option<&str>) -> Result<Query, Error> {
             _ => out.reverse = flag(NAME, "reverse", &value)?,
         }
     }
-    Ok(out)
+    Ok((out, masked(NAME, merged, revealed)?))
 }
 
 /// The options of an export, and the XML's root element; `None` for JSON.
@@ -157,7 +192,7 @@ pub fn csv_in(text: Option<&str>, infer: bool) -> Result<(char, bool), Error> {
 pub fn csv_out(text: Option<&str>) -> Result<(String, String, Option<RevealMasked>), Error> {
     const NAME: &str = "options_json";
     let (mut separator, mut newline) = (",".to_owned(), "\r\n".to_owned());
-    let (mut merge, mut reveal) = (true, None);
+    let (mut merged, mut revealed) = (true, None);
     for (member, value) in members(NAME, text, &["delimiter", "newline", "masked", "reveal"])? {
         match member.as_str() {
             "delimiter" => separator = delimiter(&value)?.to_string(),
@@ -167,28 +202,11 @@ pub fn csv_out(text: Option<&str>) -> Result<(String, String, Option<RevealMaske
                     _ => return Err(wrong(NAME, "newline", "\"\\r\\n\", \"\\n\" or \"\\r\"")),
                 }
             }
-            "masked" => {
-                merge = match value.as_str() {
-                    Some("merge") => true,
-                    Some("raw") => false,
-                    _ => return Err(wrong(NAME, "masked", "\"merge\" (each masked column as one column) or \"raw\" (as stored)")),
-                }
-            }
-            _ => {
-                let names = || -> Option<Vec<String>> { value.as_array()?.iter().map(|name| name.as_str().map(str::to_owned)).collect() };
-                reveal = Some(match value.as_bool() {
-                    Some(true) => RevealMasked::All,
-                    Some(false) => RevealMasked::Nothing,
-                    None => RevealMasked::Only(names().ok_or_else(|| wrong(NAME, "reveal", "true, false or a list of column names"))?),
-                });
-            }
+            "masked" => merged = merge(NAME, &value)?,
+            _ => revealed = Some(reveal(NAME, &value)?),
         }
     }
-    match (merge, reveal) {
-        (true, reveal) => Ok((separator, newline, Some(reveal.unwrap_or_default()))),
-        (false, None) => Ok((separator, newline, None)),
-        (false, Some(_)) => Err(invalid("options_json: reveal is for \"masked\": \"merge\"")),
-    }
+    Ok((separator, newline, masked(NAME, merged, revealed)?))
 }
 
 pub fn publisher_options(key: Option<&str>, password: Option<&str>, options: Option<&str>) -> Result<PublisherOptions, Error> {

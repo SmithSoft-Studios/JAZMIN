@@ -1761,9 +1761,31 @@ impl Cursor {
 #[derive(Debug)]
 pub struct ArrowCursor {
     cursor: Cursor,
+    /// Each masked column as one column, when that was asked for and the table has any ([`Table::arrow_cursor_merged`]).
+    view: Option<crate::masked_view::MaskedView>,
     next: ArrowPiece,
     /// The rows given so far.
     written: u64,
+}
+
+impl ArrowCursor {
+    /// The stream of a cursor's rows from its start; with a view, of the rows as the view gives them.
+    pub(crate) fn of(cursor: Cursor, view: Option<crate::masked_view::MaskedView>) -> ArrowCursor {
+        ArrowCursor {
+            cursor,
+            view,
+            next: ArrowPiece::Schema,
+            written: 0,
+        }
+    }
+
+    /// The columns of the stream.
+    fn columns(&self) -> &[Column] {
+        match &self.view {
+            Some(view) => view.columns(),
+            None => self.cursor.columns(),
+        }
+    }
 }
 
 /// What an Arrow stream gives next.
@@ -2812,11 +2834,7 @@ impl Table {
     /// A place in the rows a query selects, to read them as an Arrow IPC stream a piece at a time with
     /// [`Table::next_arrow`]: for a caller that pulls the stream where [`Table::write_arrow`] pushes it.
     pub fn arrow_cursor(&self, query: &Query) -> Result<ArrowCursor> {
-        Ok(ArrowCursor {
-            cursor: self.cursor(query)?,
-            next: ArrowPiece::Schema,
-            written: 0,
-        })
+        Ok(ArrowCursor::of(self.cursor(query)?, None))
     }
 
     /// The next piece of the stream of a cursor made by this table's [`Table::arrow_cursor`]: the schema, then a
@@ -2828,9 +2846,9 @@ impl Table {
     }
 
     /// Writes the next piece of a stream; `false` when there is none left.
-    fn arrow_piece(&self, arrow: &mut ArrowCursor, out: &mut dyn std::io::Write) -> Result<bool> {
+    pub(crate) fn arrow_piece(&self, arrow: &mut ArrowCursor, out: &mut dyn std::io::Write) -> Result<bool> {
         match std::mem::replace(&mut arrow.next, ArrowPiece::Failed) {
-            ArrowPiece::Schema => crate::arrow::write_schema(arrow.cursor.columns(), out)?,
+            ArrowPiece::Schema => crate::arrow::write_schema(arrow.columns(), out)?,
             ArrowPiece::Rows => {
                 // Chunks that give few rows (a filter, a file with many partitions) are gathered into one batch.
                 let mut gathered: Vec<Vec<Value>> = Vec::new();
@@ -2846,7 +2864,12 @@ impl Table {
                     arrow.next = ArrowPiece::None;
                     return Ok(true);
                 }
-                crate::arrow::write_batch(arrow.cursor.columns(), &gathered, out)?;
+                if let Some(view) = &arrow.view {
+                    for row in &mut gathered {
+                        *row = view.row(std::mem::take(row));
+                    }
+                }
+                crate::arrow::write_batch(arrow.columns(), &gathered, out)?;
                 arrow.written += gathered.len() as u64;
             }
             ArrowPiece::None => {

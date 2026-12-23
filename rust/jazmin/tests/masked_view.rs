@@ -2,8 +2,8 @@
 //! suite's `merged` cases hold the libraries to one answer; these are the cases it does not have.
 
 use jazmin::{
-    write_csv, Access, AccessState, Column, Error, FileLock, Grant, Granted, Json, Mask, MaskShow, OpenOptions, Query, Reader, RevealMasked, Type, Value,
-    WriteOptions, Writer,
+    arrow_piece, write_csv, Access, AccessState, ArrowPiece, ArrowSchema, Column, Error, FileLock, Grant, Granted, Json, Mask, MaskShow, OpenOptions, Query,
+    Reader, RevealMasked, Table, Type, Value, WriteOptions, Writer,
 };
 
 fn column(name: &str, column_type: Type) -> Column {
@@ -109,19 +109,72 @@ fn text(value: &str) -> Value {
     Value::String(value.into())
 }
 
-/// The view's columns as `name:type`, and its rows.
+/// The columns of an Arrow IPC stream as `name:type`, and its rows.
+fn arrow_seen(stream: &[u8]) -> (Vec<String>, Vec<Vec<Value>>) {
+    let (mut at, mut schema, mut columns, mut rows) = (0, None, Vec::new(), Vec::new());
+    loop {
+        match arrow_piece(&stream[at..]).unwrap() {
+            ArrowPiece::Schema(length) => {
+                let read = ArrowSchema::read(&stream[at..at + length]).unwrap();
+                columns = read.columns().unwrap();
+                schema = Some(read);
+                at += length;
+            }
+            ArrowPiece::Batch(length) => {
+                let batch = schema.as_ref().unwrap().rows(&stream[at..at + length], &columns).unwrap();
+                rows.extend(batch.map(Result::unwrap));
+                at += length;
+            }
+            ArrowPiece::End(length) => {
+                assert_eq!(at + length, stream.len(), "nothing follows the end of the stream");
+                break;
+            }
+            ArrowPiece::More => panic!("the stream is not whole"),
+        }
+    }
+    (
+        columns.iter().map(|column| format!("{}:{}", column.name, column.column_type.name())).collect(),
+        rows,
+    )
+}
+
+/// The stream of the view a piece at a time, which is the stream whole.
+fn arrow_merged(table: &Table, query: &Query, reveal: &RevealMasked) -> Vec<u8> {
+    let whole = table.arrow_merged(query, reveal).unwrap();
+    let mut cursor = table.arrow_cursor_merged(query, reveal).unwrap();
+    let mut pieces = Vec::new();
+    while let Some(piece) = table.next_arrow(&mut cursor).unwrap() {
+        pieces.push(piece);
+    }
+    assert!(pieces.len() >= 2, "a schema and an end at least");
+    assert!(pieces.concat() == whole, "the pieces are the whole stream");
+    whole
+}
+
+/// The view's columns as `name:type`, and its rows: as rows, and as an Arrow stream, which must give the same.
 fn seen(reader: &Reader, select: Option<&[&str]>, reveal: &RevealMasked, query: &Query) -> (Vec<String>, Vec<Vec<Value>>) {
     let table = reader.table(None).unwrap();
     let select = select.map(names);
     let view = table.masked_view(select.as_deref(), reveal).unwrap().expect("the table has masked columns");
-    let rows = table.rows(&view.query(query)).unwrap().rows.into_iter().map(|row| view.row(row)).collect();
-    (
-        view.columns()
-            .iter()
-            .map(|column| format!("{}:{}", column.name, column.column_type.name()))
-            .collect(),
-        rows,
-    )
+    let rows: Vec<Vec<Value>> = table.rows(&view.query(query)).unwrap().rows.into_iter().map(|row| view.row(row)).collect();
+    let columns: Vec<String> = view
+        .columns()
+        .iter()
+        .map(|column| format!("{}:{}", column.name, column.column_type.name()))
+        .collect();
+    let merged = Query {
+        select: select.clone(),
+        ..query.clone()
+    };
+    let stream = arrow_merged(&table, &merged, reveal);
+    // A column asked for twice is in the stream twice, which this reader of Arrow data does not take.
+    let twice = select
+        .as_ref()
+        .is_some_and(|names| names.iter().enumerate().any(|(at, name)| names[..at].contains(name)));
+    if !twice {
+        assert_eq!(arrow_seen(&stream), (columns.clone(), rows.clone()), "as an Arrow stream");
+    }
+    (columns, rows)
 }
 
 const DOTS: &str = "••••";
@@ -212,6 +265,69 @@ fn a_masked_column_is_one_column_where_it_was_defined() {
     // A key that was granted no masked column has no such view, nor has a table with none.
     let reader = open(&bytes, &erin);
     assert!(reader.table(None).unwrap().masked_view(None, &RevealMasked::All).unwrap().is_none());
+    // As an Arrow stream such a table is as it is stored, with the columns asked for in the order asked.
+    let table = reader.table(None).unwrap();
+    for select in [None, Some(names(&["note", "id"]))] {
+        let query = Query {
+            select,
+            limit: Some(3),
+            ..Query::default()
+        };
+        assert!(arrow_merged(&table, &query, &RevealMasked::Nothing) == table.arrow(&query).unwrap());
+    }
+}
+
+/// What the view does not have is refused when its Arrow stream is asked for, before any of it is given.
+#[test]
+fn an_arrow_stream_of_the_view_refuses_what_the_view_refuses() {
+    let (bytes, _, bob, erin) = payments();
+    let reader = open(&bytes, &bob);
+    let table = reader.table(None).unwrap();
+    for name in ["nope", "card_shown", "paid_unmasked"] {
+        let query = Query {
+            select: Some(names(&["id", name])),
+            ..Query::default()
+        };
+        match table.arrow_cursor_merged(&query, &RevealMasked::All) {
+            Err(Error::Validation(message)) => assert_eq!(message, format!("Unknown column '{name}'"), "{name}"),
+            other => panic!("{name}: {other:?}"),
+        }
+        assert!(matches!(table.arrow_merged(&query, &RevealMasked::All), Err(Error::Validation(_))), "{name}");
+    }
+    // A filter names the columns as the file stores them, as for the rows; one the key cannot read is refused.
+    let stored = Query {
+        filter: Json::parse(r#"{"card_shown": "••••22"}"#),
+        select: Some(names(&["id", "card"])),
+        ..Query::default()
+    };
+    assert_eq!(
+        arrow_seen(&arrow_merged(&table, &stored, &RevealMasked::All)),
+        (vec!["id:int".to_owned(), "card:string".to_owned()], vec![vec![Value::Int(2), text("••••22")]])
+    );
+    let hidden = Query {
+        filter: Json::parse(r#"{"card": "5500-0022"}"#),
+        ..Query::default()
+    };
+    assert!(
+        matches!(table.arrow_cursor_merged(&hidden, &RevealMasked::All), Err(Error::Validation(_))),
+        "the card's lock is closed"
+    );
+    // The stream as stored is what it was: three columns for a masked column, and nothing merged.
+    let as_stored = arrow_seen(&table.arrow(&Query::default()).unwrap()).0;
+    assert_eq!(
+        as_stored,
+        ["id:int", "note:string", "card_shown:string", "paid_unmasked:float", "day_unmasked:datetime"]
+    );
+    // A masked column that the key was not granted is not a column of its view of the table.
+    let reader = open(&bytes, &erin);
+    let query = Query {
+        select: Some(names(&["card"])),
+        ..Query::default()
+    };
+    assert!(matches!(
+        reader.table(None).unwrap().arrow_cursor_merged(&query, &RevealMasked::All),
+        Err(Error::Validation(_))
+    ));
 }
 
 #[test]

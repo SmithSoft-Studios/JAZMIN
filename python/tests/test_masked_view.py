@@ -1,5 +1,6 @@
 """Each masked column as one column, as viewers show it: `Reader.masked_view`, `find` and `rows` with
-`masked="merge"`, and `to_csv`, which writes it so unless asked for the columns as stored.
+`masked="merge"`, `to_columns`, `to_arrow`, `to_arrow_ipc` and `to_pandas` with it too, and `to_csv`, which
+writes it so unless asked for the columns as stored.
 
     python -m unittest discover -s tests -v        (in python/, with the package installed)
 """
@@ -115,6 +116,84 @@ class MaskedView(unittest.TestCase):
         self.assertEqual(reader.to_csv(**options), "paid,id\n1,2\n99.25,3\n")
         self.assertEqual(reader.to_csv(**options, reveal_masked=False), "paid,id\n1,2\n••••,3\n")
         self.assertEqual(reader.to_csv(**options, reveal_masked=["card"]), "paid,id\n1,2\n••••,3\n")
+
+    def test_columns_arrow_and_pandas_with_each_masked_column_as_one(self):
+        reader = self.open(self.bob)
+        stored = ["id", "note", "card_shown", "paid_unmasked", "day_unmasked"]
+        view = ["id", "card", "paid", "day", "note"]
+
+        def rows_of(columns):
+            return [dict(zip(columns, row)) for row in zip(*columns.values())]
+
+        # As lists: the view's columns and the rows find gives. Without it, the columns as stored, as before.
+        merged = reader.to_columns(masked="merge")
+        self.assertEqual(list(merged), view)
+        self.assertEqual(rows_of(merged), list(reader.find(masked="merge")))
+        self.assertEqual(list(reader.to_columns()), stored)
+        self.assertEqual(reader.to_columns(masked="raw"), reader.to_columns())
+        self.assertEqual(reader.to_arrow_ipc(masked="raw"), reader.to_arrow_ipc())
+        picked = reader.to_columns({"id": {"gte": 2}}, select=["note", "paid", "id"], reverse=True, offset=1, limit=2, masked="merge")
+        self.assertEqual(picked, {"note": ["c", "b"], "paid": [DOTS, "1"], "id": [3, 2]})
+        # A table with no masked column granted is as it is.
+        erin = self.open(self.erin)
+        self.assertEqual(erin.to_columns(masked="merge"), erin.to_columns())
+        self.assertEqual(erin.to_arrow_ipc(select=["note", "id"], masked="merge"), erin.to_arrow_ipc(select=["note", "id"]))
+
+        try:
+            import pyarrow
+        except ImportError:
+            pyarrow = None
+        if pyarrow:
+            table = reader.to_arrow(masked="merge")
+            self.assertEqual(table.column_names, view)
+            self.assertEqual([str(field.type) for field in table.schema], ["int64", "string", "string", "string", "string"])
+            self.assertEqual(table.to_pylist(), list(reader.find(masked="merge")))
+            self.assertEqual(reader.to_arrow().column_names, stored)
+            stream = reader.to_arrow_ipc({"id": 3}, select=["paid", "card"], masked="merge")
+            self.assertEqual(pyarrow.ipc.open_stream(stream).read_all().to_pylist(), [{"paid": DOTS, "card": "••••33"}])
+
+        # One lock opened: its columns give their values, with their own types, unless they are not to be revealed.
+        reader.unlock("pay", password="open the pay")
+        merged = reader.to_columns(masked="merge")
+        self.assertEqual(rows_of(merged), list(reader.find(masked="merge")))
+        self.assertEqual(merged["paid"], [10.5, 1.0, 99.25, None])
+        self.assertEqual(reader.to_columns(masked="merge", reveal_masked=False)["paid"], ["10.5", "1", DOTS, None])
+        some = reader.to_columns(select=["card", "paid", "day"], masked="merge", reveal_masked=["day", "card"])
+        self.assertEqual([some[name][2] for name in some], ["••••33", DOTS, day(4)])
+        if pyarrow:
+            table = reader.to_arrow(masked="merge")
+            self.assertEqual([str(field.type) for field in table.schema], ["int64", "string", "double", "timestamp[ms, tz=UTC]", "string"])
+            self.assertEqual(table.column("paid").to_pylist(), [10.5, 1.0, 99.25, None])
+            self.assertEqual(table.column("card").to_pylist(), ["••••34", "••••22", "••••33", "••••44"])
+            hidden = reader.to_arrow(masked="merge", reveal_masked=False)
+            self.assertEqual(str(hidden.schema.field("paid").type), "string")
+            self.assertEqual(hidden.column("paid").to_pylist(), ["10.5", "1", DOTS, None])
+            stream = reader.to_arrow_ipc(masked="merge", reveal_masked=["day"])
+            self.assertEqual(pyarrow.ipc.open_stream(stream).read_all().column("paid").to_pylist(), ["10.5", "1", DOTS, None])
+        try:
+            import pandas  # noqa: F401
+        except ImportError:
+            pandas = None
+        if pandas:
+            frame = reader.to_pandas(masked="merge", reveal_masked=False)
+            self.assertEqual(list(frame.columns), view)
+            # pandas gives a missing value of a text column as NaN.
+            self.assertEqual(frame["paid"].tolist()[:3], ["10.5", "1", DOTS])
+            self.assertEqual(frame["paid"].isna().tolist(), [False, False, False, True])
+            self.assertEqual(reader.to_pandas({"id": 3}, select=["paid", "id"], masked="merge")["paid"].tolist(), [99.25])
+            # As stored: the columns the file has, which are more than the view's.
+            self.assertEqual(list(reader.to_pandas().columns), list(reader.to_columns()))
+            self.assertIn("paid_unmasked", list(reader.to_pandas().columns))
+
+        # What the view does not have, and what is wrong with how it is asked for, is refused by each.
+        for call in (reader.to_columns, reader.to_arrow_ipc, reader.to_arrow, reader.to_pandas):
+            if (call == reader.to_arrow and not pyarrow) or (call == reader.to_pandas and not pandas):
+                continue
+            for wrong in ({"masked": "merged"}, {"masked": "merge", "select": ["card_shown"]}, {"masked": "merge", "select": ["nope"]}):
+                with self.assertRaises(jazmin.JazminValidationError, msg=f"{call.__name__} {wrong}"):
+                    call(**wrong)
+            with self.assertRaises(TypeError, msg=call.__name__):
+                call(masked="merge", reveal_masked="card")
 
     def test_what_is_refused(self):
         reader = self.open(self.bob)

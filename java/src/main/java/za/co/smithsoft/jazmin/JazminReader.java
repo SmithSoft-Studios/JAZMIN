@@ -151,7 +151,8 @@ public final class JazminReader implements AutoCloseable {
     }
 
     /**
-     * The rows a query selects, as an Arrow IPC stream: see {@link RowStream}. Close the stream.
+     * The rows a query selects, as an Arrow IPC stream: see {@link RowStream}. Close the stream. Masked columns come
+     * as the file stores them, unless the query asks for each as one column ({@link Query#maskedAsOne}).
      *
      * @throws JazminValidationException for a table or a column the key does not see, or a filter the table cannot answer
      */
@@ -190,13 +191,14 @@ public final class JazminReader implements AutoCloseable {
      * <p>The first record is the header, the columns' names. A null is an empty field, and text that is empty is
      * {@code ""}. A datetime is ISO 8601 in UTC, binary is Base64, and a json, list or object value is its JSON text.
      * A masked column is one column, as viewers show it: with its values when its lock is open ({@link #unlock}),
-     * else with what its mask shows; see {@link CsvOptions#revealMasked} and {@link CsvOptions#maskedAsStored}.
+     * else with what its mask shows; see {@link CsvOptions#revealMasked} and {@link CsvOptions#maskedAsStored}. The
+     * options say that, not the query: one with {@link Query#maskedAsOne} or {@link Query#revealMasked} is refused.
      *
      * @throws JazminValidationException for a table or a column the key does not see, or a filter the table cannot answer
      */
     public RowStream exportCsv(Query query, CsvOptions options) throws IOException {
         String table = query == null ? null : query.table;
-        String json = query == null ? null : query.json();
+        String json = query == null ? null : query.csvJson();
         String how = options == null ? null : options.exportJson();
         return call((arena, reader, error) -> {
             MemorySegment out = arena.allocate(ValueLayout.ADDRESS);

@@ -330,4 +330,59 @@ class CsvTest {
             assertTrue(text(reader.exportCsv(null, new CsvOptions().maskedAsStored())).lines().findFirst().orElseThrow().split(",").length > 2);
         }
     }
+
+    /** The names and types of an Arrow stream's columns, and its rows as the suite writes them. */
+    private static String seen(JazminReader reader, Query query) throws IOException {
+        byte[] whole;
+        try (RowStream stream = reader.query(query)) {
+            whole = stream.readAllBytes();
+        }
+        List<String> columns = Jazmin.arrowColumns(whole).stream().map(column -> column.name() + ":" + column.type()).toList();
+        return columns + " " + Json.write(ConformanceTest.canonical(ConformanceTest.columnsOf(reader, null, whole), new ByteArrayInputStream(whole)));
+    }
+
+    @Test
+    void aMaskedColumnIsOneColumnOfAnArrowStreamWhenTheQueryAsksForIt() throws IOException {
+        Path path = folder.resolve("masked-arrow.jzm");
+        String owner = Jazmin.newKey();
+        String alice = Jazmin.newAccessKey(owner);
+        CreateOptions create = new CreateOptions().key(owner)
+                .columns(ColumnSpec.of("id", "int"), ColumnSpec.of("card", "string").mask(Mask.lock("cards").showLast(4)))
+                .grant(Grant.key(alice).allRows().columns("*", "mask.card")).lock(LockSpec.id("cards").password("open sesame").iterations(1000));
+        try (JazminWriter writer = Jazmin.create(path, create)) {
+            writer.csv(utf8("id,card\n1,4111111111111111\n2,5500005555555559\n")).finish();
+        }
+        String dots = "\u2022\u2022\u2022\u2022";
+        try (JazminReader reader = Jazmin.open(path, OpenOptions.key(alice))) {
+            // Nothing asked: the columns as the file stores them, as before.
+            String stored = seen(reader, new Query());
+            assertEquals("[id:int, card_shown:string] [{\"id\":\"1\",\"card_shown\":\"" + dots + "1111\"},{\"id\":\"2\",\"card_shown\":\"" + dots + "5559\"}]", stored);
+            // Asked for: one column, with what the mask shows while the lock is shut.
+            String shut = seen(reader, new Query().maskedAsOne());
+            assertEquals("[id:int, card:string] [{\"id\":\"1\",\"card\":\"" + dots + "1111\"},{\"id\":\"2\",\"card\":\"" + dots + "5559\"}]", shut);
+            assertEquals(shut, seen(reader, new Query().maskedAsOne().revealMasked(true)));
+            // select names the view's columns; a filter names the columns as stored.
+            assertEquals("[card:string, id:int] [{\"card\":\"" + dots + "5559\",\"id\":\"2\"}]",
+                    seen(reader, new Query().maskedAsOne().select("card", "id").filter("{\"card_shown\": \"" + dots + "5559\"}")));
+            assertThrows(JazminValidationException.class, () -> reader.query(new Query().maskedAsOne().select("card_shown")));
+
+            reader.unlock("cards", "open sesame", null);
+            String open = seen(reader, new Query().maskedAsOne());
+            assertEquals("[id:int, card:string] [{\"id\":\"1\",\"card\":\"4111111111111111\"},{\"id\":\"2\",\"card\":\"5500005555555559\"}]", open);
+            assertEquals(open, seen(reader, new Query().maskedAsOne().revealMasked("card")));
+            assertEquals(shut, seen(reader, new Query().maskedAsOne().revealMasked(false)));
+            assertEquals(shut, seen(reader, new Query().maskedAsOne().revealMasked()));
+
+            // What a query says as JSON, and what is refused before the library is asked.
+            assertEquals("{\"limit\":2,\"masked\":\"merge\"}", new Query().maskedAsOne().limit(2).json());
+            assertEquals("{\"masked\":\"merge\",\"reveal\":false}", new Query().revealMasked(false).maskedAsOne().json());
+            assertEquals("{\"masked\":\"merge\",\"reveal\":[\"card\",\"iban\"]}", new Query().maskedAsOne().revealMasked("card", "iban").json());
+            assertEquals("revealMasked is for a query with maskedAsOne()",
+                    assertThrows(JazminValidationException.class, () -> reader.query(new Query().revealMasked(true))).getMessage());
+            // In CSV the options say it, where one column is what is written unless asked: a query that says it is refused.
+            String csv = "For CSV the options say how masked columns are written (CsvOptions.revealMasked, maskedAsStored), not the query";
+            assertEquals(csv, assertThrows(JazminValidationException.class, () -> reader.exportCsv(new Query().maskedAsOne())).getMessage());
+            assertEquals(csv, assertThrows(JazminValidationException.class, () -> reader.exportCsv(new Query().revealMasked(false), null)).getMessage());
+        }
+    }
 }

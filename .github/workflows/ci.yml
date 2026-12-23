@@ -227,6 +227,10 @@ jobs:
           JAZMIN_KEY="$access" "$RUNNER_TEMP/read" "$RUNNER_TEMP/shared.jzm" "$RUNNER_TEMP/shared.arrows"
           python -c "import pyarrow, sys; t = pyarrow.ipc.open_stream(sys.argv[1]).read_all(); assert t.num_rows == 80 and set(t['country'].to_pylist()) == {'ZA'}" "$RUNNER_TEMP/shared.arrows"
           ! "$RUNNER_TEMP/read" "$RUNNER_TEMP/shared.jzm" "$RUNNER_TEMP/none.arrows"
+          # The example that reads, with a query: each masked column as one column, as viewers show it. The test keys are made up.
+          bob=$(python -c "import json; print(json.load(open('../../spec/fixtures/keys.json'))['bob'])")
+          JAZMIN_KEY="$bob" "$RUNNER_TEMP/read" ../../spec/fixtures/js-masks-access.jzm "$RUNNER_TEMP/merged.arrows" '{"masked": "merge"}' > /dev/null
+          python -c "import pyarrow, sys; t = pyarrow.ipc.open_stream(sys.argv[1]).read_all(); assert t.column_names == ['id', 'name', 'country', 'score', 'active', 'extra'] and t.num_rows == 80, (t.column_names, t.num_rows)" "$RUNNER_TEMP/merged.arrows"
           # The example that appends: the same 500 rows inserted again make 1000; upserted by id they replace their own.
           "$RUNNER_TEMP/append" "$RUNNER_TEMP/rows.arrows" "$RUNNER_TEMP/copy.jzm"
           "$RUNNER_TEMP/append" "$RUNNER_TEMP/rows.arrows" "$RUNNER_TEMP/copy.jzm" id | grep -q '"rowCount":500,"inserted":0,"updated":500'

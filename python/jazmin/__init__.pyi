@@ -186,15 +186,52 @@ class Reader:
     def read_file(self, path: str) -> bytes: ...
     def read_file_range(self, path: str, start: int = 0, end: Optional[int] = None) -> bytes: ...
     def to_columns(
-        self, filter: Optional[_Filter] = None, *, select: Optional[Sequence[str]] = None, offset: int = 0, limit: Optional[int] = None, reverse: bool = False
-    ) -> dict[str, list[Any]]: ...
+        self,
+        filter: Optional[_Filter] = None,
+        *,
+        select: Optional[Sequence[str]] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+        reverse: bool = False,
+        masked: str = "raw",
+        reveal_masked: Union[bool, Sequence[str], None] = None,
+    ) -> dict[str, list[Any]]:
+        """The rows of a query as a dict of lists, one for each column. With `masked='merge'` each masked column is
+        one column, as viewers show it (see `masked_view`), and `reveal_masked` says which unlocked ones give their
+        values. `to_arrow_ipc`, `to_arrow` and `to_pandas` take the same two."""
     def to_arrow_ipc(
-        self, filter: Optional[_Filter] = None, *, select: Optional[Sequence[str]] = None, offset: int = 0, limit: Optional[int] = None, reverse: bool = False
+        self,
+        filter: Optional[_Filter] = None,
+        *,
+        select: Optional[Sequence[str]] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+        reverse: bool = False,
+        masked: str = "raw",
+        reveal_masked: Union[bool, Sequence[str], None] = None,
     ) -> bytes: ...
     def to_arrow(
-        self, filter: Optional[_Filter] = None, *, select: Optional[Sequence[str]] = None, offset: int = 0, limit: Optional[int] = None, reverse: bool = False
+        self,
+        filter: Optional[_Filter] = None,
+        *,
+        select: Optional[Sequence[str]] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+        reverse: bool = False,
+        masked: str = "raw",
+        reveal_masked: Union[bool, Sequence[str], None] = None,
     ) -> Any: ...
-    def to_pandas(self, filter: Optional[_Filter] = None, *, select: Optional[Sequence[str]] = None, offset: int = 0, limit: Optional[int] = None, reverse: bool = False) -> Any: ...
+    def to_pandas(
+        self,
+        filter: Optional[_Filter] = None,
+        *,
+        select: Optional[Sequence[str]] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+        reverse: bool = False,
+        masked: str = "raw",
+        reveal_masked: Union[bool, Sequence[str], None] = None,
+    ) -> Any: ...
     def close(self) -> None: ...
     def __iter__(self) -> Rows: ...
     def __len__(self) -> int: ...

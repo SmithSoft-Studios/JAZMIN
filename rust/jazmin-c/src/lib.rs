@@ -418,6 +418,14 @@ pub unsafe extern "C" fn jazmin_describe(
 /// query_json: {"filter": {"country": "ZA"}, "select": ["id", "name"], "offset": 0, "limit": 10, "reverse": false},
 /// each optional; NULL for every row and column. The filter is JAZMIN's filter language, as in every other library.
 /// reverse gives the last row first, and then offset and limit count from the end.
+///
+/// Masked columns come as the file stores them: for each, the columns that hold what it shows and what is not masked,
+/// and the column itself once its lock is open. With "masked": "merge" in query_json each is one column, as viewers
+/// show it and jazmin_export_csv writes it: a row's value when it is not masked there, or when the column's lock is
+/// open, and else what its mask shows. "reveal" (with "merge") says which unlocked columns give their values: true
+/// (when not given), false, or a list of column names. A column that may hold what a mask shows is text. select then
+/// names columns of that view; the filter names the columns as the file stores them, as always. "masked": "raw" is
+/// the same as not giving it.
 #[no_mangle]
 pub unsafe extern "C" fn jazmin_query(
     reader: *const jazmin_reader,
@@ -430,8 +438,11 @@ pub unsafe extern "C" fn jazmin_query(
         call(error, || {
             let give = place(out, std::ptr::null_mut())?;
             let table = open(reader)?.table(text_or_none("table", table)?)?;
-            let query = request::query(text_or_none("query_json", query_json)?)?;
-            let rows = Rows::Arrow(table.arrow_cursor(&query)?);
+            let (query, reveal) = request::query(text_or_none("query_json", query_json)?, true)?;
+            let rows = Rows::Arrow(match &reveal {
+                Some(reveal) => table.arrow_cursor_merged(&query, reveal)?,
+                None => table.arrow_cursor(&query)?,
+            });
             give(Box::into_raw(Box::new(jazmin_stream { table, rows })));
             Ok(())
         })
@@ -475,7 +486,8 @@ pub unsafe extern "C" fn jazmin_stream_free(stream: *mut jazmin_stream) {
 }
 
 /// The rows a query selects as CSV text (RFC 4180): read it with jazmin_stream_next, a piece at a time, so that a table
-/// of any size is never held. table may be NULL for the first; query_json is as for jazmin_query.
+/// of any size is never held. table may be NULL for the first; query_json is as for jazmin_query, without "masked"
+/// and "reveal": here they are options.
 ///
 /// The first record is the header, the columns' names. A null is an empty field, and text that is empty is "". A field
 /// is in quotes when it is empty, has a quote, a line end or the delimiter, or begins or ends with white space. A
@@ -485,7 +497,7 @@ pub unsafe extern "C" fn jazmin_stream_free(stream: *mut jazmin_stream) {
 /// delimiter is one character; newline is "\r\n", "\n" or "\r". A masked column is written as one column, as viewers
 /// show it: with its values when its lock is open (jazmin_unlock), else with what its mask shows. "reveal": false
 /// writes what the mask shows also when the lock is open, and a list of column names reveals those only. "masked":
-/// "raw" writes the columns as the file stores them, as jazmin_query gives them.
+/// "raw" writes the columns as the file stores them, as jazmin_query gives them when it is not asked otherwise.
 #[no_mangle]
 pub unsafe extern "C" fn jazmin_export_csv(
     reader: *const jazmin_reader,
@@ -499,7 +511,7 @@ pub unsafe extern "C" fn jazmin_export_csv(
         call(error, || {
             let give = place(out, std::ptr::null_mut())?;
             let table = open(reader)?.table(text_or_none("table", table)?)?;
-            let query = request::query(text_or_none("query_json", query_json)?)?;
+            let (query, _) = request::query(text_or_none("query_json", query_json)?, false)?;
             let (delimiter, newline, reveal) = request::csv_out(text_or_none("options_json", options_json)?)?;
             let rows = Rows::Csv(table.csv_cursor(&query, &delimiter, &newline, reveal.as_ref())?);
             give(Box::into_raw(Box::new(jazmin_stream { table, rows })));

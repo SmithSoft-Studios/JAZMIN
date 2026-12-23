@@ -342,8 +342,11 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
 
   A row's value is its unmasked value when it has one, else its value when the lock is open and the column is
   revealed, else what it shows (the shown column, or `••••`). A column that may hold what values show is text.
-  `select` names the view's columns, in the order wanted; a filter names the columns as stored. `to_pandas`,
-  `to_arrow` and `to_columns` give the columns as stored.
+  `select` names the view's columns, in the order wanted; a filter names the columns as stored.
+
+  `to_pandas`, `to_arrow`, `to_arrow_ipc` and `to_columns` give the columns as stored too, and take the same
+  two arguments (after 0.6.0): `reader.to_arrow(masked="merge")` has one `account` column, which is text until
+  its lock is open, and `reader.to_pandas(masked="merge", reveal_masked=False)` keeps what values show.
 
   A lock has its `id`, and a `password`, an `unlock_token` (`jzf1-...`, from
   `jazmin.generate_file_unlock_token()`) or both; when wanted `iterations` (the password's PBKDF2 rounds, 600,000
