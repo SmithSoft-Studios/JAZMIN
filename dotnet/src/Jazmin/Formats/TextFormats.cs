@@ -75,31 +75,23 @@ internal static class TextValues
     }
 
     /// <summary>
-    /// A column is int/float/bool only when every present value matches; otherwise string. <paramref name="csv"/>: the
-    /// rows are CSV records, and a value that is not of its column's type is refused with its line (spec 10.2).
+    /// A column is int/float/bool only when every present value matches; otherwise string. The rows are CSV records, or
+    /// with <paramref name="xml"/> the rows of XML: a value that is not of its column's type is refused with its line or
+    /// its row (spec 10.2, 10.3).
     /// </summary>
-    public static TabularData FromText(IReadOnlyList<string> names, IReadOnlyList<string?[]> rows, bool inferTypes, bool csv = false)
+    public static TabularData FromText(IReadOnlyList<string> names, IReadOnlyList<string?[]> rows, bool inferTypes, bool xml)
     {
         var inference = new TextColumnInference(names, inferTypes);
         foreach (var row in rows) inference.Add(row);
         var columns = inference.Columns();
-        var values = csv ? rows.Select((row, n) => CsvValues(columns, row, n)).ToList() : rows.Select(row => ToValues(columns, row)).ToList();
-        return new TabularData(columns, values);
+        return new TabularData(columns, rows.Select((row, n) => Values(columns, row, n, xml)).ToList());
     }
 
-    /// <summary>A CSV record (<paramref name="n"/>, from 0) as values of <paramref name="columns"/> (positional; a missing field is null).</summary>
-    public static object?[] CsvValues(IReadOnlyList<JazminColumn> columns, string?[] row, long n)
+    /// <summary>A record (<paramref name="n"/>, from 0) as values of <paramref name="columns"/> (positional; a missing field is null).</summary>
+    private static object?[] Values(IReadOnlyList<JazminColumn> columns, string?[] row, long n, bool xml)
     {
         var values = new object?[columns.Count];
-        for (var i = 0; i < values.Length; i++) values[i] = FromCsv(columns[i], i < row.Length ? row[i] : null, n);
-        return values;
-    }
-
-    /// <summary>A text record as values of <paramref name="columns"/> (positional; a missing field is null).</summary>
-    public static object?[] ToValues(IReadOnlyList<JazminColumn> columns, string?[] row)
-    {
-        var values = new object?[columns.Count];
-        for (var i = 0; i < values.Length; i++) values[i] = FromText(columns[i].Type, i < row.Length ? row[i] : null);
+        for (var i = 0; i < values.Length; i++) values[i] = Read(columns[i], i < row.Length ? row[i] : null, n, xml);
         return values;
     }
 
@@ -113,15 +105,24 @@ internal static class TextValues
         : IsWord(v, "true") || IsWord(v, "false") ? JazminType.Bool
         : JazminType.String;
 
-    private static JazminValidationException NotOf(JazminColumn column, long n, string wanted) =>
-        new($"CSV line {n + 2}, column '{column.Name}': not {wanted}");
+    /// <summary>The header is line 1 of CSV, so the record 0 is on line 2; the rows of XML are counted from 1.</summary>
+    private static JazminValidationException NotOf(JazminColumn column, long n, string wanted, bool xml) =>
+        new(xml ? $"XML row {n + 1}, column '{column.Name}': not {wanted}" : $"CSV line {n + 2}, column '{column.Name}': not {wanted}");
 
     /// <summary>
     /// A CSV field (of the record <paramref name="n"/>, from 0) as a value of its column (spec 10.2): the forms of the
     /// column's type and no others. Text that is not of the type is refused with its line and column, and never made
     /// into another value (double.Parse reads "1,5" as 15, and DateTimeOffset.Parse much that is no date here).
     /// </summary>
-    public static object? FromCsv(JazminColumn column, string? text, long n)
+    public static object? FromCsv(JazminColumn column, string? text, long n) => Read(column, text, n, xml: false);
+
+    /// <summary>
+    /// The text of an XML element (of the row <paramref name="n"/>, from 0) as a value of its column (spec 10.3): by the
+    /// rule CSV has. An empty element is the text of no characters, so it is no number.
+    /// </summary>
+    public static object? FromXml(JazminColumn column, string? text, long n) => Read(column, text, n, xml: true);
+
+    private static object? Read(JazminColumn column, string? text, long n, bool xml)
     {
         if (text is null) return null;
         switch (column.Type)
@@ -131,21 +132,21 @@ internal static class TextValues
             case JazminType.Int:
                 return IsIntText(text) && long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var whole)
                     ? whole
-                    : throw NotOf(column, n, "a whole number that an int holds");
+                    : throw NotOf(column, n, "a whole number that an int holds", xml);
             case JazminType.Float:
                 return IsFloatText(text) ? double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture)
                     : text == "NaN" ? double.NaN
                     : text == "Infinity" ? double.PositiveInfinity
                     : text == "-Infinity" ? double.NegativeInfinity
-                    : throw NotOf(column, n, "a number");
+                    : throw NotOf(column, n, "a number", xml);
             case JazminType.Bool:
-                return IsWord(text, "true") ? true : IsWord(text, "false") ? false : throw NotOf(column, n, "true or false");
+                return IsWord(text, "true") ? true : IsWord(text, "false") ? false : throw NotOf(column, n, "true or false", xml);
             case JazminType.Decimal:
-                return Decimals.IsText(text) ? text : throw NotOf(column, n, "a decimal, such as -12.50"); // the writer reads it from its text
+                return Decimals.IsText(text) ? text : throw NotOf(column, n, "a decimal, such as -12.50", xml); // the writer reads it from its text
             case JazminType.DateTime:
-                return DateTimeMs(text) ?? throw NotOf(column, n, "a date and time, such as 2026-03-14T22:00:00.000Z");
+                return DateTimeMs(text) ?? throw NotOf(column, n, "a date and time, such as 2026-03-14T22:00:00.000Z", xml);
             case JazminType.Binary:
-                return Base64Bytes(text) ?? throw NotOf(column, n, "bytes as Base64 text");
+                return Base64Bytes(text) ?? throw NotOf(column, n, "bytes as Base64 text", xml);
             case JazminType.Json:
                 try
                 {
@@ -153,10 +154,11 @@ internal static class TextValues
                 }
                 catch (JsonException)
                 {
-                    throw NotOf(column, n, "JSON text");
+                    throw NotOf(column, n, "JSON text", xml);
                 }
             default:
-                throw new JazminValidationException($"CSV column '{column.Name}': a list or an object column is not read from CSV");
+                var format = xml ? "XML" : "CSV";
+                throw new JazminValidationException($"{format} column '{column.Name}': a list or an object column is not read from {format}");
         }
     }
 
@@ -275,17 +277,6 @@ internal static class TextValues
         }
         return held == 0 ? bytes : null; // the bits left over are padding, and are zero in text that an encoder wrote
     }
-
-    /// <summary>A text value as a value of a column of <paramref name="type"/>, the reverse of <see cref="ToText"/>.</summary>
-    public static object? FromText(JazminType type, string? text) => text is null ? null : type switch
-    {
-        JazminType.Int => long.Parse(text, CultureInfo.InvariantCulture),
-        JazminType.Float => double.Parse(text, CultureInfo.InvariantCulture),
-        JazminType.Bool => text.Equals("true", StringComparison.OrdinalIgnoreCase),
-        JazminType.Binary => System.Convert.FromBase64String(text),
-        JazminType.Json => JsonNode.Parse(text),
-        _ => text, // strings, and dates and decimals, which the writer reads from their text
-    };
 }
 
 /// <summary>
@@ -579,7 +570,7 @@ public static class CsvFormat
         var names = HeaderNames(records[0]);
         var data = records.Skip(1).ToList();
         for (var n = 0; n < data.Count; n++) CheckFields(data[n], names, n);
-        return TextValues.FromText(names, data, inferTypes, csv: true);
+        return TextValues.FromText(names, data, inferTypes, xml: false);
     }
 
     /// <summary>Column names from a CSV header record (an empty name becomes column1, column2, ...).</summary>
@@ -717,10 +708,12 @@ public static class XmlFormat
     public static TabularData Parse(string xml, bool inferTypes = true)
     {
         var names = new List<string>();
-        using var reader = XmlReader.Create(new StringReader(xml), ReaderSettings);
+        var text = new StringReader(xml);
+        if (xml.StartsWith('\uFEFF')) text.Read(); // a byte order mark, which a file's reader passes over too
+        using var reader = XmlReader.Create(text, ReaderSettings);
         var records = ReadRows(reader, names).ToList();
         var rows = records.Select(r => Record(r, names.Count)).ToList();
-        return TextValues.FromText(names, rows, inferTypes);
+        return TextValues.FromText(names, rows, inferTypes, xml: true);
     }
 
     internal static readonly XmlReaderSettings ReaderSettings = new() { IgnoreComments = true, DtdProcessing = DtdProcessing.Prohibit };
@@ -736,38 +729,109 @@ public static class XmlFormat
     /// <summary>
     /// The rows of canonical tabular XML, read from <paramref name="reader"/> as it goes (a file of any size is never
     /// loaded): each a map from column position to its text. <paramref name="names"/> fills with the columns in order
-    /// of appearance.
+    /// of appearance. The document is read to its end. XML that is not well-formed, text outside a value, an element
+    /// inside one and a row with two elements for one column are each a <see cref="JazminValidationException"/> (spec
+    /// 10.3).
     /// </summary>
     public static IEnumerable<Dictionary<int, string>> ReadRows(XmlReader reader, List<string> names)
     {
-        var index = new Dictionary<string, int>(StringComparer.Ordinal);
-        reader.MoveToContent();
-        if (reader.IsEmptyElement) yield break;
-        reader.ReadStartElement(); // root
-        while (reader.MoveToContent() == XmlNodeType.Element)
+        using var rows = Rows(reader, names).GetEnumerator();
+        while (true)
         {
-            var record = new Dictionary<int, string>();
-            if (reader.IsEmptyElement)
+            bool more;
+            try
             {
-                reader.Read();
+                more = rows.MoveNext();
             }
-            else
+            catch (XmlException e)
             {
-                reader.ReadStartElement(); // row
-                while (reader.MoveToContent() == XmlNodeType.Element)
-                {
-                    var name = reader.LocalName == "field" && reader.GetAttribute("name") is { } attr ? attr : reader.LocalName;
-                    var value = reader.ReadElementContentAsString();
-                    if (!index.TryGetValue(name, out var i))
-                    {
-                        index[name] = i = names.Count;
-                        names.Add(name);
-                    }
-                    record[i] = value;
-                }
-                reader.ReadEndElement();
+                throw new JazminValidationException($"XML is not well-formed: {e.Message}", e);
             }
-            yield return record;
+            if (!more) yield break;
+            yield return rows.Current;
         }
+    }
+
+    private static IEnumerable<Dictionary<int, string>> Rows(XmlReader reader, List<string> names)
+    {
+        var index = new Dictionary<string, int>(StringComparer.Ordinal);
+        long row = 0;
+        reader.MoveToContent();
+        if (reader.IsEmptyElement)
+        {
+            reader.Read();
+        }
+        else
+        {
+            reader.ReadStartElement(); // the root
+            while (AtElement(reader))
+            {
+                row++;
+                var record = new Dictionary<int, string>();
+                if (reader.IsEmptyElement)
+                {
+                    reader.Read();
+                }
+                else
+                {
+                    reader.ReadStartElement(); // the row
+                    while (AtElement(reader))
+                    {
+                        var name = reader.LocalName == "field" && reader.GetAttribute("name") is { } attr ? attr : reader.LocalName;
+                        var value = Value(reader);
+                        if (!index.TryGetValue(name, out var i))
+                        {
+                            index[name] = i = names.Count;
+                            names.Add(name);
+                        }
+                        // A column has one value in a row: of two elements, neither is the one to drop without a word.
+                        if (!record.TryAdd(i, value)) throw new JazminValidationException($"XML row {row} has more than one element for column '{name}'");
+                    }
+                    reader.ReadEndElement();
+                }
+                yield return record;
+            }
+            reader.ReadEndElement();
+        }
+        while (reader.Read()) { } // what follows the root: the parser refuses all but comments and white space
+    }
+
+    /// <summary>
+    /// Whether the next thing at this level is an element: false at the end tag. Text there, which is not white space,
+    /// is refused: reading on would leave out it and every row after it.
+    /// </summary>
+    private static bool AtElement(XmlReader reader) => reader.MoveToContent() switch
+    {
+        XmlNodeType.Element => true,
+        XmlNodeType.EndElement => false,
+        _ => throw new JazminValidationException("Unexpected text in XML"),
+    };
+
+    /// <summary>The text of the element the reader is at, which it then is past: its text and CDATA, with comments passed over.</summary>
+    private static string Value(XmlReader reader)
+    {
+        if (reader.IsEmptyElement)
+        {
+            reader.Read();
+            return "";
+        }
+        string? text = null;
+        StringBuilder? joined = null;
+        while (reader.Read())
+        {
+            switch (reader.NodeType)
+            {
+                case XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace:
+                    if (text is null) text = reader.Value;
+                    else (joined ??= new StringBuilder(text)).Append(reader.Value);
+                    break;
+                case XmlNodeType.EndElement:
+                    reader.Read();
+                    return joined?.ToString() ?? text ?? "";
+                case XmlNodeType.Element:
+                    throw new JazminValidationException("XML is nested deeper than root > row > field");
+            }
+        }
+        throw new JazminValidationException("XML is not well-formed: it ends inside an element"); // the parser says so before this
     }
 }

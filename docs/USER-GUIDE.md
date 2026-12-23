@@ -1895,6 +1895,35 @@ Conversion rules worth knowing:
 - **XML:** the shape is `<jazmin><row><column>value</column></row></jazmin>`.
   Null values are left out. Column names that are not valid XML names are
   written as `<field name="...">`.
+- **XML in** (spec 10.3; not yet released, see below what 1.8.10 does):
+  - **A null is an element left out.** An empty element (`<n/>` or
+    `<n></n>`) is the empty text, not a null.
+  - **A value is read by the rule CSV has,** in the table above, and text
+    that is not of its column's type is refused with its row and its
+    column: `XML row 3, column 'id': not a whole number that an int holds`.
+    So an empty element in an `int` column is refused: it is not 0. In a
+    `string` column it is the empty text, and in a `binary` column no bytes.
+  - **A row has one element for a column.** A row such as
+    `<row><id>1</id><name>x</name><id>2</id></row>` is refused: `XML row 1
+    has more than one element for column 'id'`.
+  - **Text outside the values is refused** (`Unexpected text in XML`), and
+    so is an element inside a value, a second root element and text after
+    the root. White space, comments and processing instructions may stand
+    between the rows and the elements.
+  - **XML that is not well-formed is a `JazminValidationError`** (.NET
+    `JazminValidationException`), in the words of the library's parser. In
+    .NET the `XmlException` is its `InnerException`.
+  - A refused import leaves no file.
+
+  **Up to 1.8.10,** of two elements for one column the later was kept and
+  the other dropped without a word. An empty element in an `int` or `float`
+  column was 0 in JavaScript and a `FormatException` in .NET, and other
+  values were read as CSV values were (`1,5` as 15 in .NET, `yes` as
+  `false`). **The .NET library stopped reading at text between two rows:
+  the rows after it were left out, with no error.** The JavaScript library
+  read the rows of a second root element as more rows. And XML that is not
+  well-formed was an `XmlException` in .NET: code that catches that must
+  catch `JazminValidationException` from the next release.
 
 ### 11.1 Large CSV and XML files
 

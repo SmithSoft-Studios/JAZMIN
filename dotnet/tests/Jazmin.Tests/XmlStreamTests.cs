@@ -17,40 +17,41 @@ public sealed class XmlStreamTests : IDisposable
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
-    /// <summary>The parser before streaming (1.1.0): the reference.</summary>
+    /// <summary>
+    /// The reference: the document read whole, then walked. It is not the reader the library uses, so it says nothing of
+    /// the order in which that one comes on two faults; of text that is not well-formed it says only that.
+    /// </summary>
     private static TabularData ReferenceParse(string xml)
     {
+        var document = new XmlDocument { PreserveWhitespace = true };
+        using (var reader = XmlReader.Create(new StringReader(xml), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit }))
+            document.Load(reader);
         var names = new List<string>();
-        var index = new Dictionary<string, int>(StringComparer.Ordinal);
-        var records = new List<Dictionary<int, string>>();
-        using var reader = XmlReader.Create(new StringReader(xml), new XmlReaderSettings { IgnoreComments = true, DtdProcessing = DtdProcessing.Prohibit });
-        reader.MoveToContent();
-        if (reader.IsEmptyElement) return TextValues.FromText(names, new List<string?[]>(), true);
-        reader.ReadStartElement();
-        while (reader.MoveToContent() == XmlNodeType.Element)
+        var records = new List<Dictionary<string, string>>();
+        static bool Passed(XmlNode node) => node.NodeType is XmlNodeType.Comment or XmlNodeType.ProcessingInstruction or XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace;
+        foreach (XmlNode row in document.DocumentElement!.ChildNodes)
         {
-            var record = new Dictionary<int, string>();
-            if (reader.IsEmptyElement) reader.Read();
-            else
+            if (Passed(row)) continue;
+            if (row.NodeType != XmlNodeType.Element) throw new JazminValidationException("Unexpected text in XML");
+            var record = new Dictionary<string, string>();
+            foreach (XmlNode field in row.ChildNodes)
             {
-                reader.ReadStartElement();
-                while (reader.MoveToContent() == XmlNodeType.Element)
+                if (Passed(field)) continue;
+                if (field.NodeType != XmlNodeType.Element) throw new JazminValidationException("Unexpected text in XML");
+                var name = field.LocalName == "field" && field.Attributes!["name"] is { } attribute ? attribute.Value : field.LocalName;
+                var text = new StringBuilder();
+                foreach (XmlNode part in field.ChildNodes)
                 {
-                    var name = reader.LocalName == "field" && reader.GetAttribute("name") is { } attr ? attr : reader.LocalName;
-                    var value = reader.ReadElementContentAsString();
-                    if (!index.TryGetValue(name, out var i))
-                    {
-                        index[name] = i = names.Count;
-                        names.Add(name);
-                    }
-                    record[i] = value;
+                    if (part.NodeType == XmlNodeType.Element) throw new JazminValidationException("XML is nested deeper than root > row > field");
+                    if (part.NodeType is not (XmlNodeType.Comment or XmlNodeType.ProcessingInstruction)) text.Append(part.Value);
                 }
-                reader.ReadEndElement();
+                if (!names.Contains(name)) names.Add(name);
+                if (!record.TryAdd(name, text.ToString())) throw new JazminValidationException($"XML row {records.Count + 1} has more than one element for column '{name}'");
             }
             records.Add(record);
         }
-        var rows = records.Select(r => names.Select((_, i) => r.TryGetValue(i, out var v) ? v : null).ToArray()).ToList();
-        return TextValues.FromText(names, rows, true);
+        var rows = records.Select(r => names.Select(name => r.TryGetValue(name, out var v) ? v : null).ToArray()).ToList();
+        return TextValues.FromText(names, rows, true, xml: true);
     }
 
     private static string Outcome(Func<TabularData> parse)
@@ -61,6 +62,14 @@ public sealed class XmlStreamTests : IDisposable
             return string.Join(";", data.Columns.Select(c => $"{c.Name}:{c.Type}:{c.Nullable}")) + "#"
                 + string.Join("|", data.Rows.Select(r => string.Join(",", r.Select(v => v?.ToString() ?? "<null>"))));
         }
+        catch (XmlException)
+        {
+            return "not well-formed";
+        }
+        catch (JazminValidationException e) when (e.InnerException is XmlException)
+        {
+            return "not well-formed";
+        }
         catch (Exception e)
         {
             return $"{e.GetType().Name}: {e.Message}";
@@ -68,9 +77,10 @@ public sealed class XmlStreamTests : IDisposable
     }
 
     [Fact]
-    public void Parse_GivesWhatTheParserBeforeStreamingGave()
+    public void Parse_GivesWhatAWalkOverTheWholeDocumentGives()
     {
         var random = new Random(11);
+        var (read, refused, notWellFormed) = (0, 0, 0);
         string[] values = ["text", "42", "2.5", "true", "&amp;", "&#233;", "é", "<![CDATA[x<y]]>", " ", ""];
         string[] extras = ["<!-- c -->", "<?pi x?>", "<a><b>1</b></a>", "stray", "</row>", "<row>"];
         for (var n = 0; n < 2000; n++)
@@ -79,9 +89,12 @@ public sealed class XmlStreamTests : IDisposable
             for (var r = random.Next(4); r > 0; r--)
             {
                 xml.Append("<row>");
+                var left = new List<string> { "a", "b", "c" };
                 for (var f = random.Next(4); f > 0; f--)
                 {
-                    var name = "abc"[random.Next(3)].ToString();
+                    // A row names a column once, most of the time: one that names it twice is refused.
+                    var name = random.Next(20) == 0 ? "abc"[random.Next(3)].ToString() : left[random.Next(left.Count)];
+                    left.Remove(name);
                     xml.Append(random.Next(7) == 0 ? $"<{name}/>" : $"<{name}>{values[random.Next(values.Length)]}</{name}>");
                     if (random.Next(10) == 0) xml.Append("<field name=\"two words\">x</field>");
                 }
@@ -90,8 +103,17 @@ public sealed class XmlStreamTests : IDisposable
             }
             if (random.Next(10) != 0) xml.Append("</jazmin>");
             var text = xml.ToString();
-            Assert.Equal(Outcome(() => ReferenceParse(text)), Outcome(() => XmlFormat.Parse(text)));
+            var expected = Outcome(() => ReferenceParse(text));
+            var found = Outcome(() => XmlFormat.Parse(text));
+            // Text that is not well-formed may have another fault before the place where it is not: the library, which
+            // reads as it goes, then says that one. It is refused either way.
+            if (expected == "not well-formed") Assert.True(found == expected || found.StartsWith("JazminValidationException: ", StringComparison.Ordinal), $"{text}\n{found}");
+            else Assert.True(expected == found, $"{text}\n  found    {found}\n  expected {expected}");
+            if (expected == "not well-formed") notWellFormed++;
+            else if (expected.StartsWith("JazminValidationException", StringComparison.Ordinal)) refused++;
+            else read++;
         }
+        Assert.True(read > 600 && refused > 100 && notWellFormed > 100, $"{read} read, {refused} refused, {notWellFormed} not well-formed");
     }
 
     private static string Text(JazminRow row) => string.Join("|", row.Values.Select(v => v switch
@@ -166,9 +188,126 @@ public sealed class XmlStreamTests : IDisposable
         Assert.Contains("XML element 'c' is not one of the columns given", Assert.Throws<JazminValidationException>(() =>
             JazminConvert.FromXmlFile(xml, output, columns: [new JazminColumn("a", JazminType.Int)])).Message);
         Assert.False(File.Exists(output));
+        // Text that is not well-formed XML is refused by the library, in the parser's words (which is kept inside it).
         File.WriteAllText(xml, "<jazmin><row><a>1</a></row><row><a>");
-        Assert.ThrowsAny<XmlException>(() => JazminConvert.FromXmlFile(xml, output));
+        var notWellFormed = Assert.Throws<JazminValidationException>(() => JazminConvert.FromXmlFile(xml, output));
+        Assert.StartsWith("XML is not well-formed: ", notWellFormed.Message);
+        Assert.IsAssignableFrom<XmlException>(notWellFormed.InnerException);
         Assert.False(File.Exists(output));
+        Assert.StartsWith("XML is not well-formed: ", Assert.Throws<JazminValidationException>(() => JazminConvert.FromXml("<jazmin><row><a>")).Message);
+    }
+
+    // ---- one value for a column in a row, and a value of its column's type (TASKS H-80, spec 10.3) ----
+
+    private string XmlFile(string text)
+    {
+        var path = Path.Combine(_dir, "in.xml");
+        File.WriteAllText(path, text, new UTF8Encoding(false));
+        return path;
+    }
+
+    private void Refused(string message, string xml, IReadOnlyList<JazminColumn>? columns = null, bool asTextToo = true)
+    {
+        var output = Path.Combine(_dir, "refused.jzm");
+        Assert.Equal(message, Assert.Throws<JazminValidationException>(() => JazminConvert.FromXmlFile(XmlFile(xml), output, columns: columns)).Message);
+        Assert.False(File.Exists(output), "no file is left of text that was refused");
+        if (columns is null && asTextToo) Assert.Equal(message, Assert.Throws<JazminValidationException>(() => JazminConvert.FromXml(xml)).Message);
+    }
+
+    [Fact]
+    public void ARowWithTwoElementsForOneColumn_IsRefusedWithItsRow_OnEveryWayIn()
+    {
+        const string twice = "<jazmin><row><id>1</id><name>x</name></row><row><id>2</id><name>y</name><id>3</id></row></jazmin>";
+        const string wrong = "XML row 2 has more than one element for column 'id'";
+        Refused(wrong, twice);
+        Refused(wrong, twice, [new JazminColumn("id", JazminType.Int), new JazminColumn("name", JazminType.String)]);
+        Assert.Equal(wrong, Assert.Throws<JazminValidationException>(() => JazminConvert.FromXml(twice, inferTypes: false)).Message);
+        // An element of the name and a field with it are one column; so are two fields, and two empty elements.
+        Refused("XML row 1 has more than one element for column 'a b'", "<jazmin><row><field name=\"a b\">1</field><field name='a b'>2</field></row></jazmin>");
+        Refused("XML row 1 has more than one element for column 'id'", "<jazmin><row><id>1</id><field name=\"id\">2</field></row></jazmin>");
+        Refused("XML row 1 has more than one element for column 'id'", "<jazmin><row><id/><id/></row></jazmin>");
+        // The same name in two rows is what a table is.
+        Assert.Equal(2, XmlFormat.Parse("<jazmin><row><id>1</id></row><row><id>2</id></row></jazmin>").Rows.Count);
+    }
+
+    [Fact]
+    public void AnXmlValueThatIsNotOfItsColumnsType_IsRefusedWithItsRowAndColumn_OnEveryWayIn()
+    {
+        List<JazminColumn> Columns(JazminType type) => [new JazminColumn("v", type), new JazminColumn("a", JazminType.Int)];
+        // An empty element is the text of no characters: no number, no date, no JSON. It ended in a FormatException.
+        foreach (var (type, wanted) in new[]
+        {
+            (JazminType.Int, "a whole number that an int holds"), (JazminType.Float, "a number"), (JazminType.Bool, "true or false"),
+            (JazminType.Decimal, "a decimal, such as -12.50"), (JazminType.DateTime, "a date and time, such as 2026-03-14T22:00:00.000Z"), (JazminType.Json, "JSON text"),
+        })
+        {
+            foreach (var empty in new[] { "<v/>", "<v></v>", "<v><![CDATA[]]></v>", "<v><!-- nothing --></v>" })
+                Refused($"XML row 2, column 'v': not {wanted}", $"<jazmin><row><a>1</a></row><row><a>2</a>{empty}</row></jazmin>", Columns(type));
+        }
+        // In a string column it is the empty text, and in a binary column no bytes; an element left out is a null.
+        var output = Path.Combine(_dir, "kept.jzm");
+        JazminConvert.FromXmlFile(XmlFile("<jazmin><row><s/><b/></row><row/></jazmin>"), output,
+            columns: [new JazminColumn("s", JazminType.String), new JazminColumn("b", JazminType.Binary)]);
+        using (var kept = JazminReader.Open(File.ReadAllBytes(output)))
+        {
+            var rows = kept.Rows().ToList();
+            Assert.Equal("", rows[0]["s"]);
+            Assert.Empty((byte[])rows[0]["b"]!);
+            Assert.Null(rows[1]["s"]);
+            Assert.Null(rows[1]["b"]);
+        }
+        // Text that is of another type, by the rule CSV has: never another value ("1,5" was 15).
+        foreach (var (type, text, wanted) in new[]
+        {
+            (JazminType.Int, "1.5", "a whole number that an int holds"), (JazminType.Int, " 5 ", "a whole number that an int holds"),
+            (JazminType.Int, "+5", "a whole number that an int holds"), (JazminType.Float, "1,5", "a number"), (JazminType.Float, "abc", "a number"),
+            (JazminType.Bool, "yes", "true or false"), (JazminType.Decimal, "1e3", "a decimal, such as -12.50"),
+            (JazminType.DateTime, "2026-02-30", "a date and time, such as 2026-03-14T22:00:00.000Z"),
+            (JazminType.DateTime, "2026-03-14T22:00:00", "a date and time, such as 2026-03-14T22:00:00.000Z"),
+            (JazminType.Binary, "!!", "bytes as Base64 text"), (JazminType.Binary, "AQ ID", "bytes as Base64 text"), (JazminType.Json, "{", "JSON text"),
+        })
+        {
+            Refused($"XML row 2, column 'v': not {wanted}", $"<jazmin><row><a>1</a></row><row><v>{text}</v></row></jazmin>", Columns(type));
+        }
+        // With the columns worked out, every value is of its column's type but a whole number that 64 bits do not hold.
+        Refused("XML row 3, column 'n': not a whole number that an int holds", "<jazmin><row><n>1</n></row><row><n>2</n></row><row><n>99999999999999999999</n></row></jazmin>");
+        // A list or an object column is not read from XML: said by its name, at its first value.
+        Refused("XML column 'v': a list or an object column is not read from XML", "<jazmin><row><v>[1,2]</v></row></jazmin>",
+            [new JazminColumn("v", JazminType.List) { Item = new JazminColumn("item", JazminType.Int) }]);
+    }
+
+    [Fact]
+    public void TextOutsideAValue_IsRefused_AndNoRowAfterItIsLeftOut()
+    {
+        // Each of these was read as the rows before the text, and the rows after it were left out without a word.
+        foreach (var xml in new[]
+        {
+            "<jazmin><row><a>1</a></row>x<row><a>2</a></row></jazmin>", "<jazmin><row><a>1</a></row><![CDATA[x]]><row><a>2</a></row></jazmin>",
+            "<jazmin><row><a>1</a></row><![CDATA[ ]]><row><a>2</a></row></jazmin>", "<jazmin>x<row><a>1</a></row></jazmin>",
+            "<jazmin><row><a>1</a></row>x</jazmin>", "<jazmin><row><a>1</a>x<b>2</b></row></jazmin>", "<jazmin><row><a>1</a>x</row></jazmin>",
+            "<jazmin><row><a>1</a>\u00a0</row></jazmin>",
+        })
+        {
+            Refused("Unexpected text in XML", xml);
+        }
+        Refused("XML is nested deeper than root > row > field", "<jazmin><row><a>x<b>y</b></a></row></jazmin>");
+        Refused("XML is nested deeper than root > row > field", "<jazmin><row><a><b/></a></row></jazmin>");
+        // What follows the root is read too: more text, or another root, is not well-formed XML.
+        foreach (var xml in new[]
+        {
+            "<jazmin><row><a>1</a></row></jazmin>x", "<jazmin><row><a>1</a></row></jazmin><jazmin><row><a>2</a></row></jazmin>",
+            "<jazmin><row><a>1</a></row></jazmin></jazmin>", "<jazmin/><jazmin/>", "<jazmin><row><a>1</a></row></jazmin>\n x",
+            "<jazmin><row><a>1</a></row></jazmin>\n<jazmin><row><a>2</a></row></jazmin>", "<jazmin/>\n<jazmin><row><a>2</a></row></jazmin>",
+            "<jazmin/>\n<!-- c -->\n x",
+        })
+        {
+            Assert.StartsWith("XML is not well-formed: ", Assert.Throws<JazminValidationException>(() => JazminConvert.FromXml(xml)).Message);
+            Assert.StartsWith("XML is not well-formed: ", Assert.Throws<JazminValidationException>(() => JazminConvert.FromXmlFile(XmlFile(xml), Path.Combine(_dir, "no.jzm"))).Message);
+            Assert.False(File.Exists(Path.Combine(_dir, "no.jzm")));
+        }
+        // Comments and white space there are passed over, and a byte order mark before everything, in text as in a file.
+        using var read = JazminReader.Open(JazminConvert.FromXml("\uFEFF<!-- c --><jazmin><row><a>1</a></row><!-- c -->\n<row><a>2</a></row></jazmin>\n<!-- c -->\n"));
+        Assert.Equal(2, read.RowCount);
     }
 
     [Fact]

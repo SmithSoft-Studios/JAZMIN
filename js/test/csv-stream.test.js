@@ -213,8 +213,14 @@ test('a CSV value that is not of its column\'s type is refused with its line and
 });
 
 test('with the columns given, a number or a bool is read from the texts that are one where the columns are worked out', async () => {
-  const { textAs, textToValue, textType } = await import('../src/formats/text.js');
+  const { textAs, textType } = await import('../src/formats/text.js');
   const place = (n, name) => `line ${n}, ${name}`;
+  // What the platform makes of text that is a number or a bool: the value the library gave before it had a rule.
+  const plain = (type, text) => {
+    if (type === 'bool') return text.toLowerCase() === 'true';
+    const number = Number(text);
+    return type === 'float' || Number.isSafeInteger(number) ? number : BigInt(text);
+  };
   const alphabet = ['0', '7', '9', '-', '+', '.', 'e', 'E', 't', 'r', 'u', 'f', 'a', 'l', 's', 'T', 'R', 'U', 'x', ' ', '\u0665', '\u017F', '_', ','];
   const samples = ['', '-', '.', '1', '-1', '1.', '.5', '-.5', '1e5', '1E+5', '1e-5', 'e5', '1e', 'true', 'FALSE', 'True', '+1', '0x10', ' 1', '1 ', '9007199254740993'];
   const rnd = random(7);
@@ -230,7 +236,7 @@ test('with the columns given, a number or a bool is read from the texts that are
     for (const column of ['int', 'float', 'bool']) {
       // An int is a float too, as a column of ints and floats is one of floats.
       if (type === column || (column === 'float' && type === 'int')) {
-        assert.deepEqual(textAs({ name: 'v', type: column }, text, 0, place), textToValue(column, text), `${column} ${JSON.stringify(text)}`);
+        assert.deepEqual(textAs({ name: 'v', type: column }, text, 0, place), plain(column, text), `${column} ${JSON.stringify(text)}`);
         taken++;
       } else if (!(column === 'float' && ['NaN', 'Infinity', '-Infinity'].includes(text))) {
         assert.throws(() => textAs({ name: 'v', type: column }, text, 0, place), /^JazminValidationError: line 0, v: not /, `${column} ${JSON.stringify(text)}`);

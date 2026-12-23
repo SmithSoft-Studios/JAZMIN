@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import { latin1Slice, utf8Slice } from '../binary.js';
 import { JazminValidationError } from '../errors.js';
-import { inferTextColumns, toObjects, valueToText } from './text.js';
+import { setField } from '../schema.js';
+import { inferTextColumns, textAs, valueToText } from './text.js';
 
 // Canonical XML shape:
 //   <jazmin><row><name>Ann</name><age>31</age></row>...</jazmin>
@@ -54,6 +55,7 @@ const SINGLE_QUOTE = 39;
 // Markup that carries no data: [what opens it, what closes it]. A DOCTYPE ends at the first '>'.
 const MARKUP = [['<!--', '-->'], ['<?', '?>'], ['<!DOCTYPE', '>'], ['<![CDATA[', ']]>']].map(([open, close]) => [Buffer.from(open), Buffer.from(close)]);
 const CDATA = MARKUP[3][0];
+const BYTE_ORDER_MARK = Buffer.from([0xef, 0xbb, 0xbf]);
 
 /** Whether `bytes` at `at` starts with `prefix`: 1 it does, 0 it does not, -1 they end before that is known. */
 function startsWith(bytes, at, prefix) {
@@ -89,7 +91,10 @@ export class XmlRowParser {
   #index = new Map();
   #pending = null; // the bytes of an unfinished token (a copy: the caller may reuse its block)
   #depth = 0;
+  #begun = false; // whether the first bytes were looked at for a byte order mark
+  #rooted = false; // whether the root element was come to
   #record = null;
+  #rows = 0; // the rows read so far
   #fieldName = null;
   #fieldText = '';
 
@@ -99,6 +104,16 @@ export class XmlRowParser {
     this.#pending = null;
     const rows = [];
     let at = 0;
+    if (!this.#begun) {
+      // A byte order mark before everything else is passed over; anywhere else it is text.
+      const mark = startsWith(bytes, 0, BYTE_ORDER_MARK);
+      if (mark < 0 && !final) {
+        this.#pending = Buffer.from(bytes);
+        return rows;
+      }
+      this.#begun = true;
+      if (mark === 1) at = BYTE_ORDER_MARK.length;
+    }
     while (at < bytes.length) {
       const next = this.#token(bytes, at, final, rows);
       if (next < 0) {
@@ -183,12 +198,18 @@ export class XmlRowParser {
 
   #text(text, cdata) {
     if (this.#depth === 3) this.#fieldText += cdata ? text : unescape(text);
-    else if (!cdata && text.trim() !== '') throw new JazminValidationError('Unexpected text in XML');
+    // Outside a field there is only white space, which is not given here; CDATA is text whatever is in it.
+    else throw new JazminValidationError('Unexpected text in XML');
   }
 
   #element([, closing, tag, attrs, selfClosing], rows) {
     if (!closing) {
       this.#depth++;
+      if (this.#depth === 1) {
+        // A document has one root: the rows of a second one are not this table's.
+        if (this.#rooted) throw new JazminValidationError('XML is not well-formed (more than one root element)');
+        this.#rooted = true;
+      }
       if (this.#depth === 2) this.#record = new Map();
       if (this.#depth === 3) {
         const m = tag === 'field' ? NAME_ATTR.exec(attrs) : null;
@@ -203,12 +224,31 @@ export class XmlRowParser {
         this.#index.set(this.#fieldName, this.names.length);
         this.names.push(this.#fieldName);
       }
-      this.#record.set(this.#index.get(this.#fieldName), this.#fieldText);
+      const at = this.#index.get(this.#fieldName);
+      // A column has one value in a row: of two elements, neither is the one to drop without a word (spec 10.3).
+      if (this.#record.has(at)) throw new JazminValidationError(`XML row ${this.#rows + 1} has more than one element for column '${this.#fieldName}'`);
+      this.#record.set(at, this.#fieldText);
     } else if (this.#depth === 2) {
       rows.push(this.#record);
+      this.#rows++;
     }
     this.#depth--;
   }
+}
+
+const xmlPlace = (n, name) => `XML row ${n + 1}, column '${name}'`;
+
+/**
+ * An element's text as a value of its column (spec 10.3): the forms CSV reads a value of the type from (10.2), and no
+ * others. `n` is the row, from 0. An empty element is the text of no characters, so it is no number.
+ */
+export const xmlValue = (column, text, n) => textAs(column, text, n, xmlPlace, 'XML');
+
+/** A positional record of the row `n` (from 0) as an object of `columns`. */
+export function xmlObject(columns, record, n) {
+  const out = {};
+  for (let i = 0; i < columns.length; i++) setField(out, columns[i].name, xmlValue(columns[i], record[i] ?? null, n));
+  return out;
 }
 
 /** A row (column position -> text) as a positional record over the first `width` columns. */
@@ -245,5 +285,5 @@ export function parseXml(text, { inferTypes = true } = {}) {
   const rows = parser.push(Buffer.from(text, 'utf8'), true);
   const positional = rows.map((row) => xmlRecord(row, parser.names.length));
   const columns = inferTextColumns(parser.names, positional, inferTypes);
-  return { columns, rows: toObjects(columns, positional) };
+  return { columns, rows: positional.map((record, n) => xmlObject(columns, record, n)) };
 }
