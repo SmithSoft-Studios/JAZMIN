@@ -674,7 +674,34 @@ internal sealed class Utf8StringWriter() : StringWriter(CultureInfo.InvariantCul
 /// </summary>
 public static class XmlFormat
 {
-    private static readonly Regex XmlName = new(@"^[A-Za-z_][A-Za-z0-9_.-]*$", RegexOptions.Compiled);
+    // \z and not $: in a .NET pattern $ also matches before a line feed that ends the text, and "a\n" is no name.
+    private static readonly Regex XmlName = new(@"^[A-Za-z_][A-Za-z0-9_.-]*\z", RegexOptions.Compiled);
+
+    /// <summary>Whether a column of this name is written as an element of its name; otherwise as a <c>field</c> with it.</summary>
+    internal static bool IsElementName(string name) => XmlName.IsMatch(name) && !name.StartsWith("xml", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Text as XML 1.0 can hold it (spec 10.3). A character it cannot hold (a control character other than tab,
+    /// line feed and carriage return, U+FFFE, U+FFFF, half a surrogate pair) is in the caller's data, so it is
+    /// reported as such, before the XML writer refuses it with an error of its own.
+    /// </summary>
+    internal static string Checked(string text)
+    {
+        var at = text.AsSpan().IndexOfAnyExceptInRange('\u0020', '\uD7FF');
+        if (at < 0) return text; // most text
+        for (var i = at; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c is (>= '\u0020' and <= '\uD7FF') or '\t' or '\n' or '\r' or (>= '\uE000' and <= '\uFFFD')) continue;
+            if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+            {
+                i++; // a whole pair is a character
+                continue;
+            }
+            throw new JazminValidationException("Value contains characters that XML 1.0 cannot represent");
+        }
+        return text;
+    }
 
     /// <summary>
     /// How XML is written (spec 10.3). A carriage return in a value is written as a character reference
@@ -689,24 +716,34 @@ public static class XmlFormat
     public static void Write(TextWriter output, IReadOnlyList<JazminColumn> columns, IEnumerable<IReadOnlyDictionary<string, object?>> rows)
     {
         using var w = XmlWriter.Create(output, WriterSettings);
+        // How each column is written is worked out once, and not for every value: 1 an element of its name, 2 a field
+        // with its name, and 0 a field whose name was not looked at yet (it is when the column's first value is written).
+        var how = new byte[columns.Count];
+        for (var i = 0; i < how.Length; i++) how[i] = IsElementName(columns[i].Name) ? (byte)1 : (byte)0;
         w.WriteStartDocument();
         w.WriteStartElement("jazmin");
         foreach (var row in rows)
         {
             w.WriteStartElement("row");
-            foreach (var c in columns)
+            for (var i = 0; i < how.Length; i++)
             {
+                var c = columns[i];
                 if (!row.TryGetValue(c.Name, out var value) || value is null) continue;
-                if (XmlName.IsMatch(c.Name) && !c.Name.StartsWith("xml", StringComparison.OrdinalIgnoreCase))
+                if (how[i] == 1)
                 {
                     w.WriteStartElement(c.Name);
                 }
                 else
                 {
+                    if (how[i] == 0)
+                    {
+                        Checked(c.Name);
+                        how[i] = 2;
+                    }
                     w.WriteStartElement("field");
                     w.WriteAttributeString("name", c.Name);
                 }
-                w.WriteString(TextValues.ToText(c.Type, Nested.ForOutput(c, value)!));
+                w.WriteString(Checked(TextValues.ToText(c.Type, Nested.ForOutput(c, value)!)));
                 w.WriteEndElement();
             }
             w.WriteEndElement();

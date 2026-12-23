@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 using Xunit;
 
 namespace Jazmin.Tests;
@@ -280,6 +281,16 @@ public class FilesTests
         Assert.Equal(new JazminFileActions { Pdf = false, Print = true }, Stored(new JazminFileActions { Pdf = false, Print = true }));
         Assert.Contains("actions.pdf.format: 'B5' is not one of", Assert.Throws<JazminValidationException>(() => With(new JazminFileActions { PdfSettings = new JazminPdfSettings { Format = "B5" } })).Message);
         Assert.Contains("a length such as 12mm", Assert.Throws<JazminValidationException>(() => With(new JazminFileActions { PdfSettings = new JazminPdfSettings { Margin = new JazminPdfMargin { Left = "12" } } })).Message);
+        // A length is digits of ASCII and a unit, and no more (TASKS H-90): in a .NET pattern $ also matches before a
+        // line feed that ends the text, and \d the digits of every script. The JavaScript library refuses these.
+        foreach (var length in new[] { "12mm\n", "0\n", "\u0661\u0662mm", "1.\u0665cm", "\uFF11px" })
+        {
+            Assert.Contains("a length such as 12mm", Assert.Throws<JazminValidationException>(() => With(new JazminFileActions { PdfSettings = new JazminPdfSettings { Margin = new JazminPdfMargin { Left = length } } })).Message);
+            var read = new JsonObject { ["margin"] = new JsonObject { ["top"] = length } };
+            Assert.Null(EmbeddedFiles.PdfFrom(read, strict: true));
+        }
+        foreach (var length in new[] { "12mm", "0", "0.5in", "20px", "1cm" })
+            Assert.Equal(length, EmbeddedFiles.PdfFrom(new JsonObject { ["margin"] = new JsonObject { ["top"] = length } }, strict: true)!.Margin!.Top);
         Assert.Contains("Pdf is false but PdfSettings", Assert.Throws<JazminValidationException>(() => With(new JazminFileActions { Pdf = false, PdfSettings = new JazminPdfSettings() })).Message);
         Assert.Contains("package.pdf.scale", Assert.Throws<JazminValidationException>(() => Write(new JazminWriteOptions
         {

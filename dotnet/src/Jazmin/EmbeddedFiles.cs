@@ -509,7 +509,9 @@ internal static class EmbeddedFiles
     };
 
     private static readonly string[] PdfFormats = ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "Letter", "Legal", "Tabloid", "Ledger"];
-    private static readonly Regex CssLength = new(@"^(?:0|\d+(?:\.\d+)?(?:px|in|cm|mm))$", RegexOptions.CultureInvariant);
+    // Digits of ASCII, and \z: in a .NET pattern \d is a digit of any script, and $ also matches before a line feed
+    // that ends the text. Neither is a length, and the JavaScript library takes neither.
+    private static readonly Regex CssLength = new(@"^(?:0|[0-9]+(?:\.[0-9]+)?(?:px|in|cm|mm))\z", RegexOptions.CultureInvariant);
     private static readonly string[] Sides = ["top", "right", "bottom", "left"];
 
     /// <summary>Checks page settings and returns their JSON (spec 6.8); <paramref name="where"/> names them in errors.</summary>

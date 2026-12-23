@@ -7,6 +7,27 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **.NET, XML out: a table that XML cannot hold is refused in the library's words** (TASKS H-87 point 5, H-90).
+  - **A value or a column name with a character XML 1.0 has not** (a control character other than tab and the
+    line ends, U+FFFE, U+FFFF) ended `JazminConvert.ToXml` and `XmlFormat.Write` in the platform's
+    `ArgumentException`. Now it is a `JazminValidationException`, `Value contains characters that XML 1.0
+    cannot represent`: the error the JavaScript library gives, and this library for an export shape. Half a
+    surrogate pair in rows given to `XmlFormat.Write` is refused the same
+    way (a file holds none).
+  - **A column whose name ends with a line feed** (`"a\n"`) ended `ToXml` in an `ArgumentException` too
+    (`Invalid name character`): the pattern that says what an XML name is ended with `$`, which in .NET also
+    matches before a line feed at the end of the text. Now such a column is written as `<field
+    name="a&#xA;">`, as the JavaScript library writes it, and read back with its name. For an export shape the
+    same holds, and a root or a `$xmlItem` of such a name is refused (`is not a valid XML element name`).
+  - **A margin of a PDF setting that is no length** was taken when it ended with a line feed (`"12mm\n"`) or
+    had digits that are not ASCII (`"١٢mm"`), when a file was written and when one was read. Now it is refused
+    (`must be a length such as 12mm, 1cm, 0.5in or 20px`), as the JavaScript library refuses it.
+  - `ToXml` works out once for a column whether it is written as an element or as a `field`, and no longer for
+    every value. 300,000 rows of seven columns, median of 9 runs in Docker, before and after by turns: 744 → 788
+    ms, and with CR LF in every row 832 → 738 ms; single runs lay between 685 and 976 ms, so the runs show no
+    difference either way. Most memory 368 → 364 MB.
+  - **Compatibility:** no change to any file that is written, and none to XML that is written. Code that
+    catches `ArgumentException` from `ToXml` for such a table must catch `JazminValidationException`.
 - **XML in: a long value, or a tag that never ends, no longer takes four times the time for twice the bytes**
   (TASKS H-91; JavaScript). The reader looked at a token that was not at its end again at every block it was
   given, from the token's first byte, and copied its bytes each time. So one value of 64 MB in a file took 2
