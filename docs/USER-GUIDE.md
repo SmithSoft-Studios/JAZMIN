@@ -1942,6 +1942,26 @@ Conversion rules worth knowing:
     name, an XML declaration that is not first or not of version 1.0, a
     document with no root element. In .NET the `XmlException` is its
     `InnerException`.
+  - **A name has only the letters A to Z and a to z, digits, `_`, `.`
+    and `-`, and no namespace prefix.** A document with another name is
+    refused, whether it is the name of an element, of an attribute or of a
+    processing instruction: `XML name 'p:a' is not read: a name has the
+    letters A-Z and a-z, digits, '_', '.' and '-', and no prefix (a column
+    of another name is <field name="...">)`. So:
+    - `<p:amount>` is refused. Take the prefix off, or write the column
+      as `<field name="p:amount">`.
+    - `<naïve>` is refused. Write `<field name="naïve">`, which is
+      what `toXML` writes for such a column.
+    - An attribute with a prefix is refused (`xsi:nil="true"`,
+      `xsi:type`). For a null, leave the element out.
+    - Namespace declarations are passed over (`xmlns="..."`,
+      `xmlns:xsi="..."`), so the XML of .NET's `XmlSerializer` and of
+      `DataTable.WriteXml` is read as before; and so are `xml:lang` and
+      `xml:space`.
+
+    In .NET a prefix that was never declared, and a name with a character
+    that XML has in no name, are refused in the words of the platform's
+    parser.
   - **A document with a `<!DOCTYPE` is refused:** `XML with a document
     type declaration (DOCTYPE) is not read` (in .NET, the words of the
     platform's parser). No DTD is ever read, and a document that has one can
@@ -1963,7 +1983,11 @@ Conversion rules worth knowing:
   attribute twice as its first, and `&constructor;` as the text of a
   JavaScript function; `&#x110000;` ended in a `RangeError`; and it passed
   over a `<!DOCTYPE`. The .NET library read an XML declaration of version
-  `1.00`, or with an encoding that is no name.
+  `1.00`, or with an encoding that is no name. **An element with a prefix
+  was one column in JavaScript and another in .NET:** `<p:a>` was the
+  column `p:a` in JavaScript and `a` in .NET. The .NET library read a
+  name with a letter outside ASCII, which the JavaScript library refused;
+  and both read `<a xsi:nil="true"/>` as the empty text.
 
 ### 11.1 Large CSV and XML files
 

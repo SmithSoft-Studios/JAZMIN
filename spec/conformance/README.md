@@ -115,7 +115,12 @@ inference, or with the columns given; an entry gives the columns, the number of 
 spec's (a row with two elements for one column, a value that is not of its column's type, text outside the values):
 every library gives it word for word. `refused` marks text that is not well-formed XML 1.0, or that has a document
 type declaration, which every library refuses in the words of its own parser; beside them are texts that look like
-one of those faults and are read (`]]>` in an attribute's value, a comment with one hyphen). The values are those of the CSV vectors: for each type, one entry with every
+one of those faults and are read (`]]>` in an attribute's value, a comment with one hyphen). The entries named
+`names: ...` are for the names that are read (ASCII letters, digits, `_`, `.`, `-`, and no prefix): a name
+with a prefix or with a character outside ASCII is an `error` in the same words in every library, when it is the
+name of an element, an attribute or a processing instruction; where the name is one XML does not have, where its
+prefix was never declared, and where a namespace declaration or `xml:space` is not what XML says, the text is
+`refused`; and namespace declarations and `xml:lang` are passed over. The values are those of the CSV vectors: for each type, one entry with every
 form it is read from and one for each text that is refused. `writes`: tables of string columns (`columns`, their
 names) with their rows (`rows`: a text for each column, `null` for none), and `xml`, the XML written for the
 table in the form of "The XML of a shape" below. That form takes the text as an XML reader gives it, so these

@@ -34,6 +34,7 @@ const READS = [
   ['the name of a field is read with its entities', one('<field name="a&amp;b &#65;&#x42;">1</field>')],
   ['a field with no name is the column field', one('<field>Bob</field>')],
   ['another attribute of a field, and attributes of the root and the rows, are not looked at', '<jazmin version="1"><row n="1"><a type="int">x</a><field kind="k" name="b">y</field></row></jazmin>'],
+  ['a name on an element that is not a field is not its column', one('<a name="x">1</a><item name="y">2</item><Field name="z">3</Field><fields name="w">4</fields>')],
   ['a byte order mark is passed over', `\uFEFF${one('<id>1</id><name>Zo\u00eb</name>')}`],
   ['the root and the rows may have any name', '<data><item><id>1</id></item><line><id>2</id></line></data>'],
   ['names are compared exactly: these are two columns', one('<a>1</a><A>2</A>')],
@@ -279,6 +280,140 @@ for (const [type, texts] of Object.entries(REFUSED)) {
   for (const text of texts) READS.push([`columns given: ${type}: ${shown(text)} is refused`, rows([TAKEN[type][0], text]), { columns: column(type) }]);
 }
 
+// Names (spec 10.3). A name that is read has the letters A to Z and a to z, the digits, _ . and -, and no prefix: a
+// document with a name of an element, an attribute or a processing instruction that is otherwise is refused, and never
+// read as if the name were another (up to 1.8.10 the JavaScript library made <p:a> the column p:a and the .NET library
+// the column a, and only the .NET library read a name with a letter outside ASCII: TASKS H-87). A namespace
+// declaration (xmlns, xmlns:p) and an attribute of XML's own (xml:lang) are passed over, when they are what XML says
+// they are. Where the name is one that XML has, both libraries refuse it in the same words; where it is not (or its
+// prefix was not declared), each in the words of its parser.
+const P = ' xmlns:p="urn:x"';
+const XSI = ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"';
+const XML_NAME = 'http://www.w3.org/XML/1998/namespace';
+const XMLNS_NAME = 'http://www.w3.org/2000/xmlns/';
+const root = (attributes, fields = '<a>1</a>') => `<jazmin${attributes}><row>${fields}</row></jazmin>`;
+READS.push(
+  ['names: every ASCII character a name has, in elements', '<_r.o-o_t><Row-1><a.b-c_d9>1</a.b-c_d9><_>2</_><A>3</A></Row-1></_r.o-o_t>'],
+  ['names: every ASCII character a name has, in attributes and processing instructions', `<?_a.b-c9 x?>${one('<a _b.c-d9="1" E="2">1</a><?B?>')}`],
+  ['names: an element whose name begins with xml, and one named xmlns', one('<xmlThing>1</xmlThing><XML>2</XML><xml>3</xml><xmlns>4</xmlns>')],
+  ['names: a processing instruction whose name begins with xml', one('<a>1</a><?xml-stylesheet href="x"?><?XmLx?>')],
+  // An element with a prefix.
+  ['names: an element with a prefix that is declared on the root', root(P, '<p:a>1</p:a>')],
+  ['names: an element with a prefix that is declared on itself', one('<p:a xmlns:p="urn:x">1</p:a>')],
+  ['names: an empty element with a prefix', root(P, '<p:a/>')],
+  ['names: a row with a prefix', `<jazmin${P}><p:row><a>1</a></p:row></jazmin>`],
+  ['names: the root with a prefix', '<p:jazmin xmlns:p="urn:x"><row><a>1</a></row></p:jazmin>'],
+  ['names: two prefixes and one local name are not one column twice, nor two columns', root(`${P} xmlns:q="urn:y"`, '<p:a>1</p:a><q:a>2</q:a>')],
+  ['names: a prefix and none and one local name', root(P, '<a>2</a><p:a>1</p:a>')],
+  ['names: a field with a prefix', root(P, '<p:field name="x">1</p:field>')],
+  ['names: an element with the prefix xml', one('<xml:a>1</xml:a>')],
+  ['names: an element with the prefix xmlns', one('<xmlns:a>1</xmlns:a>')],
+  ['names: an element with a prefix in a later row, after a field of the name', `<jazmin${P}><row><field name="p:a">1</field></row><row><p:a>2</p:a></row></jazmin>`],
+  ['names: an element with a prefix that is not declared', one('<p:a>1</p:a>'), NOT_XML],
+  ['names: the root with a prefix that is not declared', '<p:jazmin><row><a>1</a></row></p:jazmin>', NOT_XML],
+  ['names: an end tag with a prefix its start tag has not', root(P, '<a>1</p:a>'), NOT_XML],
+  ['names: an element with two colons', root(' xmlns:a="urn:x"', '<a:b:c>1</a:b:c>'), NOT_XML],
+  ['names: an element with a colon first', one('<:a>1</:a>'), NOT_XML],
+  ['names: an element with a colon last', root(' xmlns:a="urn:x"', '<a:>1</a:>'), NOT_XML],
+  ['names: an element that is a colon', one('<:>1</:>'), NOT_XML],
+  // The default namespace gives no element a prefix: the columns are the elements' names.
+  ['names: the default namespace on the root', root(' xmlns="urn:x"')],
+  ['names: the default namespace on a row and on a value, and taken away', '<jazmin xmlns="urn:w"><row xmlns="urn:x"><a xmlns="urn:y">1</a><b xmlns="">2</b></row></jazmin>'],
+  // A column with a name that is not read is a field with the name.
+  ['names: a field named with a prefix, and with letters outside ASCII', one('<field name="p:a">1</field><field name="na\u00efve">2</field><field name="\u65e5\u672c">3</field><field name="a\u00a0b">4</field>')],
+  ['names: an element outside ASCII in a later row, after a field of the name', doc('<row><field name="na\u00efve">1</field></row><row><na\u00efve>2</na\u00efve></row>')],
+);
+// A name with a character outside ASCII: of an element (a value, an empty one, a row, the root), of an attribute, of a
+// processing instruction, and as the prefix a namespace declaration declares.
+for (const [what, name, isName] of [['a letter outside ASCII', 'na\u00efve', true], ['only letters outside ASCII', '\u65e5\u672c', true], ['one letter outside ASCII', '\u00e9', true],
+  ['a middle dot', 'a\u00b7b', true], ['a combining mark', 'a\u0301', true], ['a digit outside ASCII', 'a\u0663', true],
+  ['a character that is in no name', 'a\u00d7b', false], ['a letter outside the first plane', '\u{1d49c}', false], ['a no-break space', 'a\u00a0b', false]]) {
+  const how = isName ? undefined : NOT_XML; // what XML 1.0 (fourth edition) has no name for, a parser refuses in its own words
+  READS.push(
+    [`names: an element with ${what}`, one(`<${name}>1</${name}>`), how],
+    [`names: an empty element with ${what}`, one(`<a>1</a><${name}/>`), how],
+    [`names: a row with ${what}`, doc(`<${name}><a>1</a></${name}>`), how],
+    [`names: the root with ${what}`, `<${name}><row><a>1</a></row></${name}>`, how],
+    [`names: an attribute with ${what}`, one(`<a ${name}="1">1</a>`), how],
+    [`names: an attribute of the root with ${what}`, root(` ${name}="1"`), how],
+    [`names: a processing instruction with ${what}`, one(`<a>1</a><?${name} x?>`), how],
+    [`names: a namespace declaration whose prefix has ${what}`, root(` xmlns:${name}="urn:x"`), how],
+  );
+}
+READS.push(
+  // Namespace declarations are passed over; what Namespaces in XML says of them holds.
+  ['names: namespace declarations on the root', root(`${XSI} xmlns:xsd="http://www.w3.org/2001/XMLSchema"`)],
+  ['names: namespace declarations on a row, on a value and on a field, and one prefix again', `<jazmin${P}><row xmlns:p="urn:y"><a xmlns:q="urn:z">1</a><field xmlns:name="urn:x" name="b">2</field></row></jazmin>`],
+  ['names: a prefix that begins with xml, and one in other case', root(' xmlns:xmlfoo="urn:x" xmlns:XML="urn:y"')],
+  ['names: a prefix declared as a space', root(' xmlns:p=" " xmlns:q="&#32;"')],
+  ['names: the prefix xml declared as its own name', root(` xmlns:xml="${XML_NAME}"`)],
+  ['names: a name like the name of xml: a space more, other case, a line feed', root(` xmlns:p="${XML_NAME} " xmlns:q="${XML_NAME.toUpperCase()}" xmlns:r="${XML_NAME}\n"`)],
+  ['names: a prefix declared as no name', root(' xmlns:p=""'), NOT_XML],
+  ['names: the prefix xmlns declared', root(' xmlns:xmlns="urn:x"'), NOT_XML],
+  ['names: the prefix xmlns declared as its own name', root(` xmlns:xmlns="${XMLNS_NAME}"`), NOT_XML],
+  ['names: the prefix xml declared as another name', root(' xmlns:xml="urn:x"'), NOT_XML],
+  ['names: the prefix xml declared as no name', root(' xmlns:xml=""'), NOT_XML],
+  ['names: another prefix declared as the name of xml', root(` xmlns:p="${XML_NAME}"`), NOT_XML],
+  ['names: the default namespace declared as the name of xml', root(` xmlns="${XML_NAME}"`), NOT_XML],
+  ['names: another prefix declared as the name of xmlns', root(` xmlns:p="${XMLNS_NAME}"`), NOT_XML],
+  ['names: the default namespace declared as the name of xmlns', root(` xmlns="${XMLNS_NAME}"`), NOT_XML],
+  ['names: the name of xmlns written with a character reference', root(' xmlns:p="&#104;ttp://www.w3.org/2000/xmlns/"'), NOT_XML],
+  ['names: the name of xml on a value', one(`<a xmlns:p='${XML_NAME}'>1</a>`), NOT_XML],
+  ['names: one prefix declared twice in a tag', root(' xmlns:p="urn:x" xmlns:p="urn:y"'), NOT_XML],
+  ['names: the default namespace declared twice in a tag', root(' xmlns="urn:x" xmlns="urn:y"'), NOT_XML],
+  ['names: a declaration with two colons', root(' xmlns:a:b="urn:x"'), NOT_XML],
+  ['names: a declaration with no prefix after its colon', root(' xmlns:="urn:x"'), NOT_XML],
+  ['names: XMLNS in capitals declares nothing', root(' XMLNS:p="urn:x"'), NOT_XML],
+  // An attribute with a prefix says something of its element that is not read here (xsi:nil: this is a null).
+  ['names: xsi:nil on an empty element is not read as the empty text', root(XSI, '<a xsi:nil="true"/>')],
+  ['names: xsi:type', root(XSI, '<a xsi:type="xsd:int">1</a>')],
+  ['names: an attribute with a prefix that is declared on its element', one('<a p:x="1" xmlns:p="urn:x">1</a>')],
+  ['names: an attribute with a prefix on a row', `<jazmin${P}><row p:n="1"><a>1</a></row></jazmin>`],
+  ['names: an attribute with a prefix on the root', root(`${P} p:n="1"`)],
+  ['names: a name with a prefix on a field is not its name', root(P, '<field p:name="x">1</field>')],
+  ['names: a name with a prefix and a name on a field', root(P, '<field p:name="x" name="y">1</field>')],
+  ['names: xsi:nil with no declaration', one('<a xsi:nil="true"/>'), NOT_XML],
+  ['names: two prefixes of one namespace on one attribute name', root(`${P} xmlns:q="urn:x"`, '<a p:x="1" q:x="2">1</a>'), NOT_XML],
+  ['names: an attribute with two colons', root(' xmlns:a="urn:x"', '<a a:b:c="1">1</a>'), NOT_XML],
+  ['names: an attribute with a colon first', one('<a :b="1">1</a>'), NOT_XML],
+  ['names: an attribute with a colon last', root(' xmlns:b="urn:x"', '<a b:="1">1</a>'), NOT_XML],
+  ['names: an attribute that is a colon', one('<a :="1">1</a>'), NOT_XML],
+  // The attributes of XML's own are passed over; xml:space says default or preserve.
+  ['names: xml:lang, xml:id, xml:base and another of the prefix xml', one('<a xml:lang="en" xml:id="x" xml:base="http://e/" xml:nonsense="1">1</a><b xml:lang="">2</b>')],
+  ['names: xml:space on an element changes none of its text', one('<a xml:space="preserve"> </a><b xml:space="default"> </b><field xml:space="preserve" name="c"> x </field>')],
+  ['names: xml:space on the root, and white space between the rows', '<jazmin xml:space="preserve">\n <row>\n  <a>1</a>\n </row>\n</jazmin>'],
+  ['names: xml:space with white space around, as written and by reference', one('<a xml:space=" preserve ">1</a><b xml:space="&#9;default&#10;&#13;">2</b><c xml:space="\tpreserve\r\n">3</c><d xml:space="&#x70;reserve">4</d>')],
+  ['names: xml:name on a field is not its name', one('<field xml:name="b">1</field>')],
+  ['names: xml:space of another value', one('<a xml:space="bogus">1</a>'), NOT_XML],
+  ['names: xml:space of another value on the root', root(' xml:space="keep"'), NOT_XML],
+  ['names: xml:space of no characters', one('<a xml:space="">1</a>'), NOT_XML],
+  ['names: xml:space in capitals', one('<a xml:space="PRESERVE">1</a>'), NOT_XML],
+  ['names: xml:space with a no-break space', one('<a xml:space="\u00a0preserve">1</a>'), NOT_XML],
+  ['names: xml:space that says both', one('<a xml:space="default preserve">1</a>'), NOT_XML],
+  ['names: xml:lang twice', one('<a xml:lang="en" xml:lang="fr">1</a>'), NOT_XML],
+  ['names: XML in capitals is a prefix like any other', one('<a XML:lang="en">1</a>'), NOT_XML],
+  // A processing instruction's name.
+  ['names: processing instructions everywhere', `<?a x?>${doc('<?b?><row><?c?><a>1<?d?>2</a><?e?></row><?f?>')}<?g?>`],
+  ['names: a processing instruction outside ASCII before the root', `<?na\u00efve x?>${one('<a>1</a>')}`],
+  ['names: a processing instruction outside ASCII after the declaration', `<?xml version="1.0"?><?na\u00efve?>${one('<a>1</a>')}`],
+  ['names: a processing instruction outside ASCII after the root', `${one('<a>1</a>')}<?na\u00efve x?>`],
+  ['names: a processing instruction outside ASCII after the root and a line end', `${one('<a>1</a>')}\n<!-- c -->\n<?na\u00efve x?>\n`],
+  ['names: a processing instruction outside ASCII after a root with no rows', '<jazmin/><?na\u00efve x?>'],
+  ['names: a processing instruction outside ASCII in a value', one('<a>1<?na\u00efve x?>2</a>')],
+  ['names: a processing instruction outside ASCII between rows', doc('<row><a>1</a></row><?na\u00efve?><row><a>2</a></row>')],
+  ['names: a processing instruction outside ASCII before the first row and after the last', doc('<?na\u00efve?><row><a>1</a></row>')],
+  ['names: a processing instruction outside ASCII after the last element of a row', doc('<row><a>1</a><?na\u00efve?></row>')],
+  ['names: a processing instruction with a colon', one('<a>1</a><?a:b x?>'), NOT_XML],
+  ['names: a processing instruction with a colon before the root', `<?a:b x?>${one('<a>1</a>')}`, NOT_XML],
+  ['names: a processing instruction with a colon after the root', `${one('<a>1</a>')}<?a:b x?>`, NOT_XML],
+  ['names: a processing instruction with a colon in a value', one('<a>1<?a:b x?>2</a>'), NOT_XML],
+  ['names: a processing instruction named xml with a prefix', one('<a>1</a><?p:xml?>'), NOT_XML],
+  // With the columns given, the names are checked as without.
+  ['columns given: an element with a prefix', root(P, '<id>1</id><p:name>x</p:name>'), { columns: ID_NAME }],
+  ['columns given: an element with a letter outside ASCII', one('<id>1</id><n\u00e4me>x</n\u00e4me>'), { columns: ID_NAME }],
+  ['columns given: an attribute with a prefix', root(XSI, '<id>1</id><name xsi:nil="true"/>'), { columns: ID_NAME }],
+);
+
 // What is written: a table of string columns (the names) and its rows, a value for each column, null for none. The
 // XML an implementation writes for it is compared in the form the suite compares XML in (README, "The XML of a
 // shape"), which takes the text as an XML reader gives it: so a carriage return has to be written as a character
@@ -339,7 +474,7 @@ function read([name, xml, { wellFormed = true, ...options } = {}]) {
 }
 
 const vectors = {
-  about: 'XML (spec 10.3). reads: each entry is XML text (xml), read with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as); or error (the text is refused: the message, which every library gives word for word); or refused (the text is not well-formed XML: every library refuses it, each in the words of its own parser). '
+  about: 'XML (spec 10.3). reads: each entry is XML text (xml), read with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as); or error (the text is refused: the message, which every library gives word for word); or refused (the text is not well-formed XML, or it has a document type declaration, or a name that is not read which a parser that knows namespaces refuses first: every library refuses it, each in the words of its own parser). '
     + 'writes: each entry is a table of string columns (columns: their names) and its rows (rows: a text for each column, null for none), and xml is the XML written for it, in the form the suite compares XML in (README, "The XML of a shape"). '
     + 'Read again, the XML an implementation wrote gives the same rows.',
   reads: READS.map(read),
