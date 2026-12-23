@@ -193,6 +193,8 @@ export class XmlRowParser {
   names = [];
   #index = new Map();
   #pending = null; // the bytes of an unfinished token (a copy: the caller may reuse its block)
+  #held = null; // the blocks that came after them and were not looked at yet (copies too)
+  #heldLength = 0;
   #depth = 0;
   #open = [null, null, null, null]; // the name of the element that is open at each depth (1 the root, 2 a row, 3 a value)
   #first = true; // whether nothing was read yet: only there may the XML declaration stand
@@ -206,8 +208,21 @@ export class XmlRowParser {
 
   /** The rows `block` completes; `final` marks the end of the input. */
   push(block, final = false) {
-    const bytes = this.#pending ? Buffer.concat([this.#pending, block]) : block;
-    this.#pending = null;
+    let bytes = block;
+    if (this.#pending) {
+      // A token is read from its first byte. One that is longer than a block (a long value, or a tag or a comment
+      // that never ends) is looked at again only when as many bytes more have come as it had: at every block, its
+      // bytes would be copied and read again each time, which is four times the work for twice the bytes.
+      if (!final && this.#heldLength + block.length < this.#pending.length) {
+        (this.#held ??= []).push(Buffer.from(block));
+        this.#heldLength += block.length;
+        return [];
+      }
+      bytes = Buffer.concat(this.#held ? [this.#pending, ...this.#held, block] : [this.#pending, block]);
+      this.#pending = null;
+      this.#held = null;
+      this.#heldLength = 0;
+    }
     const rows = [];
     let at = 0;
     if (!this.#begun) {
@@ -224,7 +239,10 @@ export class XmlRowParser {
       const next = this.#token(bytes, at, final, rows);
       if (next < 0) {
         if (final) throw malformed();
-        this.#pending = Buffer.from(bytes.subarray(at));
+        // The token's bytes are kept. When they are most of what the parser joined itself, they are kept where they
+        // are; otherwise as a copy, for the caller may use its block again, and a few bytes must not hold many.
+        const rest = bytes.subarray(at);
+        this.#pending = bytes !== block && rest.length * 2 >= bytes.length ? rest : Buffer.from(rest);
         break;
       }
       this.#first = false;
