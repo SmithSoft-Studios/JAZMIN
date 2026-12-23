@@ -7,6 +7,21 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **.NET: the name of a column group has no line feed at its end** (TASKS H-90). The pattern that says what a
+  group name is ended with `$`, which in .NET also matches before a line feed that ends the text.
+  - **A column group named `"pii\n"` was taken** by the .NET library. The JavaScript library and the Rust core
+    (Python, C, Java) refuse it. Now .NET refuses it too: `Invalid column group name 'pii\n'`.
+  - **The group of a masked column whose name ends with a line feed** (`"account\n"`) was named
+    `mask.account\n` by .NET, where the others name it from a hash of the column's name
+    (`mask.b4c43717363e9ee6`). Now every library gives it the same name; a test in each holds it to the
+    same names.
+  - **Nothing was shown that should not be.** Run with both libraries: such a file from .NET is read the
+    same by .NET and by JavaScript, masked until its lock opens and whole after. But the JavaScript
+    library could not update it (`Invalid column group name 'mask.account\n'`).
+  - **Compatibility:** no change to how any file is read. A file that the .NET library wrote up to 1.8.10
+    with such a group (a column group, or a masked column, whose name ends with a line feed) is still read
+    by every library, but the .NET library no longer updates it, as the JavaScript library never did: read
+    it as the owner and write it again.
 - **.NET, XML out: a table that XML cannot hold is refused in the library's words** (TASKS H-87 point 5, H-90).
   - **A value or a column name with a character XML 1.0 has not** (a control character other than tab and the
     line ends, U+FFFE, U+FFFF) ended `JazminConvert.ToXml` and `XmlFormat.Write` in the platform's

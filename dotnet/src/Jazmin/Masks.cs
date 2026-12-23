@@ -137,7 +137,8 @@ internal static class Masks
     public const string Feature = "masked-columns";
 
     private const string Dots = "••••";
-    private static readonly Regex GroupNameRule = new("^[A-Za-z0-9_.-]{1,64}$", RegexOptions.CultureInvariant);
+    // \z and not $: in a .NET pattern $ also matches before a line feed that ends the text.
+    private static readonly Regex GroupNameRule = new(@"^[A-Za-z0-9_.-]{1,64}\z", RegexOptions.CultureInvariant);
 
     /// <summary>A masked column's group: "mask." and its name, or a name made from it when that isn't a valid group name.</summary>
     public static string GroupName(string column)

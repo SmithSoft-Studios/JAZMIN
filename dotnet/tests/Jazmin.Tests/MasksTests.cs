@@ -77,6 +77,55 @@ public class MasksTests
     }
 
     [Fact]
+    public void A_group_name_has_no_line_feed_at_its_end()
+    {
+        // In a .NET pattern $ also matches before a line feed that ends the text, so "mask.account\n" passed as the
+        // name of a group. The JavaScript library and the core make the name from a hash of the column's name then,
+        // and refuse such a name for a column group (TASKS H-90).
+        Assert.Equal("mask.b4c43717363e9ee6", Masks.GroupName("account\n"));
+        Assert.Equal("mask.c6ac47d6c54d865f", Masks.GroupName(new string('c', 58) + "\n"));
+        Assert.Equal("mask.b4c43717363e9ee6.open", Masks.OpenGroupName(Masks.GroupName("account\n")));
+        Assert.Equal("mask.589cc8587a9193c6.open", Masks.OpenGroupName("pii\n"));
+        // Names that are group names stay as they were.
+        Assert.Equal("mask.card", Masks.GroupName("card"));
+        Assert.Equal("mask.card.open", Masks.OpenGroupName("mask.card"));
+        Assert.Equal("mask." + new string('c', 59), Masks.GroupName(new string('c', 59)));
+        Assert.Equal("mask.b6d04f3a8ef970c9.open", Masks.OpenGroupName(Masks.GroupName(new string('c', 59))));
+
+        var owner = JazminKey.Generate();
+        JazminColumn[] columns = [new("id", JazminType.Int), new("note", JazminType.String)];
+        Dictionary<string, object?>[] rows = [new() { ["id"] = 1L, ["note"] = "n" }];
+        byte[] Grouped(string name) => Write(columns, rows, new JazminWriteOptions
+        {
+            Key = owner,
+            Access = new JazminAccessOptions { ColumnGroups = new() { [name] = ["note"] }, Grants = [new JazminGrant(owner.CreateAccessKey()) { AllRows = true, AllColumns = true }] },
+        });
+        foreach (var name in new[] { "pii\n", "\n", "pii\r\n", "a\nb", "pii\n\n" })
+            Assert.Equal($"Invalid column group name '{name}'", Assert.Throws<JazminValidationException>(() => Grouped(name)).Message);
+        Assert.NotEmpty(Grouped("pii"));
+        Assert.NotEmpty(Grouped("A-z_0.9"));
+
+        // A masked column whose name ends with a line feed is written, and read masked and unmasked as any other.
+        JazminColumn[] masked = [new("id", JazminType.Int), new("account\n", JazminType.String) { Mask = new JazminMask("pay") { Show = JazminMaskShow.LastOf(4) } }];
+        var key = owner.CreateAccessKey();
+        var file = Write(masked, [new Dictionary<string, object?> { ["id"] = 1L, ["account\n"] = "4821 0393 7712 4821" }], new JazminWriteOptions
+        {
+            Key = owner,
+            Access = new JazminAccessOptions { Grants = [new JazminGrant(key) { AllRows = true, AllColumns = true }] },
+            Locks = new Dictionary<string, JazminLockOptions?> { ["pay"] = new() { Password = "pw", Iterations = Iterations } },
+        });
+        using var locked = JazminReader.Open(file, new JazminReadOptions { AccessKey = key });
+        var mask = locked.Masked.Single();
+        Assert.Equal(("account\n", "mask.b4c43717363e9ee6", "account\n_shown"), (mask.Column, mask.Group, mask.Shown));
+        Assert.Equal("••••4821", locked.Rows().Single()[mask.Shown!]);
+        Assert.DoesNotContain(locked.Columns, c => c.Name == "account\n");
+        locked.Unlock("pay", password: "pw");
+        Assert.Equal("4821 0393 7712 4821", locked.Rows().Single()["account\n"]);
+        using var asOwner = JazminReader.Open(file, new JazminReadOptions { Key = owner });
+        Assert.Equal("4821 0393 7712 4821", asOwner.Rows().Single()["account\n"]);
+    }
+
+    [Fact]
     public void The_fast_shown_text_is_the_same_as_by_code_points_for_every_rule()
     {
         string[] pieces = ["4821", " ", "-", ".", "@", "é", "ß", "Ж", "٣", "½", "x", "Z", "0", "/", "••", "名"];
