@@ -94,6 +94,19 @@ jobs:
           npm ci
           node scripts/viewer-e2e.mjs --browser safari
 
+  # A line of a step that starts with "!" cannot fail the step: bash -e does not stop for a command whose result is
+  # turned round, unless it is the step's last line. Seven such lines were found on 2026-12-23, each a check that a
+  # thing is refused or is not there. Such a check is written as "if ...; then echo why; exit 1; fi", or as a count
+  # that is tested.
+  workflows:
+    name: Workflows (every check can fail)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: No line of a step starts with "!"
+        run: |
+          if grep -nE '^[[:space:]]+! ' .github/workflows/*.yml; then echo "These lines cannot fail their step. Write: if ...; then echo why; exit 1; fi"; exit 1; fi
+
   # What each benchmark query reads (GitHub issue #5): bytes and rows are deterministic, so a query that reads more
   # than 10% more bytes than js/bench/proposals-baseline.json, or returns other rows, fails the build. Times are
   # printed only.
@@ -227,7 +240,7 @@ jobs:
           access=$("$RUNNER_TEMP/share" "$RUNNER_TEMP/rows.arrows" "$RUNNER_TEMP/shared.jzm" country ZA | tee "$RUNNER_TEMP/shared.txt" | sed -n 's/^Access key: //p')
           JAZMIN_KEY="$access" "$RUNNER_TEMP/read" "$RUNNER_TEMP/shared.jzm" "$RUNNER_TEMP/shared.arrows"
           python -c "import pyarrow, sys; t = pyarrow.ipc.open_stream(sys.argv[1]).read_all(); assert t.num_rows == 80 and set(t['country'].to_pylist()) == {'ZA'}" "$RUNNER_TEMP/shared.arrows"
-          ! "$RUNNER_TEMP/read" "$RUNNER_TEMP/shared.jzm" "$RUNNER_TEMP/none.arrows"
+          if "$RUNNER_TEMP/read" "$RUNNER_TEMP/shared.jzm" "$RUNNER_TEMP/none.arrows"; then echo "a shared file opens with no key"; exit 1; fi
           # The example that gives a shared file new keys: the new access key reads the 80 rows, and the old one nothing.
           owner=$(sed -n 's/^Owner key:  //p' "$RUNNER_TEMP/shared.txt")
           new=$(JAZMIN_KEY="$owner" "$RUNNER_TEMP/rotate" "$RUNNER_TEMP/shared.jzm" | sed -n 's/^Access key 0: //p')
@@ -248,7 +261,7 @@ jobs:
           # The example that updates: half the rows deleted; then the file written again as it is.
           "$RUNNER_TEMP/update" "$RUNNER_TEMP/copy.jzm" '{"tables": {"": {"delete": {"id": {"gte": 250}}}}}' | grep -q '"rowCount":250,"inserted":0,"updated":0,"deleted":250'
           "$RUNNER_TEMP/update" "$RUNNER_TEMP/copy.jzm" | grep -q '"rowCount":250,"inserted":0,"updated":0,"deleted":0'
-          ! "$RUNNER_TEMP/update" "$RUNNER_TEMP/copy.jzm" '{"tables": 7}'
+          if "$RUNNER_TEMP/update" "$RUNNER_TEMP/copy.jzm" '{"tables": 7}'; then echo "an update whose options are wrong is not refused"; exit 1; fi
           # The example for change files: the document lets the score change, a change file is made and applied, and
           # applied again it is held, as the rows changed since.
           "$RUNNER_TEMP/update" "$RUNNER_TEMP/copy.jzm" '{"package": {"edit": {"key": ["id"], "columns": ["score"], "delete": true}}}'
@@ -256,7 +269,7 @@ jobs:
           "$RUNNER_TEMP/changes" apply "$RUNNER_TEMP/copy.jzm" "$RUNNER_TEMP/mine.jzc" '{"dryRun": true}' | grep -q '"updated":1,"added":0,"deleted":1,"conflicts":\[\],"refused":\[\]'
           "$RUNNER_TEMP/changes" apply "$RUNNER_TEMP/copy.jzm" "$RUNNER_TEMP/mine.jzc" | grep -q '"updated":1,"added":0,"deleted":1,"conflicts":\[\],"refused":\[\]'
           "$RUNNER_TEMP/changes" apply "$RUNNER_TEMP/copy.jzm" "$RUNNER_TEMP/mine.jzc" | grep -q '"updated":0,"added":0,"deleted":0,"conflicts":\[{"op":"update","key":{"id":1},"kind":"changed"'
-          ! "$RUNNER_TEMP/changes" make "$RUNNER_TEMP/copy.jzm" '{"update": [{"id": 1, "name": "x"}]}' "$RUNNER_TEMP/no.jzc"
+          if "$RUNNER_TEMP/changes" make "$RUNNER_TEMP/copy.jzm" '{"update": [{"id": 1, "name": "x"}]}' "$RUNNER_TEMP/no.jzc"; then echo "a change file sets a column the document does not let change"; exit 1; fi
           test ! -e "$RUNNER_TEMP/copy.jzm.lock"
           # The example for CSV: a file's rows as CSV text, a file made from that text, and its rows as CSV again. The
           # text has its 500 records and its header, and what a file made from CSV gives is the text it was made from.
@@ -267,7 +280,7 @@ jobs:
           "$RUNNER_TEMP/csv" from "$RUNNER_TEMP/again.csv" "$RUNNER_TEMP/from-csv.jzm" ";"
           "$RUNNER_TEMP/csv" to "$RUNNER_TEMP/from-csv.jzm" "$RUNNER_TEMP/third.csv" ";"
           cmp "$RUNNER_TEMP/again.csv" "$RUNNER_TEMP/third.csv"
-          ! "$RUNNER_TEMP/csv" from "$RUNNER_TEMP/rows.arrows" "$RUNNER_TEMP/not-csv.jzm"
+          if "$RUNNER_TEMP/csv" from "$RUNNER_TEMP/rows.arrows" "$RUNNER_TEMP/not-csv.jzm"; then echo "a file is made from data that is not CSV text"; exit 1; fi
           test ! -e "$RUNNER_TEMP/not-csv.jzm"
       - name: Nothing is read after it is freed, or left unfreed
         if: matrix.os == 'ubuntu-latest'
