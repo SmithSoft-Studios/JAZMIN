@@ -16,10 +16,13 @@ import za.co.smithsoft.jazmin.ExportOptions;
 import za.co.smithsoft.jazmin.Filter;
 import za.co.smithsoft.jazmin.Grant;
 import za.co.smithsoft.jazmin.Jazmin;
+import za.co.smithsoft.jazmin.JazminKeyException;
 import za.co.smithsoft.jazmin.JazminReader;
 import za.co.smithsoft.jazmin.JazminWriter;
 import za.co.smithsoft.jazmin.OpenOptions;
+import za.co.smithsoft.jazmin.OwnerKeyRotation;
 import za.co.smithsoft.jazmin.Query;
+import za.co.smithsoft.jazmin.RotatedAccessKey;
 import za.co.smithsoft.jazmin.RowStream;
 import za.co.smithsoft.jazmin.TableChange;
 import za.co.smithsoft.jazmin.UpdateOptions;
@@ -108,6 +111,20 @@ public final class Write {
             Written made = writer.csv(in).finish();
             System.out.println("8. CSV: a file of " + made.tables().get(0).rowCount() + " rows made from " + Files.size(csv) + " bytes of text; id is "
                     + csvColumns.get(0).type() + ", score " + csvColumns.get(3).type());
+        }
+        // 9. New keys, for when the owner key may be known to someone else: the file gets a new owner key, and every
+        //    grant a new access key. The answer is the only record of them, and says which key each takes the place of.
+        OwnerKeyRotation rotated = Jazmin.rotateOwnerKey(path, ownerKey);
+        RotatedAccessKey bobsNew = rotated.accessKeys().get(0);
+        boolean oldOpens = true;
+        try (JazminReader old = Jazmin.open(path, OpenOptions.key(ownerKey))) {
+            old.count();
+        } catch (JazminKeyException refused) {
+            oldOpens = false;
+        }
+        try (JazminReader bob = Jazmin.open(path, OpenOptions.key(bobsNew.key())); JazminReader owner = Jazmin.open(path, OpenOptions.key(rotated.ownerKey()))) {
+            System.out.println("9. New keys: " + bobsNew.label() + "'s new key reads " + bob.count() + " rows, the new owner key " + owner.count()
+                    + "; the old owner key opens the file: " + oldOpens);
         }
         Files.delete(csv);
         Files.delete(fromCsv);

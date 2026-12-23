@@ -15,6 +15,7 @@ mod create;
 mod describe;
 mod names;
 mod request;
+mod rotation;
 mod shared;
 mod updating;
 mod values;
@@ -809,6 +810,30 @@ pub unsafe extern "C" fn jazmin_secrets_set(
     }
 }
 
+/// A secret of the set, as text, by its name: for the secrets that a function put there
+/// (jazmin_rotate_owner_key). A name the set has not is refused, and the message does not repeat it.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_secrets_get(
+    secrets: *const jazmin_secrets,
+    name: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let secrets = secrets.as_ref().ok_or_else(|| invalid("secrets is NULL"))?;
+            // The name is not in the message: it may be a secret that was given in its place.
+            let value = secrets
+                .values
+                .get(text("name", name)?)
+                .ok_or_else(|| invalid("The secrets have no secret of that name"))?;
+            give(buffer(value.clone().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
 /// Frees a set of secrets. A writer that was made with it goes on working: it copied what it needs.
 #[no_mangle]
 pub unsafe extern "C" fn jazmin_secrets_free(secrets: *mut jazmin_secrets) {
@@ -1261,6 +1286,85 @@ pub unsafe extern "C" fn jazmin_apply_changes(
             )?;
             let done = changing::apply(text("path", path)?, bytes_of("change", change, len)?, &options)?;
             give(buffer(done.into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// Writes the file at path again under another key, or a password (spec 11.1): only the new one opens the result.
+/// key or password is what opens the file now. new_key ("jzk1-...", from jazmin_generate) or new_password is what
+/// will: one of the two, and the other NULL. options_json, or NULL: {"kdfIterations": the rounds that make a new
+/// password into its key (600,000 when not given; 1,000 to 10,000,000)}.
+///
+/// It is an update with no changes: nothing of the file's earlier versions is left under the old key, and the new
+/// version has an id and a salt of its own. Copies of the old version stay readable with the old key. A file with no
+/// key has none to change, and a file shared with access keys has an owner key: see jazmin_rotate_owner_key. One
+/// writer at a time, as for jazmin_update; if anything fails, the file is as it was.
+///
+/// Gives, as JSON text: {"bytes": the new file's size}.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_rotate_key(
+    path: *const c_char,
+    key: *const c_char,
+    password: *const c_char,
+    new_key: *const c_char,
+    new_password: *const c_char,
+    options_json: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let path = text("path", path)?;
+            let rounds = rotation::rounds(text_or_none("options_json", options_json)?)?;
+            let (key, password) = (text_or_none("key", key)?, text_or_none("password", password)?);
+            let (new_key, new_password) = (text_or_none("new_key", new_key)?, text_or_none("new_password", new_password)?);
+            let bytes = jazmin::rotate_key(path, key, password, new_key, new_password, rounds)?;
+            give(buffer(format!("{{\"bytes\":{bytes}}}").into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// Gives a file shared with access keys a new owner key, for when the old one may be known to someone else.
+/// owner_key is the owner key now. new_owner_key is the new one ("jzk1-...", from jazmin_generate), or NULL for one
+/// that is made here. Every access key is replaced too, since each says which owner it is of (spec 7.6.6): a grant
+/// keeps its partitions, column groups, file groups, label, the time it expires and its limit, under a new access key,
+/// and an online grant gets a new unlock token. A grant whose time has passed is left out. The old owner key, the old
+/// access keys and the old unlock tokens open nothing of the new version; copies of the old version stay readable
+/// with them. One writer at a time, as for jazmin_update; if anything fails, the file is as it was.
+///
+/// made is an empty set of secrets (jazmin_secrets_new): the new keys and tokens are put in it, and the answer has
+/// their names, never the secrets. Read each with jazmin_secrets_get, and hand each person their new key: the set is
+/// the only record of them. A set that holds anything is refused before the file is touched.
+///
+/// Gives, as JSON text: {"ownerKey": "ownerKey" (the new owner key's name in made), "accessKeys": [{"previous": the id
+/// of the key the grant had (16 hexadecimal digits, as jazmin_describe gives it under "access"), "keyId": the new
+/// key's id, "key": its name in made, "label", "mode" and "expires" (each as jazmin_describe gives a grant's),
+/// "unlockToken": for an online key, its new token's name in made}]}. The grants are in the file's order, and the
+/// names are "accessKey.0" and "unlockToken.0" for the first of the list, "accessKey.1" for the second, and so on. A
+/// member that has nothing to say is left out.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_rotate_owner_key(
+    path: *const c_char,
+    owner_key: *const c_char,
+    new_owner_key: *const c_char,
+    made: *mut jazmin_secrets,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let made = made.as_mut().ok_or_else(|| invalid("made is NULL"))?;
+            if !made.values.is_empty() {
+                return Err(invalid("made is not empty: give a new set of secrets (jazmin_secrets_new) for the new keys"));
+            }
+            let (path, owner) = (text("path", path)?, text("owner_key", owner_key)?);
+            let done = jazmin::rotate_owner_key(path, owner, text_or_none("new_owner_key", new_owner_key)?)?;
+            // The file is written: from here nothing fails before the new keys are in the set.
+            give(buffer(rotation::answer(done, &mut made.values).into_bytes()));
             Ok(())
         })
     }

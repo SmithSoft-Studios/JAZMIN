@@ -2,7 +2,7 @@
 //! library's names (`removeTables`), and a message that refuses one names it as the caller wrote it.
 
 /// The core's names that its messages use, each with the name the option has in the JSON this interface takes.
-const NAMES: [(&str, &str); 19] = [
+const NAMES: [(&str, &str); 21] = [
     ("add_files", "addFiles"),
     ("add_shapes", "addShapes"),
     ("add_tables", "addTables"),
@@ -19,6 +19,8 @@ const NAMES: [(&str, &str); 19] = [
     ("remove_shapes", "removeShapes"),
     ("remove_tables", "removeTables"),
     ("rename_tables", "renameTables"),
+    ("rotate_key", "jazmin_rotate_key"),
+    ("rotate_owner_key", "jazmin_rotate_owner_key"),
     ("set_where", "where"),
     ("sorted_by", "sortedBy"),
     ("unlock_token", "unlockToken"),

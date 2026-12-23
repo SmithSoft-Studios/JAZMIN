@@ -136,6 +136,7 @@ try (JazminWriter writer = Jazmin.update(path, changes)) {
 | `JazminWriter.rows`, `upsert`, `file(FileSpec, bytes or path)`, `finish()` | Rows for a table, stored files, and the work itself; `finish()` gives `Written`: the rows each table has, and those inserted, updated and deleted |
 | `reader.writeChanges(Changes)`, `Jazmin.applyChanges(path, changeFile, ApplyOptions)` | A change file made by the holder of a key, and applied by the file's owner: `Applied` has the rows changed, the changes held and those refused |
 | `Jazmin.newKey()`, `newAccessKey(ownerKey)`, `newUnlockToken()`, `newFileUnlockToken()` | New secrets |
+| `Jazmin.rotateKey(path, RotateOptions)`, `Jazmin.rotateOwnerKey(path, ownerKey[, newOwnerKey])` | A file under another key or password, and a shared file under a new owner key: see "New keys for a file" below. After 0.1.0 |
 | `Jazmin.arrowColumns(arrowBytes)` | The columns of a table made for Arrow data, from the start of its stream |
 | `Jazmin.csvColumns(bytes or path[, CsvOptions])`, `JazminWriter.csv`, `upsertCsv` | The columns of a table made for CSV text, and rows from CSV text: see "CSV" below. After 0.1.0 |
 
@@ -182,6 +183,34 @@ try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions(
 Text that is refused (no header, a record with more fields than the header, a header name the table does not have or
 one that is there twice, a value that is not of its column's type) is a `JazminValidationException`; the writer then
 takes nothing more, and a new file is not left behind. List and object columns are not read from CSV.
+
+## New keys for a file
+
+Not in 0.1.0: it comes with the next release. For when a key may be known to someone who should not have it.
+
+```java
+long bytes = Jazmin.rotateKey(path, new RotateOptions().key(oldKey).newKey(Jazmin.newKey()));
+Jazmin.rotateKey(path, new RotateOptions().password("old one").newPassword("new one"));
+
+OwnerKeyRotation rotated = Jazmin.rotateOwnerKey(path, oldOwnerKey);     // a shared file
+store(rotated.ownerKey());
+for (RotatedAccessKey key : rotated.accessKeys()) {
+    send(key.label(), key.key(), key.unlockToken());                     // key.previous(): the id of the key it replaces
+}
+```
+
+| Call | What it does |
+|---|---|
+| `Jazmin.rotateKey(path, RotateOptions)` | Writes the file again under `newKey` or `newPassword` (one of the two; `kdfIterations` for a password). `key` or `password` is what opens it now. Only the new one opens the result; it gives the new file's size |
+| `Jazmin.rotateOwnerKey(path, ownerKey)`, `rotateOwnerKey(path, ownerKey, newOwnerKey)` | A file shared with access keys under a new owner key, made here or your own. Every grant gets a new access key, and an online grant a new unlock token; each grant keeps its rows, columns, file groups, label, expiry and limit. A grant whose time has passed is left out |
+| `OwnerKeyRotation.ownerKey()`, `accessKeys()` | The new owner key, and for each grant a `RotatedAccessKey`: `previous()` (the id of the key it had, as `reader.access()` lists it), `keyId()`, `key()`, `label()`, `online()`, `expires()`, `unlockToken()` |
+
+- The answer of `rotateOwnerKey` is the only record of the new keys: keep the owner key, and hand each person
+  theirs. Its `toString()` has the key ids and labels and no key or token, so it can be logged.
+- The old key, and a shared file's old access keys and unlock tokens, open nothing of the new version. Anyone who
+  has a copy of the old version can still read that copy with the old key.
+- Each of the two refuses the other's kind of file, and says which to use. A file with no key has none to change.
+- If anything fails, the file is as it was. While it is written the file's lock is held, as for an update.
 
 ## Closing, threads and errors
 
@@ -242,6 +271,12 @@ processes of 5 runs each ([bench/Csv.java](bench/Csv.java), [rust/bench/c-csv.c]
 
 All three give the same CSV text, and files of the same size.
 
+New keys: a file of 1,000,000 rows of four columns, 7.1 MB with a key, and 6.5 MB shared with 50 access keys; the
+same place, three processes of 5 runs each. `Jazmin.rotateKey` takes 544 to 596 ms (C: 505 to 536 ms, Python: 552
+to 623 ms) and `Jazmin.rotateOwnerKey` 554 to 659 ms (C: 516 to 550 ms, Python: 524 to 673 ms). The memory was
+measured through C only, where the process grew by 6.1 MB and by 7.4 to 7.5 MB
+([rust/jazmin-c](../rust/jazmin-c/README.md#speed-and-memory)).
+
 ## Tests
 
 ```bash
@@ -255,5 +290,7 @@ They also run its writing levels (`write`, `sequences`): each case is written wi
 data from Apache Arrow, changed step by step, and read back. With `JAZMIN_WRITTEN` set to a folder the files are
 kept in its folder `java/`, where CI has the JavaScript and .NET libraries read them. `CsvTest` runs the shared
 CSV vectors ([csv.json](../spec/conformance/csv.json)), each text whole and again a few bytes at a time.
+`RotateTest` gives files new keys: what each old and new key then opens, each grant as it was under its new key's
+id, and that what is refused leaves the file the same byte for byte.
 The feature `test-roots` adds the one function the suite's test certificates need; a library built without it runs
 everything except `ConformanceTest`.

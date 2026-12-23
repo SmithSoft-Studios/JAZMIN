@@ -27,18 +27,8 @@ final class SecretSet {
         if (values.isEmpty()) {
             return MemorySegment.NULL;
         }
-        MemorySegment out = arena.allocate(ValueLayout.ADDRESS);
-        out.set(ValueLayout.ADDRESS, 0, MemorySegment.NULL);
         MemorySegment error = Native.errorPlace(arena);
-        MemorySegment set;
-        try {
-            Native.check((int) Native.SECRETS_NEW.invokeExact(out, error), error);
-            set = out.get(ValueLayout.ADDRESS, 0);
-        } catch (IOException | RuntimeException failed) {
-            throw failed;
-        } catch (Throwable failed) {
-            throw Native.unexpected(failed);
-        }
+        MemorySegment set = empty(arena);
         try {
             for (int i = 0; i < values.size(); i++) {
                 MemorySegment value = Native.secret(arena, values.get(i));
@@ -58,6 +48,38 @@ final class SecretSet {
             free(set);
             throw Native.unexpected(failed);
         }
+    }
+
+    /** A jazmin_secrets with nothing in it, for the secrets a call makes. Give it to {@link #free} when they are read. */
+    static MemorySegment empty(Arena arena) throws IOException {
+        MemorySegment out = arena.allocate(ValueLayout.ADDRESS);
+        out.set(ValueLayout.ADDRESS, 0, MemorySegment.NULL);
+        MemorySegment error = Native.errorPlace(arena);
+        try {
+            Native.check((int) Native.SECRETS_NEW.invokeExact(out, error), error);
+            return out.get(ValueLayout.ADDRESS, 0);
+        } catch (IOException | RuntimeException failed) {
+            throw failed;
+        } catch (Throwable failed) {
+            throw Native.unexpected(failed);
+        }
+    }
+
+    /** A secret that a call put in a set, by the name the call's answer gives; null for no name. */
+    static String made(Arena arena, MemorySegment set, Object name) throws IOException {
+        if (name == null) {
+            return null;
+        }
+        MemorySegment out = Native.bufferPlace(arena);
+        MemorySegment error = Native.errorPlace(arena);
+        int status;
+        try {
+            status = (int) Native.Keys.SECRETS_GET.invokeExact(set, Native.text(arena, Json.text(name)), out, error);
+        } catch (Throwable failed) {
+            throw Native.unexpected(failed);
+        }
+        Native.check(status, error);
+        return Native.takenText(out);
     }
 
     static void free(MemorySegment set) {
