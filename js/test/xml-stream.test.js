@@ -18,50 +18,134 @@ const toObjects = (columns, rows) => rows.map((row, n) => xmlObject(columns, row
 
 const tmp = (name) => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-xml-')), name);
 
-// ---- the parser before streaming (1.1.0): the reference ----
+// ---- the parser before streaming (1.1.0): the reference. It reads a whole text with regular expressions. Since
+// 1.8.11 it holds the text to XML 1.0 as well (TASKS H-87), by rules that are written here again and not taken from
+// the library. ----
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-function referenceUnescape(text) {
-  return text.replace(/&(#x[0-9a-fA-F]+|#\d+|\w+);/g, (m, e) => {
-    if (e[0] === '#') return String.fromCodePoint(e[1] === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
-    if (!(e in ENTITIES)) throw new Error(`Unknown XML entity &${e};`);
-    return ENTITIES[e];
-  });
+const notWellFormed = (what) => new Error(`XML is not well-formed (${what})`);
+const noCharacter = () => notWellFormed('a character XML 1.0 has not');
+/** Whether every character of the text is one XML 1.0 has (its production Char). */
+function xmlCharacters(text) {
+  for (const character of text) {
+    const code = character.codePointAt(0);
+    if (!(code === 0x9 || code === 0xA || code === 0xD || (code >= 0x20 && code <= 0xD7FF) || (code >= 0xE000 && code <= 0xFFFD) || code >= 0x10000)) return false;
+  }
+  return true;
 }
-const TOKEN = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE[^>]*>|<!\[CDATA\[([\s\S]*?)\]\]>|<(\/?)([A-Za-z_][\w.:-]*)((?:\s+[\w.:-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|([^<]+)|(<)/g;
-const NAME_ATTR = /\bname\s*=\s*(?:"([^"]*)"|'([^']*)')/;
+/** Text with its references resolved: one after another, each an & to its ; with a name or a number between them. */
+function referenceUnescape(text) {
+  let out = '';
+  let at = 0;
+  for (let amp = text.indexOf('&'); amp >= 0; amp = text.indexOf('&', at)) {
+    out += text.slice(at, amp);
+    const end = text.indexOf(';', amp);
+    const inside = end < 0 ? '' : text.slice(amp + 1, end);
+    if (/^[A-Za-z_:][A-Za-z0-9_.:-]*$/.test(inside)) {
+      if (!Object.hasOwn(ENTITIES, inside)) throw new Error(`Unknown XML entity &${inside};`);
+      out += ENTITIES[inside];
+    } else {
+      const number = /^#x[0-9a-fA-F]+$/.test(inside) ? BigInt(`0x${inside.slice(2)}`) : /^#[0-9]+$/.test(inside) ? BigInt(inside.slice(1)) : null;
+      if (number === null) throw notWellFormed('an & that does not begin a reference');
+      if (number > 0x10FFFFn || !xmlCharacters(String.fromCodePoint(Number(number)))) throw notWellFormed(`a reference to a character XML 1.0 has not: &${inside};`);
+      out += String.fromCodePoint(Number(number));
+    }
+    at = end + 1;
+  }
+  return out + text.slice(at);
+}
+/** The XML declaration (what stands between <? and ?>): version 1.0, then an encoding, then standalone, if given. */
+function isDeclaration(inside) {
+  const said = /^xml((?:[ \t\r\n]+[a-z]+[ \t\r\n]*=[ \t\r\n]*(?:"[^"]*"|'[^']*'))+)[ \t\r\n]*$/.exec(inside);
+  if (!said) return false;
+  const parts = [...said[1].matchAll(/([a-z]+)[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/g)].map((m) => [m[1], m[2] ?? m[3]]);
+  const [version, ...more] = parts;
+  if (version[0] !== 'version' || version[1] !== '1.0') return false;
+  const order = more.map(([name]) => name).join(' ');
+  if (!['', 'encoding', 'standalone', 'encoding standalone'].includes(order)) return false;
+  return more.every(([name, value]) => (name === 'encoding' ? /^[A-Za-z][A-Za-z0-9._-]*$/.test(value) : value === 'yes' || value === 'no'));
+}
+const S = '[ \\t\\r\\n]'; // white space, as XML has it
+const TOKEN = new RegExp(`<!--([\\s\\S]*?)-->|<\\?([\\s\\S]*?)\\?>|(<!DOCTYPE)|<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>`
+  + `|<(\\/?)([A-Za-z_][\\w.:-]*)((?:${S}+[A-Za-z_:][\\w.:-]*${S}*=${S}*(?:"[^"<]*"|'[^'<]*'))*)${S}*(\\/?)>|([^<]+)|(<)`, 'g');
+const ATTRIBUTE = new RegExp(`${S}+([A-Za-z_:][\\w.:-]*)${S}*=${S}*(?:"([^"]*)"|'([^']*)')`, 'g');
 function referenceParse(text, inferTypes = true) {
   const records = [];
   const names = [];
   const nameIndex = new Map();
+  const open = []; // since 1.8.11: the elements that are open
   let depth = 0;
   let roots = 0;
   let record = null;
   let fieldName = null;
   let fieldText = '';
+  let first = true; // since 1.8.11: only the first thing may be the XML declaration
   let match;
+  if (!text.isWellFormed()) throw noCharacter(); // half a pair is no character
   TOKEN.lastIndex = text.startsWith('\uFEFF') ? 1 : 0; // a byte order mark is passed over
-  while ((match = TOKEN.exec(text))) {
-    const [, cdata, closing, tag, attrs, selfClosing, chars, stray] = match;
+  for (; (match = TOKEN.exec(text)); first = false) {
+    const [, comment, instruction, doctype, cdata, closing, tag, attrs, selfClosing, chars, stray] = match;
     if (stray) throw new Error('Malformed XML');
-    if (cdata !== undefined || chars !== undefined) {
-      // Since 1.8.11: a line end as written is a line feed, as XML reads it; one written as a reference is kept.
-      if (depth === 3) fieldText += cdata !== undefined ? cdata.replace(/\r\n?/g, '\n') : referenceUnescape(chars.replace(/\r\n?/g, '\n'));
-      else if (cdata !== undefined || /[^ \t\r\n]/.test(chars)) throw new Error('Unexpected text in XML'); // since 1.8.11: CDATA too
+    // Since 1.8.11: a document type declaration is not read, and a comment and a processing instruction are XML.
+    if (doctype) throw new Error('XML with a document type declaration (DOCTYPE) is not read');
+    if (comment !== undefined) {
+      if (!xmlCharacters(comment)) throw noCharacter();
+      if (comment.includes('--') || comment.endsWith('-')) throw notWellFormed('-- in a comment');
       continue;
     }
-    if (!tag) continue;
+    if (instruction !== undefined) {
+      if (!xmlCharacters(instruction)) throw noCharacter();
+      const target = /^[A-Za-z_:][\w.:-]*(?=[ \t\r\n]|$)/.exec(instruction);
+      if (!target) throw notWellFormed('a processing instruction with no name');
+      if (/^xml$/i.test(target[0]) && !(first && isDeclaration(instruction))) throw notWellFormed('an XML declaration that is not the first thing, or not of XML 1.0');
+      continue;
+    }
+    if (cdata !== undefined) {
+      if (!xmlCharacters(cdata)) throw noCharacter(); // since 1.8.11
+      if (depth !== 3) throw new Error('Unexpected text in XML'); // since 1.8.11: CDATA is text whatever is in it
+      fieldText += cdata.replace(/\r\n?/g, '\n'); // since 1.8.11: a line end as written is a line feed, as XML reads it
+      continue;
+    }
+    if (chars !== undefined) {
+      if (depth !== 3 && !/[^ \t\r\n]/.test(chars)) continue; // white space between elements
+      // Since 1.8.11: text is XML's characters, has no ]]> in it, and its references are whole.
+      if (!xmlCharacters(chars)) throw noCharacter();
+      if (chars.includes(']]>')) throw notWellFormed(']]> in text');
+      const read = referenceUnescape(chars.replace(/\r\n?/g, '\n')); // a line end written as a reference is kept
+      if (depth !== 3) throw new Error('Unexpected text in XML');
+      fieldText += read;
+      continue;
+    }
+    if (closing && (attrs || selfClosing)) throw new Error('Malformed XML'); // since 1.8.11: an end tag is a name and no more
     if (!closing) {
       depth++;
       if (depth === 1 && roots++ > 0) throw new Error('XML is not well-formed (more than one root element)'); // since 1.8.11
       if (depth === 2) record = new Map();
+      // Since 1.8.11: every attribute is read (its value is XML, and it is there once), whatever its name. In an
+      // attribute's value a tab and a line end as written are each a space.
+      let named = null;
+      const seen = [];
+      for (const [, name, double, single] of attrs.matchAll(ATTRIBUTE)) {
+        const written = double ?? single;
+        if (!xmlCharacters(written)) throw noCharacter();
+        const value = referenceUnescape(written.replace(/\r\n|[\t\r\n]/g, ' '));
+        if (seen.includes(name)) throw notWellFormed(`the attribute ${name} twice`);
+        seen.push(name);
+        if (name === 'name') named = value;
+      }
       if (depth === 3) {
-        const m = tag === 'field' ? NAME_ATTR.exec(attrs) : null;
-        // Since 1.8.11: in an attribute's value a tab and a line end as written are each a space.
-        fieldName = m ? referenceUnescape((m[1] ?? m[2]).replace(/\r\n|[\t\r\n]/g, ' ')) : tag;
+        fieldName = tag === 'field' && named !== null ? named : tag;
         fieldText = '';
       }
       if (depth > 3) throw new Error('XML is nested deeper than root > row > field');
-      if (!selfClosing) continue;
+      if (!selfClosing) {
+        open.push(tag);
+        continue;
+      }
+    } else {
+      // Since 1.8.11: an end tag ends the element that is open, by its name.
+      if (open.length === 0) throw notWellFormed(`an end tag </${tag}> with no element open`);
+      const due = open.pop();
+      if (due !== tag) throw notWellFormed(`the end tag </${tag}> where </${due}> is due`);
     }
     if (depth === 3) {
       if (!nameIndex.has(fieldName)) {
@@ -77,6 +161,7 @@ function referenceParse(text, inferTypes = true) {
     depth--;
   }
   if (depth !== 0) throw new Error('XML is not well-formed (unclosed elements)');
+  if (roots === 0) throw notWellFormed('no root element'); // since 1.8.11
   const positional = records.map((r) => names.map((_, i) => (r.has(i) ? r.get(i) : null)));
   const columns = inferTextColumns(names, positional, inferTypes);
   return { columns, rows: toObjects(columns, positional) };
@@ -92,7 +177,14 @@ const FRAGMENTS = ['<a>', '</a>', '<b>', '</b>', '<a/>', '<field name="x y">', '
   '2.5', 'true', '&amp;', '&lt;', '&#233;', '&#x1F600;', '&bogus;', 'é', '日本', '<![CDATA[x<y]]>', '<!-- c > d -->', '<?pi x?>',
   '<!DOCTYPE j>', '<', '>', '"', "'", '<row>', '</row>', '<row/>', '<c d="e>f">', '</c>', '<field name="x\r\ny\tz\rw&#13;&#10;">', '\r', '\r\n'];
 // What a value is made of: text, references, CDATA, and line ends in every form.
-const VALUES = [...FRAGMENTS.slice(8, 22), '\r', '\r\n', 'p\rq', '&#13;', '&#xD;&#xA;', '<![CDATA[p\r\nq\r]]>'];
+const VALUES = [...FRAGMENTS.slice(8, 22), '\r', '\r\n', 'p\rq', '&#13;', '&#xD;&#xA;', '<![CDATA[p\r\nq\r]]>', ']]', ' > ', '&#x10FFFF;', '&#9;', '<!--c-d-->', '<?pi?>',
+  '<![CDATA[&#0; & ]]]]><![CDATA[>]]>'];
+// What is not XML (TASKS H-87): in a value, or between the elements. A document with one of these is refused.
+const FAULTS = ['&', '& ', '&amp', '&#65', '&#;', '&#x;', '&#0;', '&#x1F;', '&#xD800;', '&#xFFFE;', '&#x110000;', '&#99999999999999999999;', '&constructor;', '&toString;', ']]>',
+  '\x00', '\x01', '\x0B', '\uFFFE', '\uFFFF', '<![CDATA[\x01]]>', '<!-- a -- b -->', '<!--c--->', '<!--\x01-->', '<? x?>', '<?1 x?>', '<?pi \x01?>', '<?xml version="1.0"?>', '<?XML?>',
+  '<!DOCTYPE j>', '<![cdata[x]]>'];
+const FAULTY_TAGS = ['<c d="1" d="2">', '<c d="1" e="2" d="3"/>', '<c d="<">', "<c d='x<y'/>", '<c d="&bogus;">', '<c d="a & b"/>', '<c d="&#0;"/>', '<c d="\x01"/>', '<field name="a" name="b">',
+  '<c\u00A0d="1">', '<c d="1"\u00A0/>', '<c\x0Cd="1"/>', '<c d="1"e="2"/>', '</c/>', '</c d="1">', '<c d="1" D="2"/>', '<c d="]]>"/>', '<field name="&lt;&#x10FFFF;" id="1">', '</C>'];
 
 /** Random XML: mostly a document of the canonical shape, with fragments (some invalid) mixed in. */
 function randomXml(rnd) {
@@ -104,13 +196,22 @@ function randomXml(rnd) {
     const names = ['a', 'b', 'c'];
     for (let f = Math.floor(rnd() * 4); f > 0; f--) {
       const name = rnd() < 0.05 ? pick(['a', 'b', 'c']) : names.splice(Math.floor(rnd() * names.length), 1)[0];
-      xml += rnd() < 0.15 ? `<${name}/>` : `<${name}>${pick(VALUES)}${rnd() < 0.3 ? pick(VALUES) : ''}${rnd() < 0.1 ? pick(VALUES) : ''}</${name}>`;
+      // Now and then the end tag of another element, or of another case.
+      const end = rnd() < 0.03 ? pick(['b', 'A', 'row', 'jazmin']) : name;
+      xml += rnd() < 0.15 ? `<${name}/>` : `<${name}>${pick(VALUES)}${rnd() < 0.3 ? pick(VALUES) : ''}${rnd() < 0.1 ? pick(VALUES) : ''}${rnd() < 0.04 ? pick(FAULTS) : ''}</${end}>`;
     }
     if (rnd() < 0.2) xml += pick(FRAGMENTS);
+    if (rnd() < 0.06) xml += pick(FAULTY_TAGS);
     xml += '</row>';
+    if (rnd() < 0.04) xml += pick(FAULTS);
   }
   if (rnd() < 0.3) xml += pick(FRAGMENTS);
-  return rnd() < 0.9 ? `${xml}</jazmin>\n` : xml;
+  if (rnd() < 0.05) xml += pick(FAULTS);
+  xml = rnd() < 0.9 ? `${xml}</jazmin>\n` : xml;
+  // And what may not stand before or after the root.
+  if (rnd() < 0.04) xml = pick([' ', '\n', '<!-- c -->', '&#32;', 'x', '<![CDATA[]]>']) + xml;
+  if (rnd() < 0.04) xml += pick(['<?xml version="1.0"?>', '<!DOCTYPE j>', '&#32;', '<!-- c -->', '<?pi x?>', '</jazmin>', '<a/>']);
+  return xml;
 }
 
 const outcome = (fn) => {
@@ -138,12 +239,25 @@ function parseInPieces(text, rnd, max) {
 }
 
 test('rows from XML in pieces of any size equal those of the whole text, as the reference parser reads them', () => {
-  for (let seed = 1; seed <= 4000; seed++) {
+  const counts = { read: 0 };
+  for (let seed = 1; seed <= 8000; seed++) {
     const rnd = random(seed);
     const text = randomXml(rnd);
     const expected = outcome(() => referenceParse(text));
     assert.deepEqual(outcome(() => parseXml(text)), expected, `seed ${seed}: ${JSON.stringify(text)}`);
     assert.deepEqual(outcome(() => parseInPieces(text, rnd, 6)), expected, `seed ${seed} in pieces: ${JSON.stringify(text)}`);
+    const kind = expected.error ? expected.error.replace(/: &.*|<\/.*|'.*| [a-z]+ twice.*/, '') : 'read';
+    counts[kind] = (counts[kind] ?? 0) + 1;
+  }
+  // The documents are of every kind: many that are read, and each way of not being XML that the parser knows.
+  assert.ok(counts.read >= 2000, `${counts.read} documents were read`);
+  for (const kind of ['Malformed XML', 'Unexpected text in XML', 'XML is nested deeper than root > row > field', 'XML is not well-formed (unclosed elements)',
+    'XML is not well-formed (more than one root element)', 'XML with a document type declaration (DOCTYPE) is not read', 'Unknown XML entity &bogus;',
+    'XML is not well-formed (an & that does not begin a reference)', 'XML is not well-formed (a reference to a character XML 1.0 has not', 'XML is not well-formed (a character XML 1.0 has not)',
+    'XML is not well-formed (]]> in text)', 'XML is not well-formed (-- in a comment)', 'XML is not well-formed (a processing instruction with no name)',
+    'XML is not well-formed (an XML declaration that is not the first thing, or not of XML 1.0)', 'XML is not well-formed (the attribute', 'XML is not well-formed (the end tag ',
+    'XML is not well-formed (an end tag ']) {
+    assert.ok(counts[kind] >= 5, `${counts[kind] ?? 0} documents were refused for: ${kind} (${JSON.stringify(counts)})`);
   }
 });
 
@@ -300,8 +414,100 @@ test('text outside a value is refused, CDATA too; a byte order mark is passed ov
   const marked = '\uFEFF<jazmin><row><a>1</a></row></jazmin>';
   assert.deepEqual(parseXml(marked).rows, [{ a: 1 }]);
   for (const blockSize of [1, 2, 3, 4, 1 << 20]) assert.equal([...readXmlRows(xmlFile(marked), { blockSize })].length, 1, `block ${blockSize}`);
-  assert.deepEqual([...readXmlRows(xmlFile(''), { blockSize: 1 })], []);
-  assert.deepEqual([...readXmlRows(xmlFile('\uFEFF'), { blockSize: 1 })], []);
+  // A file of no characters, or of a byte order mark alone, is no document: it has no root element.
+  assert.throws(() => [...readXmlRows(xmlFile(''), { blockSize: 1 })], refused('XML is not well-formed (no root element)'));
+  assert.throws(() => [...readXmlRows(xmlFile('\uFEFF'), { blockSize: 1 })], refused('XML is not well-formed (no root element)'));
+});
+
+// ---- text that is not XML 1.0 is refused (TASKS H-87, spec 10.3) ----
+test('each fault of XML is refused in words of its own, as text and as a file read in blocks of any size', () => {
+  const one = (fields) => `<jazmin><row>${fields}</row></jazmin>`;
+  const row = one('<a>1</a>');
+  const noReference = 'XML is not well-formed (an & that does not begin a reference)';
+  const noCharacter = 'XML is not well-formed (a character XML 1.0 has not)';
+  const declaration = 'XML is not well-formed (an XML declaration that is not the first thing, or not of XML 1.0)';
+  for (const [xml, message] of [
+    [one('<a>x & y</a>'), noReference], [one('<a>x&amp y</a>'), noReference], [one('<a>&#65</a>'), noReference], [one('<a>&#;</a>'), noReference], [one('<a>x&</a>'), noReference],
+    [one('<a k="a & b">1</a>'), noReference], [`&#32;${row}`, 'Unexpected text in XML'], [`${row}&#32;`, 'Unexpected text in XML'],
+    // A character reference is digits to its end, and of the base it says: neither &#65a; nor &#x41g; is an A.
+    [one('<a>&#65a;</a>'), noReference], [one('<a>&#x41g;</a>'), noReference], [one('<a>&#65 ;</a>'), noReference], [one('<a>&#X41;</a>'), noReference], [one('<a>&#-65;</a>'), noReference],
+    [one('<a>&nbsp;</a>'), 'Unknown XML entity &nbsp;'], [one('<a>&AMP;</a>'), 'Unknown XML entity &AMP;'],
+    // An entity is one of the five by its name, and never a member that every object has.
+    [one('<a>&constructor;</a>'), 'Unknown XML entity &constructor;'], [one('<a>&toString;</a>'), 'Unknown XML entity &toString;'],
+    [one('<a>&__proto__;</a>'), 'Unknown XML entity &__proto__;'], [one('<field name="&hasOwnProperty;">1</field>'), 'Unknown XML entity &hasOwnProperty;'],
+    [one('<a>&#0;</a>'), 'XML is not well-formed (a reference to a character XML 1.0 has not: &#0;)'],
+    [one('<a>&#x1F;</a>'), 'XML is not well-formed (a reference to a character XML 1.0 has not: &#x1F;)'],
+    [one('<a>&#xD800;</a>'), 'XML is not well-formed (a reference to a character XML 1.0 has not: &#xD800;)'],
+    [one('<a>&#xFFFE;</a>'), 'XML is not well-formed (a reference to a character XML 1.0 has not: &#xFFFE;)'],
+    // Past the last character there is: this was a RangeError, which is no error of the library.
+    [one('<a>&#x110000;</a>'), 'XML is not well-formed (a reference to a character XML 1.0 has not: &#x110000;)'],
+    [one('<a>&#99999999999999999999;</a>'), 'XML is not well-formed (a reference to a character XML 1.0 has not: &#99999999999999999999;)'],
+    [one('<field name="a&#0;b">1</field>'), 'XML is not well-formed (a reference to a character XML 1.0 has not: &#0;)'],
+    [one('<a>x\x00y</a>'), noCharacter], [one('<a>x\x01y</a>'), noCharacter], [one('<a>x\uFFFEy</a>'), noCharacter], [one('<a><![CDATA[\x0B]]></a>'), noCharacter],
+    [one('<a>x\x08y</a>'), noCharacter], [one('<a>x\x0Ey</a>'), noCharacter], [one('<a>x\x1Fy</a>'), noCharacter], [one('<a k="\x1F">1</a>'), noCharacter], [one('<field name="a\uFFFEb">1</field>'), noCharacter],
+    [one('<field name="a\x01b">1</field>'), noCharacter], [one('<a k="\uFFFF">1</a>'), noCharacter], [`<!--\x01-->${row}`, noCharacter], [`<?pi \x01?>${row}`, noCharacter],
+    [one('<a>x]]>y</a>'), 'XML is not well-formed (]]> in text)'],
+    [`<!-- a -- b -->${row}`, 'XML is not well-formed (-- in a comment)'], [one('<a>1<!--c---></a>'), 'XML is not well-formed (-- in a comment)'],
+    [`<? x?>${row}`, 'XML is not well-formed (a processing instruction with no name)'], [`<?1pi x?>${row}`, 'XML is not well-formed (a processing instruction with no name)'],
+    [one('<a x="1" x="2">1</a>'), 'XML is not well-formed (the attribute x twice)'], [one('<field name="a" name="b">1</field>'), 'XML is not well-formed (the attribute name twice)'],
+    ['<jazmin a="1" b="2" a="1"><row><a>1</a></row></jazmin>', 'XML is not well-formed (the attribute a twice)'],
+    [one('<a x="1" y="2" y="3">1</a>'), 'XML is not well-formed (the attribute y twice)'], [one('<a x="1" y="2" z="3" w="4" z="5">1</a>'), 'XML is not well-formed (the attribute z twice)'],
+    [one('<a>1</ab>'), 'XML is not well-formed (the end tag </ab> where </a> is due)'], [one('<ab>1</a>'), 'XML is not well-formed (the end tag </a> where </ab> is due)'],
+    ['<jazmin><row><a>1</a></row><rows><a>2</a></row></jazmin>', 'XML is not well-formed (the end tag </row> where </rows> is due)'],
+    [one('<a>1</b>'), 'XML is not well-formed (the end tag </b> where </a> is due)'], [one('<a>1</A>'), 'XML is not well-formed (the end tag </A> where </a> is due)'],
+    ['<jazmin><row><a>1</a></line></jazmin>', 'XML is not well-formed (the end tag </line> where </row> is due)'],
+    ['<jazmin><row><a>1</a></row></data>', 'XML is not well-formed (the end tag </data> where </jazmin> is due)'],
+    [`${row}</jazmin>`, 'XML is not well-formed (an end tag </jazmin> with no element open)'], ['</jazmin>', 'XML is not well-formed (an end tag </jazmin> with no element open)'],
+    [`<?xml version="1.1"?>${row}`, declaration], [`<?xml version="1.00"?>${row}`, declaration], [`<?xml encoding="UTF-8"?>${row}`, declaration], [`<?xml?>${row}`, declaration],
+    [`<?xml version='1.1'?>${row}`, declaration], [`<?xml version='1.00'?>${row}`, declaration], [`<?xml version='1.0' encoding='8859'?>${row}`, declaration], [`<?xml version='1.0' standalone='maybe'?>${row}`, declaration],
+    [`<?xml version="1.0' ?>${row}`, declaration], [`<?xml version="1.0" encoding="utf-8\n"?>${row}`, declaration],
+    [`<?xml version="1.0" encoding=""?>${row}`, declaration], [`<?xml version="1.0" standalone="maybe"?>${row}`, declaration], [`<?xml\u00A0version="1.0"?>${row}`, 'XML is not well-formed (a processing instruction with no name)'],
+    [` <?xml version="1.0"?>${row}`, declaration], [`\n<?xml version="1.0"?>${row}`, declaration], [`<!-- c --><?xml version="1.0"?>${row}`, declaration],
+    [`<?xml version="1.0"?><?xml version="1.0"?>${row}`, declaration], [`${row}<?xml version="1.0"?>`, declaration], [`<?XML version="1.0"?>${row}`, declaration],
+    [`<!DOCTYPE jazmin>${row}`, 'XML with a document type declaration (DOCTYPE) is not read'], ['<jazmin><!DOCTYPE jazmin><row><a>1</a></row></jazmin>', 'XML with a document type declaration (DOCTYPE) is not read'],
+    [`<!DOCTYPE jazmin [<!ENTITY e SYSTEM "file:///etc/passwd">]>${one('<a>&e;</a>')}`, 'XML with a document type declaration (DOCTYPE) is not read'], [`${row}<!DOCTYPE`, 'XML with a document type declaration (DOCTYPE) is not read'],
+    ['', 'XML is not well-formed (no root element)'], [' \n', 'XML is not well-formed (no root element)'], ['<!-- c -->', 'XML is not well-formed (no root element)'],
+    ['<?xml version="1.0"?>', 'XML is not well-formed (no root element)'], ['\uFEFF', 'XML is not well-formed (no root element)'],
+    [one('<a b="x<y">1</a>'), 'Malformed XML'], [one("<a b='x<y'>1</a>"), 'Malformed XML'], [one('<a>1</a/>'), 'Malformed XML'], [one('<a>1</a b="1">'), 'Malformed XML'],
+    [one('<a\u00A0b="1">1</a>'), 'Malformed XML'], [one('<a b="1"\u2028c="2">1</a>'), 'Malformed XML'], [one('<a\x0Cb="1">1</a>'), 'Malformed XML'], [one('<a 1b="x">1</a>'), 'Malformed XML'],
+  ]) {
+    assert.throws(() => parseXml(xml), refused(message), JSON.stringify(xml));
+    assert.throws(() => referenceParse(xml), { message }, `${JSON.stringify(xml)}: the reference`);
+    const out = tmp('out.jzm');
+    assert.throws(() => importXMLFile(xmlFile(xml), out), refused(message), `${JSON.stringify(xml)}, as a file`);
+    assert.equal(fs.existsSync(out), false, 'no file is left of text that was refused');
+    for (const blockSize of [1, 2, 3, 7]) assert.throws(() => [...readXmlRows(xmlFile(xml), { blockSize })], refused(message), `${JSON.stringify(xml)}, block ${blockSize}`);
+  }
+  // Half a surrogate pair in a string is no character: as bytes it would be read as U+FFFD, another character.
+  for (const half of ['x\uD83Dy', 'x\uDC4By', '\uD83D']) {
+    assert.throws(() => parseXml(one(`<a>${half}</a>`)), refused(noCharacter));
+    assert.throws(() => fromXML(one(`<a>${half}</a>`), null), refused(noCharacter));
+  }
+  assert.deepEqual(parseXml(one('<a>\uD83D\uDC4B</a>')).rows, [{ a: '\uD83D\uDC4B' }]);
+});
+
+test('every text of the XML vectors that is not XML is refused in the same words wherever its bytes are cut', () => {
+  const vectors = JSON.parse(fs.readFileSync(new URL('../../spec/conformance/xml.json', import.meta.url), 'utf8'));
+  const faults = vectors.reads.filter((entry) => entry.refused);
+  let cuts = 0;
+  for (const { name, xml } of faults) {
+    const whole = outcome(() => parseXml(xml));
+    assert.ok(whole.error, `${name} is refused`);
+    assert.deepEqual(outcome(() => referenceParse(xml)), whole, `${name}: the reference`);
+    const bytes = Buffer.from(xml, 'utf8');
+    const inBlocks = (blocks) => outcome(() => {
+      const parser = new XmlRowParser();
+      for (const block of blocks) parser.push(block);
+      return parser.push(Buffer.alloc(0), true).length;
+    });
+    // Two blocks, cut at every byte; and three, of which the middle one is a single byte.
+    for (let cut = 0; cut <= bytes.length; cut++, cuts++) {
+      assert.deepEqual(inBlocks([bytes.subarray(0, cut), bytes.subarray(cut)]), whole, `${name}, cut at ${cut}`);
+      if (cut < bytes.length) assert.deepEqual(inBlocks([bytes.subarray(0, cut), bytes.subarray(cut, cut + 1), bytes.subarray(cut + 1)]), whole, `${name}, a byte alone at ${cut}`);
+    }
+    assert.deepEqual(inBlocks(Array.from(bytes, (_, i) => bytes.subarray(i, i + 1))), whole, `${name}, a byte at a time`);
+  }
+  assert.ok(faults.length >= 125 && cuts >= 6000, `${faults.length} texts, cut ${cuts} times`);
 });
 
 test('a line end is read as XML reads it, however the bytes are cut; one written as a character reference is kept', () => {

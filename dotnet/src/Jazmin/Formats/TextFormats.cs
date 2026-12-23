@@ -766,6 +766,7 @@ public static class XmlFormat
     {
         var index = new Dictionary<string, int>(StringComparer.Ordinal);
         long row = 0;
+        if (reader.ReadState == ReadState.Initial && reader.Read() && reader.NodeType == XmlNodeType.XmlDeclaration) CheckDeclaration(reader);
         reader.MoveToContent();
         if (reader.IsEmptyElement)
         {
@@ -804,6 +805,18 @@ public static class XmlFormat
             reader.ReadEndElement();
         }
         while (reader.Read()) { } // what follows the root: the parser refuses all but comments and white space
+    }
+
+    private static readonly Regex EncodingName = new(@"^[A-Za-z][A-Za-z0-9._-]*\z", RegexOptions.Compiled);
+
+    /// <summary>
+    /// The XML declaration says version 1.0, and names an encoding by the rule XML has for the name (XML 1.0, 2.8 and
+    /// 4.3.3). The parser takes more (<c>version="1.00"</c>, <c>encoding=""</c>), which is not XML.
+    /// </summary>
+    private static void CheckDeclaration(XmlReader reader)
+    {
+        if (reader.GetAttribute("version") != "1.0" || (reader.GetAttribute("encoding") is { } encoding && !EncodingName.IsMatch(encoding)))
+            throw new JazminValidationException("XML is not well-formed: its declaration is not of version 1.0, or the encoding it names is not a name");
     }
 
     /// <summary>

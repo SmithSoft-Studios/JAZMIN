@@ -113,8 +113,9 @@ each run it. Through C and Java each text is read twice: given whole, and given 
 inference, or with the columns given; an entry gives the columns, the number of rows and those rows written as CSV
 (`written`, which says what each value was read as), or it is refused. `error` is the message where the rule is the
 spec's (a row with two elements for one column, a value that is not of its column's type, text outside the values):
-every library gives it word for word. `refused` marks text that is not well-formed XML, which every library
-refuses in the words of its own parser. The values are those of the CSV vectors: for each type, one entry with every
+every library gives it word for word. `refused` marks text that is not well-formed XML 1.0, or that has a document
+type declaration, which every library refuses in the words of its own parser; beside them are texts that look like
+one of those faults and are read (`]]>` in an attribute's value, a comment with one hyphen). The values are those of the CSV vectors: for each type, one entry with every
 form it is read from and one for each text that is refused. `writes`: tables of string columns (`columns`, their
 names) with their rows (`rows`: a text for each column, `null` for none), and `xml`, the XML written for the
 table in the form of "The XML of a shape" below. That form takes the text as an XML reader gives it, so these

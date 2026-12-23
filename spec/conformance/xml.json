@@ -770,6 +770,888 @@
       "refused": true
     },
     {
+      "name": "not well-formed: an & that begins no reference",
+      "xml": "<jazmin><row><a>x & y</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an & at the end of a value",
+      "xml": "<jazmin><row><a>x&</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an entity with no ;",
+      "xml": "<jazmin><row><a>x&amp y</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a character reference with no ;",
+      "xml": "<jazmin><row><a>&#65</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a character reference with no digits",
+      "xml": "<jazmin><row><a>&#;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a character reference in hexadecimal with no digits",
+      "xml": "<jazmin><row><a>&#x;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a character reference with X for x",
+      "xml": "<jazmin><row><a>&#X41;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a space in a reference",
+      "xml": "<jazmin><row><a>& amp;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an entity in other case than its own",
+      "xml": "<jazmin><row><a>&AMP;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an entity named as every object has a member",
+      "xml": "<jazmin><row><a>x&constructor;y</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an entity named toString",
+      "xml": "<jazmin><row><a>&toString;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an entity named __proto__",
+      "xml": "<jazmin><row><a>&__proto__;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an entity that is not one, in the name of a field",
+      "xml": "<jazmin><row><field name=\"a&constructor;b\">1</field></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an entity that is not one, in an attribute that is not looked at",
+      "xml": "<jazmin><row><a kind=\"&bogus;\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an & that begins no reference, in an attribute of the root",
+      "xml": "<jazmin kind=\"a & b\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a reference to the character 0",
+      "xml": "<jazmin><row><a>x&#0;y</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a reference to a control character",
+      "xml": "<jazmin><row><a>&#1;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a reference to a control character, in hexadecimal",
+      "xml": "<jazmin><row><a>&#x1F;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a reference to U+FFFE",
+      "xml": "<jazmin><row><a>&#xFFFE;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a reference to U+FFFF",
+      "xml": "<jazmin><row><a>&#xFFFF;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a reference to half a pair",
+      "xml": "<jazmin><row><a>&#xD800;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a reference to the second half of a pair",
+      "xml": "<jazmin><row><a>&#xDFFF;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a reference past U+10FFFF",
+      "xml": "<jazmin><row><a>&#x110000;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a reference of very many digits",
+      "xml": "<jazmin><row><a>&#99999999999999999999;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a letter after the digits of a reference",
+      "xml": "<jazmin><row><a>&#65a;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a letter that is no digit in a hexadecimal reference",
+      "xml": "<jazmin><row><a>&#x41g;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a space before the ; of a reference",
+      "xml": "<jazmin><row><a>&#65 ;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a reference to the character 0, in the name of a field",
+      "xml": "<jazmin><row><field name=\"a&#0;b\">1</field></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a reference before the root",
+      "xml": "&#32;<jazmin/>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a reference after the root",
+      "xml": "<jazmin><row><a>1</a></row></jazmin>&#32;",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: the character 0 in a value",
+      "xml": "<jazmin><row><a>x\u0000y</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a control character in a value",
+      "xml": "<jazmin><row><a>x\u0001y</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a form feed in a value",
+      "xml": "<jazmin><row><a>x\fy</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: U+FFFE in a value",
+      "xml": "<jazmin><row><a>x￾y</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: U+FFFF in a value",
+      "xml": "<jazmin><row><a>x￿y</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: the last control character before the tab in a value",
+      "xml": "<jazmin><row><a>x\by</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: the first control character after the carriage return in a value",
+      "xml": "<jazmin><row><a>x\u000ey</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: the last control character in a value",
+      "xml": "<jazmin><row><a>x\u001fy</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: U+FFFE in the name of a field",
+      "xml": "<jazmin><row><field name=\"a￾b\">1</field></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: the last control character in an attribute that is not looked at",
+      "xml": "<jazmin><row><a kind=\"\u001f\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a control character in the name of a field",
+      "xml": "<jazmin><row><field name=\"a\u0001b\">1</field></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a control character in an attribute that is not looked at",
+      "xml": "<jazmin><row><a kind=\"\u0001\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a control character between rows",
+      "xml": "<jazmin><row><a>1</a></row>\u0001<row><a>2</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a control character in CDATA",
+      "xml": "<jazmin><row><a><![CDATA[x\u0001y]]></a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a control character in a comment",
+      "xml": "<!-- \u0001 --><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a control character in a processing instruction",
+      "xml": "<?pi \u0001?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: ]]> in a value",
+      "xml": "<jazmin><row><a>x]]>y</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: two hyphens in a comment",
+      "xml": "<!-- a -- b --><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a comment that ends with three hyphens",
+      "xml": "<jazmin><row><a>1<!--c---></a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a processing instruction with no name",
+      "xml": "<? x?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a processing instruction whose name starts with a digit",
+      "xml": "<?1pi x?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: CDATA in lower case",
+      "xml": "<jazmin><row><a><![cdata[x]]></a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an attribute twice",
+      "xml": "<jazmin><row><a x=\"1\" x=\"2\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an attribute twice with one value",
+      "xml": "<jazmin><row><a x=\"1\" x=\"1\"/></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an attribute twice on the root",
+      "xml": "<jazmin a=\"1\" a=\"2\"><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an attribute twice on a row",
+      "xml": "<jazmin><row n=\"1\" n=\"2\"><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: the second of three attributes twice",
+      "xml": "<jazmin><row><a x=\"1\" y=\"2\" y=\"3\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: the first attribute again after two others",
+      "xml": "<jazmin><row><a x=\"1\" y=\"2\" z=\"3\" x=\"4\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: the third attribute again after a fourth",
+      "xml": "<jazmin><row><a x=\"1\" y=\"2\" z=\"3\" w=\"4\" z=\"5\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: the name of a field twice",
+      "xml": "<jazmin><row><field name=\"a\" name=\"b\">1</field></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: < in the name of a field",
+      "xml": "<jazmin><row><field name=\"a<b\">1</field></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: < in an attribute in single quotes",
+      "xml": "<jazmin><row><a kind='x<y'>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an attribute with no value",
+      "xml": "<jazmin><row><a b>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: two attributes with no space between them",
+      "xml": "<jazmin><row><a b=\"1\"c=\"2\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an attribute whose name starts with a digit",
+      "xml": "<jazmin><row><a 1b=\"x\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a space before the name of a tag",
+      "xml": "<jazmin><row>< a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a no-break space between the attributes of a tag",
+      "xml": "<jazmin><row><a b=\"1\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a no-break space at the end of a tag",
+      "xml": "<jazmin><row><a b=\"1\" >1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a line separator between the attributes of a tag",
+      "xml": "<jazmin><row><a b=\"1\" c=\"2\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a form feed for white space in a tag",
+      "xml": "<jazmin><row><a\fb=\"1\">1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a value ended by the tag of another element",
+      "xml": "<jazmin><row><a>1</b></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a value ended by a tag of another case",
+      "xml": "<jazmin><row><a>1</A></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a value ended by a tag whose name begins with its own",
+      "xml": "<jazmin><row><a>1</ab></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a value ended by a tag whose name is the start of its own",
+      "xml": "<jazmin><row><ab>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a row ended by the tag of another element",
+      "xml": "<jazmin><row><a>1</a></line></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: the root ended by the tag of another element",
+      "xml": "<jazmin><row><a>1</a></row></data>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: end tags in the wrong order",
+      "xml": "<jazmin><row><a>1</row></a></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an end tag with a slash at its end",
+      "xml": "<jazmin><row><a>1</a/></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an end tag with an attribute",
+      "xml": "<jazmin><row><a>1</a b=\"1\"></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: an end tag for an empty element",
+      "xml": "<jazmin><row><a/></a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration of XML 1.1",
+      "xml": "<?xml version=\"1.1\"?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration of XML 2.0",
+      "xml": "<?xml version=\"2.0\"?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration with a version that is not 1.0 as written",
+      "xml": "<?xml version=\"1.00\"?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration with no version",
+      "xml": "<?xml encoding=\"UTF-8\"?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration with nothing in it",
+      "xml": "<?xml?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration with its encoding before its version",
+      "xml": "<?xml encoding=\"UTF-8\" version=\"1.0\"?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration with an encoding of no characters",
+      "xml": "<?xml version=\"1.0\" encoding=\"\"?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration with an encoding that is no name",
+      "xml": "<?xml version=\"1.0\" encoding=\"8859\"?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration that is standalone maybe",
+      "xml": "<?xml version=\"1.0\" standalone=\"maybe\"?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration of XML 1.1, in single quotes",
+      "xml": "<?xml version='1.1'?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration with a version that is not 1.0 as written, in single quotes",
+      "xml": "<?xml version='1.00'?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration with an encoding that is no name, in single quotes",
+      "xml": "<?xml version='1.0' encoding='8859'?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration that is standalone maybe, in single quotes",
+      "xml": "<?xml version='1.0' standalone='maybe'?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration with something else in it",
+      "xml": "<?xml version=\"1.0\" kind=\"x\"?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration with a no-break space for white space",
+      "xml": "<?xml version=\"1.0\"?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration after white space",
+      "xml": " <?xml version=\"1.0\"?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration after a line end",
+      "xml": "\n<?xml version=\"1.0\"?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration after a comment",
+      "xml": "<!-- c --><?xml version=\"1.0\"?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration twice",
+      "xml": "<?xml version=\"1.0\"?><?xml version=\"1.0\"?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration in the root",
+      "xml": "<jazmin><?xml version=\"1.0\"?><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration after the root",
+      "xml": "<jazmin><row><a>1</a></row></jazmin><?xml version=\"1.0\"?>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a processing instruction named XML",
+      "xml": "<?XML version=\"1.0\"?><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: no characters at all",
+      "xml": "",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: white space alone",
+      "xml": " \n\t ",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a comment alone",
+      "xml": "<!-- c -->",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: a declaration alone",
+      "xml": "<?xml version=\"1.0\"?>\n",
+      "refused": true
+    },
+    {
+      "name": "not well-formed: no root, with the columns given",
+      "xml": "<!-- c -->",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "refused": true
+    },
+    {
+      "name": "a document type declaration is refused",
+      "xml": "<!DOCTYPE jazmin><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "a document type declaration after the XML declaration is refused",
+      "xml": "<?xml version=\"1.0\"?>\n<!DOCTYPE jazmin>\n<jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "a document type declaration that names a file is refused",
+      "xml": "<!DOCTYPE jazmin SYSTEM \"jazmin.dtd\"><jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "a document type declaration with an entity of its own is refused",
+      "xml": "<!DOCTYPE jazmin [<!ENTITY e \"x\">]><jazmin><row><a>&e;</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "a document type declaration that gives a field its name is refused",
+      "xml": "<!DOCTYPE jazmin [<!ATTLIST field name CDATA \"n\">]><jazmin><row><field>1</field></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "a document type declaration in the root is refused",
+      "xml": "<jazmin><!DOCTYPE jazmin><row><a>1</a></row></jazmin>",
+      "refused": true
+    },
+    {
+      "name": "a document type declaration after the root is refused",
+      "xml": "<jazmin><row><a>1</a></row></jazmin><!DOCTYPE jazmin>",
+      "refused": true
+    },
+    {
+      "name": "> in a value, and ]] with no > after it",
+      "xml": "<jazmin><row><a>a > b ]] > c ]]&gt; d</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\na > b ]] > c ]]> d\r\n"
+    },
+    {
+      "name": "]]> and > in the name of a field",
+      "xml": "<jazmin><row><field name=\"a]]>b\">1</field></row></jazmin>",
+      "columns": [
+        {
+          "name": "a]]>b",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a]]>b\r\n1\r\n"
+    },
+    {
+      "name": "a reference to < in the name of a field",
+      "xml": "<jazmin><row><field name=\"a&lt;b&#60;c\">1</field></row></jazmin>",
+      "columns": [
+        {
+          "name": "a<b<c",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a<b<c\r\n1\r\n"
+    },
+    {
+      "name": "character references to characters XML has",
+      "xml": "<jazmin><row><a>&#x9;|&#xA;|&#x7F;|&#x80;|&#x9F;|&#xFFFD;|&#x10FFFF;|&#x00041;|&#0065;|&#xd7ff;|&#xE000;</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n\"\t|\n||||�|􏿿|A|A|퟿|\"\r\n"
+    },
+    {
+      "name": "characters XML has, as they stand",
+      "xml": "<jazmin><row><a> �􏿿</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n �􏿿\r\n"
+    },
+    {
+      "name": "CDATA of no characters, CDATA with ]] in it, and what would be no text outside one",
+      "xml": "<jazmin><row><a><![CDATA[]]></a><b><![CDATA[x]]]]><![CDATA[>y]]></b><c><![CDATA[&#1; &bogus; & <x> -- ]]></c></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b,c\r\n\"\",x]]>y,\"&#1; &bogus; & <x> -- \"\r\n"
+    },
+    {
+      "name": "comments of few characters, and a hyphen in one",
+      "xml": "<!----><!-- - --><!--a-b--><jazmin><row><a>1</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "a processing instruction with a name and no more, and one that names a stylesheet",
+      "xml": "<?xml version=\"1.0\"?><?xml-stylesheet href=\"x.xsl\" type=\"text/xsl\"?><?pi?><jazmin><row><a>1<?pi?></a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "a comment and a processing instruction after the root",
+      "xml": "<jazmin><row><a>1</a></row></jazmin>\n<!-- c -->\n<?pi x?>\n",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "white space in tags",
+      "xml": "<jazmin ><row\n><a\t>1</a ><b x = \"1\"\ny='2' >2</b\r\n></row ></jazmin >",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b\r\n1,2\r\n"
+    },
+    {
+      "name": "attributes whose names differ by case are two",
+      "xml": "<jazmin><row><a x=\"1\" X=\"2\">1</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "four attributes, each once",
+      "xml": "<jazmin><row><a x=\"1\" y=\"1\" z=\"1\" w=\"1\">1</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "a reference to the first character past U+FFFF",
+      "xml": "<jazmin><row><a>&#x10000;|&#65536;</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n𐀀|𐀀\r\n"
+    },
+    {
+      "name": "a tab alone in the name of a field is a space",
+      "xml": "<jazmin><row><field name=\"a\tb\">1</field></row></jazmin>",
+      "columns": [
+        {
+          "name": "a b",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a b\r\n1\r\n"
+    },
+    {
+      "name": "columns whose names begin with the name of another, in any order",
+      "xml": "<jazmin><row><a>1</a><ab>2</ab><abc>3</abc></row><row><abc>4</abc><ab>5</ab><a>6</a></row><row><ab>7</ab></row><row><abc>8</abc></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "ab",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "abc",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "rows": 4,
+      "written": "a,ab,abc\r\n1,2,3\r\n6,5,4\r\n,7,\r\n,,8\r\n"
+    },
+    {
+      "name": "rows of another name whose name begins with the name of the rows before",
+      "xml": "<jazmin><row><a>1</a></row><rows><a>2</a></rows><ro><a>3</a></ro></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 3,
+      "written": "a\r\n1\r\n2\r\n3\r\n"
+    },
+    {
+      "name": "names with a dot, a hyphen, a digit and an underscore",
+      "xml": "<jazmin><row><a.b>1</a.b><a-b>2</a-b><_a>3</_a><a1>4</a1></row></jazmin>",
+      "columns": [
+        {
+          "name": "a.b",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a-b",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "_a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a1",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a.b,a-b,_a,a1\r\n1,2,3,4\r\n"
+    },
+    {
+      "name": "a declaration with an encoding and standalone",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><jazmin><row><a>1</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "a declaration in single quotes, with spaces and a line end in it",
+      "xml": "<?xml version = '1.0'\n encoding='utf-8' ?><jazmin><row><a>1</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "a byte order mark, then a declaration",
+      "xml": "﻿<?xml version=\"1.0\"?><jazmin><row><a>1</a></row></jazmin>",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
       "name": "columns given: every type that text holds",
       "xml": "<jazmin><row><when>2026-03-14T22:00:00.000Z</when><id>7</id><amount>12.50</amount><photo>AQID</photo><extra>{\"a\":[1,null]}</extra><name>Ann</name><ok>true</ok><ratio>0.5</ratio></row><row/><row><ratio>1e3</ratio><when>2020-01-01T00:00:00.000Z</when><id>-1</id><amount>-0.01</amount><photo/><extra>[]</extra><name/><ok>FALSE</ok></row></jazmin>",
       "columns": [

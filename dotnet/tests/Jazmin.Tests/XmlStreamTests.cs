@@ -310,6 +310,47 @@ public sealed class XmlStreamTests : IDisposable
         Assert.Equal(2, read.RowCount);
     }
 
+    // ---- text that is not XML 1.0 is refused (TASKS H-87, spec 10.3) ----
+
+    [Fact]
+    public void AnXmlDeclarationThatIsNotOfXml10_IsRefused_AndOneThatIsIsRead()
+    {
+        const string row = "<jazmin><row><a>1</a></row></jazmin>";
+        const string declaration = "XML is not well-formed: its declaration is not of version 1.0, or the encoding it names is not a name";
+        // The platform's parser reads each of these. The JavaScript library refuses them, as XML does.
+        foreach (var inside in new[] { "version=\"1.00\"", "version=\"1.0\" encoding=\"\"", "version=\"1.0\" encoding=\"8859\"", "version='1.0' encoding='-utf8'", "version=\"1.0\" encoding=\"UTF 8\"", "version='1.00'", "version='1.0' encoding='8859'" })
+        {
+            Refused(declaration, $"<?xml {inside}?>{row}");
+            Refused(declaration, $"<?xml {inside}?>{row}", [new JazminColumn("a", JazminType.Int)]);
+        }
+        // What the parser refuses itself stays refused, in its words.
+        foreach (var inside in new[] { "version=\"1.1\"", "version=\"2.0\"", "encoding=\"UTF-8\"", "version=\"1.0\" standalone=\"maybe\"", "encoding=\"UTF-8\" version=\"1.0\"", "version=\"1.0\" encoding=\"utf-8\n\"" })
+        {
+            Assert.StartsWith("XML is not well-formed: ", Assert.Throws<JazminValidationException>(() => JazminConvert.FromXml($"<?xml {inside}?>{row}")).Message);
+            Assert.StartsWith("XML is not well-formed: ", Assert.Throws<JazminValidationException>(() => JazminConvert.FromXmlFile(XmlFile($"<?xml {inside}?>{row}"), Path.Combine(_dir, "no.jzm"))).Message);
+            Assert.False(File.Exists(Path.Combine(_dir, "no.jzm")));
+        }
+        // A declaration of XML 1.0 is read, with an encoding and standalone or without, and so is a document with none.
+        foreach (var start in new[]
+        {
+            "<?xml version=\"1.0\"?>", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "<?xml version='1.0' encoding='utf-8' standalone='yes'?>\n", "<?xml version = \"1.0\"\n standalone=\"no\" ?>",
+            "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>", "\uFEFF<?xml version=\"1.0\"?>", "", "<!-- c -->", "\uFEFF",
+        })
+        {
+            using var text = JazminReader.Open(JazminConvert.FromXml(start + row));
+            Assert.Equal(1L, text.Rows().Single()["a"]);
+            var output = Path.Combine(_dir, "read.jzm");
+            JazminConvert.FromXmlFile(XmlFile(start + row), output);
+            using var file = JazminReader.Open(File.ReadAllBytes(output));
+            Assert.Equal(1L, file.Rows().Single()["a"]);
+            File.Delete(output);
+        }
+        // A reader that was read from already has no declaration to look at, and its rows are read as before.
+        using var reader = XmlReader.Create(new StringReader($"<?xml version=\"1.0\"?>{row}"), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit });
+        reader.MoveToContent();
+        Assert.Single(XmlFormat.ReadRows(reader, []));
+    }
+
     [Fact]
     public void ToXml_WritesACarriageReturnAsACharacterReference_SoEveryLineEndOfAValueComesBack()
     {

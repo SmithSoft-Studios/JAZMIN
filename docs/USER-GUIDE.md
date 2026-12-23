@@ -1928,9 +1928,20 @@ Conversion rules worth knowing:
     so is an element inside a value, a second root element and text after
     the root. White space, comments and processing instructions may stand
     between the rows and the elements.
-  - **XML that is not well-formed is a `JazminValidationError`** (.NET
-    `JazminValidationException`), in the words of the library's parser. In
-    .NET the `XmlException` is its `InnerException`.
+  - **XML that is not well-formed is refused** with a
+    `JazminValidationError` (.NET `JazminValidationException`), in the
+    words of the library's parser: an `&` that begins no reference
+    (`x & y`), an entity other than the five XML has (`&nbsp;`), a
+    reference to a character XML has not (`&#0;`), a control character,
+    `]]>` in a value, an attribute twice in a tag, an end tag of another
+    name, an XML declaration that is not first or not of version 1.0, a
+    document with no root element. In .NET the `XmlException` is its
+    `InnerException`.
+  - **A document with a `<!DOCTYPE` is refused:** `XML with a document
+    type declaration (DOCTYPE) is not read` (in .NET, the words of the
+    platform's parser). No DTD is ever read, and a document that has one can
+    say other text than is read without it. When the line only names the
+    kind of document, take it out.
   - A refused import leaves no file.
 
   **Up to 1.8.10,** of two elements for one column the later was kept and
@@ -1941,15 +1952,23 @@ Conversion rules worth knowing:
   the rows after it were left out, with no error.** The JavaScript library
   read the rows of a second root element as more rows. And XML that is not
   well-formed was an `XmlException` in .NET: code that catches that must
-  catch `JazminValidationException` from the next release.
+  catch `JazminValidationException` from the next release. **The
+  JavaScript library read text that is not well-formed XML:** `&#0;` as
+  the character 0, `x & y` as it stood, `<a>1</b>` as a value, an
+  attribute twice as its first, and `&constructor;` as the text of a
+  JavaScript function; `&#x110000;` ended in a `RangeError`; and it passed
+  over a `<!DOCTYPE`. The .NET library read an XML declaration of version
+  `1.00`, or with an encoding that is no name.
 
 ### 11.1 Large CSV and XML files
 
 `importCSVFile` and `importXMLFile` (.NET `JazminConvert.FromCsvFile` and
 `FromXmlFile`) read a file a block at a time, so its size doesn't matter.
 They read it twice: first to work out the column types, as `fromCSV` and
-`fromXML` do, then to write the rows. XML files are read as UTF-8 (or as a
-byte order mark says), whatever their XML declaration says.
+`fromXML` do, then to write the rows. XML files are read as UTF-8,
+whatever encoding their XML declaration names. (The .NET library also reads
+a file in UTF-16 that starts with a byte order mark; the JavaScript library
+refuses one. TASKS H-87.)
 
 ```js
 import { importCSVFile } from '@smithsoft-studios/jazmin';
