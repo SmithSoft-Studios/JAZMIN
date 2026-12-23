@@ -15,7 +15,8 @@ added and taken out, metadata added to, and keys granted access. **It updates fi
 changes: rows deleted, set, inserted and upserted in each table; tables added, removed and renamed; a new sort order,
 indexes and new fields; and in a shared file grants given and taken away, locks and masks changed. **It makes and
 applies change files:** what the holder of a key wants changed, sent to the file's owner. **It reads and writes CSV
-text:** a table's rows as CSV, and rows for a table from CSV, a piece at a time.
+text:** a table's rows as CSV, and rows for a table from CSV, a piece at a time. **It gives a file new keys:** another
+key or password, and for a shared file a new owner key with a new access key for every grant.
 
 It is not published: build it from this repository. Until 1.0 a function may still change between versions.
 
@@ -29,8 +30,8 @@ cargo build --release --locked --package jazmin-c
 `rust/target/release` then has the library: `libjazmin_c.so` and `libjazmin_c.a` (Linux), `libjazmin_c.dylib` and
 `libjazmin_c.a` (macOS), `jazmin_c.dll`, its import library `jazmin_c.dll.lib`, and `jazmin_c.lib` (Windows). Then, for
 the examples ([read.c](examples/read.c), [write.c](examples/write.c), [share.c](examples/share.c),
-[append.c](examples/append.c), [update.c](examples/update.c), [changes.c](examples/changes.c)), in `rust/jazmin-c` on
-Linux:
+[append.c](examples/append.c), [update.c](examples/update.c), [changes.c](examples/changes.c),
+[rotate.c](examples/rotate.c)), in `rust/jazmin-c` on Linux:
 
 ```bash
 gcc -Iinclude examples/read.c -o read -L../target/release -ljazmin_c -Wl,-rpath,"$PWD/../target/release"
@@ -47,6 +48,8 @@ gcc -Iinclude examples/changes.c -o changes -L../target/release -ljazmin_c -Wl,-
 ./update copy.jzm '{"package": {"edit": {"key": ["id"], "columns": ["score"]}}}'   # the document lets the score change
 ./changes make copy.jzm '{"update": [{"id": 1, "score": 4.5}]}' mine.jzc           # a change file
 ./changes apply copy.jzm mine.jzc                                                  # applied by the file's owner
+gcc -Iinclude examples/rotate.c -o rotate -L../target/release -ljazmin_c -Wl,-rpath,"$PWD/../target/release"
+JAZMIN_KEY=jzk1-... ./rotate shared.jzm                  # the owner key that share printed: new keys for everyone
 ```
 
 ## Use it
@@ -264,6 +267,41 @@ jazmin_writer_file(writer, "{\"path\": \"contract.pdf\", \"lock\": \"contract\"}
   has made. With an access key it says what that key is. What is the same for every table is given once, and each
   table's partition column and column groups under `tables`. The header has every member.
 
+## New keys for a file
+
+For when a key may be known to someone who should not have it. Both write the file again; only the new keys open the
+result, and if anything fails the file is as it was.
+
+```c
+/* A file with a key or a password: another key, or a password (one of the two; the other is NULL). */
+jazmin_rotate_key("pay.jzm", old_key, NULL, new_key, NULL, NULL, &answer, &error);          /* {"bytes": 4096} */
+jazmin_rotate_key("pay.jzm", NULL, "old one", NULL, "new one", "{\"kdfIterations\": 600000}", &answer, &error);
+
+/* A shared file: a new owner key (NULL: one is made), and a new access key for every grant. */
+jazmin_secrets *made;
+jazmin_secrets_new(&made, &error);                                    /* empty: the new keys are put in it */
+jazmin_rotate_owner_key("ward.jzm", owner_key, NULL, made, &answer, &error);
+/* {"ownerKey":"ownerKey","accessKeys":[{"previous":"47267c6d20042e72","keyId":"2ef46cd6f76d996e",
+ *   "key":"accessKey.0","label":"Doctor","mode":"offline"}]} */
+jazmin_secrets_get(made, "ownerKey", &secret, &error);                /* "jzk1-...": keep it */
+jazmin_secrets_get(made, "accessKey.0", &secret, &error);             /* "jza1-...": for whoever had the key "previous" names */
+jazmin_secrets_free(made);
+```
+
+- **No key is in the answer.** As everywhere in this interface, the JSON has names and the secrets are apart: the
+  new owner key, each grant's new access key and each online grant's new unlock token are put in `made`, and the
+  answer says under which name. `jazmin_secrets_get` reads one. The answer itself can be logged.
+- **`made` is the only record of the new keys.** Read them before you free it. It must be empty when you give it:
+  a set that holds anything is refused before the file is touched.
+- **Whose key is whose:** `previous` is the id of the key a grant had, as `jazmin_describe(reader, "access", ...)`
+  lists it for the owner. Each grant keeps its rows, column groups, file groups, label, expiry and limit. A grant
+  whose time has passed is left out, as an update leaves it out.
+- **The old keys open nothing of the new version:** not the old owner key, an old access key or an old unlock
+  token. Anyone who has a copy of the old version can still read that copy with the old key.
+- **Each refuses the other's kind of file**, and says which to use. A file with no key has none to change.
+
+A whole program: [examples/rotate.c](examples/rotate.c).
+
 ## CSV
 
 For a program with no Arrow library, or with CSV files to bring in: a table's rows as CSV text, and rows for a table
@@ -346,6 +384,14 @@ CI builds the library on Linux, Windows and macOS, and on each:
   writer then takes nothing more, and no file is left); CSV rows inserted and upserted in an append and an update.
   CI builds and runs [examples/csv.c](examples/csv.c) on each system. On Linux and macOS it goes from a file to CSV,
   back to a file and to CSV again, which must be the same text, and text that is not CSV must leave no file.
+- New keys: `conformance.py` gives copies of the suite's test files new keys through the built library: each of the
+  26 with a key or a password is written under another key, under a password and under the first again, and each of
+  the 25 shared ones under a new owner key. The rows each key read before, its new key reads after (73 grants are
+  followed from old key to new by `previous`); the owner's list has each grant as it was under its new key's id;
+  and the old keys open nothing. In `cargo test`: a grant's limit, expiry, online token and columns after a new
+  owner key; a set of secrets that is not empty, and every argument that is wrong, refused with the file the same
+  byte for byte and no secret in a message. CI builds and runs [examples/rotate.c](examples/rotate.c) on Linux and
+  macOS, on the file that `share` wrote: the new access key reads its 80 rows, and the old keys nothing.
 - Change files in `cargo test`: one made and applied to a file with a password, with lists and objects; changes
   held because the owner changed the row meanwhile, with the values seen, wanted and there now in every column type;
   applied again, overwritten, and as a dry run; a shared file's sender named, a key that is not the owner's refused,
@@ -405,3 +451,14 @@ read twice.
 | Python, `import_csv_file` and `to_csv` to a file | 484 to 578 ms | 233 to 335 ms | 3.6 to 3.8 MB added from CSV, 4.5 MB to CSV, each in a process of its own |
 
 Both give the same CSV text, and files of the same size.
+
+New keys: a file of 1,000,000 rows of four columns (an int, two strings, a float), 7.1 MB with a key, and 6.5 MB
+shared with 50 access keys, ten of them online; the same place, three processes of 5 runs each, each run from the
+keys of the run before ([rust/bench/c-rotate.c](../bench/c-rotate.c)).
+
+| | Another key | A new owner key, and 50 new access keys | Memory |
+|---|---|---|---|
+| C | 505 to 536 ms | 516 to 550 ms | the process grew by 6.1 MB for another key, and by 7.4 to 7.5 MB for a new owner key |
+| Python, `rotate_key` and `rotate_owner_key` | 552 to 623 ms | 524 to 673 ms | 5.0 to 5.2 MB added, and 6.8 to 7.1 MB |
+
+The core writes the whole file again for both, so the time is that of an update of all its rows (TASKS H-79).

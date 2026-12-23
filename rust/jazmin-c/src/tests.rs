@@ -3141,3 +3141,359 @@ fn csv_rows_are_appended_upserted_and_given_to_the_tables_of_a_file_and_of_an_up
     );
     unsafe { jazmin_reader_free(reader) };
 }
+
+// ---- new keys (docs/design/access-info-in-the-core.md, point 4) ----
+
+fn rotate(
+    path: &CStr,
+    key: Option<&CStr>,
+    password: Option<&CStr>,
+    new_key: Option<&CStr>,
+    new_password: Option<&CStr>,
+    options: Option<&CStr>,
+) -> Result<String, (jazmin_status, String)> {
+    let text = |t: Option<&CStr>| t.map_or(null(), CStr::as_ptr);
+    bytes_of(|out, error| unsafe {
+        jazmin_rotate_key(
+            path.as_ptr(),
+            text(key),
+            text(password),
+            text(new_key),
+            text(new_password),
+            text(options),
+            out,
+            error,
+        )
+    })
+    .map(|b| String::from_utf8(b).unwrap())
+}
+
+fn rotate_owner(path: &CStr, owner: Option<&CStr>, new_owner: Option<&CStr>, made: *mut jazmin_secrets) -> Result<String, (jazmin_status, String)> {
+    let text = |t: Option<&CStr>| t.map_or(null(), CStr::as_ptr);
+    bytes_of(|out, error| unsafe { jazmin_rotate_owner_key(path.as_ptr(), text(owner), text(new_owner), made, out, error) })
+        .map(|b| String::from_utf8(b).unwrap())
+}
+
+/// A secret of a set, by its name.
+fn secret(secrets: *const jazmin_secrets, name: &str) -> Result<CString, (jazmin_status, String)> {
+    let name = CString::new(name).unwrap();
+    bytes_of(|out, error| unsafe { jazmin_secrets_get(secrets, name.as_ptr(), out, error) }).map(|b| CString::new(b).unwrap())
+}
+
+fn no_secrets() -> *mut jazmin_secrets {
+    secrets_of(&[])
+}
+
+/// Seven rows of js-plain.jzm in a file with this key or password.
+fn seven_rows(path: &CStr, key: Option<&CStr>, password: Option<&CStr>) -> Vec<u8> {
+    let pieces = pieces_of("js-plain.jzm", Some(c"{\"limit\":7}"));
+    let options = columns_for(&pieces[0]);
+    let fast = CString::new(options.to_str().unwrap().replacen('{', "{\"kdfIterations\":1000,", 1)).unwrap();
+    let writer = create(path, key, password, if password.is_some() { &fast } else { &options }).unwrap();
+    ok(rows(writer, None, &pieces.concat()));
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    pieces.concat()
+}
+
+#[test]
+fn a_files_key_is_changed_for_another_or_a_password() {
+    let folder = Folder::new("rotate");
+    let path = folder.file("secret.jzm");
+    let (first, second) = (generated(c"key", None), generated(c"key", None));
+    let stream = seven_rows(&path, Some(&first), None);
+    let before = std::fs::read(path.to_str().unwrap()).unwrap();
+
+    // Another key: only it opens the file, and the rows are those there were.
+    let done = rotate(&path, Some(&first), None, Some(&second), None, None).unwrap();
+    assert_eq!(done, format!("{{\"bytes\":{}}}", std::fs::metadata(path.to_str().unwrap()).unwrap().len()));
+    assert_eq!(all_rows(&path, Some(&second), None).unwrap(), stream);
+    assert_eq!(all_rows(&path, Some(&first), None).unwrap_err().0, JAZMIN_KEY);
+    // The new version has an id and a salt of its own.
+    assert_ne!(std::fs::read(path.to_str().unwrap()).unwrap()[8..56], before[8..56]);
+
+    // A password, made into its key in the rounds that are asked for; another password; and a key again.
+    let fast = Some(c"{\"kdfIterations\": 1000}");
+    rotate(&path, Some(&second), None, None, Some(c"correct horse"), fast).unwrap();
+    assert_eq!(all_rows(&path, None, Some(c"correct horse")).unwrap(), stream);
+    assert_eq!(all_rows(&path, Some(&second), None).unwrap_err().0, JAZMIN_KEY);
+    assert_eq!(all_rows(&path, None, Some(c"wrong")).unwrap_err().0, JAZMIN_KEY);
+    rotate(&path, None, Some(c"correct horse"), None, Some(c"battery staple"), fast).unwrap();
+    assert_eq!(all_rows(&path, None, Some(c"battery staple")).unwrap(), stream);
+    assert_eq!(all_rows(&path, None, Some(c"correct horse")).unwrap_err().0, JAZMIN_KEY);
+    rotate(&path, None, Some(c"battery staple"), Some(&first), None, Some(c"{}")).unwrap();
+    assert_eq!(all_rows(&path, Some(&first), None).unwrap(), stream);
+    assert_eq!(folder.names(), ["secret.jzm"]);
+}
+
+#[test]
+fn what_a_new_key_refuses_leaves_the_file_as_it_was_and_no_message_repeats_a_secret() {
+    let folder = Folder::new("rotate-refused");
+    let path = folder.file("secret.jzm");
+    let (first, second) = (generated(c"key", None), generated(c"key", None));
+    let access = generated(c"accessKey", Some(&second));
+    seven_rows(&path, Some(&first), None);
+    let before = std::fs::read(path.to_str().unwrap()).unwrap();
+    let said = |message: &str| (JAZMIN_VALIDATION, message.to_owned());
+    type Case<'a> = (Option<&'a CStr>, Option<&'a CStr>, Option<&'a CStr>, Option<&'a CStr>, Option<&'a CStr>);
+    let one = "Give the new key or the new password: one of the two";
+    let cases: [(Case, Result<&str, jazmin_status>); 9] = [
+        ((Some(&second), None, Some(&second), None, None), Err(JAZMIN_KEY)), // not the file's key
+        ((None, None, Some(&second), None, None), Err(JAZMIN_KEY)),          // no key at all
+        ((Some(&first), None, None, None, None), Ok(one)),
+        ((Some(&first), None, Some(&second), Some(c"words"), None), Ok(one)),
+        (
+            (Some(&first), None, Some(&access), None, None),
+            Ok("The new key must be a file's key (jzk1-...)"),
+        ),
+        (
+            (Some(&first), None, None, Some(c"words"), Some(c"{\"kdfIterations\": 10}")),
+            Ok("kdfIterations must be from 1000 to 10000000"),
+        ),
+        (
+            (Some(&first), None, None, Some(c"words"), Some(c"{\"newKey\": \"jzk1-oops\"}")),
+            Ok("options_json has no option 'newKey': the options are kdfIterations"),
+        ),
+        ((Some(&first), None, Some(&second), None, Some(c"[1]")), Ok("options_json is not a JSON object")),
+        (
+            (Some(&first), None, Some(&second), None, Some(c"{\"kdfIterations\": \"jzk1-oops\"}")),
+            Ok("options_json: kdfIterations is not a whole number from 1000 to 10000000"),
+        ),
+    ];
+    for (n, ((key, password, new_key, new_password, options), wanted)) in cases.into_iter().enumerate() {
+        let got = rotate(&path, key, password, new_key, new_password, options).unwrap_err();
+        match wanted {
+            Ok(message) => assert_eq!(got, said(message), "case {n}"),
+            Err(status) => assert_eq!(got.0, status, "case {n}: {}", got.1),
+        }
+        let secrets = [first.to_str().unwrap(), second.to_str().unwrap(), access.to_str().unwrap(), "words", "oops"];
+        assert!(!secrets.iter().any(|secret| got.1.contains(secret)), "case {n}: {}", got.1);
+        assert_eq!(std::fs::read(path.to_str().unwrap()).unwrap(), before, "case {n}");
+    }
+    assert_eq!(folder.names(), ["secret.jzm"]);
+
+    // A file with no key has none to change, and a shared file has an owner key.
+    let plain = folder.file("plain.jzm");
+    plain_file(&plain, 3);
+    assert_eq!(
+        rotate(&plain, None, None, Some(&second), None, None).unwrap_err(),
+        said("The file is not encrypted: it has no key to change")
+    );
+    let shared = folder.file("shared.jzm");
+    let pieces = pieces_of("js-plain.jzm", Some(c"{\"limit\":7}"));
+    let options = columns_for(&pieces[0])
+        .to_str()
+        .unwrap()
+        .replacen('{', "{\"access\":{\"partitionBy\":\"country\"},", 1);
+    let writer = create_with(&shared, Some(&first), null(), &options).unwrap();
+    ok(rows(writer, None, &pieces.concat()));
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+    assert_eq!(
+        rotate(&shared, Some(&first), None, Some(&second), None, None).unwrap_err(),
+        said("A file shared with access keys has an owner key: jazmin_rotate_owner_key gives it a new one")
+    );
+    // And the other way round: a file that is not shared has no owner key.
+    let made = no_secrets();
+    assert_eq!(
+        rotate_owner(&path, Some(&first), None, made).unwrap_err(),
+        said("The file is not shared with access keys: jazmin_rotate_key changes its key")
+    );
+    assert_eq!(rotate_owner(&plain, Some(&first), None, made).unwrap_err().0, JAZMIN_KEY); // a file with no key is not opened with one
+    assert_eq!(secret(made, "ownerKey").unwrap_err().0, JAZMIN_VALIDATION, "nothing was put in the set");
+    unsafe { jazmin_secrets_free(made) };
+
+    // What is not given.
+    let mut buffer = EMPTY;
+    let (b, no) = (&raw mut buffer, null::<c_char>());
+    unsafe {
+        let refused = |got: (jazmin_status, String), argument: &str| assert_eq!(got, (JAZMIN_VALIDATION, format!("{argument} is NULL")));
+        refused(outcome(|e| jazmin_rotate_key(no, first.as_ptr(), no, second.as_ptr(), no, no, b, e)), "path");
+        refused(
+            outcome(|e| jazmin_rotate_key(path.as_ptr(), first.as_ptr(), no, second.as_ptr(), no, no, null_mut(), e)),
+            "out",
+        );
+    }
+    assert_eq!(std::fs::read(path.to_str().unwrap()).unwrap(), before);
+}
+
+/// What a key sees of a file's first table: its rows as an Arrow stream, and its columns' names.
+fn seen_by(path: &CStr, key: &CStr, token: Option<&CStr>) -> Result<(Vec<u8>, Vec<String>), (jazmin_status, String)> {
+    let reader = opened(path, key, token)?;
+    let got = (drain(query_of(reader, None, None).unwrap()), column_names(reader));
+    unsafe { jazmin_reader_free(reader) };
+    Ok(got)
+}
+
+/// The grants of a shared file as its owner is told them (jazmin_describe "access").
+fn grants_of(path: &CStr, owner: &CStr) -> Vec<Json> {
+    let reader = opened(path, owner, None).unwrap();
+    let access = Json::parse(&describe_text(reader, c"access").unwrap()).unwrap();
+    unsafe { jazmin_reader_free(reader) };
+    access.get("grants").and_then(Json::as_array).unwrap().to_vec()
+}
+
+#[test]
+fn a_shared_file_gets_a_new_owner_key_and_new_access_keys() {
+    let folder = Folder::new("rotate-owner");
+    let path = folder.file("staff.jzm");
+    let stream = pieces_of("js-plain.jzm", None).concat();
+    let owner = generated(c"key", None);
+    let [alice, bob, carol] = [(); 3].map(|_| generated(c"accessKey", Some(&owner)));
+    let carol_token = generated(c"unlockToken", None);
+    let secrets = secrets_of(&[
+        ("alice", &alice),
+        ("bob", &bob),
+        ("carol", &carol),
+        ("carol's token", &carol_token),
+        ("names password", c"three blind mice"),
+    ]);
+    let options = format!(
+        r#"{{{STAFF}, "regroup": true,
+        "access": {{"partitionBy": "country", "columnGroups": {{"pay": ["balance", "score"]}}, "grants": [
+            {{"key": "alice", "rows": ["ZA"], "columns": ["*"], "label": "Alice"}},
+            {{"key": "bob", "rows": "*", "columns": ["*", "pay", "mask.name"], "files": ["staff"], "edit": {{"columns": ["score"], "delete": false}}}},
+            {{"key": "carol", "rows": ["NA", "BW"], "columns": "*", "label": "Carol", "expires": 4102444800000, "unlockToken": "carol's token"}}]}},
+        "locks": [{{"id": "names", "password": "names password", "iterations": 1000}}],
+        "package": {{"entry": "index.html", "edit": {{"key": ["id"], "columns": ["score", "active"], "add": false}}}}}}"#
+    );
+    let writer = create_with(&path, Some(&owner), secrets, &options).unwrap();
+    unsafe { jazmin_secrets_free(secrets) };
+    ok(store(writer, r#"{"path": "index.html", "type": "text/html"}"#, b"<p>Staff</p>", None));
+    ok(store(writer, r#"{"path": "pay.txt", "groups": ["staff"]}"#, b"The pay", None));
+    ok(rows(writer, None, &stream));
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+
+    let old = [(&alice, None), (&bob, None), (&carol, Some(&*carol_token))];
+    let saw: Vec<_> = old.iter().map(|(key, token)| seen_by(&path, key, *token).unwrap()).collect();
+    let all = seen_by(&path, &owner, None).unwrap();
+    let grants = grants_of(&path, &owner);
+    let before = std::fs::read(path.to_str().unwrap()).unwrap();
+
+    // What is refused leaves the file as it was, and puts nothing in the set.
+    let made = no_secrets();
+    let said = |message: &str| (JAZMIN_VALIDATION, message.to_owned());
+    let full = secrets_of(&[("anything", c"at all")]);
+    assert_eq!(
+        rotate_owner(&path, Some(&owner), None, full).unwrap_err(),
+        said("made is not empty: give a new set of secrets (jazmin_secrets_new) for the new keys")
+    );
+    assert_eq!(secret(full, "anything").unwrap().as_c_str(), c"at all");
+    unsafe { jazmin_secrets_free(full) };
+    assert_eq!(rotate_owner(&path, Some(&owner), None, null_mut()).unwrap_err(), said("made is NULL"));
+    assert_eq!(rotate_owner(&path, None, None, made).unwrap_err(), said("owner_key is NULL"));
+    assert_eq!(
+        rotate_owner(&path, Some(&owner), Some(&alice), made).unwrap_err(),
+        said("The new key must be an owner key (jzk1-...)")
+    );
+    for not_the_owner in [&alice, &generated(c"key", None)] {
+        let got = rotate_owner(&path, Some(not_the_owner), None, made).unwrap_err();
+        assert_eq!(got.0, JAZMIN_KEY, "{}", got.1);
+        assert!(!got.1.contains("jza1-") && !got.1.contains("jzk1-"), "{}", got.1);
+    }
+    unsafe {
+        let refused = |got: (jazmin_status, String), argument: &str| assert_eq!(got, (JAZMIN_VALIDATION, format!("{argument} is NULL")));
+        let (no, mut buffer) = (null::<c_char>(), EMPTY);
+        refused(outcome(|e| jazmin_rotate_owner_key(no, owner.as_ptr(), no, made, &raw mut buffer, e)), "path");
+        refused(
+            outcome(|e| jazmin_rotate_owner_key(path.as_ptr(), owner.as_ptr(), no, made, null_mut(), e)),
+            "out",
+        );
+    }
+    assert_eq!(std::fs::read(path.to_str().unwrap()).unwrap(), before);
+    assert_eq!(secret(made, "ownerKey").unwrap_err().0, JAZMIN_VALIDATION);
+
+    // A new owner key, and a new access key for each grant: the answer names them, and the set holds them.
+    let done = rotate_owner(&path, Some(&owner), None, made).unwrap();
+    for secret in ["jzk1-", "jza1-", "jzu1-"] {
+        assert!(!done.contains(secret), "no key and no token is in the answer: {done}");
+    }
+    let done = Json::parse(&done).unwrap();
+    assert_eq!(done.get("ownerKey").and_then(Json::as_str), Some("ownerKey"));
+    let new_owner = secret(made, "ownerKey").unwrap();
+    assert!(new_owner.to_str().unwrap().starts_with("jzk1-") && new_owner != owner);
+    let keys = done.get("accessKeys").and_then(Json::as_array).unwrap();
+    assert_eq!(keys.len(), 3);
+    let text = |of: &Json, member: &str| of.get(member).and_then(Json::as_str).map(str::to_owned);
+    let mut new = Vec::new();
+    for (n, (key, grant)) in keys.iter().zip(&grants).enumerate() {
+        assert_eq!(text(key, "previous"), text(grant, "keyId"), "the id of the key the grant had");
+        assert_eq!(text(key, "key"), Some(format!("accessKey.{n}")));
+        assert_eq!(text(key, "label"), text(grant, "label"));
+        assert_eq!(key.get("expires"), grant.get("expires"));
+        assert_eq!(text(key, "mode").as_deref(), Some(if n == 2 { "online" } else { "offline" }));
+        assert_eq!(key.get("mode"), grant.get("mode"));
+        assert_eq!(text(key, "unlockToken"), (n == 2).then(|| "unlockToken.2".to_owned()));
+        let access_key = secret(made, &format!("accessKey.{n}")).unwrap();
+        assert!(access_key.to_str().unwrap().starts_with("jza1-") && ![&alice, &bob, &carol].contains(&&access_key));
+        new.push(access_key);
+    }
+    assert_eq!(
+        keys[0].to_string().matches(':').count(),
+        5,
+        "a member with nothing to say is left out: {}",
+        keys[0]
+    );
+    let new_token = secret(made, "unlockToken.2").unwrap();
+    assert!(new_token.to_str().unwrap().starts_with("jzu1-") && new_token != carol_token);
+    assert_eq!(secret(made, "unlockToken.0").unwrap_err().0, JAZMIN_VALIDATION);
+    assert_eq!(secret(made, "accessKey.3").unwrap_err().0, JAZMIN_VALIDATION);
+
+    // The old keys and the old token open nothing of it.
+    assert_eq!(seen_by(&path, &owner, None).unwrap_err().0, JAZMIN_KEY);
+    for (key, token) in old {
+        assert_ne!(seen_by(&path, key, token).unwrap_err().0, JAZMIN_OK);
+    }
+    assert_ne!(seen_by(&path, &new[2], Some(&carol_token)).unwrap_err().0, JAZMIN_OK);
+    assert_eq!(seen_by(&path, &new[2], None).unwrap_err().0, JAZMIN_UNLOCK_REQUIRED);
+    // The new ones open what the old ones did.
+    assert_eq!(seen_by(&path, &new_owner, None).unwrap(), all);
+    for (n, token) in [None, None, Some(&*new_token)].into_iter().enumerate() {
+        assert_eq!(seen_by(&path, &new[n], token).unwrap(), saw[n], "key {n}");
+    }
+    // The owner's list has each grant as it was, under its new key's id: rows, columns, files, label, time and limit.
+    let after = grants_of(&path, &new_owner);
+    assert_eq!(after.len(), 3);
+    for ((grant, was), key) in after.iter().zip(&grants).zip(keys) {
+        let (id, previous) = (text(key, "keyId").unwrap(), text(key, "previous").unwrap());
+        assert!(id.len() == 16 && id != previous);
+        assert_eq!(grant.to_string(), was.to_string().replace(&previous, &id));
+    }
+    assert!(after[1].to_string().contains(r#""edit":{"columns":["score"],"delete":false}"#), "{}", after[1]);
+    unsafe { jazmin_secrets_free(made) };
+
+    // A key of the caller's own choosing; every grant gets a new key again.
+    let chosen = generated(c"key", None);
+    let again = no_secrets();
+    let done = Json::parse(&rotate_owner(&path, Some(&new_owner), Some(&chosen), again).unwrap()).unwrap();
+    assert_eq!(secret(again, "ownerKey").unwrap(), chosen);
+    assert_eq!(seen_by(&path, &chosen, None).unwrap(), all);
+    assert_eq!(seen_by(&path, &new_owner, None).unwrap_err().0, JAZMIN_KEY);
+    let keys_again = done.get("accessKeys").and_then(Json::as_array).unwrap();
+    assert_eq!(text(&keys_again[0], "previous"), text(&keys[0], "keyId"));
+    assert_eq!(seen_by(&path, &secret(again, "accessKey.0").unwrap(), None).unwrap(), saw[0]);
+    assert_ne!(seen_by(&path, &new[0], None).unwrap_err().0, JAZMIN_OK);
+    unsafe { jazmin_secrets_free(again) };
+    assert_eq!(folder.names(), ["staff.jzm"]);
+}
+
+#[test]
+fn a_secret_is_read_back_by_its_name_which_no_message_repeats() {
+    let key = generated(c"key", None);
+    let secrets = secrets_of(&[("doctor", &key), ("empty", c"")]);
+    assert_eq!(secret(secrets, "doctor").unwrap(), key);
+    assert_eq!(secret(secrets, "empty").unwrap().as_c_str(), c"");
+    // A name that is not there may be a secret given the wrong way round: it is not in the message.
+    let missing = secret(secrets, "jza1-oops").unwrap_err();
+    assert_eq!(missing, (JAZMIN_VALIDATION, "The secrets have no secret of that name".to_owned()));
+    unsafe {
+        let refused = |got: (jazmin_status, String), argument: &str| assert_eq!(got, (JAZMIN_VALIDATION, format!("{argument} is NULL")));
+        let mut buffer = EMPTY;
+        let b = &raw mut buffer;
+        refused(outcome(|e| jazmin_secrets_get(null(), c"doctor".as_ptr(), b, e)), "secrets");
+        refused(outcome(|e| jazmin_secrets_get(secrets, null(), b, e)), "name");
+        refused(outcome(|e| jazmin_secrets_get(secrets, c"doctor".as_ptr(), null_mut(), e)), "out");
+        jazmin_secrets_free(secrets);
+    }
+}

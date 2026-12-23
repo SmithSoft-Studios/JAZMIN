@@ -7,6 +7,30 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### New
+- **New keys for a file, through C and Java** (TASKS H-75, point 4 of the
+  [design note](docs/design/access-info-in-the-core.md); issue #337). What `rotateKey` and `rotateOwnerKey` do in
+  JavaScript, and `rotate_key` and `rotate_owner_key` in Python, for when a key may be known to someone who should
+  not have it. **C:** `jazmin_rotate_key` writes a file again under another key or a password (`{"kdfIterations"}`
+  for a password), and gives `{"bytes": ...}`. `jazmin_rotate_owner_key` gives a shared file a new owner key (the
+  caller's, or one it makes), every grant a new access key, and every online grant a new unlock token. No secret is
+  in its answer, as nowhere in this interface: the caller gives an empty set of secrets (`jazmin_secrets_new`), the
+  new keys and tokens are put in it under names, and the answer has the names, with the id of the key each grant
+  had (`previous`), the new key's id, and the grant's label, kind and expiry. `jazmin_secrets_get`, also new, reads
+  a secret of a set by its name. A set that is not empty is refused before the file is touched. **Java:**
+  `Jazmin.rotateKey(path, new RotateOptions().key(old).newKey(new))` (or `password`, `newPassword`,
+  `kdfIterations`), which gives the new size, and `Jazmin.rotateOwnerKey(path, ownerKey[, newOwnerKey])`, which
+  gives an `OwnerKeyRotation`: the new owner key and a `RotatedAccessKey` for each grant (`previous()`,
+  `keyId()`, `key()`, `label()`, `online()`, `expires()`, `unlockToken()`). Printed, both have ids and labels
+  and no key or token. In both languages the old keys open nothing of the new version, a grant keeps its rows,
+  columns, file groups, label, expiry and limit, a grant whose time has passed is left out, and what is refused
+  leaves the file the same byte for byte. The C interface version stays 1: functions are added and none changes.
+  Checked through the built C library on copies of the suite's test files: 26 files written under another key and a
+  password, and 25 shared files under a new owner key, with 73 grants followed from old key to new. Measured on
+  Linux in Docker, three processes of five runs, a file of 1,000,000 rows of four columns: another key for a file
+  of 7.1 MB takes 505 to 536 ms through C, 544 to 596 ms through Java and 552 to 623 ms through Python; a new
+  owner key for a shared file of 6.5 MB with 50 grants takes 516 to 550 ms through C, 554 to 659 ms through Java
+  and 524 to 673 ms through Python. The C process grows by 6.1 MB for another key and by 7.4 to 7.5 MB for a new
+  owner key. The Rust core is not changed, and no file is.
 - **A masked column as one column in Arrow output: C, Java and Python** (TASKS H-73 points 3 and 5, and H-75,
   point 6 of the [design note](docs/design/access-info-in-the-core.md)). Viewers, CSV and Python's `find` give a
   masked column as one column (spec 7.6.8). Rows as Arrow came only as the file stores them: for each masked

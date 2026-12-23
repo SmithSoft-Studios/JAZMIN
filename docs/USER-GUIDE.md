@@ -1766,6 +1766,10 @@ JazminFile.RotateKey(path, new JazminKeyRotation { Key = oldKey, NewKey = Jazmin
   of the old file can still read that copy.
 - **Shared (access-controlled) files** (section 15) use `rotateOwnerKey`,
   below.
+- **Python, Java and C** have both: `jazmin.rotate_key` and
+  `jazmin.rotate_owner_key` (section 27.8), `Jazmin.rotateKey` and
+  `Jazmin.rotateOwnerKey` (section 29), `jazmin_rotate_key` and
+  `jazmin_rotate_owner_key` (section 28).
 
 **If a shared file's owner key leaks:** give the file a new owner key.
 
@@ -6879,7 +6883,8 @@ columns, links and publisher signatures. It also writes new files: with no key, 
 access keys, with masked columns, stored files, locks, document settings and saved shapes; it appends to files and
 updates them; and it makes and applies change files (its README shows how). `jazmin_describe(reader, "access", ...)`
 says how a shared file is shared: for the owner the list of grants, by key id. It reads and writes CSV text, a piece
-at a time (below). It is not published yet: you build the library from the repository, as its README says.
+at a time (below), and gives a file new keys (below). It is not published yet: you build the library from the
+repository, as its README says.
 
 ```c
 jazmin_query(reader, NULL, "{\"filter\": {\"country\": \"ZA\"}, \"limit\": 10}", &stream, &error);
@@ -6920,13 +6925,31 @@ jazmin_writer_csv(writer, NULL, "insert", NULL, 0, NULL, &error);        /* the 
 - A masked column is one column, as viewers show it. `"reveal": false` (or a list of columns) keeps what the mask
   shows when the lock is open, and `"masked": "raw"` gives the columns as the file stores them.
 
+**New keys for a file** (section 14 says when, and what it does):
+
+```c
+jazmin_rotate_key("pay.jzm", old_key, NULL, new_key, NULL, NULL, &answer, &error);      /* or a password in place of either */
+
+jazmin_secrets_new(&made, &error);                                    /* empty: the new keys are put in it */
+jazmin_rotate_owner_key("ward.jzm", owner_key, NULL, made, &answer, &error);            /* a shared file */
+jazmin_secrets_get(made, "ownerKey", &secret, &error);                /* and "accessKey.0", "accessKey.1", ... */
+```
+
+- `jazmin_rotate_key` takes what opens the file now (a key or a password) and what will (a new key or a new
+  password, one of the two). Its answer is `{"bytes": ...}`, the new file's size.
+- `jazmin_rotate_owner_key` gives a shared file a new owner key (yours, or one it makes) and every grant a new
+  access key; an online grant gets a new unlock token. No key is in its answer: the new ones are put in the set of
+  secrets you give, which must be empty, and the answer has each one's name there, with the id of the key the grant
+  had (`previous`), the new key's id, and the grant's label and expiry. `jazmin_secrets_get` reads one by name.
+- That set is the only record of the new keys: read them before you free it.
+
 ## 29. Java: reading and writing
 
 The repository has a Java library, [java/](../java/README.md), that reads and writes JAZMIN files by calling the C
 library of section 28. It needs Java 22 or later and no other library. It reads what the C interface reads: rows,
 filters, export shapes, stored files, locks, masked columns, links and publisher signatures. It writes what the C
 interface writes: new files, appends, updates and change files (below). After 0.1.0 it also reads and writes CSV text
-(below). It is on Maven Central as
+and gives a file new keys (both below). It is on Maven Central as
 `za.co.smithsoft:jazmin` (since 0.1.0; Gradle: `implementation("za.co.smithsoft:jazmin:0.1.0")`):
 
 ```xml
@@ -7038,5 +7061,26 @@ try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions(
   more fields than the header, a value that is not of its column's type) is a `JazminValidationException`, and
   the writer then takes nothing more.
 - `writer.upsert(InputStream)` is there too now: rows to upsert in the first table, from an Arrow stream.
+
+**New keys for a file** (not in 0.1.0: it comes with the next release; section 14 says when, and what it does):
+
+```java
+long bytes = Jazmin.rotateKey(path, new RotateOptions().key(oldKey).newKey(Jazmin.newKey()));
+Jazmin.rotateKey(path, new RotateOptions().password("old one").newPassword("new one"));
+
+OwnerKeyRotation rotated = Jazmin.rotateOwnerKey(path, oldOwnerKey);     // a shared file
+store(rotated.ownerKey());
+for (RotatedAccessKey key : rotated.accessKeys()) {
+    send(key.label(), key.key(), key.unlockToken());                     // key.previous(): the id of the key it replaces
+}
+```
+
+- `rotateKey` takes what opens the file now (`key` or `password`) and what will (`newKey` or `newPassword`,
+  one of the two, with `kdfIterations` for a password). It gives the new file's size.
+- `rotateOwnerKey` gives a shared file a new owner key (made, or yours as a third argument) and every grant a new
+  access key; an online grant gets a new unlock token (`unlockToken()`, else null). `previous()` is the id of the
+  key the grant had, as `reader.access()` lists it, and `keyId()` the new key's.
+- Its answer is the only record of the new keys. Printed (`toString()`) it has the ids and labels and no key or
+  token.
 
 A runnable tour of writing is [java/examples/Write.java](../java/examples/Write.java).
