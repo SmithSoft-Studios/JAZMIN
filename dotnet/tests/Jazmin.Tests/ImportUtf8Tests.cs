@@ -183,6 +183,70 @@ public sealed class ImportUtf8Tests : IDisposable
     }
 
     /// <summary>
+    /// A file in UTF-16 or UTF-32 is not UTF-8, and is refused with its byte order mark as without: no encoding is
+    /// found by a mark (spec 10.2). Up to 1.8.10 the mark was followed, and such a file was read.
+    /// </summary>
+    [Fact]
+    public void AFileInUtf16OrUtf32IsRefused_WithItsByteOrderMarkAsWithout()
+    {
+        var encodings = new (string Name, Encoding Encoding)[]
+        {
+            ("UTF-16 little-endian", new UnicodeEncoding(bigEndian: false, byteOrderMark: true)),
+            ("UTF-16 big-endian", new UnicodeEncoding(bigEndian: true, byteOrderMark: true)),
+            ("UTF-32 little-endian", new UTF32Encoding(bigEndian: false, byteOrderMark: true)),
+            ("UTF-32 big-endian", new UTF32Encoding(bigEndian: true, byteOrderMark: true)),
+        };
+        var refused = 0;
+        foreach (var kind in Kinds)
+        {
+            var (input, output) = (Path.Combine(_dir, $"other.{kind.Extension}"), Path.Combine(_dir, "other.jzm"));
+            foreach (var (name, encoding) in encodings)
+            {
+                foreach (var value in new[] { "Ann", "Ren\u00e9e \U0001F44B" })
+                {
+                    var text = kind.Head + kind.Row(1, value) + kind.Tail;
+                    foreach (var columns in new[] { null, Columns })
+                    {
+                        // As File.WriteAllText writes it in the encoding: the byte order mark, then the text.
+                        File.WriteAllText(input, text, encoding);
+                        Assert.True(File.ReadAllBytes(input).AsSpan().StartsWith(encoding.GetPreamble()), name);
+                        File.Delete(output);
+                        var error = Assert.Throws<JazminValidationException>(() => kind.Import(input, output, columns));
+                        Assert.True(error.Message == kind.Words, $"{kind.Extension}, {name}, {value}: {error.Message}");
+                        Assert.False(File.Exists(output), $"{kind.Extension}, {name}: a file is left");
+                        NotHeld(input);
+                        refused++;
+
+                        // What the guide says to do with such a file makes UTF-8 of it, which is read.
+                        File.WriteAllText(input, File.ReadAllText(input));
+                        kind.Import(input, output, columns);
+                        using (var made = JazminReader.Open(File.ReadAllBytes(output)))
+                            Assert.Equal(value, made.Find((Jazmin.Query.JazminFilter?)null).Single()["a"]);
+                        File.Delete(output);
+
+                        // With no mark, text outside ASCII makes bytes that no UTF-8 has: refused too, for that or
+                        // for the zero bytes, whichever is come to first.
+                        if (value == "Ann") continue;
+                        File.WriteAllBytes(input, encoding.GetBytes(text));
+                        Assert.Throws<JazminValidationException>(() => kind.Import(input, output, columns));
+                        Assert.False(File.Exists(output), $"{kind.Extension}, {name} with no mark: a file is left");
+                        NotHeld(input);
+                        refused++;
+                    }
+                }
+            }
+
+            // The same text in UTF-8, with its byte order mark: read.
+            File.WriteAllText(input, kind.Head + kind.Row(1, "Ren\u00e9e \U0001F44B") + kind.Tail, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            File.Delete(output);
+            kind.Import(input, output, null);
+            using var reader = JazminReader.Open(File.ReadAllBytes(output));
+            Assert.Equal("Ren\u00e9e \U0001F44B", reader.Find((Jazmin.Query.JazminFilter?)null).Single()["a"]);
+        }
+        Assert.Equal(48, refused);
+    }
+
+    /// <summary>
     /// A byte order mark of UTF-8 is passed over and the text after it is held to UTF-8 as any other. (A reader that
     /// finds the mark by detection reads on with an encoding of its own, which replaces a byte that is none.)
     /// </summary>

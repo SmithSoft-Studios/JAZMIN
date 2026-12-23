@@ -86,8 +86,8 @@ public class XmlVectorTests
         {
             Directory.Delete(folder, recursive: true);
         }
-        Assert.True(reads.Count >= 487 && bytes.Count >= 80, "the vectors were read");
-        Assert.True(bytes.Count(entry => (string?)entry!["error"] == "XML is not UTF-8 text") >= 65, "the files that are not UTF-8");
+        Assert.True(reads.Count >= 487 && bytes.Count >= 98, "the vectors were read");
+        Assert.True(bytes.Count(entry => (string?)entry!["error"] == "XML is not UTF-8 text") >= 83, "the files that are not UTF-8");
         Assert.True(differ.Count == 0, string.Join("\n", differ));
     }
 

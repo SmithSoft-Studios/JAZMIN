@@ -675,11 +675,11 @@ internal sealed class Utf8StringWriter() : StringWriter(CultureInfo.InvariantCul
 /// </summary>
 internal sealed class Utf8FileText(string path, string format) : TextReader
 {
-    // The byte order mark is this encoding's preamble: the reader passes one over and keeps the encoding. (A mark it
-    // finds by detection it reads with an encoding of its own, which replaces a byte that is none of UTF-8.)
+    // The UTF-8 byte order mark is this encoding's preamble, which the reader passes over. No other encoding is looked
+    // for: a file that begins with the byte order mark of UTF-16 or UTF-32 is not UTF-8, and is refused as any other.
     private static readonly UTF8Encoding Strict = new(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: true);
 
-    private readonly StreamReader _reader = new(path, Strict, detectEncodingFromByteOrderMarks: true, 1 << 16);
+    private readonly StreamReader _reader = new(path, Strict, detectEncodingFromByteOrderMarks: false, 1 << 16);
 
     public override int Read(char[] buffer, int index, int count)
     {

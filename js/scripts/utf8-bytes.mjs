@@ -41,5 +41,31 @@ export const UTF8 = [
   ['text of three scripts and a character of four bytes', [...Buffer.from('na\u00efve \u65e5\u672c\u8a9e \u0440\u0443\u0441 \u{1F44B}', 'utf8')]],
 ];
 
+/** The encodings a file is not read in: what each is, its name here, and the bytes of its byte order mark. */
+export const OTHER_ENCODINGS = [
+  ['UTF-16 little-endian', 'utf16le', 'FF FE'],
+  ['UTF-16 big-endian', 'utf16be', 'FE FF'],
+  ['UTF-32 little-endian', 'utf32le', 'FF FE 00 00'],
+  ['UTF-32 big-endian', 'utf32be', '00 00 FE FF'],
+];
+
+/**
+ * Text in UTF-16 or UTF-32 (`encoding`: a name of OTHER_ENCODINGS), as a list of bytes that begins with the
+ * encoding's byte order mark. Such a file is not UTF-8: no encoding is found by a mark (spec 10.2).
+ */
+export function inEncoding(text, encoding) {
+  const [wide, big] = [encoding.startsWith('utf32'), encoding.endsWith('be')];
+  const units = [0xfeff, ...(wide ? Array.from(text, (character) => character.codePointAt(0)) : Array.from({ length: text.length }, (_, i) => text.charCodeAt(i)))];
+  const size = wide ? 4 : 2;
+  const out = Buffer.alloc(units.length * size);
+  units.forEach((unit, i) => {
+    if (wide && big) out.writeUInt32BE(unit, i * size);
+    else if (wide) out.writeUInt32LE(unit, i * size);
+    else if (big) out.writeUInt16BE(unit, i * size);
+    else out.writeUInt16LE(unit, i * size);
+  });
+  return [...out];
+}
+
 /** The bytes of the parts, one after another: text as UTF-8, a list as the bytes it lists. */
 export const bytes = (...parts) => Buffer.concat(parts.map((part) => (typeof part === 'string' ? Buffer.from(part, 'utf8') : Buffer.from(part))));

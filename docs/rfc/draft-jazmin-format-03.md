@@ -2203,7 +2203,10 @@ Reading, in full:
   quote, a delimiter or a line end between two bytes does not make one
   character of them (`C3 22 A9` is not an `é` with a quote in it). U+FFFD
   that stands in the text as itself (`EF BF BD`) is a character like any
-  other. A reader need not work out which other encoding the bytes are in.
+  other. A reader need not work out which other encoding the bytes are in,
+  and MUST NOT read them in another encoding for how they begin: bytes that
+  begin with the byte order mark of UTF-16 (`FF FE`, `FE FF`) or of UTF-32
+  (`FF FE 00 00`, `00 00 FE FF`) are not UTF-8, and are an error.
   Bytes that have another fault as well (a quoted field that is not ended,
   say) are an error for either; which of the two a reader names is not
   fixed here.
@@ -2382,7 +2385,9 @@ Import reads a document of this shape:
   too, which are otherwise passed over. A reader MUST NOT read such bytes as
   U+FFFD, nor as any other character. The encoding that an XML declaration
   names is not used: a document that says `encoding="ISO-8859-1"` is read
-  as UTF-8, and is an error when its bytes are not UTF-8.
+  as UTF-8, and is an error when its bytes are not UTF-8. A document in
+  UTF-16 or UTF-32 is an error, with its byte order mark as without, and
+  whatever its declaration says.
 - **The text is XML 1.0, and text that is not is an error.** A reader MUST
   refuse a document that is not well-formed (XML 1.0, section 2.1). It MUST
   NOT read it as other text than it says, nor pass over the fault. So each

@@ -72,8 +72,8 @@ public class CsvVectorTests
         {
             Directory.Delete(folder, recursive: true);
         }
-        Assert.True(reads.Count >= 161 && bytes.Count >= 92, "the vectors were read");
-        Assert.True(bytes.Count(entry => (string?)entry!["error"] == "CSV is not UTF-8 text") >= 77, "the files that are not UTF-8");
+        Assert.True(reads.Count >= 161 && bytes.Count >= 109, "the vectors were read");
+        Assert.True(bytes.Count(entry => (string?)entry!["error"] == "CSV is not UTF-8 text") >= 94, "the files that are not UTF-8");
         Assert.True(differ.Count == 0, string.Join("\n", differ));
     }
 

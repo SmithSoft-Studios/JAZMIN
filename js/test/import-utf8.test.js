@@ -186,9 +186,9 @@ test('a file with bytes that are not UTF-8 is refused, however few bytes are rea
       else assert.ok(whole.rows, `${entry.name}: ${whole.error}`);
       for (const blockSize of [1, 2, 3, 4, 5, 7, 64]) {
         const found = outcome(() => rowsOf(file, blockSize, entry));
-        // UTF-16 is refused before its first byte that no UTF-8 has, for the zero bytes in it, which XML has not: a
+        // UTF-16 and UTF-32 may be refused before the first byte that no UTF-8 has, for a zero byte, which XML has not: a
         // file with two faults is refused for the one that is come to first.
-        if (extension === 'xml' && entry.name.includes('UTF-16')) assert.ok(found.error, `${entry.name}, ${blockSize} at a time`);
+        if (extension === 'xml' && /UTF-(16|32)/.test(entry.name)) assert.ok(found.error, `${entry.name}, ${blockSize} at a time`);
         else assert.deepEqual(found, whole, `${entry.name}, ${blockSize} at a time`);
       }
       counts[whole.error ? 'refused' : 'read']++;
@@ -300,6 +300,7 @@ test('the command-line tool refuses a CSV or XML file that is not UTF-8, and lea
     ['latin1.csv', Buffer.from('id,name\r\n1,Ren\u00e9e\r\n', 'latin1'), 'CSV is not UTF-8 text'],
     ['latin1.xml', Buffer.from('<jazmin><row><id>1</id><name>Ren\u00e9e</name></row></jazmin>', 'latin1'), 'XML is not UTF-8 text'],
     ['utf16.csv', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('id,name\r\n1,Ann\r\n', 'utf16le')]), 'CSV is not UTF-8 text'],
+    ['utf16.xml', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('<jazmin><row><id>1</id><name>Ann</name></row></jazmin>', 'utf16le')]), 'XML is not UTF-8 text'],
   ]) {
     const output = path.join(folder, `${name}.jzm`);
     const result = convert(fileOf(name, data), output);

@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JazminValidationError, fromCSV, importCSVFile, open, toCSV } from '../src/index.js';
-import { NOT_UTF8, UTF8, bytes } from './utf8-bytes.mjs';
+import { NOT_UTF8, OTHER_ENCODINGS, UTF8, bytes, inEncoding } from './utf8-bytes.mjs';
 import { REFUSED, TAKEN } from './value-texts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -133,6 +133,14 @@ const BYTES = [
   ['not UTF-8: E9 in a field, with the types not worked out', ['id,a\n1,caf', E9, '\n'], { inferTypes: false }],
   ['not UTF-8: UTF-16 with no byte order mark', [[...Buffer.from('id,a\r\n1,caf\u00e9\r\n', 'utf16le')]]],
   ['not UTF-8: Latin-1 text, a file of another encoding', [[...Buffer.from('id,name\r\n1,Ren\u00e9e Fran\u00e7ois\r\n2,J\u00fcrgen\r\n', 'latin1')]]],
+  // A file in UTF-16 or UTF-32 is not UTF-8, with its byte order mark as without: no encoding is found by a mark.
+  ...OTHER_ENCODINGS.flatMap(([what, encoding, mark]) => [
+    [`not UTF-8: ${what} with its byte order mark (${mark})`, [inEncoding('id,a\r\n1,caf\u00e9\r\n', encoding)]],
+    [`not UTF-8: ${what} with its byte order mark, and only ASCII in the text`, [inEncoding('id,a\r\n1,Ann\r\n', encoding)]],
+    [`not UTF-8: the byte order mark of ${what} and nothing else`, [inEncoding('', encoding)]],
+    [`columns given: not UTF-8: ${what} with its byte order mark`, [inEncoding('id,a\r\n1,Ann\r\n', encoding)], { columns: [{ name: 'id', type: 'int' }, { name: 'a', type: 'string' }] }],
+  ]),
+  ['not UTF-8: a byte order mark of UTF-8, then one of UTF-16 (EF BB BF FF FE)', [[0xef, 0xbb, 0xbf], inEncoding('id,a\r\n1,Ann\r\n', 'utf16le')]],
   ['columns given: not UTF-8: E9 in a field', ['id,a\n1,caf', E9, '\n'], { columns: [{ name: 'id', type: 'int' }, { name: 'a', type: 'string' }] }],
   ['columns given: not UTF-8: E9 in a later row', ['id,a\n1,x\n2,caf', E9, '\n'], { columns: [{ name: 'id', type: 'int' }, { name: 'a', type: 'string' }] }],
   ['columns given: not UTF-8: E9 in a name of the header', ['id,caf', E9, '\n1,x\n'], { columns: [{ name: 'id', type: 'int' }, { name: 'a', type: 'string' }] }],
@@ -200,7 +208,7 @@ function written([fixture, { table, ...options }]) {
 }
 
 const vectors = {
-  about: 'CSV (spec 10.2). reads: each entry is CSV text (csv), read with the delimiter (a comma when not given), with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives the columns and the number of rows, and written is those rows written as CSV again with a comma and CRLF, which says what each value was read as; or it is refused (error: the JavaScript library\'s message, which a library may use but need not). bytes: each entry is the bytes of a file (hex), read as the entries of reads are, with the same answers: a file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place. writes: a file of spec/fixtures (and a table of it), the rows a filter, select, limit, offset and reverse choose, and the CSV text they make with the delimiter and the newline given (a comma and CRLF when not). Every library must give the same columns, rows and text, and refuse the same entries.',
+  about: 'CSV (spec 10.2). reads: each entry is CSV text (csv), read with the delimiter (a comma when not given), with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives the columns and the number of rows, and written is those rows written as CSV again with a comma and CRLF, which says what each value was read as; or it is refused (error: the JavaScript library\'s message, which a library may use but need not). bytes: each entry is the bytes of a file (hex), read as the entries of reads are, with the same answers: a file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place; a file in UTF-16 or UTF-32 is such a file, with its byte order mark as without. writes: a file of spec/fixtures (and a table of it), the rows a filter, select, limit, offset and reverse choose, and the CSV text they make with the delimiter and the newline given (a comma and CRLF when not). Every library must give the same columns, rows and text, and refuse the same entries.',
   reads: READS.map(read),
   bytes: BYTES.map(read),
   writes: WRITES.map(written),

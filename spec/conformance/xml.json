@@ -1,5 +1,5 @@
 {
-  "about": "XML (spec 10.3). reads: each entry is XML text (xml), read with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as); or error (the text is refused: the message, which every library gives word for word); or refused (the text is not well-formed XML, or it has a document type declaration, or a name that is not read which a parser that knows namespaces refuses first: every library refuses it, each in the words of its own parser). bytes: each entry is the bytes of a file (hex), read as the entries of reads are, with the same answers: a file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place; the encoding an XML declaration names is not used. writes: each entry is a table of string columns (columns: their names) and its rows (rows: a text for each column, null for none), and xml is the XML written for it, in the form the suite compares XML in (README, \"The XML of a shape\"). Read again, the XML an implementation wrote gives the same rows.",
+  "about": "XML (spec 10.3). reads: each entry is XML text (xml), read with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as); or error (the text is refused: the message, which every library gives word for word); or refused (the text is not well-formed XML, or it has a document type declaration, or a name that is not read which a parser that knows namespaces refuses first: every library refuses it, each in the words of its own parser). bytes: each entry is the bytes of a file (hex), read as the entries of reads are, with the same answers: a file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place; a file in UTF-16 or UTF-32 is such a file, with its byte order mark as without; the encoding an XML declaration names is not used. writes: each entry is a table of string columns (columns: their names) and its rows (rows: a text for each column, null for none), and xml is the XML written for it, in the form the suite compares XML in (README, \"The XML of a shape\"). Read again, the XML an implementation wrote gives the same rows.",
   "reads": [
     {
       "name": "plain",
@@ -4846,6 +4846,136 @@
     {
       "name": "not UTF-8: Latin-1 text, a file of another encoding",
       "hex": "3c6a617a6d696e3e3c726f773e3c69643e313c2f69643e3c6e616d653e52656ee965204672616ee76f69733c2f6e616d653e3c2f726f773e3c726f773e3c69643e323c2f69643e3c6e616d653e4afc7267656e3c2f6e616d653e3c2f726f773e3c2f6a617a6d696e3e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 little-endian with its byte order mark (FF FE)",
+      "hex": "fffe3c006a0061007a006d0069006e003e003c0072006f0077003e003c00690064003e0031003c002f00690064003e003c0061003e00630061006600e9003c002f0061003e003c002f0072006f0077003e003c002f006a0061007a006d0069006e003e00",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 little-endian with its byte order mark, and only ASCII in the text",
+      "hex": "fffe3c006a0061007a006d0069006e003e003c0072006f0077003e003c00690064003e0031003c002f00690064003e003c0061003e0041006e006e003c002f0061003e003c002f0072006f0077003e003c002f006a0061007a006d0069006e003e00",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the byte order mark of UTF-16 little-endian and nothing else",
+      "hex": "fffe",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: UTF-16 little-endian with its byte order mark",
+      "hex": "fffe3c006a0061007a006d0069006e003e003c0072006f0077003e003c00690064003e0031003c002f00690064003e003c0061003e0041006e006e003c002f0061003e003c002f0072006f0077003e003c002f006a0061007a006d0069006e003e00",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 big-endian with its byte order mark (FE FF)",
+      "hex": "feff003c006a0061007a006d0069006e003e003c0072006f0077003e003c00690064003e0031003c002f00690064003e003c0061003e00630061006600e9003c002f0061003e003c002f0072006f0077003e003c002f006a0061007a006d0069006e003e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 big-endian with its byte order mark, and only ASCII in the text",
+      "hex": "feff003c006a0061007a006d0069006e003e003c0072006f0077003e003c00690064003e0031003c002f00690064003e003c0061003e0041006e006e003c002f0061003e003c002f0072006f0077003e003c002f006a0061007a006d0069006e003e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the byte order mark of UTF-16 big-endian and nothing else",
+      "hex": "feff",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: UTF-16 big-endian with its byte order mark",
+      "hex": "feff003c006a0061007a006d0069006e003e003c0072006f0077003e003c00690064003e0031003c002f00690064003e003c0061003e0041006e006e003c002f0061003e003c002f0072006f0077003e003c002f006a0061007a006d0069006e003e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-32 little-endian with its byte order mark (FF FE 00 00)",
+      "hex": "fffe00003c0000006a000000610000007a0000006d000000690000006e0000003e0000003c000000720000006f000000770000003e0000003c00000069000000640000003e000000310000003c0000002f00000069000000640000003e0000003c000000610000003e000000630000006100000066000000e90000003c0000002f000000610000003e0000003c0000002f000000720000006f000000770000003e0000003c0000002f0000006a000000610000007a0000006d000000690000006e0000003e000000",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-32 little-endian with its byte order mark, and only ASCII in the text",
+      "hex": "fffe00003c0000006a000000610000007a0000006d000000690000006e0000003e0000003c000000720000006f000000770000003e0000003c00000069000000640000003e000000310000003c0000002f00000069000000640000003e0000003c000000610000003e000000410000006e0000006e0000003c0000002f000000610000003e0000003c0000002f000000720000006f000000770000003e0000003c0000002f0000006a000000610000007a0000006d000000690000006e0000003e000000",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the byte order mark of UTF-32 little-endian and nothing else",
+      "hex": "fffe0000",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: UTF-32 little-endian with its byte order mark",
+      "hex": "fffe00003c0000006a000000610000007a0000006d000000690000006e0000003e0000003c000000720000006f000000770000003e0000003c00000069000000640000003e000000310000003c0000002f00000069000000640000003e0000003c000000610000003e000000410000006e0000006e0000003c0000002f000000610000003e0000003c0000002f000000720000006f000000770000003e0000003c0000002f0000006a000000610000007a0000006d000000690000006e0000003e000000",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-32 big-endian with its byte order mark (00 00 FE FF)",
+      "hex": "0000feff0000003c0000006a000000610000007a0000006d000000690000006e0000003e0000003c000000720000006f000000770000003e0000003c00000069000000640000003e000000310000003c0000002f00000069000000640000003e0000003c000000610000003e000000630000006100000066000000e90000003c0000002f000000610000003e0000003c0000002f000000720000006f000000770000003e0000003c0000002f0000006a000000610000007a0000006d000000690000006e0000003e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-32 big-endian with its byte order mark, and only ASCII in the text",
+      "hex": "0000feff0000003c0000006a000000610000007a0000006d000000690000006e0000003e0000003c000000720000006f000000770000003e0000003c00000069000000640000003e000000310000003c0000002f00000069000000640000003e0000003c000000610000003e000000410000006e0000006e0000003c0000002f000000610000003e0000003c0000002f000000720000006f000000770000003e0000003c0000002f0000006a000000610000007a0000006d000000690000006e0000003e",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the byte order mark of UTF-32 big-endian and nothing else",
+      "hex": "0000feff",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: UTF-32 big-endian with its byte order mark",
+      "hex": "0000feff0000003c0000006a000000610000007a0000006d000000690000006e0000003e0000003c000000720000006f000000770000003e0000003c00000069000000640000003e000000310000003c0000002f00000069000000640000003e0000003c000000610000003e000000410000006e0000006e0000003c0000002f000000610000003e0000003c0000002f000000720000006f000000770000003e0000003c0000002f0000006a000000610000007a0000006d000000690000006e0000003e",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 with its byte order mark, which its declaration names too",
+      "hex": "fffe3c003f0078006d006c002000760065007200730069006f006e003d00220031002e0030002200200065006e0063006f00640069006e0067003d0022005500540046002d003100360022003f003e003c006a0061007a006d0069006e003e003c0072006f0077003e003c00690064003e0031003c002f00690064003e003c0061003e00630061006600e9003c002f0061003e003c002f0072006f0077003e003c002f006a0061007a006d0069006e003e00",
+      "error": "XML is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte order mark of UTF-8, then one of UTF-16 (EF BB BF FF FE)",
+      "hex": "efbbbffffe3c006a0061007a006d0069006e003e003c0072006f0077003e003c00690064003e0031003c002f00690064003e003c0061003e0041006e006e003c002f0061003e003c002f0072006f0077003e003c002f006a0061007a006d0069006e003e00",
       "error": "XML is not UTF-8 text"
     },
     {
