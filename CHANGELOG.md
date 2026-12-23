@@ -176,6 +176,19 @@ numbers: their releases are under "Python package" and "Java library" headings.
   file, the settings or the sender's grant (revoked, granted another partition, given a limit), since a change file
   is judged by the file as it is when it is applied. Five cases cover a row with no partition value (H-51, fixed
   below). All four implementations give the same answers. No change to the libraries or the format.
+- **The `sequences` level changes masks** (TASKS H-66, H-82): 17 more cases (70 in all), in a file whose keys have
+  limits and one of them a label and an expiry. A column is masked, a mask is taken away, and what a mask shows or
+  the rows it covers are changed, each for a mask that shows nothing, one that shows the end of a value and one of
+  a single ward; with appends, grants, a revoked key, narrowed settings and change files between. Each case then
+  says what the owner's list holds for every key, what each key may send back, and what it reads with the lock
+  closed and opened. A case can now give `locks`, a column's `mask`, `columnGroups`, a grant's `expires` and an
+  update's `masks` ([spec/conformance](spec/conformance/README.md), "Sequences"). All six runners (JavaScript,
+  .NET, the Rust core, Python, the C interface and Java) do every step and give the same answers, and JavaScript
+  and .NET read the files the others are left with. Run against .NET as it was before the fix above (H-82), 15 of
+  the 17 cases fail: a limit and a change of masks were never in one test before. Of 24 deliberate mistakes in how
+  a grant is made again when masks change (9 in JavaScript, 8 in .NET, 7 in the core), the new cases catch 22, and
+  no other case of the suite catches any of those. An earlier case catches one, and the core's own tests the last,
+  which needs a file of an earlier release. No change to the libraries or the format.
 - **New JAZMIN files can be written from C** (TASKS L-1, issue #337; design:
   [c-header-writing.md](docs/design/c-header-writing.md), step 1, first part). Eight new functions in
   [jazmin.h](rust/jazmin-c/include/jazmin.h): `jazmin_create`, `jazmin_writer_rows`, `jazmin_writer_finish`,

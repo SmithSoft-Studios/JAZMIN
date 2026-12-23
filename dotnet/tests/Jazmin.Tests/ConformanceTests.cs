@@ -594,7 +594,7 @@ public sealed class ConformanceTests
         // The sequences level is written the same way, and then changed step by step (README, "Sequences").
         var cases = CaseFileNames().Where(f => f.StartsWith("write/", StringComparison.Ordinal) || f.StartsWith("sequences/", StringComparison.Ordinal))
             .SelectMany(f => Load(f)["cases"]!.AsArray().Select(c => c!.AsObject())).ToList();
-        Assert.True(cases.Count >= 68, $"{cases.Count} cases");
+        Assert.True(cases.Count >= 85, $"{cases.Count} cases");
         try
         {
             foreach (var testCase in cases)
@@ -655,6 +655,13 @@ public sealed class ConformanceTests
         Indexes = given["index"]?.AsArray().Select(k => (string)k! == "trigram" ? JazminIndexKind.Trigram : JazminIndexKind.Sorted).ToArray() ?? [],
         Item = given["item"] is { } item ? ColumnFrom(item) : null,
         Fields = given["fields"]?.AsArray().Select(f => ColumnFrom(f!)).ToArray(),
+        Mask = MaskFrom(given["mask"]),
+    };
+
+    /// <summary>A column's mask as a sequences case gives it (README, "Sequences"): its lock, what it shows, the rows it masks.</summary>
+    private static JazminMask? MaskFrom(JsonNode? given) => given is null ? null : new JazminMask((string)given["lock"]!)
+    {
+        Show = Masks.ShowFrom(given["show"]), Rows = given["rows"] is { } rows ? JazminFilter.Parse(rows.ToJsonString()) : null,
     };
 
     /// <summary>A value as the suite writes it, as this library takes it to write: the inverse of Canonical.</summary>
@@ -735,6 +742,7 @@ public sealed class ConformanceTests
         static JazminGrant GrantOf(JsonNode g) => new(JazminAccessKey.Parse((string)Resolve(g["key"])!))
         {
             Rows = Names(g["rows"]), Columns = Names(g["columns"]), Label = (string?)g["label"],
+            Expires = g["expires"] is { } ends ? DateTimeOffset.Parse((string)ends!, CultureInfo.InvariantCulture) : null,
             Edit = g["edit"] is not JsonObject limit ? null : limit.Count == 0 ? JazminEditLimit.None // {}: no limit
                 : new JazminEditLimit { Columns = Names(limit["columns"]), Add = (bool?)limit["add"], Delete = (bool?)limit["delete"] },
         };
@@ -757,8 +765,14 @@ public sealed class ConformanceTests
                 Access = given["access"] is { } access ? new JazminAccessOptions
                 {
                     PartitionBy = (string?)access["partitionBy"], Grants = access["grants"]!.AsArray().Select(g => GrantOf(g!)).ToList(),
+                    ColumnGroups = access["columnGroups"] is JsonObject groups ? groups.ToDictionary(g => g.Key, g => Names(g.Value)!) : new(),
                 } : null,
                 Package = given["edit"] is { } settings ? Settings(settings) : null,
+                // The locks of masked columns, each opened by a password.
+                Locks = given["locks"]?.AsArray().ToDictionary(l => (string)l!["id"]!, l => (JazminLockOptions?)new JazminLockOptions
+                {
+                    Password = (string?)l!["password"], Iterations = (int?)l["iterations"] ?? new JazminLockOptions().Iterations,
+                }),
             };
             JazminWriter writer;
             if (given["tables"] is not null)
@@ -812,6 +826,7 @@ public sealed class ConformanceTests
                         Delete = s["delete"] is { } filter ? JazminFilter.Parse(filter.ToJsonString()) : null,
                         Revoke = s["revoke"]?.AsArray().Select(k => JazminAccessKey.Parse((string)Resolve(k)!)).ToList() ?? [],
                         Package = s.AsObject().ContainsKey("edit") ? Settings(s["edit"]) : null,
+                        Masks = s["masks"]?.AsObject().ToDictionary(m => m.Key, m => MaskFrom(m.Value)), // null takes a mask away
                     });
             }
             return null;

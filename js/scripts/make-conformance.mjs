@@ -1252,6 +1252,85 @@ sequenceGroup('grants', 'The rows each key reads (spec 7.6) after the owner upda
   ]);
 });
 
+sequenceGroup('masks', 'Masks given, changed and taken away by the owner (spec 7.6.8), in a file whose keys have limits (spec 7.9.1). '
+  + 'A change of masks changes the column groups a grant names and nothing else: its rows, its label, the time it ends and its limit stay '
+  + '(spec 11.1). Bob is granted everything; sally ward W1, the result and a limit (she may only set ackNote); erin every ward and not the result. '
+  + 'The lock "pay" opens with a password. No key comes to read what it was not granted, and none loses its limit.', (add) => {
+  const EDIT = { key: ['ack'], columns: ['ward', 'ackAction', 'ackNote'], add: true, delete: true };
+  const LIMIT = { columns: ['ackNote'], add: false, delete: false };
+  const ENDS = '2099-01-01T00:00:00.000Z';
+  const PAY = { id: 'pay', password: 'open-pay', iterations: 1000 };
+  const OPEN = [{ lock: 'pay', password: 'open-pay' }];
+  const NOTHING = { lock: 'pay' };
+  const LAST_TWO = { lock: 'pay', show: { last: 2 } };
+  const WARD_1 = { lock: 'pay', rows: { ward: 'W1' } };
+  const DOCTOR = { key: BOB, label: 'Doctor' };
+  const ipc = (columns) => ({ key: SALLY, rows: ['W1'], columns, label: 'Infection control', expires: ENDS, edit: LIMIT });
+  const clerk = (columns) => ({ key: ERIN, columns, label: 'Clerk', edit: { delete: false } });
+  // The result in the default column group, or in a group of its own ("lab") that erin is not granted.
+  const columnsWith = (mask) => ACKS.columns.map((c) => (c.name === 'result' && mask ? { ...c, mask } : c));
+  const shared = (mask, grants, columnGroups) => ({
+    columns: columnsWith(mask), rows: ACKS.rows, key: KEY, locks: [PAY], access: { partitionBy: 'ward', ...(columnGroups ? { columnGroups } : {}), grants }, edit: EDIT,
+  });
+  const LAB = { lab: ['result'] };
+  const masks = (mask) => ({ update: { masks: { result: mask } } });
+  const withLock = (key, action, want) => ({ open: { key, unlock: OPEN }, do: action, ...(want === undefined ? {} : { want }) });
+  const note = { op: 'send', update: [{ ack: 'A-1', ackNote: 'seen' }] };
+  const action = { op: 'send', update: [{ ack: 'A-1', ackAction: 'acknowledged' }] };
+  const remove = { op: 'send', delete: [{ ack: 'A-2' }] };
+  const added = { op: 'send', add: [{ ack: 'A-9', ward: 'W1', ackNote: 'new' }] };
+  // Sally's limit holds, erin's too, and bob has none. Then: who the owner's list says has what, what each key is
+  // told of masks and locks, and the rows each reads with the lock closed and opened.
+  const everyone = (...more) => [
+    as(SALLY, note, SENT), as(SALLY, action, NOT_SENT), as(SALLY, remove, NOT_SENT), as(SALLY, added, NOT_SENT),
+    as(ERIN, action, SENT), as(ERIN, remove, NOT_SENT), as(BOB, action, SENT), as(BOB, remove, SENT), as(BOB, added, SENT),
+    as(KEY, { op: 'access' }), as(SALLY, { op: 'access' }), as(ERIN, { op: 'access' }),
+    as(KEY, { op: 'masked' }), as(SALLY, { op: 'masked' }), as(ERIN, { op: 'masked' }), as(SALLY, { op: 'locks' }), as(ERIN, { op: 'locks' }),
+    as(SALLY, { op: 'rows' }), withLock(SALLY, { op: 'rows' }), as(ERIN, { op: 'rows' }), withLock(ERIN, { op: 'rows' }), withLock(BOB, { op: 'rows' }), as(KEY, { op: 'rows' }),
+    as(SALLY, { op: 'merged' }), withLock(SALLY, { op: 'merged' }), as(ERIN, { op: 'merged' }),
+    ...more,
+  ];
+  const limits = features('edit-limits', 'file-locks', 'masked-columns'); // sorted as text, as `describe` gives them
+
+  // The result in the default group: every key with that group has it, and has it masked afterwards.
+  add('as-written-with-a-mask', ['7.6.8', '7.9.1'], shared(NOTHING, [DOCTOR, ipc(['*', 'mask.result']), clerk(['*'])]), [], everyone(limits));
+  add('a-column-masked', ['7.6.8', '7.9.1', '11.1'], shared(null, [DOCTOR, ipc(['*']), clerk(['*'])]), [masks(NOTHING)], everyone(limits));
+  add('a-column-masked-to-show-its-end', ['7.6.8', '7.9.1', '11.1'], shared(null, [DOCTOR, ipc(['*']), clerk(['*'])]), [masks(LAST_TWO)], everyone(limits));
+  add('a-column-masked-in-one-ward', ['7.6.8', '7.9.1', '11.1'], shared(null, [DOCTOR, ipc(['*']), clerk(['*'])]), [masks(WARD_1)], everyone(limits));
+  // The result in a group of its own, which erin does not have: she reads it neither before nor after.
+  add('a-column-of-its-own-group-masked', ['7.6.8', '7.9.1', '11.1'], shared(null, [DOCTOR, ipc(['*', 'lab']), clerk(['*'])], LAB), [masks(NOTHING)], everyone(limits));
+  add('a-mask-taken-away', ['7.6.8', '7.9.1', '11.1'], shared(NOTHING, [DOCTOR, ipc(['*', 'mask.result']), clerk(['*'])]), [masks(null)], everyone(features('edit-limits', 'file-locks')));
+  add('what-a-mask-shows-changed', ['7.6.8', '7.9.1', '11.1'], shared(NOTHING, [DOCTOR, ipc(['*', 'mask.result']), clerk(['*'])]), [masks(LAST_TWO)], everyone(limits));
+  add('a-mask-that-shows-its-end-taken-away', ['7.6.8', '7.9.1', '11.1'], shared(LAST_TWO, [DOCTOR, ipc(['*', 'mask.result']), clerk(['*'])]), [masks(null)], everyone(features('edit-limits', 'file-locks')));
+  add('a-mask-that-shows-its-end-changed-to-show-nothing', ['7.6.8', '7.9.1', '11.1'], shared(LAST_TWO, [DOCTOR, ipc(['*', 'mask.result']), clerk(['*'])]), [masks(NOTHING)], everyone(limits));
+  add('a-mask-of-one-ward-taken-away', ['7.6.8', '7.9.1', '11.1'], shared(WARD_1, [DOCTOR, ipc(['*', 'mask.result']), clerk(['*'])]), [masks(null)], everyone(features('edit-limits', 'file-locks')));
+  add('a-mask-of-one-ward-changed-to-every-ward', ['7.6.8', '7.9.1', '11.1'], shared(WARD_1, [DOCTOR, ipc(['*', 'mask.result']), clerk(['*'])]), [masks(NOTHING)], everyone(limits));
+  // More than one change, with appends and grants between them.
+  add('masked-unmasked-and-masked-again', ['7.6.8', '7.9.1', '11.1'], shared(null, [DOCTOR, ipc(['*']), clerk(['*'])]), [masks(LAST_TWO), masks(null), masks(WARD_1)], everyone(limits));
+  add('masked-then-appended-to-and-granted-again', ['7.6.8', '7.9.1', '11.1', '11.2'], shared(null, [DOCTOR, ipc(['*']), clerk(['*'])]), [
+    masks(LAST_TWO), { append: { insert: [{ ack: 'A-4', ward: 'W1', result: 'pH 7.01' }] } }, { append: { grants: [DOCTOR] } },
+    { update: { insert: [{ ack: 'A-5', ward: 'W2', result: 'Glu 1.9' }] } },
+  ], everyone(limits));
+  add('a-limit-taken-away-then-a-column-masked', ['7.6.8', '7.9.1', '11.1'], shared(null, [DOCTOR, ipc(['*']), { key: ERIN, columns: ['*'], label: 'Clerk' }]), [
+    { update: { grants: [{ ...ipc(['*']), edit: {} }] } }, masks(NOTHING),
+  ], [as(SALLY, action, SENT), as(SALLY, remove, SENT), as(KEY, { op: 'access' }), features('file-locks', 'masked-columns')]);
+  add('revoked-then-a-column-masked', ['7.6.8', '11.1'], shared(null, [DOCTOR, ipc(['*']), clerk(['*'])]), [{ update: { revoke: [SALLY] } }, masks(NOTHING)], [
+    as(SALLY, { op: 'count' }, { error: 'key' }), as(KEY, { op: 'access' }), as(ERIN, remove, NOT_SENT), withLock(ERIN, { op: 'rows' }),
+  ]);
+  // A limit that is wider than the settings are now is kept as it is (spec 7.9.1): the change of masks is not refused
+  // for it, and it holds when the settings are wide again.
+  add('settings-narrowed-then-a-column-masked-then-widened', ['7.6.8', '7.9', '7.9.1', '11.1'], shared(null, [DOCTOR, ipc(['*']), clerk(['*'])]), [
+    { update: { edit: { key: ['ack'], columns: ['ackAction'] } } }, masks(NOTHING), { update: { edit: EDIT } },
+  ], everyone(limits));
+  // A change file made before the mask and applied after it is judged by the file as it is then.
+  add('a-change-file-made-before-the-mask-and-applied-after', ['7.6.8', '7.9', '7.9.1', '11.1'], shared(null, [DOCTOR, ipc(['*']), clerk(['*'])]), [
+    { change: { id: 'note', key: SALLY, update: [{ ack: 'A-1', ackNote: 'seen' }] } },
+    { change: { id: 'action', key: BOB, update: [{ ack: 'A-2', ackAction: 'acknowledged' }] } },
+    masks(NOTHING),
+    { apply: { change: 'note', want: { updated: 1, refused: 0 } } }, { apply: { change: 'action', want: { updated: 1, refused: 0 } } },
+  ], everyone(limits));
+});
+
 sequenceGroup('changes', 'Change files (spec 7.9) made with a key and applied by the owner, some of them after the owner changed the file, '
   + 'its settings or the sender\'s grant: a change file is judged by the file as it is when it is applied. Bob is granted ward W1 and sally every ward.', (add) => {
   const EDIT = { key: ['ack'], columns: ['ward', 'ackAction', 'ackNote'], add: true, delete: true };

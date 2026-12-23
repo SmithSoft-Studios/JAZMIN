@@ -43,10 +43,10 @@ An implementation claims levels. It passes a level when it passes every case in 
 | `signed` | Publisher signatures: what a reader concludes about each file of `fixtures/publisher`, as its `expected.json` says, with no key and with each of the file's keys; keys that do not read the facts; a revocation list, an online status answer, or neither; other roots than the test root, and none | 6.9 |
 | `merged` | A masked column as one column, as viewers show it and exports give it: with its locks closed and opened, its values revealed or not, and a table with no masked column | 7.6.8 |
 | `write` | Writing a file with no key: every type, nested columns, chunks of any size, no rows, metadata, indexes, several tables, a declared order (text that ignores case, numbers by value), and what a writer must refuse. The case form is below, "Writing" | 5, 6.1-6.4, 6.6, 6.7, 8 |
-| `sequences` | A shared file after a series of the owner's changes: updates, appends, grants given, changed and revoked, and the document's settings changed. What each key reads afterwards, and what it may send back: a key's limit holds until the owner takes it away. Change files made with a key and applied by the owner, before and after such changes: what is applied, held and refused, and a row with no partition value. The case form is below, "Sequences" | 7.6, 7.9, 7.9.1, 11.1, 11.2 |
+| `sequences` | A shared file after a series of the owner's changes: updates, appends, grants given, changed and revoked, and the document's settings changed. What each key reads afterwards, and what it may send back: a key's limit holds until the owner takes it away. Change files made with a key and applied by the owner, before and after such changes: what is applied, held and refused, and a row with no partition value. Columns masked, unmasked and masked another way, with their locks: what each key then reads with the lock closed and open, and that its grant keeps everything else. The case form is below, "Sequences" | 7.6, 7.6.8, 7.9, 7.9.1, 11.1, 11.2 |
 
 Levels to come: writing with a key or a password. The `sequences` level is to grow:
-masked columns and their locks, stored files, and a writer that finds another at work (spec 11.2).
+stored files, and a writer that finds another at work (spec 11.2).
 
 ## A case file
 
@@ -309,18 +309,35 @@ has `open` with the key to read the file with, a `do` and its `expect`, as in th
 
 | Member of `write` | Meaning |
 |---|---|
-| `columns`, `rows` | As in "Writing" |
+| `columns`, `rows` | As in "Writing". A column may have `mask` (below, "Masks") |
 | `key` | The owner key the file is written with, and every step is done with |
-| `access` | `partitionBy`, the column whose values are the partitions (spec 7.6.2), and `grants` |
+| `access` | `partitionBy`, the column whose values are the partitions (spec 7.6.2), `grants`, and `columnGroups`: each group's name and its columns (spec 7.6.3). Left out: every column is in the group `*` |
+| `locks` | The locks of masked columns (spec 6.8.1): each `id`, `password` and `iterations` |
 | `edit` | What the document lets keys send back (spec 7.9): `key`, `columns`, `add`, `delete`. Left out: nothing |
 
 A grant has `key` (an access key), `rows` (the partitions; left out: all), `columns` (the column groups; left out:
-all), `label`, and `edit`, the key's limit (spec 7.9.1): `columns`, `add`, `delete`, each when wanted. An `edit` of
-`{}` is no limit: it takes a limit away. A grant with no `edit`, given to a key that has a limit, keeps the limit.
+all), `label`, `expires` (a time, as "Values" writes one), and `edit`, the key's limit (spec 7.9.1): `columns`,
+`add`, `delete`, each when wanted. An `edit` of `{}` is no limit: it takes a limit away. A grant with no `edit`,
+given to a key that has a limit, keeps the limit.
+
+**Masks.** A mask (spec 7.6.8) has `lock` (the `id` of one of the file's locks), `show` and `rows`. `show` is what
+a masked value shows: left out or `"none"`, nothing of it; `{ "last": 2 }`, its last characters;
+`{ "first": 1, "last": 2 }`, its first and last; `{ "keepFormat": true, "last": 4 }`, its form and its last
+characters; `{ "column": name }`, a column the owner fills. `rows` is a filter (spec 9): the rows that are masked;
+left out, every row. A column of `write` has its mask as `mask`; an `update` step gives, changes and takes away
+masks with `masks`.
+
+A change of masks changes the column groups a grant names, and nothing else of it (spec 7.6.8, "Changing masks"). So
+the cases of `masks.json` give two keys a limit each and one of them a label and an expiry, change the masks every
+way there is (a column masked; a mask taken away; what it shows, or the rows it covers, changed; each for a mask
+that shows nothing, one that shows part of a value and one of some rows), and then check what each key was granted
+(`access`), what it may send back (`send`), what it reads with the lock closed and open (`rows`, `merged`,
+`masked`, `locks`) and what the file says it needs (`describe`). A library that makes a grant again member by
+member, and leaves one out, fails here.
 
 | Step | Members | Meaning |
 |---|---|---|
-| `update` | `insert` (rows), `delete` (a filter, spec 9), `grants`, `revoke` (access keys), `edit` (the document's settings anew; `null` for none) | The file is written again (spec 11.1) |
+| `update` | `insert` (rows), `delete` (a filter, spec 9), `grants`, `revoke` (access keys), `edit` (the document's settings anew; `null` for none), `masks` (by column: a mask to give it or to have in place of the one it has; `null` takes its mask away) | The file is written again (spec 11.1) |
 | `append` | `insert` (rows), `grants` | The file is appended to (spec 11.2) |
 | `change` | `id`, `key` (an access key), `update`, `add`, `delete` (rows, as the `send` operation takes them) | A change file (spec 7.9) is made with the key, from the file as it is at this step, and kept under `id`. The file is not changed |
 | `apply` | `change` (the `id` of a change file made earlier), `overwrite` (`true`: rows that changed since the sender's copy are changed too), `expect` | The owner applies the change file to the file as it is now |
@@ -333,7 +350,13 @@ it is applied, not as it was when the change file was made: that is why a case m
 applies it afterwards.
 
 No `update`, `append` or `change` step is refused: a case whose step fails, fails. A check is `describe` (compared by the members it lists), `rows`,
-`find`, `count`, `get` or `send`; a key that no longer opens the file gives `{ "error": "key" }`.
+`find`, `count`, `get`, `send`, `access`, `masked`, `locks` or `merged`; a key that no longer opens the file gives
+`{ "error": "key" }`. A check's `open` may have `unlock` (above, "Locks"): a lock that the key sees nothing of (it was
+granted no masked column of it, or the last mask of it was taken away) is not one it can open, a `validation` error.
+
+A row that a step inserts has the table's columns as `write` gives them. A table with a masked column may have more
+(the column of what a mask shows, the column of the values that are not masked): the row leaves them empty, and
+the writer fills them by the mask's rule.
 
 **How it is proven.** As the `write` level: each implementation writes the file, does the steps and runs the checks
 with its own reader; with `JAZMIN_WRITTEN` set, the file it is left with is kept, and the JavaScript and .NET

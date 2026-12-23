@@ -60,7 +60,8 @@ class WriteConformanceTest {
             grant.label((String) given.get("label"));
         }
         if (given.containsKey("expires")) {
-            grant.expires(Instant.ofEpochMilli(Json.whole(given.get("expires"))));
+            // A time as text, as the suite writes times, or in milliseconds.
+            grant.expires(given.get("expires") instanceof String time ? Instant.parse(time) : Instant.ofEpochMilli(Json.whole(given.get("expires"))));
         }
         if (given.containsKey("edit")) {
             Map<String, Object> edit = Json.object(given.get("edit"));
@@ -82,7 +83,41 @@ class WriteConformanceTest {
     }
 
     static List<ColumnSpec> columns(Object given) {
-        return Json.list(given).stream().map(column -> ColumnSpec.from(Json.object(column))).toList();
+        return Json.list(given).stream().map(column -> {
+            Map<String, Object> members = Json.object(column);
+            ColumnSpec spec = ColumnSpec.from(members);
+            return members.get("mask") == null ? spec : spec.mask(mask(Json.object(members.get("mask"))));
+        }).toList();
+    }
+
+    /** A column's mask as a case gives it (README, "Sequences"): its lock, what a masked value shows, the rows masked. */
+    static Mask mask(Map<String, Object> given) {
+        Mask mask = Mask.lock((String) given.get("lock"));
+        for (String member : given.keySet()) {
+            assertTrue(List.of("lock", "show", "rows").contains(member), "a mask's " + member);
+        }
+        if (given.get("show") instanceof Map<?, ?>) {
+            Map<String, Object> show = Json.object(given.get("show"));
+            for (String member : show.keySet()) {
+                assertTrue(List.of("column", "keepFormat", "first", "last").contains(member), "a mask shows " + member);
+            }
+            if (show.containsKey("column")) {
+                mask.showColumn((String) show.get("column"));
+            }
+            if (show.containsKey("keepFormat")) {
+                mask.keepFormat();
+            }
+            if (show.containsKey("first")) {
+                mask.showFirst((int) Json.whole(show.get("first")));
+            }
+            if (show.containsKey("last")) {
+                mask.showLast((int) Json.whole(show.get("last")));
+            }
+        }
+        if (given.containsKey("rows")) {
+            mask.rows(Filter.json(Json.write(given.get("rows"))));
+        }
+        return mask;
     }
 
     static SortKey[] sortKeys(Object given) {
@@ -115,7 +150,7 @@ class WriteConformanceTest {
     /** A case's "write" as the options of the library. */
     static CreateOptions options(Map<String, Object> write) throws IOException {
         for (String member : write.keySet()) {
-            assertTrue(List.of("columns", "rows", "sortedBy", "tables", "metadata", "chunkRows", "codec", "key", "access", "edit").contains(member), member);
+            assertTrue(List.of("columns", "rows", "sortedBy", "tables", "metadata", "chunkRows", "codec", "key", "access", "edit", "locks").contains(member), member);
         }
         CreateOptions options = new CreateOptions();
         List<Map<String, Object>> tables = tables(write);
@@ -170,6 +205,12 @@ class WriteConformanceTest {
         }
         if (write.containsKey("edit")) {
             options.packageSettings(Map.of("edit", write.get("edit")));
+        }
+        // The locks of masked columns, each opened by a password.
+        for (Object each : Json.list(write.get("locks"))) {
+            Map<String, Object> lock = Json.object(each);
+            LockSpec spec = LockSpec.id((String) lock.get("id")).password((String) lock.get("password"));
+            options.lock(lock.containsKey("iterations") ? spec.iterations((int) Json.whole(lock.get("iterations"))) : spec);
         }
         return options;
     }
@@ -316,8 +357,20 @@ class WriteConformanceTest {
         for (Object each : Json.list(ConformanceTest.resolve(step.get("revoke")))) {
             options.revoke((String) each);
         }
+        TableChange change = new TableChange();
         if (step.containsKey("delete")) {
-            options.table("", new TableChange().delete(Filter.json(Json.write(ConformanceTest.resolve(step.get("delete"))))));
+            change.delete(Filter.json(Json.write(ConformanceTest.resolve(step.get("delete")))));
+        }
+        // A mask given or changed; null takes it away.
+        for (Map.Entry<String, Object> each : Json.object(step.get("masks")).entrySet()) {
+            if (each.getValue() == null) {
+                change.unmask(each.getKey());
+            } else {
+                change.mask(each.getKey(), mask(Json.object(each.getValue())));
+            }
+        }
+        if (step.containsKey("delete") || step.containsKey("masks")) {
+            options.table("", change);
         }
         if (step.containsKey("edit")) {
             options.packageSettings(step.get("edit") == null ? Map.of() : Map.of("edit", step.get("edit")));
@@ -367,7 +420,7 @@ class WriteConformanceTest {
     @Test
     void theSequencesLevel() throws IOException {
         List<Map<String, Object>> cases = casesOf("sequences");
-        assertTrue(cases.size() >= 53, cases.size() + " cases");
+        assertTrue(cases.size() >= 70, cases.size() + " cases");
         String kept = System.getenv("JAZMIN_WRITTEN");
         Path folder = folder(kept, "jazmin-java-sequences-");
         List<String> wrong = new ArrayList<>();

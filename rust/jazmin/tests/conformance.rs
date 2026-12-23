@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use jazmin::{
     append, apply_changes, datetime_text, update, verify_publisher_trusting, write_changes, Access, AccessState, Append, ApplyOptions, Changes, Codec, Column,
-    EditLimit, EditSettings, Error, FileSource, Grant, Granted, Json, OpenOptions, Package, PublisherIdentity, PublisherOptions, Query, Reader, SortKey,
-    StatusAnswer, Table, TableChanges, Type, Update, Value, WriteOptions, WriteTable, Writer,
+    ColumnGroup, EditLimit, EditSettings, Error, FileLock, FileSource, Grant, Granted, Json, Mask, MaskShow, OpenOptions, Package, PublisherIdentity,
+    PublisherOptions, Query, Reader, SortKey, StatusAnswer, Table, TableChanges, Type, Update, Value, WriteOptions, WriteTable, Writer,
 };
 
 /// The levels of the suite this library passes. `the_levels_this_library_passes` fails if any of their cases fails.
@@ -970,6 +970,7 @@ fn grant_from(given: &Json) -> Grant {
         rows: granted("rows").map_or(Granted::All, Granted::Named),
         columns: granted("columns").map_or(Granted::All, Granted::Named),
         label: given.get("label").and_then(Json::as_str).map(str::to_owned),
+        expires: given.get("expires").and_then(Json::as_str).map(instant),
         // {}: no limit.
         edit: given.get("edit").map(|limit| EditLimit {
             columns: limit.get("columns").map(names),
@@ -977,6 +978,38 @@ fn grant_from(given: &Json) -> Grant {
             delete: flag(limit.get("delete")),
         }),
         ..Grant::default()
+    }
+}
+
+/// A column's mask (README, "Sequences"): its lock, what a masked value shows, and the rows that are masked.
+fn mask_from(column: &str, given: &Json) -> Mask {
+    let number = |name: &str| given.get("show").and_then(|show| show.get(name)).and_then(Json::as_f64).map(|n| n as u32);
+    let show = match given.get("show") {
+        None | Some(Json::String(_)) => MaskShow::None,
+        Some(show) => match (show.get("column").and_then(Json::as_str), show.get("keepFormat"), number("first")) {
+            (Some(name), ..) => MaskShow::Column(name.to_owned()),
+            (_, Some(_), _) => MaskShow::KeepFormat {
+                last: number("last").unwrap_or(4),
+            },
+            (_, _, Some(first)) => MaskShow::FirstLast {
+                first,
+                last: number("last").unwrap_or(0),
+            },
+            _ => MaskShow::Last(number("last").unwrap_or(0)),
+        },
+    };
+    Mask {
+        show,
+        rows: given.get("rows").cloned(),
+        ..Mask::new(column, given.get("lock").and_then(Json::as_str).expect("a mask has a lock"))
+    }
+}
+
+/// The members of a JSON object, in its order; none for anything else.
+fn members(given: Option<&Json>) -> &[(String, Json)] {
+    match given {
+        Some(Json::Object(members)) => members,
+        _ => &[],
     }
 }
 
@@ -1035,7 +1068,15 @@ fn applied(path: &Path, change: &[u8], key: Option<String>, overwrite: bool) -> 
 }
 
 /// One step of a `sequences` case, by the file's owner.
-fn step(kind: &str, given: &Json, columns: &[Column], key: Option<String>, path: &Path) -> Result<(), Error> {
+fn step(kind: &str, given: &Json, key: Option<String>, path: &Path) -> Result<(), Error> {
+    // The table's columns as the file has them now: a mask may have given it a column of what it shows, or of the
+    // values that are not masked. A row leaves those empty, and the writer fills them by the mask's rule.
+    let options = OpenOptions {
+        key: key.clone(),
+        access_state: AccessState::Off,
+        ..OpenOptions::default()
+    };
+    let columns: Vec<Column> = Reader::open_path_with(path, &options)?.table(None)?.columns().to_vec();
     let rows = given.get("insert").and_then(Json::as_array).into_iter().flatten();
     let row = |row: &Json| columns.iter().map(|c| native(c, row.get(&c.name).unwrap_or(&Json::Null))).collect();
     let insert: Vec<Vec<Value>> = rows.map(row).collect();
@@ -1049,9 +1090,21 @@ fn step(kind: &str, given: &Json, columns: &[Column], key: Option<String>, path:
         };
         return append(path, &changes).map(|_| ());
     }
+    // A mask given or changed; `null` takes it away.
+    let masks = members(given.get("masks"));
     let table = TableChanges {
         insert,
         delete: given.get("delete").cloned(),
+        masks: masks
+            .iter()
+            .filter(|(_, mask)| !matches!(mask, Json::Null))
+            .map(|(column, mask)| mask_from(column, mask))
+            .collect(),
+        unmask: masks
+            .iter()
+            .filter(|(_, mask)| matches!(mask, Json::Null))
+            .map(|(column, _)| column.clone())
+            .collect(),
         ..TableChanges::default()
     };
     let changes = Update {
@@ -1071,13 +1124,34 @@ fn step(kind: &str, given: &Json, columns: &[Column], key: Option<String>, path:
 /// Writes a `write` case to `path`, and then does the steps of a `sequences` case; an error is the writer's refusal.
 fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Error> {
     let key = given.get("key").map(|key| resolve(key).as_str().expect("a key").to_owned());
+    // The masks of a shared file's columns, and the locks that open them.
+    let masked = given.get("columns").map(resolve);
+    let masked = masked.as_ref().and_then(Json::as_array).into_iter().flatten();
+    let masks: Vec<Mask> = masked
+        .filter_map(|column| Some(mask_from(column.get("name")?.as_str()?, column.get("mask")?)))
+        .collect();
+    let locks = given.get("locks").and_then(Json::as_array).into_iter().flatten();
     let options = WriteOptions {
         key: key.clone(),
         access: given.get("access").map(|access| Access {
             partition_by: access.get("partitionBy").and_then(Json::as_str).map(str::to_owned),
             grants: access.get("grants").and_then(Json::as_array).into_iter().flatten().map(grant_from).collect(),
-            ..Access::default()
+            column_groups: members(access.get("columnGroups"))
+                .iter()
+                .map(|(name, columns)| ColumnGroup {
+                    name: name.clone(),
+                    columns: names(columns),
+                })
+                .collect(),
+            masks,
         }),
+        locks: locks
+            .map(|lock| FileLock {
+                password: lock.get("password").and_then(Json::as_str).map(str::to_owned),
+                iterations: lock.get("iterations").and_then(Json::as_f64).map_or(FileLock::new("").iterations, |n| n as u32),
+                ..FileLock::new(lock.get("id").and_then(Json::as_str).expect("a lock has an id"))
+            })
+            .collect(),
         package: given.get("edit").map(settings_from),
         chunk_rows: given
             .get("chunkRows")
@@ -1144,7 +1218,7 @@ fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Err
                     return Err(Error::Validation(format!("applying {id} gave {got}, not {expect}")));
                 }
             }
-            _ => step(kind, given, columns, key.clone(), path)?,
+            _ => step(kind, given, key.clone(), path)?,
         }
     }
     Ok(())
@@ -1202,7 +1276,7 @@ fn the_write_level() {
     if std::env::var_os("JAZMIN_WRITTEN").is_none() {
         let _ = fs::remove_dir_all(&dir);
     }
-    assert!(cases >= 68, "{cases} cases");
+    assert!(cases >= 85, "{cases} cases");
     assert!(
         failures.is_empty(),
         "level write: {} failures in its {cases} cases:\n{}",
