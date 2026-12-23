@@ -498,6 +498,40 @@ fn csv_that_does_not_fit_its_columns_is_refused_by_line_and_column() {
     for (csv, message) in [(&b"a\n\xff\n"[..], "CSV is not UTF-8 text"), (b"\xff\n1\n", "CSV is not UTF-8 text")] {
         assert_eq!(file_of(csv, ',', true, None).unwrap_err().to_string(), message);
     }
+    // The columns are worked out from every field of the text, and a field that is not UTF-8 is refused then: not
+    // only one of the header, and not only when the rows are read.
+    // The last two: a character cut in two by the delimiter, whose halves are text only when put together again.
+    let cut = ["a,b\nx".as_bytes(), b"\xc3,\xa9y\n"].concat();
+    let cut_in_quotes = ["a,b\n\"x".as_bytes(), b"\xe5\x90\",\"\x8d\"\n"].concat();
+    for csv in [
+        &b"a\n\xff\n"[..],
+        b"a,b\nx,\xc3\x28\n",
+        b"\xff\n1\n",
+        b"a\n1\n\"\xff\"\n",
+        b"a\nx\ny\n\xff\n",
+        &cut,
+        &cut_in_quotes,
+    ] {
+        for infer in [true, false] {
+            let refused = csv_columns(csv, ',', infer).map(|columns| columns.len());
+            assert_eq!(refused.map_err(|error| error.to_string()), Err("CSV is not UTF-8 text".to_owned()), "{csv:?}");
+        }
+    }
+    assert_eq!(csv_columns("a,b\nZoë,名前\n".as_bytes(), ',', true).unwrap().len(), 2);
+    // A header that names a column twice. With the columns given, both fields would go to the one column and one of
+    // the two values would be lost without a word. The first thing wrong with a header, from the left, is the one said.
+    let two = || vec![column("id", Type::Int, true), column("name", Type::String, true)];
+    for (csv, message) in [
+        ("id,name,id\n1,x,2\n", "CSV column 'id' is in the header more than once"),
+        ("name,name\n", "CSV column 'name' is in the header more than once"),
+        ("id,id,nme\n", "CSV column 'id' is in the header more than once"),
+        ("id,nme,id\n", "CSV column 'nme' is not one of the columns given"),
+    ] {
+        assert_eq!(file_of(csv.as_bytes(), ',', true, Some(two())).unwrap_err().to_string(), message, "{csv:?}");
+        assert_eq!(rows_of(csv.as_bytes(), ',', &two(), Some(1)).unwrap_err(), message, "{csv:?}, a byte at a time");
+    }
+    // With the columns worked out, the table would have two columns of one name, which no table has.
+    assert_eq!(file_of(b"id,id\n1,2\n", ',', true, None).unwrap_err().to_string(), "Duplicate column 'id'");
     for delimiter in ['"', '\r', '\n'] {
         assert_eq!(
             csv_columns(&b"a\n"[..], delimiter, true).unwrap_err().to_string(),

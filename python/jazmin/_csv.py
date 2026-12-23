@@ -27,7 +27,8 @@ def from_csv(csv, file, *, columns=None, infer_types=True, delimiter=",", **opti
     and text otherwise; it is nullable when a record has no value in it. `infer_types=False` makes every column text,
     which keeps values such as `0042` as they are.
 
-    With `columns` (as a `Writer` takes them), the header's names are found among them, in any order, and each value
+    With `columns` (as a `Writer` takes them), the header's names are found among them, in any order (one that is
+    none of them, or that is there twice, is refused), and each value
     is read as its column's type: a datetime as ISO 8601 with `Z` or an offset, binary as Base64, json as JSON text,
     a decimal as its digits. A column the header leaves out is null in every row. A value that is not of its
     column's type is a `JazminValidationError` that names its line and column. List and object columns are not read

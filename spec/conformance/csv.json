@@ -587,6 +587,44 @@
       ],
       "rows": 2,
       "written": "code\r\n0042\r\ntrue\r\n"
+    },
+    {
+      "name": "a header that names a column twice",
+      "csv": "id,name,id\n1,x,2\n",
+      "error": "Duplicate column 'id'"
+    },
+    {
+      "name": "columns given: a header that names one of them twice",
+      "csv": "id,name,id\n1,x,2\n3,y,\n",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ],
+      "error": "CSV column 'id' is in the header more than once"
+    },
+    {
+      "name": "columns given: names that differ only in their case are two columns",
+      "csv": "ID,id\n1,2\n,4\n",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "ID",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "rows": 2,
+      "written": "id,ID\r\n2,1\r\n4,\r\n"
     }
   ],
   "writes": [
