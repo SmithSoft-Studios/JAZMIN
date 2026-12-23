@@ -7,6 +7,15 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **Seven checks in CI could not fail, and now can** (TASKS H-83). Each was a line of a step that began with `!`,
+  to say that a thing must be refused or must not be there. GitHub runs a step with `bash -e`, which does not stop
+  for a command whose result is turned round, so the lines checked nothing. Four were of the C examples (a shared
+  file read with no key, an update whose options are wrong, a change file of a column the document does not let
+  change, a file made from data that is not CSV) and three of the Java package (the function for the test
+  certificates is not in the C library that is given out, nothing of the tests is in the jar, no C library in the
+  sources jar). None hid a fault: the four examples refuse, and the Java 0.1.0 jar on Maven Central was looked at
+  and has none of the three. The lines are written so that they fail, and a new CI job refuses a line that starts
+  with `!`. No change to the libraries.
 - **.NET: CSV has the same text as the other libraries write** (TASKS H-69). The values were the same and read back
   the same, and the text was not: a float was written `1E+21`, `1E-07`, `1E+15` and `-0` where JavaScript, the
   Rust core, Python, C and Java write `1e+21`, `1e-7`, `1000000000000000` and `0`; and the JSON text of a
