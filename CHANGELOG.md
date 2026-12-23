@@ -6,32 +6,6 @@ numbers: their releases are under "Python package" and "Java library" headings.
 
 ## Unreleased
 
-### Security
-- **.NET: a key lost its limit on what it sends back when an update changed masks** (.NET 1.8.0 to 1.8.9; TASKS
-  H-82). A grant's limit (`JazminGrant.Edit`, spec 7.9.1) narrows what its key may send back through the document:
-  fewer columns, no rows added, none deleted. `JazminFile.Update` with `Masks` wrote every grant that **lists its
-  column groups** (`Columns = [...]`) again without its limit. Run with the released packages: in 1.8.9, when the
-  update masked a column, changed a mask or took one away; in 1.8.0 to 1.8.8, when it masked a column, or changed
-  or took away a mask that shows part of the value or masks only some rows. From then on the key could make change
-  files for every column the document lets change, and add and delete rows where the document does, and
-  `ApplyChanges` took them. A limit that was marked as lost (it allows nothing until the key is granted again)
-  became no limit the same way. **Not affected:** what any key can read; a grant of every column (`AllColumns`, or
-  `Columns` not given), which kept its limit; a file without limits or without masks; and the JavaScript library,
-  the Rust core, the Python package, C and Java, which always kept the limit (run in the same four cases). **If
-  you changed masks with such a release** in a file whose keys have limits: the file keeps no mark of a limit that
-  went, so list the grants with the owner key (`reader.Access.Grants`), and give each key that should have a
-  limit its limit again (`JazminFile.GrantAccess(file, owner, new JazminGrant(key) { Edit = ... })`, which keeps
-  the rest of the grant); and look over the change files applied since the masks changed. **The cause:** the .NET
-  library made the grant again by listing its members, and the list did not have the limit, which came later
-  (1.8.0). Every place that writes a grant again now starts from one copy of the whole grant
-  (`JazminGrant(from, key)`) and says only what differs; a test fails when a member of a grant is not in that
-  copy, and another takes two grants with every member set through each change an owner makes (update, append,
-  compact, masks given, changed and taken away, a new owner key) and compares them after each. The JavaScript
-  library and the Rust core have a matching test each. The spec said already that a grant written again keeps its
-  limit (7.9.1, 11.1); "Changing masks" (7.6.8) now says so in its own words. **Compatibility:** no change to the
-  file format, and every file reads as before; a limit that an older release left out stays out until it is given
-  again.
-
 ### Fixed
 - **Seven checks in CI could not fail, and now can** (TASKS H-83). Each was a line of a step that began with `!`,
   to say that a thing must be refused or must not be there. GitHub runs a step with `bash -e`, which does not stop
@@ -42,30 +16,12 @@ numbers: their releases are under "Python package" and "Java library" headings.
   sources jar). None hid a fault: the four examples refuse, and the Java 0.1.0 jar on Maven Central was looked at
   and has none of the three. The lines are written so that they fail, and a new CI job refuses a line that starts
   with `!`. No change to the libraries.
-- **.NET: CSV has the same text as the other libraries write** (TASKS H-69). The values were the same and read back
-  the same, and the text was not: a float was written `1E+21`, `1E-07`, `1E+15` and `-0` where JavaScript, the
-  Rust core, Python, C and Java write `1e+21`, `1e-7`, `1000000000000000` and `0`; and the JSON text of a
-  `json`, list or object value had every character past ASCII, and `<`, `>`, `&`, `'`, `+` and `"`, as a
-  `\u` escape (`C\u00F4te` for `Côte`). `CsvFormat.Write` now writes both as the others do, and so does the XML
-  export, which uses the same texts. New: `CsvFormat.Write(output, columns, rows, delimiter, newline)` ends each
-  record with `"\n"` or `"\r"` where the default is `"\r\n"`, as `newline` does in JavaScript. The spec says how
-  a float and JSON text are written (10.2), with two new vectors in `spec/conformance/csv.json` (36 texts), and
-  the .NET library now runs every vector (it left out two of the eight files written). **Compatibility:** CSV
-  and XML text written by .NET changes for such values; every library reads the old text and the new. Measured
-  (200,000 rows, three processes of five runs, before and after in turn): a file with `json`, list and object
-  columns 574 to 1252 ms and 605 MB allocated a run before, 584 to 992 ms and 591 to 592 MB after; a file of
-  whole numbers, floats and text 54 to 63 ms before and 55 to 63 ms after, 96 MB allocated both times. The most
-  memory of the process was 143 to 145 MB before and 149 to 157 MB after.
-- **CSV: a header that names a column twice is refused** (TASKS H-77). When the caller gives the columns
-  (`importCSVFile` with `columns` in JavaScript, `JazminConvert.FromCsvFile` with `columns` in .NET, `columns=` in
-  Python, `jazmin_writer_csv` in C, `writer.csv` in Java), a header such as `id,name,id` was taken, and both fields
-  went to the one column. One of the two values was dropped without a word: the later field won in JavaScript and
-  .NET, and in the Rust core the later one when it had a value. Now every library refuses it: `CSV column 'id' is
-  in the header more than once`. With the columns worked out it was refused already (`Duplicate column 'id'`), and
-  still is. The spec says so now (10.2), and three vectors in `spec/conformance/csv.json` hold every library to it
-  (34 texts; the third says that names are compared exactly, so `id` and `ID` are two columns).
-  **Compatibility:** a CSV file with such a header that was imported before is refused now; before, one value of
-  every row was left out.
+- **Python, C and Java: a CSV header that names a column twice is refused** (TASKS H-77; JavaScript and .NET have
+  this in 1.8.10, below). When the caller gives the columns (`columns=` in Python, `jazmin_writer_csv` in C,
+  `writer.csv` in Java), a header such as `id,name,id` was taken, and both fields went to the one column: in the
+  Rust core the later one won when it had a value, and the other was dropped without a word. Now it is refused:
+  `CSV column 'id' is in the header more than once`. **Compatibility:** a CSV file with such a header that was
+  imported before is refused now; before, one value of every row was left out.
 - **The Rust core, Python, C and Java: CSV bytes that are not UTF-8 are refused when the columns are worked out**
   (TASKS H-77). Only the header was looked at then, so such text gave a column of strings and was refused later,
   when its rows were read (`CSV is not UTF-8 text`); no file was ever written from it. Measured through C
@@ -184,7 +140,7 @@ numbers: their releases are under "Python package" and "Java library" headings.
   closed and opened. A case can now give `locks`, a column's `mask`, `columnGroups`, a grant's `expires` and an
   update's `masks` ([spec/conformance](spec/conformance/README.md), "Sequences"). All six runners (JavaScript,
   .NET, the Rust core, Python, the C interface and Java) do every step and give the same answers, and JavaScript
-  and .NET read the files the others are left with. Run against .NET as it was before the fix above (H-82), 15 of
+  and .NET read the files the others are left with. Run against .NET as it was before the fix in 1.8.10 (H-82), 15 of
   the 17 cases fail: a limit and a change of masks were never in one test before. Of 24 deliberate mistakes in how
   a grant is made again when masks change (9 in JavaScript, 8 in .NET, 7 in the core), the new cases catch 22, and
   no other case of the suite catches any of those. An earlier case catches one, and the core's own tests the last,
@@ -228,8 +184,88 @@ numbers: their releases are under "Python package" and "Java library" headings.
   ([how](rust/jazmin-c/README.md)). 200,000 rows of nine columns read in 121 to 130 ms with at most 7.7 MB of memory.
 
 ### Changes
-- **A grant that leaves out its rows or its columns now warns: JavaScript, .NET and Python** (TASKS H-74, point 5 of
-  the [design note](docs/design/access-info-in-the-core.md)). Such a grant opens every row, or every column (spec
+- **Python: a grant that leaves out its rows or its columns now warns** (TASKS H-74, point 5 of the
+  [design note](docs/design/access-info-in-the-core.md); JavaScript and .NET have this in 1.8.10, below). Such a
+  grant opens every row, or every column (spec 7.6), so a line left out by mistake gives a key the whole file. **It
+  still opens them, and nothing changes in any file:** the package now says so, and its next major version refuses
+  it, as the Java library does. Say both, with the word for "all" when that is meant: `"rows": "*"` and
+  `"columns": "*"`. The warning is a `FutureWarning` at the line that gave the grant
+  (`python -W error::FutureWarning` refuses it now, before anything is written). The grants a file has are carried
+  by an update, an append, a compact and a key rotation with no warning. `grant_access` warns only for a key with
+  no grant that is not given its rows or its columns; for that it reads the file's list of grants first when it is
+  given no rows or no columns (that look takes 0.16 to 0.32 ms on a file of 200,000 rows with 50 grants, three
+  sets of 15 runs; the grant itself takes 96 to 113 ms, three processes of nine runs). The Python quickstart runs
+  with the warning made an error. The C interface and the Rust core take such a grant as before.
+
+## 1.8.10 - 2026-12-23 (file format 1.0)
+A security fix in the .NET library, for files shared with access keys whose keys have limits; two fixes for CSV; and a
+warning for a grant that does not say its rows or its columns. No change to the file format.
+`npm install @smithsoft-studios/jazmin@1.8.10`, `dotnet add package Jazmin --version 1.8.10`.
+
+- **Upgrade every .NET program that changes masks in a shared file whose keys have limits** (`Edit` on a grant):
+  .NET 1.8.0 to 1.8.9 leave a key's limit out of the file in the case described under "Security", and it does not
+  come back by itself. That entry says what to check and how to give a limit again. The JavaScript library was
+  not affected; it has the same version number, as always.
+- **Compatibility:** the same file format, and every file reads as before. Three things behave differently: a CSV
+  header that names a column twice is refused when the columns are given; .NET writes some floats and JSON text in
+  CSV and XML as the other libraries do; and a grant that leaves out its rows or its columns gives a warning (it
+  works as before).
+
+### Security
+- **.NET: a key lost its limit on what it sends back when an update changed masks** (.NET 1.8.0 to 1.8.9; TASKS
+  H-82). A grant's limit (`JazminGrant.Edit`, spec 7.9.1) narrows what its key may send back through the document:
+  fewer columns, no rows added, none deleted. `JazminFile.Update` with `Masks` wrote every grant that **lists its
+  column groups** (`Columns = [...]`) again without its limit. Run with the released packages: in 1.8.9, when the
+  update masked a column, changed a mask or took one away; in 1.8.0 to 1.8.8, when it masked a column, or changed
+  or took away a mask that shows part of the value or masks only some rows. From then on the key could make change
+  files for every column the document lets change, and add and delete rows where the document does, and
+  `ApplyChanges` took them. A limit that was marked as lost (it allows nothing until the key is granted again)
+  became no limit the same way. **Not affected:** what any key can read; a grant of every column (`AllColumns`, or
+  `Columns` not given), which kept its limit; a file without limits or without masks; and the JavaScript library,
+  the Rust core, the Python package, C and Java, which always kept the limit (run in the same four cases). **If
+  you changed masks with such a release** in a file whose keys have limits: the file keeps no mark of a limit that
+  went, so list the grants with the owner key (`reader.Access.Grants`), and give each key that should have a
+  limit its limit again (`JazminFile.GrantAccess(file, owner, new JazminGrant(key) { Edit = ... })`, which keeps
+  the rest of the grant); and look over the change files applied since the masks changed. **The cause:** the .NET
+  library made the grant again by listing its members, and the list did not have the limit, which came later
+  (1.8.0). Every place that writes a grant again now starts from one copy of the whole grant
+  (`JazminGrant(from, key)`) and says only what differs; a test fails when a member of a grant is not in that
+  copy, and another takes two grants with every member set through each change an owner makes (update, append,
+  compact, masks given, changed and taken away, a new owner key) and compares them after each. The JavaScript
+  library and the Rust core have a matching test each. The spec said already that a grant written again keeps its
+  limit (7.9.1, 11.1); "Changing masks" (7.6.8) now says so in its own words. **Compatibility:** no change to the
+  file format, and every file reads as before; a limit that an older release left out stays out until it is given
+  again.
+
+### Fixes
+- **.NET: CSV has the same text as the other libraries write** (TASKS H-69). The values were the same and read back
+  the same, and the text was not: a float was written `1E+21`, `1E-07`, `1E+15` and `-0` where JavaScript, the
+  Rust core, Python, C and Java write `1e+21`, `1e-7`, `1000000000000000` and `0`; and the JSON text of a
+  `json`, list or object value had every character past ASCII, and `<`, `>`, `&`, `'`, `+` and `"`, as a
+  `\u` escape (`C\u00F4te` for `Côte`). `CsvFormat.Write` now writes both as the others do, and so does the XML
+  export, which uses the same texts. New: `CsvFormat.Write(output, columns, rows, delimiter, newline)` ends each
+  record with `"\n"` or `"\r"` where the default is `"\r\n"`, as `newline` does in JavaScript. The spec says how
+  a float and JSON text are written (10.2), with two new vectors in `spec/conformance/csv.json` (36 texts), and
+  the .NET library now runs every vector (it left out two of the eight files written). **Compatibility:** CSV
+  and XML text written by .NET changes for such values; every library reads the old text and the new. Measured
+  (200,000 rows, three processes of five runs, before and after in turn): a file with `json`, list and object
+  columns 574 to 1252 ms and 605 MB allocated a run before, 584 to 992 ms and 591 to 592 MB after; a file of
+  whole numbers, floats and text 54 to 63 ms before and 55 to 63 ms after, 96 MB allocated both times. The most
+  memory of the process was 143 to 145 MB before and 149 to 157 MB after.
+- **CSV: a header that names a column twice is refused** (JavaScript and .NET, TASKS H-77). When the caller gives
+  the columns (`importCSVFile` with `columns` in JavaScript, `JazminConvert.FromCsvFile` with `columns` in .NET), a
+  header such as `id,name,id` was taken, and both fields went to the one column. One of the two values was dropped
+  without a word: the later field won. Now it is refused: `CSV column 'id' is in the header more than once`. With
+  the columns worked out it was refused already (`Duplicate column 'id'`), and still is. The spec says so now
+  (10.2), and three vectors in `spec/conformance/csv.json` hold every library to it (the third says that names
+  are compared exactly, so `id` and `ID` are two columns). Python, C and Java get the same with their next
+  releases.
+  **Compatibility:** a CSV file with such a header that was imported before is refused now; before, one value of
+  every row was left out.
+
+### Changes
+- **A grant that leaves out its rows or its columns now warns** (JavaScript and .NET, TASKS H-74, point 5 of the
+  [design note](docs/design/access-info-in-the-core.md)). Such a grant opens every row, or every column (spec
   7.6), so a line left out by mistake gives a key the whole file. **It still opens them, and nothing changes in any
   file:** the libraries now say so, and their next major versions refuse it, as the Java library does. Say both,
   with the word for "all" when that is meant. **JavaScript:** `rows: '*'` and `columns: '*'`; a
@@ -237,15 +273,10 @@ numbers: their releases are under "Python package" and "Java library" headings.
   test run with it). **.NET:** two new words, `AllRows = true` and `AllColumns = true` on `JazminGrant` (`Rows` and
   `Columns` left out still mean all); a trace warning, once in a process;
   `AppContext.SetSwitch("Jazmin.RequireGrantRowsAndColumns", true)` refuses such a grant now. A grant that says
-  `AllRows` and lists `Rows` is refused, and so for columns. **Python:** `"rows": "*"` and `"columns": "*"`; a
-  `FutureWarning` at the line that gave the grant (`python -W error::FutureWarning` refuses it now, before
-  anything is written). The grants a file has are carried by an update, an append, a compact and a key rotation
-  with no warning. `grantAccess` and `grant_access` warn only for a key with no grant that is not given its rows
-  or its columns; for that Python's `grant_access` reads the file's list of grants first when it is given no rows
-  or no columns (that look takes 0.16 to 0.32 ms on a file of 200,000 rows with 50 grants, three sets of 15 runs;
-  the grant itself takes 96 to 113 ms, three processes of nine runs). The guide, the READMEs and the three
-  quickstarts now say both in every grant: each quickstart runs with the warning made an error. The C interface
-  and the Rust core take such a grant as before.
+  `AllRows` and lists `Rows` is refused, and so for columns. The grants a file has are carried by an update, an
+  append, a compact and a key rotation with no warning. `grantAccess` warns only for a key with no grant that is
+  not given its rows or its columns. The guide, the READMEs and the quickstarts now say both in every grant: each
+  quickstart runs with the warning made an error. The Python package warns the same way from its next release.
 
 ## Java library 0.1.0 - 2026-12-22 (file format 1.0)
 

@@ -1861,7 +1861,7 @@ Conversion rules worth knowing:
   value with no escapes but those JSON needs (the .NET library wrote
   `1E+21` and `C\u00F4te`, up to 1.8.9). Records end with CRLF unless you
   ask for another line end: `newline` in JavaScript, and in .NET
-  `CsvFormat.Write(output, columns, rows, delimiter, "\n")`.
+  `CsvFormat.Write(output, columns, rows, delimiter, "\n")` (since 1.8.10).
 - **XML:** the shape is `<jazmin><row><column>value</column></row></jazmin>`.
   Null values are left out. Column names that are not valid XML names are
   written as `<field name="...">`.
@@ -2203,7 +2203,7 @@ using var view = JazminReader.Open("statements.jzm", new JazminReadOptions { Acc
 var mine = view.Query<StatementLine>(l => l.Section == "ACC000123").ToList();   // hidden columns stay default
 Console.WriteLine($"{view.RowCount} visible, {view.HiddenRowCount} hidden");
 
-// AllRows and AllColumns are not yet released: until then Rows and Columns left out (null) are all (section 15.5).
+// AllRows and AllColumns: since 1.8.10. Before it, Rows and Columns left out (null) are all (section 15.5).
 JazminFile.GrantAccess("statements.jzm", owner, new JazminGrant(carol) { AllRows = true, AllColumns = true, Label = "Auditor" });
 JazminFile.RevokeAccess("statements.jzm", owner, bob);
 ```
@@ -2253,8 +2253,8 @@ compilation.
 
   | Library | Every row | Every column | A grant that leaves one out |
   |---|---|---|---|
-  | JavaScript | `rows: '*'` | `columns: '*'` | opens all, with a warning (not yet released) |
-  | .NET | `AllRows = true` (not yet released) | `AllColumns = true` (not yet released) | opens all, with a warning (not yet released) |
+  | JavaScript | `rows: '*'` | `columns: '*'` | opens all, with a warning (since 1.8.10) |
+  | .NET | `AllRows = true` (since 1.8.10) | `AllColumns = true` (since 1.8.10) | opens all, with a warning (since 1.8.10) |
   | Python | `"rows": "*"` | `"columns": "*"` | opens all, with a warning (not yet released) |
   | Java | `allRows()` | `allColumns()` | is refused |
   | C | `"rows": "*"` | `"columns": "*"` | opens all, and says nothing |
@@ -3339,7 +3339,7 @@ new JazminAccessOptions
 {
     Grants =
     [
-        // AllRows, AllColumns: not yet released (section 15.5); until then, left out is all.
+        // AllRows, AllColumns: since 1.8.10 (section 15.5); before it, left out is all.
         new JazminGrant(user1) { AllRows = true, AllColumns = true, ExpiresIn = TimeSpan.FromHours(2), Label = "user1" },
         new JazminGrant(user2) { AllRows = true, AllColumns = true, ExpiresIn = TimeSpan.FromDays(14), Mode = JazminGrantMode.Online, Label = "user2" },
         new JazminGrant(user3) { AllRows = true, AllColumns = true, Expires = DateTimeOffset.UtcNow.AddYears(5), Label = "user3" },
@@ -3860,7 +3860,7 @@ grantAccess('acks.jzm', owner, ipc, { rows: ['W1', 'W2', 'W3'] });           // 
 
 ```csharp
 // .NET: the same.
-// (AllColumns: not yet released, section 15.5; until then, Columns left out is all.)
+// (AllColumns: since 1.8.10, section 15.5; before it, Columns left out is all.)
 new JazminGrant(ipc) { Rows = ["W1", "W2"], AllColumns = true, Edit = new JazminEditLimit { Columns = ["ackNote"], Add = false, Delete = false } };
 using var asIpc = JazminReader.Open("acks.jzm", new JazminReadOptions { AccessKey = ipc });
 var allowed = asIpc.Edit;      // Columns ["ackNote"], Add false, Delete false

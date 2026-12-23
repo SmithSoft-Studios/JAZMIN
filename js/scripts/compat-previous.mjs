@@ -1,9 +1,9 @@
-// Checks that the previous release reads the files this one writes (release checklist: "1.8.8 reads 1.8.9 files"). It
+// Checks that the previous release reads the files this one writes (release checklist: "1.8.9 reads 1.8.10 files"). It
 // writes one file for each kind of file added since then, installs the previous release from npm in a scratch folder,
 // and opens each with it as its users would: what they must read, and what they must refuse or not see. The .NET twin,
 // dotnet/scripts/compat-previous.cs, reads the same files with the previous NuGet package.
 //
-//   node scripts/compat-previous.mjs [--version 1.8.8] [--out <folder>]   (the files and keys.json stay in --out)
+//   node scripts/compat-previous.mjs [--version 1.8.9] [--out <folder>]   (the files and keys.json stay in --out)
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -13,7 +13,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { JazminKey, open, update, write } from '../src/index.js';
 
-const { values: args } = parseArgs({ options: { version: { type: 'string', default: '1.8.8' }, out: { type: 'string' } } });
+const { values: args } = parseArgs({ options: { version: { type: 'string', default: '1.8.9' }, out: { type: 'string' } } });
 if (!/^\d+\.\d+\.\d+$/.test(args.version)) throw new Error(`--version is a release such as 1.6.2, not '${args.version}'`);
 const out = path.resolve(args.out ?? fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-compat-')));
 fs.mkdirSync(out, { recursive: true });
@@ -39,7 +39,7 @@ write(file('package.jzm'), rows, {
 });
 // Stored-file options (#188): a page's own file (list: false) and actions per file group, in a shared file.
 write(file('file-options.jzm'), rows, {
-  columns, key: owner, access: { partitionBy: 'region', grants: [{ key: reader, rows: '*' }] },
+  columns, key: owner, access: { partitionBy: 'region', grants: [{ key: reader, rows: '*', columns: '*' }] },
   files: [
     { path: 'index.html', content: '<p>Page</p>' }, { path: 'font.woff2', content: 'font', actions: { list: false } },
     { path: 'terms.pdf', content: 'terms', groups: ['North', 'South'], groupActions: { North: { save: false }, South: { print: false } } },
@@ -47,20 +47,20 @@ write(file('file-options.jzm'), rows, {
 });
 // Locked stored files (6.8.1): one open file, one locked.
 write(file('locks.jzm'), rows, {
-  columns, key: owner, access: { grants: [{ key: reader }] },
+  columns, key: owner, access: { grants: [{ key: reader, rows: '*', columns: '*' }] },
   files: [{ path: 'readme.txt', content: 'open' }, { path: 'contract.pdf', content: 'locked', lock: 'contracts' }],
   locks: { contracts: { password: 'pw', iterations: 1000 } },
 });
 // Masked columns (7.6.8): account masked with its format kept, and viewer settings in a file with no stored files.
 write(file('masks.jzm'), rows, {
   columns: columns.map((c) => (c.name === 'account' ? { ...c, mask: { lock: 'pay', show: { keepFormat: true, last: 4 } } } : c)),
-  key: owner, access: { grants: [{ key: reader }] }, locks: { pay: { password: 'pw', iterations: 1000 } },
+  key: owner, access: { grants: [{ key: reader, rows: '*', columns: '*' }] }, locks: { pay: { password: 'pw', iterations: 1000 } },
   package: { masks: { account: { seconds: 10 } } },
 });
 // Document pages (6.8): two pages with their own tables' settings, the document's own files, and a page only one
 // file group knows of.
 write(file('pages.jzm'), rows, {
-  columns, key: owner, access: { partitionBy: 'region', grants: [{ key: reader, rows: '*' }] },
+  columns, key: owner, access: { partitionBy: 'region', grants: [{ key: reader, rows: '*', columns: '*' }] },
   files: [
     { path: 'index.html', content: 'overview' }, { path: 'detail.html', content: 'detail' }, { path: 'app.js', content: 'js' },
     { path: 'board.html', content: 'board', groups: ['North'], page: { title: 'Board', order: 1 } },
@@ -73,7 +73,7 @@ const editColumns = [...columns, { name: 'status', type: 'string' }, { name: 'no
 write(file('edit-limits.jzm'), rows.map((r) => ({ ...r, status: null, note: null })), {
   columns: editColumns, key: owner, files: [{ path: 'index.html', content: '<p>Claims</p>' }],
   package: { entry: 'index.html', edit: { key: ['id'], columns: ['status', 'note'], add: true, delete: true } },
-  access: { partitionBy: 'region', grants: [{ key: reader, rows: '*', edit: { columns: ['note'], add: false, delete: false } }] },
+  access: { partitionBy: 'region', grants: [{ key: reader, rows: '*', columns: '*', edit: { columns: ['note'], add: false, delete: false } }] },
 });
 {
   const sender = open(file('edit-limits.jzm'), { key: keys.reader, accessState: false });
@@ -95,7 +95,7 @@ write(file('edit-limits.jzm'), rows.map((r) => ({ ...r, status: null, note: null
 write(file('edit-limits-kept.jzm'), rows.map((r) => ({ ...r, status: null, note: null })), {
   columns: editColumns, key: owner, files: [{ path: 'index.html', content: '<p>Claims</p>' }],
   package: { entry: 'index.html', edit: { key: ['id'], columns: ['note'] } },
-  access: { partitionBy: 'region', grants: [{ key: reader, rows: '*', edit: { columns: ['note'], add: false, delete: false } }] },
+  access: { partitionBy: 'region', grants: [{ key: reader, rows: '*', columns: '*', edit: { columns: ['note'], add: false, delete: false } }] },
 });
 fs.writeFileSync(file('keys.json'), JSON.stringify(keys, null, 2));
 
