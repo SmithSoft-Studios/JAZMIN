@@ -257,7 +257,8 @@ public sealed class JazminShape
     private static readonly HashSet<string> ListKeys = ["$rows", "$filter", "$groupBy", "$sort", "$limit", "$xmlItem"];
     private static readonly HashSet<string> LinkKeys = ["$from", "$on", .. ListKeys];
     private static readonly HashSet<string> OneKeys = ["$from", "$on", "$one", "$filter"];
-    private static readonly Regex XmlName = new(@"^[A-Za-z_][A-Za-z0-9_.-]*$", RegexOptions.Compiled);
+    // \z and not $: in a .NET pattern $ also matches before a line feed that ends the text, and "a\n" is no name.
+    private static readonly Regex XmlName = new(@"^[A-Za-z_][A-Za-z0-9_.-]*\z", RegexOptions.Compiled);
 
     private static JazminValidationException Fail(string path, string message) =>
         new($"Shape{(path.Length > 0 ? $" at {path}" : "")}: {message}");
@@ -1479,15 +1480,7 @@ public sealed class JazminShape
         /// Text as XML 1.0 can hold it (spec 10.3). A character it cannot hold is in the caller's data, so it is
         /// reported as such, before the XML writer refuses it with an error of its own.
         /// </summary>
-        private static string Checked(string text)
-        {
-            foreach (var c in text)
-            {
-                if ((c < 0x20 && c != 0x9 && c != 0xA && c != 0xD) || c == 0xFFFE || c == 0xFFFF)
-                    throw new JazminValidationException("Value contains characters that XML 1.0 cannot represent");
-            }
-            return text;
-        }
+        private static string Checked(string text) => XmlFormat.Checked(text);
 
         public void Key(string name) => _pendingKey = name;
 

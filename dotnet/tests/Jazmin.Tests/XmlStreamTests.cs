@@ -422,4 +422,64 @@ public sealed class XmlStreamTests : IDisposable
             Assert.Contains("é1", document.DocumentElement!.InnerText);
         }
     }
+
+    // ---- a table XML cannot hold, and a name with a line feed at its end (TASKS H-87 point 5, H-90) ----
+
+    private byte[] Table(JazminColumn[] columns, params string?[][] rows)
+    {
+        var path = Path.Combine(_dir, $"table-{Guid.NewGuid():N}.jzm");
+        using (var writer = JazminWriter.Create(path, columns))
+        {
+            foreach (var row in rows) writer.WriteValues(row);
+        }
+        return File.ReadAllBytes(path);
+    }
+
+    [Fact]
+    public void ToXml_SaysWhatIsWrong_WhenAValueOrANameHasACharacterXmlHasNot()
+    {
+        // The platform's writer refused these with an ArgumentException of its own. The JavaScript library, and this
+        // one for an export shape, always gave the library's error.
+        const string message = "Value contains characters that XML 1.0 cannot represent";
+        foreach (var text in new[] { "a\u0001b", "\u0000", "a\u0008", "a\u000Bb", "\u000C", "\u000Eb", "a\u001F", "\uFFFE", "a\uFFFFb" })
+        {
+            Assert.Equal(message, Assert.Throws<JazminValidationException>(() => JazminConvert.ToXml(Table([new("v", JazminType.String)], [text]))).Message);
+            Assert.Equal(message, Assert.Throws<JazminValidationException>(() => JazminConvert.ToXml(Table([new(text, JazminType.String)], ["x"]))).Message);
+        }
+        // Half a pair is no character. A file holds none; rows that are given to the writer can.
+        foreach (var half in new[] { "x\uD83Dy", "\uDC4B", "x\uD83D", "\uDC4B\uD83D" })
+        {
+            Assert.Equal(message, Assert.Throws<JazminValidationException>(() => XmlFormat.Write(new StringWriter(), [new JazminColumn("v", JazminType.String)], [new Dictionary<string, object?> { ["v"] = half }])).Message);
+            Assert.Equal(message, Assert.Throws<JazminValidationException>(() => XmlFormat.Write(new StringWriter(), [new JazminColumn(half, JazminType.String)], [new Dictionary<string, object?> { [half] = "x" }])).Message);
+        }
+        // Every character XML has is written, and comes back: the ones beside those that are refused, too.
+        const string kept = "tab\there\nline\rreturn \u0020\u007F\u0085\u2028\uD7FF\uE000\uFFFD \uD83D\uDC4B\uDBFF\uDFFF";
+        JazminColumn[] columns = [new("v", JazminType.String), new(kept, JazminType.String)];
+        var xml = JazminConvert.ToXml(Table(columns, [kept, "x"]));
+        using var back = JazminReader.Open(JazminConvert.FromXml(xml, inferTypes: false));
+        Assert.Equal([kept, "x"], columns.Select(c => (string?)back.Rows().Single()[c.Name]));
+    }
+
+    [Fact]
+    public void ANameWithALineFeedAtItsEnd_IsNoXmlName_SoItIsWrittenAsAField()
+    {
+        // In a .NET pattern $ also matches before a line feed that ends the text, so "a\n" passed as an XML name.
+        JazminColumn[] columns = [new("a\n", JazminType.String), new("b", JazminType.String)];
+        var bytes = Table(columns, ["1", "2"]);
+        var xml = JazminConvert.ToXml(bytes);
+        Assert.Contains("<field name=\"a&#xA;\">1</field>", xml);
+        Assert.Contains("<b>2</b>", xml);
+        using (var back = JazminReader.Open(JazminConvert.FromXml(xml, inferTypes: false)))
+        {
+            Assert.Equal(["a\n", "b"], back.Columns.Select(c => c.Name));
+            Assert.Equal("1", back.Rows().Single()["a\n"]);
+        }
+        using var reader = JazminReader.Open(bytes);
+        var shape = JazminShape.Parse("""{ "rows": { "$rows": { "a\n": "a\n", "b": "b" } } }""");
+        Assert.Contains("<field name=\"a&#xA;\">1</field>", shape.ToXml(reader));
+        Assert.Equal("'export\n' is not a valid XML element name", Assert.Throws<JazminValidationException>(() => shape.ToXml(reader, root: "export\n")).Message);
+        Assert.Contains("must be a valid XML element name", Assert.Throws<JazminValidationException>(() => JazminShape.Parse("""{ "rows": { "$rows": { "b": "b" }, "$xmlItem": "item\n" } }""").ToXml(reader)).Message);
+        // A name that is one is written as an element, as before.
+        Assert.Contains("<rows>", shape.ToXml(reader, root: "export"));
+    }
 }

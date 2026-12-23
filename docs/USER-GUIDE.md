@@ -1894,7 +1894,12 @@ Conversion rules worth knowing:
   no seconds (`22:00.5Z`), and read the JSON text `null` as a null.
 - **XML:** the shape is `<jazmin><row><column>value</column></row></jazmin>`.
   Null values are left out. Column names that are not valid XML names are
-  written as `<field name="...">`.
+  written as `<field name="...">`. A value or a column name with a
+  character XML 1.0 cannot hold (a control character other than tab and the
+  line ends, U+FFFE, U+FFFF) is not written: `toXML` (.NET `ToXml`) ends
+  in a `JazminValidationError` (.NET `JazminValidationException`),
+  `Value contains characters that XML 1.0 cannot represent`. Up to 1.8.10
+  the .NET library ended in the platform's `ArgumentException` there.
 - **XML out: every line end of a value comes back** (spec 10.3; not yet
   released). A carriage return in a value is written as `&#xD;`, because
   an XML reader gives one that stands in a document as a line feed. So

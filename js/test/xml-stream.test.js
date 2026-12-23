@@ -682,3 +682,26 @@ test('rows before and after a long value are the same rows, in blocks of any siz
     assert.throws(() => parser.push(Buffer.alloc(0), true), refused('Malformed XML'), `blocks of ${size}`);
   }
 });
+
+// ---- a table XML cannot hold (TASKS H-87 point 5): the .NET library gives the same error, in the same words ----
+
+test('toXML says what is wrong when a value or a name has a character XML has not, and a name with a line feed is a field', () => {
+  const tableOf = (columns, row) => {
+    const file = tmp('table.jzm');
+    write(file, [row], { columns });
+    return open(file);
+  };
+  const message = 'Value contains characters that XML 1.0 cannot represent';
+  for (const text of ['a\u0001b', '\u0000', 'a\u0008', 'a\u000Bb', '\u000C', '\u000Eb', 'a\u001F', '\uFFFE', 'a\uFFFFb']) {
+    assert.throws(() => toXML(tableOf([{ name: 'v', type: 'string' }], { v: text })), refused(message), JSON.stringify(text));
+    assert.throws(() => toXML(tableOf([{ name: text, type: 'string' }], { [text]: 'x' })), refused(message), `a column named ${JSON.stringify(text)}`);
+  }
+  // Every character XML has is written, and comes back: the ones beside those that are refused, too.
+  const kept = 'tab\there\nline\rreturn \u0020\u007F\u0085\u2028\uD7FF\uE000\uFFFD \uD83D\uDC4B\uDBFF\uDFFF';
+  const columns = [{ name: 'v', type: 'string' }, { name: kept, type: 'string' }];
+  assert.deepEqual(parseXml(toXML(tableOf(columns, { v: kept, [kept]: 'x' })), { inferTypes: false }).rows, [{ v: kept, [kept]: 'x' }]);
+  // A name that ends with a line feed is no XML name.
+  const xml = toXML(tableOf([{ name: 'a\n', type: 'string' }, { name: 'b', type: 'string' }], { 'a\n': '1', b: '2' }));
+  assert.ok(xml.includes('<field name="a&#xA;">1</field>') && xml.includes('<b>2</b>'), xml);
+  assert.deepEqual(parseXml(xml, { inferTypes: false }).rows, [{ 'a\n': '1', b: '2' }]);
+});
