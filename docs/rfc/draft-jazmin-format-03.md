@@ -3330,12 +3330,13 @@ indexes, embedded files) written by both reference implementations.
 - **Since format 1.0, a recommendation (11, 11.1):** a file that takes the
   place of another keeps its owner, its group and its access list, besides
   its permissions, and the new file is its writer's alone while it is
-  written. Releases up to 1.8.10 of the JavaScript library gave the new
-  file the permissions only: the file became its writer's, and on Windows
-  it took the access list of its directory. The JavaScript library keeps
-  them from the release after 1.8.10 (an extended access list of Linux
-  where the system has a tool that reads it, and none of macOS yet); the
-  other libraries keep the permissions. No change to files.
+  written. Releases up to 1.8.10 of the JavaScript and .NET libraries gave
+  the new file the permissions only: the file became its writer's, and on
+  Windows it took the access list of its directory. Both keep them from
+  the release after 1.8.10 (JavaScript: an extended access list of Linux
+  where the system has a tool that reads it, and none of macOS yet; .NET:
+  on macOS the permissions only); the other libraries keep the
+  permissions. No change to files.
 - **Since format 1.0, a recommendation (11):** a new file whose path has a
   file already is written beside that file and moved into its place when it
   is whole. Releases up to 1.8.10 of the JavaScript and .NET libraries, and

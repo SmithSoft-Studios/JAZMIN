@@ -299,11 +299,12 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
 `JazminSerializer.Serialize(path, value)`; in Python for `jazmin.write`, `jazmin.Writer`, `from_csv` and
 `import_csv_file`. The C library and the Java library have always written a new file this way. Good to know:
 
-- The file keeps what protects it (JavaScript, since the release after 1.8.10): its permissions, its owner and its
-  group, its extended access list on Linux, and its access list on Windows. While it is written the new file is
-  its writer's alone (mode 600). This holds for every call that puts a new version in a file's place: a write or
-  an export over a file, `update`, `compact` and the calls that change keys. The other libraries keep the
-  permissions, and are to follow (TASKS H-108).
+- The file keeps what protects it (JavaScript and .NET, since the release after 1.8.10): its permissions, its
+  owner and its group, its extended access list on Linux, and its access list on Windows. While it is written the
+  new file is its writer's alone (mode 600). This holds for every call that puts a new version in a file's place:
+  a write or an export over a file, `update`, `compact` and the calls that change keys. Python, C and Java
+  keep the permissions, and are to follow (TASKS H-108). The two libraries do it in different ways, since Node
+  has no call for an owner's list and .NET has. JavaScript:
   - **Linux and macOS:** the new file is given the owner and group of the file that was there, then its
     permissions. Root can give any; another user can give a group they are in. Where the owner cannot be given
     (a file of someone else, changed by a member of its group), the new version is written into the file that is
@@ -329,10 +330,23 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
     list of its own) and 1 to 2 ms on Linux (more in a process that holds much memory), as measured for the
     change log. `append` (section 17) replaces
     no file and starts none.
+  - **.NET** asks the system itself and starts no program, so it costs next to nothing (the change log has the
+    figures), and a file with a list of its own is replaced in one step too.
+    - **Linux:** the new file is given the owner and group of the file that was there, its extended access list
+      (or the list its folder gave it is taken off), then its permissions, and takes the place in one step.
+      Where the owner cannot be given (a file of someone else, changed by a member of its group), the new
+      version is written into the file that is there.
+    - **Windows:** the file beside is given the file's access list when it is made, and again when it takes
+      the place. The owner is given too where the account may give it; elsewhere the new file is its maker's.
+      Where the list cannot be given whole (a file that was moved keeps entries of the folder it came from; an
+      account may write a file and not change its list), the file beside is closed to all but the account that
+      writes it, and the new version is written into the file.
+    - **macOS:** the permissions only; the owner and group are not kept there yet.
   - **Written into the file** is not one step. A reader that has the file open is given an error and not rows
     of a mix; a program that is stopped during it leaves a file that is not whole, with the whole new version
     beside it. If it fails part way, the error names that file (`customers.jzm.<12 hex digits>.new`): put it in
-    the file's place.
+    the file's place. On Windows the .NET library does not write into a file that another program holds open
+    against writing: the error says to close that program, or to use `Append`.
 - A symbolic link at the path stays, and the file it names is replaced. Another name for the same file (a hard
   link) keeps the old file.
 - For the time of the write the folder holds both files, so the disk needs room for both. A program that is
@@ -2931,8 +2945,8 @@ JAZMIN files are written once and **updated by rewriting**:
 3. The new version replaces the original in one atomic step.
 
 The new version keeps the file's permissions, owner and group, its extended
-access list on Linux and its access list on Windows (JavaScript, since the
-release after 1.8.10: section 4.2, "Writing over a file", says how, what it
+access list on Linux and its access list on Windows (JavaScript and .NET, since
+the release after 1.8.10: section 4.2, "Writing over a file", says how, what it
 costs, and what happens where a new file cannot be given them).
 
 Readers never see a half-written file, and memory is bounded by the size of

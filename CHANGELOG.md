@@ -7,14 +7,16 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
-- **JavaScript: a file that takes the place of another keeps its owner, its group and its access list** (spec
-  11, TASKS H-108). `update`, `compact`, `rotateKey` and the other calls that write a new version beside a
+- **JavaScript and .NET: a file that takes the place of another keeps its owner, its group and its access list**
+  (spec 11, TASKS H-108). `update`, `compact`, `rotateKey` and the other calls that write a new version beside a
   file and put it in the file's place gave the new file the old one's permissions and nothing more. The file then
   belonged to whoever made the change, with that user's group; on Windows it had the access list of its folder in
   place of a list of its own, and on Linux it lost an extended access list. So a file's owner could lose a file
   that root or a member of its group changed, and people the file did not let in could be let in. A new file and an export written over a file did
   the same since #544 and #545, which are in no release; up to 1.8.10 they wrote into the file that was there.
-  Now the file keeps all of these, in every call that puts a new version in a file's place:
+  The .NET library did the same in `Update`, `Compact`, `RotateKey` and a writer over a file (run on Linux
+  as root, as a member of the file's group and with an extended list, and on Windows).
+  Now the file keeps all of these, in every call that puts a new version in a file's place. JavaScript first:
   - **Linux and macOS:** the new file is given the owner and group of the file that was there, then its
     permissions, and then takes the place in one step. Root can give any owner; another user can give a group they
     are in. Where the owner cannot be given, the new version's bytes are written into the file that is there,
@@ -73,7 +75,46 @@ numbers: their releases are under "Python package" and "Java library" headings.
     macOS; on Windows the file's owner, where the file is replaced in one step (its access list is kept, and the
     system's tool does not give the owner); extended attributes, and on Windows a file's other streams (TASKS
     H-108).
-  - **Not yet in .NET, Python, C and Java:** they keep the permissions, and not the owner, group or access list
+  - **.NET** keeps them with calls of the system, and starts no program. So it gives the new file the list
+    itself, and a file with a list of its own is replaced in one step too:
+    - **Linux:** the new file is given the owner and group of the file that was there, then its extended access
+      list as the system keeps it (or the list its folder gave it is taken off, where the file has none), then
+      its permissions. The list is read back, and the file then takes the place in one step. Where the owner
+      cannot be given (only root gives a file away; another user gives a group they are in), or one of these
+      cannot be learnt or given, the new version is written into the file that is there.
+    - **Windows:** the file beside is given the file's access list when it is made, before a byte is written to
+      it, and again when it takes the place, where the list changed meanwhile. The list is read back each time.
+      The owner is given too, where the account may give it (itself, or any owner for an account that may
+      restore files); elsewhere the new file is its maker's, as before. Where the list cannot be given whole,
+      the file beside is closed to all but the account that writes it, and the new version is written into the
+      file. That is so for a file that was moved and still has the entries of the folder it came from, which
+      only a folder gives, and for an account that may write the file and not change its list.
+    - **macOS:** the permissions, as before. The owner and group are not kept there yet (TASKS H-108).
+    - **While it is written** the file beside is its writer's alone on Linux and macOS (mode 600), in a writer
+      over a file and in `Update` and `Compact`; it had the old file's permissions, and in `Update` those of
+      any new file. On Windows it has the file's list, and no other program can open it while it is written.
+    - **Written into the file** is as in JavaScript: not one step, done only where a new file cannot be given
+      what protects the old one, and where it fails part way the error names the whole new version, kept beside
+      the file (`<file>.<12 hex digits>.new`). On Windows a file that another program holds open against
+      writing is not written into: the error says to close that program or to use `Append`.
+    - **What it costs in .NET:** nothing that stands out of the spread between runs. Median of 9 runs of 50
+      calls (lowest to highest), `main` and this change by turns, after 3 calls that are not timed.
+      - Windows: `Update` of a small file 8.84 → 9.17 ms (7.70 to 10.97, 7.30 to 11.60), a writer over it 4.63
+        → 4.83 ms (4.14 to 5.63, 4.27 to 5.35), `Compact` 8.96 → 9.08 ms (8.46 to 9.66, 7.86 to 9.61),
+        `Update` of a 1.5 MB file 24.55 → 25.50 ms (21.92 to 27.05, 23.02 to 26.41). A file with a list of its
+        own: `Update` 8.92 → 9.25 ms (7.32 to 10.76, 7.91 to 9.79), a writer 4.69 → 4.79 ms (4.10 to 5.02,
+        4.38 to 5.22). Most memory 52 → 53, 42 → 43, 52 → 53, 105 → 104, 53 → 53 and 43 → 43 MB.
+      - Linux (Docker, as root): `Update` 9.01 → 9.19 ms (7.75 to 9.86, 7.50 to 9.75), a writer 9.30 → 9.29
+        ms (8.67 to 9.68, 9.05 to 10.10), `Compact` 9.59 → 9.99 ms (8.82 to 10.09, 9.56 to 12.33), the 1.5 MB
+        `Update` 23.22 → 22.91 ms (19.96 to 24.90, 20.59 to 25.31), a file of another owner, given back at
+        each call, 9.97 → 9.85 ms (9.19 to 10.10, 9.28 to 10.26), and that file with an extended list too 9.94
+        → 9.99 ms (9.21 to 10.36, 8.40 to 10.21). Most memory 66 → 66, 60 → 60, 66 → 66, 118 → 119, 66 → 66 and
+        72 → 72 MB.
+    - **Before you upgrade (.NET):** a file changed by root, or by a member of its group, stays its owner's. On
+      Linux a file that this user may not write to, and whose owner cannot be given, is no longer replaced: the
+      system's error says so (it was replaced, and became the writer's). `RotateKey` keeps the owner, group
+      and list at the end like the others; its file beside is made as before while it is written (TASKS H-108).
+  - **Not yet in Python, C and Java:** they keep the permissions, and not the owner, group or access list
     (TASKS H-108).
 - **A CSV delimiter or line end with no meaning, and a negative limit or offset, are refused, in every library**
   (spec 9.6 and 10.2, TASKS H-102). The JavaScript library took any text as the delimiter and as the line end of
