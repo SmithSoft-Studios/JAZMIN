@@ -1669,6 +1669,22 @@
     return { ...leaf, value: keyOf(column.type, operand) };
   }
 
+  /**
+   * The rows a query is bounded to, as rowBounds in the library's reader.js (spec 9.6): `offset` and `limit` are whole
+   * numbers that are not negative; one that is not given (undefined, or null) bounds nothing, and `limit: Infinity`
+   * says "no limit" too. Anything else is refused before a row is given. Gives the options with a null taken out.
+   */
+  function rowBounds(options) {
+    const { offset, limit } = options;
+    if (offset !== undefined && offset !== null && !(Number.isSafeInteger(offset) && offset >= 0)) {
+      throw new JazminValidationError('offset must be a whole number that is not negative');
+    }
+    if (limit !== undefined && limit !== null && limit !== Infinity && !(Number.isSafeInteger(limit) && limit >= 0)) {
+      throw new JazminValidationError('limit must be a whole number that is not negative');
+    }
+    return offset === null || limit === null ? { ...options, offset: offset ?? undefined, limit: limit ?? undefined } : options;
+  }
+
   /** As answeredExactly in the library's filter.js: whether the rows sorted indexes return are exactly the matches. */
   function answeredExactly(plan) {
     const leaves = plan.kind === 'leaf' ? [plan] : plan.kind === 'and' && plan.items.every((i) => i.kind === 'leaf') ? plan.items : [];
@@ -3487,7 +3503,8 @@
      * no row object is built at all, unbroken runs of rows go to the sink together, and dates are milliseconds.
      */
     // `only` (matchesReversed): the plan and candidates, worked out already, and the chunk runs to read.
-    async function* matches(filter, { offset = 0, limit = Infinity, select, signal, onProgress, reverse = false } = {}, sink = null, only = null) {
+    async function* matches(filter, given = {}, sink = null, only = null) {
+      const { offset = 0, limit = Infinity, select, signal, onProgress, reverse = false } = rowBounds(given);
       if (typeof reverse !== 'boolean') throw new JazminError('reverse must be true or false');
       if (reverse && !only) {
         yield* matchesReversed(filter, { offset, limit, select, signal, onProgress });
@@ -3874,7 +3891,8 @@
        * row matches are counted without reading them); pass { total: false } to read only the page. { signal,
        * onProgress } as for count, for the search and then the count.
        */
-      async query(filter, { offset = 0, limit = 100, select, total = true, signal, onProgress, reverse = false } = {}) {
+      async query(filter, given = {}) {
+        const { offset = 0, limit = 100, select, total = true, signal, onProgress, reverse = false } = rowBounds(given);
         const rows = [];
         for await (const row of matches(filter, { offset, limit, select, signal, onProgress, reverse })) rows.push(row);
         return total ? { rows, total: await this.count(filter, { signal, onProgress }) } : { rows };
@@ -3980,7 +3998,8 @@
         if (access) throw new JazminValidationError('A shared file is checked whole with its owner key, which browsers never hold');
         return verifyFile(file, files, quick);
       },
-      async estimate(filter, { offset = 0 } = {}) {
+      async estimate(filter, given = {}) {
+        const { offset = 0 } = rowBounds(given);
         if (filter) compileFilter(filter, visibleColumns);
         const plan = planOf(filter, planColumnsList);
         const { runs, rowIds } = await route(plan);
@@ -4215,6 +4234,21 @@
     return exportJson(column.type, value, column);
   }
 
+  /**
+   * The delimiter and the line end of CSV, as the library checks them (spec 10.2): a delimiter is one character that
+   * is not a quote or a line end, a line end is CRLF, LF or CR, and one that is not given is a comma and CRLF.
+   */
+  function csvOptions(o) {
+    const delimiter = o.delimiter ?? ',';
+    const one = typeof delimiter === 'string' && delimiter !== '' && delimiter === String.fromCodePoint(delimiter.codePointAt(0))
+      && !(delimiter.length === 1 && delimiter >= '\uD800' && delimiter <= '\uDFFF'); // half of a character is not one
+    if (!one) throw new JazminValidationError('The CSV delimiter is one character');
+    if (delimiter === '"' || delimiter === '\r' || delimiter === '\n') throw new JazminValidationError("The CSV delimiter can't be a quote or a line end");
+    const newline = o.newline ?? '\r\n';
+    if (newline !== '\r\n' && newline !== '\n' && newline !== '\r') throw new JazminValidationError('The line end of CSV is "\\r\\n", "\\n" or "\\r"');
+    return { delimiter, newline };
+  }
+
   const csvQuote = (text, delimiter) => (text === '' || /["\r\n]/.test(text) || text.includes(delimiter) || text.trim() !== text ? `"${text.replace(/"/g, '""')}"` : text);
   const XML_ESCAPED = /[&<>"\r]/;
   // A carriage return is written as a character reference: XML reads one that stands in the text as a line feed, so
@@ -4301,14 +4335,15 @@
     if (!EXPORT_TYPES[format]) throw new JazminValidationError(`Unknown export format '${format}'`);
     const { filter, select, limit, offset, signal, onProgress, masked = 'merge', revealMasked = true, ...o } = options;
     if (masked !== 'merge' && masked !== 'raw') throw new JazminValidationError("masked is 'merge' (one column each, the default) or 'raw' (as stored)");
+    const csv = format === 'csv' ? csvOptions(o) : null; // refused before the file is read
+    rowBounds(options);
     // Masked columns: one column each, as viewers show them, unless asked for as stored.
     const view = masked === 'merge' && typeof reader.masked === 'function' ? maskedView(reader.columns, await reader.masked(), select, revealMasked) : null;
     const columns = view ? view.columns : select ? selectedColumns(reader.columns, select) : reader.columns;
     const found = reader.find(filter, { select: view ? view.select : select, limit, offset, signal, onProgress });
     const rows = view ? (async function* () { for await (const r of found) yield view.row(r); }()) : found;
     if (format === 'csv') {
-      const delimiter = o.delimiter ?? ',';
-      const newline = o.newline ?? '\r\n';
+      const { delimiter, newline } = csv;
       yield columns.map((c) => csvQuote(c.name, delimiter)).join(delimiter) + newline;
       for await (const row of rows) {
         yield columns.map((c) => {

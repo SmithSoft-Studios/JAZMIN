@@ -139,6 +139,9 @@ Python: `{"country": "ZA"}`, `{"score": {"gte": 50, "lt": 90}}`, `{"name": {"ico
 `{"or": [{...}, {...}]}`. A value in a filter may be a `Decimal`, a `date`, or a `datetime` **with a time zone**; a
 `datetime` without one is refused, because it does not say which moment it means.
 
+`offset` and `limit` are whole numbers from 0, in every call that takes them: `limit=0` gives no rows, and a
+negative one is a `JazminValidationError` (up to 0.6.0 an `OverflowError`).
+
 ### Types
 
 | In the file | In Python |
@@ -789,7 +792,8 @@ jazmin.import_csv_file("za.csv", "za.jzm", columns=[{"name": "id", "type": "int"
   `limit` and `reverse` choose (as `find`). A null is an empty field and the empty text is `""`; a field is in
   quotes when it has a quote, a line end, the delimiter or white space at an end. A datetime is ISO 8601 in UTC,
   binary is Base64, a `json`, list or object value is JSON text, and a float that is no number is `NaN`,
-  `Infinity` or `-Infinity`. `delimiter` is one character; `newline` is CRLF unless given. With a path the CSV is
+  `Infinity` or `-Infinity`. `delimiter` is one character that is not a quote or a line end; `newline` is CRLF unless given, and can
+  be LF or CR. Any other is a `JazminValidationError`, and nothing is written. With a path the CSV is
   written to that file as UTF-8, a block at a time, and the number of rows is given; a request that is refused
   (a column the table has not, say) makes no file and leaves the one that was there. Over a file that is there the
   CSV is written beside it (`<name>.<12 hex digits>.tmp`) and takes its place when it is whole: an export that

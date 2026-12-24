@@ -730,8 +730,16 @@ impl Table {
     /// Starts the rows a query selects as CSV, to be read a piece at a time with [`Table::next_csv`]: what
     /// [`write_csv`] writes, for a caller that asks for it as it goes. `reveal` is as for [`write_csv`].
     pub fn csv_cursor(&self, query: &Query, delimiter: &str, newline: &str, reveal: Option<&RevealMasked>) -> Result<CsvCursor> {
-        if delimiter.is_empty() {
-            return Err(invalid("The CSV delimiter is empty"));
+        // What a delimiter and a line end are (spec 10.2), as for reading: text written with another does not read
+        // back as the rows it was written from. Refused here, before a row is read or a byte written.
+        let mut characters = delimiter.chars();
+        match (characters.next(), characters.next()) {
+            (Some('"' | '\r' | '\n'), None) => return Err(invalid("The CSV delimiter can't be a quote or a line end")),
+            (Some(_), None) => {}
+            _ => return Err(invalid("The CSV delimiter is one character")),
+        }
+        if !matches!(newline, "\r\n" | "\n" | "\r") {
+            return Err(invalid("The line end of CSV is \"\\r\\n\", \"\\n\" or \"\\r\""));
         }
         let view = match reveal {
             Some(reveal) => self.masked_view(query.select.as_deref(), reveal)?,

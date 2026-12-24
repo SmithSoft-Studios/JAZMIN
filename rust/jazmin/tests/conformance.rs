@@ -161,8 +161,15 @@ fn count_of(action: &Json, name: &str) -> Option<u64> {
     action.get(name).map(|v| v.as_f64().unwrap_or_else(|| panic!("{name} is a number")) as u64)
 }
 
-fn query_of(action: &Json) -> Query {
-    Query {
+/// The rows an action asks for. A negative offset or limit (spec 9.6) cannot be given to the core, whose counts are
+/// unsigned: the type refuses it, and this says so as the refusal the case expects. (A cast would make 0 of it.)
+fn query_of(action: &Json) -> Result<Query, Error> {
+    for name in ["offset", "limit"] {
+        if action.get(name).and_then(Json::as_f64).is_some_and(|count| count < 0.0) {
+            return Err(Error::Validation(format!("{name} must be a whole number that is not negative")));
+        }
+    }
+    Ok(Query {
         select: action.get("select").map(|s| {
             s.as_array()
                 .expect("select is a list")
@@ -174,7 +181,7 @@ fn query_of(action: &Json) -> Query {
         offset: count_of(action, "offset").unwrap_or(0),
         limit: count_of(action, "limit"),
         reverse: action.get("reverse").and_then(Json::as_bool).unwrap_or(false),
-    }
+    })
 }
 
 fn rows_of(table: &Table, query: &Query) -> Result<Json, Error> {
@@ -527,11 +534,11 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
                 &table,
                 &Query {
                     filter: None,
-                    ..query_of(action)
+                    ..query_of(action)?
                 },
             )?,
         ),
-        "find" => result("rows", rows_of(&table, &query_of(action))?),
+        "find" => result("rows", rows_of(&table, &query_of(action)?)?),
         "count" => result("count", Json::Number(table.count(action.get("filter"))?.to_string())),
         "get" => result("row", row_of(table.columns(), &table.get(count_of(action, "row").expect("get has a row"))?)),
         "verify" => result("verify", result("checkedBy", text(reader.verify()?.checked_by.name()))),
@@ -588,7 +595,7 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
                         .collect(),
                 ),
             };
-            let query = query_of(action);
+            let query = query_of(action)?;
             let (columns, rows) = match table.masked_view(query.select.as_deref(), &reveal)? {
                 Some(view) => {
                     let found = table.rows(&view.query(&query))?;

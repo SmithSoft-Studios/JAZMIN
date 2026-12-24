@@ -104,8 +104,10 @@ public sealed class JazminQueryOptions
     /// </summary>
     public IReadOnlyList<string>? Select { get; set; }
 
+    /// <summary>Rows that are passed over first: a whole number from 0. A negative one is a <see cref="JazminValidationException"/> when the rows are asked for.</summary>
     public long Offset { get; set; }
 
+    /// <summary>The most rows that are given: a whole number from 0, or null for all. A negative one is a <see cref="JazminValidationException"/> when the rows are asked for.</summary>
     public long? Limit { get; set; }
 
     /// <summary>
@@ -3043,6 +3045,7 @@ public sealed class JazminReader : IDisposable, IIndexProvider
     public IEnumerable<JazminRow> Find(JazminFilter? filter, JazminQueryOptions? options = null)
     {
         // Validate eagerly so errors surface at the call, not on first enumeration.
+        RowBounds(options?.Offset ?? 0, options?.Limit);
         var plan = Plan(filter);
         var shape = options?.Select is { } select ? new RowShape(_allColumns, Selection(select)) : _visibleShape;
         // LINQ: nested columns trimmed to the fields the query reads (their other streams are passed over).
@@ -3052,6 +3055,16 @@ public sealed class JazminReader : IDisposable, IIndexProvider
         return options?.Reverse == true
             ? ReverseIterator(plan, shape, options.Offset, options.Limit ?? long.MaxValue, schema, options)
             : FindIterator(plan, shape, options?.Offset ?? 0, options?.Limit ?? long.MaxValue, schema, options);
+    }
+
+    /// <summary>
+    /// The rows a query is bounded to (spec 9.6): an offset and a limit are whole numbers that are not negative. A
+    /// negative one is refused, where it used to be read as no offset, and as no rows.
+    /// </summary>
+    private static void RowBounds(long offset, long? limit)
+    {
+        if (offset < 0) throw new JazminValidationException("offset must be a whole number that is not negative");
+        if (limit < 0) throw new JazminValidationException("limit must be a whole number that is not negative");
     }
 
     /// <summary>
@@ -3424,6 +3437,7 @@ public sealed class JazminReader : IDisposable, IIndexProvider
     /// </summary>
     public JazminReadEstimate Estimate(JazminFilter? filter, long offset = 0)
     {
+        RowBounds(offset, null);
         var plan = Plan(filter);
         var rowIds = Candidates(plan);
         var whole = WholeChunkTest(plan);

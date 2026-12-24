@@ -763,6 +763,16 @@ def sequences_as_written():
     return len(cases), checked, wrong
 
 
+# What is wrong with an option, this library says in its own words, which name the JSON member it was given in. The
+# vectors have the JavaScript library's words (which a library may use but need not): these are the same refusals.
+OWN_WORDS = {
+    "The CSV delimiter is one character": "options_json: delimiter is not one character",
+    'The line end of CSV is "\\r\\n", "\\n" or "\\r"': 'options_json: newline is not "\\r\\n", "\\n" or "\\r"',
+    "limit must be a whole number that is not negative": "query_json: limit is not a whole number from 0",
+    "offset must be a whole number that is not negative": "query_json: offset is not a whole number from 0",
+}
+
+
 def csv_read(entry, path, cut):
     """What the library makes of a `reads` entry of the CSV vectors, in the entry's own form: the columns and the
     rows of the file its text makes, and that file as CSV again; or the error. The text is given `cut` bytes at a
@@ -806,7 +816,7 @@ def csv_vectors():
         for n, entry in enumerate(reads):
             expected = {name: entry[name] for name in ("columns", "rows", "written", "error") if name in entry}
             if "error" in expected:
-                expected = {"error": expected["error"]}
+                expected = {"error": OWN_WORDS.get(expected["error"], expected["error"])}
             for cut in {1 << 20, [1, 2, 3, 7][n % 4]}:  # whole, and cut small in turn
                 path = Path(folder) / f"read-{n}-{cut}.jzm"
                 answer = csv_read(entry, path, cut)
@@ -821,9 +831,19 @@ def csv_vectors():
         query = {name: entry[name] for name in ("select", "filter", "offset", "limit", "reverse") if name in entry}
         options = {name: entry[name] for name in ("delimiter", "newline") if name in entry}
         with Reader(SPEC / "fixtures" / entry["fixture"], {}, from_memory=False) as reader:
-            written, _pieces = reader.csv(entry.get("table"), query or None, options or None)
-        if written != entry["csv"]:
-            wrong.append(f"csv write {json.dumps({n: v for n, v in entry.items() if n != 'csv'})}: {short(written)}")
+            # A delimiter or a line end with no meaning, and a negative limit or offset (spec 10.2, 9.6), are
+            # refused when the text is asked for: no stream is made of them.
+            try:
+                written, _pieces = reader.csv(entry.get("table"), query or None, options or None)
+                answer = {"csv": written}
+            except Failed as error:
+                answer = {"error": str(error)} if error.kind == "validation" else {"error": f"a {error.kind} error: {error}"}
+        expected = {"error": OWN_WORDS.get(entry["error"], entry["error"])} if "error" in entry else {"csv": entry["csv"]}
+        if answer != expected:
+            wrong.append(f"csv write {json.dumps({n: v for n, v in entry.items() if n != 'csv'})}: {short(answer)}, expected {short(expected)}")
+    refused = sum("error" in entry for entry in vectors["writes"])
+    if refused < 15:
+        wrong.append(f"csv: {refused} entries of writes are refused: the vectors have at least 15")
     return len(reads), len(vectors["writes"]), wrong
 
 
@@ -958,7 +978,7 @@ def main():
     grown_columns()
     print("an append that gives a column a new field: its rows are read back")
     reads, writes, wrong = csv_vectors()
-    assert reads >= 270 and writes >= 8, (reads, writes)
+    assert reads >= 279 and writes >= 29, (reads, writes)
     print(f"csv: {reads} texts and files of bytes read and {writes} files written, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)

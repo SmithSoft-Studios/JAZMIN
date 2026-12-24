@@ -7,6 +7,48 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **A CSV delimiter or line end with no meaning, and a negative limit or offset, are refused, in every library**
+  (spec 9.6 and 10.2, TASKS H-102). The JavaScript library took any text as the delimiter and as the line end of
+  CSV: `toCSV` with a delimiter of two characters, of a quote or of no character wrote `idabname` and
+  `id"name`, text that no CSV reader takes back as the rows it was written from, and it read CSV with the same.
+  The .NET library took a quote, a line end and half of a character as its `char` (`id"name`, run). The Rust
+  core's writer took a quote or a line end as the delimiter, so Python, C and Java wrote with one, and any text
+  as the line end, so Python did. A `limit` of -1 gave no rows and an `offset` of -1 was read as none, with no
+  error, in JavaScript and .NET (run in both). The spec had no rule for any of these. Now it has, and every library holds it, with the same words:
+  - **The delimiter is one character that is not a quote or a line end**, to read and to write: `The CSV
+    delimiter is one character`, `The CSV delimiter can't be a quote or a line end`. A tab, a space, U+0000 and a
+    character that is not ASCII are delimiters. .NET and Java take a `char`, which holds no character above
+    U+FFFF; half of such a character is refused.
+  - **The line end that is written is CRLF, LF or CR:** `The line end of CSV is "\r\n", "\n" or "\r"`.
+  - **`offset` and `limit` are whole numbers that are not negative** (new section 9.6): `limit` 0 gives no rows,
+    and one that is not given bounds nothing. `offset must be a whole number that is not negative`, `limit must
+    be a whole number that is not negative`. In JavaScript a fraction and what is no number are refused too.
+  - Each is refused **when the call is made**, before anything is read or written and also where no row matches:
+    no file is made, and a file that is there stays as it was. This is `toCSV`, `exportFile`, `fromCSV`,
+    `importCSVFile`, `parseCsv`, `readCsvRecords`, `find`, `rows`, `findAsync`, `findBatchesAsync`,
+    `columnArrays` and `estimate` in JavaScript; the browser reader's `query`, `find`, `estimate` and exports;
+    .NET's `CsvFormat.Write`, `Parse` and `ReadRecords`, `JazminConvert.FromCsvFile`, `Find`, `Rows`,
+    `FindAsync`, `RowsAsync`, `ExportView`, `Explain` and `Estimate`; the core's CSV writer; and every Python
+    call that takes `offset` and `limit`. The C interface and the Java library refused a negative count
+    already, and say all of these in the C interface's words (`options_json: delimiter is not one character`).
+  - 30 new entries in the shared CSV vectors (`spec/conformance/csv.json`: 170 texts read, 29 files written) and
+    7 new cases (857 in all), run by every library. The schema of a case lets a negative count be given, to say
+    that it is refused.
+  - Measured in JavaScript on Windows, `main` and this change by turns, median of 9 (lowest to highest): CSV text
+    of 300,000 records (25.4 MB) read 244.9 → 246.2 ms (213.6 to 263.5, 230.7 to 259.7), most memory 455 →
+    420 MB; the same with `§` as delimiter 220.9 → 205.5 ms (206.6 to 231.3, 200.5 to 230.8), 465 → 463 MB; the
+    file imported 700.6 → 707.8 ms (684.3 to 711.0, 695.8 to 759.4), 241 → 240 MB; written as CSV 240.8 →
+    242.6 ms (235.6 to 252.9, 236.1 to 251.6), 202 → 191 MB; 5,000 queries of ten rows 1,499.6 → 1,487.1 ms
+    (1,456.7 to 1,571.3, 1,461.3 to 1,529.1), 165 → 164 MB. No figure moves outside its spread. Not measured in
+    .NET, the core and Python: one check for each call, outside every loop.
+  - **Before you upgrade:** code that gives such a delimiter or line end, or a negative `limit` or `offset`,
+    gets an error where it got text or rows. In JavaScript a `limit` or `offset` that is a string (`'10'`, as a
+    query string gives it), a fraction or `NaN` is refused: make it a number first (`Number(text)`).
+    `null` and `undefined` are "not given" for all four options, and `limit: Infinity` is all rows. LINQ's
+    `Skip` and `Take` keep their meaning for a negative count. In Python a negative count is a
+    `JazminValidationError` (it was an `OverflowError`), and a count above 2^63 − 1 an `OverflowError` (it was
+    taken up to 2^64 − 1). The TypeScript types now have `newline` among the options of an export, which they
+    lacked.
 - **JavaScript: an export on a disk that becomes full at its last write is an error, and no part of it is left**
   (issue #547, TASKS H-106). `exportFile` (and so `jazmin convert`) gave each piece of the export to the system
   once. The system may take only a part of a piece and say so by the count it gives back, with no error: on a disk
