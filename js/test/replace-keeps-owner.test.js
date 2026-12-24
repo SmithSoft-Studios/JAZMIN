@@ -260,8 +260,13 @@ const icacls = path.join(process.env.SystemRoot ?? '', 'System32', 'icacls.exe')
 /** A file's access list: its entries, each as "who:(what)", those that come from the folder marked (I). */
 const listOf = (file) => execFileSync(icacls, [file], { encoding: 'latin1' }).split(/\r?\n/)
   .map((line) => line.replace(file, '').trim()).filter((line) => /:\(/.test(line)).map((line) => line.replace(/^.*\\/, '')).sort();
-/** Gives a file a list of its own: one entry, the user who runs this, and nothing from its folder. */
-const alone = (file) => execFileSync(icacls, [file, '/inheritance:r', '/grant:r', `${process.env.USERNAME}:F`], { stdio: 'ignore' });
+/**
+ * Gives a file a list of its own: one entry, the user who runs this, and nothing from its folder. Where a folder
+ * gives its files nothing (a CI machine), a new file has entries of its own for the system and the administrators:
+ * they are taken off too, with those of the other groups that every user is in.
+ */
+const alone = (file) => execFileSync(icacls, [file, '/inheritance:r', '/grant:r', `${process.env.USERNAME}:F`,
+  '/remove:g', '*S-1-5-18', '*S-1-5-32-544', '*S-1-5-32-545', '*S-1-5-11', '*S-1-1-0'], { stdio: 'ignore' });
 
 // Linux: the entries a file was given beyond its owner, its group and its permissions (setfacl). Node has no call
 // that reads or gives them, so the library asks the system's getfacl, or its ls where getfacl is not installed.
@@ -443,8 +448,9 @@ test('Windows: a file with an access list of its own keeps it, and a file with i
       make();
       if (own) alone(target);
       const was = listOf(target);
-      assert.equal(was.filter((entry) => !entry.includes('(I)')).length, own ? 1 : 0, 'the list as it was made');
-      assert.equal(was.length > 1, !own, 'a folder gives more than one entry');
+      // The list a new file gets is its folder's, or where the folder gives nothing the system's own for this user.
+      if (own) assert.deepEqual(was.map((entry) => entry.includes('(I)')), [false], 'a list of its own, of one entry');
+      else assert.ok(was.length > 1, 'the list a new file gets has more than one entry');
       call();
       assert.deepEqual(listOf(target), was, `${what}, ${own ? 'a list of its own' : 'the list of its folder'}`);
       check();
