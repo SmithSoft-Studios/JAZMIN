@@ -90,6 +90,11 @@ export class NewFile {
     this.fd = fs.openSync(this.#path, 'w');
   }
 
+  /** Whether the file is being written beside a file that was there, whose place it takes at done(). */
+  get beside() {
+    return this.#beside !== null;
+  }
+
   #close() {
     if (this.fd !== null) fs.closeSync(this.fd);
     this.fd = null;
