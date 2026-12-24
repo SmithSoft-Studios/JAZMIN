@@ -284,7 +284,7 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
     }
     private long _position;
     private bool _finished;
-    private readonly string? _createdPath; // the file this writer created (not an append): deleted when a stop abandons it
+    private readonly NewFile? _newFile; // the file this writer makes (not an append): beside a file that is there, until it is whole
     private long _progressRows; // rows handed to chunks so far, for Progress
     private bool _faulted;
 
@@ -306,7 +306,6 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
     {
         _output = path is not null ? Stream.Null : output ?? throw new ArgumentNullException(nameof(output));
         options?.CancellationToken.ThrowIfCancellationRequested();
-        _createdPath = cont is null ? path : null;
         _continue = cont;
         _leaveOpen = leaveOpen;
         _options = options ?? new JazminWriteOptions();
@@ -441,7 +440,7 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
         if (path is not null)
         {
             _output = cont is null
-                ? new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16)
+                ? (_newFile = new NewFile(path)).Stream
                 : OpenRetry.WhenPresent(() => new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete, 1 << 16));
         }
         try
@@ -485,8 +484,7 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
         catch when (path is not null)
         {
             // Refused with the file open (a stored file, say): no writer is returned to abort it, so it is aborted here.
-            Abort();
-            if (cont is null) File.Delete(path);
+            AbortAndRemove();
             throw;
         }
     }
@@ -688,11 +686,15 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
         else _output.Flush();
     }
 
-    /// <summary>Creates (overwrites) a file. A refused option leaves the file as it was, or creates none.</summary>
+    /// <summary>
+    /// Creates a file. Over a file that is there, the new one is written beside it and takes its place when it is
+    /// finished: a writer that fails, is given up or is stopped leaves the file that was there as it was, and so does a
+    /// refused option (which creates none where none was).
+    /// </summary>
     public static JazminWriter Create(string path, IEnumerable<JazminColumn> columns, JazminWriteOptions? options = null) =>
         new(null, columns ?? throw new ArgumentNullException(nameof(columns)), options, false, null, path ?? throw new ArgumentNullException(nameof(path)));
 
-    /// <summary>Creates (overwrites) a file with several tables (<see cref="JazminWriteOptions.Tables"/>).</summary>
+    /// <summary>Creates a file with several tables (<see cref="JazminWriteOptions.Tables"/>), as the other Create does.</summary>
     public static JazminWriter Create(string path, JazminWriteOptions options) =>
         new(null, null, options ?? throw new ArgumentNullException(nameof(options)), false, null, path ?? throw new ArgumentNullException(nameof(path)));
 
@@ -1367,6 +1369,7 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
 
         _finished = true;
         if (!_leaveOpen) _output.Dispose();
+        _newFile?.Done(); // in its place now, when it was written beside a file that was there (spec 11)
     }
 
     /// <summary>Column groups for the header: definitions inline, or (restricted groups) in their own locked section (spec 7.6.5).</summary>
@@ -1412,8 +1415,7 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
     private void ThrowIfStopped()
     {
         if (!_options.CancellationToken.IsCancellationRequested) return;
-        Abort();
-        if (_createdPath is not null) File.Delete(_createdPath);
+        AbortAndRemove();
         _options.CancellationToken.ThrowIfCancellationRequested();
     }
 
@@ -1719,6 +1721,17 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
             _output.Flush();
         }
         if (!_leaveOpen) _output.Dispose();
+        _newFile?.GiveUp(); // a file that was at the path stays as it was
+    }
+
+    /// <summary>
+    /// <see cref="Abort"/>, and nothing of a new file is left: one written at its path is removed too. A file that was
+    /// there, with the new one written beside it, stays as it was.
+    /// </summary>
+    internal void AbortAndRemove()
+    {
+        Abort();
+        _newFile?.Remove();
     }
 
     /// <summary>
@@ -1778,6 +1791,7 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
         }
         _finished = true;
         if (!_leaveOpen) await _output.DisposeAsync().ConfigureAwait(false);
+        _newFile?.GiveUp();
     }
 
     /// <summary>Finishes the file unless a row failed validation, in which case the output is left incomplete.</summary>
@@ -1790,6 +1804,7 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
         }
         _finished = true;
         if (!_leaveOpen) _output.Dispose();
+        _newFile?.GiveUp(); // a writer that failed: what it wrote beside a file that was there is removed
     }
 }
 

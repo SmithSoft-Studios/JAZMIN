@@ -135,7 +135,15 @@ class Csv(unittest.TestCase):
             self.assertEqual([i["column"] for i in reader.indexes], ["name"])
             self.assertEqual(reader.sorted_by, ["id"])
             self.assertEqual(list(reader.find({"id": 2})), [{"id": 2, "name": "Bob"}])
-        # Rows out of the order promised are refused by line, and no file is left.
+        # Rows out of the order promised are refused by line: the file that was there stays as it was (TASKS H-101),
+        # and where none was, none is left.
+        with open(self.out, "rb") as file:
+            was = file.read()
+        with self.assertRaises(jazmin.JazminValidationError):
+            jazmin.from_csv("id\n2\n1\n", self.out, sorted_by=["id"])
+        with open(self.out, "rb") as file:
+            self.assertEqual(file.read(), was)
+        os.remove(self.out)
         with self.assertRaises(jazmin.JazminValidationError):
             jazmin.from_csv("id\n2\n1\n", self.out, sorted_by=["id"])
         self.assertFalse(os.path.exists(self.out))

@@ -177,6 +177,14 @@ class WriteProgress(unittest.TestCase):
         def stop(at):
             raise OverflowError("enough")
 
+        # A write that is stopped leaves the file that was there as it was (TASKS H-101), and none where none was.
+        with open(self.path, "rb") as file:
+            was = file.read()
+        with self.assertRaises(OverflowError):
+            jazmin.write(self.path, None, table, chunk_rows=400, progress=stop)
+        with open(self.path, "rb") as file:
+            self.assertEqual(file.read(), was)
+        os.remove(self.path)
         with self.assertRaises(OverflowError):
             jazmin.write(self.path, None, table, chunk_rows=400, progress=stop)
         self.assertFalse(os.path.exists(self.path))
