@@ -287,7 +287,30 @@ Pass `null` instead of a path to get a `Buffer` back. Rows are validated:
 
 - a wrong type, a misspelt column name, or `null` in a non-nullable column
   throws a `JazminValidationError` that names the row and column;
-- when writing to a path, a failed `write()` deletes the half-written file.
+- when writing to a path, a failed `write()` deletes the half-written file, and a file that was at the path
+  stays as it was.
+
+**Writing over a file.** Where a file is at the path already, the new one is written beside it
+(`customers.jzm.<12 hex digits>.tmp`, in the same folder) and takes its place in one step when it is whole. A write
+that is refused at a row, or whose rows end in an error, leaves the file that was there byte for byte; a reader that
+has it open keeps reading the file it opened; and a file can be written again from its own rows. This holds for
+`write`, `writeAsync`, `JazminWriter`, the importers (`fromCSV`, `importCSVFile` and the others) and `jazmin
+convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJsonFile` and `FromXmlFile`, and
+`JazminSerializer.Serialize(path, value)`; in Python for `jazmin.write`, `jazmin.Writer`, `from_csv` and
+`import_csv_file`. The C library and the Java library have always written a new file this way. Good to know:
+
+- The new file has the permissions of the file it replaces, from its first byte on. A symbolic link at the path
+  stays, and the file it names is replaced. Another name for the same file (a hard link) keeps the old file.
+- For the time of the write the folder holds both files, so the disk needs room for both. A program that is
+  stopped part way (a crash, a power cut) leaves the `.tmp` file, which can be deleted: the file at the path is
+  the one that was there, whole.
+- A file that may not be written to is refused by the system, as before. On Windows, a file that another program
+  holds open without letting it be renamed is refused too (`Cannot replace …: another program has it open`), and
+  stays as it was; before, the JavaScript and Python libraries wrote it over under that program. JAZMIN's own
+  readers let it be replaced.
+- The path itself is written to, as before, where nothing is at it, where the file there holds nothing, where the
+  folder takes no new file (you may write the file but not make one beside it), and where what is there is no file
+  (a device, a pipe). A file made there is deleted when the write fails; a device or a pipe is never deleted.
 
 **Nested columns (opt-in).** A `list` column holds arrays of items of one
 type (its `item`); an `object` column holds objects with named `fields`. Each
@@ -723,6 +746,8 @@ using (var writer = JazminWriter.Create("big.jzm", columns, new JazminWriteOptio
     for (long i = 0; i < 1_000_000; i++) writer.WriteValues(i, Math.Sin(i / 1000.0));   // fastest
     // or writer.WriteRow(new Dictionary<string, object?> { ["id"] = i, ["reading"] = 0.5 });
 }   // Dispose finishes the file (unless a row failed validation)
+    // Over a file that is there: written beside it, and in its place when finished (section 4.2). A writer
+    // that failed, or that Abort() gave up, leaves the file that was there as it was.
 
 using var stream = File.OpenRead("customers.jzm");
 foreach (var item in new JazminSerializer().DeserializeEnumerable<Customer>(stream))   // one row at a time

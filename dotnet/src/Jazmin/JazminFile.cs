@@ -1560,7 +1560,7 @@ public static class JazminFile
     /// Atomically replaces <paramref name="path"/> with <paramref name="temp"/>: readers never see a half-written
     /// file. Readers that have the file open keep reading the version they opened.
     /// </summary>
-    private static void ReplaceFile(string temp, string path)
+    internal static void ReplaceFile(string temp, string path)
     {
         try
         {

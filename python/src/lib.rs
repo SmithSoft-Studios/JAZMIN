@@ -2209,38 +2209,127 @@ fn locks_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<FileLock>> {
     Ok(locks)
 }
 
-/// The file a writer writes to, opened before the core is asked (so that a folder that is not there is the system's
-/// error at once) but emptied only when the core first writes: a writer the core refuses leaves a file that was there
-/// as it was, and the core checks the options, and makes the key from a password, once.
+/// The file a writer writes to (spec 11), opened before the core is asked, so that a folder that is not there is the
+/// system's error at once.
+///
+/// Where a file with something in it is at the path already, the new one is written beside it, in the same folder,
+/// and takes its place when it is whole (`done`): a writer that is refused, fails, is given up or is let go leaves the
+/// file that was there as it was, and what was written beside it goes when this is dropped. Otherwise the path itself
+/// is written to. A file that is there then (one that holds nothing; a device or a pipe; a file in a folder that
+/// takes no new file) is emptied only when the core first writes: a writer the core refuses leaves it as it was, and
+/// the core checks the options, and makes the key from a password, once.
 struct Output {
-    file: std::fs::File,
+    /// None once it is closed.
+    file: Option<std::fs::File>,
     /// Still to be emptied: nothing was written to it yet.
     fresh: bool,
+    /// Written beside the file that was there: the file that is written, and where it is to be.
+    beside: Option<(PathBuf, PathBuf)>,
+}
+
+/// What `Output::open` opened.
+struct Opened {
+    out: Output,
+    /// The file was made now, at the path: it is removed if the writer is refused.
+    made: bool,
+    /// A file at the path itself is written to: what is written is removed if the writer fails or is given up.
+    in_place: bool,
 }
 
 impl Output {
-    /// The file, and whether it was made now (and so is removed if the writer is refused).
-    fn open(path: &std::path::Path) -> std::io::Result<(Output, bool)> {
+    fn open(path: &std::path::Path) -> std::io::Result<Opened> {
+        let there = std::fs::metadata(path).ok(); // through a symbolic link: what the link names
+        if let Some(was) = there.as_ref().filter(|was| was.is_file() && was.len() > 0) {
+            let place = match std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+                true => std::fs::canonicalize(path)?,
+                false => path.to_owned(),
+            };
+            // As before, a file that may not be written to is not written over: the system refuses it here.
+            drop(std::fs::OpenOptions::new().write(true).open(&place)?);
+            if let Some(out) = Output::beside(&place, was) {
+                return Ok(Opened {
+                    out,
+                    made: false,
+                    in_place: false,
+                });
+            }
+            // No file can be made beside it (a folder that takes no new file): it is written in its place, as it was
+            // before files were written beside.
+        }
+        let in_place = there.is_none_or(|was| was.is_file()); // and not a device or a pipe, which is never removed
         let (file, made) = match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
             Ok(file) => (file, true),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (std::fs::OpenOptions::new().write(true).open(path)?, false),
             Err(error) => return Err(error),
         };
-        Ok((Output { file, fresh: !made }, made))
+        let out = Output {
+            file: Some(file),
+            fresh: !made,
+            beside: None,
+        };
+        Ok(Opened { out, made, in_place })
+    }
+
+    /// A new file beside `place`, where a file is; None when none can be made there.
+    fn beside(place: &std::path::Path, was: &std::fs::Metadata) -> Option<Output> {
+        let temp = core::path_beside(place).ok()?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // With the permissions of the file that was there from the start: it is never open to more while it is written.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            options.mode(was.permissions().mode() & 0o777);
+        }
+        #[cfg(not(unix))]
+        let _ = was;
+        let file = options.open(&temp).ok()?;
+        Some(Output {
+            file: Some(file),
+            fresh: false,
+            beside: Some((temp, place.to_owned())),
+        })
+    }
+
+    fn file(&mut self) -> std::io::Result<&mut std::fs::File> {
+        self.file.as_mut().ok_or_else(|| std::io::Error::other("The file is closed"))
+    }
+
+    /// The file is whole: it is put on storage (spec 11) and closed, and one written beside the file that was there
+    /// takes its place.
+    fn done(mut self) -> core::Result<()> {
+        self.file()?.sync_all()?;
+        self.file = None; // closed before it is moved: Windows asks that
+        match &self.beside {
+            Some((temp, place)) => core::put_in_place(temp, place)?,
+            None => return Ok(()),
+        }
+        self.beside = None;
+        Ok(())
+    }
+}
+
+impl Drop for Output {
+    /// What was written beside a file that was there goes, unless it took the file's place.
+    fn drop(&mut self) {
+        self.file = None;
+        if let Some((temp, _)) = self.beside.take() {
+            let _ = std::fs::remove_file(temp);
+        }
     }
 }
 
 impl std::io::Write for Output {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if self.fresh {
-            self.file.set_len(0)?;
+            self.file()?.set_len(0)?;
             self.fresh = false;
         }
-        self.file.write(bytes)
+        self.file()?.write(bytes)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.file.flush()
+        self.file()?.flush()
     }
 }
 
@@ -2386,6 +2475,9 @@ struct Writer {
     /// What `progress` raised, which stopped the writing: given on as it is, in place of the core's error.
     stopped: Arc<Mutex<Option<PyErr>>>,
     path: PathBuf,
+    /// A file at the path itself is written to, and not one beside a file that was there: what is written of it is
+    /// removed if the writer fails or is given up.
+    in_place: bool,
     /// The file's tables as they were declared (one, with no name, in a file of one table), each with its
     /// columns' names as Python text, to look up in a row that is a dict; and the one rows go to.
     tables: Vec<(WriteTable, Vec<Py<PyString>>)>,
@@ -2833,6 +2925,14 @@ impl Writer {
             _ => Err(PyValueError::new_err("The writer is closed")),
         }
     }
+
+    /// After the writer is closed without its end: what it wrote at the path itself is removed. One that wrote
+    /// beside a file that was there removes nothing here: that file stays, and what was written went with the writer.
+    fn remove_written(&self) {
+        if self.in_place {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 #[pymethods]
@@ -2953,7 +3053,7 @@ impl Writer {
         }
         // What the core refuses, it refuses before it writes: a file that was there is left as it was, and one made
         // now is removed.
-        let (out, made) = Output::open(&path)?;
+        let Opened { out, made, in_place } = Output::open(&path)?;
         let mut writer = match core_writer(BufWriter::new(out), named, &tables, &options) {
             Ok(writer) => writer,
             Err(error) => {
@@ -2986,6 +3086,7 @@ impl Writer {
             state: Mutex::new(Writing::Open(Box::new(writer))),
             stopped,
             path,
+            in_place,
             tables: tables
                 .into_iter()
                 .map(|table| {
@@ -3157,25 +3258,27 @@ impl Writer {
             }
         };
         // Other Python threads run while the last chunk is compressed and the file is written out. The file is on
-        // storage before it is reported written (spec 11): a power failure after that leaves it whole.
+        // storage before it is reported written (spec 11): a power failure after that leaves it whole. Written beside
+        // a file that was there, it takes that file's place now.
         let finished = py.detach(|| {
             let out = writer.finish()?.into_inner().map_err(|error| core::Error::Io(error.into_error()))?;
-            out.file.sync_all().map_err(core::Error::Io)
+            out.done()
         });
         if let Err(error) = finished {
             *self.state.lock().unwrap_or_else(PoisonError::into_inner) = Writing::Aborted;
-            let _ = std::fs::remove_file(&self.path);
+            self.remove_written();
             return Err(self.failed(error));
         }
         Ok(())
     }
 
-    /// Gives the file up: it is closed and removed. A file that was finished stays. Called again, it does nothing.
+    /// Gives the file up: it is closed and removed, and a file that was at its path before stays as it was. A file
+    /// that was finished stays. Called again, it does nothing.
     fn abort(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if matches!(*state, Writing::Open(_)) {
-            *state = Writing::Aborted; // closes the file
-            let _ = std::fs::remove_file(&self.path);
+            *state = Writing::Aborted; // closes the file; one written beside a file that was there goes with it
+            self.remove_written();
         }
     }
 

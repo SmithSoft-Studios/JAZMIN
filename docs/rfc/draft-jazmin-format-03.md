@@ -2581,6 +2581,13 @@ Writers:
 - SHOULD flush a new file to stable storage before reporting it written, so
   that a file its caller was told is there is whole after a power failure.
   Appends have their own, stricter rule (11.2).
+- SHOULD write a new file whose path has a file already beside that file,
+  in the same directory, and move it into its place in one step when it is
+  whole, as an update does (11.1). A write that is refused or that fails part
+  way then leaves the file that was there as it was, and a reader sees that
+  file or the new one, never a mix. The new file SHOULD have the permissions
+  of the file it replaces from when it is made, and a file that may not be
+  written to SHOULD NOT be replaced.
 - SHOULD bound memory to one chunk of rows plus the index build state. The
   reference defaults are 4,096 rows or 1 MiB of raw data per chunk.
 
@@ -3245,6 +3252,13 @@ indexes, embedded files) written by both reference implementations.
   and XML exports twice (a CSV header no library reads); .NET's rows held
   it twice; the core's rows held it twice, and its Arrow stream had two
   columns of one name, which its own reader of Arrow data refuses. No
+  change to files.
+- **Since format 1.0, a recommendation (11):** a new file whose path has a
+  file already is written beside that file and moved into its place when it
+  is whole. Releases up to 1.8.10 of the JavaScript and .NET libraries, and
+  the Python package up to 0.6.0, wrote it in the file's place: a write that
+  was refused at a row left no file there, or one that was not whole. The C
+  library and the Java library wrote beside from their first release. No
   change to files.
 
 ## Appendix C. Design Notes (informative)
