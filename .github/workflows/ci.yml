@@ -477,11 +477,25 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      # Java of the version asked for. A version the runner holds already needs no download; another is downloaded,
+      # and when that fails the same version is taken from another build of OpenJDK. (On 2026-12-24 the first
+      # download site was offline for a day, and every Java 22 job of every pull request failed here.)
       - uses: actions/setup-java@v4
+        id: java
+        continue-on-error: true
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
           cache: maven
+      - name: Java from another build, when the first could not be downloaded
+        if: steps.java.outcome == 'failure'
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: ${{ matrix.java }}
+          cache: maven
+      - name: The version of Java that runs the tests
+        run: java -version
       - name: The C library
         working-directory: rust
         run: |
