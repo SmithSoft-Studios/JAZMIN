@@ -1,6 +1,6 @@
 // Focused profiling driver: loops ONE JAZMIN path with no inter-iteration GC,
 // so a CPU trace attributes self-time to library code, not harness GC.
-// Usage: ProfDrive <read|deser|write> [rows] [iters]
+// Usage: ProfDrive <read|readreuse|deser|write|update> [rows] [iters]
 using System.Diagnostics;
 using Jazmin;
 using Jazmin.Serialization;
@@ -69,6 +69,18 @@ switch (mode)
         iters = iters > 0 ? iters : 300;
         for (var i = 0; i < iters; i++)
             sink += JazminConvert.SerializeObject(people, indexed).Length;
+        break;
+    case "update": // one row more in the file on disk: the whole file is written beside it and takes its place
+        iters = iters > 0 ? iters : 300;
+        for (var i = 0; i < iters; i++)
+        {
+            JazminFile.Update(tmp, new JazminUpdate { Insert = [new Dictionary<string, object?>
+            {
+                ["Id"] = (long)rows + i, ["Name"] = "One More", ["Email"] = "more@example.com", ["Country"] = "ZA",
+                ["Age"] = 30L, ["Balance"] = 1.5, ["Joined"] = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc), ["Active"] = true,
+            }] });
+            sink += new FileInfo(tmp).Length;
+        }
         break;
 }
 sw.Stop();
