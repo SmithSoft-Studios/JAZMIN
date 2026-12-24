@@ -212,6 +212,28 @@ numbers: their releases are under "Python package" and "Java library" headings.
     and 614 → 618 ms; `FromXmlFile` 1,008 → 1,010 and 1,108 → 1,125 ms, with the columns given 991 → 991 and
     1,207 → 1,191 ms; most memory 79 to 90 MB before and after. Single runs: 599 to 1,216 ms before, 596 to
     1,207 ms after, and one of 13,957 ms after, while Windows was making a shadow copy of the disk.
+- **JavaScript: an export to a file that is refused leaves the file that was there** (TASKS H-97). `exportFile`,
+  and so `jazmin convert` from a `.jzm` file to JSON, CSV or XML, opened the file to write before it looked at
+  the export's options. An export that was refused (a `select` or a filter that names no column, a shape the
+  table does not fit, a format that is none) left a file of 0 bytes, and a file that was at the path was emptied:
+  run with a file of 11 bytes, it had 0 bytes afterwards. Since 1.0.0.
+  - **Now the file is made when the export has text for it.** An export that is refused before then makes no
+    file, and a file that was at its path is as it was. Python's `to_csv` to a file did this already. .NET, C and
+    Java write an export to a stream the caller opens.
+  - **Not changed: an export that fails part way** (a chunk that is damaged, a file changed on disk) leaves the
+    part that was written, in JavaScript and in Python. Run on a file of 40,000 rows with chunk 24 of 40
+    damaged: the CSV left at the path has 23,081 rows and ends at the end of a record, so it reads as a whole
+    file; the JSON and the XML have no end and are refused by a reader. The error is thrown in every case.
+    Recorded for the owner's word (TASKS H-100).
+  - **Deliberate mistakes:** 7, each caught by a test (the last one, the whole export held in memory and
+    written at the end, by a test added for it).
+  - **Speed and memory: no difference measured.** 300,000 rows of seven columns to a file (Node 26.14, median
+    of 9 runs by turns, before → after): CSV 313.5 → 322.1 ms (single runs 307.2 to 328.0 before, 306.1 to
+    331.9 after), JSON 339.1 → 342.8 ms, XML 335.0 → 329.3 ms; most memory 125 to 134 MB before and after. The
+    three files are the same byte for byte.
+  - **Seen and recorded:** a write over a `.jzm` file that is refused at a row removes the file that was
+    there, in JavaScript and in Python (H-101); the JavaScript CSV export takes a `delimiter` or a `newline`
+    that makes text no reader takes (H-102).
 - **A `select` that names a column twice is refused, by every library** (TASKS H-78; the owner's decision of
   2026-12-23, with H-70 and H-80).
   - **What was answered, up to 1.8.10 (Python 0.6.0, Java 0.1.0):** with `select` `id, name, id` each library

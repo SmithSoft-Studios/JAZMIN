@@ -416,6 +416,11 @@ fromCSV(csvText, 'customers.jzm', { inferTypes: true });
 fromXML(xmlText, null);                              // -> Buffer
 ```
 
+`exportFile` makes its file when the export has text for it. An export that is refused before then (a `select` or
+a filter that names no column, a shape the table does not fit) throws, makes no file, and leaves a file that was at
+the path as it was. An export that fails part way (a damaged chunk) throws and leaves the part it wrote: do not use
+the file after an error.
+
 ### 4.6 Errors
 
 All errors extend `JazminError`:

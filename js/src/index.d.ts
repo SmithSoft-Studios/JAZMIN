@@ -1443,6 +1443,11 @@ export function exportString(reader: JazminReader, format: 'json' | 'csv' | 'xml
  */
 export function maskedView(reader: JazminReader, select?: string[] | null, reveal?: boolean | string[]):
   { columns: JazminColumnInput[]; select: string[] | undefined; row: (row: Record<string, unknown>) => Record<string, unknown> } | null;
+/**
+ * Writes an export to a file, a piece at a time. The file is made when the export has text for it: an export that is
+ * refused before then throws, makes no file, and leaves a file that was at `path` as it was. One that fails part way
+ * (a damaged chunk) throws and leaves the part it wrote.
+ */
 export function exportFile(reader: JazminReader, format: 'json' | 'csv' | 'xml', path: string, options?: ExportOptions): void;
 export function toJSON(reader: JazminReader, options?: ExportOptions): string;
 /**
