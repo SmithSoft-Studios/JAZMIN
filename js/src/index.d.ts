@@ -725,8 +725,14 @@ export interface ExportOptions extends QueryOptions {
    * (run on its table). Use instead of select/limit/offset.
    */
   shape?: ExportShape | string;
-  /** XML with a shape: the root element (default 'export'). */
-  root?: string;
+  /**
+   * XML only: the name of the root element (default 'jazmin'; with a shape 'export'). A name has the letters A-Z and
+   * a-z, digits, `_`, `.` and `-`, and begins with a letter or `_`. Any other text throws a JazminValidationError
+   * before anything is written (spec 10.3): the name is written as it stands. With no shape, null is not given.
+   */
+  root?: string | null;
+  /** XML only, with no shape: the name of each row's element (default 'row'), by the rule of `root`. */
+  row?: string | null;
 }
 
 /**
