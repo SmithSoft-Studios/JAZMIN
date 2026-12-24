@@ -7,6 +7,21 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **A damaged file with no key: a section marked as encrypted is a format error, in JavaScript, the browser library
+  and .NET** (spec 11, issue #344, TASKS H-113). All the sections of a file with no key are stored as they are. When
+  damage set the "encrypted" mark of one (one bit of its envelope, which the CRC-32 does not cover), reading rows
+  ended in `JazminKeyError: This file is encrypted - supply a key or password`, which sends the reader looking for a
+  key that does not exist. `verify()` named the damage already, and the Rust core (Python, C, Java) was right. Now
+  every read gives `JazminFormatError` (.NET `JazminFormatException`):
+  `Section '0/chunk/0/*' is marked as encrypted but the file is not`, the core's words. A file whose own flags say
+  it has a key still asks for the key, as before.
+  - **Tests:** a new damaged fixture (`spec/fixtures/damaged/section-marked-encrypted.jzm`: `js-tables.jzm` with
+    one bit changed) and its conformance case, which every library runs. In JavaScript and .NET, the lowest bit of
+    every byte of three fixtures is changed in turn (47,568 files): reading never asks for a key, except where the
+    file's own flags were changed. Both find the same 35 sections at the same bytes, and the browser library gives
+    the same words for each. On `main` all 5 JavaScript tests and all 4 .NET tests fail.
+  - **Cost:** not measured. The check is inside the branch for a section that is marked as encrypted, which a file
+    with no key takes only when it is damaged.
 - **A CSV delimiter or line end with no meaning, and a negative limit or offset, are refused, in every library**
   (spec 9.6 and 10.2, TASKS H-102). The JavaScript library took any text as the delimiter and as the line end of
   CSV: `toCSV` with a delimiter of two characters, of a quote or of no character wrote `idabname` and
