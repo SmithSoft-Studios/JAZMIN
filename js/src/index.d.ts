@@ -725,8 +725,14 @@ export interface ExportOptions extends QueryOptions {
    * (run on its table). Use instead of select/limit/offset.
    */
   shape?: ExportShape | string;
-  /** XML with a shape: the root element (default 'export'). */
-  root?: string;
+  /**
+   * XML only: the name of the root element (default 'jazmin'; with a shape 'export'). A name has the letters A-Z and
+   * a-z, digits, `_`, `.` and `-`, and begins with a letter or `_`. Any other text throws a JazminValidationError
+   * before anything is written (spec 10.3): the name is written as it stands. With no shape, null is not given.
+   */
+  root?: string | null;
+  /** XML only, with no shape: the name of each row's element (default 'row'), by the rule of `root`. */
+  row?: string | null;
 }
 
 /**
@@ -1558,11 +1564,12 @@ export function fromXML(xml: string, target: string, options?: WriteOptions & { 
 
 /**
  * Converts a JSON file of any size (JSON array of objects, or JSON Lines) to JAZMIN without
- * loading it. Read twice (schema, then rows) unless options.columns is given.
+ * loading it. Read twice (schema, then rows) unless options.columns is given. The file is UTF-8 text: one with
+ * bytes that are not is refused (`JSON is not UTF-8 text`), and no file is left.
  */
 export function importJSONFile(inputPath: string, target: null, options?: WriteOptions): Buffer;
 export function importJSONFile(inputPath: string, target: string, options?: WriteOptions): undefined;
-/** Streams the objects of a JSON array or JSON Lines file one at a time. */
+/** Streams the objects of a JSON array or JSON Lines file one at a time. A file whose bytes are not UTF-8 text is refused. */
 export function readJsonObjects(path: string, options?: { blockSize?: number }): Generator<Record<string, unknown>>;
 
 /**

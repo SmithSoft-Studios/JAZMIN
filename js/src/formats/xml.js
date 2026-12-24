@@ -30,7 +30,20 @@ function elementFor(name) {
     : { open: `<field name="${escapeAttribute(name)}">`, close: '</field>' };
 }
 
-export function* xmlPieces(columns, rows, { root = 'jazmin', row: rowName = 'row' } = {}) {
+/**
+ * The name of the root element, or of a row's, as the caller asks for it (null and undefined: not asked, so the usual
+ * name). It is written as it stands, so it has to be a name, of the kind that is read (spec 10.3): any other text
+ * would make a document that is not XML, or one with other elements than the caller meant.
+ */
+function elementName(asked, usual) {
+  const name = asked ?? usual;
+  if (typeof name !== 'string' || !XML_NAME.test(name)) throw new JazminValidationError(`'${String(name)}' is not a valid XML element name`);
+  return name;
+}
+
+export function* xmlPieces(columns, rows, options = {}) {
+  // Refused before a row is read or a piece is written.
+  const [root, rowName] = [elementName(options.root, 'jazmin'), elementName(options.row, 'row')];
   const elements = columns.map((c) => elementFor(c.name));
   yield `<?xml version="1.0" encoding="UTF-8"?>\n<${root}>\n`;
   for (const row of rows) {

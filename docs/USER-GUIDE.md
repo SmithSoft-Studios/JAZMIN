@@ -2022,6 +2022,20 @@ Conversion rules worth knowing:
   JavaScript library and the Rust core (so Python, C and Java) read a CSV
   field whose closing quote stood between the bytes of a character as if
   the quote were not there.
+- **JSON in: a file that is not UTF-8 is refused** (`JSON is not UTF-8
+  text`), and no file is left. This is `importJSONFile`, .NET's
+  `FromJsonFile` and `jazmin convert`, for an array of objects and for
+  JSON Lines. The whole file is looked at: a byte in a name, or between two
+  objects, refuses it as one in a value does. A file in UTF-16 or UTF-32 is
+  refused as well, with its byte order mark as without; a byte order mark
+  of UTF-8 at the start is passed over. Save such a file as UTF-8 first, as
+  for CSV above. **Up to 1.8.10,** the JavaScript library read each byte
+  that is not UTF-8 as `�` (U+FFFD) with no error, in a value and in a
+  name, so `Renée` saved as Latin-1 was imported as `Ren�e`. The .NET
+  library did the same for JSON Lines, and read a JSON Lines file in
+  UTF-16 or UTF-32 that began with its byte order mark; for an array it
+  ended in an error of the platform (`InvalidOperationException`) that did
+  not say what was wrong with the file.
 - **CSV in: a value that is not of its column's type is refused,** with
   its line and its column (`CSV line 3, column 'id': not a whole number
   that an int holds`), and no file is left. It is never made into another
@@ -2060,6 +2074,20 @@ Conversion rules worth knowing:
   in a `JazminValidationError` (.NET `JazminValidationException`),
   `Value contains characters that XML 1.0 cannot represent`. Up to 1.8.10
   the .NET library ended in the platform's `ArgumentException` there.
+- **XML out: the root and the rows can be named** (JavaScript and the
+  browser library): `toXML(reader, { root: 'people', row: 'person' })`
+  writes `<people><person>…</person></people>`. A name has the letters A-Z
+  and a-z, digits, `_`, `.` and `-`, and begins with a letter or `_`: the
+  names that are read. Any other text is refused before anything is read or
+  written (`'a b' is not a valid XML element name`), and no file is made,
+  as for the root of an export shape (section 21). **Up to 1.8.10 the two
+  names were written as given:** a name with a space or with `<` in it
+  made a file that is not XML. Check a name that comes from outside your
+  program before you upgrade, or upgrade: a name with a prefix (`a:b`) or
+  with a letter outside A-Z (`café`) was written before, could not be read
+  back, and is refused now. The .NET library writes `jazmin` and `row` and
+  takes no other names; Python, C and Java write XML by an export shape
+  only, and check its root.
 - **XML out: every line end of a value comes back** (spec 10.3; not yet
   released). A carriage return in a value is written as `&#xD;`, because
   an XML reader gives one that stands in a document as a line feed. So
@@ -5928,6 +5956,7 @@ const stop = new AbortController();
 await reader.count({ amount: 88 }, { signal: stop.signal, onProgress: ({ done, total, matches }) => show(done / total, matches) });
 // Exports: the library's text (toJSON / toCSV / toXML), or a Blob to save; filter, select, offset, limit, the format's
 // options (json: pretty, omitNulls; csv: delimiter, newline; xml: root, row), and signal / onProgress as above.
+// A root or row name that is not an XML name is refused before anything is read, as in the library (section 11).
 // A limit or offset that is no whole number from 0, and a CSV delimiter or line end with no meaning, are refused
 // before anything is read, as in the library (sections 9.7 and 11).
 const csv = await JazminBrowser.toCSV(reader, { filter: { country: 'ZA' } });
@@ -7013,7 +7042,11 @@ done = jazmin.update("people.jzm",
 - The names are JavaScript's in Python's spelling: `key_columns` for `keyColumns`; the counts are `row_count`,
   `inserted`, `updated` and `deleted`. Rows are dicts or tuples, as `jazmin.write` takes them.
 - The changes are for the first table; `tables={"countries": {...}}` gives other tables' changes, and the result
-  then has each one's counts under `tables`.
+  then has each one's counts under `tables`. The first table can be named in `tables` too, in place of the other
+  arguments: giving its changes both ways is refused. The order of the names in `tables` makes no difference.
+  **From 0.3.0 to 0.6.0 the first table was taken there only when it was named first:** named after another
+  table it was refused (`tables: give table 'a''s changes either in tables or with the other arguments, not both`)
+  and the file was left as it was. With those versions, name the file's first table first.
 - A file with a key or a password needs it, and is written again with it. If anything fails, the file is as it
   was.
 - Since version 0.4.0, a file shared with access keys is updated with its owner key. `revoke=["jza1-..."]` takes keys' access away, and
