@@ -176,8 +176,8 @@ export function importJSONFile(inputPath, target, options = {}) {
  * value is read as its column's type, and the file is read once.
  */
 export function importCSVFile(inputPath, target, options = {}) {
-  const { delimiter = ',', inferTypes = true } = options;
-  csvDelimiter(delimiter); // refused before either file is opened (spec 10.2)
+  const { inferTypes = true } = options;
+  const delimiter = csvDelimiter(options.delimiter); // refused before either file is opened (spec 10.2)
   const records = () => readCsvRecords(inputPath, { delimiter });
   let columns = options.columns;
   if (!columns) {

@@ -17,11 +17,11 @@ const MEANING = /The CSV delimiter can't be a quote or a line end/;
 const END = /The line end of CSV is "\\r\\n", "\\n" or "\\r"/;
 // Each: what is given as the delimiter, and what the refusal says.
 const NO_DELIMITER = [
-  ['', ONE], [';;', ONE], [', ', ONE], ['\uD83D', ONE], ['\uDE00', ONE], ['\u{1F600}\u{1F600}', ONE], ['a\u0301', ONE], [5, ONE], [null, ONE], [[','], ONE], [true, ONE],
+  ['', ONE], [';;', ONE], [', ', ONE], ['\uD83D', ONE], ['\uDE00', ONE], ['\u{1F600}\u{1F600}', ONE], ['a\u0301', ONE], [5, ONE], [0, ONE], [[','], ONE], [true, ONE],
   ['"', MEANING], ['\n', MEANING], ['\r', MEANING],
 ];
 const DELIMITERS = [',', ';', '\t', ' ', '|', '\u00a7', '\u20ac', '\u{1F600}'];
-const NO_LINE_END = ['x', '', '\n\r', '\r\n\r\n', ' \n', '\u2028', 5, null, ['\n']];
+const NO_LINE_END = ['x', '', '\n\r', '\r\n\r\n', ' \n', '\u2028', 5, 0, ['\n']];
 const refused = (words) => (error) => error instanceof JazminValidationError && words.test(error.message);
 const show = (value) => (typeof value === 'bigint' ? `${value}n` : typeof value === 'number' ? String(value) : JSON.stringify(value));
 
@@ -91,7 +91,8 @@ test('CSV out: a line end that is not CRLF, LF or CR is refused', (t) => {
   for (const newline of ['\r\n', '\n', '\r']) {
     assert.equal(toCSV(reader, { newline, limit: 2 }), ['id,name', '1,Ann', '2,"Bo,b"', ''].join(newline));
   }
-  assert.equal(toCSV(reader, { newline: undefined, delimiter: undefined, limit: 1 }), 'id,name\r\n1,Ann\r\n', 'not given: a comma and CRLF');
+  // Not given, as undefined or as null: a comma and CRLF.
+  for (const none of [undefined, null]) assert.equal(toCSV(reader, { newline: none, delimiter: none, limit: 1 }), 'id,name\r\n1,Ann\r\n', `${none}`);
 });
 
 test('CSV in: a delimiter that is not one character, or is a quote or a line end, is refused', (t) => {
@@ -112,7 +113,17 @@ test('CSV in: a delimiter that is not one character, or is a quote or a line end
     assert.throws(() => importCSVFile(input, kept, { delimiter, columns: [{ name: 'a', type: 'int' }, { name: 'b', type: 'int' }] }), refused(words), `${what}, columns given`);
     assert.deepEqual(fs.readFileSync(kept), was, `${what}: the file that was there stays`);
   }
-  assert.deepEqual(parseCsv('a,b\n1,2\n', { delimiter: undefined }).rows, [{ a: 1, b: 2 }], 'not given: a comma');
+  // Not given, as undefined or as null: a comma.
+  for (const none of [undefined, null]) {
+    assert.deepEqual(parseCsv('a,b\n1,2\n', { delimiter: none }).rows, [{ a: 1, b: 2 }], `parseCsv, ${none}`);
+    assert.deepEqual([...readCsvRecords(input, { delimiter: none })], [['a', 'b'], ['1', '2']], `readCsvRecords, ${none}`);
+    const made = open(importCSVFile(input, null, { delimiter: none }));
+    assert.deepEqual([...made.rows()], [{ a: 1, b: 2 }], `importCSVFile, ${none}`);
+    made.close();
+    const read = open(fromCSV('a,b\n1,2\n', null, { delimiter: none }));
+    assert.deepEqual([...read.rows()], [{ a: 1, b: 2 }], `fromCSV, ${none}`);
+    read.close();
+  }
 });
 
 const LIMITS = [-1, -0.5, 1.5, NaN, -Infinity, '2', 2n, true, {}, [2]];
