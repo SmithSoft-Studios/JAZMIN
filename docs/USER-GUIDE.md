@@ -303,20 +303,23 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
   group, its extended access list on Linux, and its access list on Windows. While it is written the new file is
   its writer's alone (mode 600). This holds for every call that puts a new version in a file's place: a write or
   an export over a file, `update`, `compact` and the calls that change keys. The other libraries keep the
-  permissions, and are to follow (TASKS H-108).
+  permissions, and are to follow (TASKS H-108). All of it is given to the open file that was written, and is that
+  of the open file that was read, never by a name: a call is refused, and the file is as it was, where another
+  file was put under the name of its file beside meanwhile.
   - **Linux and macOS:** the new file is given the owner and group of the file that was there, then its
     permissions. Root can give any; another user can give a group they are in. Where the owner cannot be given
     (a file of someone else, changed by a member of its group), the new version is written into the file that is
     there, which stays the same file.
-  - **Linux, extended access lists** (the entries of `setfacl`): Node has no call that reads or gives one, so
-    at each replace the library asks the system's `getfacl` (in `/usr/bin` or `/bin`, never one found by
-    `PATH`) whether the file and the new file beside it have the same list. They nearly always have, and the
-    file is replaced in one step. Where they differ (the file has entries of its own, or its folder gives new
-    files entries that the file has not), the new version is written into the file. Without `getfacl` the
-    system's `ls` tells only whether a file has an extended list: where either has one, the new version is
-    written into the file. Where neither tool tells (the `ls` of Alpine does not, and an image with no tools
-    has none), the file is replaced in one step as before, and an extended list is **not** kept: install the
-    `acl` package where files have such lists. On macOS extended lists are not looked at yet.
+  - **Linux, extended access lists** (the entries of `setfacl`): Node has no call that reads or gives one, so at each
+    replace the library asks the system's `getfacl` (in `/usr/bin` or `/bin`, never one found by `PATH`) whether the
+    file and the new file beside it have the same list. The tool is handed the two open files, so it tells of these
+    very files, also in a process that gave up root after it started. They nearly always have the same list, and the
+    file is replaced in one step. Where they differ (the file has entries of its own, or its folder gives new files
+    entries that the file has not), the new version is written into the file. Without `getfacl` the system's `ls` tells
+    only whether a file has an extended list: where either has one, the new version is written into the file. Where
+    neither tool tells (the `ls` of Alpine does not, and an image with no tools or no `/proc` has none), the file is
+    replaced in one step as before, and an extended list is **not** kept: install the `acl` package where files have
+    such lists. On macOS extended lists are not looked at yet.
   - **Windows:** Node has no call that keeps an access list, so at each replace the library asks the system's
     `icacls` whether the file's list is the one a new file gets in that folder. It asks when the file beside is
     made, before a byte is written to it. The lists nearly always are the same, and the file is replaced in one
