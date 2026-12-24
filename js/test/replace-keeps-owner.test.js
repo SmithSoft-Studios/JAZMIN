@@ -518,6 +518,29 @@ test('Windows: a path in other capitals than the folder has names the same file,
   assert.equal(read(file).length, 4);
 });
 
+// The system's tool takes the pattern as the folder takes names: here it gives the one file, and not the other.
+test('Windows: in a folder that tells capitals apart, the list read is that of the file with the name as it is given', { skip: posix }, (t) => {
+  const folder = folderOf(t);
+  try {
+    execFileSync('fsutil.exe', ['file', 'setCaseSensitiveInfo', folder, 'enable'], { stdio: 'ignore' });
+  } catch {
+    return t.skip('this system cannot make a folder that tells capitals apart');
+  }
+  const first = path.join(folder, 'People.jzm'); // the folder gives this one first
+  const file = path.join(folder, 'people.jzm');
+  write(first, NOW);
+  write(file, WAS);
+  assert.deepEqual(fs.readdirSync(folder).sort(), ['People.jzm', 'people.jzm']);
+  alone(file);
+  const own = listOf(file);
+  assert.equal(own.length, 1);
+  update(file, { insert: [{ id: 3, name: 'Cy' }] });
+  assert.deepEqual(listOf(file), own);
+  assert.equal(read(file).length, 3);
+  assert.deepEqual(read(first), NOW);
+  assert.deepEqual(besides(folder, 'People.jzm', 'people.jzm'), []);
+});
+
 // The lists are read at each replace. A file is not remembered as one whose list was read: the time of a file's last
 // change moves in steps (about 1 ms, and to some 16 ms), so a list changed straight after a replace would look as it
 // was, and the next replace would undo the change.

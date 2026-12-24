@@ -2639,7 +2639,10 @@ Writers:
   not let this user, or the platform has no call for it), it SHOULD write
   the new version's bytes into the file that is there, once the new version
   is whole beside it, and it SHOULD NOT put in the place a file that people
-  can read who could not read the file that was there. That write is not
+  can read who could not read the file that was there. What a writer
+  learns of a file's access list it SHOULD learn at each replace: the time
+  of a file's last change moves in steps on common systems (a millisecond
+  and more), so it does not tell that a list is as it was. That write is not
   one step: until it is done the file is part old and part new, a reader
   that has it open is given a format error by the checks of 4.3, and a
   writer that is stopped leaves the whole new version beside the file.
@@ -3330,8 +3333,9 @@ indexes, embedded files) written by both reference implementations.
   written. Releases up to 1.8.10 of the JavaScript library gave the new
   file the permissions only: the file became its writer's, and on Windows
   it took the access list of its directory. The JavaScript library keeps
-  all of them from the release after 1.8.10; the other libraries keep the
-  permissions. No change to files.
+  them from the release after 1.8.10 (an extended access list of Linux
+  where the system has a tool that reads it, and none of macOS yet); the
+  other libraries keep the permissions. No change to files.
 - **Since format 1.0, a recommendation (11):** a new file whose path has a
   file already is written beside that file and moved into its place when it
   is whole. Releases up to 1.8.10 of the JavaScript and .NET libraries, and

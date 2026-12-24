@@ -7,47 +7,65 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
-- **JavaScript: a file that takes the place of another keeps its owner, its group and, on Windows, its access
-  list** (spec 11, TASKS H-108). `update`, `compact`, `rotateKey` and the other calls that write a new version
-  beside a file and put it in the file's place gave the new file the old one's permissions and nothing more. The
-  file then belonged to whoever made the change, with that user's group, and on Windows it had the access list of
-  its folder in place of a list of its own. So a file's owner could lose a file that root or a member of its group
-  changed, and people the file did not let in could be let in. A new file and an export written over a file did
+- **JavaScript: a file that takes the place of another keeps its owner, its group and its access list** (spec
+  11, TASKS H-108). `update`, `compact`, `rotateKey` and the other calls that write a new version beside a
+  file and put it in the file's place gave the new file the old one's permissions and nothing more. The file then
+  belonged to whoever made the change, with that user's group; on Windows it had the access list of its folder in
+  place of a list of its own, and on Linux it lost an extended access list. So a file's owner could lose a file
+  that root or a member of its group changed, and people the file did not let in could be let in. A new file and an export written over a file did
   the same since #544 and #545, which are in no release; up to 1.8.10 they wrote into the file that was there.
   Now the file keeps all of these, in every call that puts a new version in a file's place:
   - **Linux and macOS:** the new file is given the owner and group of the file that was there, then its
     permissions, and then takes the place in one step. Root can give any owner; another user can give a group they
     are in. Where the owner cannot be given, the new version's bytes are written into the file that is there,
     which stays the same file.
-  - **Windows:** Node has no call that keeps an access list. The library asks the system's `icacls`, in one run,
-    whether the file's list is the one a new file gets in that folder. If it is (nearly every file), the file is
-    replaced in one step, as before, and is remembered: `icacls` is not run again while the file stays as it was.
-    A file with a list of its own, and any file where the lists cannot be read, has the new version written into
-    it.
+  - **Linux, extended access lists** (the entries of `setfacl`): a file that had one lost it, and its group
+    could gain what the list withheld. Node has no call that reads or gives such a list, so at each replace the
+    library asks the system's `getfacl` whether the file and the new file beside it have the same list. Where
+    they have (nearly every file), the file is replaced in one step. Where they differ, the new version is
+    written into the file. Without `getfacl` the system's `ls` tells whether a file has an extended list, and
+    where either has one the new version is written into the file. The tools are those of `/usr/bin` and
+    `/bin`, and never a program found by `PATH`.
+  - **Windows:** Node has no call that keeps an access list. At each replace the library asks the system's
+    `icacls`, in one run, whether the file's list is the one a new file gets in that folder. If it is (nearly
+    every file), the file is replaced in one step, as before. A file with a list of its own, and any file where
+    the lists cannot be read, has the new version written into it.
   - **While it is written** the new file is its writer's alone (mode 600), in a write, an export and an update;
     it had the old file's permissions, and in an update those of any new file.
   - **Written into the file** is not one step, so it is done only where a new file cannot be given what protects
     the old one. If it fails part way the error says so and names the whole new version, which is kept beside the
     file (`<file>.<12 hex digits>.new`).
-  - Measured, for each call, median of 9 runs of 50 calls (lowest to highest), `main` and this change by turns.
-    Windows, a file with its folder's list: `update` of a small file 9.14 → 8.39 ms (8.18 to 12.79, 8.04 to
-    11.78), a write over it 3.01 → 3.04 ms (2.70 to 3.15, 2.91 to 3.18), `compact` 8.25 → 8.38 ms, `update` of
-    a 1.6 MB file 123.97 → 124.54 ms (121.21 to 127.42, 123.03 to 128.70); most memory 60 → 60, 58 → 57, 60 →
-    60 and 226 → 224 MB. The first time a process replaces a file it pays one run of `icacls`: about 18 ms on
-    this machine (without the memory of files, `update` 7.86 → 25.59 ms and a write 3.11 → 22.54 ms). A file
-    with a list of its own pays it each time: `update` 7.63 → 27.23 ms (6.94 to 10.41, 26.09 to 30.21), a
-    write 3.05 → 23.38 ms. Linux (Docker, as root): `update` 10.07 → 10.16 ms (8.11 to 13.09, 9.55 to 10.71),
-    a write 9.65 → 9.85 ms, `compact` 9.75 → 9.79 ms, the 1.6 MB `update` 131.42 → 131.53 ms, and a file of
-    another owner, given back at each call, 9.97 → 9.97 ms; most memory 79 → 79 and 247 → 248 MB.
+  - **What it costs:** one program is started for each replace, since the lists are read each time. A memory of
+    the files already read was tried and taken out: the time of a file's last change moves in steps (measured on
+    Windows: 1.0 ms at the median, 22 ms at most), so a list changed straight after a replace would have looked
+    as it was. Measured for each call, median of 9 runs of 50 calls (lowest to highest), `main` and this change
+    by turns.
+    - Windows: `update` of a small file 7.89 → 26.25 ms (7.55 to 8.26, 24.50 to 27.61), a write over it 3.30 →
+      22.08 ms (2.76 to 3.86, 21.23 to 23.30), `compact` 7.52 → 25.04 ms (6.80 to 8.57, 24.59 to 25.26),
+      `update` of a 1.6 MB file 123.78 → 141.42 ms (119.64 to 133.98, 138.60 to 151.03). A file with a list of
+      its own, written into: `update` 7.68 → 26.82 ms, a write 3.10 → 23.05 ms. Most memory 59 → 60, 58 → 59,
+      60 → 60 and 226 → 226 MB.
+    - Linux (Docker, as root, `getfacl` installed): `update` 9.97 → 11.51 ms (8.87 to 12.01, 10.93 to 12.25),
+      a write 9.65 → 11.04 ms (7.58 to 9.82, 10.45 to 11.13), `compact` 9.84 → 11.25 ms, the 1.6 MB `update`
+      131.28 → 137.80 ms (128.45 to 141.82, 136.04 to 140.82), a file of another owner, given back at each call,
+      9.96 → 11.32 ms; most memory 79 → 79 and 248 → 249 MB. With `ls` in place of `getfacl`: 10.02 → 11.57
+      ms, 9.74 → 11.25 ms, 10.08 → 11.54 ms, 130.58 → 138.23 ms and 9.75 → 11.43 ms. The start of a program
+      takes longer in a process that holds more memory.
   - **Before you upgrade:**
-    - On Windows the library starts a program (`icacls.exe` of the system folder) the first time a process
-      replaces a file. Where a process may not start one, the new version is written into the file.
-    - A file that is written into (on Windows a file with an access list of its own; on Linux and macOS a file
-      whose owner cannot be given) is not replaced in one step. A reader that has it open is given an error and
-      not rows of a mix, and a program that is stopped during the write leaves a file that is not whole, with the
-      whole new version beside it. Use `append` where readers hold such a file open.
+    - Each replace of a file starts a program of the system: `icacls.exe` of the system folder on Windows (about
+      18 ms a call here), `getfacl` or `ls` on Linux (about 1.5 ms, and 7 ms in a process of 248 MB).
+      `append` replaces no file and starts none. Where a process may not start a program, Windows has the new
+      version written into the file, and Linux replaces the file as before.
+    - A file that is written into (on Windows a file with an access list of its own; on Linux one whose extended
+      list is not what its folder gives, and on Linux and macOS one whose owner cannot be given) is not replaced
+      in one step. A reader that has it open is given an error and not rows of a mix, and a program that is
+      stopped during the write leaves a file that is not whole, with the whole new version beside it. Use
+      `append` where readers hold such a file open.
     - A file changed by root, or by a member of its group, stays its owner's. Code that counted on the file
       becoming the writer's must give it away itself.
+  - **Not kept yet:** an extended access list on a Linux system with no tool that tells (the `ls` of Alpine does
+    not, and an image with no tools has none: install the `acl` package where files have such lists), and on
+    macOS; extended attributes, and on Windows a file's other streams (TASKS H-108).
   - **Not yet in .NET, Python, C and Java:** they keep the permissions, and not the owner, group or access list
     (TASKS H-108).
 - **A CSV delimiter or line end with no meaning, and a negative limit or offset, are refused, in every library**

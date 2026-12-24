@@ -88,6 +88,7 @@ function sameAccessList(path, temp) {
     childProcess.execFileSync(icacls, [`${path}*`, '/save', saved], { stdio: 'ignore', windowsHide: true });
     const lines = fs.readFileSync(saved, 'utf16le').replace(/^\uFEFF/, '').split('\r\n');
     // A name, then its list, in turn. The name is as the folder has it, which may be in other capitals than the path.
+    // (In a folder that tells capitals apart, the pattern does too: a name in other capitals is not given.)
     const names = lines.map((line, at) => (at % 2 === 0 ? line.toLowerCase() : null));
     const list = (file) => {
       const at = names.indexOf(nodePath.basename(file).toLowerCase());

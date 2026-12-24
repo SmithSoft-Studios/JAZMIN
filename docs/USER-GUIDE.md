@@ -300,19 +300,30 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
 `import_csv_file`. The C library and the Java library have always written a new file this way. Good to know:
 
 - The file keeps what protects it (JavaScript, since the release after 1.8.10): its permissions, its owner and its
-  group, and on Windows its access list. While it is written the new file is its writer's alone (mode 600). This
-  holds for every call that puts a new version in a file's place: a write or an export over a file, `update`,
-  `compact` and the calls that change keys. The other libraries keep the permissions, and are to follow (TASKS
-  H-108).
+  group, its extended access list on Linux, and its access list on Windows. While it is written the new file is
+  its writer's alone (mode 600). This holds for every call that puts a new version in a file's place: a write or
+  an export over a file, `update`, `compact` and the calls that change keys. The other libraries keep the
+  permissions, and are to follow (TASKS H-108).
   - **Linux and macOS:** the new file is given the owner and group of the file that was there, then its
     permissions. Root can give any; another user can give a group they are in. Where the owner cannot be given
     (a file of someone else, changed by a member of its group), the new version is written into the file that is
     there, which stays the same file.
-  - **Windows:** Node has no call that keeps an access list, so the library asks the system's `icacls` once
-    whether the file's list is the one a new file gets in that folder. It nearly always is, and the file is
-    replaced in one step, as before; the file is then remembered, and `icacls` is not run again while it stays
-    as it was. A file with a list of its own, and any file where `icacls` cannot be run, has the new version
-    written into it.
+  - **Linux, extended access lists** (the entries of `setfacl`): Node has no call that reads or gives one, so
+    at each replace the library asks the system's `getfacl` (in `/usr/bin` or `/bin`, never one found by
+    `PATH`) whether the file and the new file beside it have the same list. They nearly always have, and the
+    file is replaced in one step. Where they differ (the file has entries of its own, or its folder gives new
+    files entries that the file has not), the new version is written into the file. Without `getfacl` the
+    system's `ls` tells only whether a file has an extended list: where either has one, the new version is
+    written into the file. Where neither tool tells (the `ls` of Alpine does not, and an image with no tools
+    has none), the file is replaced in one step as before, and an extended list is **not** kept: install the
+    `acl` package where files have such lists. On macOS extended lists are not looked at yet.
+  - **Windows:** Node has no call that keeps an access list, so at each replace the library asks the system's
+    `icacls` whether the file's list is the one a new file gets in that folder. It nearly always is, and the
+    file is replaced in one step, as before. A file with a list of its own, and any file where `icacls` cannot
+    be run, has the new version written into it.
+  - **What it costs:** one program is started for each replace: about 18 ms on Windows and 1 to 2 ms on Linux
+    (more in a process that holds much memory), as measured for the change log. `append` (section 17) replaces
+    no file and starts none.
   - **Written into the file** is not one step. A reader that has the file open is given an error and not rows
     of a mix; a program that is stopped during it leaves a file that is not whole, with the whole new version
     beside it. If it fails part way, the error names that file (`customers.jzm.<12 hex digits>.new`): put it in
@@ -2914,10 +2925,10 @@ JAZMIN files are written once and **updated by rewriting**:
 2. Indexes are rebuilt and the sort order is kept.
 3. The new version replaces the original in one atomic step.
 
-The new version keeps the file's permissions, owner, group and, on Windows,
-its access list (JavaScript, since the release after 1.8.10: section 4.2,
-"Writing over a file", says how, and what happens where a new file cannot be
-given them).
+The new version keeps the file's permissions, owner and group, its extended
+access list on Linux and its access list on Windows (JavaScript, since the
+release after 1.8.10: section 4.2, "Writing over a file", says how, what it
+costs, and what happens where a new file cannot be given them).
 
 Readers never see a half-written file, and memory is bounded by the size of
 your changes, not the size of the file. Measured: an update that inserted,
