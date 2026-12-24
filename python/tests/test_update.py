@@ -4,6 +4,7 @@ JavaScript library changes them.
     python -m unittest discover -s tests -v        (in python/, with the package installed)
 """
 
+import itertools
 import json
 import os
 import queue
@@ -161,6 +162,131 @@ class Changes(Folder):
         before = tables_of(path)
         self.assertEqual(jazmin.update(path)["row_count"], len(before[""][2]))
         self.assertEqual(tables_of(path), before)
+
+
+class TablesInAnyOrder(Folder):
+    """`tables` is a dict of each table's changes by its name, and the order of a dict's names means nothing. The
+    file's first table named after another was refused, as if its changes were given twice (issue #555)."""
+
+    NAMES = ("a", "b", "c")
+
+    def three(self):
+        path = self.folder / "three.jzm"
+        columns = [{"name": "id", "type": "int"}, {"name": "of", "type": "string"}]
+        jazmin.write(
+            path,
+            tables=[{"name": name, "columns": columns} for name in self.NAMES],
+            rows={name: [{"id": 1, "of": name}, {"id": 2, "of": name}] for name in self.NAMES},
+        )
+        return path
+
+    def assert_refused_for_both(self, path, **changes):
+        before = path.read_bytes()
+        with self.assertRaises(jazmin.JazminValidationError) as raised:
+            jazmin.update(path, **changes)
+        self.assertEqual(
+            str(raised.exception), "tables: give table 'a''s changes either in tables or with the other arguments, not both"
+        )
+        self.assertEqual(path.read_bytes(), before, "the file is as it was")
+        self.assertEqual(os.listdir(self.folder), [path.name], "nothing is left beside it")
+
+    def test_the_two_orders_of_two_tables(self):
+        path = self.folder / "two.jzm"
+        tables = [{"name": name, "columns": [{"name": "id", "type": "int"}]} for name in ("a", "b")]
+        jazmin.write(path, tables=tables, rows={"a": [{"id": 1}], "b": [{"id": 1}]})
+        counts = {"row_count": 2, "inserted": 1, "updated": 0, "deleted": 0}
+        done = jazmin.update(path, tables={"a": {"insert": [{"id": 2}]}, "b": {"insert": [{"id": 2}]}})
+        self.assertEqual(done["tables"], {"a": counts, "b": counts})
+        done = jazmin.update(path, tables={"b": {"insert": [{"id": 3}]}, "a": {"insert": [{"id": 3}]}})
+        counts = {"row_count": 3, "inserted": 1, "updated": 0, "deleted": 0}
+        self.assertEqual(done["tables"], {"a": counts, "b": counts})
+        self.assertEqual({**done, "tables": None}, {**counts, "tables": None}, "the first table's counts")
+        for name, (_, _, rows) in tables_of(path).items():
+            self.assertEqual(rows, [{"id": 1}, {"id": 2}, {"id": 3}], name)
+
+    def test_every_order_of_the_names_gives_the_same_file(self):
+        results = {}
+        for order in itertools.permutations(self.NAMES):
+            path = self.three()
+            changes = {
+                "a": {"insert": [{"id": 3, "of": "a"}]},
+                "b": {"delete": {"id": 1}},
+                "c": {"set": {"of": "changed"}, "where": {"id": 2}},
+            }
+            done = jazmin.update(path, tables={name: changes[name] for name in order})
+            self.assertEqual(os.listdir(self.folder), [path.name], order)
+            results[order] = (done, tables_of(path))
+        done, tables = results[self.NAMES]
+        self.assertEqual(
+            done["tables"],
+            {
+                "a": {"row_count": 3, "inserted": 1, "updated": 0, "deleted": 0},
+                "b": {"row_count": 1, "inserted": 0, "updated": 0, "deleted": 1},
+                "c": {"row_count": 2, "inserted": 0, "updated": 1, "deleted": 0},
+            },
+        )
+        self.assertEqual(tables["a"][2], [{"id": 1, "of": "a"}, {"id": 2, "of": "a"}, {"id": 3, "of": "a"}])
+        self.assertEqual(tables["b"][2], [{"id": 2, "of": "b"}])
+        self.assertEqual(tables["c"][2], [{"id": 1, "of": "c"}, {"id": 2, "of": "changed"}])
+        self.assertEqual(len(results), 6)
+        for order, result in results.items():
+            self.assertEqual(result, (done, tables), order)
+
+    def test_some_of_the_tables_with_the_first_named_last(self):
+        for order in (("a", "b"), ("b", "a"), ("a", "c"), ("c", "a"), ("b", "c"), ("c", "b")):
+            path = self.three()
+            done = jazmin.update(path, tables={name: {"delete": {"id": 2}} for name in order})
+            self.assertEqual(sorted(done["tables"]), sorted(order), order)
+            for name, (_, _, rows) in tables_of(path).items():
+                self.assertEqual(len(rows), 1 if name in order else 2, (order, name))
+
+    def test_the_first_table_named_last_with_other_changes_of_tables(self):
+        # Renamed in the same update: its changes are given by the name it has.
+        path = self.three()
+        done = jazmin.update(
+            path,
+            rename_tables={"a": "z"},
+            tables={"c": {"delete": {"id": 1}}, "a": {"insert": [{"id": 3, "of": "a"}]}},
+        )
+        self.assertEqual(done["tables"]["z"], {"row_count": 3, "inserted": 1, "updated": 0, "deleted": 0})
+        self.assertEqual({name: len(rows) for name, (_, _, rows) in tables_of(path).items()}, {"z": 3, "b": 2, "c": 1})
+        # Another table taken away, and one added.
+        path = self.three()
+        jazmin.update(
+            path,
+            remove_tables=["b"],
+            add_tables=[{"name": "d", "columns": [{"name": "n", "type": "int"}], "rows": [{"n": 1}]}],
+            tables={"c": {"delete": {"id": 1}}, "a": {"delete": {"id": 2}}},
+        )
+        self.assertEqual({name: len(rows) for name, (_, _, rows) in tables_of(path).items()}, {"a": 1, "c": 1, "d": 1})
+        # A file of the fixtures, whose first table is 'people'.
+        path = self.copy("js-tables.jzm")
+        done = jazmin.update(path, tables={"countries": {"delete": {"country": "ZA"}}, "people": {"delete": {"id": {"gte": 10}}}})
+        self.assertEqual(done["tables"]["countries"], {"row_count": 4, "inserted": 0, "updated": 0, "deleted": 1})
+        self.assertEqual(done["tables"]["people"]["row_count"], 10)
+
+    def test_the_other_arguments_are_the_first_tables_changes(self):
+        # With `tables` for other tables: taken, whatever the order of the names there.
+        for order in (("b", "c"), ("c", "b")):
+            path = self.three()
+            done = jazmin.update(path, insert=[{"id": 3, "of": "a"}], tables={name: {"delete": {"id": 1}} for name in order})
+            self.assertEqual(done["inserted"], 1, order)
+            self.assertEqual({name: len(rows) for name, (_, _, rows) in tables_of(path).items()}, {"a": 3, "b": 1, "c": 1}, order)
+
+    def test_the_first_tables_changes_given_both_ways_are_refused_wherever_it_is_named(self):
+        path = self.three()
+        none = {}
+        one = {"delete": {"id": 1}}
+        for tables in (
+            {"a": one},
+            {"a": none},
+            {"a": one, "b": one},
+            {"b": one, "a": one},
+            {"b": one, "c": one, "a": none},
+            {"b": none, "a": one, "c": none},
+        ):
+            for other in ({"insert": [{"id": 3, "of": "a"}]}, {"delete": {"id": 2}}, {"set": {"of": "x"}, "where": {}}, {"sorted_by": ["id"]}):
+                self.assert_refused_for_both(path, tables=tables, **other)
 
 
 class Refused(Folder):

@@ -6974,7 +6974,11 @@ done = jazmin.update("people.jzm",
 - The names are JavaScript's in Python's spelling: `key_columns` for `keyColumns`; the counts are `row_count`,
   `inserted`, `updated` and `deleted`. Rows are dicts or tuples, as `jazmin.write` takes them.
 - The changes are for the first table; `tables={"countries": {...}}` gives other tables' changes, and the result
-  then has each one's counts under `tables`.
+  then has each one's counts under `tables`. The first table can be named in `tables` too, in place of the other
+  arguments: giving its changes both ways is refused. The order of the names in `tables` makes no difference.
+  **From 0.3.0 to 0.6.0 the first table was taken there only when it was named first:** named after another
+  table it was refused (`tables: give table 'a''s changes either in tables or with the other arguments, not both`)
+  and the file was left as it was. With those versions, name the file's first table first.
 - A file with a key or a password needs it, and is written again with it. If anything fails, the file is as it
   was.
 - Since version 0.4.0, a file shared with access keys is updated with its owner key. `revoke=["jza1-..."]` takes keys' access away, and
