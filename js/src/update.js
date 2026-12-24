@@ -182,6 +182,9 @@ export function updateUnlocked(path, options = {}) {
     }
     // Named tables (several, or one with a name) are written as tables, which keeps their names.
     const named = kept.length + addTables.length > 1 || kept.some((r) => finalName(r.table) !== '') || addTables.length > 0;
+    // The new version is its maker's alone while it is written: it is given the owner, group and permissions of the
+    // file when it takes its place (replaceFile; spec 11).
+    fs.closeSync(fs.openSync(temp, 'wx', 0o600));
     writer = new JazminWriter(temp, {
       ...(named
         ? {

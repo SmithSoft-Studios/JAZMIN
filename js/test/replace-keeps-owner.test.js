@@ -1,0 +1,343 @@
+// A file that takes the place of another keeps what protects it (spec 11): its permissions, its owner and its group,
+// and on Windows its access list. A new file is its maker's, with its maker's group and the list its folder gives.
+// Put in the place as it is, it shut out the file's owner (a file of another user, changed by root or by one of its
+// group) and, on Windows, gave a file with a list of its own the list of its folder. Now the new file is given the
+// owner and group first; where it cannot be, the new version's bytes are written into the file that is there.
+import assert from 'node:assert/strict';
+import childProcess, { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { JazminError, JazminKey, compact, exportFile, open, rotateKey, update, write } from '../src/index.js';
+
+const posix = process.platform !== 'win32';
+const root = process.getuid?.() === 0;
+const WAS = [{ id: 1, name: 'Ann' }, { id: 2, name: 'Bob' }];
+const NOW = [{ id: 7, name: 'Gus' }, { id: 8, name: 'Hal' }, { id: 9, name: 'Ivy' }];
+
+function folderOf(t) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-keeps-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  return folder;
+}
+
+function read(file, options) {
+  const reader = open(file, options);
+  try {
+    return [...reader.rows()];
+  } finally {
+    reader.close();
+  }
+}
+
+/** Each call that puts a new version in a file's place: [what it is, the file it makes first, the call, the check]. */
+function calls(folder) {
+  const file = path.join(folder, 'people.jzm');
+  const csv = path.join(folder, 'people.csv');
+  const key = JazminKey.generate();
+  const newKey = JazminKey.generate();
+  return [
+    ['write over the file', file, () => write(file, WAS), () => write(file, NOW), () => assert.deepEqual(read(file), NOW)],
+    ['exportFile over a file', csv, () => { write(file, NOW); fs.writeFileSync(csv, 'kept\r\n'); }, () => {
+      const reader = open(file);
+      try {
+        exportFile(reader, 'csv', csv);
+      } finally {
+        reader.close();
+      }
+    }, () => assert.equal(fs.readFileSync(csv, 'utf8'), 'id,name\r\n7,Gus\r\n8,Hal\r\n9,Ivy\r\n')],
+    ['update', file, () => write(file, WAS), () => update(file, { insert: [{ id: 3, name: 'Cy' }] }), () => assert.equal(read(file).length, 3)],
+    ['compact', file, () => write(file, WAS), () => compact(file), () => assert.deepEqual(read(file), WAS)],
+    ['rotateKey', file, () => write(file, WAS, { key }), () => rotateKey(file, { key, newKey }), () => assert.deepEqual(read(file, { key: newKey }), WAS)],
+  ];
+}
+
+const besides = (folder, ...names) => fs.readdirSync(folder).filter((name) => !names.includes(name));
+
+test('a file of another owner and group keeps both, and its permissions, when root puts a new version in its place', { skip: !root }, (t) => {
+  const folder = folderOf(t);
+  for (const [what, target, make, call, check] of calls(folder)) {
+    for (const name of fs.readdirSync(folder)) fs.rmSync(path.join(folder, name));
+    make();
+    fs.chownSync(target, 1234, 2345);
+    fs.chmodSync(target, 0o640);
+    call();
+    const now = fs.statSync(target);
+    assert.deepEqual([now.uid, now.gid, now.mode & 0o7777], [1234, 2345, 0o640], what);
+    check();
+    assert.deepEqual(besides(folder, 'people.jzm', 'people.csv'), [], `${what}: nothing is left beside it`);
+  }
+});
+
+test('a file of one\'s own in another of one\'s groups keeps that group', { skip: !posix || root }, (t) => {
+  const mine = process.getgid();
+  const other = process.getgroups().find((group) => group !== mine);
+  if (other === undefined) return t.skip('this user is in one group only');
+  const folder = folderOf(t);
+  for (const [what, target, make, call, check] of calls(folder)) {
+    for (const name of fs.readdirSync(folder)) fs.rmSync(path.join(folder, name));
+    make();
+    fs.chownSync(target, -1, other);
+    fs.chmodSync(target, 0o660);
+    const was = fs.statSync(target).ino;
+    call();
+    const now = fs.statSync(target);
+    assert.deepEqual([now.gid, now.mode & 0o7777], [other, 0o660], what);
+    assert.notEqual(now.ino, was, `${what}: a new file took the place, in one step`);
+    check();
+  }
+  return undefined;
+});
+
+/** As for a file whose owner is another user: the system says so, and refuses to give a file to that owner. */
+function asAnothersFile(t, target) {
+  const stat = fs.statSync;
+  t.mock.method(fs, 'statSync', (file, ...more) => {
+    const stats = stat(file, ...more);
+    if (stats && file === target) stats.uid += 1;
+    return stats;
+  });
+  const asked = [];
+  t.mock.method(fs, 'chownSync', (file, uid, gid) => {
+    asked.push([path.basename(file).replace(/\.[0-9a-f]{12}\.tmp$/, '.tmp'), uid, gid]);
+    throw Object.assign(new Error('EPERM: operation not permitted, chown'), { code: 'EPERM' });
+  });
+  return asked;
+}
+
+test('where a new file cannot be given the owner, the new version is written into the file that is there', { skip: !posix }, (t) => {
+  const folder = folderOf(t);
+  for (const [what, target, make, call, check] of calls(folder)) {
+    for (const name of fs.readdirSync(folder)) fs.rmSync(path.join(folder, name));
+    make();
+    fs.chmodSync(target, 0o640);
+    const was = fs.lstatSync(target);
+    const asked = asAnothersFile(t, target);
+    try {
+      call();
+    } finally {
+      t.mock.restoreAll();
+    }
+    assert.deepEqual(asked, [[`${path.basename(target)}.tmp`, was.uid + 1, was.gid]], `${what}: the owner was asked for, once`);
+    const now = fs.lstatSync(target);
+    assert.equal(now.ino, was.ino, `${what}: it is the file that was there`);
+    assert.deepEqual([now.uid, now.gid, now.mode & 0o7777], [was.uid, was.gid, 0o640], what);
+    check();
+    assert.deepEqual(besides(folder, 'people.jzm', 'people.csv'), [], `${what}: nothing is left beside it`);
+  }
+});
+
+test('a shorter new version written into the file leaves none of the old one, also when the system takes its pieces in parts', { skip: !posix }, (t) => {
+  const folder = folderOf(t);
+  const file = path.join(folder, 'people.jzm');
+  const fresh = path.join(folder, 'fresh.jzm');
+  write(fresh, WAS);
+  const size = fs.statSync(fresh).size;
+  fs.rmSync(fresh);
+  write(file, Array.from({ length: 20_000 }, (_, id) => ({ id, name: `name ${id}` })));
+  assert.ok(fs.statSync(file).size > 10 * size);
+  const was = fs.lstatSync(file).ino;
+  const asked = asAnothersFile(t, file);
+  const writeSync = fs.writeSync;
+  let parts = 0;
+  t.mock.method(fs, 'writeSync', (fd, buffer, offset, length, position) => {
+    // Once the owner was asked for, the pieces are those written into the file: each is taken 100 bytes at a time.
+    if (!asked.length) return writeSync(fd, buffer, offset, length, position);
+    parts++;
+    return writeSync(fd, buffer, offset, Math.min(length, 100), position);
+  });
+  try {
+    write(file, WAS);
+  } finally {
+    t.mock.restoreAll();
+  }
+  assert.ok(parts >= size / 100, `${parts} parts for ${size} bytes`);
+  assert.equal(fs.lstatSync(file).ino, was, 'it is the file that was there');
+  assert.equal(fs.statSync(file).size, size, 'as long as the new version, and no longer');
+  assert.deepEqual(read(file), WAS);
+  assert.deepEqual(besides(folder, 'people.jzm'), []);
+});
+
+test('another error of the system when the owner is given is that error, and the file stays as it was', { skip: !posix }, (t) => {
+  const folder = folderOf(t);
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  const was = fs.readFileSync(file);
+  const stat = fs.statSync;
+  t.mock.method(fs, 'statSync', (target, ...more) => {
+    const stats = stat(target, ...more);
+    if (stats && target === file) stats.gid += 1;
+    return stats;
+  });
+  t.mock.method(fs, 'chownSync', () => { throw Object.assign(new Error('EIO: i/o error, chown'), { code: 'EIO' }); });
+  assert.throws(() => write(file, NOW), { code: 'EIO' });
+  assert.throws(() => update(file, { insert: [{ id: 3, name: 'Cy' }] }), { code: 'EIO' });
+  t.mock.restoreAll();
+  assert.deepEqual(fs.readFileSync(file), was);
+  assert.deepEqual(besides(folder, 'people.jzm'), []);
+});
+
+test('a write into the file that fails part way says where the whole new version is, and leaves it there', { skip: !posix }, (t) => {
+  const folder = folderOf(t);
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  // More than one block of a megabyte, of text that does not pack.
+  const many = Array.from({ length: 40_000 }, (_, id) => ({ id, name: crypto.randomBytes(24).toString('hex') }));
+  const asked = asAnothersFile(t, file);
+  const writeSync = fs.writeSync;
+  let pieces = 0;
+  t.mock.method(fs, 'writeSync', (...given) => {
+    // Once the owner was asked for, the pieces are those written into the file: the second finds the disk full.
+    if (asked.length && ++pieces === 2) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    return writeSync(...given);
+  });
+  let thrown;
+  try {
+    write(file, many);
+  } catch (error) {
+    thrown = error;
+  } finally {
+    t.mock.restoreAll();
+  }
+  assert.ok(thrown instanceof JazminError, String(thrown));
+  assert.match(thrown.message, /people\.jzm could not be written whole \(ENOSPC[^)]*\)\. Its new version is whole in .*people\.jzm\.[0-9a-f]{12}\.new: put that file in its place\.$/);
+  assert.equal(thrown.cause.code, 'ENOSPC');
+  const [kept, ...others] = besides(folder, 'people.jzm');
+  assert.match(kept, /^people\.jzm\.[0-9a-f]{12}\.new$/);
+  assert.deepEqual(others, [], 'the whole new version, and nothing else, is beside the file');
+  assert.equal(read(path.join(folder, kept)).length, 40_000);
+  assert.throws(() => read(file), JazminError, 'the file is part old and part new: it is refused, not read as either');
+});
+
+test('the file beside is its maker\'s alone while it is written, in a write and in an update, and has the file\'s permissions after', { skip: !posix }, (t) => {
+  const folder = folderOf(t);
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  fs.chmodSync(file, 0o664);
+  /** The permissions of what is beside the file now (the lock of an update is no part of the file). */
+  const look = () => besides(folder, 'people.jzm', 'people.jzm.lock').map((name) => fs.statSync(path.join(folder, name)).mode & 0o777);
+  let seen = [];
+  function* looking(from) {
+    for (let id = from; id < from + 5000; id++) yield { id, name: `name ${id}` };
+    seen = look();
+  }
+  // The columns are given, so that the rows are written as they come and not looked through first.
+  write(file, looking(10), { columns: [{ name: 'id', type: 'int' }, { name: 'name', type: 'string' }], chunkRows: 1000 });
+  assert.deepEqual(seen, [0o600], 'a write: one file beside it, for its maker alone');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o664);
+  seen = [];
+  update(file, { insert: looking(6000) });
+  assert.deepEqual(seen, [0o600], 'an update: one file beside it, for its maker alone');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o664);
+  assert.equal(read(file).length, 10_000);
+});
+
+// Windows: the lists are read with the system's own tool.
+const icacls = path.join(process.env.SystemRoot ?? '', 'System32', 'icacls.exe');
+/** A file's access list: its entries, each as "who:(what)", those that come from the folder marked (I). */
+const listOf = (file) => execFileSync(icacls, [file], { encoding: 'latin1' }).split(/\r?\n/)
+  .map((line) => line.replace(file, '').trim()).filter((line) => /:\(/.test(line)).map((line) => line.replace(/^.*\\/, '')).sort();
+/** Gives a file a list of its own: one entry, the user who runs this, and nothing from its folder. */
+const alone = (file) => execFileSync(icacls, [file, '/inheritance:r', '/grant:r', `${process.env.USERNAME}:F`], { stdio: 'ignore' });
+
+test('Windows: a file with an access list of its own keeps it, and a file with its folder\'s list keeps that', { skip: posix }, (t) => {
+  const folder = folderOf(t);
+  for (const [what, target, make, call, check] of calls(folder)) {
+    for (const own of [true, false]) {
+      for (const name of fs.readdirSync(folder)) fs.rmSync(path.join(folder, name));
+      make();
+      if (own) alone(target);
+      const was = listOf(target);
+      assert.equal(was.filter((entry) => !entry.includes('(I)')).length, own ? 1 : 0, 'the list as it was made');
+      assert.equal(was.length > 1, !own, 'a folder gives more than one entry');
+      call();
+      assert.deepEqual(listOf(target), was, `${what}, ${own ? 'a list of its own' : 'the list of its folder'}`);
+      check();
+      assert.deepEqual(besides(folder, 'people.jzm', 'people.csv'), [], `${what}: nothing is left beside it`);
+    }
+  }
+});
+
+test('Windows: with its folder\'s list a file is replaced in one step, and a reader that has it open keeps its rows', { skip: posix }, (t) => {
+  const folder = folderOf(t);
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  const reader = open(file);
+  t.after(() => reader.close());
+  update(file, { insert: [{ id: 3, name: 'Cy' }] });
+  write(file, NOW);
+  assert.deepEqual([...reader.rows()], WAS, 'the version it opened');
+  assert.deepEqual(read(file), NOW);
+});
+
+test('Windows: where the lists cannot be read, the new version is written into the file, which keeps its list', { skip: posix }, (t) => {
+  const folder = folderOf(t);
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  alone(file);
+  const was = listOf(file);
+  const { SystemRoot, windir } = process.env;
+  t.after(() => Object.assign(process.env, { SystemRoot, windir }));
+  process.env.SystemRoot = folder; // no icacls there
+  process.env.windir = folder;
+  try {
+    update(file, { insert: [{ id: 3, name: 'Cy' }] });
+    write(file, NOW);
+  } finally {
+    Object.assign(process.env, { SystemRoot, windir });
+  }
+  assert.deepEqual(listOf(file), was);
+  assert.deepEqual(read(file), NOW);
+  assert.deepEqual(besides(folder, 'people.jzm'), []);
+});
+
+test('Windows: the lists are asked for once for a file that stays as it was, and again when its list or the file changes', { skip: posix }, (t) => {
+  const folder = folderOf(t);
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  const run = childProcess.execFileSync;
+  let asked = 0;
+  t.mock.method(childProcess, 'execFileSync', (...given) => {
+    asked++;
+    return run(...given);
+  });
+  const calls = (call) => {
+    asked = 0;
+    call();
+    return asked;
+  };
+  assert.equal(calls(() => update(file, { insert: [{ id: 3, name: 'Cy' }] })), 1, 'the first time');
+  assert.equal(calls(() => update(file, { insert: [{ id: 4, name: 'Di' }] })), 0, 'the file is as this process left it');
+  assert.equal(calls(() => write(file, WAS)), 0);
+  assert.equal(calls(() => compact(file)), 0);
+  // The file is given a list of its own: the time of its last change is another, so the lists are asked for, and
+  // they are not the same: the new version is written into the file, and the list is kept.
+  t.mock.restoreAll();
+  alone(file);
+  const own = listOf(file);
+  assert.equal(own.length, 1);
+  t.mock.method(childProcess, 'execFileSync', (...given) => {
+    asked++;
+    return run(...given);
+  });
+  assert.equal(calls(() => update(file, { insert: [{ id: 5, name: 'Ed' }] })), 1, 'its list was changed');
+  assert.equal(calls(() => update(file, { insert: [{ id: 6, name: 'Flo' }] })), 1, 'a file with a list of its own is asked about each time');
+  t.mock.restoreAll();
+  assert.deepEqual(listOf(file), own);
+  assert.equal(read(file).length, 4);
+  // Another file put at the path by something else is not the file this process left.
+  const other = path.join(folder, 'other.jzm');
+  write(other, NOW);
+  fs.rmSync(file);
+  fs.renameSync(other, file);
+  t.mock.method(childProcess, 'execFileSync', (...given) => {
+    asked++;
+    return run(...given);
+  });
+  assert.equal(calls(() => update(file, { insert: [{ id: 1, name: 'Ann' }] })), 1, 'another file is at the path');
+  assert.equal(calls(() => update(file, { insert: [{ id: 2, name: 'Bob' }] })), 0);
+  t.mock.restoreAll();
+  assert.equal(read(file).length, 5);
+});

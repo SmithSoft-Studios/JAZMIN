@@ -1,19 +1,152 @@
+import childProcess from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import nodePath from 'node:path';
 import { JazminError } from './errors.js';
 
 /**
- * Atomically replaces `path` with `temp`: readers never see a half-written file. Readers that have the file open keep
- * reading the version they opened.
+ * Puts the new version `temp` in the place of `path`, in one step: readers never see a half-written file, and readers
+ * that have the file open keep reading the version they opened.
+ *
+ * The file keeps what protects it (spec 11): its permissions, its owner and its group, and on Windows its access
+ * list. A new file is its maker's, with its maker's group and, on Windows, the list its folder gives: put in the
+ * place as it is, it could shut out the file's owner, or let in people the file did not. So it is given the owner and
+ * group of the file that is there first. Where it cannot be given them (this user may not, or the system has no call
+ * for it), the new version's bytes are written into the file that is there, which keeps all that is its own.
  */
 export function replaceFile(temp, path) {
-  try {
-    fs.chmodSync(temp, fs.statSync(path).mode & 0o7777); // the new version keeps the file's permissions
-    fs.renameSync(temp, path);
-  } catch (error) {
-    if (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) replaceOpenFile(temp, path);
-    else throw error;
+  if (process.platform === 'win32') {
+    // Node has no call that gives a file an access list, or that replaces a file and keeps its list. A new file has
+    // the list its folder gives, which is the list of nearly every file: then a rename keeps it.
+    if (!knownSame(path) && !sameAccessList(path, temp)) {
+      SAME_LIST.delete(nodePath.resolve(path));
+      return writeInto(temp, path);
+    }
+    try {
+      fs.renameSync(temp, path);
+    } catch (error) {
+      if (['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) replaceOpenFile(temp, path);
+      else throw error;
+    }
+    rememberSame(path);
+    return;
   }
+  const was = fs.statSync(path);
+  const made = fs.statSync(temp);
+  if (made.uid !== was.uid || made.gid !== was.gid) {
+    try {
+      fs.chownSync(temp, was.uid, was.gid);
+    } catch (error) {
+      if (error.code !== 'EPERM') throw error;
+      return writeInto(temp, path); // not this user's to give: only root gives a file away, and a group one is in
+    }
+  }
+  fs.chmodSync(temp, was.mode & 0o7777); // after the owner: giving a file away clears some of its permissions
+  fs.renameSync(temp, path);
+}
+
+/**
+ * Windows: the files this process put in their place with the list their folder gives, each as it was then: its
+ * number in the file system and the time of its last change, which a change of its list is. While a file is as it
+ * was, a new file beside it has the same list, and the system's tool is not run again (a process start takes some
+ * 10 ms, more than a small update). The oldest is forgotten past SAME_LIST_MOST files.
+ */
+const SAME_LIST = new Map();
+const SAME_LIST_MOST = 256;
+
+/** Whether the file at a path is one this process put there with its folder's list, and has not changed since. */
+function knownSame(path) {
+  const known = SAME_LIST.get(nodePath.resolve(path));
+  if (known === undefined) return false;
+  const now = fs.statSync(path, { bigint: true });
+  return now.ino === known.ino && now.ctimeNs === known.ctimeNs;
+}
+
+function rememberSame(path) {
+  const key = nodePath.resolve(path);
+  const now = fs.statSync(path, { bigint: true });
+  SAME_LIST.delete(key);
+  SAME_LIST.set(key, { ino: now.ino, ctimeNs: now.ctimeNs });
+  if (SAME_LIST.size > SAME_LIST_MOST) SAME_LIST.delete(SAME_LIST.keys().next().value);
+}
+
+/**
+ * Windows: whether the file that is there and the new file beside it have the same access list, so that a rename
+ * keeps it. Asked of the system's own tool in one run (icacls writes both lists to a file, as text). False where it
+ * cannot be told (no tool, no run, a name it does not give): the caller then keeps the list by writing into the file.
+ */
+function sameAccessList(path, temp) {
+  const saved = `${temp}.acl`;
+  try {
+    const icacls = nodePath.join(process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows', 'System32', 'icacls.exe');
+    // The pattern takes the file and the files whose names start with its name: the new one is beside it.
+    childProcess.execFileSync(icacls, [`${path}*`, '/save', saved], { stdio: 'ignore', windowsHide: true });
+    const lines = fs.readFileSync(saved, 'utf16le').replace(/^\uFEFF/, '').split('\r\n');
+    const list = (file) => {
+      const at = lines.indexOf(nodePath.basename(file));
+      return at >= 0 && at % 2 === 0 ? lines[at + 1] : undefined; // a name, then its list, in turn
+    };
+    const was = list(path);
+    return was !== undefined && was !== '' && was === list(temp);
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(saved, { force: true });
+  }
+}
+
+/**
+ * The new version's bytes written into the file that is there, which stays the file it was: its owner, its group and
+ * its access list are kept. This is not one step. While it is written the file is part old and part new, so a reader
+ * that has it open is given an error, and a process that is stopped leaves a file that is not whole: the whole new
+ * version is then still beside it. It is done only where a new file cannot be given what protects the old one.
+ */
+function writeInto(temp, path) {
+  let to;
+  try {
+    to = fs.openSync(path, 'r+');
+  } catch (error) {
+    if (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) {
+      throw new JazminError(`Cannot replace ${path}: another program has it open and doesn't allow it to be written. `
+        + 'Close that program and retry, or use append(), which works while the file is open.');
+    }
+    throw error;
+  }
+  let from = null;
+  let begun = false; // a byte of the file that is there may have been changed
+  let failure = null;
+  try {
+    from = fs.openSync(temp, 'r');
+    const size = fs.fstatSync(from).size;
+    const block = Buffer.allocUnsafe(Math.max(1, Math.min(size, 1 << 20)));
+    for (let at = 0; at < size;) {
+      const read = fs.readSync(from, block, 0, block.length, at);
+      if (read === 0) throw new JazminError(`${temp} is shorter than it was`);
+      begun = true;
+      for (let done = 0; done < read;) done += fs.writeSync(to, block, done, read - done, at + done);
+      at += read;
+    }
+    begun = true;
+    fs.ftruncateSync(to, size);
+    fs.fsyncSync(to);
+  } catch (error) {
+    failure = error;
+  } finally {
+    if (from !== null) fs.closeSync(from);
+    fs.closeSync(to);
+  }
+  if (failure === null) {
+    fs.rmSync(temp, { force: true });
+    return;
+  }
+  if (!begun) throw failure; // the file that is there was not touched: the caller removes the new one
+  // The file is part written. The whole new version is kept, under a name that its caller does not remove.
+  const kept = `${path}.${crypto.randomBytes(6).toString('hex')}.new`;
+  fs.renameSync(temp, kept);
+  const failed = new JazminError(`${path} could not be written whole (${failure.message}). Its new version is whole in ${kept}: `
+    + 'put that file in its place.');
+  failed.cause = failure;
+  throw failed;
 }
 
 /**
@@ -78,8 +211,9 @@ export class NewFile {
       fs.closeSync(fs.openSync(this.#path, fs.constants.O_WRONLY));
       const beside = `${this.#path}.${crypto.randomBytes(6).toString('hex')}.tmp`;
       try {
-        // With the permissions of the file that was there from the start: it is never open to more while it is written.
-        this.fd = fs.openSync(beside, 'wx', there.mode & 0o777);
+        // For its maker alone while it is written: it is given the owner, group and permissions of the file that was
+        // there when it takes the place (replaceFile), and is never open to more than that file was.
+        this.fd = fs.openSync(beside, 'wx', 0o600);
         this.#beside = beside;
         return;
       } catch {
