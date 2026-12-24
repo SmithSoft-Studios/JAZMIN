@@ -22,6 +22,21 @@ numbers: their releases are under "Python package" and "Java library" headings.
     with such a group (a column group, or a masked column, whose name ends with a line feed) is still read
     by every library, but the .NET library no longer updates it, as the JavaScript library never did: read
     it as the owner and write it again.
+- **JavaScript: an export on a disk that becomes full at its last write is an error, and no part of it is left**
+  (issue #547, TASKS H-106). `exportFile` (and so `jazmin convert`) gave each piece of the export to the system
+  once. The system may take only a part of a piece and say so by the count it gives back, with no error: on a disk
+  that is nearly full the error comes with the next write, and after the last piece there is none. An export
+  smaller than 64 KiB is one piece. Run with a limit of 4,096 bytes on the size of the file, a CSV of 3,000 rows
+  (45,789 bytes): no error, and 4,096 bytes at the path, in 1.8.10 and after H-100 alike; over a file that was
+  there, that part took the file's place. Now each piece is written until every byte of it is written, so the
+  error comes (`EFBIG` in that run, `ENOSPC` on a full disk), no file is left where none was, and a file that was
+  there stays byte for byte. Python's `to_csv(path)` was run on the same case and was right already (`OSError`,
+  the file as it was). Measured in JavaScript on Windows, the same source with and without the change, median of 9
+  runs by turns after one that is not counted: a CSV of 300,000 rows of 7 columns (18,974,502 bytes) over a file
+  230.6 → 232.3 ms (213.6 to 272.5 and 225.4 to 267.3); 200 exports of 10 rows 542.2 → 527.9 ms (441.8 to 1,163.6
+  and 454.9 to 802.6), so no difference that the spread shows; the most memory held 149 → 150 MB (148 to 150 and
+  149 to 151). The same fault in `rotateKey` and in the runs of a large index is issue #546 (TASKS H-107), not
+  solved here.
 - **An export to a file that fails part way leaves the file that was there, and no part of the export** (TASKS
   H-100). JavaScript's `exportFile` (and so `jazmin convert`) and Python's `reader.to_csv(path)` wrote the export
   at its path as the rows came. An export that failed part way (a damaged chunk in the file that is read, a full
