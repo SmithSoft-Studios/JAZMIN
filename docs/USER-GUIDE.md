@@ -326,9 +326,9 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
     made, before a byte is written to it. The lists nearly always are the same, and the file is replaced in one
     step, as before. A file with a list of its own has its file beside closed to all but its owner while it is
     written, and the new version is then written into the file. Where `icacls` cannot be run, the new version
-    is written into the file too, and the file beside has the list of its folder while it is written. The file's owner is not kept on Windows yet where the file is
-    replaced in one step: it becomes the account that made the change (the access list says who may read and
-    write, and that is kept).
+    is written into the file too, and the file beside has the list of its folder while it is written. The
+    file's owner is not kept on Windows yet where the file is replaced in one step: it becomes the account that
+    made the change (the access list says who may read and write, and that is kept).
   - **What it costs:** one program is started for each replace: 20 to 25 ms on Windows (two for a file with a
     list of its own) and 1 to 2 ms on Linux (more in a process that holds much memory), as measured for the
     change log. `append` (section 17) replaces
