@@ -20,15 +20,16 @@ numbers: their releases are under "Python package" and "Java library" headings.
     was given was read by the name of the file: a name leads to whatever is under it at that moment. Now the file
     beside is made once and stays one open file until it is in its place. Its owner, group and permissions are
     given through that open file, and they are those of the open file the new version was made from (for a write
-    over a file: of the file that was there when the file beside was made). On Linux the lists compared are those
-    of the two open files, which are handed to the system's tool themselves: this also holds in a process that
-    gave up root after it started. Where the new version is written into the file, its bytes come from the open
-    file beside, and go only into the file the new version was made from, which Linux opens again through the open
-    file and not by its name. A name that is taken already is never used
-    for the file beside. A call is refused, and the file is as it was, where the file beside is no longer the one
-    under its name when it is to take the place (`... was replaced by another meanwhile`), and where the new
-    version is to be written into the file and another file is at the path by then (`... is not the file its new
-    version was made from`).
+    over a file: of the file that was there when the file beside was made). On Linux they are read from that
+    open file when the new version is whole, so a change made to the file meanwhile is kept, and the file is
+    still replaced in one step. The lists compared there are those of the two open files, which are handed to
+    the system's tool themselves: this also holds in a process that gave up root after it started. Where the new
+    version is written into the file, its bytes come from the open file beside, and go only into the file the new
+    version was made from, which Linux opens again through the open file and not by its name. A name that is
+    taken already is never used for the file beside. A call is refused, and the file is as it was, where the
+    file beside is no longer the one under its name when it is to take the place (`... was replaced by another
+    meanwhile`), and where the new version is to be written into the file and another file is at the path by
+    then (`... is not the file its new version was made from`).
   - **Linux and macOS:** the new file is given the owner and group of the file that was there, then its
     permissions, and then takes the place in one step. Root can give any owner; another user can give a group they
     are in. Where the owner cannot be given, the new version's bytes are written into the file that is there,
