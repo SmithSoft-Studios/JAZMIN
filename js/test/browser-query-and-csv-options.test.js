@@ -77,4 +77,12 @@ test('browser queries: whole numbers from 0 up bound the rows, and one not given
     assert.equal((await browser.estimate(null, { offset: none })).rows, 5, `estimate, ${none}`);
     assert.equal((await JazminBrowser.toCSV(browser, { limit: none, offset: none })).split('\r\n').length, 7, `an export, ${none}`);
   }
+  // A query's limit that is not given is its own default of 100 rows, as null too; find has none.
+  const many = await JazminBrowser.open(write(null, Array.from({ length: 150 }, (_, id) => ({ id }))));
+  for (const none of [undefined, null]) {
+    assert.equal((await many.query(null, { limit: none })).rows.length, 100, `the default of query, ${none}`);
+    let found = 0;
+    for await (const row of many.find(null, { limit: none })) found += row.id >= 0 ? 1 : 0;
+    assert.equal(found, 150, `find has no default, ${none}`);
+  }
 });
