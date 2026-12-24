@@ -164,6 +164,7 @@ function writeFrom(target, rows, options) {
  * without loading it: the input is streamed twice (schema, then rows) unless
  * options.columns is supplied, in which case it is streamed once.
  * Memory stays at roughly one chunk of rows regardless of file size.
+ * The file is UTF-8 text: one with bytes that are not is refused (spec 10.1), and no file is left.
  */
 export function importJSONFile(inputPath, target, options = {}) {
   return writeFrom(target, () => readJsonObjects(inputPath), options);

@@ -22,6 +22,45 @@ numbers: their releases are under "Python package" and "Java library" headings.
     the same words for each. On `main` all 5 JavaScript tests and all 4 .NET tests fail.
   - **Cost:** not measured. The check is inside the branch for a section that is marked as encrypted, which a file
     with no key takes only when it is damaged.
+- **JSON in: a file whose bytes are not UTF-8 is refused, by the JavaScript and the .NET library** (spec 10.1, TASKS
+  H-92), as a CSV or XML file is (H-89). `importJSONFile`, `FromJsonFile` and `jazmin convert` refuse it as
+  `JSON is not UTF-8 text`, for an array of objects and for JSON Lines, wherever the bytes stand (in a value, in a
+  name, between two objects), and leave no file. The JavaScript library read each such byte as U+FFFD, with no
+  error, so `Renée` saved as Latin-1 was imported as `Ren�e`, and a column named `café` as `caf�`. The .NET
+  library did the same for JSON Lines; for an array it ended in the platform's `InvalidOperationException` (`Cannot
+  transcode invalid UTF-8 JSON text to UTF-16 string`) or `JsonException`, which did not say what was wrong with the
+  file. JSON text is UTF-8 (RFC 8259, section 8.1), and the spec now says that a reader refuses other bytes.
+  - **A file in UTF-16 or UTF-32 is refused too,** with its byte order mark as without: no encoding is found by a
+    mark. A byte order mark of UTF-8 at the start is passed over, as before.
+  - **Before you upgrade:** a JSON file that is not UTF-8 is now an error where it was read with `�` in place of
+    some characters: save it as UTF-8 first. **.NET:** a JSON Lines file in UTF-16 or UTF-32 that begins with its
+    byte order mark was read, and is refused now (`File.WriteAllText(path, File.ReadAllText(path))` makes UTF-8 of
+    it); and `FromJsonFile` gives `JazminValidationException` for such bytes in an array where it gave
+    `InvalidOperationException` or `JsonException`.
+  - **Vectors:** `spec/conformance/json.json` is new: the bytes of 184 files, 154 of them not UTF-8, which both
+    libraries run. On `main` the JavaScript library reads 104 of the files that are not UTF-8 with no error; the
+    .NET library reads 66 of them, and ends in an error that is not its own for 84. With the change the two give
+    the same answer for all 184. The .NET library's reader of a file's bytes is new (the platform's JSON reader
+    looks at the bytes of a string only when the string is asked for): a test gives it 487 files, in blocks of 4,
+    5, 6 and 7 bytes and in each way a reader is asked for bytes, so a character is cut at every place.
+  - **What it costs:** nothing that stands out of the spread in JavaScript, and the .NET library is faster, since
+    it reads the file in blocks of 64 KiB itself. A file of 300,000 rows of seven columns (49.6 MB as an array,
+    49.3 MB as JSON Lines), median of 25 calls in 5 processes (lowest to highest), `main` and the change by turns,
+    after one call in each process that is not timed, on Windows. JavaScript (Node 26.14), the objects read:
+    229 → 230 ms (220 to 241, 221 to 243) for the array and 241 → 236 ms (230 to 246, 226 to 264) for JSON Lines;
+    the whole import: 769 → 770 ms (751 to 838, 747 to 825) and 782 → 782 ms (769 to 835, 762 to 851); most memory
+    189 → 190, 184 → 184, 250 → 252 and 261 → 260 MB. .NET 10, the objects read: 205 → 155 ms (170 to 264, 146 to
+    188) and 139 → 113 ms (124 to 371, 96 to 331); the whole import: 738 → 647 ms (686 to 813, 578 to 773) and
+    708 → 586 ms (566 to 764, 517 to 650); most memory 57 → 56, 52 → 54, 79 → 79 and 77 → 79 MB, and the bytes
+    allocated for a call are the same (137, 254, 664 → 665 and 899 → 900 MB). In a CPU profile (`dotnet-trace`) the
+    check is 3.5% of the .NET reader's time for an array. The profile of the JavaScript reader (`node --cpu-prof`)
+    does not show the check apart from the reader's own loop: 0.1% of its samples are in the check's functions.
+  - **Deliberate mistakes:** 23 made (8 in the JavaScript reader, 15 in the .NET one), 22 caught; one cannot
+    change an answer (the first character of a file, which says whether it is an array, found by a reader that
+    does not hold the bytes to UTF-8: the reader that then reads the file does).
+  - **Still different, and recorded (TASKS H-109):** which files of JSON the two libraries take apart from their
+    bytes (the JavaScript reader takes objects wherever they stand, the .NET library an array as JSON has it or an
+    object on each line), and text that is not JSON, which ends in the platform's error in .NET.
 - **A CSV delimiter or line end with no meaning, and a negative limit or offset, are refused, in every library**
   (spec 9.6 and 10.2, TASKS H-102). The JavaScript library took any text as the delimiter and as the line end of
   CSV: `toCSV` with a delimiter of two characters, of a quote or of no character wrote `idabname` and

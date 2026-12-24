@@ -1959,6 +1959,20 @@ Conversion rules worth knowing:
   JavaScript library and the Rust core (so Python, C and Java) read a CSV
   field whose closing quote stood between the bytes of a character as if
   the quote were not there.
+- **JSON in: a file that is not UTF-8 is refused** (`JSON is not UTF-8
+  text`), and no file is left. This is `importJSONFile`, .NET's
+  `FromJsonFile` and `jazmin convert`, for an array of objects and for
+  JSON Lines. The whole file is looked at: a byte in a name, or between two
+  objects, refuses it as one in a value does. A file in UTF-16 or UTF-32 is
+  refused as well, with its byte order mark as without; a byte order mark
+  of UTF-8 at the start is passed over. Save such a file as UTF-8 first, as
+  for CSV above. **Up to 1.8.10,** the JavaScript library read each byte
+  that is not UTF-8 as `�` (U+FFFD) with no error, in a value and in a
+  name, so `Renée` saved as Latin-1 was imported as `Ren�e`. The .NET
+  library did the same for JSON Lines, and read a JSON Lines file in
+  UTF-16 or UTF-32 that began with its byte order mark; for an array it
+  ended in an error of the platform (`InvalidOperationException`) that did
+  not say what was wrong with the file.
 - **CSV in: a value that is not of its column's type is refused,** with
   its line and its column (`CSV line 3, column 'id': not a whole number
   that an int holds`), and no file is left. It is never made into another

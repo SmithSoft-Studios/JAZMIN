@@ -1,6 +1,6 @@
 import fs from 'node:fs';
-import { StringDecoder } from 'node:string_decoder';
 import { JazminValidationError } from '../errors.js';
+import { Utf8Check } from './text.js';
 
 const OPEN_BRACE = 123;
 const CLOSE_BRACE = 125;
@@ -18,11 +18,11 @@ function isWhitespace(ch) {
 /**
  * Streams the objects of a JSON array file (`[{...},{...}]`) or a JSON Lines file
  * (one object per line) without loading the file: memory is one read block plus
- * the object currently being parsed.
+ * the object currently being parsed. A file whose bytes are not UTF-8 text is refused (spec 10.1).
  */
 export function* readJsonObjects(path, { blockSize = 1 << 20 } = {}) {
   const fd = fs.openSync(path, 'r');
-  const decoder = new StringDecoder('utf8');
+  const utf8 = new Utf8Check('JSON');
   const block = Buffer.allocUnsafe(blockSize);
   let pending = ''; // text of an object that continues into the next block
   let depth = 0;
@@ -38,7 +38,9 @@ export function* readJsonObjects(path, { blockSize = 1 << 20 } = {}) {
   try {
     for (;;) {
       const read = fs.readSync(fd, block, 0, blockSize, null);
-      const text = read === 0 ? decoder.end() : decoder.write(block.subarray(0, read));
+      // The bytes that are held to be UTF-8, as text: a character that the end of the block cuts comes with the next.
+      const pieces = utf8.push(block.subarray(0, read), read === 0);
+      const text = pieces.length === 1 ? pieces[0].toString('utf8') : pieces.map((piece) => piece.toString('utf8')).join('');
       let start = depth > 0 ? 0 : -1;
       for (let i = 0; i < text.length; i++) {
         const ch = text.charCodeAt(i);

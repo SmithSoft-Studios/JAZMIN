@@ -1,0 +1,1465 @@
+{
+  "about": "JSON read from a file (spec 10.1). bytes: each entry is the bytes of a file (hex), an array of objects or JSON Lines, read with the columns worked out or with them given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as), or it is refused (error: the message). A file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place; a file in UTF-16 or UTF-32 is such a file, with its byte order mark as without. A byte order mark of UTF-8 at the start is passed over.",
+  "bytes": [
+    {
+      "name": "not UTF-8: a byte of Latin-1 (E9) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278e979227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte of Latin-1 (E9) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278e979227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte of Latin-1 (E9) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278e9227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte of Latin-1 (E9) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278e9227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: two quotes of Windows-1252 (93 94) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278939479227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: two quotes of Windows-1252 (93 94) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278939479227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: two quotes of Windows-1252 (93 94) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a22789394227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: two quotes of Windows-1252 (93 94) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a22789394227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte from inside a character, alone (80) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a22788079227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte from inside a character, alone (80) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a22788079227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte from inside a character, alone (80) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a227880227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte from inside a character, alone (80) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a227880227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of two bytes cut short (C3) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278c379227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of two bytes cut short (C3) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278c379227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of two bytes cut short (C3) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278c3227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of two bytes cut short (C3) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278c3227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes cut short (E2 82) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278e28279227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes cut short (E2 82) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278e28279227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes cut short (E2 82) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278e282227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes cut short (E2 82) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278e282227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of four bytes cut short (F0 9F 98) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278f09f9879227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of four bytes cut short (F0 9F 98) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278f09f9879227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of four bytes cut short (F0 9F 98) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278f09f98227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of four bytes cut short (F0 9F 98) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278f09f98227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of two bytes whose second is none (C3 28) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278c32879227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of two bytes whose second is none (C3 28) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278c32879227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of two bytes whose second is none (C3 28) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278c328227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of two bytes whose second is none (C3 28) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278c328227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes whose third is none (E2 82 28) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278e2822879227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes whose third is none (E2 82 28) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278e2822879227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes whose third is none (E2 82 28) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278e28228227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character of three bytes whose third is none (E2 82 28) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278e28228227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form of an ASCII character (C0 AF) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278c0af79227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form of an ASCII character (C0 AF) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278c0af79227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form of an ASCII character (C0 AF) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278c0af227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form of an ASCII character (C0 AF) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278c0af227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form of an ASCII character (C1 BF) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278c1bf79227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form of an ASCII character (C1 BF) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278c1bf79227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form of an ASCII character (C1 BF) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278c1bf227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form of an ASCII character (C1 BF) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278c1bf227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: U+0000 in two bytes, as Java writes it (C0 80) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278c08079227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: U+0000 in two bytes, as Java writes it (C0 80) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278c08079227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: U+0000 in two bytes, as Java writes it (C0 80) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278c080227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: U+0000 in two bytes, as Java writes it (C0 80) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278c080227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form in three bytes (E0 80 AF) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278e080af79227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form in three bytes (E0 80 AF) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278e080af79227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form in three bytes (E0 80 AF) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278e080af227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form in three bytes (E0 80 AF) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278e080af227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form in four bytes (F0 80 80 AF) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278f08080af79227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form in four bytes (F0 80 80 AF) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278f08080af79227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form in four bytes (F0 80 80 AF) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278f08080af227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a longer form in four bytes (F0 80 80 AF) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278f08080af227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: half a surrogate pair (ED A0 80) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278eda08079227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: half a surrogate pair (ED A0 80) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278eda08079227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: half a surrogate pair (ED A0 80) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278eda080227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: half a surrogate pair (ED A0 80) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278eda080227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the other half of a pair (ED BF BF) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278edbfbf79227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the other half of a pair (ED BF BF) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278edbfbf79227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the other half of a pair (ED BF BF) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278edbfbf227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the other half of a pair (ED BF BF) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278edbfbf227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a surrogate pair as two characters of three bytes (ED A0 BD ED B8 80) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278eda0bdedb88079227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a surrogate pair as two characters of three bytes (ED A0 BD ED B8 80) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278eda0bdedb88079227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a surrogate pair as two characters of three bytes (ED A0 BD ED B8 80) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278eda0bdedb880227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a surrogate pair as two characters of three bytes (ED A0 BD ED B8 80) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278eda0bdedb880227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: past the last character, U+10FFFF (F4 90 80 80) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278f490808079227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: past the last character, U+10FFFF (F4 90 80 80) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278f490808079227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: past the last character, U+10FFFF (F4 90 80 80) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278f4908080227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: past the last character, U+10FFFF (F4 90 80 80) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278f4908080227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a first byte past the last there is (F5 80 80 80) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278f580808079227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a first byte past the last there is (F5 80 80 80) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278f580808079227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a first byte past the last there is (F5 80 80 80) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278f5808080227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a first byte past the last there is (F5 80 80 80) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278f5808080227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a form of five bytes (F8 88 80 80 80) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278f88880808079227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a form of five bytes (F8 88 80 80 80) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278f88880808079227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a form of five bytes (F8 88 80 80 80) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278f888808080227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a form of five bytes (F8 88 80 80 80) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278f888808080227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte no UTF-8 has (FE) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278fe79227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte no UTF-8 has (FE) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278fe79227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte no UTF-8 has (FE) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278fe227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte no UTF-8 has (FE) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278fe227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte no UTF-8 has (FF) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278ff79227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte no UTF-8 has (FF) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278ff79227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte no UTF-8 has (FF) at the end of a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278ff227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte no UTF-8 has (FF) at the end of a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278ff227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "UTF-8: the first character of two bytes (C2 80) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278c28079227d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,xy\r\n"
+    },
+    {
+      "name": "UTF-8: the first character of two bytes (C2 80) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278c28079227d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,xy\r\n"
+    },
+    {
+      "name": "UTF-8: the last character of two bytes (DF BF) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278dfbf79227d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x߿y\r\n"
+    },
+    {
+      "name": "UTF-8: the last character of two bytes (DF BF) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278dfbf79227d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x߿y\r\n"
+    },
+    {
+      "name": "UTF-8: the first character of three bytes (E0 A0 80) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278e0a08079227d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,xࠀy\r\n"
+    },
+    {
+      "name": "UTF-8: the first character of three bytes (E0 A0 80) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278e0a08079227d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,xࠀy\r\n"
+    },
+    {
+      "name": "UTF-8: the last character before the surrogates (ED 9F BF) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278ed9fbf79227d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x퟿y\r\n"
+    },
+    {
+      "name": "UTF-8: the last character before the surrogates (ED 9F BF) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278ed9fbf79227d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x퟿y\r\n"
+    },
+    {
+      "name": "UTF-8: the first character after the surrogates (EE 80 80) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278ee808079227d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,xy\r\n"
+    },
+    {
+      "name": "UTF-8: the first character after the surrogates (EE 80 80) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278ee808079227d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,xy\r\n"
+    },
+    {
+      "name": "UTF-8: U+FFFD itself (EF BF BD) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278efbfbd79227d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x�y\r\n"
+    },
+    {
+      "name": "UTF-8: U+FFFD itself (EF BF BD) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278efbfbd79227d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x�y\r\n"
+    },
+    {
+      "name": "UTF-8: a byte order mark that is not first (EF BB BF) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278efbbbf79227d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x﻿y\r\n"
+    },
+    {
+      "name": "UTF-8: a byte order mark that is not first (EF BB BF) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278efbbbf79227d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x﻿y\r\n"
+    },
+    {
+      "name": "UTF-8: the first character of four bytes (F0 90 80 80) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278f090808079227d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x𐀀y\r\n"
+    },
+    {
+      "name": "UTF-8: the first character of four bytes (F0 90 80 80) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278f090808079227d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x𐀀y\r\n"
+    },
+    {
+      "name": "UTF-8: the last character, U+10FFFF (F4 8F BF BF) in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a2278f48fbfbf79227d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x􏿿y\r\n"
+    },
+    {
+      "name": "UTF-8: the last character, U+10FFFF (F4 8F BF BF) in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278f48fbfbf79227d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,x􏿿y\r\n"
+    },
+    {
+      "name": "UTF-8: text of three scripts and a character of four bytes in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a22786e61c3af766520e697a5e69cace8aa9e20d180d183d18120f09f918b79227d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,xnaïve 日本語 рус 👋y\r\n"
+    },
+    {
+      "name": "UTF-8: text of three scripts and a character of four bytes in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a22786e61c3af766520e697a5e69cace8aa9e20d180d183d18120f09f918b79227d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,xnaïve 日本語 рус 👋y\r\n"
+    },
+    {
+      "name": "not UTF-8: E9 in a name, in an array",
+      "hex": "5b7b226964223a312c22636166e9223a2278227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a name, in JSON Lines",
+      "hex": "7b226964223a312c22636166e9223a2278227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a value of a later row, in an array",
+      "hex": "5b7b2261223a2278227d2c0a7b2261223a2279227d2c0a7b2261223a22636166e9227d2c0a7b2261223a227a227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a value of a later row, in JSON Lines",
+      "hex": "7b2261223a2278227d0a7b2261223a2279227d0a7b2261223a22636166e9227d0a7b2261223a227a227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a value inside a list, in an array",
+      "hex": "5b7b226964223a312c2261223a5b2278222c22636166e9225d7d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a value inside a list, in JSON Lines",
+      "hex": "7b226964223a312c2261223a5b2278222c22636166e9225d7d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a name inside an object, in an array",
+      "hex": "5b7b226964223a312c2261223a7b22636166e9223a317d7d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in a name inside an object, in JSON Lines",
+      "hex": "7b226964223a312c2261223a7b22636166e9223a317d7d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 after a backslash in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a22785ce9227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 after a backslash in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a22785ce9227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 after a value, where a comma or the end of the object is looked for, in an array",
+      "hex": "5b7b226964223a31e92c2261223a2278227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 after a value, where a comma or the end of the object is looked for, in JSON Lines",
+      "hex": "7b226964223a31e92c2261223a2278227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in white space inside an object, in an array",
+      "hex": "5b7b226964223a312c20e9202261223a2278227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in white space inside an object, in JSON Lines",
+      "hex": "7b226964223a312c20e9202261223a2278227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 after a byte order mark, in an array",
+      "hex": "efbbbf5b7b226964223a312c2261223a22636166e9227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 after a byte order mark, in JSON Lines",
+      "hex": "efbbbf7b226964223a312c2261223a22636166e9227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 as the first byte, in an array",
+      "hex": "e95b7b226964223a312c2261223a2278227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 as the first byte, in JSON Lines",
+      "hex": "e97b226964223a312c2261223a2278227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 before the first object, in an array",
+      "hex": "5be97b226964223a312c2261223a2278227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 before the first object, in JSON Lines",
+      "hex": "e97b226964223a312c2261223a2278227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character cut in two by a quote (C3 \" A9), in an array",
+      "hex": "5b7b226964223a312c2261223a2278c3222c2262223a22a979227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character cut in two by a quote (C3 \" A9), in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278c3222c2262223a22a979227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character cut in two by an escape (C3 \\n A9), in an array",
+      "hex": "5b7b226964223a312c2261223a2278c35c6ea979227d5d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a character cut in two by an escape (C3 \\n A9), in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278c35c6ea979227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 in white space between the objects of an array",
+      "hex": "5b7b2261223a317d2c0ae90a7b2261223a327d5d",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 on a line of its own between the lines of JSON Lines",
+      "hex": "7b2261223a317d0ae90a7b2261223a327d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the file ends inside a character (C3), after an array",
+      "hex": "5b7b2261223a317d5d0ac3",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the file ends inside a character (C3), after the last line",
+      "hex": "7b2261223a317d0ac3",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the file ends inside a character (F0 9F 91), in a value",
+      "hex": "5b7b2261223a2278f09f91",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 after an array and a line end",
+      "hex": "5b7b2261223a317d5d0ae9",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 after the last line, with no line end",
+      "hex": "7b2261223a317d0ae9",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: E9 as the only byte",
+      "hex": "e9",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: Latin-1 text, a file of another encoding, an array",
+      "hex": "5b7b226964223a312c226e616d65223a2252656ee965204672616ee76f6973227d2c7b226964223a322c226e616d65223a224afc7267656e227d5d",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: Latin-1 text, a file of another encoding, JSON Lines",
+      "hex": "7b226964223a312c226e616d65223a2252656ee965204672616ee76f6973227d0a7b226964223a322c226e616d65223a224afc7267656e227d0a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 with no byte order mark, and text outside ASCII",
+      "hex": "5b007b0022006900640022003a0031002c002200610022003a002200630061006600e90022007d005d00",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 little-endian with its byte order mark (FF FE), an array",
+      "hex": "fffe5b007b0022006900640022003a0031002c002200610022003a002200630061006600e90022007d005d00",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 little-endian with its byte order mark (FF FE), JSON Lines",
+      "hex": "fffe7b0022006900640022003a0031002c002200610022003a002200630061006600e90022007d000a00",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 little-endian with its byte order mark, and only ASCII in the text, an array",
+      "hex": "fffe5b007b0022006900640022003a0031002c002200610022003a00220041006e006e0022007d005d00",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 little-endian with its byte order mark, and only ASCII in the text, JSON Lines",
+      "hex": "fffe7b0022006900640022003a0031002c002200610022003a00220041006e006e0022007d000a007b0022006900640022003a0032002c002200610022003a00220042006f0022007d000a00",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the byte order mark of UTF-16 little-endian and nothing else",
+      "hex": "fffe",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: UTF-16 little-endian with its byte order mark, an array",
+      "hex": "fffe5b007b0022006900640022003a0031002c002200610022003a00220041006e006e0022007d005d00",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: UTF-16 little-endian with its byte order mark, JSON Lines",
+      "hex": "fffe7b0022006900640022003a0031002c002200610022003a00220041006e006e0022007d000a00",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 big-endian with its byte order mark (FE FF), an array",
+      "hex": "feff005b007b0022006900640022003a0031002c002200610022003a002200630061006600e90022007d005d",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 big-endian with its byte order mark (FE FF), JSON Lines",
+      "hex": "feff007b0022006900640022003a0031002c002200610022003a002200630061006600e90022007d000a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 big-endian with its byte order mark, and only ASCII in the text, an array",
+      "hex": "feff005b007b0022006900640022003a0031002c002200610022003a00220041006e006e0022007d005d",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-16 big-endian with its byte order mark, and only ASCII in the text, JSON Lines",
+      "hex": "feff007b0022006900640022003a0031002c002200610022003a00220041006e006e0022007d000a007b0022006900640022003a0032002c002200610022003a00220042006f0022007d000a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the byte order mark of UTF-16 big-endian and nothing else",
+      "hex": "feff",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: UTF-16 big-endian with its byte order mark, an array",
+      "hex": "feff005b007b0022006900640022003a0031002c002200610022003a00220041006e006e0022007d005d",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: UTF-16 big-endian with its byte order mark, JSON Lines",
+      "hex": "feff007b0022006900640022003a0031002c002200610022003a00220041006e006e0022007d000a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-32 little-endian with its byte order mark (FF FE 00 00), an array",
+      "hex": "fffe00005b0000007b000000220000006900000064000000220000003a000000310000002c0000002200000061000000220000003a00000022000000630000006100000066000000e9000000220000007d0000005d000000",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-32 little-endian with its byte order mark (FF FE 00 00), JSON Lines",
+      "hex": "fffe00007b000000220000006900000064000000220000003a000000310000002c0000002200000061000000220000003a00000022000000630000006100000066000000e9000000220000007d0000000a000000",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-32 little-endian with its byte order mark, and only ASCII in the text, an array",
+      "hex": "fffe00005b0000007b000000220000006900000064000000220000003a000000310000002c0000002200000061000000220000003a00000022000000410000006e0000006e000000220000007d0000005d000000",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-32 little-endian with its byte order mark, and only ASCII in the text, JSON Lines",
+      "hex": "fffe00007b000000220000006900000064000000220000003a000000310000002c0000002200000061000000220000003a00000022000000410000006e0000006e000000220000007d0000000a0000007b000000220000006900000064000000220000003a000000320000002c0000002200000061000000220000003a00000022000000420000006f000000220000007d0000000a000000",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the byte order mark of UTF-32 little-endian and nothing else",
+      "hex": "fffe0000",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: UTF-32 little-endian with its byte order mark, an array",
+      "hex": "fffe00005b0000007b000000220000006900000064000000220000003a000000310000002c0000002200000061000000220000003a00000022000000410000006e0000006e000000220000007d0000005d000000",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: UTF-32 little-endian with its byte order mark, JSON Lines",
+      "hex": "fffe00007b000000220000006900000064000000220000003a000000310000002c0000002200000061000000220000003a00000022000000410000006e0000006e000000220000007d0000000a000000",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-32 big-endian with its byte order mark (00 00 FE FF), an array",
+      "hex": "0000feff0000005b0000007b000000220000006900000064000000220000003a000000310000002c0000002200000061000000220000003a00000022000000630000006100000066000000e9000000220000007d0000005d",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-32 big-endian with its byte order mark (00 00 FE FF), JSON Lines",
+      "hex": "0000feff0000007b000000220000006900000064000000220000003a000000310000002c0000002200000061000000220000003a00000022000000630000006100000066000000e9000000220000007d0000000a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-32 big-endian with its byte order mark, and only ASCII in the text, an array",
+      "hex": "0000feff0000005b0000007b000000220000006900000064000000220000003a000000310000002c0000002200000061000000220000003a00000022000000410000006e0000006e000000220000007d0000005d",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: UTF-32 big-endian with its byte order mark, and only ASCII in the text, JSON Lines",
+      "hex": "0000feff0000007b000000220000006900000064000000220000003a000000310000002c0000002200000061000000220000003a00000022000000410000006e0000006e000000220000007d0000000a0000007b000000220000006900000064000000220000003a000000320000002c0000002200000061000000220000003a00000022000000420000006f000000220000007d0000000a",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: the byte order mark of UTF-32 big-endian and nothing else",
+      "hex": "0000feff",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: UTF-32 big-endian with its byte order mark, an array",
+      "hex": "0000feff0000005b0000007b000000220000006900000064000000220000003a000000310000002c0000002200000061000000220000003a00000022000000410000006e0000006e000000220000007d0000005d",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: UTF-32 big-endian with its byte order mark, JSON Lines",
+      "hex": "0000feff0000007b000000220000006900000064000000220000003a000000310000002c0000002200000061000000220000003a00000022000000410000006e0000006e000000220000007d0000000a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "not UTF-8: a byte order mark of UTF-8, then one of UTF-16 (EF BB BF FF FE)",
+      "hex": "efbbbffffe5b007b0022006900640022003a0031002c002200610022003a00220041006e006e0022007d005d00",
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: E9 in a value, in an array",
+      "hex": "5b7b226964223a312c2261223a22636166e9227d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: E9 in a value, in JSON Lines",
+      "hex": "7b226964223a312c2261223a22636166e9227d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: E9 in a value of a later row, in an array",
+      "hex": "5b7b226964223a312c2261223a2278227d2c0a7b226964223a322c2261223a22636166e9227d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: E9 in a value of a later row, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278227d0a7b226964223a322c2261223a22636166e9227d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: E9 in a name that is no column, in an array",
+      "hex": "5b7b226964223a312c2261223a2278222c22636166e9223a327d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "columns given: not UTF-8: E9 in a name that is no column, in JSON Lines",
+      "hex": "7b226964223a312c2261223a2278222c22636166e9223a327d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "type": "string"
+        }
+      ],
+      "error": "JSON is not UTF-8 text"
+    },
+    {
+      "name": "UTF-8: a byte order mark, then text outside ASCII, in an array",
+      "hex": "efbbbf5b7b226964223a312c226e616d65223a2252656ec3a96520f09f918b227d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,name\r\n1,Renée 👋\r\n"
+    },
+    {
+      "name": "UTF-8: a byte order mark, then text outside ASCII, in JSON Lines",
+      "hex": "efbbbf7b226964223a312c226e616d65223a2252656ec3a96520f09f918b227d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,name\r\n1,Renée 👋\r\n"
+    },
+    {
+      "name": "UTF-8: a byte order mark, then only ASCII, in an array",
+      "hex": "efbbbf5b7b226964223a312c2261223a22416e6e227d2c0a7b226964223a322c2261223a22426f227d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "id,a\r\n1,Ann\r\n2,Bo\r\n"
+    },
+    {
+      "name": "UTF-8: a byte order mark, then only ASCII, in JSON Lines",
+      "hex": "efbbbf7b226964223a312c2261223a22416e6e227d0a7b226964223a322c2261223a22426f227d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "id,a\r\n1,Ann\r\n2,Bo\r\n"
+    },
+    {
+      "name": "UTF-8: text outside ASCII in a name, a value, a list and an object, in an array",
+      "hex": "5b7b22636166c3a9223a22e697a5e69cac222c2262223a5b22f09f918b225d2c2263223a7b22c3bc223a22c3a9227d7d5d0a",
+      "columns": [
+        {
+          "name": "café",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "json",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "json",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "café,b,c\r\n日本,\"[\"\"👋\"\"]\",\"{\"\"ü\"\":\"\"é\"\"}\"\r\n"
+    },
+    {
+      "name": "UTF-8: text outside ASCII in a name, a value, a list and an object, in JSON Lines",
+      "hex": "7b22636166c3a9223a22e697a5e69cac222c2262223a5b22f09f918b225d2c2263223a7b22c3bc223a22c3a9227d7d0a",
+      "columns": [
+        {
+          "name": "café",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "json",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "json",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "café,b,c\r\n日本,\"[\"\"👋\"\"]\",\"{\"\"ü\"\":\"\"é\"\"}\"\r\n"
+    },
+    {
+      "name": "UTF-8: the same characters as escapes are the same text, in an array",
+      "hex": "5b7b226964223a312c2261223a226361665c7530306539205c75643833645c7564633462227d2c0a7b226964223a322c2261223a22636166c3a920f09f918b227d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "id,a\r\n1,café 👋\r\n2,café 👋\r\n"
+    },
+    {
+      "name": "UTF-8: the same characters as escapes are the same text, in JSON Lines",
+      "hex": "7b226964223a312c2261223a226361665c7530306539205c75643833645c7564633462227d0a7b226964223a322c2261223a22636166c3a920f09f918b227d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "id,a\r\n1,café 👋\r\n2,café 👋\r\n"
+    },
+    {
+      "name": "columns given: UTF-8: text outside ASCII, in an array",
+      "hex": "5b7b226964223a312c2261223a22636166c3a920f09f918b227d5d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,café 👋\r\n"
+    },
+    {
+      "name": "columns given: UTF-8: text outside ASCII, in JSON Lines",
+      "hex": "7b226964223a312c2261223a22636166c3a920f09f918b227d0a",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "a",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "rows": 1,
+      "written": "id,a\r\n1,café 👋\r\n"
+    }
+  ]
+}
