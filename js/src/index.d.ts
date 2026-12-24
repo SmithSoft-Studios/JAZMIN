@@ -683,8 +683,16 @@ export interface QueryOptions extends ProgressOptions {
    * column named twice, throw a JazminValidationError.
    */
   select?: string[];
-  limit?: number;
-  offset?: number;
+  /**
+   * The most rows that are given: a whole number from 0 (0 gives none). Not given, null or Infinity: all. A negative
+   * number, a fraction and what is no number throw a JazminValidationError when the rows are asked for (spec 9.6).
+   */
+  limit?: number | null;
+  /**
+   * Rows that are passed over first: a whole number from 0. Not given or null: none. A negative number, a fraction
+   * and what is no number throw a JazminValidationError when the rows are asked for (spec 9.6).
+   */
+  offset?: number | null;
   /** Last row first (1.7): in a file sorted by date, the newest first, as fast as the oldest. offset and limit count from the end. */
   reverse?: boolean;
 }
@@ -705,8 +713,13 @@ export interface ExportOptions extends QueryOptions {
   pretty?: boolean;
   /** JSON only: leave out null properties. */
   omitNulls?: boolean;
-  /** CSV only. */
-  delimiter?: string;
+  /**
+   * CSV only: one character that is not a quote or a line end (default a comma; null is not given). Any other throws
+   * a JazminValidationError before anything is written (spec 10.2).
+   */
+  delimiter?: string | null;
+  /** CSV only: the end of each record, CRLF unless given (null is not given). No other text is a line end of CSV. */
+  newline?: '\r\n' | '\n' | '\r' | null;
   /**
    * JSON and XML: the structure of the output (docs/design/export-shapes.md), or the name of a shape saved in the file
    * (run on its table). Use instead of select/limit/offset.
