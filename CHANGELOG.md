@@ -24,9 +24,14 @@ numbers: their releases are under "Python package" and "Java library" headings.
     path is written to as it is and is never removed (run: a named pipe in both, `/dev/null` in Python).
   - An export whose file the system lets grow no further (run with a limit on the size of a file, as a full disk
     stops a write) leaves no part and keeps the file that was there, in both.
-  - **Tests:** `js/test/export-file.test.js` (7 new, 11 in all) and `python/tests/test_export_file.py` (9), each
+  - **JavaScript: a write that fails where what it wrote cannot be removed gives its own error.** In a folder
+    that takes no new file a `.jzm` file and an export are written in their place, as before, and what was written
+    cannot be removed there. Run: `write` with text for an `int` column ended in `EACCES, Permission denied`, up
+    to 1.8.10 too; now it ends in `JazminValidationError`, and an export of a damaged file in
+    `JazminFormatError`. Python gave the write's own error already.
+  - **Tests:** `js/test/export-file.test.js` (7 new, 12 in all) and `python/tests/test_export_file.py` (10), each
     run as an ordinary user in Docker with nothing skipped; on the old code the tests of an export that fails part
-    way fail. Deliberate mistakes: JavaScript 14 made and 14 caught (one only after a test was added: a refused
+    way fail. Deliberate mistakes: JavaScript 15 made and 15 caught (one only after a test was added: a refused
     export over a file that holds nothing leaves that file), Python 13 of 13.
   - **Speed and memory**, median of 9 runs, before and after by turns, each export over a file that is there.
     JavaScript on Windows: a CSV of 300,000 rows and 7 columns (18,974,502 bytes) 175.7 → 219.0 ms (168 to 184,

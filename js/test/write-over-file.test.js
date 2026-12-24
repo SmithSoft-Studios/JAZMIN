@@ -252,6 +252,9 @@ test('in a folder that takes no new file, the file is written in its place, as b
     write(file, [{ id: 3, name: 'Cy' }], { columns: COLUMNS });
     assert.deepEqual(read(file), [{ id: 3, name: 'Cy' }]);
     assert.deepEqual(fs.readdirSync(folder), ['people.jzm']);
+    // A write that fails there cannot remove what it wrote: the error is the write's, and not that of the removal.
+    assert.throws(() => write(file, [{ id: 'four', name: 'Dee' }], { columns: COLUMNS }), JazminValidationError);
+    assert.deepEqual(fs.readdirSync(folder), ['people.jzm']);
   } finally {
     fs.chmodSync(folder, 0o755); // so that the folder can be cleared
   }

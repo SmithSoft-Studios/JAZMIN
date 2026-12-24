@@ -126,6 +126,27 @@ class ExportFileTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), KEPT)
         self.assertEqual(self.names(), ["good.jzm", "locked.csv"])
 
+    @unittest.skipUnless(POSIX and not ROOT, "the system lets root write where others may not")
+    def test_in_a_folder_that_takes_no_new_file_an_export_is_written_in_its_place(self):
+        closed = self.folder / "closed"
+        closed.mkdir()
+        target = closed / "out.csv"
+        target.write_bytes(KEPT)
+        damaged = self.damaged()
+        closed.chmod(0o555)
+        try:
+            # No file can be made beside it: it is written in its place, as before.
+            with jazmin.open(self.good) as reader:
+                self.assertEqual(reader.to_csv(target), 3000)
+                self.assertEqual(target.read_bytes(), reader.to_csv().encode())
+            # What was written cannot be removed there either: the error is the export's.
+            with jazmin.open(damaged) as reader:
+                with self.assertRaises(jazmin.JazminFormatError):
+                    reader.to_csv(target, select=["id", "name"])
+            self.assertEqual(os.listdir(closed), ["out.csv"])
+        finally:
+            closed.chmod(0o755)  # so that the folder can be cleared
+
     @unittest.skipUnless(POSIX, "a limit on the size of a file as Unix has them")
     def test_an_export_whose_file_may_grow_no_further_leaves_no_part_of_it(self):
         # In another program, with a limit on the size of a file it writes, as a full disk would stop it. With 300 rows

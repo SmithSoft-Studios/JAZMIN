@@ -110,13 +110,18 @@ export class NewFile {
 
   /**
    * Closes the file and removes what was written of it. A file that was there, with the new one beside it, stays as it
-   * was. After done(), nothing is removed: the file is whole.
+   * was. After done(), nothing is removed: the file is whole. What cannot be removed (in a folder that lets no file be
+   * removed) is left, and nothing is thrown for it: the error that ended the write is the one its caller is given.
    */
   giveUp() {
     this.#close();
     if (this.#whole) return;
-    if (this.#beside !== null) fs.rmSync(this.#beside, { force: true });
-    else if (this.#mine) fs.rmSync(this.#path, { force: true });
+    try {
+      if (this.#beside !== null) fs.rmSync(this.#beside, { force: true });
+      else if (this.#mine) fs.rmSync(this.#path, { force: true });
+    } catch {
+      // Left where it is.
+    }
     this.#beside = null;
   }
 }
