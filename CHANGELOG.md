@@ -178,23 +178,41 @@ numbers: their releases are under "Python package" and "Java library" headings.
     update, `compact` and a key rotation; it had the old file's permissions in Python, and those of any new file
     in C, in Java and in every update. A file made where none was has the permissions of any new file, as
     before.
+    - **Given to the open file, never by a name.** The file beside is made once, as a file that must not exist
+      yet, and is one open file until it is in its place. Its owner, group and permissions are given through
+      that open file. They are those of the open file the new version was made from (for a write over a file:
+      the file that was at the path when the file beside was made), read when the new version is whole, so a
+      change made to the file meanwhile is kept and the file is still replaced in one step. On Linux the tool
+      is handed the two open files. Written into the file, the bytes come from the open file beside and go only
+      into the file that was read, which Linux opens again through the open file. Given up, the file beside is
+      removed only where it is still under its name.
     - **What it costs:** on Linux one program of the system is started for each replace (`getfacl`, or
-      `ls`), about 0.8 ms here; macOS starts none. Through Python, in Docker as root, median of 9 runs of 50
-      calls (lowest to highest), `main` and this change by turns, after 3 calls that are not timed: `update`
-      of a small file 4.61 → 5.43 ms (3.56 to 5.00, 5.09 to 5.70), a write over it 4.69 → 5.41 ms (4.22 to 4.92,
-      5.22 to 5.70), `compact` 4.69 → 5.50 ms (4.49 to 5.48, 5.31 to 5.67), `update` of a 1.5 MB file 51.84
-      → 52.26 ms (51.12 to 52.18, 51.94 to 52.84), a file of another owner, given back at each call, 4.80 → 5.64
-      ms (4.46 to 4.90, 5.28 to 5.75), and that file with an extended list of its own, which is written into,
-      4.99 → 9.79 ms (3.72 to 5.49, 6.71 to 10.21). Most memory 18 → 18, 17 → 17, 19 → 18, 20 → 21, 19 → 18 and
-      18 → 19 MB. With `ls` in place of `getfacl`: 4.72 → 5.69 ms (4.46 to 6.65, 5.17 to 6.43), 4.75 → 5.64
-      ms (4.57 to 4.89, 4.99 to 5.78) and, for the 1.5 MB file, 51.54 → 52.70 ms (51.07 to 57.59, 52.16 to
-      53.41).
+      `ls`), 0.5 to 0.7 ms here; macOS starts none. Through Python, in Docker as root, median of 9 runs of 50
+      calls (lowest to highest), `main`, the first form of this change and this one by turns, after 3 calls
+      that are not timed; `main` → this change: `update` of a small file 5.03 → 5.58 ms (4.63 to 5.21, 5.45
+      to 5.98), a write over it 5.00 → 5.64 ms (4.70 to 5.19, 5.33 to 5.86), `compact` 4.94 → 5.65 ms (3.28 to
+      5.16, 3.72 to 5.97), `update` of a 1.5 MB file 51.83 → 52.60 ms (51.66 to 52.68, 52.36 to 53.71), a file
+      of another owner, given back at each call, 4.80 → 5.38 ms (3.22 to 5.21, 4.17 to 5.80), and that file with
+      an extended list of its own, which is written into, 4.86 → 9.87 ms (4.46 to 5.17, 8.15 to 10.44). Most
+      memory 18 → 19, 18 → 18, 18 → 19, 20 → 20, 19 → 18 and 19 → 18 MB. With `ls` in place of `getfacl`:
+      4.64 → 5.62 ms (3.91 to 4.80, 4.61 to 5.90), 4.58 → 5.70 ms (3.85 to 8.33, 5.33 to 11.80) and, for the
+      1.5 MB file, 51.51 → 53.03 ms (51.17 to 53.28, 52.64 to 55.75). To give through the open file costs
+      nothing that stands out of the spread: the first form of this change, which gave by the name, had 5.58,
+      5.66, 5.61, 52.84, 5.65 and 9.81 ms in the same turns. Counted with `strace` for each update: the
+      `chmod` by a name is one `fchmod` of the open file, and the name of the file beside is used three
+      times (made, looked at, moved into the place).
     - **Before you upgrade (Python, C, Java):** as for JavaScript on Linux. Each replace starts `getfacl` or
       `ls` of `/usr/bin` or `/bin`, and never one found by `PATH`; a file that is written into is not
-      replaced in one step; and a file changed by root, or by a member of its group, stays its owner's.
+      replaced in one step; and a file changed by root, or by a member of its group, stays its owner's. A call
+      is refused, and the file is as it was, where another file was put under the name of its file beside
+      while it was written, or, where the new version is to be written into the file, where another file is at
+      the path by then or the system has no `/proc` (Linux). In C and Java a file that the user may neither
+      read nor write to is no longer replaced: the system's error says so. What is at the path and is no file
+      (a pipe, a device) is not opened there, and the file that takes its place is its writer's alone (it had
+      the permissions of what was there).
     - **Not yet on Windows in Python, C and Java:** the file takes the access list of its folder there, as
-      before. The core allows itself no `unsafe` code and no dependency for the system's calls, so the choice
-      is the owner's (TASKS H-108).
+      before; its read-only flag is given through the open file. The core allows itself no `unsafe` code and
+      no dependency for the system's calls, so the choice is the owner's (TASKS H-108).
 - **A CSV delimiter or line end with no meaning, and a negative limit or offset, are refused, in every library**
   (spec 9.6 and 10.2, TASKS H-102). The JavaScript library took any text as the delimiter and as the line end of
   CSV: `toCSV` with a delimiter of two characters, of a quote or of no character wrote `idabname` and

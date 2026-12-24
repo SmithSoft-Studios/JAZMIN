@@ -304,10 +304,10 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
   new file is its writer's alone (mode 600). This holds for every call that puts a new version in a file's place:
   a write or an export over a file, `update`, `compact` and the calls that change keys. Python, C and Java
   do it on Linux and macOS, in the way JavaScript does there; on Windows they keep the read-only flag only, and
-  the file takes the access list of its folder (TASKS H-108). JavaScript and .NET do it in different ways, since
-  Node has no call for an access list and .NET has. Both give all of it to the open file that was written, and
-  take it from the open file that was read, never by a name: a call is refused, and the file is as it was, where
-  another file was put under the name of its file beside meanwhile. JavaScript:
+  the file takes the access list of its folder (TASKS H-108). Every library gives all of it to the open file
+  that was written, and takes it from the open file that was read, never by a name: a call is refused, and the
+  file is as it was, where another file was put under the name of its file beside meanwhile. JavaScript and .NET
+  do it in different ways, since Node has no call for an access list and .NET has. JavaScript:
   - **Linux and macOS:** the new file is given the owner and group of the file that was there, then its
     permissions. Root can give any; another user can give a group they are in. Where the owner cannot be given
     (a file of someone else, changed by a member of its group), the new version is written into the file that is
@@ -348,6 +348,15 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
       account may write a file and not change its list), the file beside is closed to all but the account that
       writes it, and the new version is written into the file.
     - **macOS:** the permissions only, through the open file; the owner and group are not kept there yet.
+  - **Python, C and Java** (Linux and macOS) give the owner and group, then the permissions, as the open file
+    that was read has them when the new version is whole: a change made meanwhile is kept. On Linux `getfacl`
+    (or `ls`) is handed the two open files, and where their extended lists differ the new version is written
+    into the file: Linux opens that file through the open file, so a system with no `/proc` refuses the call
+    there and leaves the file as it was. A program that gave up root after it started may not open its own
+    files through `/proc`: there the lists are not told, as where no tool tells. In C and Java a file that
+    the user may neither read nor write to is not replaced (the system's error says so), and what is at the
+    path and is no file (a pipe, a device) is not opened: the new file that takes its place is its writer's
+    alone. On macOS extended lists are not looked at yet.
   - **Written into the file** is not one step. A reader that has the file open is given an error and not rows
     of a mix; a program that is stopped during it leaves a file that is not whole, with the whole new version
     beside it. If it fails part way, the error names that file (`customers.jzm.<12 hex digits>.new`): put it in
