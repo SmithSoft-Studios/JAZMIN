@@ -1,4 +1,4 @@
-// A CSV or XML file that is read is UTF-8 text (spec 10.2, 10.3): one with bytes that are not UTF-8 is refused,
+// A JSON, CSV or XML file that is read is UTF-8 text (spec 10.1, 10.2, 10.3): one with bytes that are not UTF-8 is refused,
 // wherever they stand and however the file is cut into the blocks it is read in. Read the usual way, each such byte
 // becomes U+FFFD, and a file saved in another encoding is imported as other text than it holds, with no error.
 import assert from 'node:assert/strict';
@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { JazminValidationError, importCSVFile, importXMLFile, open, readCsvRecords, readXmlRows } from '../src/index.js';
+import { JazminValidationError, importCSVFile, importJSONFile, importXMLFile, open, readCsvRecords, readJsonObjects, readXmlRows } from '../src/index.js';
 import { readCsvTypes } from '../src/formats/csv.js';
 import { Utf8Check } from '../src/formats/text.js';
 
@@ -16,6 +16,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const vectors = (name) => JSON.parse(fs.readFileSync(path.resolve(here, '../../spec/conformance', name), 'utf8')).bytes;
 const CSV = vectors('csv.json');
 const XML = vectors('xml.json');
+const JSON_FILES = vectors('json.json');
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-utf8-'));
 test.after(() => fs.rmSync(folder, { recursive: true, force: true }));
 const fileOf = (name, data) => {
@@ -115,7 +116,7 @@ test('the check takes UTF-8 text and no other bytes, wherever the blocks end', (
     answers[expected ? 'text' : 'other']++;
   };
   // Every file of the vectors: whole, cut once at every place, and in blocks of 1, 2, 3 and 5 bytes.
-  for (const entry of [...CSV, ...XML]) {
+  for (const entry of [...CSV, ...XML, ...JSON_FILES]) {
     const data = Buffer.from(entry.hex, 'hex');
     same(data, []);
     for (let cut = 0; cut <= data.length; cut++) same(data, [cut]);
@@ -177,6 +178,7 @@ test('a file with bytes that are not UTF-8 is refused, however few bytes are rea
       const names = [];
       return [[...readXmlRows(file, { blockSize, names })].map((row) => [...row]), names];
     }],
+    [JSON_FILES, 'json', 'JSON is not UTF-8 text', (file, blockSize) => [...readJsonObjects(file, { blockSize })]],
   ]) {
     for (const entry of entries) {
       const file = fileOf(`in.${extension}`, Buffer.from(entry.hex, 'hex'));
@@ -186,15 +188,15 @@ test('a file with bytes that are not UTF-8 is refused, however few bytes are rea
       else assert.ok(whole.rows, `${entry.name}: ${whole.error}`);
       for (const blockSize of [1, 2, 3, 4, 5, 7, 64]) {
         const found = outcome(() => rowsOf(file, blockSize, entry));
-        // UTF-16 and UTF-32 may be refused before the first byte that no UTF-8 has, for a zero byte, which XML has not: a
-        // file with two faults is refused for the one that is come to first.
-        if (extension === 'xml' && /UTF-(16|32)/.test(entry.name)) assert.ok(found.error, `${entry.name}, ${blockSize} at a time`);
+        // UTF-16 and UTF-32 may be refused before the first byte that no UTF-8 has, for a zero byte, which XML has not
+        // and JSON has only in a string: a file with two faults is refused for the one that is come to first.
+        if (extension !== 'csv' && /UTF-(16|32)/.test(entry.name)) assert.ok(found.error, `${entry.name}, ${blockSize} at a time`);
         else assert.deepEqual(found, whole, `${entry.name}, ${blockSize} at a time`);
       }
       counts[whole.error ? 'refused' : 'read']++;
     }
   }
-  assert.ok(counts.refused >= 200 && counts.read >= 40, JSON.stringify(counts));
+  assert.ok(counts.refused >= 350 && counts.read >= 68, JSON.stringify(counts));
 });
 
 // The importers read a file 1 MiB at a time: a character that the end of a block cuts is a character, bytes that are
@@ -205,6 +207,8 @@ test('a character cut by the end of a block is read, and a byte that is none of 
   const kinds = [
     ['csv', importCSVFile, 'id,a\n', (i, text) => `${i},${text}\n`, '', 'CSV is not UTF-8 text'],
     ['xml', importXMLFile, '<jazmin>', (i, text) => `<row><id>${i}</id><a>${text}</a></row>\n`, '</jazmin>\n', 'XML is not UTF-8 text'],
+    ['json', importJSONFile, '[\n', (i, text) => `${i ? ',' : ''}{"id":${i},"a":"${text}"}\n`, ']\n', 'JSON is not UTF-8 text'],
+    ['jsonl', importJSONFile, '', (i, text) => `{"id":${i},"a":"${text}"}\n`, '', 'JSON is not UTF-8 text'],
   ];
   for (const [extension, importFile, head, row, tail, words] of kinds) {
     const output = path.join(folder, `out-${extension}.jzm`);
@@ -260,7 +264,7 @@ test('a character cut by the end of a block is read, and a byte that is none of 
   }
 });
 
-// A file has two faults: it is not XML (or its CSV is not ended), and bytes near its end are not UTF-8. A block is
+// A file has two faults: it is not XML (or its CSV or its JSON is not ended), and bytes near its end are not UTF-8. A block is
 // held to UTF-8 before anything of it is read, so a file that is read in one block is refused for its bytes, whatever
 // else is wrong with it. Only that the file ends inside a character is known at its end and no sooner: such a file is
 // refused for the fault that is come to first.
@@ -268,6 +272,9 @@ test('a file with another fault too is refused for its bytes, when one block hol
   const kinds = [
     ['two.xml', '<jazmin><row><a>1</b></row></jazmin>', (file) => [...readXmlRows(file)]],
     ['two.csv', 'a,b\n"1', (file) => [...readCsvRecords(file)]],
+    ['two.json', '[{"a":1},{"a":', (file) => [...readJsonObjects(file)]],
+    ['two.jsonl', '{"a":1}\n{"a":', (file) => [...readJsonObjects(file)]],
+    ['two.json', '[{"a":1}]x', (file) => [...readJsonObjects(file)]],
   ];
   for (const tail of [[0xe9], [0x41, 0xc3], [0xf0, 0x9f, 0x91], [0xe0, 0xa0], [0xed, 0x9f], [0xf4, 0x8f, 0xbf]]) {
     for (const [name, text, read] of kinds) {
@@ -283,6 +290,10 @@ test('a file with another fault too is refused for its bytes, when one block hol
       ['two.xml', '<jazmin><row><a>1</a></row></jazmin><jazmin/>', (file) => [...readXmlRows(file)], 'XML is not UTF-8 text'],
       ['two.csv', 'a,b\n"1', (file) => [...readCsvRecords(file)], 'CSV is not UTF-8 text'],
       ['two.csv', 'a\u00a7b\n"1', (file) => [...readCsvRecords(file, { delimiter: '\u00a7' })], 'CSV is not UTF-8 text'],
+      ['two.json', '[{"a":1},{"a":', (file) => [...readJsonObjects(file)], 'JSON is not UTF-8 text'],
+      ['two.jsonl', '{"a":1}\n{"a":', (file) => [...readJsonObjects(file)], 'JSON is not UTF-8 text'],
+      ['two.json', '[{"a":1}]x', (file) => [...readJsonObjects(file)], 'JSON is not UTF-8 text'],
+      ['two.json', '[{"a":1 "b":2}]', (file) => [...readJsonObjects(file)], 'JSON is not UTF-8 text'],
     ]) {
       const file = fileOf(name, Buffer.concat([Buffer.from(text, 'utf8'), Buffer.from(tail)]));
       assert.throws(() => read(file), (error) => error instanceof JazminValidationError && error.message === words, `${text} then ${Buffer.from(tail).toString('hex')}`);
@@ -291,9 +302,12 @@ test('a file with another fault too is refused for its bytes, when one block hol
   // Without the bytes, each is refused for its other fault.
   assert.throws(() => [...readXmlRows(fileOf('two.xml', '<jazmin><row><a>1</b></row></jazmin>'))], (error) => error instanceof JazminValidationError && !error.message.includes('UTF-8'));
   assert.throws(() => [...readCsvRecords(fileOf('two.csv', 'a,b\n"1'))], (error) => error instanceof JazminValidationError && !error.message.includes('UTF-8'));
+  for (const text of ['[{"a":1},{"a":', '{"a":1}\n{"a":', '[{"a":1}]x', '[{"a":1 "b":2}]']) {
+    assert.throws(() => [...readJsonObjects(fileOf('two.json', text))], (error) => error instanceof JazminValidationError && !error.message.includes('UTF-8'), text);
+  }
 });
 
-test('the command-line tool refuses a CSV or XML file that is not UTF-8, and leaves no file', () => {
+test('the command-line tool refuses a JSON, CSV or XML file that is not UTF-8, and leaves no file', () => {
   const cli = path.join(here, '../bin/jazmin.mjs');
   const convert = (input, output) => spawnSync(process.execPath, [cli, 'convert', input, output], { encoding: 'utf8', env: { ...process.env, JAZMIN_KEY: '', JAZMIN_PASSWORD: '' } });
   for (const [name, data, words] of [
@@ -301,6 +315,10 @@ test('the command-line tool refuses a CSV or XML file that is not UTF-8, and lea
     ['latin1.xml', Buffer.from('<jazmin><row><id>1</id><name>Ren\u00e9e</name></row></jazmin>', 'latin1'), 'XML is not UTF-8 text'],
     ['utf16.csv', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('id,name\r\n1,Ann\r\n', 'utf16le')]), 'CSV is not UTF-8 text'],
     ['utf16.xml', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('<jazmin><row><id>1</id><name>Ann</name></row></jazmin>', 'utf16le')]), 'XML is not UTF-8 text'],
+    ['latin1.json', Buffer.from('[{"id":1,"name":"Ren\u00e9e"}]', 'latin1'), 'JSON is not UTF-8 text'],
+    ['latin1.jsonl', Buffer.from('{"id":1,"name":"Ren\u00e9e"}\n', 'latin1'), 'JSON is not UTF-8 text'],
+    ['utf16.json', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('[{"id":1,"name":"Ann"}]', 'utf16le')]), 'JSON is not UTF-8 text'],
+    ['utf16.jsonl', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('{"id":1,"name":"Ann"}\n', 'utf16le')]), 'JSON is not UTF-8 text'],
   ]) {
     const output = path.join(folder, `${name}.jzm`);
     const result = convert(fileOf(name, data), output);
@@ -309,7 +327,8 @@ test('the command-line tool refuses a CSV or XML file that is not UTF-8, and lea
     assert.equal(fs.existsSync(output), false, `${name}: a file is left`);
   }
   // The same text in UTF-8, with a byte order mark and without: read as the text it is.
-  for (const [name, text] of [['utf8.csv', 'id,name\r\n1,Ren\u00e9e \u{1F44B}\r\n'], ['utf8.xml', '<jazmin><row><id>1</id><name>Ren\u00e9e \u{1F44B}</name></row></jazmin>']]) {
+  for (const [name, text] of [['utf8.csv', 'id,name\r\n1,Ren\u00e9e \u{1F44B}\r\n'], ['utf8.xml', '<jazmin><row><id>1</id><name>Ren\u00e9e \u{1F44B}</name></row></jazmin>'],
+    ['utf8.json', '[{"id":1,"name":"Ren\u00e9e \u{1F44B}"}]'], ['utf8.jsonl', '{"id":1,"name":"Ren\u00e9e \u{1F44B}"}\n']]) {
     for (const mark of [[], [0xef, 0xbb, 0xbf]]) {
       const output = path.join(folder, `${name}.jzm`);
       fs.rmSync(output, { force: true });

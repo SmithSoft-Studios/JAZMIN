@@ -2222,6 +2222,21 @@ importing JSON without a schema: integers become `int` and other numbers
 become `json`; any other mix becomes `json`. A column is nullable if any row
 omits it or holds null.
 
+**The bytes are UTF-8 text, and bytes that are not are an error,** as in
+10.2. JSON text is UTF-8 ([RFC8259], section 8.1). A reader that is given
+the bytes of JSON (a file, say: an array of objects, or an object on each
+line) MUST refuse them when they are not UTF-8 [RFC3629], wherever they
+stand: in a string, in the name of a member, and between two values too.
+It MUST NOT read such bytes as U+FFFD, nor as any other character: a file
+saved in another encoding would be imported as other text than it holds,
+with no error. This is asked of the bytes as they stand, before anything of
+JSON is taken out of them: a quote or an escape between two bytes does not
+make one character of them. A file in UTF-16 or UTF-32 is an error, with
+its byte order mark as without: no encoding is found by a mark. A byte
+order mark of UTF-8 before everything else is passed over. Bytes that have
+another fault as well (an object that is not ended, say) are an error for
+either; which of the two a reader names is not fixed here.
+
 ### 10.2. CSV
 
 Follows [RFC4180]; the first record is the header. An **unquoted empty field
@@ -2383,6 +2398,15 @@ Null cells are omitted. A column whose name is not a valid XML name, or that
 starts with `xml`, is written as `<field name="...">`. Values with characters
 forbidden by XML 1.0 cannot be exported: writers MUST report an error rather
 than corrupt the output.
+
+**The root element and the rows are named `jazmin` and `row`, or as the
+caller asks.** A writer that takes these names from its caller writes each
+as it stands, so it MUST refuse one that is not a name of the kind a reader
+reads (below): a letter of A-Z or a-z or `_`, then letters, digits, `_`,
+`.` and `-`. It MUST refuse it before it writes anything, and MUST NOT
+write it changed or escaped. Text that is no such name would make a
+document that is not XML, or one with other elements than the caller
+asked for. The same holds for the root element of an export shape (10.4).
 
 **Line ends, so that every character of a value comes back.** An XML
 reader gives a carriage return that stands in a document as a line feed, and
