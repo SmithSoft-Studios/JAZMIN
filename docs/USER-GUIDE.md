@@ -305,44 +305,49 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
   a write or an export over a file, `update`, `compact` and the calls that change keys. Python, C and Java
   do it on Linux and macOS, in the way JavaScript does there; on Windows they keep the read-only flag only, and
   the file takes the access list of its folder (TASKS H-108). JavaScript and .NET do it in different ways, since
-  Node has no call for an access list and .NET has. JavaScript:
+  Node has no call for an access list and .NET has. Both give all of it to the open file that was written, and
+  take it from the open file that was read, never by a name: a call is refused, and the file is as it was, where
+  another file was put under the name of its file beside meanwhile. JavaScript:
   - **Linux and macOS:** the new file is given the owner and group of the file that was there, then its
     permissions. Root can give any; another user can give a group they are in. Where the owner cannot be given
     (a file of someone else, changed by a member of its group), the new version is written into the file that is
     there, which stays the same file.
-  - **Linux, extended access lists** (the entries of `setfacl`): Node has no call that reads or gives one, so
-    at each replace the library asks the system's `getfacl` (in `/usr/bin` or `/bin`, never one found by
-    `PATH`) whether the file and the new file beside it have the same list. They nearly always have, and the
-    file is replaced in one step. Where they differ (the file has entries of its own, or its folder gives new
-    files entries that the file has not), the new version is written into the file. Without `getfacl` the
-    system's `ls` tells only whether a file has an extended list: where either has one, the new version is
-    written into the file. Where neither tool tells (the `ls` of Alpine does not, and an image with no tools
-    has none), the file is replaced in one step as before, and an extended list is **not** kept: install the
-    `acl` package where files have such lists. On macOS extended lists are not looked at yet.
+  - **Linux, extended access lists** (the entries of `setfacl`): Node has no call that reads or gives one, so at each
+    replace the library asks the system's `getfacl` (in `/usr/bin` or `/bin`, never one found by `PATH`) whether the
+    file and the new file beside it have the same list. The tool is handed the two open files, so it tells of these
+    very files, also in a process that gave up root after it started. They nearly always have the same list, and the
+    file is replaced in one step. Where they differ (the file has entries of its own, or its folder gives new files
+    entries that the file has not), the new version is written into the file. Without `getfacl` the system's `ls` tells
+    only whether a file has an extended list: where either has one, the new version is written into the file. Where
+    neither tool tells (the `ls` of Alpine does not, and an image with no tools or no `/proc` has none), the file is
+    replaced in one step as before, and an extended list is **not** kept: install the `acl` package where files have
+    such lists. On macOS extended lists are not looked at yet.
   - **Windows:** Node has no call that keeps an access list, so at each replace the library asks the system's
     `icacls` whether the file's list is the one a new file gets in that folder. It asks when the file beside is
     made, before a byte is written to it. The lists nearly always are the same, and the file is replaced in one
     step, as before. A file with a list of its own has its file beside closed to all but its owner while it is
     written, and the new version is then written into the file. Where `icacls` cannot be run, the new version
-    is written into the file too, and the file beside has the list of its folder while it is written. The file's owner is not kept on Windows yet where the file is
-    replaced in one step: it becomes the account that made the change (the access list says who may read and
-    write, and that is kept).
+    is written into the file too, and the file beside has the list of its folder while it is written. The
+    file's owner is not kept on Windows yet where the file is replaced in one step: it becomes the account that
+    made the change (the access list says who may read and write, and that is kept).
   - **What it costs:** one program is started for each replace: 20 to 25 ms on Windows (two for a file with a
     list of its own) and 1 to 2 ms on Linux (more in a process that holds much memory), as measured for the
     change log. `append` (section 17) replaces
     no file and starts none.
   - **.NET** asks the system itself and starts no program, so it costs next to nothing (the change log has the
-    figures), and a file with a list of its own is replaced in one step too.
+    figures), and a file with a list of its own is replaced in one step too. It reads what protects the file
+    when the new version is whole, through the file it opened to read, so a change made meanwhile is kept.
     - **Linux:** the new file is given the owner and group of the file that was there, its extended access list
       (or the list its folder gave it is taken off), then its permissions, and takes the place in one step.
       Where the owner cannot be given (a file of someone else, changed by a member of its group), the new
       version is written into the file that is there.
     - **Windows:** the file beside is given the file's access list when it is made, and again when it takes
-      the place. The owner is given too where the account may give it; elsewhere the new file is its maker's.
+      the place, through the open file, which no other program can open, move or remove meanwhile. The owner
+      is given too where the account may give it; elsewhere the new file is its maker's.
       Where the list cannot be given whole (a file that was moved keeps entries of the folder it came from; an
       account may write a file and not change its list), the file beside is closed to all but the account that
       writes it, and the new version is written into the file.
-    - **macOS:** the permissions only; the owner and group are not kept there yet.
+    - **macOS:** the permissions only, through the open file; the owner and group are not kept there yet.
   - **Written into the file** is not one step. A reader that has the file open is given an error and not rows
     of a mix; a program that is stopped during it leaves a file that is not whole, with the whole new version
     beside it. If it fails part way, the error names that file (`customers.jzm.<12 hex digits>.new`): put it in

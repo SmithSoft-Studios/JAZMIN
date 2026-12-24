@@ -13,12 +13,26 @@ numbers: their releases are under "Python package" and "Java library" headings.
   one's permissions and nothing more. The file then
   belonged to whoever made the change, with that user's group; on Windows it had the access list of its folder in
   place of a list of its own, and on Linux it lost an extended access list. So a file's owner could lose a file
-  that root or a member of its group changed, and people the file did not let in could be let in. A new file and an export written over a file did
-  the same since #544 and #545, which are in no release; up to 1.8.10 they wrote into the file that was there.
-  The .NET library did the same in `Update`, `Compact`, `RotateKey` and a writer over a file (run on Linux
-  as root, as a member of the file's group and with an extended list, and on Windows), and so did the Rust core,
-  which Python, C and Java use (run through Python on Linux as root).
+  that root or a member of its group changed, and people the file did not let in could be let in. A new file and
+  an export written over a file did the same since #544 and #545, which are in no release; up to 1.8.10 they wrote
+  into the file that was there. The .NET library did the same in `Update`, `Compact`, `RotateKey` and a writer
+  over a file (run on Linux as root, as a member of the file's group and with an extended list, and on Windows),
+  and so did the Rust core, which Python, C and Java use (run through Python on Linux as root).
   Now the file keeps all of these, in every call that puts a new version in a file's place. JavaScript first:
+  - **Given to the open file, never by a name.** The permissions were given to the new file by its name, and what
+    was given was read by the name of the file: a name leads to whatever is under it at that moment. Now the file
+    beside is made once and stays one open file until it is in its place. Its owner, group and permissions are
+    given through that open file, and they are those of the open file the new version was made from (for a write
+    over a file: of the file that was there when the file beside was made). On Linux they are read from that
+    open file when the new version is whole, so a change made to the file meanwhile is kept, and the file is
+    still replaced in one step. The lists compared there are those of the two open files, which are handed to
+    the system's tool themselves: this also holds in a process that gave up root after it started. Where the new
+    version is written into the file, its bytes come from the open file beside, and go only into the file the new
+    version was made from, which Linux opens again through the open file and not by its name. A name that is
+    taken already is never used for the file beside. A call is refused, and the file is as it was, where the
+    file beside is no longer the one under its name when it is to take the place (`... was replaced by another
+    meanwhile`), and where the new version is to be written into the file and another file is at the path by
+    then (`... is not the file its new version was made from`).
   - **Linux and macOS:** the new file is given the owner and group of the file that was there, then its
     permissions, and then takes the place in one step. Root can give any owner; another user can give a group they
     are in. Where the owner cannot be given, the new version's bytes are written into the file that is there,
@@ -36,8 +50,8 @@ numbers: their releases are under "Python package" and "Java library" headings.
     is replaced in one step, as before. A file with a list of its own has its file beside closed to all but its
     owner while it is written (a second run), and the new version is then written into the file; so has any file
     where the lists cannot be read. A file that changed while its new version was written is asked about again.
-  - **While it is written** the new file is its writer's alone (mode 600), in a write, an export and an update;
-    it had the old file's permissions, and in an update those of any new file.
+  - **While it is written** the new file is its writer's alone (mode 600), in a write, an export, an update and a
+    key rotation; it had the old file's permissions, and in an update and a key rotation those of any new file.
   - **Written into the file** is not one step, so it is done only where a new file cannot be given what protects
     the old one. If it fails part way the error says so and names the whole new version, which is kept beside the
     file (`<file>.<12 hex digits>.new`).
@@ -46,19 +60,26 @@ numbers: their releases are under "Python package" and "Java library" headings.
     Windows: 1.0 ms at the median, 22 ms at most), so a list changed straight after a replace would have looked
     as it was. Measured for each call, median of 9 runs of 50 calls (lowest to highest), `main` and this change
     by turns.
-    - Windows, the calls 20 ms apart: `update` of a small file 6.77 → 31.28 ms (6.47 to 7.18, 30.70 to 32.12),
-      a write over it 6.00 → 27.09 ms (5.82 to 6.14, 26.43 to 28.81), `compact` 6.89 → 31.49 ms (6.17 to 7.72,
-      30.68 to 32.30). A file with a list of its own: `update` 7.00 → 53.37 ms (6.35 to 8.33, 52.50 to 55.17),
-      a write 6.16 → 50.45 ms. One straight after another: `update` 7.99 → 29.43 ms, a write 2.95 → 32.03 ms,
-      `compact` 7.86 → 29.66 ms, `update` of a 1.6 MB file 125.71 → 145.64 ms (122.38 to 130.88, 141.85 to
-      154.75), and with a list of its own `update` 7.42 → 47.87 ms and a write 2.90 → 43.00 ms. Most memory 59 →
-      60, 58 → 59, 60 → 60 and 225 → 226 MB.
-    - Linux (Docker, as root, `getfacl` installed): `update` 9.97 → 11.51 ms (8.87 to 12.01, 10.93 to 12.25),
-      a write 9.65 → 11.04 ms (7.58 to 9.82, 10.45 to 11.13), `compact` 9.84 → 11.25 ms, the 1.6 MB `update`
-      131.28 → 137.80 ms (128.45 to 141.82, 136.04 to 140.82), a file of another owner, given back at each call,
-      9.96 → 11.32 ms; most memory 79 → 79 and 248 → 249 MB. With `ls` in place of `getfacl`: 10.02 → 11.57
-      ms, 9.74 → 11.25 ms, 10.08 → 11.54 ms, 130.58 → 138.23 ms and 9.75 → 11.43 ms. The start of a program
-      takes longer in a process that holds more memory.
+    - Windows, the calls 20 ms apart: `update` of a small file 6.58 → 31.31 ms (6.42 to 8.02, 30.70 to 32.70),
+      a write over it 6.04 → 27.69 ms (5.68 to 6.41, 26.51 to 28.49), `compact` 6.59 → 31.36 ms (6.43 to 7.01,
+      30.65 to 31.89). A file with a list of its own: `update` 6.66 → 46.99 ms (6.35 to 7.09, 46.03 to 48.79),
+      a write 5.94 → 44.28 ms. One straight after another: `update` 7.96 → 28.09 ms, a write 2.94 → 31.20 ms,
+      `compact` 8.00 → 29.59 ms, `update` of a 1.6 MB file 127.06 → 146.34 ms (121.62 to 131.24, 142.42 to
+      151.65), and with a list of its own `update` 7.59 → 46.43 ms and a write 2.99 → 38.76 ms. Most memory 56 →
+      57, 54 → 55, 56 → 57 and 224 → 224 MB.
+    - Linux (Docker, as root, `getfacl` installed): `update` 9.98 → 11.46 ms (7.98 to 10.70, 10.60 to
+      11.95), a write 9.56 → 10.50 ms (9.07 to 10.20, 8.10 to 11.43), `compact` 10.53 → 11.31 ms, the 1.6 MB
+      `update` 132.27 → 137.82 ms (129.94 to 141.16, 135.62 to 141.02), a file of another owner, given back at
+      each call, 9.83 → 11.33 ms; most memory 79 → 79 and 248 → 250 MB. With `ls` in place of `getfacl`: 9.94
+      → 11.36 ms, 9.36 → 10.83 ms, 9.79 → 11.31 ms, 133.46 → 138.06 ms and 9.95 → 11.66 ms. The start of a
+      program takes longer in a process that holds more memory.
+    - With the repository's own comparison (`bench/compare-previous.mjs`, Windows, 500,000 rows): an `update`
+      is 596.3 ms with 1.8.10 (582.9 to 610.5), 599.6 ms with `main` (585.6 to 632.7) and 631.2 ms with this
+      change (616.7 to 688.4), by turns, 9 rounds, with 217, 219 and 219 MB at the most. The whole tool against
+      1.8.10 (5 rounds): none of its seven workloads more than 10% slower, `update` 602.7 → 618.8 ms, `write`
+      595.3 → 583.1 ms. A processor profile of one such update (`node --cpu-prof`) has 21.0 ms in the reading
+      of the lists when the file beside is made, 16.2 ms of it the start of `icacls`, and 3.3 ms in the
+      replace.
   - **Before you upgrade:**
     - Each replace of a file starts a program of the system: `icacls.exe` of the system folder on Windows (20 to
       25 ms a call here, and twice that for a file with a list of its own), `getfacl` or `ls` on Linux (about
@@ -72,13 +93,30 @@ numbers: their releases are under "Python package" and "Java library" headings.
       `append` where readers hold such a file open.
     - A file changed by root, or by a member of its group, stays its owner's. Code that counted on the file
       becoming the writer's must give it away itself.
+    - A call is refused where another file was put under the name of its file beside while it was written, or,
+      where the new version is written into the file, where another file is at the path by then. The file is as
+      it was, and what is under the name of the file beside is left there.
   - **Not kept yet:** an extended access list on a Linux system with no tool that tells (the `ls` of Alpine does
-    not, and an image with no tools has none: install the `acl` package where files have such lists), and on
-    macOS; on Windows the file's owner, where the file is replaced in one step (its access list is kept, and the
+    not, and an image with no tools or no `/proc` has none: install the `acl` package where files have such
+    lists), and on macOS; on Windows the file's owner, where the file is replaced in one step (its access list is
+    kept, and the
     system's tool does not give the owner); extended attributes, and on Windows a file's other streams (TASKS
-    H-108).
+    H-108). On Windows the access lists are read by the names of the two files, since Node has no call for the
+    list of an open file.
   - **.NET** keeps them with calls of the system, and starts no program. So it gives the new file the list
     itself, and a file with a list of its own is replaced in one step too:
+    - **Given to the open file, never by a name,** as in JavaScript, and on Windows too. The file beside is made
+      once, as a file that must not exist yet, and is one open file until it is in its place. What it is given is
+      read through the open file the new version was made from, when the new version is whole, so a change made
+      to the file while it was written is kept. It is given through the open file beside: the owner, group, list
+      and permissions on Linux, the list and owner on Windows, where the file beside is opened with the right to
+      change them and with nothing shared, so no other program opens, moves or removes it. Written into the
+      file, the bytes come from the open file beside and go only into the file the new version was made from:
+      Linux opens it again through the open file, and Windows opens it by its name and looks which file it is
+      before a byte is written. A call is refused, and the file is as it was, in the two cases named for
+      JavaScript above, and where the system does not tell which file is at the path (`... does not tell which
+      file is at the path now`). A writer over a file, `Update`, `Compact`, `RotateKey` and the serializer's
+      write to a path all go this one way.
     - **Linux:** the new file is given the owner and group of the file that was there, then its extended access
       list as the system keeps it (or the list its folder gave it is taken off, where the file has none), then
       its permissions. The list is read back, and the file then takes the place in one step. Where the owner
@@ -93,29 +131,44 @@ numbers: their releases are under "Python package" and "Java library" headings.
       only a folder gives, and for an account that may write the file and not change its list.
     - **macOS:** the permissions, as before. The owner and group are not kept there yet (TASKS H-108).
     - **While it is written** the file beside is its writer's alone on Linux and macOS (mode 600), in a writer
-      over a file and in `Update` and `Compact`; it had the old file's permissions, and in `Update` those of
-      any new file. On Windows it has the file's list, and no other program can open it while it is written.
+      over a file and in `Update`, `Compact` and `RotateKey`; it had the old file's permissions, and in
+      `Update` and `RotateKey` those of any new file. On Windows it has the file's list, and no other program
+      can open it while it is written.
     - **Written into the file** is as in JavaScript: not one step, done only where a new file cannot be given
       what protects the old one, and where it fails part way the error names the whole new version, kept beside
       the file (`<file>.<12 hex digits>.new`). On Windows a file that another program holds open against
       writing is not written into: the error says to close that program or to use `Append`.
     - **What it costs in .NET:** nothing that stands out of the spread between runs. Median of 9 runs of 50
       calls (lowest to highest), `main` and this change by turns, after 3 calls that are not timed.
-      - Windows: `Update` of a small file 8.84 → 9.17 ms (7.70 to 10.97, 7.30 to 11.60), a writer over it 4.63
-        → 4.83 ms (4.14 to 5.63, 4.27 to 5.35), `Compact` 8.96 → 9.08 ms (8.46 to 9.66, 7.86 to 9.61),
-        `Update` of a 1.5 MB file 24.55 → 25.50 ms (21.92 to 27.05, 23.02 to 26.41). A file with a list of its
-        own: `Update` 8.92 → 9.25 ms (7.32 to 10.76, 7.91 to 9.79), a writer 4.69 → 4.79 ms (4.10 to 5.02,
-        4.38 to 5.22). Most memory 52 → 53, 42 → 43, 52 → 53, 105 → 104, 53 → 53 and 43 → 43 MB.
-      - Linux (Docker, as root): `Update` 9.01 → 9.19 ms (7.75 to 9.86, 7.50 to 9.75), a writer 9.30 → 9.29
-        ms (8.67 to 9.68, 9.05 to 10.10), `Compact` 9.59 → 9.99 ms (8.82 to 10.09, 9.56 to 12.33), the 1.5 MB
-        `Update` 23.22 → 22.91 ms (19.96 to 24.90, 20.59 to 25.31), a file of another owner, given back at
-        each call, 9.97 → 9.85 ms (9.19 to 10.10, 9.28 to 10.26), and that file with an extended list too 9.94
-        → 9.99 ms (9.21 to 10.36, 8.40 to 10.21). Most memory 66 → 66, 60 → 60, 66 → 66, 118 → 119, 66 → 66 and
-        72 → 72 MB.
+      - Windows: `Update` of a small file 9.32 → 9.57 ms (8.90 to 12.51, 9.00 to 11.72), a writer over it 4.63
+        → 4.76 ms (4.38 to 5.18, 4.44 to 5.14), `Compact` 9.05 → 9.13 ms (8.67 to 9.66, 8.14 to 10.04),
+        `Update` of a 1.5 MB file 26.11 → 26.81 ms (24.73 to 28.56, 23.85 to 28.58). A file with a list of its
+        own: `Update` 9.45 → 9.36 ms (8.51 to 9.98, 8.81 to 11.44), a writer 4.84 → 4.76 ms (4.26 to 4.97,
+        4.25 to 5.13). Most memory 52 → 54, 42 → 43, 52 → 53, 107 → 107, 53 → 53 and 43 → 43 MB.
+      - Linux (Docker, as root): `Update` 9.15 → 8.71 ms (6.79 to 10.62, 7.23 to 9.68), a writer 9.41 → 9.37
+        ms (9.01 to 11.23, 8.46 to 9.48), `Compact` 9.90 → 9.74 ms (9.01 to 10.59, 9.42 to 10.00), the 1.5 MB
+        `Update` 22.89 → 23.07 ms (19.98 to 25.30, 20.23 to 24.11), a file of another owner, given back at
+        each call, 9.87 → 9.70 ms (9.31 to 10.08, 9.52 to 10.42), and that file with an extended list too
+        10.06 → 10.04 ms (8.28 to 10.61, 9.61 to 10.22). Most memory 66 → 66, 60 → 60, 66 → 66, 119 → 119, 66 →
+        66 and 72 → 72 MB.
+      - With the repository's own tools (Windows): `bench/compare-previous` against 1.8.10, 500,000 rows, 5
+        rounds: `update` 720.6 → 697.4 ms, `write` 619.5 → 627.4 ms, open and count 35.5 → 35.0 ms, text
+        search 79.2 → 81.7 ms, a scan 84.6 → 81.3 ms, every row 99.2 → 94.5 ms; most memory 133 → 132, 114 →
+        114, 30 → 31, 44 → 44, 51 → 55 and 72 → 69 MB; none more than 10% slower. A processor trace of 300
+        updates of a file of 200,000 rows (`dotnet-trace`, the profiling driver's new `update` mode) has
+        1.3% of an update in the making of the file beside and the step that puts it in the place, and 6.8% in
+        the flush to storage.
+      - One cost was found with the trace and taken out before this was measured: the file that is held open
+        to the end was opened for its bytes, and Windows looks through a file that is opened so. A writer over a
+        file took 8.65 ms for `main`'s 4.64 ms. It is now opened to be asked about only, and not for its bytes.
     - **Before you upgrade (.NET):** a file changed by root, or by a member of its group, stays its owner's. On
       Linux a file that this user may not write to, and whose owner cannot be given, is no longer replaced: the
-      system's error says so (it was replaced, and became the writer's). `RotateKey` keeps the owner, group
-      and list at the end like the others; its file beside is made as before while it is written (TASKS H-108).
+      system's error says so (it was replaced, and became the writer's). A call is refused where another file
+      was put under the name of its file beside while it was written (Linux), or, where the new version is
+      written into the file, where another file is at the path by then: the file is as it was. A name that is
+      taken already is never used for the file beside: `Update`, `Compact` and `RotateKey` give the
+      system's error then, and a writer writes the file in its place. On macOS the permissions are given
+      through the open file, and the name of the file beside is not looked at again (TASKS H-108).
   - **Python, C and Java** (the Rust core), **on Linux and macOS**, do as JavaScript does there. The new file is
     given the owner and group of the file that was there, then its permissions, and takes the place in one step;
     where the owner cannot be given, the new version is written into the file. On Linux the system's `getfacl`

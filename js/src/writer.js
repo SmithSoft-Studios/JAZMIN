@@ -57,7 +57,7 @@ class Output {
   #staged = 0;
   #stageAt = 0;
 
-  constructor(path, appendAt) {
+  constructor(path, appendAt, made) {
     this.path = path;
     this.appendAt = appendAt;
     this.parts = [];
@@ -67,6 +67,9 @@ class Output {
     if (path && appendAt !== undefined) {
       this.fd = openFileSync(path, 'r+'); // an append: on Windows the path may be missing for an instant (open-retry.js)
       fs.ftruncateSync(this.fd, appendAt);
+    } else if (path && made !== undefined) {
+      this.file = { fd: made, done() {}, giveUp() {} }; // its caller's: made, closed and put in its place there
+      this.fd = made;
     } else if (path) {
       this.file = new NewFile(path); // beside a file that is there, which stays until this one is whole (spec 11)
       this.fd = this.file.fd;
@@ -162,6 +165,12 @@ class Output {
 
 /** Internal option: continue an existing file instead of creating one (used by append()). */
 export const CONTINUE = Symbol('jazmin.continue');
+
+/**
+ * Internal option: the file at the path, open already (a descriptor). It is written to as it is and never opened by
+ * its name; its caller made it, closes it and puts it in its place (update()).
+ */
+export const MADE_FILE = Symbol('jazmin.madeFile');
 
 /** Internal: finish() whose two flushes to disk don't block the event loop (the group writer, openWriter). */
 export const FINISH_ASYNC = Symbol('jazmin.finishAsync');
@@ -652,7 +661,7 @@ export class JazminWriter {
     this.#passwordBased = Boolean(password);
     this.#deltas = [...(cont?.header.deltas ?? [])];
     this.#beginTable(this.#tableDefs[0], cont ? cont.tableIndex : 0);
-    this.#out = cont ? new Output(target, cont.validEnd) : new Output(target);
+    this.#out = cont ? new Output(target, cont.validEnd) : new Output(target, undefined, options[MADE_FILE]);
     try {
       if (cont) {
         const flags = Buffer.alloc(2);

@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-
 namespace Jazmin;
 
 /// <summary>
@@ -11,12 +9,11 @@ namespace Jazmin;
 /// </summary>
 internal sealed class NewFile
 {
-
     private readonly string _path; // as it was given: what is written when the file is written in its place
-    private readonly string? _place; // written beside: where the new file is to be (for a symbolic link, the file it names)
-    private string? _beside; // the file that is written, while it is not in its place
+    private Beside? _beside; // the file that is written, while it is not in its place
+    private readonly bool _besideMade; // the new file was written beside a file that was there
 
-    /// <summary>The open file, to write to. Its owner closes it, and then calls <see cref="Done"/> or <see cref="GiveUp"/>.</summary>
+    /// <summary>The open file, to write to. It is closed by <see cref="Done"/> or <see cref="GiveUp"/>, not by its writer.</summary>
     public FileStream Stream { get; }
 
     public NewFile(string path)
@@ -25,20 +22,16 @@ internal sealed class NewFile
         if (FileThere(path) is { } place)
         {
             // As before, a file that may not be written to is not written over: the system refuses it here. A reader
-            // that has it open is no obstacle: it keeps the file it opened.
-            new FileStream(place, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, 1).Dispose();
-            var beside = $"{place}.{Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant()}.tmp";
+            // that has it open is no obstacle: it keeps the file it opened. What protects the file is read through
+            // this open file, and given to the new one when it takes the place.
+            using var there = new FileStream(place, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, 1);
             try
             {
-                var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, BufferSize = 1 << 16 };
-                // For its maker alone while it is written: it is given the owner, group, list and permissions of the
-                // file that was there when it takes the place (ReplaceFile). On Windows it has that file's list from
-                // the start, and no other program opens it while it is written.
-                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-                Stream = new FileStream(beside, options);
-                if (OperatingSystem.IsWindows()) WindowsFiles.ProtectBeside(place, beside);
-                _place = place;
-                _beside = beside;
+                // For its maker alone while it is written. On Windows it has the file's list from the start, and no
+                // other program opens it while it is written.
+                _beside = Beside.Make(place, there);
+                _besideMade = true;
+                Stream = _beside.Stream;
                 return;
             }
             catch (Exception e) when (e is UnauthorizedAccessException or IOException)
@@ -65,46 +58,47 @@ internal sealed class NewFile
         }
     }
 
-    /// <summary>The file is whole and its stream closed: one written beside the file that was there takes its place.</summary>
+    /// <summary>The file is whole, and is closed here: one written beside the file that was there takes its place.</summary>
     public void Done()
     {
-        if (_beside is null) return;
-        var beside = _beside;
+        if (!_besideMade)
+        {
+            Stream.Dispose();
+            return;
+        }
+        if (_beside is not { } beside) return;
         _beside = null;
         try
         {
-            JazminFile.ReplaceFile(beside, _place!);
+            beside.Replace();
         }
         catch
         {
             // It could not take the place: the file that was there stays, and the new one is not left beside it.
-            try
-            {
-                File.Delete(beside);
-            }
-            catch (Exception e) when (e is UnauthorizedAccessException or IOException)
-            {
-                // Left where it is.
-            }
+            beside.GiveUp();
             throw;
         }
     }
 
     /// <summary>
-    /// The file is given up and its stream closed: what was written beside the file that was there is removed, and
+    /// The file is given up, and is closed here: what was written beside the file that was there is removed, and
     /// that file stays as it was. One written at the path itself stays, as before: readers refuse it as incomplete.
     /// </summary>
     public void GiveUp()
     {
-        if (_beside is null) return;
-        File.Delete(_beside);
+        if (!_besideMade)
+        {
+            Stream.Dispose();
+            return;
+        }
+        _beside?.GiveUp();
         _beside = null;
     }
 
     /// <summary><see cref="GiveUp"/>, and what was written at the path itself is removed too.</summary>
     public void Remove()
     {
-        if (_place is null) File.Delete(_path);
-        else GiveUp();
+        GiveUp();
+        if (!_besideMade) File.Delete(_path);
     }
 }

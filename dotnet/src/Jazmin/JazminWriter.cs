@@ -698,6 +698,14 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
     public static JazminWriter Create(string path, JazminWriteOptions options) =>
         new(null, null, options ?? throw new ArgumentNullException(nameof(options)), false, null, path ?? throw new ArgumentNullException(nameof(path)));
 
+    /// <summary>
+    /// A writer for a file that is open already (the file beside of an update): it is written to as it is and never
+    /// opened by its name. Its caller made it, closes it and puts it in its place. <paramref name="columns"/> is null
+    /// for several tables (<see cref="JazminWriteOptions.Tables"/>).
+    /// </summary>
+    internal static JazminWriter CreateIn(FileStream made, IEnumerable<JazminColumn>? columns, JazminWriteOptions options) =>
+        new(made, columns, options, true, null);
+
     /// <summary>Columns of the table rows go to.</summary>
     public IReadOnlyList<JazminColumn> Columns => _columns;
 
@@ -1368,8 +1376,10 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
         SyncToDisk();
 
         _finished = true;
-        if (!_leaveOpen) _output.Dispose();
-        _newFile?.Done(); // in its place now, when it was written beside a file that was there (spec 11)
+        // A new file closes itself: one written beside a file that was there is given what protects that file while
+        // it is still open, and is then in its place (spec 11).
+        if (_newFile is not null) _newFile.Done();
+        else if (!_leaveOpen) _output.Dispose();
     }
 
     /// <summary>Column groups for the header: definitions inline, or (restricted groups) in their own locked section (spec 7.6.5).</summary>
@@ -1720,8 +1730,8 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
             WriteFlags(_continue.Flags);
             _output.Flush();
         }
-        if (!_leaveOpen) _output.Dispose();
-        _newFile?.GiveUp(); // a file that was at the path stays as it was
+        if (_newFile is not null) _newFile.GiveUp(); // a file that was at the path stays as it was
+        else if (!_leaveOpen) _output.Dispose();
     }
 
     /// <summary>
@@ -1790,8 +1800,8 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
             return;
         }
         _finished = true;
-        if (!_leaveOpen) await _output.DisposeAsync().ConfigureAwait(false);
-        _newFile?.GiveUp();
+        if (_newFile is not null) _newFile.GiveUp();
+        else if (!_leaveOpen) await _output.DisposeAsync().ConfigureAwait(false);
     }
 
     /// <summary>Finishes the file unless a row failed validation, in which case the output is left incomplete.</summary>
@@ -1803,8 +1813,8 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
             return;
         }
         _finished = true;
-        if (!_leaveOpen) _output.Dispose();
-        _newFile?.GiveUp(); // a writer that failed: what it wrote beside a file that was there is removed
+        if (_newFile is not null) _newFile.GiveUp(); // a writer that failed: what it wrote beside a file that was there is removed
+        else if (!_leaveOpen) _output.Dispose();
     }
 }
 

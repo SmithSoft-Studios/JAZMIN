@@ -19,6 +19,44 @@ internal static class WindowsFiles
     private const uint Delete = 0x00010000, Synchronize = 0x00100000, ShareAll = 0x7, OpenExisting = 3;
     private const int FileRenameInfoEx = 22;
     private const uint ReplaceIfExists = 0x1, PosixSemantics = 0x2;
+    private const uint ReadControl = 0x20000, ReadAttributes = 0x80;
+
+    /// <summary>Which file an open file is (its volume's number and its number there), or null where the system does not tell.</summary>
+    public static FileId? Id(SafeFileHandle file)
+    {
+        // BY_HANDLE_FILE_INFORMATION is 13 numbers of 32 bits: the volume's serial number is the 8th, and the file's
+        // number the last two.
+        var told = new uint[13];
+        return GetFileInformationByHandle(file, told) ? new FileId(told[7], ((ulong)told[11] << 32) | told[12]) : null;
+    }
+
+    /// <summary>The access list and the owner of an open file, read through it, or null where they cannot be read.</summary>
+    public static FileSecurity? Security(FileStream file)
+    {
+        try
+        {
+            return file.GetAccessControl();
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException or InvalidOperationException or ArgumentException or NotSupportedException)
+        {
+            return null; // not this account's to read, or a volume that keeps no lists
+        }
+    }
+
+    /// <summary>
+    /// The same file opened once more, through the open file and not by a name, sharing all: it is held when its
+    /// reader is closed, and stops no other program. It is opened to be asked about (its list, its owner, which
+    /// file it is) and not to read its bytes: the system looks through a file that is opened for its bytes, which
+    /// took 4 ms a call when measured. Null where the system or the volume has no such call, or this account may
+    /// not read the file's list.
+    /// </summary>
+    public static FileStream? OpenAgain(SafeFileHandle file)
+    {
+        var again = ReOpenFile(file, ReadControl | ReadAttributes, ShareAll, 0);
+        if (!again.IsInvalid) return new FileStream(again, FileAccess.Read, 1);
+        again.Dispose();
+        return null;
+    }
 
     /// <summary>
     /// Replaces <paramref name="destination"/> with <paramref name="source"/> in one step with POSIX semantics (Windows
@@ -87,26 +125,37 @@ internal static class WindowsFiles
     }
 
     /// <summary>
-    /// Gives the new file the access list of the file that is there, where the two differ, so that the file keeps its
-    /// list when the new one takes its place (spec 11, TASKS H-108). A new file has the list its folder gives, which
-    /// is the list of nearly every file: then nothing is given. False where the list cannot be read, or is not the
-    /// same after it was given: the caller then writes the new version into the file that is there, which keeps it.
+    /// The file beside, made as a file that must not exist yet, with nothing shared (no other program opens, moves
+    /// or removes it while it is open), and opened with the right to read and change its own list and owner: so
+    /// they are given through this open file, and never by its name.
     /// </summary>
-    public static bool TryGiveAccessList(string path, string temp)
+    public static FileStream MakeBeside(string temp) =>
+        new FileInfo(temp).Create(FileMode.CreateNew,
+            FileSystemRights.Read | FileSystemRights.Write | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership,
+            FileShare.None, 1 << 16, FileOptions.None, null);
+
+    /// <summary>
+    /// Gives the open new file the access list that the file had (<paramref name="was"/>, read through the open
+    /// file), where the two differ, so that the file keeps its list when the new one takes its place (spec 11, TASKS
+    /// H-108). A new file has the list its folder gives, which is the list of nearly every file: then nothing is
+    /// given. False where the list could not be read, or is not the same after it was given: the caller then writes
+    /// the new version into the file that is there, which keeps it.
+    /// </summary>
+    public static bool TryGiveAccessList(FileSecurity? was, FileStream temp)
     {
         try
         {
+            if (was is null) return false;
             if (JazminFile.CannotGive.Value) throw new UnauthorizedAccessException(); // for tests: as where the system refuses
-            var was = new FileInfo(path).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
-            var made = new FileInfo(temp).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            var made = temp.GetAccessControl();
             var list = was.GetSecurityDescriptorSddlForm(AccessControlSections.Access);
             if (made.GetSecurityDescriptorSddlForm(AccessControlSections.Access) != list)
             {
                 var given = new FileSecurity();
                 given.SetSecurityDescriptorSddlForm(list, AccessControlSections.Access);
-                new FileInfo(temp).SetAccessControl(given);
+                temp.SetAccessControl(given);
                 // Read back: the entries a file has from its folder are the folder's to give, and are not copied.
-                var now = new FileInfo(temp).GetAccessControl(AccessControlSections.Access).GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+                var now = temp.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access);
                 if (now != list) return false;
             }
             GiveOwner(was, made, temp);
@@ -122,15 +171,15 @@ internal static class WindowsFiles
     /// The file beside, which will hold the whole new version, with the list of the file it is for. Where that list
     /// cannot be given, it is closed to all but the account that makes it: never open to more than the file is.
     /// </summary>
-    public static void ProtectBeside(string path, string temp)
+    public static void ProtectBeside(FileSecurity? was, FileStream temp)
     {
-        if (TryGiveAccessList(path, temp)) return;
+        if (TryGiveAccessList(was, temp)) return;
         try
         {
             var alone = new FileSecurity();
             alone.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
             alone.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.FullControl, AccessControlType.Allow));
-            new FileInfo(temp).SetAccessControl(alone);
+            temp.SetAccessControl(alone);
         }
         catch (Exception e) when (e is UnauthorizedAccessException or IOException or InvalidOperationException or ArgumentException or NotSupportedException)
         {
@@ -143,14 +192,14 @@ internal static class WindowsFiles
     /// restore files). Where it may not, the new file stays its maker's: the list, which says who may read and
     /// write, is the file's own.
     /// </summary>
-    private static void GiveOwner(FileSecurity was, FileSecurity made, string temp)
+    private static void GiveOwner(FileSecurity was, FileSecurity made, FileStream temp)
     {
         if (was.GetOwner(typeof(SecurityIdentifier)) is not { } owner || owner.Equals(made.GetOwner(typeof(SecurityIdentifier)))) return;
         try
         {
             var given = new FileSecurity();
             given.SetOwner(owner);
-            new FileInfo(temp).SetAccessControl(given);
+            temp.SetAccessControl(given);
         }
         catch (Exception e) when (e is UnauthorizedAccessException or IOException or InvalidOperationException or ArgumentException or NotSupportedException)
         {
@@ -164,4 +213,11 @@ internal static class WindowsFiles
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int infoClass, IntPtr info, uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle handle, [Out] uint[] information);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeFileHandle ReOpenFile(SafeFileHandle original, uint access, uint share, uint flags);
 }
