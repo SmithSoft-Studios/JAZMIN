@@ -128,7 +128,8 @@ export class Beside {
       if (learnt?.own) return false;
       return (learnt !== undefined && asItWas(this.#path, learnt)) || sameAccessList(this.#path, this.temp);
     }
-    const was = this.#was;
+    // What the file has now, where it is held open (Linux): a change made while its new version was written is kept.
+    const was = this.#old !== null ? fs.fstatSync(this.#old, { bigint: true }) : this.#was;
     if (made.uid !== was.uid || made.gid !== was.gid) {
       try {
         fs.fchownSync(this.fd, Number(was.uid), Number(was.gid));

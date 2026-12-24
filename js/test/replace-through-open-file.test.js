@@ -298,6 +298,32 @@ test('they are those of the file that was opened to read, also where another is 
   }
 });
 
+test('Linux: the permissions and the owner are read when the new version is whole: a change made while it was written is kept, in one step', { skip: !linux }, (t) => {
+  const folder = folderOf(t);
+  for (const [what, target, make, call, check] of calls(folder)) {
+    emptied(folder);
+    make();
+    fs.chmodSync(target, 0o600);
+    const number = fs.statSync(target).ino;
+    const done = once(t, 'written', folder, () => {
+      fs.chmodSync(target, 0o640);
+      if (root) fs.chownSync(target, 1234, 2345);
+    });
+    try {
+      call();
+    } finally {
+      t.mock.restoreAll();
+    }
+    assert.ok(done(), `${what}: the file was changed meanwhile`);
+    const now = fs.lstatSync(target);
+    assert.notEqual(now.ino, number, `${what}: the file is replaced in one step, and not written into`);
+    assert.equal(now.mode & 0o7777, 0o640, what);
+    if (root) assert.deepEqual([now.uid, now.gid], [1234, 2345], what);
+    check();
+    assert.deepEqual(others(folder, 'people.jzm', 'people.csv'), [], what);
+  }
+});
+
 test('the file beside is a new file: a name that is taken already is not written to', (t) => {
   const folder = folderOf(t);
   for (const [what, target, make, call, check] of calls(folder)) {
