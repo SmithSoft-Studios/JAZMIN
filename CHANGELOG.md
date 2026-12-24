@@ -27,6 +27,30 @@ numbers: their releases are under "Python package" and "Java library" headings.
   - **What it costs,** in Docker (Linux, Python 3.13), `main` and the change by turns in 5 processes each: an
     update of a file of three tables, 200 calls a process, takes 5.26 ms (5.10 to 5.57) → 5.21 ms (5.11 to 5.23),
     and the most memory is 16.9 to 17.5 MB → 17.3 to 17.5 MB. No difference that the runs show.
+- **XML out: a root or row name that is not an XML name is refused, by the JavaScript and the browser library**
+  (spec 10.3, TASKS H-110). `toXML` and `exportFile(…, 'xml', …)`, and `toXML` and `exportBlob` of the browser
+  library, take the name of the root element and of each row's (`root`, `row`). They wrote the two as given, with
+  no check: `root: 'a b'` wrote `<a b>`, `root: '1bad'` wrote `<1bad>`, and a name with `<` or `>` in it wrote
+  other elements than were asked for. The text was then not XML, or not the XML the caller meant. Now a name has
+  the letters A-Z and a-z, digits, `_`, `.` and `-`, and begins with a letter or `_`: the names that are read,
+  and the rule the root of an export shape has. Any other is refused as `'a b' is not a valid XML element name`
+  before a row is read or a byte is written: no file is made, and a file that was there stays as it was.
+  - **Before you upgrade.** A program that takes one of the two names from outside (a form, a request, a file)
+    should check it, or upgrade. A name with a prefix (`a:b`) or with a letter outside A-Z (`café`) was written
+    before and is refused now: the library could not read such a file back. What is no text (a number, `true`, a
+    list) is refused too. `null` means the usual name, as when the option is not given: the JavaScript library
+    wrote `<null>` for it, and the browser library the usual name.
+  - **The other libraries.** .NET writes `jazmin` and `row` and takes no other names. Python, C and Java write
+    XML by an export shape only. The root of an export shape was checked already, in every library.
+  - **What it costs,** on Windows with Node 26.14, `main` and the change by turns. An export of two rows, 200,000
+    calls a time, 25 times in 5 processes: 204 ms (198 to 214) → 207 ms (203 to 216), which is 1.02 → 1.04 µs a
+    call. An export of 300,000 rows of seven columns (63.4 MB of text), 27 calls in 9 processes: 420 ms
+    (374 to 545) → 412 ms (365 to 509), and the most memory 843 to 1,042 MB → 699 to 1,046 MB. Neither difference
+    is more than the runs differ among themselves: the names are looked at once for an export, not for each row.
+  - **Deliberate mistakes:** 12 made in the two writers (a name not looked at, looked at after the first piece,
+    what is no text taken, other words, the usual names changed); the tests catch 12. On `main` 3 of the 5 new
+    tests fail (the other two are of what held already).
+  - **Still different (TASKS H-111):** the root of an export shape that is no text. What is written there is XML.
 - **JSON in: a file whose bytes are not UTF-8 is refused, by the JavaScript and the .NET library** (spec 10.1, TASKS
   H-92), as a CSV or XML file is (H-89). `importJSONFile`, `FromJsonFile` and `jazmin convert` refuse it as
   `JSON is not UTF-8 text`, for an array of objects and for JSON Lines, wherever the bytes stand (in a value, in a
