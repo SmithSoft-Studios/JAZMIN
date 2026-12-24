@@ -322,6 +322,15 @@ class ReaderTest {
             String said = assertThrows(JazminValidationException.class, () -> reader.count("nobody", null)).getMessage();
             assertTrue(said != null && said.contains("nobody"), said);
             assertThrows(JazminValidationException.class, () -> reader.query(new Query().select("nobody")));
+            // A select names a column once (spec 9.5): twice is refused, as rows and as CSV, masked columns as one or not.
+            Query twice = new Query().select("id", "name", "id");
+            String words = "Column 'id' is in select more than once";
+            assertEquals(words, assertThrows(JazminValidationException.class, () -> reader.query(twice)).getMessage());
+            assertEquals(words, assertThrows(JazminValidationException.class,
+                    () -> reader.query(new Query().select("id", "name", "id").maskedAsOne())).getMessage());
+            assertEquals(words, assertThrows(JazminValidationException.class, () -> reader.exportCsv(twice)).getMessage());
+            assertEquals(words, assertThrows(JazminValidationException.class,
+                    () -> reader.exportCsv(twice, new CsvOptions().maskedAsStored())).getMessage());
             assertThrows(JazminValidationException.class, () -> reader.count(Filter.json("{\"nobody\": 1}")));
             assertThrows(JazminValidationException.class, () -> reader.exportSaved("nobody"));
             assertThrows(JazminValidationException.class, () -> reader.describeJson("nothing"));

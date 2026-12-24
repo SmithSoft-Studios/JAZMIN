@@ -251,11 +251,23 @@ const valueText = (value) => (value instanceof Date ? value.toISOString() : Stri
  * `columns` is refused, as find() refuses it.
  */
 export function selectedColumns(columns, select) {
-  return select.map((name) => {
+  const chosen = select.map((name) => {
     const column = columns.find((c) => c.name === name);
     if (!column) throw new JazminValidationError(`Unknown column '${name}'`);
     return column;
   });
+  selectedOnce(select);
+  return chosen;
+}
+
+/**
+ * `select` names a column once (spec 9.5). Named twice, a row would hold the column once, and an export would write
+ * it twice: CSV with a header that no library reads again, and JSON with a member twice.
+ */
+export function selectedOnce(select) {
+  if (new Set(select).size === select.length) return;
+  const twice = select.find((name, i) => select.indexOf(name) !== i);
+  throw new JazminValidationError(`Column '${twice}' is in select more than once`);
 }
 
 export function maskedView(reader, select, reveal = true) {

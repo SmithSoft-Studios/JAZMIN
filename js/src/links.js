@@ -121,8 +121,9 @@ export function checkLinks(reader, { limit = 10, links = reader.links } = {}) {
         if (result.duplicateExamples.length < limit) result.duplicateExamples.push(valuesOf(row, link.to.columns));
       };
       const prefix = (sorted, cols) => cols.every((c, i) => sorted?.[i] === c);
-      const fromRows = from.rows({ select: link.from.columns });
-      const toRows = to.rows({ select: link.to.columns });
+      // A side may name a column twice; a select names it once, and a row gives it by name.
+      const fromRows = from.rows({ select: [...new Set(link.from.columns)] });
+      const toRows = to.rows({ select: [...new Set(link.to.columns)] });
       if (prefix(from.sortedBy, link.from.columns) && prefix(to.sortedBy, link.to.columns)) {
         // Both in link order: one pass over each, side by side.
         result.method = 'merge';

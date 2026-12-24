@@ -167,13 +167,10 @@ fn seen(reader: &Reader, select: Option<&[&str]>, reveal: &RevealMasked, query: 
         ..query.clone()
     };
     let stream = arrow_merged(&table, &merged, reveal);
-    // A column asked for twice is in the stream twice, which this reader of Arrow data does not take.
-    let twice = select
-        .as_ref()
-        .is_some_and(|names| names.iter().enumerate().any(|(at, name)| names[..at].contains(name)));
-    if !twice {
-        assert_eq!(arrow_seen(&stream), (columns.clone(), rows.clone()), "as an Arrow stream");
-    }
+    assert_eq!(arrow_seen(&stream), (columns.clone(), rows.clone()), "as an Arrow stream");
+    // The view's select names each column once, as a select does (spec 9.5).
+    let read = view.select();
+    assert!(read.iter().enumerate().all(|(at, name)| !read[..at].contains(name)), "{read:?}");
     (columns, rows)
 }
 
@@ -365,7 +362,7 @@ fn csv_has_each_masked_column_as_one_column() {
 }
 
 /// A masked column defined last stands last; two masked columns may show the values of one column the owner
-/// fills; and a column asked for twice is given twice.
+/// fills, which is read once and given for each; and a column asked for twice is refused (spec 9.5).
 #[test]
 fn a_masked_column_at_the_end_and_a_column_needed_twice() {
     let owner = jazmin::generate_key().unwrap();
@@ -418,9 +415,43 @@ fn a_masked_column_at_the_end_and_a_column_needed_twice() {
             vec![Value::Int(2), text("C1"), text("C1"), text(DOTS)]
         ]
     );
-    let (columns, rows) = seen(&reader, Some(&["pin", "id", "high", "id"]), &RevealMasked::All, &all);
-    assert_eq!(columns, ["pin:string", "id:int", "high:string", "id:int"]);
-    assert_eq!(rows[1], [text(DOTS), Value::Int(2), text("C1"), Value::Int(2)]);
+    let table = reader.table(None).unwrap();
+    assert_eq!(table.masked_view(None, &RevealMasked::All).unwrap().unwrap().select(), ["id", "band"]);
+    let (columns, rows) = seen(&reader, Some(&["high", "pin", "id", "low"]), &RevealMasked::All, &all);
+    assert_eq!(columns, ["high:string", "pin:string", "id:int", "low:string"]);
+    assert_eq!(rows[1], [text("C1"), text(DOTS), Value::Int(2), text("C1")]);
+    // A column asked for twice, masked or not: refused, as rows, as an Arrow stream and as CSV.
+    for (select, name) in [
+        (&["pin", "id", "high", "id"][..], "id"),
+        (&["high", "id", "high"], "high"),
+        (&["low", "low"], "low"),
+    ] {
+        let query = Query {
+            select: Some(names(select)),
+            ..Query::default()
+        };
+        let words = format!("Column '{name}' is in select more than once");
+        let refused = |result: Result<(), Error>| {
+            assert!(
+                matches!(&result, Err(Error::Validation(message)) if *message == words),
+                "{select:?}: {result:?}"
+            )
+        };
+        refused(table.masked_view(query.select.as_deref(), &RevealMasked::All).map(|_| ()));
+        refused(table.masked_view(query.select.as_deref(), &RevealMasked::Nothing).map(|_| ()));
+        refused(table.arrow_cursor_merged(&query, &RevealMasked::All).map(|_| ()));
+        refused(table.arrow_merged(&query, &RevealMasked::All).map(|_| ()));
+        refused(table.csv_cursor(&query, ",", "\n", Some(&RevealMasked::All)).map(|_| ()));
+        let mut out = Vec::new();
+        refused(write_csv(&table, &query, ",", "\n", Some(&RevealMasked::All), &mut out).map(|_| ()));
+        assert!(out.is_empty(), "nothing is written");
+    }
+    // A name that is not a column of the view is said first.
+    let unknown = table.masked_view(Some(&names(&["id", "nope", "id"])), &RevealMasked::All);
+    assert!(
+        matches!(&unknown, Err(Error::Validation(message)) if message == "Unknown column 'nope'"),
+        "{unknown:?}"
+    );
     let mut out = Vec::new();
     write_csv(&reader.table(None).unwrap(), &all, ",", "\n", Some(&RevealMasked::All), &mut out).unwrap();
     assert_eq!(String::from_utf8(out).unwrap(), "id,low,high,pin\n1,B2,B2,••••\n2,C1,C1,••••\n");

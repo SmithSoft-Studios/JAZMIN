@@ -3506,6 +3506,7 @@
       signal?.throwIfAborted();
       const match = filter ? compileFilter(filter, visibleColumns) : null;
       if (select) for (const name of select) if (!visibleColumns.some((c) => c.name === name)) throw new JazminError(`Unknown column '${name}' in select`);
+      if (select) selectedOnce(select);
       const plan = only ? only.plan : planOf(filter, planColumnsList);
       const { runs, rowIds } = only ?? await route(plan);
       if (match) {
@@ -3571,6 +3572,7 @@
     async function* matchesReversed(filter, { offset, limit, select, signal, onProgress }) {
       signal?.throwIfAborted();
       if (select) for (const name of select) if (!visibleColumns.some((c) => c.name === name)) throw new JazminError(`Unknown column '${name}' in select`);
+      if (select) selectedOnce(select);
       const plan = planOf(filter, planColumnsList);
       const { runs, rowIds } = await route(plan);
       let skipped = 0;
@@ -4288,11 +4290,21 @@
 
   // The columns an export or a view gives for `select`: those named, in the order asked; another name is refused.
   function selectedColumns(columns, select) {
-    return select.map((name) => {
+    const chosen = select.map((name) => {
       const column = columns.find((c) => c.name === name);
       if (!column) throw new JazminValidationError(`Unknown column '${name}'`);
       return column;
     });
+    selectedOnce(select);
+    return chosen;
+  }
+
+  // `select` names a column once (spec 9.5), as in the library: named twice, a row would hold the column once and an
+  // export would write it twice.
+  function selectedOnce(select) {
+    if (new Set(select).size === select.length) return;
+    const twice = select.find((name, i) => select.indexOf(name) !== i);
+    throw new JazminValidationError(`Column '${twice}' is in select more than once`);
   }
 
   async function* exportPieces(reader, format, options = {}) {

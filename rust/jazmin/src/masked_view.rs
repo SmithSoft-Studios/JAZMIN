@@ -44,6 +44,8 @@ enum Place {
 pub struct MaskedView {
     columns: Vec<Column>,
     read: Vec<String>,
+    /// For each column read, whether more than one place takes its value.
+    shared: Vec<bool>,
     places: Vec<Place>,
 }
 
@@ -145,15 +147,22 @@ impl MaskedView {
                     let found = all.iter().find(|(column, _)| &column.name == name);
                     chosen.push(found.cloned().ok_or_else(|| Error::Validation(format!("Unknown column '{name}'")))?);
                 }
+                crate::reader::select_once(names)?;
                 chosen
             }
         };
-        // The columns to read, and each place as a place among them. A column that two places need (asked for twice,
-        // or what two masked columns show) is read for each: a row gives each of its values once.
+        // The columns to read, each once (a select names a column once, spec 9.5), and each place as a place among
+        // them. A column that two places need (what two masked columns show) is read once and copied for each.
         let mut read: Vec<usize> = Vec::new();
+        let mut uses: Vec<usize> = Vec::new();
         let mut among = |at: usize| {
-            read.push(at);
-            read.len() - 1
+            let place = read.iter().position(|have| *have == at).unwrap_or_else(|| {
+                read.push(at);
+                uses.push(0);
+                read.len() - 1
+            });
+            uses[place] += 1;
+            place
         };
         let mut columns = Vec::with_capacity(chosen.len());
         let mut places = Vec::with_capacity(chosen.len());
@@ -177,6 +186,7 @@ impl MaskedView {
         Ok(Some(MaskedView {
             columns,
             read: read.into_iter().map(|at| stored[at].name.clone()).collect(),
+            shared: uses.into_iter().map(|places| places > 1).collect(),
             places,
         }))
     }
@@ -201,9 +211,11 @@ impl MaskedView {
 
     /// A row read with [`MaskedView::select`], as a row of the view.
     pub fn row(&self, mut row: Vec<Value>) -> Vec<Value> {
-        let mut take = |at: Option<usize>| {
-            at.and_then(|at| row.get_mut(at))
-                .map_or(Value::Null, |value| std::mem::replace(value, Value::Null))
+        // A value is moved out of the row, or copied when another place takes it too.
+        let mut take = |at: Option<usize>| match at.and_then(|at| row.get_mut(at).map(|value| (at, value))) {
+            Some((at, value)) if self.shared.get(at) == Some(&true) => value.clone(),
+            Some((_, value)) => std::mem::replace(value, Value::Null),
+            None => Value::Null,
         };
         self.places
             .iter()

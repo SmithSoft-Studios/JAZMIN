@@ -96,6 +96,7 @@ group('plain', 'paging', 'Parts of a table: an offset and a limit, the last rows
   add('reverse', ['9.4'], files, { op: 'rows', reverse: true, limit: 3 });
   add('reverse-with-offset', ['9.4'], files, { op: 'rows', reverse: true, offset: 498 });
   add('select', ['9.4'], files, { op: 'rows', select: ['name', 'id'], limit: 3 });
+  add('select-a-column-twice', ['9.5'], files, { op: 'rows', select: ['id', 'name', 'id'], limit: 3 });
   add('get-first', ['6.3'], files, { op: 'get', row: 0 });
   add('get-middle', ['6.3'], files, { op: 'get', row: 250 });
   add('get-last', ['5.1', '6.3'], files, { op: 'get', row: 499 });
@@ -266,6 +267,10 @@ group('query', 'paging', 'A filter with an offset, a limit and the last rows fir
   add('reverse-offset', ['9.4'], files, ids({ name: { icontains: 'smith' } }, { reverse: true, offset: 2, limit: 3 }));
   add('whole-rows', ['9.4'], files, { op: 'find', filter: { id: { in: [1, 250, '9007199254740993'] } } });
   add('select', ['9.4'], files, { op: 'find', filter: { id: 7 }, select: ['balance', 'joined', 'blob', 'extra'] });
+  add('select-a-column-twice', ['9.5'], files, { op: 'find', filter: { id: 7 }, select: ['balance', 'id', 'balance'] });
+  // Refused before any row is looked for: also where no row matches, and the last row is asked for first.
+  add('select-a-column-twice-where-no-row-matches', ['9.5'], files, { op: 'find', filter: { id: -1 }, select: ['id', 'id'], reverse: true });
+  add('select-an-unknown-column-where-no-row-matches', ['9.5'], files, { op: 'find', filter: { id: -1 }, select: ['id', 'nope'], reverse: true });
 });
 
 group('query', 'appended', 'Filters on files that were appended to: deleted rows are never returned, and appended rows are found '
@@ -604,11 +609,14 @@ group('merged', 'masks', 'Each masked column as one column, as viewers show it a
   add('merged-select-in-the-order-asked', ['7.6.8', '9.4'], files, merged({ select: ['score', 'name', 'id'] }), { open: { key: BOB } });
   add('merged-select-in-the-order-asked-unlocked', ['7.6.8', '9.4'], files, merged({ select: ['country', 'score', 'id'] }), { open: { key: BOB, unlock: [scores] } });
   add('merged-select-an-unknown-column', ['7.6.8', '9.4'], files, merged({ select: ['id', 'nope'] }), { open: { key: BOB } });
+  add('merged-select-a-column-twice', ['7.6.8', '9.5'], files, merged({ select: ['id', 'name', 'id'] }), { open: { key: BOB } });
+  add('merged-select-a-masked-column-twice', ['7.6.8', '9.5'], files, merged({ select: ['score', 'id', 'score'] }), { open: { key: BOB, unlock: [scores] } });
   add('merged-select-a-shown-column', ['7.6.8', '9.4'], files, merged({ select: ['id', 'name_shown'] }), { open: { key: BOB } });
   add('merged-select-an-unmasked-column', ['7.6.8', '9.4'], files, merged({ select: ['name_unmasked'] }), { open: { key: BOB } });
   add('merged-select-a-column-the-key-was-not-granted', ['7.6.8', '9.4'], files, merged({ select: ['id', 'score'] }), { open: { key: ERIN } });
   add('a-table-with-no-masked-column-in-the-order-asked', ['7.6.8', '9.4'], both('plain'), { op: 'merged', select: ['name', 'id'], limit: 2 });
   add('a-table-with-no-masked-column-and-an-unknown-column', ['7.6.8', '9.4'], both('plain'), { op: 'merged', select: ['id', 'nope'], limit: 2 });
+  add('a-table-with-no-masked-column-and-a-column-twice', ['7.6.8', '9.5'], both('plain'), { op: 'merged', select: ['id', 'id'], limit: 2 });
   add('a-table-with-no-masked-column', ['7.6.8'], both('plain'), { op: 'merged', select: ['id', 'name'], offset: 3, limit: 2 });
 });
 
