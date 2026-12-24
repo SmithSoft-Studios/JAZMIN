@@ -263,6 +263,178 @@ const listOf = (file) => execFileSync(icacls, [file], { encoding: 'latin1' }).sp
 /** Gives a file a list of its own: one entry, the user who runs this, and nothing from its folder. */
 const alone = (file) => execFileSync(icacls, [file, '/inheritance:r', '/grant:r', `${process.env.USERNAME}:F`], { stdio: 'ignore' });
 
+// Linux: the entries a file was given beyond its owner, its group and its permissions (setfacl). Node has no call
+// that reads or gives them, so the library asks the system's getfacl, or its ls where getfacl is not installed.
+const linux = process.platform === 'linux';
+
+/** The extended access list of a file as the system's tool gives it, or null where this system has no tool or takes none. */
+function extendedList(file) {
+  try {
+    return execFileSync('getfacl', ['-c', '-n', '-E', '--', file], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return null;
+  }
+}
+
+/** A folder whose files can be given extended access lists, or null (the test is then passed over). */
+function folderWithLists(t) {
+  if (!linux) return null;
+  const folder = folderOf(t);
+  const probe = path.join(folder, 'probe');
+  fs.writeFileSync(probe, '');
+  try {
+    execFileSync('setfacl', ['-m', 'u:1234:r', probe], { stdio: 'ignore' });
+  } catch {
+    return null;
+  }
+  const can = extendedList(probe)?.includes('user:1234:r--') === true;
+  fs.rmSync(probe);
+  return can ? folder : null;
+}
+
+/** Runs a body as on a system where some of the tools are not installed. */
+function without(t, tools, body) {
+  const existsSync = fs.existsSync;
+  t.mock.method(fs, 'existsSync', (file) => (tools.includes(path.basename(String(file))) ? false : existsSync(file)));
+  try {
+    return body();
+  } finally {
+    t.mock.restoreAll();
+  }
+}
+
+test('Linux: a file with an extended access list keeps it: the new version is written into the file', { skip: !linux }, (t) => {
+  const folder = folderWithLists(t);
+  if (folder === null) return t.skip('this system has no setfacl and getfacl, or its files take no extended lists');
+  for (const [what, target, make, call, check] of calls(folder)) {
+    for (const name of fs.readdirSync(folder)) fs.rmSync(path.join(folder, name));
+    make();
+    fs.chmodSync(target, 0o600);
+    // One more user may read and write; the file's group may do nothing. Its permissions now read 660.
+    execFileSync('setfacl', ['-m', 'u:1234:rw', '-m', 'g::---', target]);
+    const was = extendedList(target);
+    assert.match(was, /user:1234:rw-\n(.*\n)*group::---/, what);
+    const ino = fs.statSync(target).ino;
+    call();
+    assert.equal(extendedList(target), was, what);
+    assert.equal(fs.statSync(target).ino, ino, `${what}: it is the file that was there`);
+    check();
+    assert.deepEqual(besides(folder, 'people.jzm', 'people.csv'), [], `${what}: nothing is left beside it`);
+  }
+});
+
+test('Linux: a file with no extended list keeps having none in a folder that gives new files one', { skip: !linux }, (t) => {
+  const folder = folderWithLists(t);
+  if (folder === null) return t.skip('this system has no setfacl and getfacl, or its files take no extended lists');
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  fs.chmodSync(file, 0o640);
+  execFileSync('setfacl', ['-d', '-m', 'u:1234:rw', folder]); // from now on a new file in the folder lets one more user in
+  const was = extendedList(file);
+  assert.doesNotMatch(was, /user:1234/);
+  update(file, { insert: [{ id: 3, name: 'Cy' }] });
+  assert.equal(extendedList(file), was);
+  assert.equal(fs.statSync(file).mode & 0o7777, 0o640);
+  assert.equal(read(file).length, 3);
+  assert.deepEqual(besides(folder, 'people.jzm'), []);
+});
+
+test('Linux: a file with the list its folder gives is replaced in one step, and a reader that has it open keeps its rows', { skip: !linux }, (t) => {
+  const folder = folderWithLists(t);
+  if (folder === null) return t.skip('this system has no setfacl and getfacl, or its files take no extended lists');
+  execFileSync('setfacl', ['-d', '-m', 'u:1234:rw', folder]);
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  const was = extendedList(file);
+  assert.match(was, /user:1234:rw-/);
+  const ino = fs.statSync(file).ino;
+  const reader = open(file);
+  t.after(() => reader.close());
+  update(file, { insert: [{ id: 3, name: 'Cy' }] });
+  assert.equal(extendedList(file), was);
+  assert.notEqual(fs.statSync(file).ino, ino, 'a new file took the place');
+  assert.deepEqual([...reader.rows()], WAS);
+  assert.equal(read(file).length, 3);
+});
+
+test('Linux: without getfacl the system\'s ls tells that a file has an extended list, and it is kept', { skip: !linux }, (t) => {
+  const folder = folderWithLists(t);
+  if (folder === null) return t.skip('this system has no setfacl and getfacl, or its files take no extended lists');
+  const file = path.join(folder, 'people.jzm');
+  const plain = path.join(folder, 'plain.jzm');
+  write(file, WAS);
+  write(plain, WAS);
+  execFileSync('setfacl', ['-m', 'u:1234:rw', '-m', 'g::---', file]);
+  const was = extendedList(file);
+  const [ino, plainIno] = [fs.statSync(file).ino, fs.statSync(plain).ino];
+  // A line end in a file's name: what ls prints for the two files is still two lines.
+  const odd = path.join(folder, 'peo\nple.jzm');
+  write(odd, WAS);
+  execFileSync('setfacl', ['-m', 'u:1234:rw', '-m', 'g::---', odd]);
+  const oddWas = extendedList(odd);
+  without(t, ['getfacl'], () => {
+    update(file, { insert: [{ id: 3, name: 'Cy' }] });
+    update(plain, { insert: [{ id: 3, name: 'Cy' }] });
+    update(odd, { insert: [{ id: 3, name: 'Cy' }] });
+  });
+  assert.equal(extendedList(odd), oddWas, 'a file with a line end in its name');
+  fs.rmSync(odd);
+  assert.equal(extendedList(file), was);
+  assert.equal(fs.statSync(file).ino, ino, 'written into the file that was there');
+  assert.notEqual(fs.statSync(plain).ino, plainIno, 'a file with no extended list is replaced in one step');
+  assert.equal(read(file).length, 3);
+  assert.equal(read(plain).length, 3);
+  assert.deepEqual(besides(folder, 'people.jzm', 'plain.jzm'), []);
+});
+
+test('Linux: where the system has no tool that tells, a file is replaced in one step, as it was before', { skip: !linux }, (t) => {
+  const folder = folderOf(t);
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  fs.chmodSync(file, 0o640);
+  const ino = fs.statSync(file).ino;
+  const run = childProcess.execFileSync;
+  const ran = [];
+  t.mock.method(childProcess, 'execFileSync', (...given) => {
+    ran.push(given[0]);
+    return run(...given);
+  });
+  without(t, ['getfacl', 'ls'], () => update(file, { insert: [{ id: 3, name: 'Cy' }] }));
+  assert.deepEqual(ran, [], 'no program is run');
+  assert.notEqual(fs.statSync(file).ino, ino);
+  assert.equal(fs.statSync(file).mode & 0o7777, 0o640);
+  assert.equal(read(file).length, 3);
+  assert.deepEqual(besides(folder, 'people.jzm'), []);
+});
+
+test('Linux: the tools are those of the system\'s own folders, and never a program of the same name found by PATH', { skip: !linux }, (t) => {
+  const folder = folderOf(t);
+  const planted = path.join(folder, 'bin');
+  fs.mkdirSync(planted);
+  for (const name of ['getfacl', 'ls']) {
+    fs.writeFileSync(path.join(planted, name), `#!/bin/sh\necho ran > '${path.join(folder, 'ran')}'\n`, { mode: 0o755 });
+  }
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  const PATH = process.env.PATH;
+  process.env.PATH = `${planted}:${PATH}`;
+  const run = childProcess.execFileSync;
+  const ran = [];
+  t.mock.method(childProcess, 'execFileSync', (...given) => {
+    ran.push(given[0]);
+    return run(...given);
+  });
+  try {
+    update(file, { insert: [{ id: 3, name: 'Cy' }] });
+  } finally {
+    process.env.PATH = PATH;
+    t.mock.restoreAll();
+  }
+  assert.ok(ran.every((program) => /^\/(usr\/)?bin\/(getfacl|ls)$/.test(program)), ran.join(' '));
+  assert.equal(fs.existsSync(path.join(folder, 'ran')), false);
+  assert.equal(read(file).length, 3);
+});
+
 test('Windows: a file with an access list of its own keeps it, and a file with its folder\'s list keeps that', { skip: posix }, (t) => {
   const folder = folderOf(t);
   for (const [what, target, make, call, check] of calls(folder)) {

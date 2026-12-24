@@ -42,7 +42,39 @@ export function replaceFile(temp, path) {
     }
   }
   fs.chmodSync(temp, was.mode & 0o7777); // after the owner: giving a file away clears some of its permissions
+  // Linux: a file may have an extended access list besides (setfacl), and a folder may give one to its new files.
+  // Node has no call that reads or gives one, so where the two differ the list is kept by writing into the file.
+  if (process.platform === 'linux' && extendedLists(path, temp) === 'differ') return writeInto(temp, path);
   fs.renameSync(temp, path);
+}
+
+/** The folders of the system's own tools. A tool is never looked for by PATH, which is not the system's to set. */
+const TOOL_FOLDERS = ['/usr/bin', '/bin'];
+
+/** What a system tool prints for these arguments, or undefined where it is not installed or cannot be run. */
+function toolOutput(name, args) {
+  const tool = TOOL_FOLDERS.map((folder) => `${folder}/${name}`).find((file) => fs.existsSync(file));
+  if (tool === undefined) return undefined;
+  try {
+    return childProcess.execFileSync(tool, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { LC_ALL: 'C' } });
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Linux: whether the file that is there and the new file beside it, which has its owner, group and permissions by
+ * now, have the same extended access list: 'same', 'differ', or 'unknown' where the system has no tool that tells.
+ * getfacl gives both lists, and they are compared. Without it, ls tells only that a file has an extended list (a
+ * "+" after its permissions): then the two are the same where neither has one, and are taken to differ otherwise.
+ */
+function extendedLists(path, temp) {
+  const lists = toolOutput('getfacl', ['-c', '-n', '-E', '--', path, temp])?.split(/\n{2,}/).filter((list) => list !== '');
+  if (lists?.length === 2) return lists[0] === lists[1] ? 'same' : 'differ';
+  // -b: a line end in a name is written as an escape, so each file has one line.
+  const lines = toolOutput('ls', ['-ldb', '--', path, temp])?.split('\n').filter((line) => line !== '');
+  if (lines?.length !== 2 || !lines.every((line) => /^[-a-zA-Z]{10}/.test(line))) return 'unknown';
+  return lines.some((line) => line[10] === '+') ? 'differ' : 'same';
 }
 
 /**
