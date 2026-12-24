@@ -255,23 +255,83 @@ test('an export to a pipe is written to it as it is, and a pipe is not removed w
 
 test('an export whose file the system lets grow no further, as on a full disk, leaves no part of it', { skip: !posix }, (t) => {
   const folder = folderOf(t);
-  const large = path.join(folder, 'large.jzm');
-  write(large, Array.from({ length: 30_000 }, (_, id) => ({ id, name: `name ${id}` })));
   const target = path.join(folder, 'out.csv');
-  // In another program, with a limit on the size of a file it writes: 200 blocks of 512 bytes, of an export of 517,789.
+  // In another program, with a limit on the size of a file it writes, in blocks of 512 bytes. The export of 30,000
+  // rows (517,789 bytes) is written in pieces and stopped on the way. The export of 3,000 (45,789 bytes) is one piece,
+  // and the system takes a part of it with no error (issue #547): the error comes when the rest is written.
   const code = `import { exportFile, open } from ${JSON.stringify(new URL('../src/index.js', import.meta.url).href)};
     const reader = open(process.argv[1]);
     try { exportFile(reader, 'csv', process.argv[2]); console.log('exported'); } catch (error) { console.log(error.code); }
     reader.close();`;
-  const run = () => spawnSync('sh', ['-c', 'ulimit -f 200 && exec "$0" "$@"', process.execPath, '--input-type=module', '-e', code, large, target], { encoding: 'utf8' });
-  let ran = run();
-  assert.equal(ran.stdout.trim(), 'EFBIG', ran.stderr);
-  assert.equal(fs.existsSync(target), false, 'no file where none was');
-  fs.writeFileSync(target, KEPT);
-  ran = run();
-  assert.equal(ran.stdout.trim(), 'EFBIG', ran.stderr);
-  assert.equal(fs.readFileSync(target, 'utf8'), KEPT, 'the file is as it was');
-  assert.deepEqual(fs.readdirSync(folder).sort(), ['large.jzm', 'out.csv']);
+  for (const [rows, blocks] of [[30_000, 200], [3000, 8]]) {
+    const source = path.join(folder, `rows-${rows}.jzm`);
+    write(source, Array.from({ length: rows }, (_, id) => ({ id, name: `name ${id}` })));
+    const run = () => spawnSync('sh', ['-c', `ulimit -f ${blocks} && exec "$0" "$@"`, process.execPath, '--input-type=module', '-e', code, source, target], { encoding: 'utf8' });
+    fs.rmSync(target, { force: true });
+    let ran = run();
+    assert.equal(ran.stdout.trim(), 'EFBIG', `${rows} rows: ${ran.stderr}`);
+    assert.equal(fs.existsSync(target), false, `${rows} rows: no file where none was`);
+    fs.writeFileSync(target, KEPT);
+    ran = run();
+    assert.equal(ran.stdout.trim(), 'EFBIG', `${rows} rows: ${ran.stderr}`);
+    assert.equal(fs.readFileSync(target, 'utf8'), KEPT, `${rows} rows: the file is as it was`);
+  }
+  assert.deepEqual(fs.readdirSync(folder).sort(), ['out.csv', 'rows-3000.jzm', 'rows-30000.jzm']);
+});
+
+// The system may take only a part of what it is given to write, and says so by the count it gives back, with no
+// error (issue #547): on a disk that is nearly full the error comes with the next write, and after the last piece of
+// an export there was none. So the part was taken for the whole export.
+test('an export is written until every byte is written, and a write that is cut short for good is an error', (t) => {
+  const folder = folderOf(t);
+  const reader = open(fixture);
+  t.after(() => reader.close());
+  const writeSync = fs.writeSync;
+  /** fs.writeSync that takes at most `part` bytes of what it is given each time; with `then`, it throws that after its first call. */
+  const cutShort = (part, then) => {
+    let calls = 0;
+    return (fd, data, offset, length, position) => {
+      const bytes = typeof data === 'string' ? Buffer.from(data) : data;
+      const from = typeof data === 'string' ? 0 : offset ?? 0;
+      const count = typeof data === 'string' ? bytes.length : length ?? bytes.length - from;
+      if (calls++ > 0 && then) throw then;
+      return writeSync(fd, bytes, from, Math.min(part, count), position ?? null);
+    };
+  };
+  for (const format of ['csv', 'json', 'xml']) {
+    const text = exportString(reader, format, { select: ['id', 'name'] }); // with names outside ASCII: bytes are not characters
+    assert.notEqual(Buffer.byteLength(text), text.length, 'the export has characters of more than one byte');
+    const target = path.join(folder, `out.${format}`);
+    for (const was of [null, KEPT]) {
+      const what = `${format}, ${was === null ? 'a new file' : 'over a file'}`;
+      // A part is taken each time, and the rest when it is written again: the export is whole. The parts: a byte at a
+      // time, a few, many, and as many bytes as the text has characters (which is fewer than it has bytes).
+      for (const part of [1, 7, 1000, text.length]) {
+        fs.rmSync(target, { force: true });
+        if (was !== null) fs.writeFileSync(target, was);
+        const writes = t.mock.method(fs, 'writeSync', cutShort(part, null));
+        try {
+          exportFile(reader, format, target, { select: ['id', 'name'] });
+        } finally {
+          writes.mock.restore();
+        }
+        assert.equal(fs.readFileSync(target, 'utf8'), text, `${what}: ${part} bytes taken at first`);
+      }
+      // A part is taken and then the disk is full: an error, and nothing of the export is left.
+      fs.rmSync(target, { force: true });
+      if (was !== null) fs.writeFileSync(target, was);
+      const full = Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+      const writes = t.mock.method(fs, 'writeSync', cutShort(1000, full));
+      try {
+        assert.throws(() => exportFile(reader, format, target, { select: ['id', 'name'] }), (error) => error === full, what);
+      } finally {
+        writes.mock.restore();
+      }
+      if (was === null) assert.equal(fs.existsSync(target), false, `${what}: no file is left`);
+      else assert.equal(fs.readFileSync(target, 'utf8'), was, `${what}: the file is as it was`);
+    }
+  }
+  assert.deepEqual(fs.readdirSync(folder).sort(), ['out.csv', 'out.json', 'out.xml']);
 });
 
 test('in a folder that takes no new file, an export is written in its place, and one that fails gives its own error', { skip: !posix || root }, (t) => {
