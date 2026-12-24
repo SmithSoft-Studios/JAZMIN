@@ -1997,6 +1997,20 @@ Conversion rules worth knowing:
   in a `JazminValidationError` (.NET `JazminValidationException`),
   `Value contains characters that XML 1.0 cannot represent`. Up to 1.8.10
   the .NET library ended in the platform's `ArgumentException` there.
+- **XML out: the root and the rows can be named** (JavaScript and the
+  browser library): `toXML(reader, { root: 'people', row: 'person' })`
+  writes `<people><person>…</person></people>`. A name has the letters A-Z
+  and a-z, digits, `_`, `.` and `-`, and begins with a letter or `_`: the
+  names that are read. Any other text is refused before anything is read or
+  written (`'a b' is not a valid XML element name`), and no file is made,
+  as for the root of an export shape (section 21). **Up to 1.8.10 the two
+  names were written as given:** a name with a space or with `<` in it
+  made a file that is not XML. Check a name that comes from outside your
+  program before you upgrade, or upgrade: a name with a prefix (`a:b`) or
+  with a letter outside A-Z (`café`) was written before, could not be read
+  back, and is refused now. The .NET library writes `jazmin` and `row` and
+  takes no other names; Python, C and Java write XML by an export shape
+  only, and check its root.
 - **XML out: every line end of a value comes back** (spec 10.3; not yet
   released). A carriage return in a value is written as `&#xD;`, because
   an XML reader gives one that stands in a document as a line feed. So
@@ -5860,6 +5874,7 @@ const stop = new AbortController();
 await reader.count({ amount: 88 }, { signal: stop.signal, onProgress: ({ done, total, matches }) => show(done / total, matches) });
 // Exports: the library's text (toJSON / toCSV / toXML), or a Blob to save; filter, select, offset, limit, the format's
 // options (json: pretty, omitNulls; csv: delimiter, newline; xml: root, row), and signal / onProgress as above.
+// A root or row name that is not an XML name is refused before anything is read, as in the library (section 11).
 // A limit or offset that is no whole number from 0, and a CSV delimiter or line end with no meaning, are refused
 // before anything is read, as in the library (sections 9.7 and 11).
 const csv = await JazminBrowser.toCSV(reader, { filter: { country: 'ZA' } });
