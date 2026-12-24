@@ -807,7 +807,7 @@ export class JazminReader {
         throw new JazminKeyError('A key was supplied but the file is not encrypted');
       }
       this.#refuseBrotli(headerSection, 'header');
-      raw = decodeSection(headerSection, { key: this.#keys?.headerKey, fileId: this.#fileId, sectionId: 'header' });
+      raw = decodeSection(headerSection, { key: this.#keys?.headerKey, fileId: this.#fileId, sectionId: 'header', plainFile: !this.encrypted });
     }
 
     const header = decodeHeader(raw);
@@ -2168,7 +2168,7 @@ export class JazminReader {
       if (!matches) throw new JazminFormatError(`Section '${sectionId}' does not match the owner's signature`);
     }
     this.#refuseBrotli(section, sectionId);
-    return decodeSection(section, { key, fileId: this.#fileId, sectionId });
+    return decodeSection(section, { key, fileId: this.#fileId, sectionId, plainFile: !this.encrypted && !this.#access });
   }
 
   /**

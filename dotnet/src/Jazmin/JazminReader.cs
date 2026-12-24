@@ -1111,7 +1111,7 @@ public sealed class JazminReader : IDisposable, IIndexProvider
             throw new JazminKeyException("A key was supplied but the file is not encrypted");
         }
         RefuseBrotli(headerSection, FormatConstants.HeaderSectionId);
-        return (Catalog.DecodeHeader(SectionCodec.Decode(headerSection, keys?.HeaderKey, fileId, FormatConstants.HeaderSectionId)), fileId, salt, keys, null);
+        return (Catalog.DecodeHeader(SectionCodec.Decode(headerSection, keys?.HeaderKey, fileId, FormatConstants.HeaderSectionId, plainFile: keys is null)), fileId, salt, keys, null);
     }
 
     /// <summary><see cref="JazminReadOptions.RefuseBrotli"/>: a Brotli section is refused before it is decompressed.</summary>
@@ -1638,7 +1638,7 @@ public sealed class JazminReader : IDisposable, IIndexProvider
         else if (!SHA256.HashData(section).AsSpan().SequenceEqual(at.Digest))
             throw new JazminFormatException($"Section '{sectionId}' does not match the owner's signature");
         RefuseBrotli(section, sectionId);
-        return SectionCodec.Decode(section, key, _fileId, sectionId);
+        return SectionCodec.Decode(section, key, _fileId, sectionId, plainFile: !IsEncrypted);
     }
 
     /// <summary>
@@ -1658,7 +1658,7 @@ public sealed class JazminReader : IDisposable, IIndexProvider
             else if (!SHA256.HashData(section.AsSpan(0, length)).AsSpan().SequenceEqual(at.Digest))
                 throw new JazminFormatException($"Section '{sectionId}' does not match the owner's signature");
             RefuseBrotli(section.AsSpan(0, length), sectionId);
-            return SectionCodec.DecodePooled(section, length, key, _fileId, sectionId);
+            return SectionCodec.DecodePooled(section, length, key, _fileId, sectionId, plainFile: !IsEncrypted);
         }
         finally
         {
@@ -2418,7 +2418,7 @@ public sealed class JazminReader : IDisposable, IIndexProvider
         JazminColumn[]? schema = null)
     {
         var columns = schema ?? _allColumns; // nested columns may be trimmed to the fields a query reads
-        var (fileId, keys, group) = (_fileId, _keys, _groups[0].Name);
+        var (fileId, keys, group, plainFile) = (_fileId, _keys, _groups[0].Name, !IsEncrypted);
         var decodedColumns = wanted is null ? types.Length : wanted.Count(w => w);
         DecodedChunk Decode(int ordinal, byte[] section, int length, StringPool? strings)
         {
@@ -2426,7 +2426,7 @@ public sealed class JazminReader : IDisposable, IIndexProvider
             try
             {
                 RefuseBrotli(section.AsSpan(0, length), sectionId);
-                var (raw, rawLength) = SectionCodec.DecodePooled(section, length, keys?.SectionKey(FormatConstants.KeyringData, sectionId), fileId, sectionId);
+                var (raw, rawLength) = SectionCodec.DecodePooled(section, length, keys?.SectionKey(FormatConstants.KeyringData, sectionId), fileId, sectionId, plainFile);
                 try
                 {
                     var pool = strings ?? (_workerStrings ??= new StringPool());

@@ -24,6 +24,7 @@
     {"id":"plain/damaged/postings-count","spec":["11"],"files":["damaged/postings-count.jzm"],"do":{"op":"read-all"},"expect":{"errorIfAny":"format"}},
     {"id":"plain/damaged/postings-delta","spec":["11"],"files":["damaged/postings-delta.jzm"],"do":{"op":"read-all"},"expect":{"errorIfAny":"format"}},
     {"id":"plain/damaged/read-count","spec":["11"],"files":["damaged/read-count.jzm"],"do":{"op":"read-all"},"expect":{"errorIfAny":"format"}},
+    {"id":"plain/damaged/section-marked-encrypted","spec":["11"],"files":["damaged/section-marked-encrypted.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
     {"id":"plain/damaged/section-offset","spec":["11"],"files":["damaged/section-offset.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}},
     {"id":"plain/damaged/section-reference","spec":["11"],"files":["damaged/section-reference.jzm"],"do":{"op":"read-all"},"expect":{"errorIfAny":"format"}},
     {"id":"plain/damaged/verify-section-length","spec":["11"],"files":["damaged/verify-section-length.jzm"],"do":{"op":"read-all"},"expect":{"error":"format"}}
