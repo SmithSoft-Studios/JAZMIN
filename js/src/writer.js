@@ -36,6 +36,7 @@ import { encodeSection } from './section.js';
 import { SectionPool } from './section-pool.js';
 import { ColumnStats } from './stats.js';
 import { normalizeValue } from './types.js';
+import { NewFile } from './new-file.js';
 import { openFileSync } from './open-retry.js';
 
 const FLAGS_OFFSET = 4; // preamble: magic (4) | flags u16 | reserved u16 | file id | salt | kdf iterations | reserved
@@ -62,11 +63,13 @@ class Output {
     this.parts = [];
     this.position = appendAt ?? 0;
     this.fd = null;
+    this.file = null; // a new file (new-file.js): `fd` is its file
     if (path && appendAt !== undefined) {
       this.fd = openFileSync(path, 'r+'); // an append: on Windows the path may be missing for an instant (open-retry.js)
       fs.ftruncateSync(this.fd, appendAt);
     } else if (path) {
-      this.fd = fs.openSync(path, 'w');
+      this.file = new NewFile(path); // beside a file that is there, which stays until this one is whole (spec 11)
+      this.fd = this.file.fd;
     }
   }
 
@@ -135,17 +138,25 @@ class Output {
 
   close() {
     this.#flush();
-    if (this.fd !== null) fs.closeSync(this.fd);
+    if (this.file) this.file.done(); // in its place now, when it was written beside a file that was there
+    else if (this.fd !== null) fs.closeSync(this.fd);
     this.fd = null;
     return this.path ? undefined : Buffer.concat(this.parts);
   }
 
-  /** Abandons the output: a new file is deleted, an appended file is cut back to its previous end. */
+  /**
+   * Abandons the output: what was written of a new file is deleted (a file that was at its path stays as it was), an
+   * appended file is cut back to its previous end.
+   */
   discard() {
     this.#staged = 0; // never written
+    if (this.file) {
+      this.file.giveUp();
+      this.fd = null;
+      return;
+    }
     if (this.fd !== null && this.appendAt !== undefined) fs.ftruncateSync(this.fd, this.appendAt);
     this.close();
-    if (this.path && this.appendAt === undefined) fs.rmSync(this.path, { force: true });
   }
 }
 

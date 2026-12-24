@@ -1314,7 +1314,11 @@ export class JazminReaderCache {
 }
 
 export class JazminWriter {
-  /** target: file path, or null to build in memory (finish() then returns a Buffer). */
+  /**
+   * target: file path, or null to build in memory (finish() then returns a Buffer). Where a file is at the path, the new
+   * one is written beside it and takes its place at finish(): until then, and when the writer fails or is given up, the
+   * file that was there stays as it was.
+   */
   constructor(target: string | null, options: WriteOptions & ({ columns: JazminColumnInput[] } | { tables: TableDefinition[] }));
   /** Columns, row count and name of the table rows go to. */
   readonly columns: JazminColumn[];
@@ -1332,6 +1336,7 @@ export class JazminWriter {
   finish(): Buffer | undefined;
   /** finish() for async code: waits for the compression workers without blocking. */
   finishAsync(): Promise<Buffer | undefined>;
+  /** Gives the file up: what was written of it is deleted, and a file that was at the path stays as it was. After finish(), it does nothing. */
   abort(): void;
 }
 
@@ -1426,6 +1431,11 @@ export function openAsync(source: string | Uint8Array, options?: ReadOptions): P
 /** write() for async code. With an async iterable of rows, options.columns is required. */
 export function writeAsync(target: null, rows: Iterable<Record<string, unknown>> | AsyncIterable<Record<string, unknown>>, options?: WriteOptions): Promise<Buffer>;
 export function writeAsync(target: string, rows: Iterable<Record<string, unknown>> | AsyncIterable<Record<string, unknown>>, options?: WriteOptions): Promise<undefined>;
+/**
+ * Writes rows to a file, or gives a Buffer (target = null). Over a file that is there, the new one is written beside it
+ * and takes its place when it is whole: a write that is refused at a row, or whose rows fail, leaves the file that was
+ * there as it was. Where no file was, a write that fails leaves none.
+ */
 export function write(target: null, rows: Iterable<Record<string, unknown>>, options?: WriteOptions): Buffer;
 export function write(target: string, rows: Iterable<Record<string, unknown>>, options?: WriteOptions): undefined;
 /** Several tables: rows by table name, in the order of options.tables. */

@@ -55,7 +55,8 @@ public static class JazminConvert
     /// <summary>
     /// Converts a JSON file of any size (JSON array of objects, or JSON Lines) to a JAZMIN file
     /// without loading it. The input is read twice (schema, then rows) unless
-    /// <paramref name="columns"/> is supplied. If the input fails part-way the output file is deleted.
+    /// <paramref name="columns"/> is supplied. If the input fails part-way the output file is deleted, and a
+    /// file that was at its path stays as it was.
     /// </summary>
     public static void FromJsonFile(string inputPath, string outputPath, JazminSerializerSettings? settings = null,
         IReadOnlyList<JazminColumn>? columns = null)
@@ -70,8 +71,7 @@ public static class JazminConvert
         }
         catch
         {
-            writer.Abort();
-            File.Delete(outputPath);
+            writer.AbortAndRemove(); // a file that was at the path stays as it was
             throw;
         }
     }
@@ -91,7 +91,7 @@ public static class JazminConvert
     /// Converts a CSV file of any size to a JAZMIN file without loading it: the file is read twice, a buffer at a time
     /// (column types as <see cref="FromCsv"/> infers them, then rows). With <paramref name="columns"/>, every header
     /// name must be one of them, each value is read as its column's type, and the file is read once. If the input
-    /// fails part-way the output file is deleted.
+    /// fails part-way the output file is deleted, and a file that was at its path stays as it was.
     /// </summary>
     public static void FromCsvFile(string inputPath, string outputPath, JazminSerializerSettings? settings = null, bool inferTypes = true,
         char delimiter = ',', IReadOnlyList<JazminColumn>? columns = null)
@@ -151,8 +151,7 @@ public static class JazminConvert
         }
         catch
         {
-            writer.Abort();
-            File.Delete(outputPath);
+            writer.AbortAndRemove(); // a file that was at the path stays as it was
             throw;
         }
     }
@@ -193,7 +192,8 @@ public static class JazminConvert
     /// Converts an XML file of the canonical shape (as <see cref="ToXml"/> writes it) of any size to a JAZMIN file without
     /// loading it: the file is read twice as it goes (column types as <see cref="FromXml"/> infers them, then rows). With
     /// <paramref name="columns"/>, the file is read once, each value is read as its column's type, and every element must
-    /// name one of the columns. If the input fails part-way the output file is deleted.
+    /// name one of the columns. If the input fails part-way the output file is deleted, and a
+    /// file that was at its path stays as it was.
     /// </summary>
     public static void FromXmlFile(string inputPath, string outputPath, JazminSerializerSettings? settings = null, bool inferTypes = true,
         IReadOnlyList<JazminColumn>? columns = null)
@@ -246,8 +246,7 @@ public static class JazminConvert
         }
         catch
         {
-            writer.Abort();
-            File.Delete(outputPath);
+            writer.AbortAndRemove(); // a file that was at the path stays as it was
             throw;
         }
     }
@@ -302,8 +301,18 @@ public sealed class JazminSerializer(JazminSerializerSettings? settings = null)
 
     public void Serialize(string path, object value)
     {
-        using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16);
-        Serialize(stream, value);
+        var file = new NewFile(path); // beside a file that is there, which stays until this one is whole (spec 11)
+        try
+        {
+            using (file.Stream) Serialize(file.Stream, value);
+            file.Done();
+        }
+        catch
+        {
+            file.Stream.Dispose();
+            file.GiveUp();
+            throw;
+        }
     }
 
     private void Serialize(Stream stream, IEnumerable<object> items, Type type)

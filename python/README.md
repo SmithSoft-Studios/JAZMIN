@@ -203,7 +203,13 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   goes on.
 - **In a `with` block** the file is finished when the block ends, and removed if the block fails. Without one, call
   `finish()`: a file that was not finished is not a JAZMIN file. `abort()` gives the file up and removes it.
-  `jazmin.write` leaves no file when a row is refused or the rows fail. A finished file is flushed to storage
+  `jazmin.write` leaves no file when a row is refused or the rows fail.
+- **Over a file that is there**, the new file is written beside it (`people.jzm.<12 hex digits>.tmp`) and takes its
+  place when it is finished. A writer that is refused, fails, is given up or is never finished leaves the file that
+  was there as it was; a reader that has it open keeps the file it opened; a file can be written again from its own
+  rows. The new file has the permissions of the one it replaces, and a symbolic link stays a link. The folder
+  needs room for both files while the new one is written. A file that holds nothing, and a file in a folder that
+  takes no new file, is written in its place as before. A finished file is flushed to storage
   before `finish()` or `jazmin.write` returns, so it is whole after a power failure. The flush takes a few
   milliseconds (about 6 ms where it was measured), which shows when you write many small files.
 - **Memory:** rows are held until a chunk is full (`chunk_rows`, 4,096, or about `chunk_bytes`, 1 MB), so one

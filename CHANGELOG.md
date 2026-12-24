@@ -22,6 +22,58 @@ numbers: their releases are under "Python package" and "Java library" headings.
     with such a group (a column group, or a masked column, whose name ends with a line feed) is still read
     by every library, but the .NET library no longer updates it, as the JavaScript library never did: read
     it as the owner and write it again.
+- **A new file written over one that is there: a write that fails leaves the file that was there** (TASKS H-101).
+  The JavaScript library, the .NET library and the Python package opened the path of a new file to write, which
+  empties it, and removed what they had written when the write failed. A write that was refused at a row (text in
+  an `int` column), or whose rows ended in an error, so removed the file that was at the path: run in JavaScript
+  and in Python over a file of two rows, no file was left. A program that writes its file again each night lost
+  the last good file on one bad row. Since the first release of each with a writer.
+  - **Now the new file is written beside the one that is there** (`people.jzm.<12 hex digits>.tmp`, in the same
+    folder) **and takes its place in one step when it is whole**, as `update` and `compact` write theirs
+    (spec 11, which now says so for a new file too). A write that is refused, fails, is given up or is stopped leaves the file that
+    was there byte for byte, with nothing beside it. A reader that has the file open keeps the file it opened, so
+    a file can be written again from its own rows. This holds for `write`, `writeAsync`, `JazminWriter`,
+    `fromCSV`/`fromJSON`/`fromXML`, `importCSVFile`/`importJSONFile`/`importXMLFile` and `jazmin convert`; for
+    .NET's `JazminWriter.Create`, `JazminConvert.FromCsvFile`/`FromJsonFile`/`FromXmlFile` and
+    `JazminSerializer.Serialize(path, value)`; and for Python's `jazmin.write`, `jazmin.Writer`, `from_csv` and
+    `import_csv_file`. The C library and the Java library wrote this way already: tests hold it.
+  - **The new file has the permissions of the file it replaces from its first byte on** (the file beside is made
+    with them, and is never open to more people while it is written). A symbolic link at the path stays a link,
+    and the file it names is replaced. A file that may not be written to is refused by the system, as before.
+  - **Written in its place, as before:** a file where none was (removed if the write fails), a file that holds
+    nothing, a file in a folder that takes no new file, and what is no file (a device, a pipe).
+  - **Also fixed, found on the way.** A write that failed removed what was at its path whatever it was: run in
+    JavaScript, a pipe was removed, and a write to `/dev/null` tried to remove it (`EACCES`; root would have
+    removed it). Now the JavaScript library and the Python package remove only a file. In JavaScript,
+    `writer.abort()` after `writer.finish()` removed the finished file; now it does nothing, as in .NET and
+    Python.
+  - **Before you upgrade:**
+    - While the new file is written the folder holds both, so the disk needs room for both. A program that is
+      stopped part way (a crash, a power cut) leaves the `.tmp` file beside the file, which is whole.
+    - Another name for the same file (a hard link) keeps the old file, where it used to change with it.
+    - On Windows, a file that another program holds open without letting it be renamed is now refused (`Cannot
+      replace …: another program has it open`) and stays as it was. Run in JavaScript with a file held open with
+      `FileShare.ReadWrite`: before, it was written over under that program. JAZMIN's own readers let the file
+      be replaced. .NET refused any file that was open (`FileShare.None`); now a reader that has it open is no
+      obstacle.
+    - .NET: a writer that failed and is disposed left a file at the path that readers refuse; over a file that
+      was there, it now leaves that file. Where no file was, it is as before.
+    - Python: a `Writer` that is never finished nor given up leaves the file that was there, where it left one
+      that readers refuse.
+  - **Speed and memory**, median of 9 runs, before and after by turns, each over a file that is there. 300,000
+    rows of seven columns: JavaScript 156.6 → 150.3 ms (148.9 to 164.0 before, 145.9 to 155.7 after), .NET in
+    Docker 91.5 → 92.7 ms (87.8 to 95.4, 88.3 to 97.3), Python in Docker 283.5 → 287.5 ms (279.8 to 293.4, 282.4
+    to 294.5). 200 files of 10 rows, one after the other: JavaScript 672.8 → 629.9 ms (619 to 1,022, 609 to
+    872), .NET 1,763 → 1,866 ms (1,502 to 1,861, 1,486 to 1,933), Python 901.7 → 952.0 ms (882 to 930, 764 to
+    971). Most memory: JavaScript 218 → 216 MB, .NET 163 → 162 MB, Python 117 → 117 MB. So a large write shows
+    no difference, and nearly all of a small write is its two flushes to disk. What is added to each write is a
+    look at the path, an open to check that the file may be written to, and the move into place: timed call by
+    call in JavaScript on Windows, about 0.4 ms for each write (877 → 944 and 969 ms for 200, two runs), and
+    the Python figures show about 0.25 ms. The check opens the file to write only: opened to read and write, a
+    file that was put in its place a moment ago took 4.1 ms to open on Windows (824 ms for 200).
+  - **Compatibility:** no change to any file that is written. Not changed, and recorded (TASKS H-104): the C
+    library and Java write beside a path where no file is too, and by their code replace a symbolic link at the
+    path and a file that may not be written to, as `update` does (run in JavaScript).
 - **.NET, XML out: a table that XML cannot hold is refused in the library's words** (TASKS H-87 point 5, H-90).
   - **A value or a column name with a character XML 1.0 has not** (a control character other than tab and the
     line ends, U+FFFE, U+FFFF) ended `JazminConvert.ToXml` and `XmlFormat.Write` in the platform's
