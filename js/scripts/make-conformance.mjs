@@ -97,6 +97,10 @@ group('plain', 'paging', 'Parts of a table: an offset and a limit, the last rows
   add('reverse-with-offset', ['9.4'], files, { op: 'rows', reverse: true, offset: 498 });
   add('select', ['9.4'], files, { op: 'rows', select: ['name', 'id'], limit: 3 });
   add('select-a-column-twice', ['9.5'], files, { op: 'rows', select: ['id', 'name', 'id'], limit: 3 });
+  // A limit and an offset are whole numbers that are not negative (spec 9.6): a negative one is refused, not read as none.
+  add('limit-negative', ['9.6'], files, { op: 'rows', limit: -1 });
+  add('offset-negative', ['9.6'], files, { op: 'rows', offset: -1 });
+  add('offset-negative-last-first', ['9.6'], files, { op: 'rows', reverse: true, offset: -1, limit: 2, select: ['id'] });
   add('get-first', ['6.3'], files, { op: 'get', row: 0 });
   add('get-middle', ['6.3'], files, { op: 'get', row: 250 });
   add('get-last', ['5.1', '6.3'], files, { op: 'get', row: 499 });
@@ -271,6 +275,10 @@ group('query', 'paging', 'A filter with an offset, a limit and the last rows fir
   // Refused before any row is looked for: also where no row matches, and the last row is asked for first.
   add('select-a-column-twice-where-no-row-matches', ['9.5'], files, { op: 'find', filter: { id: -1 }, select: ['id', 'id'], reverse: true });
   add('select-an-unknown-column-where-no-row-matches', ['9.5'], files, { op: 'find', filter: { id: -1 }, select: ['id', 'nope'], reverse: true });
+  add('limit-negative', ['9.6'], files, ids({ country: 'BW' }, { limit: -1 }));
+  add('offset-negative', ['9.6'], files, ids({ country: 'BW' }, { offset: -1 }));
+  add('limit-negative-where-no-row-matches', ['9.6'], files, ids({ id: -1 }, { limit: -1 }));
+  add('offset-negative-where-no-row-matches', ['9.6'], files, ids({ id: -1 }, { offset: -1, reverse: true }));
 });
 
 group('query', 'appended', 'Filters on files that were appended to: deleted rows are never returned, and appended rows are found '

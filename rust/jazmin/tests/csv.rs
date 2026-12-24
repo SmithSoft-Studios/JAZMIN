@@ -68,7 +68,7 @@ fn file_of(csv: &[u8], delimiter: char, infer_types: bool, given: Option<Vec<Col
     writer.finish()
 }
 
-fn written(reader: &Reader, table: Option<&str>, query: &Query, delimiter: &str, newline: &str) -> (String, u64) {
+fn written(reader: &Reader, table: Option<&str>, query: &Query, delimiter: &str, newline: &str) -> Result<(String, u64), Error> {
     let mut out = Vec::new();
     let rows = write_csv(
         &reader.table(table).unwrap(),
@@ -77,9 +77,44 @@ fn written(reader: &Reader, table: Option<&str>, query: &Query, delimiter: &str,
         newline,
         Some(&jazmin::RevealMasked::All),
         &mut out,
-    )
-    .unwrap();
-    (String::from_utf8(out).unwrap(), rows)
+    );
+    // Nothing is written of what is refused.
+    assert!(rows.is_ok() || out.is_empty(), "{} bytes written of a table that was refused", out.len());
+    Ok((String::from_utf8(out).unwrap(), rows?))
+}
+
+/// The delimiter an entry is read with: a comma when it gives none. `None`: one that the core cannot be given, its
+/// delimiter being a `char` (no character, or more than one), so the type refuses what the entry says is refused.
+fn delimiter_of(entry: &Json) -> Option<char> {
+    let Some(given) = text(entry, "delimiter") else { return Some(',') };
+    let mut characters = given.chars();
+    match (characters.next(), characters.next()) {
+        (Some(delimiter), None) => Some(delimiter),
+        _ => {
+            assert!(text(entry, "error").is_some(), "a delimiter that is not one character is refused: {entry}");
+            None
+        }
+    }
+}
+
+/// The rows an entry of `writes` asks for. `None`: a negative offset or limit (spec 9.6), which the core cannot be
+/// given, its counts being unsigned, so the type refuses what the entry says is refused.
+fn query_of(entry: &Json) -> Option<Query> {
+    let whole = |name: &str| entry.get(name).and_then(Json::as_f64);
+    if whole("offset").is_some_and(|n| n < 0.0) || whole("limit").is_some_and(|n| n < 0.0) {
+        assert!(text(entry, "error").is_some(), "a negative count is refused: {entry}");
+        return None;
+    }
+    Some(Query {
+        select: entry
+            .get("select")
+            .and_then(Json::as_array)
+            .map(|names| names.iter().map(|n| n.as_str().unwrap().to_owned()).collect()),
+        filter: entry.get("filter").cloned(),
+        offset: whole("offset").map_or(0, |n| n as u64),
+        limit: whole("limit").map(|n| n as u64),
+        reverse: entry.get("reverse").and_then(Json::as_bool).unwrap_or(false),
+    })
 }
 
 #[test]
@@ -92,10 +127,14 @@ fn csv_text_gives_the_columns_and_rows_the_other_libraries_read() {
     let not_utf8 = bytes.iter().filter(|entry| text(entry, "error") == Some("CSV is not UTF-8 text")).count();
     assert!(not_utf8 >= 94, "the files that are not UTF-8");
     let mut differ = Vec::new();
+    let mut by_the_type = 0;
     for entry in reads.iter().chain(bytes.iter()) {
         let name = text(entry, "name").unwrap();
         let csv = bytes_of(entry);
-        let delimiter = text(entry, "delimiter").map_or(',', |d| d.chars().next().unwrap());
+        let Some(delimiter) = delimiter_of(entry) else {
+            by_the_type += 1;
+            continue;
+        };
         let infer = entry.get("inferTypes").and_then(Json::as_bool).unwrap_or(true);
         let given = entry.get("columns").filter(|_| entry.get("written").is_none() || entry.get("rows").is_some());
         // An entry's own `columns` are those it gives when it has no answer; with an answer they are the answer's,
@@ -137,7 +176,7 @@ fn csv_text_gives_the_columns_and_rows_the_other_libraries_read() {
                         )
                     })
                     .collect();
-                let (again, rows) = written(&reader, None, &Query::default(), ",", "\r\n");
+                let (again, rows) = written(&reader, None, &Query::default(), ",", "\r\n").unwrap();
                 let wanted_rows = entry.get("rows").and_then(Json::as_f64).unwrap() as u64;
                 if columns != expected || rows != wanted_rows || again != text(entry, "written").unwrap() {
                     differ.push(format!(
@@ -149,35 +188,39 @@ fn csv_text_gives_the_columns_and_rows_the_other_libraries_read() {
         }
     }
     assert!(differ.is_empty(), "{}", differ.join("\n"));
+    assert!(by_the_type >= 3, "{by_the_type} delimiters that are not one character");
 }
 
 #[test]
 fn files_give_the_csv_text_the_other_libraries_write() {
     let vectors = vectors();
     let writes = vectors.get("writes").and_then(Json::as_array).unwrap();
-    assert!(writes.len() >= 7, "the vectors were read");
+    assert!(writes.len() >= 29, "the vectors were read");
+    let (mut refused, mut by_the_type) = (0, 0);
     for entry in writes {
         let reader = Reader::open_path(spec("fixtures").join(text(entry, "fixture").unwrap())).unwrap();
-        let whole = |name: &str| entry.get(name).and_then(Json::as_f64).map(|n| n as u64);
-        let query = Query {
-            select: entry
-                .get("select")
-                .and_then(Json::as_array)
-                .map(|names| names.iter().map(|n| n.as_str().unwrap().to_owned()).collect()),
-            filter: entry.get("filter").cloned(),
-            offset: whole("offset").unwrap_or(0),
-            limit: whole("limit"),
-            reverse: entry.get("reverse").and_then(Json::as_bool).unwrap_or(false),
+        let Some(query) = query_of(entry) else {
+            by_the_type += 1;
+            continue;
         };
-        let (csv, _) = written(
+        let csv = written(
             &reader,
             text(entry, "table"),
             &query,
             text(entry, "delimiter").unwrap_or(","),
             text(entry, "newline").unwrap_or("\r\n"),
         );
-        assert_eq!(csv, text(entry, "csv").unwrap(), "{entry}");
+        // A delimiter or a line end that has no meaning is refused, with the words the other libraries use.
+        match (csv, text(entry, "error")) {
+            (Ok((csv, _)), None) => assert_eq!(csv, text(entry, "csv").unwrap(), "{entry}"),
+            (Err(Error::Validation(message)), Some(expected)) => {
+                assert_eq!(message, expected, "{entry}");
+                refused += 1;
+            }
+            (csv, _) => panic!("{entry}: {csv:?}"),
+        }
     }
+    assert!(refused >= 11 && by_the_type >= 4, "{refused} refused, {by_the_type} by the type");
 }
 
 /// Every record of CSV text, read through a reader that gives `step` bytes at a time.
@@ -214,12 +257,7 @@ fn records_are_the_same_however_the_input_arrives() {
         .and_then(Json::as_array)
         .unwrap()
         .iter()
-        .map(|entry| {
-            (
-                text(entry, "csv").unwrap().to_owned(),
-                text(entry, "delimiter").map_or(',', |d| d.chars().next().unwrap()),
-            )
-        })
+        .filter_map(|entry| Some((text(entry, "csv").unwrap().to_owned(), delimiter_of(entry)?)))
         .collect();
     texts.push(("a§§b§\"x\"\"§\"\"\"§\r\n\"\"\r\r\n§\n\"é\r\n§👋\"\"\"§z".to_owned(), '§'));
     // A field longer than a block, in quotes and not.
@@ -291,12 +329,7 @@ fn csv_given_a_piece_at_a_time_gives_the_rows_of_the_whole_text() {
         .and_then(Json::as_array)
         .unwrap()
         .iter()
-        .map(|entry| {
-            (
-                text(entry, "csv").unwrap().to_owned(),
-                text(entry, "delimiter").map_or(',', |d| d.chars().next().unwrap()),
-            )
-        })
+        .filter_map(|entry| Some((text(entry, "csv").unwrap().to_owned(), delimiter_of(entry)?)))
         .collect();
     texts.push(("a§b§c\r\n\"x\"\"§\"§§\"\"\r\r\n§\n\"é\r\n§👋\"\"\"§z§1".to_owned(), '§'));
     let long = "y".repeat(200_000);
@@ -379,21 +412,18 @@ fn a_tables_csv_a_piece_at_a_time_is_the_text_written_whole() {
     };
     for entry in writes {
         let reader = Reader::open_path(spec("fixtures").join(text(entry, "fixture").unwrap())).unwrap();
-        let whole = |name: &str| entry.get(name).and_then(Json::as_f64).map(|n| n as u64);
-        let query = Query {
-            select: entry
-                .get("select")
-                .and_then(Json::as_array)
-                .map(|names| names.iter().map(|n| n.as_str().unwrap().to_owned()).collect()),
-            filter: entry.get("filter").cloned(),
-            offset: whole("offset").unwrap_or(0),
-            limit: whole("limit"),
-            reverse: entry.get("reverse").and_then(Json::as_bool).unwrap_or(false),
-        };
         let (delimiter, newline) = (text(entry, "delimiter").unwrap_or(","), text(entry, "newline").unwrap_or("\r\n"));
+        let Some(query) = query_of(entry) else { continue };
+        if let Some(expected) = text(entry, "error") {
+            // Refused when the pieces are asked for, as the whole text is, and in the same words.
+            let table = reader.table(text(entry, "table")).unwrap();
+            let refused = table.csv_cursor(&query, delimiter, newline, Some(&jazmin::RevealMasked::All)).map(|_| ());
+            assert_eq!(refused.unwrap_err().to_string(), expected, "{entry}");
+            continue;
+        }
         let (all, rows) = pieces(&reader, text(entry, "table"), &query, delimiter, newline);
         assert_eq!(all.concat(), text(entry, "csv").unwrap(), "{entry}");
-        assert_eq!(rows, written(&reader, text(entry, "table"), &query, delimiter, newline).1, "{entry}");
+        assert_eq!(rows, written(&reader, text(entry, "table"), &query, delimiter, newline).unwrap().1, "{entry}");
     }
     // A table of many rows in few chunks: many pieces, each whole records and near a block in size.
     let mut writer = Writer::new(
@@ -412,7 +442,7 @@ fn a_tables_csv_a_piece_at_a_time_is_the_text_written_whole() {
     }
     let reader = Reader::open(writer.finish().unwrap()).unwrap();
     let (all, rows) = pieces(&reader, None, &Query::default(), ",", "\r\n");
-    let (whole, written_rows) = written(&reader, None, &Query::default(), ",", "\r\n");
+    let (whole, written_rows) = written(&reader, None, &Query::default(), ",", "\r\n").unwrap();
     assert_eq!((rows, written_rows), (60_000, 60_000));
     assert!(all.concat() == whole, "the pieces are the whole text");
     assert!(all.len() > 20, "{} pieces", all.len());
@@ -437,7 +467,19 @@ fn a_tables_csv_a_piece_at_a_time_is_the_text_written_whole() {
     // What is wrong is said when the rows are asked for, as for the whole text.
     let table = reader.table(None).unwrap();
     let refused = |query: &Query, delimiter: &str| table.csv_cursor(query, delimiter, "\n", None).map(|_| ()).unwrap_err().to_string();
-    assert_eq!(refused(&Query::default(), ""), "The CSV delimiter is empty");
+    assert_eq!(refused(&Query::default(), ""), "The CSV delimiter is one character");
+    assert_eq!(refused(&Query::default(), ";;"), "The CSV delimiter is one character");
+    assert_eq!(refused(&Query::default(), "e\u{301}"), "The CSV delimiter is one character");
+    for meaning in ["\"", "\r", "\n"] {
+        assert_eq!(refused(&Query::default(), meaning), "The CSV delimiter can't be a quote or a line end");
+    }
+    for end in ["", "x", "\n\r", "\r\n\r\n", "\u{2028}", " \n"] {
+        let refused = table.csv_cursor(&Query::default(), ",", end, None).map(|_| ()).unwrap_err().to_string();
+        assert_eq!(refused, "The line end of CSV is \"\\r\\n\", \"\\n\" or \"\\r\"", "{end:?}");
+    }
+    for (delimiter, end) in [("\u{1F600}", "\r"), ("\0", "\r\n"), (" ", "\n")] {
+        assert!(table.csv_cursor(&Query::default(), delimiter, end, None).is_ok(), "{delimiter:?} {end:?}");
+    }
     let unknown = Query {
         select: Some(vec!["nothing".into()]),
         ..Query::default()
@@ -509,7 +551,10 @@ fn csv_that_does_not_fit_its_columns_is_refused_by_line_and_column() {
     assert_eq!(refused("v\n1,5\n", Type::Decimal), "CSV line 2 has more fields than the header");
     // The JSON text null is a null, as a field left empty is: a json column has no other null.
     let file = file_of(b"v\nnull\n1\n\n", ',', true, Some(vec![column("v", Type::Json, true)])).unwrap();
-    assert_eq!(written(&Reader::open(file).unwrap(), None, &Query::default(), ",", "\n").0, "v\n\n1\n\n");
+    assert_eq!(
+        written(&Reader::open(file).unwrap(), None, &Query::default(), ",", "\n").unwrap().0,
+        "v\n\n1\n\n"
+    );
     assert!(matches!(
         file_of(b"v\nnull\n", ',', true, Some(vec![column("v", Type::Json, false)])),
         Err(Error::Validation(_))
@@ -517,7 +562,7 @@ fn csv_that_does_not_fit_its_columns_is_refused_by_line_and_column() {
     // A float that is no number is read back as it is written.
     let file = file_of(b"v\nNaN\nInfinity\n-Infinity\n-0\n", ',', true, Some(vec![column("v", Type::Float, false)])).unwrap();
     assert_eq!(
-        written(&Reader::open(file).unwrap(), None, &Query::default(), ",", "\n").0,
+        written(&Reader::open(file).unwrap(), None, &Query::default(), ",", "\n").unwrap().0,
         "v\nNaN\nInfinity\n-Infinity\n0\n"
     );
     for (csv, message) in [(&b"a\n\xff\n"[..], "CSV is not UTF-8 text"), (b"\xff\n1\n", "CSV is not UTF-8 text")] {
@@ -551,7 +596,7 @@ fn csv_that_does_not_fit_its_columns_is_refused_by_line_and_column() {
     let whole = "a\n\"x\u{e9}\"\u{20ac}\u{1f44b}\n\"\u{1f44b}\"\n".as_bytes();
     let file = file_of(whole, ',', true, None).unwrap();
     assert_eq!(
-        written(&Reader::open(file).unwrap(), None, &Query::default(), ",", "\n").0,
+        written(&Reader::open(file).unwrap(), None, &Query::default(), ",", "\n").unwrap().0,
         "a\nx\u{e9}\u{20ac}\u{1f44b}\n\u{1f44b}\n"
     );
     // A record after one that is not text is looked at for itself: a reader that goes on is not told that every
@@ -602,7 +647,7 @@ fn csv_that_does_not_fit_its_columns_is_refused_by_line_and_column() {
     }
     let reader = Reader::open_path(spec("fixtures/js-plain.jzm")).unwrap();
     let empty = write_csv(&reader.table(None).unwrap(), &Query::default(), "", "\n", None, &mut Vec::new());
-    assert_eq!(empty.unwrap_err().to_string(), "The CSV delimiter is empty");
+    assert_eq!(empty.unwrap_err().to_string(), "The CSV delimiter is one character");
 }
 
 /// A field is in quotes when it is empty, or has a quote, a line end, the delimiter or white space at an end, and
@@ -634,7 +679,7 @@ fn text_that_needs_quotes_gets_them_and_reads_back() {
     }
     writer.write_row(vec![jazmin::Value::Null]).unwrap();
     let reader = Reader::open(writer.finish().unwrap()).unwrap();
-    let (csv, rows) = written(&reader, None, &Query::default(), ",", "\r\n");
+    let (csv, rows) = written(&reader, None, &Query::default(), ",", "\r\n").unwrap();
     assert_eq!(rows, 18);
     assert_eq!(
         csv,
@@ -648,5 +693,5 @@ fn text_that_needs_quotes_gets_them_and_reads_back() {
         .collect();
     assert_eq!(back, expected);
     // With another delimiter, that one is what needs quotes.
-    assert!(written(&reader, None, &Query::default(), ";", "\n").0.contains("\na,b\n\"a;b\"\n"));
+    assert!(written(&reader, None, &Query::default(), ";", "\n").unwrap().0.contains("\na,b\n\"a;b\"\n"));
 }

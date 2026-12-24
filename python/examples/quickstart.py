@@ -451,7 +451,7 @@ with tempfile.TemporaryDirectory() as folder:
     with jazmin.open(Path(folder) / "locked.jzm", key=thandi) as hers:
         print("   as stored:", hers.rows().columns)
         print("   merged:   ", hers.rows(masked="merge").columns, "->", next(iter(hers.find(masked="merge")))["paid"])
-        print("   to_csv writes it merged:", hers.to_csv(limit=1, newline=" | ").strip(" |"))
+        print("   to_csv writes it merged:", hers.to_csv(limit=1, newline="\n").strip().replace("\n", " | "))
         print("   to_columns, as to_arrow and to_pandas, when asked:", list(hers.to_columns(masked="merge")), "not", list(hers.to_columns()))
 
     print("27. An online key with no token: the error says what to ask the key service for")

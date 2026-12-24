@@ -537,12 +537,30 @@ public static class JsonFormat
 /// <summary>RFC 4180 CSV. An unquoted empty field is null; a quoted empty field ("") is an empty string.</summary>
 public static class CsvFormat
 {
+    /// <summary>
+    /// The delimiter of CSV (spec 10.2): one character, and not a quote or a line end, which mean something else in
+    /// CSV. Text written with another does not read back as the rows it was written from, so it is refused before
+    /// anything is read or written. A <c>char</c> holds one UTF-16 unit: half of a character above U+FFFF is no
+    /// character, and such a character cannot be given.
+    /// </summary>
+    internal static char Delimiter(char delimiter)
+    {
+        if (char.IsSurrogate(delimiter)) throw new JazminValidationException("The CSV delimiter is one character");
+        if (delimiter is '"' or '\r' or '\n') throw new JazminValidationException("The CSV delimiter can't be a quote or a line end");
+        return delimiter;
+    }
+
+    /// <summary>
+    /// Writes the rows as CSV. <paramref name="delimiter"/> is one character that is not a quote or a line end; any
+    /// other is a <see cref="JazminValidationException"/>, and nothing is written.
+    /// </summary>
     public static void Write(TextWriter output, IReadOnlyList<JazminColumn> columns, IEnumerable<IReadOnlyDictionary<string, object?>> rows, char delimiter = ',') =>
         Write(output, columns, rows, delimiter, "\r\n");
 
     /// <summary>Writes the rows as CSV with the line end given: <c>"\r\n"</c>, <c>"\n"</c> or <c>"\r"</c>.</summary>
     public static void Write(TextWriter output, IReadOnlyList<JazminColumn> columns, IEnumerable<IReadOnlyDictionary<string, object?>> rows, char delimiter, string newline)
     {
+        Delimiter(delimiter);
         if (newline is not ("\r\n" or "\n" or "\r")) throw new JazminValidationException("The line end of CSV is \"\\r\\n\", \"\\n\" or \"\\r\"");
         output.Write(string.Join(delimiter, columns.Select(c => Quote(c.Name, delimiter))));
         output.Write(newline);
@@ -563,6 +581,10 @@ public static class CsvFormat
             ? $"\"{text.Replace("\"", "\"\"")}\""
             : text;
 
+    /// <summary>
+    /// The columns and rows of CSV text. <paramref name="delimiter"/> is one character that is not a quote or a line
+    /// end; any other is a <see cref="JazminValidationException"/>.
+    /// </summary>
     public static TabularData Parse(string text, char delimiter = ',', bool inferTypes = true)
     {
         var records = ReadRecords(new StringReader(text.TrimStart('\uFEFF')), delimiter).ToList();
@@ -584,9 +606,17 @@ public static class CsvFormat
 
     /// <summary>
     /// The records of CSV text (RFC 4180), read from <paramref name="reader"/> a buffer at a time: a file of any size
-    /// is never loaded. Fields are strings, or null for an unquoted empty field.
+    /// is never loaded. Fields are strings, or null for an unquoted empty field. A <paramref name="delimiter"/> that
+    /// is a quote, a line end or half of a character is a <see cref="JazminValidationException"/> when the records are
+    /// asked for, before anything is read.
     /// </summary>
     public static IEnumerable<string?[]> ReadRecords(TextReader reader, char delimiter = ',')
+    {
+        Delimiter(delimiter);
+        return Records(reader, delimiter);
+    }
+
+    private static IEnumerable<string?[]> Records(TextReader reader, char delimiter)
     {
         var buffer = new char[1 << 16];
         int length = 0, at = 0;

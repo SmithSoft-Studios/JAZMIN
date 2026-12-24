@@ -96,6 +96,7 @@ public static class JazminConvert
     public static void FromCsvFile(string inputPath, string outputPath, JazminSerializerSettings? settings = null, bool inferTypes = true,
         char delimiter = ',', IReadOnlyList<JazminColumn>? columns = null)
     {
+        CsvFormat.Delimiter(delimiter); // refused before either file is opened (spec 10.2)
         settings ??= new JazminSerializerSettings();
         IEnumerable<string?[]> Records()
         {

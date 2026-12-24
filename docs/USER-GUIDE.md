@@ -1341,7 +1341,18 @@ reader lists the index's rows to plan the read, as the read itself does.
 
 ### 9.7 Paging
 
-`offset` and `limit` page through results. A chunk that lies wholly before the
+`offset` and `limit` page through results. Each is a whole number from 0
+(spec 9.6): `limit: 0` gives no rows, and one that is not given bounds
+nothing. A negative one is refused when the rows are asked for (`offset must
+be a whole number that is not negative`, `limit must be a whole number that is
+not negative`), before a row is given and also where no row matches; up to
+1.8.10 a negative limit gave no rows and a negative offset was read as none,
+with no error. In JavaScript a fraction and what is no number (`'10'`, `NaN`)
+are refused too, `null` is "not given", and `limit: Infinity` is all rows.
+LINQ's `Skip` and `Take` keep their own meaning for a negative count (none
+skipped, none taken).
+
+A chunk that lies wholly before the
 offset is **counted, not read**, as long as every row in it is known to match.
 That holds:
 
@@ -1914,6 +1925,19 @@ Conversion rules worth knowing:
   `1E+21` and `C\u00F4te`, up to 1.8.9). Records end with CRLF unless you
   ask for another line end: `newline` in JavaScript, and in .NET
   `CsvFormat.Write(output, columns, rows, delimiter, "\n")` (since 1.8.10).
+- **CSV: the delimiter is one character that is not a quote or a line end**
+  (spec 10.2), to read and to write, and the line end to write is CRLF, LF
+  or CR. Any other is refused before anything is read or written (`The CSV
+  delimiter is one character`, `The CSV delimiter can't be a quote or a line
+  end`, `The line end of CSV is "\r\n", "\n" or "\r"`), and no file is
+  made: text written with it does not read back as the rows it was written
+  from. A tab, a space and a character that is not ASCII (`§`, `€`) are
+  delimiters. .NET and Java take the delimiter as a `char`, which holds no
+  character above U+FFFF; half of such a character is refused. In JavaScript
+  `null` is "not given": a comma, and CRLF. Up to 1.8.10 the JavaScript
+  library took any text as either, and .NET a quote or a line end as the
+  delimiter. The C interface says the same in its own words (`options_json:
+  delimiter is not one character`), and so the Java library.
 - **CSV in and XML in: a file that is not UTF-8 is refused** (`CSV is not
   UTF-8 text`, `XML is not UTF-8 text`), and no file is left. This is
   `importCSVFile` and `importXMLFile`, .NET's `FromCsvFile` and
@@ -5836,6 +5860,8 @@ const stop = new AbortController();
 await reader.count({ amount: 88 }, { signal: stop.signal, onProgress: ({ done, total, matches }) => show(done / total, matches) });
 // Exports: the library's text (toJSON / toCSV / toXML), or a Blob to save; filter, select, offset, limit, the format's
 // options (json: pretty, omitNulls; csv: delimiter, newline; xml: root, row), and signal / onProgress as above.
+// A limit or offset that is no whole number from 0, and a CSV delimiter or line end with no meaning, are refused
+// before anything is read, as in the library (sections 9.7 and 11).
 const csv = await JazminBrowser.toCSV(reader, { filter: { country: 'ZA' } });
 const blob = await JazminBrowser.exportBlob(reader, 'json', { filter: { country: 'ZA' }, pretty: true });
 // Export shapes (section 21): the library's output, links between tables included; maxLength stops early (a preview).
@@ -6445,6 +6471,8 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
 ```
 
 Rows are read a part of the table at a time, so a loop over a large file holds one part in memory, not the file.
+`offset` and `limit` are whole numbers from 0: a negative one is a `JazminValidationError` (up to 0.6.0 an
+`OverflowError`), in every call that takes them.
 `with` closes the file when the block ends; `reader.close()` does the same, at once, on every system.
 
 A file with a key or a password, and a file with several tables (section 23):
@@ -7108,7 +7136,8 @@ jazmin.import_csv_file("za.csv", "za.jzm", columns=[{"name": "id", "type": "int"
 
 - **Out:** a null is an empty field and the empty text is `""`. A datetime is ISO 8601 in UTC, binary is Base64,
   and a `json`, list or object value is JSON text. `filter`, `select`, `offset`, `limit` and `reverse` are
-  `find`'s. To a file, the rows are written a block at a time; over a file that is there the CSV is written beside
+  `find`'s. `delimiter` is one character that is not a quote or a line end, and `newline` is CRLF, LF or CR;
+  any other is a `JazminValidationError` and nothing is written. To a file, the rows are written a block at a time; over a file that is there the CSV is written beside
   it and takes its place when it is whole, so an export that fails part way leaves the file that was there, and
   none where none was (section 4.5; up to 0.6.0 the part that was written stayed). A masked column is written as
   one column, as JavaScript's export gives it (section 27.5): with its values once unlocked, or with

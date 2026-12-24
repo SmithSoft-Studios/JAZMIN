@@ -42,6 +42,16 @@ const READS = [
   ['another delimiter', 'a;b\n1;"x;y"\n2,5;z\n', { delimiter: ';' }],
   ['a tab as delimiter', 'a\tb\n1\t x \n', { delimiter: '\t' }],
   ['a delimiter that is not ASCII', 'a§b\n1§2\n', { delimiter: '§' }],
+  // What a delimiter is (spec 10.2): one character, and not a quote or a line end. Any other is refused, read or not.
+  ['a space as delimiter', 'a b\n1 "x y"\n2 \n" z" 3\n', { delimiter: ' ' }],
+  ['a delimiter outside the Basic Multilingual Plane', 'a\u{1F600}b\n1\u{1F600}"x\u{1F600}y"\n\u{1F601}\u{1F600}2\n', { delimiter: '\u{1F600}' }],
+  ['a delimiter of no character is refused', 'a,b\n1,2\n', { delimiter: '' }],
+  ['a delimiter of two characters is refused', 'a;;b\n1;;2\n', { delimiter: ';;' }],
+  ['a delimiter of a character and a mark that joins it is refused', 'a,b\n1,2\n', { delimiter: 'e\u0301' }],
+  ['a quote as delimiter is refused', 'a"b\n1"2\n', { delimiter: '"' }],
+  ['a line feed as delimiter is refused', 'a,b\n1,2\n', { delimiter: '\n' }],
+  ['a carriage return as delimiter is refused', 'a,b\n1,2\n', { delimiter: '\r' }],
+  ['columns given: a delimiter that is refused', 'a,b\n1,2\n', { delimiter: '"', columns: [{ name: 'a', type: 'int' }, { name: 'b', type: 'int' }] }],
   ['more fields than the header', 'a,b\n1,2\n3,4,5\n'],
   ['a quoted field that does not end', 'a\n"x\n'],
   ['nothing at all', ''],
@@ -168,6 +178,28 @@ const WRITES = [
   ['js-nested.jzm', { limit: 4 }],
   ['js-tables.jzm', { limit: 3 }],
   ['js-tables.jzm', { limit: 3, table: 'countries' }],
+  // The line end, the delimiter and the rows asked for (spec 10.2, 9.6): what has no meaning is refused, and nothing is written.
+  ['js-plain.jzm', { select: ['id', 'name'], limit: 2, newline: '\r' }],
+  ['js-plain.jzm', { select: ['id', 'name'], limit: 2, newline: '\r\n', delimiter: ',' }],
+  ['js-plain.jzm', { select: ['id', 'name'], limit: 2, delimiter: ' ' }],
+  ['js-plain.jzm', { select: ['id', 'name'], limit: 2, delimiter: '\u{1F600}' }],
+  ['js-plain.jzm', { select: ['id', 'name'], limit: 0 }],
+  ['js-plain.jzm', { select: ['id', 'name'], offset: 498 }],
+  ['js-plain.jzm', { select: ['id', 'name'], limit: 2, delimiter: '' }],
+  ['js-plain.jzm', { select: ['id', 'name'], limit: 2, delimiter: ';;' }],
+  ['js-plain.jzm', { select: ['id', 'name'], limit: 2, delimiter: '"' }],
+  ['js-plain.jzm', { select: ['id', 'name'], limit: 2, delimiter: '\n' }],
+  ['js-plain.jzm', { select: ['id', 'name'], limit: 2, delimiter: '\r' }],
+  ['js-plain.jzm', { select: ['id', 'name'], limit: 0, delimiter: '"' }], // refused where no row is written too
+  ['js-plain.jzm', { select: ['id', 'name'], limit: 2, newline: '' }],
+  ['js-plain.jzm', { select: ['id', 'name'], limit: 2, newline: 'x' }],
+  ['js-plain.jzm', { select: ['id', 'name'], limit: 2, newline: '\n\r' }],
+  ['js-plain.jzm', { select: ['id', 'name'], limit: 2, newline: '\r\n\r\n' }],
+  ['js-plain.jzm', { select: ['id', 'name'], limit: 2, newline: '\u2028' }],
+  ['js-plain.jzm', { select: ['id', 'name'], limit: -1 }],
+  ['js-plain.jzm', { select: ['id', 'name'], offset: -1 }],
+  ['js-plain.jzm', { select: ['id', 'name'], filter: { id: -1 }, limit: -1 }], // refused where no row matches too
+  ['js-plain.jzm', { select: ['id', 'name'], offset: -1, limit: 2, reverse: true }],
 ];
 
 /** The file that importCSVFile makes of a file with these bytes (or this text). */
@@ -204,11 +236,16 @@ function read([name, csv, options = {}]) {
 function written([fixture, { table, ...options }]) {
   let reader = open(path.join(spec, 'fixtures', fixture));
   if (table) reader = open(path.join(spec, 'fixtures', fixture), { table });
-  return { fixture, ...(table ? { table } : {}), ...options, csv: toCSV(reader, options) };
+  try {
+    return { fixture, ...(table ? { table } : {}), ...options, csv: toCSV(reader, options) };
+  } catch (e) {
+    if (!(e instanceof JazminValidationError)) throw e;
+    return { fixture, ...(table ? { table } : {}), ...options, error: e.message };
+  }
 }
 
 const vectors = {
-  about: 'CSV (spec 10.2). reads: each entry is CSV text (csv), read with the delimiter (a comma when not given), with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives the columns and the number of rows, and written is those rows written as CSV again with a comma and CRLF, which says what each value was read as; or it is refused (error: the JavaScript library\'s message, which a library may use but need not). bytes: each entry is the bytes of a file (hex), read as the entries of reads are, with the same answers: a file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place; a file in UTF-16 or UTF-32 is such a file, with its byte order mark as without. writes: a file of spec/fixtures (and a table of it), the rows a filter, select, limit, offset and reverse choose, and the CSV text they make with the delimiter and the newline given (a comma and CRLF when not). Every library must give the same columns, rows and text, and refuse the same entries.',
+  about: 'CSV (spec 10.2). reads: each entry is CSV text (csv), read with the delimiter (a comma when not given), with or without type inference (inferTypes, true when not given) or with the columns given (columns). It gives the columns and the number of rows, and written is those rows written as CSV again with a comma and CRLF, which says what each value was read as; or it is refused (error: the JavaScript library\'s message, which a library may use but need not). bytes: each entry is the bytes of a file (hex), read as the entries of reads are, with the same answers: a file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place; a file in UTF-16 or UTF-32 is such a file, with its byte order mark as without. writes: a file of spec/fixtures (and a table of it), the rows a filter, select, limit, offset and reverse choose, and the CSV text they make with the delimiter and the newline given (a comma and CRLF when not); or the entry is refused (error) and nothing is written: a delimiter that is not one character or is a quote or a line end, a newline that is not CRLF, LF or CR, and a limit or an offset that is negative (spec 9.6). A delimiter that is refused is refused in reads too. A library whose character holds one UTF-16 unit cannot be given a delimiter of no character, of several or of one above U+FFFF, and passes those entries over. Every library must give the same columns, rows and text, and refuse the same entries.',
   reads: READS.map(read),
   bytes: BYTES.map(read),
   writes: WRITES.map(written),

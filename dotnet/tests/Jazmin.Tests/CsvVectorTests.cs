@@ -28,6 +28,12 @@ public class CsvVectorTests
     }
 
     /// <summary>
+    /// Whether an entry's delimiter cannot be given to this library: its delimiter is a <c>char</c>, which holds one
+    /// UTF-16 unit, so one of no character, of several or of a character above U+FFFF is refused by the type.
+    /// </summary>
+    private static bool DelimiterIsNoChar(JsonNode entry) => entry["delimiter"] is { } delimiter && ((string)delimiter!).Length != 1;
+
+    /// <summary>
     /// Each text of <c>reads</c>, and each file of <c>bytes</c> (hex: a file is UTF-8 text, and one with bytes that
     /// are not is refused, not read with U+FFFD in their place).
     /// </summary>
@@ -36,12 +42,18 @@ public class CsvVectorTests
     {
         var folder = Directory.CreateTempSubdirectory("jazmin-csv-").FullName;
         var differ = new List<string>();
+        var byTheType = 0;
         var (reads, bytes) = (Vectors["reads"]!.AsArray(), Vectors["bytes"]!.AsArray());
         try
         {
             foreach (var entry in reads.Concat(bytes))
             {
                 var name = (string)entry!["name"]!;
+                if (DelimiterIsNoChar(entry))
+                {
+                    byTheType++;
+                    continue;
+                }
                 var (input, output) = (Path.Combine(folder, "in.csv"), Path.Combine(folder, "out.jzm"));
                 File.WriteAllBytes(input, entry["hex"] is { } hex ? Convert.FromHexString((string)hex!) : Encoding.UTF8.GetBytes((string)entry["csv"]!));
                 File.Delete(output);
@@ -72,7 +84,8 @@ public class CsvVectorTests
         {
             Directory.Delete(folder, recursive: true);
         }
-        Assert.True(reads.Count >= 161 && bytes.Count >= 109, "the vectors were read");
+        Assert.True(reads.Count >= 170 && bytes.Count >= 109, "the vectors were read");
+        Assert.True(byTheType >= 4, $"{byTheType} delimiters that are not one char");
         Assert.True(bytes.Count(entry => (string?)entry!["error"] == "CSV is not UTF-8 text") >= 94, "the files that are not UTF-8");
         Assert.True(differ.Count == 0, string.Join("\n", differ));
     }
@@ -81,9 +94,14 @@ public class CsvVectorTests
     public void FilesGiveTheCsvTextOfEveryLibrary()
     {
         var writes = Vectors["writes"]!.AsArray();
-        var compared = 0;
+        var (compared, refused, byTheType) = (0, 0, 0);
         foreach (var entry in writes)
         {
+            if (DelimiterIsNoChar(entry!))
+            {
+                byTheType++;
+                continue;
+            }
             using var reader = JazminReader.Open(Path.Combine(ConformanceTests.Spec, "fixtures", (string)entry!["fixture"]!),
                 new JazminReadOptions { Table = (string?)entry["table"] });
             var options = new JazminQueryOptions
@@ -94,9 +112,18 @@ public class CsvVectorTests
                 Reverse = (bool?)entry["reverse"] ?? false,
             };
             var filter = entry["filter"] is { } given ? JazminFilter.Parse(given.ToJsonString()) : null;
-            Assert.Equal((string)entry["csv"]!, Csv(reader, filter, options, ((string?)entry["delimiter"] ?? ",")[0], (string?)entry["newline"]));
+            var (delimiter, newline) = (((string?)entry["delimiter"] ?? ",")[0], (string?)entry["newline"]);
+            if (entry["error"] is { } error)
+            {
+                // A delimiter or a line end with no meaning, and a negative limit or offset (spec 10.2, 9.6): refused
+                // in the words the other libraries use.
+                Assert.Equal((string)error!, Assert.Throws<JazminValidationException>(() => Csv(reader, filter, options, delimiter, newline)).Message);
+                refused++;
+                continue;
+            }
+            Assert.Equal((string)entry["csv"]!, Csv(reader, filter, options, delimiter, newline));
             compared++;
         }
-        Assert.True(compared >= 8, "every vector was read");
+        Assert.True(compared >= 13 && refused >= 12 && byTheType >= 3, $"every vector was read: {compared} compared, {refused} refused, {byTheType} by the type");
     }
 }
