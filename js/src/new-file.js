@@ -82,9 +82,11 @@ function sameAccessList(path, temp) {
     // The pattern takes the file and the files whose names start with its name: the new one is beside it.
     childProcess.execFileSync(icacls, [`${path}*`, '/save', saved], { stdio: 'ignore', windowsHide: true });
     const lines = fs.readFileSync(saved, 'utf16le').replace(/^\uFEFF/, '').split('\r\n');
+    // A name, then its list, in turn. The name is as the folder has it, which may be in other capitals than the path.
+    const names = lines.map((line, at) => (at % 2 === 0 ? line.toLowerCase() : null));
     const list = (file) => {
-      const at = lines.indexOf(nodePath.basename(file));
-      return at >= 0 && at % 2 === 0 ? lines[at + 1] : undefined; // a name, then its list, in turn
+      const at = names.indexOf(nodePath.basename(file).toLowerCase());
+      return at >= 0 ? lines[at + 1] : undefined;
     };
     const was = list(path);
     return was !== undefined && was !== '' && was === list(temp);

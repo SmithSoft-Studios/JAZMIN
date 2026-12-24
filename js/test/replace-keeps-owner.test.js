@@ -179,6 +179,27 @@ test('another error of the system when the owner is given is that error, and the
   assert.deepEqual(besides(folder, 'people.jzm'), []);
 });
 
+test('a write into the file that fails before a byte of it is written is that error, and the file stays as it was', { skip: !posix }, (t) => {
+  const folder = folderOf(t);
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  const was = fs.readFileSync(file);
+  const asked = asAnothersFile(t, file);
+  const readSync = fs.readSync;
+  // Once the owner was asked for, what is read is the new version, to write it into the file: it cannot be read.
+  t.mock.method(fs, 'readSync', (...given) => {
+    if (asked.length) throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' });
+    return readSync(...given);
+  });
+  try {
+    assert.throws(() => write(file, NOW), { code: 'EIO' });
+  } finally {
+    t.mock.restoreAll();
+  }
+  assert.deepEqual(fs.readFileSync(file), was);
+  assert.deepEqual(besides(folder, 'people.jzm'), [], 'the new version is removed, as after any write that fails');
+});
+
 test('a write into the file that fails part way says where the whole new version is, and leaves it there', { skip: !posix }, (t) => {
   const folder = folderOf(t);
   const file = path.join(folder, 'people.jzm');
@@ -291,6 +312,38 @@ test('Windows: where the lists cannot be read, the new version is written into t
   assert.deepEqual(listOf(file), was);
   assert.deepEqual(read(file), NOW);
   assert.deepEqual(besides(folder, 'people.jzm'), []);
+  // The tool runs, and what it writes names neither file: the lists are not known, so they are not the same.
+  t.mock.method(childProcess, 'execFileSync', (program, given) => {
+    fs.writeFileSync(given[2], 'another.jzm\r\nD:(A;;FA;;;WD)\r\n', 'utf16le');
+  });
+  try {
+    update(file, { insert: [{ id: 3, name: 'Cy' }] });
+  } finally {
+    t.mock.restoreAll();
+  }
+  assert.deepEqual(listOf(file), was);
+  assert.equal(read(file).length, 4);
+  assert.deepEqual(besides(folder, 'people.jzm'), []);
+});
+
+test('Windows: a path in other capitals than the folder has names the same file, which is replaced in one step', { skip: posix }, (t) => {
+  const folder = folderOf(t);
+  write(path.join(folder, 'People.JZM'), WAS);
+  const file = path.join(folder, 'people.jzm');
+  const reader = open(file);
+  t.after(() => reader.close());
+  const run = childProcess.execFileSync;
+  let asked = 0;
+  t.mock.method(childProcess, 'execFileSync', (...given) => {
+    asked++;
+    return run(...given);
+  });
+  update(file, { insert: [{ id: 3, name: 'Cy' }] });
+  update(file, { insert: [{ id: 4, name: 'Di' }] });
+  t.mock.restoreAll();
+  assert.equal(asked, 1, 'the lists were read and were the same: the file is remembered');
+  assert.deepEqual([...reader.rows()], WAS, 'a reader that had it open keeps the version it opened');
+  assert.equal(read(file).length, 4);
 });
 
 test('Windows: the lists are asked for once for a file that stays as it was, and again when its list or the file changes', { skip: posix }, (t) => {
