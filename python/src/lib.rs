@@ -3740,6 +3740,9 @@ fn update<'py>(
     if top.iter().any(|given| given.is_some_and(|given| !given.is_none())) {
         changes.push((first.name().to_owned(), table_changes_of(py, &values, first.columns(), top)?));
     }
+    // Whether the other arguments gave the first table's changes. It is asked here: `changes` takes the tables of
+    // `tables` too, in the order of their names, which means nothing.
+    let first_beside = !changes.is_empty();
     let mut named = Vec::new();
     if let Some(tables) = tables.filter(|tables| !tables.is_none()) {
         let unfit = || PyTypeError::new_err("tables is a dict of each table's changes by its name: {'countries': {'insert': [...]}}");
@@ -3750,7 +3753,7 @@ fn update<'py>(
                 .iter()
                 .find(|table| table.name() == name)
                 .ok_or_else(|| invalid(format!("tables: the file has no table '{name}'")))?;
-            if !changes.is_empty() && table.name() == first.name() {
+            if first_beside && table.name() == first.name() {
                 return Err(invalid(format!(
                     "tables: give table '{name}''s changes either in tables or with the other arguments, not both"
                 )));

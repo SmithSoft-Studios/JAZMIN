@@ -27,6 +27,89 @@ numbers: their releases are under "Python package" and "Java library" headings.
   153 sections) 28.1 → 30.1 ms (26.4 to 38.2 and 26.0 to 50.0); a sorted index of 2,000,000 keys with runs
   on disk 1,977.6 → 1,993.6 ms (1,939.8 to 1,991.1 and 1,938.3 to 2,036.2); the most memory held 283 → 286 MB (261
   to 290 and 260 to 291): no difference that the spread shows.
+- **Python: `update(tables=...)` takes the file's first table wherever it is named** (issue #555, TASKS H-112).
+  `tables` is a dict of each table's changes by its name. The package took the file's first table there only when it
+  was named first. Named after another table, a correct change was refused as
+  `tables: give table 'a''s changes either in tables or with the other arguments, not both`, with no other argument
+  given, and the file was left as it was. The check asked whether any change had been read yet, and the tables of
+  `tables` are read into the same list. It now asks whether the other arguments (`insert`, `delete`, `set` and
+  the rest) gave changes. So the order of the names makes no difference, and the first table's changes given both
+  ways are refused wherever the table is named.
+  - **Who has it:** the Python package from 0.3.0, where `update` came, to 0.6.0 (the line is in each tag; run on
+    `main`, and on 0.6.0 by the issue). **Until the next release, name the file's first table first in `tables`.**
+  - **The other libraries:** JavaScript takes both orders (run with this change). The issue found the same for
+    Java 0.1.0. .NET and C were not run.
+  - **Tests:** 6 new in `python/tests/test_update.py` (two tables in both orders; three tables with an insert, a
+    delete and a `set` in all 6 orders, to the same counts and rows; two of three tables in 6 orders; with a table
+    renamed, taken away and added; a file of the fixtures; the refusal that is meant, for 24 pairs of `tables` and
+    another argument). On `main` 4 of the 6 fail. Deliberate mistakes: 5 made, 5 caught. The whole Python suite:
+    265 tests pass, 5 skipped.
+  - **What it costs,** in Docker (Linux, Python 3.13), `main` and the change by turns in 5 processes each: an
+    update of a file of three tables, 200 calls a process, takes 5.26 ms (5.10 to 5.57) → 5.21 ms (5.11 to 5.23),
+    and the most memory is 16.9 to 17.5 MB → 17.3 to 17.5 MB. No difference that the runs show.
+- **XML out: a root or row name that is not an XML name is refused, by the JavaScript and the browser library**
+  (spec 10.3, TASKS H-110). `toXML` and `exportFile(…, 'xml', …)`, and `toXML` and `exportBlob` of the browser
+  library, take the name of the root element and of each row's (`root`, `row`). They wrote the two as given, with
+  no check: `root: 'a b'` wrote `<a b>`, `root: '1bad'` wrote `<1bad>`, and a name with `<` or `>` in it wrote
+  other elements than were asked for. The text was then not XML, or not the XML the caller meant. Now a name has
+  the letters A-Z and a-z, digits, `_`, `.` and `-`, and begins with a letter or `_`: the names that are read,
+  and the rule the root of an export shape has. Any other is refused as `'a b' is not a valid XML element name`
+  before a row is read or a byte is written: no file is made, and a file that was there stays as it was.
+  - **Before you upgrade.** A program that takes one of the two names from outside (a form, a request, a file)
+    should check it, or upgrade. A name with a prefix (`a:b`) or with a letter outside A-Z (`café`) was written
+    before and is refused now: the library could not read such a file back. What is no text (a number, `true`, a
+    list) is refused too. `null` means the usual name, as when the option is not given: the JavaScript library
+    wrote `<null>` for it, and the browser library the usual name.
+  - **The other libraries.** .NET writes `jazmin` and `row` and takes no other names. Python, C and Java write
+    XML by an export shape only. The root of an export shape was checked already, in every library.
+  - **What it costs,** on Windows with Node 26.14, `main` and the change by turns. An export of two rows, 200,000
+    calls a time, 25 times in 5 processes: 204 ms (198 to 214) → 207 ms (203 to 216), which is 1.02 → 1.04 µs a
+    call. An export of 300,000 rows of seven columns (63.4 MB of text), 27 calls in 9 processes: 420 ms
+    (374 to 545) → 412 ms (365 to 509), and the most memory 843 to 1,042 MB → 699 to 1,046 MB. Neither difference
+    is more than the runs differ among themselves: the names are looked at once for an export, not for each row.
+  - **Deliberate mistakes:** 12 made in the two writers (a name not looked at, looked at after the first piece,
+    what is no text taken, other words, the usual names changed); the tests catch 12. On `main` 3 of the 5 new
+    tests fail (the other two are of what held already).
+  - **Still different (TASKS H-111):** the root of an export shape that is no text. What is written there is XML.
+- **JSON in: a file whose bytes are not UTF-8 is refused, by the JavaScript and the .NET library** (spec 10.1, TASKS
+  H-92), as a CSV or XML file is (H-89). `importJSONFile`, `FromJsonFile` and `jazmin convert` refuse it as
+  `JSON is not UTF-8 text`, for an array of objects and for JSON Lines, wherever the bytes stand (in a value, in a
+  name, between two objects), and leave no file. The JavaScript library read each such byte as U+FFFD, with no
+  error, so `Renée` saved as Latin-1 was imported as `Ren�e`, and a column named `café` as `caf�`. The .NET
+  library did the same for JSON Lines; for an array it ended in the platform's `InvalidOperationException` (`Cannot
+  transcode invalid UTF-8 JSON text to UTF-16 string`) or `JsonException`, which did not say what was wrong with the
+  file. JSON text is UTF-8 (RFC 8259, section 8.1), and the spec now says that a reader refuses other bytes.
+  - **A file in UTF-16 or UTF-32 is refused too,** with its byte order mark as without: no encoding is found by a
+    mark. A byte order mark of UTF-8 at the start is passed over, as before.
+  - **Before you upgrade:** a JSON file that is not UTF-8 is now an error where it was read with `�` in place of
+    some characters: save it as UTF-8 first. **.NET:** a JSON Lines file in UTF-16 or UTF-32 that begins with its
+    byte order mark was read, and is refused now (`File.WriteAllText(path, File.ReadAllText(path))` makes UTF-8 of
+    it); and `FromJsonFile` gives `JazminValidationException` for such bytes in an array where it gave
+    `InvalidOperationException` or `JsonException`.
+  - **Vectors:** `spec/conformance/json.json` is new: the bytes of 184 files, 154 of them not UTF-8, which both
+    libraries run. On `main` the JavaScript library reads 104 of the files that are not UTF-8 with no error; the
+    .NET library reads 66 of them, and ends in an error that is not its own for 84. With the change the two give
+    the same answer for all 184. The .NET library's reader of a file's bytes is new (the platform's JSON reader
+    looks at the bytes of a string only when the string is asked for): a test gives it 487 files, in blocks of 4,
+    5, 6 and 7 bytes and in each way a reader is asked for bytes, so a character is cut at every place.
+  - **What it costs:** nothing that stands out of the spread in JavaScript, and the .NET library is faster, since
+    it reads the file in blocks of 64 KiB itself. A file of 300,000 rows of seven columns (49.6 MB as an array,
+    49.3 MB as JSON Lines), median of 25 calls in 5 processes (lowest to highest), `main` and the change by turns,
+    after one call in each process that is not timed, on Windows. JavaScript (Node 26.14), the objects read:
+    229 → 230 ms (220 to 241, 221 to 243) for the array and 241 → 236 ms (230 to 246, 226 to 264) for JSON Lines;
+    the whole import: 769 → 770 ms (751 to 838, 747 to 825) and 782 → 782 ms (769 to 835, 762 to 851); most memory
+    189 → 190, 184 → 184, 250 → 252 and 261 → 260 MB. .NET 10, the objects read: 205 → 155 ms (170 to 264, 146 to
+    188) and 139 → 113 ms (124 to 371, 96 to 331); the whole import: 738 → 647 ms (686 to 813, 578 to 773) and
+    708 → 586 ms (566 to 764, 517 to 650); most memory 57 → 56, 52 → 54, 79 → 79 and 77 → 79 MB, and the bytes
+    allocated for a call are the same (137, 254, 664 → 665 and 899 → 900 MB). In a CPU profile (`dotnet-trace`) the
+    check is 3.5% of the .NET reader's time for an array. The profile of the JavaScript reader (`node --cpu-prof`)
+    does not show the check apart from the reader's own loop: 0.1% of its samples are in the check's functions.
+  - **Deliberate mistakes:** 23 made (8 in the JavaScript reader, 15 in the .NET one), 22 caught; one cannot
+    change an answer (the first character of a file, which says whether it is an array, found by a reader that
+    does not hold the bytes to UTF-8: the reader that then reads the file does).
+  - **Still different, and recorded (TASKS H-109):** which files of JSON the two libraries take apart from their
+    bytes (the JavaScript reader takes objects wherever they stand, the .NET library an array as JSON has it or an
+    object on each line), and text that is not JSON, which ends in the platform's error in .NET.
 - **A CSV delimiter or line end with no meaning, and a negative limit or offset, are refused, in every library**
   (spec 9.6 and 10.2, TASKS H-102). The JavaScript library took any text as the delimiter and as the line end of
   CSV: `toCSV` with a delimiter of two characters, of a quote or of no character wrote `idabname` and

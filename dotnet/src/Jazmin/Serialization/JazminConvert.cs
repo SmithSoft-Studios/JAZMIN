@@ -56,7 +56,8 @@ public static class JazminConvert
     /// Converts a JSON file of any size (JSON array of objects, or JSON Lines) to a JAZMIN file
     /// without loading it. The input is read twice (schema, then rows) unless
     /// <paramref name="columns"/> is supplied. If the input fails part-way the output file is deleted, and a
-    /// file that was at its path stays as it was.
+    /// file that was at its path stays as it was. The input is UTF-8 text: a file with bytes that are not is refused
+    /// with a <see cref="JazminValidationException"/> (<c>JSON is not UTF-8 text</c>; spec 10.1).
     /// </summary>
     public static void FromJsonFile(string inputPath, string outputPath, JazminSerializerSettings? settings = null,
         IReadOnlyList<JazminColumn>? columns = null)
