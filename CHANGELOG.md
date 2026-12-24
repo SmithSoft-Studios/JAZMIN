@@ -7,15 +7,17 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
-- **JavaScript and .NET: a file that takes the place of another keeps its owner, its group and its access list**
-  (spec 11, TASKS H-108). `update`, `compact`, `rotateKey` and the other calls that write a new version beside a
-  file and put it in the file's place gave the new file the old one's permissions and nothing more. The file then
+- **A file that takes the place of another keeps its owner, its group and its access list** (JavaScript and .NET;
+  Python, C and Java on Linux and macOS; spec 11, TASKS H-108). `update`, `compact`, `rotateKey` and the
+  other calls that write a new version beside a file and put it in the file's place gave the new file the old
+  one's permissions and nothing more. The file then
   belonged to whoever made the change, with that user's group; on Windows it had the access list of its folder in
   place of a list of its own, and on Linux it lost an extended access list. So a file's owner could lose a file
   that root or a member of its group changed, and people the file did not let in could be let in. A new file and an export written over a file did
   the same since #544 and #545, which are in no release; up to 1.8.10 they wrote into the file that was there.
   The .NET library did the same in `Update`, `Compact`, `RotateKey` and a writer over a file (run on Linux
-  as root, as a member of the file's group and with an extended list, and on Windows).
+  as root, as a member of the file's group and with an extended list, and on Windows), and so did the Rust core,
+  which Python, C and Java use (run through Python on Linux as root).
   Now the file keeps all of these, in every call that puts a new version in a file's place. JavaScript first:
   - **Linux and macOS:** the new file is given the owner and group of the file that was there, then its
     permissions, and then takes the place in one step. Root can give any owner; another user can give a group they
@@ -114,8 +116,32 @@ numbers: their releases are under "Python package" and "Java library" headings.
       Linux a file that this user may not write to, and whose owner cannot be given, is no longer replaced: the
       system's error says so (it was replaced, and became the writer's). `RotateKey` keeps the owner, group
       and list at the end like the others; its file beside is made as before while it is written (TASKS H-108).
-  - **Not yet in Python, C and Java:** they keep the permissions, and not the owner, group or access list
-    (TASKS H-108).
+  - **Python, C and Java** (the Rust core), **on Linux and macOS**, do as JavaScript does there. The new file is
+    given the owner and group of the file that was there, then its permissions, and takes the place in one step;
+    where the owner cannot be given, the new version is written into the file. On Linux the system's `getfacl`
+    (or `ls`) is asked at each replace whether the two have the same extended access list, and where they
+    differ the new version is written into the file; where no tool tells, the file is replaced as before. While
+    it is written the file beside is its writer's alone (mode 600), in a write and an export over a file, an
+    update, `compact` and a key rotation; it had the old file's permissions in Python, and those of any new file
+    in C, in Java and in every update. A file made where none was has the permissions of any new file, as
+    before.
+    - **What it costs:** on Linux one program of the system is started for each replace (`getfacl`, or
+      `ls`), about 0.8 ms here; macOS starts none. Through Python, in Docker as root, median of 9 runs of 50
+      calls (lowest to highest), `main` and this change by turns, after 3 calls that are not timed: `update`
+      of a small file 4.61 → 5.43 ms (3.56 to 5.00, 5.09 to 5.70), a write over it 4.69 → 5.41 ms (4.22 to 4.92,
+      5.22 to 5.70), `compact` 4.69 → 5.50 ms (4.49 to 5.48, 5.31 to 5.67), `update` of a 1.5 MB file 51.84
+      → 52.26 ms (51.12 to 52.18, 51.94 to 52.84), a file of another owner, given back at each call, 4.80 → 5.64
+      ms (4.46 to 4.90, 5.28 to 5.75), and that file with an extended list of its own, which is written into,
+      4.99 → 9.79 ms (3.72 to 5.49, 6.71 to 10.21). Most memory 18 → 18, 17 → 17, 19 → 18, 20 → 21, 19 → 18 and
+      18 → 19 MB. With `ls` in place of `getfacl`: 4.72 → 5.69 ms (4.46 to 6.65, 5.17 to 6.43), 4.75 → 5.64
+      ms (4.57 to 4.89, 4.99 to 5.78) and, for the 1.5 MB file, 51.54 → 52.70 ms (51.07 to 57.59, 52.16 to
+      53.41).
+    - **Before you upgrade (Python, C, Java):** as for JavaScript on Linux. Each replace starts `getfacl` or
+      `ls` of `/usr/bin` or `/bin`, and never one found by `PATH`; a file that is written into is not
+      replaced in one step; and a file changed by root, or by a member of its group, stays its owner's.
+    - **Not yet on Windows in Python, C and Java:** the file takes the access list of its folder there, as
+      before. The core allows itself no `unsafe` code and no dependency for the system's calls, so the choice
+      is the owner's (TASKS H-108).
 - **A CSV delimiter or line end with no meaning, and a negative limit or offset, are refused, in every library**
   (spec 9.6 and 10.2, TASKS H-102). The JavaScript library took any text as the delimiter and as the line end of
   CSV: `toCSV` with a delimiter of two characters, of a quote or of no character wrote `idabname` and

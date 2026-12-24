@@ -303,8 +303,9 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
   owner and its group, its extended access list on Linux, and its access list on Windows. While it is written the
   new file is its writer's alone (mode 600). This holds for every call that puts a new version in a file's place:
   a write or an export over a file, `update`, `compact` and the calls that change keys. Python, C and Java
-  keep the permissions, and are to follow (TASKS H-108). The two libraries do it in different ways, since Node
-  has no call for an owner's list and .NET has. JavaScript:
+  do it on Linux and macOS, in the way JavaScript does there; on Windows they keep the read-only flag only, and
+  the file takes the access list of its folder (TASKS H-108). JavaScript and .NET do it in different ways, since
+  Node has no call for an access list and .NET has. JavaScript:
   - **Linux and macOS:** the new file is given the owner and group of the file that was there, then its
     permissions. Root can give any; another user can give a group they are in. Where the owner cannot be given
     (a file of someone else, changed by a member of its group), the new version is written into the file that is

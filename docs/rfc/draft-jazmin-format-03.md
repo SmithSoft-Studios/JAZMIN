@@ -3335,8 +3335,10 @@ indexes, embedded files) written by both reference implementations.
   Windows it took the access list of its directory. Both keep them from
   the release after 1.8.10 (JavaScript: an extended access list of Linux
   where the system has a tool that reads it, and none of macOS yet; .NET:
-  on macOS the permissions only); the other libraries keep the
-  permissions. No change to files.
+  on macOS the permissions only). The Rust core, and so the Python, C and
+  Java libraries, keeps them on Linux and macOS from the release after
+  Python 0.6.0 and Java 0.1.0, as the JavaScript library does there, and
+  not yet on Windows. No change to files.
 - **Since format 1.0, a recommendation (11):** a new file whose path has a
   file already is written beside that file and moved into its place when it
   is whole. Releases up to 1.8.10 of the JavaScript and .NET libraries, and
