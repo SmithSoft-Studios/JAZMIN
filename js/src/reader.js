@@ -237,6 +237,26 @@ export function checkWriterFeatures(reader) {
 }
 
 const NEXT_CHUNK = Symbol('jazmin.nextChunk'); // yielded by internal scans before each chunk is read (findAsync)
+
+/**
+ * The rows a query is bounded to (spec 9.6): `offset` rows are passed over first and at most `limit` are given. Each
+ * is a whole number that is not negative. One that is not given (undefined, or null as JSON has it) passes over none
+ * and bounds nothing, and `limit: Infinity` says "no limit" too. Anything else is refused when the query is asked
+ * for, before a row is given: a negative limit used to give no rows, and a negative offset was read as none. Gives
+ * the options with a null taken out, for the defaults of the code that reads them.
+ */
+function rowBounds(options) {
+  if (options === undefined || options === null) return options;
+  const { offset, limit } = options;
+  if (offset === undefined && limit === undefined) return options;
+  if (offset !== undefined && offset !== null && !(Number.isSafeInteger(offset) && offset >= 0)) {
+    throw new JazminValidationError('offset must be a whole number that is not negative');
+  }
+  if (limit !== undefined && limit !== null && limit !== Infinity && !(Number.isSafeInteger(limit) && limit >= 0)) {
+    throw new JazminValidationError('limit must be a whole number that is not negative');
+  }
+  return offset === null || limit === null ? { ...options, offset: offset ?? undefined, limit: limit ?? undefined } : options;
+}
 const READ_AHEAD = 2; // chunks read ahead by findAsync
 const SMALL_LOOKUP_BYTES = 8 * 1024; // index lookups this small are always made: the bytes are negligible, and rows are not decoded
 // Index candidates are decoded on their own (decodeColumnarAt) when they are at most this share of a chunk's rows: the
@@ -2504,6 +2524,7 @@ export class JazminReader {
    * prove they cannot match.
    */
   find(filter, options) {
+    options = rowBounds(options);
     const watch = this.#watch(filter, options);
     if (!watch) return this.#scan(filter, options, false);
     return (function* rows(scan) {
@@ -2576,7 +2597,7 @@ export class JazminReader {
    * Rows and their order are the same as find(). Run one query at a time per reader while it is in progress.
    */
   findAsync(filter, options) {
-    return this.#findAsync(filter, options, false);
+    return this.#findAsync(filter, rowBounds(options), false);
   }
 
   /**
@@ -2584,7 +2605,7 @@ export class JazminReader {
    * instead of per row, which matters when the work per row is small.
    */
   findBatchesAsync(filter, options) {
-    return this.#findAsync(filter, options, true);
+    return this.#findAsync(filter, rowBounds(options), true);
   }
 
   async *#findAsync(filter, options, batched) {
@@ -3490,7 +3511,8 @@ export class JazminReader {
    * `nulls[column]`, present when the column has nulls, is a bitmap with bit i & 7 of byte i >> 3 set for row i.
    * Integers beyond ±2^53 are refused: a Float64Array cannot hold them exactly.
    */
-  columnArrays(filter, { select, offset, limit, onProgress, signal } = {}) {
+  columnArrays(filter, given = {}) {
+    const { select, offset, limit, onProgress, signal } = rowBounds(given);
     const names = select ?? this.columns.map((c) => c.name);
     const positions = this.#selection(names);
     const collectors = positions.map((i) => columnCollector(this.#columns[i]));
@@ -3540,7 +3562,8 @@ export class JazminReader {
    * whole are left out); `countChunks`, `countRows` and `countBytes` what count() reads (0 when indexes or chunk
    * statistics answer it). `bytes` are the chunks' stored bytes, before decompressing.
    */
-  estimate(filter, { offset = 0 } = {}) {
+  estimate(filter, options) {
+    const { offset = 0 } = rowBounds(options) ?? {};
     const plan = this.#plan(filter);
     const rowIds = this.#candidates(plan);
     const whole = this.#wholeChunkTest(plan);

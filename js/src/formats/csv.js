@@ -14,7 +14,26 @@ function quote(text, delimiter) {
   return text;
 }
 
-export function* csvPieces(columns, rows, { delimiter = ',', newline = '\r\n' } = {}) {
+/**
+ * The delimiter of CSV (spec 10.2): one character, which is not a quote or a line end. Text written with another
+ * cannot be read back as the same fields, so a reader and a writer refuse it before anything is read or written.
+ */
+export function csvDelimiter(delimiter) {
+  const one = typeof delimiter === 'string' && delimiter !== '' && delimiter === String.fromCodePoint(delimiter.codePointAt(0))
+    && !(delimiter.length === 1 && delimiter >= '\uD800' && delimiter <= '\uDFFF'); // half of a character is not one
+  if (!one) throw new JazminValidationError('The CSV delimiter is one character');
+  if (delimiter === '"' || delimiter === '\r' || delimiter === '\n') throw new JazminValidationError("The CSV delimiter can't be a quote or a line end");
+  return delimiter;
+}
+
+/** The CSV text of rows, a record at a time. The delimiter and the line end are checked when it is asked for. */
+export function csvPieces(columns, rows, { delimiter = ',', newline = '\r\n' } = {}) {
+  csvDelimiter(delimiter);
+  if (newline !== '\r\n' && newline !== '\n' && newline !== '\r') throw new JazminValidationError('The line end of CSV is "\\r\\n", "\\n" or "\\r"');
+  return csvRecords(columns, rows, delimiter, newline);
+}
+
+function* csvRecords(columns, rows, delimiter, newline) {
   yield columns.map((c) => quote(c.name, delimiter)).join(delimiter) + newline;
   for (const row of rows) {
     yield columns
@@ -36,7 +55,8 @@ const LF = 10;
  * strings, or null for an unquoted empty field.
  */
 export class CsvRecordParser {
-  #delimiter;
+  #delimiter; // the delimiter's first UTF-16 unit
+  #low; // its second, for a character outside the Basic Multilingual Plane: -1 otherwise
   #record = [];
   #field = '';
   #quoted = false; // the field started with a quote: "" is an empty string, not null
@@ -45,7 +65,9 @@ export class CsvRecordParser {
   #skipLF = false; // the last piece ended on \r: a \n starting the next one belongs to it
 
   constructor(delimiter = ',') {
-    this.#delimiter = delimiter.length === 1 ? delimiter.charCodeAt(0) : -1;
+    csvDelimiter(delimiter);
+    this.#delimiter = delimiter.charCodeAt(0);
+    this.#low = delimiter.length === 2 ? delimiter.charCodeAt(1) : -1;
   }
 
   #endField() {
@@ -96,10 +118,11 @@ export class CsvRecordParser {
         this.#inQuotes = true;
         this.#quoted = true;
         start = ++i;
-      } else if (ch === this.#delimiter) {
+      } else if (ch === this.#delimiter && (this.#low < 0 || text.charCodeAt(i + 1) === this.#low)) {
         this.#field += text.slice(start, i);
         this.#endField();
-        start = ++i;
+        i += this.#low < 0 ? 1 : 2;
+        start = i;
       } else if (ch === CR || ch === LF) {
         this.#field += text.slice(start, i);
         this.#endField();
@@ -265,7 +288,7 @@ const BOM_BYTES = Buffer.from([0xef, 0xbb, 0xbf]);
  * found in the bytes, another in the decoded text. A file whose bytes are not UTF-8 text is refused (spec 10.2).
  */
 export function readCsvRecords(path, { delimiter = ',', blockSize = 1 << 20 } = {}) {
-  return readCsv(path, delimiter, blockSize, false);
+  return readCsv(path, csvDelimiter(delimiter), blockSize, false);
 }
 
 /**
@@ -273,7 +296,7 @@ export function readCsvRecords(path, { delimiter = ',', blockSize = 1 << 20 } = 
  * from the bytes without decoding them: the first of importCSVFile()'s two reads.
  */
 export function readCsvTypes(path, { delimiter = ',', blockSize = 1 << 20 } = {}) {
-  return readCsv(path, delimiter, blockSize, true);
+  return readCsv(path, csvDelimiter(delimiter), blockSize, true);
 }
 
 function* readCsv(path, delimiter, blockSize, types) {
