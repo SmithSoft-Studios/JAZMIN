@@ -11,9 +11,6 @@ namespace Jazmin;
 /// </summary>
 internal sealed class NewFile
 {
-    private const UnixFileMode Permissions = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
-        | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
-        | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
 
     private readonly string _path; // as it was given: what is written when the file is written in its place
     private readonly string? _place; // written beside: where the new file is to be (for a symbolic link, the file it names)
@@ -34,9 +31,12 @@ internal sealed class NewFile
             try
             {
                 var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, BufferSize = 1 << 16 };
-                // With the permissions of the file that was there from the start: never open to more while it is written.
-                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = File.GetUnixFileMode(place) & Permissions;
+                // For its maker alone while it is written: it is given the owner, group, list and permissions of the
+                // file that was there when it takes the place (ReplaceFile). On Windows it has that file's list from
+                // the start, and no other program opens it while it is written.
+                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
                 Stream = new FileStream(beside, options);
+                if (OperatingSystem.IsWindows()) WindowsFiles.ProtectBeside(place, beside);
                 _place = place;
                 _beside = beside;
                 return;
@@ -69,8 +69,25 @@ internal sealed class NewFile
     public void Done()
     {
         if (_beside is null) return;
-        JazminFile.ReplaceFile(_beside, _place!);
+        var beside = _beside;
         _beside = null;
+        try
+        {
+            JazminFile.ReplaceFile(beside, _place!);
+        }
+        catch
+        {
+            // It could not take the place: the file that was there stays, and the new one is not left beside it.
+            try
+            {
+                File.Delete(beside);
+            }
+            catch (Exception e) when (e is UnauthorizedAccessException or IOException)
+            {
+                // Left where it is.
+            }
+            throw;
+        }
     }
 
     /// <summary>

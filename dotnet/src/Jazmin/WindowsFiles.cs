@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -82,6 +84,78 @@ internal static class WindowsFiles
             // Not deleted now: the new version is in place, and the old one is only a leftover.
         }
         return true;
+    }
+
+    /// <summary>
+    /// Gives the new file the access list of the file that is there, where the two differ, so that the file keeps its
+    /// list when the new one takes its place (spec 11, TASKS H-108). A new file has the list its folder gives, which
+    /// is the list of nearly every file: then nothing is given. False where the list cannot be read, or is not the
+    /// same after it was given: the caller then writes the new version into the file that is there, which keeps it.
+    /// </summary>
+    public static bool TryGiveAccessList(string path, string temp)
+    {
+        try
+        {
+            if (JazminFile.CannotGive.Value) throw new UnauthorizedAccessException(); // for tests: as where the system refuses
+            var was = new FileInfo(path).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            var made = new FileInfo(temp).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            var list = was.GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+            if (made.GetSecurityDescriptorSddlForm(AccessControlSections.Access) != list)
+            {
+                var given = new FileSecurity();
+                given.SetSecurityDescriptorSddlForm(list, AccessControlSections.Access);
+                new FileInfo(temp).SetAccessControl(given);
+                // Read back: the entries a file has from its folder are the folder's to give, and are not copied.
+                var now = new FileInfo(temp).GetAccessControl(AccessControlSections.Access).GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+                if (now != list) return false;
+            }
+            GiveOwner(was, made, temp);
+            return true;
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException or InvalidOperationException or ArgumentException or NotSupportedException)
+        {
+            return false; // not this account's to read or to give, or a volume that keeps no lists
+        }
+    }
+
+    /// <summary>
+    /// The file beside, which will hold the whole new version, with the list of the file it is for. Where that list
+    /// cannot be given, it is closed to all but the account that makes it: never open to more than the file is.
+    /// </summary>
+    public static void ProtectBeside(string path, string temp)
+    {
+        if (TryGiveAccessList(path, temp)) return;
+        try
+        {
+            var alone = new FileSecurity();
+            alone.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            alone.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.FullControl, AccessControlType.Allow));
+            new FileInfo(temp).SetAccessControl(alone);
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException or InvalidOperationException or ArgumentException or NotSupportedException)
+        {
+            // It keeps the list its folder gave it, as before.
+        }
+    }
+
+    /// <summary>
+    /// The owner too, where this account may give it (itself, a group it owns files as, or any with the right to
+    /// restore files). Where it may not, the new file stays its maker's: the list, which says who may read and
+    /// write, is the file's own.
+    /// </summary>
+    private static void GiveOwner(FileSecurity was, FileSecurity made, string temp)
+    {
+        if (was.GetOwner(typeof(SecurityIdentifier)) is not { } owner || owner.Equals(made.GetOwner(typeof(SecurityIdentifier)))) return;
+        try
+        {
+            var given = new FileSecurity();
+            given.SetOwner(owner);
+            new FileInfo(temp).SetAccessControl(given);
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException or InvalidOperationException or ArgumentException or NotSupportedException)
+        {
+            // Not this account's to give.
+        }
     }
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
