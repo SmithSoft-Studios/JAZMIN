@@ -304,8 +304,8 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
   new file is its writer's alone (mode 600). This holds for every call that puts a new version in a file's place:
   a write or an export over a file, `update`, `compact` and the calls that change keys. Python, C and Java
   keep the permissions, and are to follow (TASKS H-108). The two libraries do it in different ways, since Node
-  has no call for an owner's list and .NET has. JavaScript gives all of it to the open file that was written, and
-  takes it from the open file that was read, never by a name: a call is refused, and the file is as it was, where
+  has no call for an owner's list and .NET has. Both give all of it to the open file that was written, and take
+  it from the open file that was read, never by a name: a call is refused, and the file is as it was, where
   another file was put under the name of its file beside meanwhile. JavaScript:
   - **Linux and macOS:** the new file is given the owner and group of the file that was there, then its
     permissions. Root can give any; another user can give a group they are in. Where the owner cannot be given
@@ -334,17 +334,19 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
     change log. `append` (section 17) replaces
     no file and starts none.
   - **.NET** asks the system itself and starts no program, so it costs next to nothing (the change log has the
-    figures), and a file with a list of its own is replaced in one step too.
+    figures), and a file with a list of its own is replaced in one step too. It reads what protects the file
+    when the new version is whole, through the file it opened to read, so a change made meanwhile is kept.
     - **Linux:** the new file is given the owner and group of the file that was there, its extended access list
       (or the list its folder gave it is taken off), then its permissions, and takes the place in one step.
       Where the owner cannot be given (a file of someone else, changed by a member of its group), the new
       version is written into the file that is there.
     - **Windows:** the file beside is given the file's access list when it is made, and again when it takes
-      the place. The owner is given too where the account may give it; elsewhere the new file is its maker's.
+      the place, through the open file, which no other program can open, move or remove meanwhile. The owner
+      is given too where the account may give it; elsewhere the new file is its maker's.
       Where the list cannot be given whole (a file that was moved keeps entries of the folder it came from; an
       account may write a file and not change its list), the file beside is closed to all but the account that
       writes it, and the new version is written into the file.
-    - **macOS:** the permissions only; the owner and group are not kept there yet.
+    - **macOS:** the permissions only, through the open file; the owner and group are not kept there yet.
   - **Written into the file** is not one step. A reader that has the file open is given an error and not rows
     of a mix; a program that is stopped during it leaves a file that is not whole, with the whole new version
     beside it. If it fails part way, the error names that file (`customers.jzm.<12 hex digits>.new`): put it in

@@ -102,6 +102,18 @@ numbers: their releases are under "Python package" and "Java library" headings.
     list of an open file.
   - **.NET** keeps them with calls of the system, and starts no program. So it gives the new file the list
     itself, and a file with a list of its own is replaced in one step too:
+    - **Given to the open file, never by a name,** as in JavaScript, and on Windows too. The file beside is made
+      once, as a file that must not exist yet, and is one open file until it is in its place. What it is given is
+      read through the open file the new version was made from, when the new version is whole, so a change made
+      to the file while it was written is kept. It is given through the open file beside: the owner, group, list
+      and permissions on Linux, the list and owner on Windows, where the file beside is opened with the right to
+      change them and with nothing shared, so no other program opens, moves or removes it. Written into the
+      file, the bytes come from the open file beside and go only into the file the new version was made from:
+      Linux opens it again through the open file, and Windows opens it by its name and looks which file it is
+      before a byte is written. A call is refused, and the file is as it was, in the two cases named for
+      JavaScript above, and where the system does not tell which file is at the path (`... does not tell which
+      file is at the path now`). A writer over a file, `Update`, `Compact`, `RotateKey` and the serializer's
+      write to a path all go this one way.
     - **Linux:** the new file is given the owner and group of the file that was there, then its extended access
       list as the system keeps it (or the list its folder gave it is taken off, where the file has none), then
       its permissions. The list is read back, and the file then takes the place in one step. Where the owner
@@ -116,29 +128,44 @@ numbers: their releases are under "Python package" and "Java library" headings.
       only a folder gives, and for an account that may write the file and not change its list.
     - **macOS:** the permissions, as before. The owner and group are not kept there yet (TASKS H-108).
     - **While it is written** the file beside is its writer's alone on Linux and macOS (mode 600), in a writer
-      over a file and in `Update` and `Compact`; it had the old file's permissions, and in `Update` those of
-      any new file. On Windows it has the file's list, and no other program can open it while it is written.
+      over a file and in `Update`, `Compact` and `RotateKey`; it had the old file's permissions, and in
+      `Update` and `RotateKey` those of any new file. On Windows it has the file's list, and no other program
+      can open it while it is written.
     - **Written into the file** is as in JavaScript: not one step, done only where a new file cannot be given
       what protects the old one, and where it fails part way the error names the whole new version, kept beside
       the file (`<file>.<12 hex digits>.new`). On Windows a file that another program holds open against
       writing is not written into: the error says to close that program or to use `Append`.
     - **What it costs in .NET:** nothing that stands out of the spread between runs. Median of 9 runs of 50
       calls (lowest to highest), `main` and this change by turns, after 3 calls that are not timed.
-      - Windows: `Update` of a small file 8.84 → 9.17 ms (7.70 to 10.97, 7.30 to 11.60), a writer over it 4.63
-        → 4.83 ms (4.14 to 5.63, 4.27 to 5.35), `Compact` 8.96 → 9.08 ms (8.46 to 9.66, 7.86 to 9.61),
-        `Update` of a 1.5 MB file 24.55 → 25.50 ms (21.92 to 27.05, 23.02 to 26.41). A file with a list of its
-        own: `Update` 8.92 → 9.25 ms (7.32 to 10.76, 7.91 to 9.79), a writer 4.69 → 4.79 ms (4.10 to 5.02,
-        4.38 to 5.22). Most memory 52 → 53, 42 → 43, 52 → 53, 105 → 104, 53 → 53 and 43 → 43 MB.
-      - Linux (Docker, as root): `Update` 9.01 → 9.19 ms (7.75 to 9.86, 7.50 to 9.75), a writer 9.30 → 9.29
-        ms (8.67 to 9.68, 9.05 to 10.10), `Compact` 9.59 → 9.99 ms (8.82 to 10.09, 9.56 to 12.33), the 1.5 MB
-        `Update` 23.22 → 22.91 ms (19.96 to 24.90, 20.59 to 25.31), a file of another owner, given back at
-        each call, 9.97 → 9.85 ms (9.19 to 10.10, 9.28 to 10.26), and that file with an extended list too 9.94
-        → 9.99 ms (9.21 to 10.36, 8.40 to 10.21). Most memory 66 → 66, 60 → 60, 66 → 66, 118 → 119, 66 → 66 and
-        72 → 72 MB.
+      - Windows: `Update` of a small file 9.32 → 9.57 ms (8.90 to 12.51, 9.00 to 11.72), a writer over it 4.63
+        → 4.76 ms (4.38 to 5.18, 4.44 to 5.14), `Compact` 9.05 → 9.13 ms (8.67 to 9.66, 8.14 to 10.04),
+        `Update` of a 1.5 MB file 26.11 → 26.81 ms (24.73 to 28.56, 23.85 to 28.58). A file with a list of its
+        own: `Update` 9.45 → 9.36 ms (8.51 to 9.98, 8.81 to 11.44), a writer 4.84 → 4.76 ms (4.26 to 4.97,
+        4.25 to 5.13). Most memory 52 → 54, 42 → 43, 52 → 53, 107 → 107, 53 → 53 and 43 → 43 MB.
+      - Linux (Docker, as root): `Update` 9.15 → 8.71 ms (6.79 to 10.62, 7.23 to 9.68), a writer 9.41 → 9.37
+        ms (9.01 to 11.23, 8.46 to 9.48), `Compact` 9.90 → 9.74 ms (9.01 to 10.59, 9.42 to 10.00), the 1.5 MB
+        `Update` 22.89 → 23.07 ms (19.98 to 25.30, 20.23 to 24.11), a file of another owner, given back at
+        each call, 9.87 → 9.70 ms (9.31 to 10.08, 9.52 to 10.42), and that file with an extended list too
+        10.06 → 10.04 ms (8.28 to 10.61, 9.61 to 10.22). Most memory 66 → 66, 60 → 60, 66 → 66, 119 → 119, 66 →
+        66 and 72 → 72 MB.
+      - With the repository's own tools (Windows): `bench/compare-previous` against 1.8.10, 500,000 rows, 5
+        rounds: `update` 720.6 → 697.4 ms, `write` 619.5 → 627.4 ms, open and count 35.5 → 35.0 ms, text
+        search 79.2 → 81.7 ms, a scan 84.6 → 81.3 ms, every row 99.2 → 94.5 ms; most memory 133 → 132, 114 →
+        114, 30 → 31, 44 → 44, 51 → 55 and 72 → 69 MB; none more than 10% slower. A processor trace of 300
+        updates of a file of 200,000 rows (`dotnet-trace`, the profiling driver's new `update` mode) has
+        1.3% of an update in the making of the file beside and the step that puts it in the place, and 6.8% in
+        the flush to storage.
+      - One cost was found with the trace and taken out before this was measured: the file that is held open
+        to the end was opened for its bytes, and Windows looks through a file that is opened so. A writer over a
+        file took 8.65 ms for `main`'s 4.64 ms. It is now opened to be asked about only, and not for its bytes.
     - **Before you upgrade (.NET):** a file changed by root, or by a member of its group, stays its owner's. On
       Linux a file that this user may not write to, and whose owner cannot be given, is no longer replaced: the
-      system's error says so (it was replaced, and became the writer's). `RotateKey` keeps the owner, group
-      and list at the end like the others; its file beside is made as before while it is written (TASKS H-108).
+      system's error says so (it was replaced, and became the writer's). A call is refused where another file
+      was put under the name of its file beside while it was written (Linux), or, where the new version is
+      written into the file, where another file is at the path by then: the file is as it was. A name that is
+      taken already is never used for the file beside: `Update`, `Compact` and `RotateKey` give the
+      system's error then, and a writer writes the file in its place. On macOS the permissions are given
+      through the open file, and the name of the file beside is not looked at again (TASKS H-108).
   - **Not yet in Python, C and Java:** they keep the permissions, and not the owner, group or access list
     (TASKS H-108).
 - **A CSV delimiter or line end with no meaning, and a negative limit or offset, are refused, in every library**
