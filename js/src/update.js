@@ -1,8 +1,6 @@
-import crypto from 'node:crypto';
-import fs from 'node:fs';
 import { warnOpenGrant } from './access.js';
 import { JazminKeyError, JazminValidationError } from './errors.js';
-import { protectBeside, replaceFile } from './new-file.js';
+import { Beside } from './new-file.js';
 import { growColumns } from './nested.js';
 import { keptShapes } from './saved-shapes.js';
 import { normalizeColumns } from './schema.js';
@@ -10,16 +8,14 @@ import { compileFilter } from './filter.js';
 import { grantExpiry, toMs } from './expiry.js';
 import { JazminAccessKey, parseAnyKey } from './keys.js';
 import { FILE_SOURCE } from './files.js';
-import { COMPACT_INDEXES, FILE_STATE, JazminReader, OWNER_GRANTS, OWNER_LOCKS, OWNER_MASKS, ROWS_BY_PARTITION, checkWriterFeatures } from './reader.js';
+import { COMPACT_INDEXES, FILE_STATE, JazminReader, OPEN_FILE, OWNER_GRANTS, OWNER_LOCKS, OWNER_MASKS, ROWS_BY_PARTITION, checkWriterFeatures } from './reader.js';
 import { INDEX_KINDS, keyId, normalizeValue, toKey } from './types.js';
 import { withLock } from './lock.js';
 import { RowSorter, SORT_RUN_ROWS } from './sort-rows.js';
 import { normalizeOrder, orderComparer, orderKeyMaker } from './sort-keys.js';
 import { linksAfter } from './links.js';
 import { checkKeyColumns, maskGroupName, openGroupName, partlyMasked } from './masks.js';
-import { JazminWriter, KEPT_LOCKS, KEPT_MASKS, KEPT_TABLES, PROGRESS_TOTAL } from './writer.js';
-
-export { replaceFile };
+import { JazminWriter, KEPT_LOCKS, KEPT_MASKS, KEPT_TABLES, MADE_FILE, PROGRESS_TOTAL } from './writer.js';
 
 /** A key value as JSON can hold it: JSON would write NaN and the infinities as null, the empty key. */
 function keyText(value) {
@@ -106,7 +102,7 @@ export function updateUnlocked(path, options = {}) {
 
   const reader = new JazminReader(path, { key, password, table });
   const readers = [reader]; // in a file with several tables, one per table, in file order
-  const temp = `${path}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  let beside = null; // the file beside, which the new version is written to (new-file.js)
   let writer;
   const sorters = []; // rows put in a new sort order within a memory budget, closed at the end
   try {
@@ -182,11 +178,11 @@ export function updateUnlocked(path, options = {}) {
     }
     // Named tables (several, or one with a name) are written as tables, which keeps their names.
     const named = kept.length + addTables.length > 1 || kept.some((r) => finalName(r.table) !== '') || addTables.length > 0;
-    // The new version is its maker's alone while it is written: it is given the owner, group and permissions of the
-    // file when it takes its place (replaceFile; spec 11).
-    fs.closeSync(fs.openSync(temp, 'wx', 0o600));
-    protectBeside(temp, path);
-    writer = new JazminWriter(temp, {
+    // The new version is its maker's alone while it is written, in one open file from its making to its place: it is
+    // given the owner, group and permissions of the file that is read here when it takes that file's place (spec 11).
+    beside = Beside.make(path, { read: reader[OPEN_FILE] });
+    writer = new JazminWriter(beside.temp, {
+      [MADE_FILE]: beside.fd,
       ...(named
         ? {
           tables: [
@@ -259,13 +255,13 @@ export function updateUnlocked(path, options = {}) {
     for (const s of sorters) s.close();
     writer.finish();
     signal?.throwIfAborted(); // the last moment a stop leaves the file as it was
-    replaceFile(temp, path);
+    beside.replace();
     return { ...stats, expiredGrantsRemoved: writer.expiredGrants, ...(tableChanges !== undefined ? { tables: tableStats } : {}) };
   } catch (error) {
     writer?.abort();
     for (const r of readers) r.close();
     for (const s of sorters) s.close();
-    fs.rmSync(temp, { force: true });
+    beside?.giveUp();
     throw error;
   }
 }

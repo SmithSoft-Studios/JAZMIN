@@ -2630,19 +2630,28 @@ Writers:
   NOT be replaced.
 - SHOULD keep, for a file that takes the place of another (a new file
   written over one, an update, 11.1), what protects the file that was
-  there: its permissions, its owner and its group, and its access list on a
-  system that has them. A new file belongs to who made it, and has the
+  there: its permissions, its owner and its group, and its access list on
+  a system that has them. A new file belongs to who made it, and has the
   access list its directory gives: put in the place as it is, it can shut
-  out the file's owner, or let in people the file did not. While it is
-  written the new file SHOULD NOT be open to anyone but its writer. Where a
-  writer cannot give a new file what protects the old one (the system does
-  not let this user, or the platform has no call for it), it SHOULD write
-  the new version's bytes into the file that is there, once the new version
-  is whole beside it, and it SHOULD NOT put in the place a file that people
-  can read who could not read the file that was there. What a writer
-  learns of a file's access list it SHOULD learn at each replace: the time
-  of a file's last change moves in steps on common systems (a millisecond
-  and more), so it does not tell that a list is as it was. That write is not
+  out the file's owner, or let in people the file did not. A writer
+  SHOULD give these to the open file it wrote, and SHOULD take them from
+  the open file the new version was made from, not by the name of either:
+  a name in a directory leads to whatever is under it at that moment, and
+  others may be able to write in the directory. For the same reason it
+  SHOULD make the new file as one that must not exist yet, SHOULD NOT
+  open it a second time by its name, and SHOULD NOT move into the place a
+  file that is no longer the one it wrote. While it is written the new
+  file SHOULD NOT be open to anyone but its writer. Where a writer cannot
+  give a new file what protects the old one (the system does not let this
+  user, or the platform has no call for it), it SHOULD write the new
+  version's bytes into the file that is there, once the new version is
+  whole beside it, and it SHOULD NOT put in the place a file that people
+  can read who could not read the file that was there. It SHOULD write
+  them only into the file the new version was made from, and SHOULD
+  refuse where another file is at the path by then. What a writer learns
+  of a file's access list it SHOULD learn at each replace: the time of a
+  file's last change moves in steps on common systems (a millisecond and
+  more), so it does not tell that a list is as it was. That write is not
   one step: until it is done the file is part old and part new, a reader
   that has it open is given a format error by the checks of 4.3, and a
   writer that is stopped leaves the whole new version beside the file.
@@ -3327,16 +3336,18 @@ indexes, embedded files) written by both reference implementations.
   Python's own (`OverflowError`) for a negative `limit` or `offset`. The
   C library and the Java library refused each of these already. No change
   to files.
-- **Since format 1.0, a recommendation (11, 11.1):** a file that takes the
-  place of another keeps its owner, its group and its access list, besides
-  its permissions, and the new file is its writer's alone while it is
-  written. Releases up to 1.8.10 of the JavaScript and .NET libraries gave
-  the new file the permissions only: the file became its writer's, and on
-  Windows it took the access list of its directory. Both keep them from
-  the release after 1.8.10 (JavaScript: an extended access list of Linux
-  where the system has a tool that reads it, and none of macOS yet; .NET:
-  on macOS the permissions only); the other libraries keep the
-  permissions. No change to files.
+- **Since format 1.0, a recommendation (11, 11.1):** a file that takes
+  the place of another keeps its owner, its group and its access list,
+  besides its permissions, and the new file is its writer's alone while
+  it is written. These are given to the open file that was written, and
+  taken from the open file that was read, not by the name of either.
+  Releases up to 1.8.10 of the JavaScript and .NET libraries gave the
+  new file the permissions only, and by its name: the file became its
+  writer's, and on Windows it took the access list of its directory.
+  Both keep them from the release after 1.8.10 (JavaScript: an extended
+  access list of Linux where the system has a tool that reads it, and
+  none of macOS yet; .NET: on macOS the permissions only); the other
+  libraries keep the permissions. No change to files.
 - **Since format 1.0, a recommendation (11):** a new file whose path has a
   file already is written beside that file and moved into its place when it
   is whole. Releases up to 1.8.10 of the JavaScript and .NET libraries, and
