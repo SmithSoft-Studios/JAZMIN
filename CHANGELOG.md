@@ -7,6 +7,49 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **JavaScript: a file that takes the place of another keeps its owner, its group and, on Windows, its access
+  list** (spec 11, TASKS H-108). `update`, `compact`, `rotateKey` and the other calls that write a new version
+  beside a file and put it in the file's place gave the new file the old one's permissions and nothing more. The
+  file then belonged to whoever made the change, with that user's group, and on Windows it had the access list of
+  its folder in place of a list of its own. So a file's owner could lose a file that root or a member of its group
+  changed, and people the file did not let in could be let in. A new file and an export written over a file did
+  the same since #544 and #545, which are in no release; up to 1.8.10 they wrote into the file that was there.
+  Now the file keeps all of these, in every call that puts a new version in a file's place:
+  - **Linux and macOS:** the new file is given the owner and group of the file that was there, then its
+    permissions, and then takes the place in one step. Root can give any owner; another user can give a group they
+    are in. Where the owner cannot be given, the new version's bytes are written into the file that is there,
+    which stays the same file.
+  - **Windows:** Node has no call that keeps an access list. The library asks the system's `icacls`, in one run,
+    whether the file's list is the one a new file gets in that folder. If it is (nearly every file), the file is
+    replaced in one step, as before, and is remembered: `icacls` is not run again while the file stays as it was.
+    A file with a list of its own, and any file where the lists cannot be read, has the new version written into
+    it.
+  - **While it is written** the new file is its writer's alone (mode 600), in a write, an export and an update;
+    it had the old file's permissions, and in an update those of any new file.
+  - **Written into the file** is not one step, so it is done only where a new file cannot be given what protects
+    the old one. If it fails part way the error says so and names the whole new version, which is kept beside the
+    file (`<file>.<12 hex digits>.new`).
+  - Measured, for each call, median of 9 runs of 50 calls (lowest to highest), `main` and this change by turns.
+    Windows, a file with its folder's list: `update` of a small file 9.14 → 8.39 ms (8.18 to 12.79, 8.04 to
+    11.78), a write over it 3.01 → 3.04 ms (2.70 to 3.15, 2.91 to 3.18), `compact` 8.25 → 8.38 ms, `update` of
+    a 1.6 MB file 123.97 → 124.54 ms (121.21 to 127.42, 123.03 to 128.70); most memory 60 → 60, 58 → 57, 60 →
+    60 and 226 → 224 MB. The first time a process replaces a file it pays one run of `icacls`: about 18 ms on
+    this machine (without the memory of files, `update` 7.86 → 25.59 ms and a write 3.11 → 22.54 ms). A file
+    with a list of its own pays it each time: `update` 7.63 → 27.23 ms (6.94 to 10.41, 26.09 to 30.21), a
+    write 3.05 → 23.38 ms. Linux (Docker, as root): `update` 10.07 → 10.16 ms (8.11 to 13.09, 9.55 to 10.71),
+    a write 9.65 → 9.85 ms, `compact` 9.75 → 9.79 ms, the 1.6 MB `update` 131.42 → 131.53 ms, and a file of
+    another owner, given back at each call, 9.97 → 9.97 ms; most memory 79 → 79 and 247 → 248 MB.
+  - **Before you upgrade:**
+    - On Windows the library starts a program (`icacls.exe` of the system folder) the first time a process
+      replaces a file. Where a process may not start one, the new version is written into the file.
+    - A file that is written into (on Windows a file with an access list of its own; on Linux and macOS a file
+      whose owner cannot be given) is not replaced in one step. A reader that has it open is given an error and
+      not rows of a mix, and a program that is stopped during the write leaves a file that is not whole, with the
+      whole new version beside it. Use `append` where readers hold such a file open.
+    - A file changed by root, or by a member of its group, stays its owner's. Code that counted on the file
+      becoming the writer's must give it away itself.
+  - **Not yet in .NET, Python, C and Java:** they keep the permissions, and not the owner, group or access list
+    (TASKS H-108).
 - **A CSV delimiter or line end with no meaning, and a negative limit or offset, are refused, in every library**
   (spec 9.6 and 10.2, TASKS H-102). The JavaScript library took any text as the delimiter and as the line end of
   CSV: `toCSV` with a delimiter of two characters, of a quote or of no character wrote `idabname` and

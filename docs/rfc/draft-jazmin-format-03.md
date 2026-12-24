@@ -2626,9 +2626,23 @@ Writers:
   in the same directory, and move it into its place in one step when it is
   whole, as an update does (11.1). A write that is refused or that fails part
   way then leaves the file that was there as it was, and a reader sees that
-  file or the new one, never a mix. The new file SHOULD have the permissions
-  of the file it replaces from when it is made, and a file that may not be
-  written to SHOULD NOT be replaced.
+  file or the new one, never a mix. A file that may not be written to SHOULD
+  NOT be replaced.
+- SHOULD keep, for a file that takes the place of another (a new file
+  written over one, an update, 11.1), what protects the file that was
+  there: its permissions, its owner and its group, and its access list on a
+  system that has them. A new file belongs to who made it, and has the
+  access list its directory gives: put in the place as it is, it can shut
+  out the file's owner, or let in people the file did not. While it is
+  written the new file SHOULD NOT be open to anyone but its writer. Where a
+  writer cannot give a new file what protects the old one (the system does
+  not let this user, or the platform has no call for it), it SHOULD write
+  the new version's bytes into the file that is there, once the new version
+  is whole beside it, and it SHOULD NOT put in the place a file that people
+  can read who could not read the file that was there. That write is not
+  one step: until it is done the file is part old and part new, a reader
+  that has it open is given a format error by the checks of 4.3, and a
+  writer that is stopped leaves the whole new version beside the file.
 - SHOULD bound memory to one chunk of rows plus the index build state. The
   reference defaults are 4,096 rows or 1 MiB of raw data per chunk.
 
@@ -2644,12 +2658,14 @@ Readers:
 
 ### 11.1. Updating Files
 
-Files are never modified in place, except by appending (11.2). An update
+Files are never modified in place, except by appending (11.2) and where a
+new file cannot be given what protects the original (11). An update
 reads the current version, applies the changes (inserts, upserts by key
 columns, deletes by filter, metadata, grants and revocations), writes a
 complete new version to a temporary file in the same directory, and
 atomically renames it over the original. Readers see the old file or the new
-one, never a mix.
+one, never a mix. The new version keeps the original's permissions, owner,
+group and access list (11).
 
 - A table declaring `sorted_by` MUST keep that order.
 - Indexes and metadata carry over unless explicitly changed.
@@ -3308,6 +3324,14 @@ indexes, embedded files) written by both reference implementations.
   Python's own (`OverflowError`) for a negative `limit` or `offset`. The
   C library and the Java library refused each of these already. No change
   to files.
+- **Since format 1.0, a recommendation (11, 11.1):** a file that takes the
+  place of another keeps its owner, its group and its access list, besides
+  its permissions, and the new file is its writer's alone while it is
+  written. Releases up to 1.8.10 of the JavaScript library gave the new
+  file the permissions only: the file became its writer's, and on Windows
+  it took the access list of its directory. The JavaScript library keeps
+  all of them from the release after 1.8.10; the other libraries keep the
+  permissions. No change to files.
 - **Since format 1.0, a recommendation (11):** a new file whose path has a
   file already is written beside that file and moved into its place when it
   is whole. Releases up to 1.8.10 of the JavaScript and .NET libraries, and

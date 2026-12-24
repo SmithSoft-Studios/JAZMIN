@@ -299,8 +299,26 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
 `JazminSerializer.Serialize(path, value)`; in Python for `jazmin.write`, `jazmin.Writer`, `from_csv` and
 `import_csv_file`. The C library and the Java library have always written a new file this way. Good to know:
 
-- The new file has the permissions of the file it replaces, from its first byte on. A symbolic link at the path
-  stays, and the file it names is replaced. Another name for the same file (a hard link) keeps the old file.
+- The file keeps what protects it (JavaScript, since the release after 1.8.10): its permissions, its owner and its
+  group, and on Windows its access list. While it is written the new file is its writer's alone (mode 600). This
+  holds for every call that puts a new version in a file's place: a write or an export over a file, `update`,
+  `compact` and the calls that change keys. The other libraries keep the permissions, and are to follow (TASKS
+  H-108).
+  - **Linux and macOS:** the new file is given the owner and group of the file that was there, then its
+    permissions. Root can give any; another user can give a group they are in. Where the owner cannot be given
+    (a file of someone else, changed by a member of its group), the new version is written into the file that is
+    there, which stays the same file.
+  - **Windows:** Node has no call that keeps an access list, so the library asks the system's `icacls` once
+    whether the file's list is the one a new file gets in that folder. It nearly always is, and the file is
+    replaced in one step, as before; the file is then remembered, and `icacls` is not run again while it stays
+    as it was. A file with a list of its own, and any file where `icacls` cannot be run, has the new version
+    written into it.
+  - **Written into the file** is not one step. A reader that has the file open is given an error and not rows
+    of a mix; a program that is stopped during it leaves a file that is not whole, with the whole new version
+    beside it. If it fails part way, the error names that file (`customers.jzm.<12 hex digits>.new`): put it in
+    the file's place.
+- A symbolic link at the path stays, and the file it names is replaced. Another name for the same file (a hard
+  link) keeps the old file.
 - For the time of the write the folder holds both files, so the disk needs room for both. A program that is
   stopped part way (a crash, a power cut) leaves the `.tmp` file, which can be deleted: the file at the path is
   the one that was there, whole.
@@ -2895,6 +2913,11 @@ JAZMIN files are written once and **updated by rewriting**:
 1. The file is streamed into a new version with your changes applied.
 2. Indexes are rebuilt and the sort order is kept.
 3. The new version replaces the original in one atomic step.
+
+The new version keeps the file's permissions, owner, group and, on Windows,
+its access list (JavaScript, since the release after 1.8.10: section 4.2,
+"Writing over a file", says how, and what happens where a new file cannot be
+given them).
 
 Readers never see a half-written file, and memory is bounded by the size of
 your changes, not the size of the file. Measured: an update that inserted,
