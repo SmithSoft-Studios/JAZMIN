@@ -441,8 +441,22 @@ fromXML(xmlText, null);                              // -> Buffer
 
 `exportFile` makes its file when the export has text for it. An export that is refused before then (a `select` or
 a filter that names no column, a shape the table does not fit) throws, makes no file, and leaves a file that was at
-the path as it was. An export that fails part way (a damaged chunk) throws and leaves the part it wrote: do not use
-the file after an error.
+the path as it was.
+
+**An export over a file.** Where a file with something in it is at the path, the export is written beside it
+(`customers.csv.<12 hex digits>.tmp`, in the same folder) and takes its place in one step when it is whole, as a
+new `.jzm` file does (section 4.2). An export that fails part way (a damaged chunk, a full disk) throws and leaves
+the file that was there as it was; where no file was, it leaves none. So after an export the path has a whole
+export or what it had before, never part of one. Up to 1.8.10 the part that was written stayed at the path, and a
+CSV of part of the rows reads as a whole file. Python's `to_csv(path)` does the same (section 27.11).
+
+Good to know:
+
+- The four points of "Writing over a file" in section 4.2 hold here too: room for both files, another name for the
+  same file (a hard link) keeps the old one, a symbolic link stays a link, and on Windows a file that another
+  program holds open without letting it be renamed is refused.
+- The export is put on storage before it takes the place of a file, so a power failure leaves one of the two.
+- A pipe or a device at the path (`/dev/stdout`, a named pipe) is written to as it is, and is never removed.
 
 ### 4.6 Errors
 
@@ -7094,9 +7108,12 @@ jazmin.import_csv_file("za.csv", "za.jzm", columns=[{"name": "id", "type": "int"
 
 - **Out:** a null is an empty field and the empty text is `""`. A datetime is ISO 8601 in UTC, binary is Base64,
   and a `json`, list or object value is JSON text. `filter`, `select`, `offset`, `limit` and `reverse` are
-  `find`'s. To a file, the rows are written a block at a time. A masked column is written as one column, as
-  JavaScript's export gives it (section 27.5): with its values once unlocked, or with `reveal_masked=False` (or a
-  list of the columns to reveal) with what they show. `masked="raw"` writes the columns as the file stores them.
+  `find`'s. To a file, the rows are written a block at a time; over a file that is there the CSV is written beside
+  it and takes its place when it is whole, so an export that fails part way leaves the file that was there, and
+  none where none was (section 4.5; up to 0.6.0 the part that was written stayed). A masked column is written as
+  one column, as JavaScript's export gives it (section 27.5): with its values once unlocked, or with
+  `reveal_masked=False` (or a list of the columns to reveal) with what they show. `masked="raw"` writes the
+  columns as the file stores them.
 - **In, columns worked out:** the first record names the columns. A column is an int, a float or a bool only when
   every value in it is one, and text otherwise; `infer_types=False` makes every column text, which keeps codes
   such as `0042`. The file is read twice: once for the columns, once for the rows.

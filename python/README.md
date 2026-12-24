@@ -791,7 +791,11 @@ jazmin.import_csv_file("za.csv", "za.jzm", columns=[{"name": "id", "type": "int"
   binary is Base64, a `json`, list or object value is JSON text, and a float that is no number is `NaN`,
   `Infinity` or `-Infinity`. `delimiter` is one character; `newline` is CRLF unless given. With a path the CSV is
   written to that file as UTF-8, a block at a time, and the number of rows is given; a request that is refused
-  (a column the table has not, say) makes no file and leaves the one that was there. A masked column is written as
+  (a column the table has not, say) makes no file and leaves the one that was there. Over a file that is there the
+  CSV is written beside it (`<name>.<12 hex digits>.tmp`) and takes its place when it is whole: an export that
+  fails part way (a damaged chunk, a full disk) leaves the file that was there as it was, and where none was it
+  leaves none (not yet released: up to 0.6.0 the part that was written stayed at the path, and it reads as a whole
+  CSV). A pipe or a device at the path is written to as it is. A masked column is written as
   one column, as viewers show it (below, "A masked column as one column"); `masked="raw"` writes the columns as
   the file stores them.
 - `from_csv` and `import_csv_file` take the first record as the names of the columns (one left out is `column1`,

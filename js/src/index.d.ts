@@ -1455,8 +1455,10 @@ export function maskedView(reader: JazminReader, select?: string[] | null, revea
   { columns: JazminColumnInput[]; select: string[] | undefined; row: (row: Record<string, unknown>) => Record<string, unknown> } | null;
 /**
  * Writes an export to a file, a piece at a time. The file is made when the export has text for it: an export that is
- * refused before then throws, makes no file, and leaves a file that was at `path` as it was. One that fails part way
- * (a damaged chunk) throws and leaves the part it wrote.
+ * refused before then throws, makes no file, and leaves a file that was at `path` as it was. Over a file that is
+ * there, the export is written beside it (`<name>.<12 hex digits>.tmp`) and takes its place when it is whole: one
+ * that fails part way (a damaged chunk, a full disk) throws and leaves the file that was there as it was, and where
+ * no file was it leaves none. A pipe or a device at `path` is written to as it is.
  */
 export function exportFile(reader: JazminReader, format: 'json' | 'csv' | 'xml', path: string, options?: ExportOptions): void;
 export function toJSON(reader: JazminReader, options?: ExportOptions): string;
