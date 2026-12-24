@@ -91,19 +91,31 @@ test('a file of one\'s own in another of one\'s groups keeps that group', { skip
   return undefined;
 });
 
-/** As for a file whose owner is another user: the system says so, and refuses to give a file to that owner. */
-function asAnothersFile(t, target) {
-  const stat = fs.statSync;
-  t.mock.method(fs, 'statSync', (file, ...more) => {
-    const stats = stat(file, ...more);
-    if (stats && file === target) stats.uid += 1;
+/** What the system says of an open file, with one number of it changed for the file that is `target` now. */
+function saidOf(t, target, change) {
+  const { ino } = fs.statSync(target, { bigint: true });
+  const fstatSync = fs.fstatSync;
+  t.mock.method(fs, 'fstatSync', (fd, options) => {
+    const stats = fstatSync(fd, options);
+    if (BigInt(stats.ino) === ino) change(stats, typeof stats.uid === 'bigint' ? 1n : 1);
     return stats;
   });
+  return (fd) => (fstatSync(fd, { bigint: true }).ino === ino ? 'the file' : 'the file beside');
+}
+
+/**
+ * As for a file whose owner is another user: the system says so, and refuses to give a file to that owner. All of
+ * it is asked of open files (fstat, fchown), never of a name.
+ */
+function asAnothersFile(t, target) {
+  const which = saidOf(t, target, (stats, one) => { stats.uid += one; });
   const asked = [];
-  t.mock.method(fs, 'chownSync', (file, uid, gid) => {
-    asked.push([path.basename(file).replace(/\.[0-9a-f]{12}\.tmp$/, '.tmp'), uid, gid]);
-    throw Object.assign(new Error('EPERM: operation not permitted, chown'), { code: 'EPERM' });
+  t.mock.method(fs, 'fchownSync', (fd, uid, gid) => {
+    asked.push([which(fd), uid, gid]);
+    throw Object.assign(new Error('EPERM: operation not permitted, fchown'), { code: 'EPERM' });
   });
+  t.mock.method(fs, 'chownSync', () => assert.fail('an owner is given to an open file, never by a name'));
+  t.mock.method(fs, 'chmodSync', () => assert.fail('permissions are given to an open file, never by a name'));
   return asked;
 }
 
@@ -120,7 +132,7 @@ test('where a new file cannot be given the owner, the new version is written int
     } finally {
       t.mock.restoreAll();
     }
-    assert.deepEqual(asked, [[`${path.basename(target)}.tmp`, was.uid + 1, was.gid]], `${what}: the owner was asked for, once`);
+    assert.deepEqual(asked, [['the file beside', was.uid + 1, was.gid]], `${what}: the owner was asked for, once, for the open file beside`);
     const now = fs.lstatSync(target);
     assert.equal(now.ino, was.ino, `${what}: it is the file that was there`);
     assert.deepEqual([now.uid, now.gid, now.mode & 0o7777], [was.uid, was.gid, 0o640], what);
@@ -162,21 +174,20 @@ test('a shorter new version written into the file leaves none of the old one, al
 
 test('another error of the system when the owner is given is that error, and the file stays as it was', { skip: !posix }, (t) => {
   const folder = folderOf(t);
-  const file = path.join(folder, 'people.jzm');
-  write(file, WAS);
-  const was = fs.readFileSync(file);
-  const stat = fs.statSync;
-  t.mock.method(fs, 'statSync', (target, ...more) => {
-    const stats = stat(target, ...more);
-    if (stats && target === file) stats.gid += 1;
-    return stats;
-  });
-  t.mock.method(fs, 'chownSync', () => { throw Object.assign(new Error('EIO: i/o error, chown'), { code: 'EIO' }); });
-  assert.throws(() => write(file, NOW), { code: 'EIO' });
-  assert.throws(() => update(file, { insert: [{ id: 3, name: 'Cy' }] }), { code: 'EIO' });
-  t.mock.restoreAll();
-  assert.deepEqual(fs.readFileSync(file), was);
-  assert.deepEqual(besides(folder, 'people.jzm'), []);
+  for (const [what, target, make, call] of calls(folder)) {
+    for (const name of fs.readdirSync(folder)) fs.rmSync(path.join(folder, name));
+    make();
+    const was = fs.readFileSync(target);
+    saidOf(t, target, (stats, one) => { stats.gid += one; });
+    t.mock.method(fs, 'fchownSync', () => { throw Object.assign(new Error('EIO: i/o error, fchown'), { code: 'EIO' }); });
+    try {
+      assert.throws(call, { code: 'EIO' }, what);
+    } finally {
+      t.mock.restoreAll();
+    }
+    assert.deepEqual(fs.readFileSync(target), was, what);
+    assert.deepEqual(besides(folder, 'people.jzm', 'people.csv'), [], `${what}: its file beside is removed`);
+  }
 });
 
 test('a write into the file that fails before a byte of it is written is that error, and the file stays as it was', { skip: !posix }, (t) => {
