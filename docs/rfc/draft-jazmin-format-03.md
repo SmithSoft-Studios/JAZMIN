@@ -2169,6 +2169,31 @@ itself is not a `select`: the columns of a link's side (6.6) and the key
 columns of an upsert (11.1) MAY name a column twice, and a column that two
 masked columns show is read once for both.
 
+### 9.6. The Rows a Query Gives
+
+A query MAY bound the rows it gives, with an `offset` (rows that are passed
+over first) and a `limit` (the most rows that are given after those). Rows
+are passed over and counted in the order the query gives them: the last
+first, where it asks for that. Each is a whole number that is not negative.
+A `limit` of 0 gives no row, and so does an `offset` at or past the number
+of rows there are to give. An `offset` that is not given passes over no row,
+and a `limit` that is not given bounds nothing.
+
+Before any row is given, and also where the query has no row to give,
+readers MUST refuse an `offset` or a `limit` that is negative, and one
+that is not a whole number where the reader's language lets such a value be
+given (a fraction, text, a value that is not a number). A reader MUST NOT
+read a negative `limit` as no rows or as no limit, nor a negative `offset`
+as none: a caller whose sum went wrong (a page before the first, say) would
+be given other rows than it asked for, or none, with no error.
+
+The rule is for the bounds a caller asks for, whatever gives the rows:
+rows, columns as arrays, an Arrow stream, an estimate of what a read would
+cost, or an export to JSON, CSV or XML. How "not given" is said is each
+library's own (an option left out, a null), and a library MAY have a value
+that says "no limit" in so many words. A reader MAY refuse a number that
+is larger than it can count with (2^53 − 1 in JavaScript).
+
 ## 10. Conversion to JSON, CSV and XML
 
 ### 10.1. JSON
@@ -2208,6 +2233,15 @@ keep leading zeros.
 
 Reading, in full:
 
+- Fields are parted by the delimiter: a comma, unless the caller asks for
+  another. **A delimiter is one character** (one Unicode scalar value), and
+  **not a quote (U+0022), CR or LF**, which mean something else in CSV. A
+  reader MUST refuse any other delimiter (no character, more than one, a
+  character with a mark that joins it, half a surrogate pair, a quote, CR,
+  LF) before it reads anything, and so before it makes or changes a file.
+  It MUST NOT read with a part of what it was given, nor with none. A
+  library whose type for a character holds one UTF-16 code unit cannot be
+  given a delimiter above U+FFFF, and need not take one.
 - A record ends with CRLF, LF or CR; the last record need not end with one.
   A UTF-8 byte order mark before the header is passed over.
 - **The bytes are UTF-8 text, and bytes that are not are an error.** A
@@ -2300,10 +2334,17 @@ Reading, in full:
   pieces has ended only when its giver says so, as CSV has no mark for its
   end; until then its last record is not taken for whole.
 
-Writing: a field is quoted when it is empty, when it holds a quote, CR, LF
-or the delimiter, and when it begins or ends with white space (so that a
-program that trims fields reads it whole). Records end with CRLF unless the
-caller asks for another line end: LF or CR.
+Writing: fields are parted by the delimiter, which is what it is for
+reading (one character, not a quote, CR or LF; a comma unless the caller
+asks for another). A field is quoted when it is empty, when it holds a
+quote, CR, LF or the delimiter, and when it begins or ends with white space
+(so that a program that trims fields reads it whole). Records end with CRLF
+unless the caller asks for another line end: LF or CR, and no other. A
+writer MUST refuse another delimiter and another line end before it writes
+anything, and so before a file at the path of an export is made or changed,
+and also where there is no row to write: text written with one does not
+read back as the rows it was written from. The rows that are written are
+those of 9.6.
 
 The text of a value, so that the same rows are the same text from every
 writer:
@@ -3253,6 +3294,20 @@ indexes, embedded files) written by both reference implementations.
   it twice; the core's rows held it twice, and its Arrow stream had two
   columns of one name, which its own reader of Arrow data refuses. No
   change to files.
+- **Since format 1.0, a clarification (9.6, 10.2):** what an `offset`, a
+  `limit`, a CSV delimiter and a CSV line end may be, and that any other is
+  refused. Releases up to 1.8.10 of the JavaScript library took what they
+  were given: a negative `limit` gave no rows and a negative `offset` was
+  read as none; a delimiter of no character, of several, of a quote or of a
+  line end, and any text as the line end, were written, and such text does
+  not read back; a delimiter of several characters was read as none. The
+  .NET library up to 1.8.10 took a quote, CR or LF as the delimiter, to
+  write and to read, and a negative `Limit` or `Offset` as JavaScript did.
+  The Python package up to 0.6.0 wrote with a quote, CR or LF as the
+  delimiter and with any text as the line end, and gave an error of
+  Python's own (`OverflowError`) for a negative `limit` or `offset`. The
+  C library and the Java library refused each of these already. No change
+  to files.
 - **Since format 1.0, a recommendation (11):** a new file whose path has a
   file already is written beside that file and moved into its place when it
   is whole. Releases up to 1.8.10 of the JavaScript and .NET libraries, and

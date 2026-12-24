@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { JazminValidationError } from './errors.js';
-import { checkCsvFields, csvHeaderNames, csvObject, csvPieces, parseCsv, readCsvRecords, readCsvTypes } from './formats/csv.js';
+import { checkCsvFields, csvDelimiter, csvHeaderNames, csvObject, csvPieces, parseCsv, readCsvRecords, readCsvTypes } from './formats/csv.js';
 import { jsonPieces, parseJsonRows } from './formats/json.js';
 import { readJsonObjects } from './formats/json-stream.js';
 import { parseXml, readXmlRows, xmlPieces, xmlRecord, xmlValue } from './formats/xml.js';
@@ -176,7 +176,8 @@ export function importJSONFile(inputPath, target, options = {}) {
  * value is read as its column's type, and the file is read once.
  */
 export function importCSVFile(inputPath, target, options = {}) {
-  const { delimiter = ',', inferTypes = true } = options;
+  const { inferTypes = true } = options;
+  const delimiter = csvDelimiter(options.delimiter); // refused before either file is opened (spec 10.2)
   const records = () => readCsvRecords(inputPath, { delimiter });
   let columns = options.columns;
   if (!columns) {
