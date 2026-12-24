@@ -11,7 +11,8 @@ import { foldText, normalizeOrder, orderComparer, orderKeyMaker } from '../src/s
 // (natural), or both, kept by writers, appends, updates and rewrites; sortedBy keeps the plain leading keys.
 
 const vectors = JSON.parse(fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../spec/fixtures/sort-orders.json'), 'utf8'));
-const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-sort-orders-'));
+// Not named as the library names the folder of its sort runs ('jazmin-sort-'), which other tests look for.
+const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-orders-test-'));
 const sortWith = (list, flags) => {
   const { keys } = normalizeOrder([{ column: 's', ...flags }], [{ name: 's', type: 'string' }]);
   const key = orderKeyMaker(keys);
