@@ -92,7 +92,7 @@ pub use publisher::{
     StoredStatus,
 };
 pub use reader::{ArrowCursor, CheckedBy, Cursor, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
-pub use replace::{create_beside, path_beside, put_in_place};
+pub use replace::Beside;
 pub use shape::ShapeOptions;
 pub use source::{FileSource, Source};
 pub use update::{

@@ -5,7 +5,7 @@
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
@@ -23,9 +23,10 @@ use crate::mask_plan::{replaces, MaskPlan, Regrouping};
 use crate::masks::Mask;
 use crate::order::{Comparison, SortKey};
 use crate::reader::{Index, OpenOptions, Query, Reader, Table};
-use crate::replace::{create_beside, replace_file};
+use crate::replace::Beside;
 use crate::shape::{ordered, KeyPart};
 use crate::sort_rows::RowSorter;
+use crate::source::FileSource;
 use crate::table_plan::TablePlan;
 use crate::value::{Column, Type, Value};
 use crate::writer::{
@@ -458,6 +459,9 @@ pub fn update_with(path: impl AsRef<Path>, update: &Update, rows: &mut RowsOf) -
 /// and a password's key derived, once. [`update`] does both.
 pub struct Updating {
     path: PathBuf,
+    /// The open file that is read: its new version is given what protects this file (spec 11), whatever is at the
+    /// path by then.
+    file: File,
     reader: Reader,
     tables: Vec<Table>,
     /// The owner directory of a file shared with access keys (spec 7.6.5): its grants.
@@ -489,13 +493,15 @@ impl Updating {
             (None, None) => OpenOptions::default(),
         };
         let path = path.to_path_buf();
-        let reader = Reader::open_path_with(&path, &options)?;
+        let file = File::open(&path)?;
+        let reader = Reader::open_with(FileSource::new(file.try_clone()?)?, &options)?;
         let directory = owner_directory(&reader)?;
         refuse_what_is_not_kept(&reader)?;
         let names: Vec<String> = reader.tables().into_iter().map(str::to_owned).collect();
         let tables = names.iter().map(|name| reader.table(Some(name))).collect::<Result<Vec<Table>>>()?;
         Ok(Updating {
             path,
+            file,
             reader,
             tables,
             directory,
@@ -598,6 +604,7 @@ impl Updating {
     fn apply_holding(self, update: &Update, rows: &mut RowsOf) -> Result<(Tables, Option<WriterLock>)> {
         let Updating {
             path,
+            file,
             reader,
             tables,
             directory,
@@ -659,6 +666,7 @@ impl Updating {
         let document = Document { settings, package };
         let done = apply(
             path,
+            file,
             reader,
             tables,
             &names,
@@ -689,6 +697,7 @@ struct Document {
 #[allow(clippy::too_many_arguments)]
 fn apply(
     path: &Path,
+    file: File,
     reader: Reader,
     tables: Vec<Table>,
     names: &[String],
@@ -771,10 +780,12 @@ fn apply(
     if let Some(bytes) = update.chunk_bytes {
         write.chunk_bytes = bytes;
     }
-    // Beside the file, and its writer's alone while it is written (spec 11).
-    let (temp, file) = create_beside(path)?;
+    // Beside the file, and its writer's alone while it is written (spec 11). What protects the open file that is read
+    // is given to the new version when it is whole.
+    let (beside, made) = Beside::create(path, Some(&file))?;
+    drop(file); // on Windows an open file is not replaced
     let done = (|| -> Result<Vec<(String, Updated)>> {
-        let out = BufWriter::new(file);
+        let out = BufWriter::new(made);
         let unlocked = carried.unlocked.clone();
         let mut writer = Writer::rewriting(out, definitions, &write, settings, carried)?;
         if let Some(each) = on_progress {
@@ -825,19 +836,10 @@ fn apply(
     // The reader's tables are let go before the file is replaced: on Windows an open file is not replaced.
     drop(tables);
     drop(reader);
-    match done {
-        Ok(done) => {
-            if let Err(error) = replace_file(&temp, path) {
-                let _ = fs::remove_file(&temp);
-                return Err(error);
-            }
-            Ok(done)
-        }
-        Err(error) => {
-            let _ = fs::remove_file(&temp);
-            Err(error)
-        }
-    }
+    // After an error the file beside is removed, when it is dropped.
+    let done = done?;
+    beside.put_in_place()?;
+    Ok(done)
 }
 
 /// The tables of the new version: those the file keeps, with their changes, then those added. The `grants` of a shared

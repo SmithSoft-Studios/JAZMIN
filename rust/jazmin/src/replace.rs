@@ -5,8 +5,15 @@
 //! it can shut out the file's owner, or let in people the file did not. So the new file is given what protects the
 //! old one first, and then takes the place in one step. Where it cannot be given, the new version's bytes are written
 //! into the file that is there, which stays the same file.
+//!
+//! All of it is given to the open file, and read from an open file, never by a name. A name in a folder leads to
+//! whatever is put under it, and the folder may be one that others can write in. So the file beside is made once, for
+//! its maker alone, and is one open file until it is in its place; and what it is given is that of the open file its
+//! new version was made from or, for a write over a file, of the file that was at the path when the file beside was
+//! made.
 
 use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
@@ -15,6 +22,8 @@ use crate::error::{Error, Result};
 fn beside(path: &Path, ending: &str) -> Result<PathBuf> {
     let random: [u8; 6] = crate::crypto::random_bytes()?;
     let hex: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    #[cfg(all(test, unix))]
+    let hex = tests::BESIDE_NAME.with_borrow(Clone::clone).unwrap_or(hex);
     let mut name = path
         .file_name()
         .ok_or_else(|| Error::Validation("The path names no file".into()))?
@@ -23,130 +32,219 @@ fn beside(path: &Path, ending: &str) -> Result<PathBuf> {
     Ok(path.with_file_name(name))
 }
 
-/// A path beside `path` for a file that is to take its place once it is whole (see [`put_in_place`]): in the same
-/// folder, with a name no other file has. [`create_beside`] makes the file too, for its writer alone.
-pub fn path_beside(path: &Path) -> Result<PathBuf> {
-    beside(path, "tmp")
-}
-
-/// Makes the file beside `path` that the new version of `path` is written to (see [`put_in_place`]), and gives its
-/// path. Where a file is at `path`, the new one will hold its whole new version: so it is its writer's alone while it
-/// is written (mode 600), and is given that file's permissions, owner and group when it takes the place.
-pub fn create_beside(path: &Path) -> Result<(PathBuf, File)> {
-    let temp = beside(path, "tmp")?;
-    let mut options = fs::OpenOptions::new();
-    // A new file only: one of that name that is there already is not ours to overwrite, or to remove on an error.
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    if path.exists() {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options.open(&temp)?;
-    Ok((temp, file))
-}
-
-/// Puts the file at `temp`, made beside `path` (see [`create_beside`]), in the place of `path` in one step: a reader
-/// sees the file that was there or the new one, never half of one. A file that was there gives the new one its
-/// permissions, its owner and its group, and on Linux its extended access list; where the new file cannot be given
-/// them, its bytes are written into the file that is there.
-pub fn put_in_place(temp: &Path, path: &Path) -> Result<()> {
-    if path.exists() {
-        replace_file(temp, path)
-    } else {
-        Ok(fs::rename(temp, path)?)
-    }
-}
-
-/// Puts `temp` in the place of `path` in one step, with what protects the file: readers never see half a file.
-pub(crate) fn replace_file(temp: &Path, path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    if !unix::given_what_protects(temp, path)? {
-        return unix::write_into(temp, path);
-    }
-    // Windows: the read-only flag, as before. The access list of the file is not kept there yet (TASKS H-108).
-    #[cfg(not(unix))]
-    fs::set_permissions(temp, fs::metadata(path)?.permissions())?;
-    match fs::rename(temp, path) {
-        Ok(()) => Ok(()),
-        // Windows refuses to replace a file another program has open, unless that program allows it to be renamed:
-        // the open file is moved aside, and the new version takes its place (spec 11.1, W-1).
-        Err(error) if cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied => {
-            let aside = beside(path, "old")?;
-            fs::rename(path, &aside).map_err(|_| {
-                Error::Io(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!(
-                        "Cannot replace {}: another program has it open and does not allow it to be renamed",
-                        path.display()
-                    ),
-                ))
-            })?;
-            if let Err(error) = fs::rename(temp, path) {
-                let _ = fs::rename(&aside, path);
-                return Err(error.into());
-            }
-            // The old version goes once its readers close it; a leftover is harmless.
-            let _ = fs::remove_file(&aside);
-            Ok(())
-        }
-        Err(error) => Err(error.into()),
-    }
-}
-
+/// What is kept of the file whose place is taken. Linux and macOS: the file itself, held open to the end, so that what
+/// protects it is read when the new version is whole, and a change made to it meanwhile is kept.
 #[cfg(unix)]
-mod unix {
-    use std::fs::{self, File};
-    use std::io::{self, Read, Write};
-    use std::os::unix::fs::MetadataExt;
-    use std::path::Path;
+type Held = File;
 
-    use super::beside;
-    use crate::error::{Error, Result};
+/// Windows replaces no file that is open: what is kept there is the read-only flag the file had when the file beside
+/// was made.
+#[cfg(not(unix))]
+type Held = fs::Permissions;
 
-    /// The system's error for what is not this user's to do (`EPERM`), on Linux and on macOS.
-    const NOT_PERMITTED: i32 = 1;
+/// The same open file again, whatever is under its name by now.
+#[cfg(unix)]
+fn hold(file: &File) -> io::Result<Held> {
+    file.try_clone()
+}
 
-    /// Gives the new file what protects the file that is there: its owner and group, then its permissions. False
-    /// where it cannot be given: the caller then writes the new version into the file that is there, which keeps
-    /// them. Only root gives a file away; another user gives a group they are in.
-    pub fn given_what_protects(temp: &Path, path: &Path) -> Result<bool> {
-        #[cfg(test)]
-        if super::tests::CANNOT_GIVE.get() {
-            return Ok(false);
+#[cfg(not(unix))]
+fn hold(file: &File) -> io::Result<Held> {
+    Ok(file.metadata()?.permissions())
+}
+
+/// What is at a path that is to be written over.
+enum There {
+    Nothing,
+    /// A file (through a symbolic link, the file the link names).
+    File(Held),
+    /// What is no file: a folder, a pipe, a device.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Other,
+}
+
+impl There {
+    #[cfg(unix)]
+    fn at(path: &Path) -> io::Result<There> {
+        let Ok(known) = fs::metadata(path) else {
+            return Ok(There::Nothing); // or nothing that can be looked at: making the file beside says why
+        };
+        // Only a file is opened: for a pipe or a device the opening alone does something.
+        if !known.is_file() {
+            return Ok(There::Other);
         }
-        let was = fs::metadata(path)?;
-        let made = fs::metadata(temp)?;
-        if (made.uid(), made.gid()) != (was.uid(), was.gid()) {
-            match give_owner(temp, was.uid(), was.gid()) {
-                Ok(()) => {}
-                Err(error) if error.raw_os_error() == Some(NOT_PERMITTED) => return Ok(false),
-                Err(error) => return Err(error.into()),
-            }
-        }
-        // After the owner: giving a file away clears some of its permissions.
-        fs::set_permissions(temp, was.permissions())?;
-        Ok(lists_let(path, temp))
+        let file = match File::open(path) {
+            Ok(file) => file,
+            // A file that this user may write to and not read is held open as well. One that this user may do
+            // neither with is not replaced: the system's error says so.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => fs::OpenOptions::new().write(true).open(path)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(There::Nothing),
+            Err(error) => return Err(error),
+        };
+        // The name may lead elsewhere by now: what was opened is what counts.
+        Ok(if file.metadata()?.is_file() { There::File(file) } else { There::Other })
     }
 
-    /// Whether the extended access lists of the two let the new file take the place: not where they differ.
-    #[cfg(target_os = "linux")]
-    fn lists_let(path: &Path, temp: &Path) -> bool {
-        super::lists::extended_lists(path, temp) != super::lists::Lists::Differ
+    /// Windows: the read-only flag, read by the name as before. The file is not opened.
+    #[cfg(not(unix))]
+    fn at(path: &Path) -> io::Result<There> {
+        Ok(fs::metadata(path).map_or(There::Nothing, |known| There::File(known.permissions())))
+    }
+}
+
+/// The file beside a path that the new version of the file at the path is written to. It takes the place of that file
+/// in one step ([`Beside::put_in_place`]): a reader sees the file that was there or the new one, never half of one.
+/// Dropped before that, it is removed, and the file at the path is as it was.
+///
+/// It is one open file from its making to its place, and what protects the file at the path is given to that open
+/// file: its owner and its group, its permissions, and on Linux its extended access list. They are those of the open
+/// file the new version was made from. Nothing is given, or read, by the name of either file.
+pub struct Beside {
+    /// Where the new version is to be.
+    path: PathBuf,
+    /// The name of the file beside.
+    temp: PathBuf,
+    /// The open file beside, to read and to write. None once it is closed.
+    file: Option<File>,
+    /// What is kept of the file whose place it takes. None: nothing was at the path, or what was there is no file.
+    old: Option<Held>,
+    /// Which file the one beside is: its device and its number.
+    #[cfg(unix)]
+    this: (u64, u64),
+    /// Nothing is under the name any more that is this file's to remove: it took the place, or it was removed, or its
+    /// whole new version is kept.
+    gone: bool,
+}
+
+impl Beside {
+    /// Makes the file beside `path`, and gives it with the open file its writer writes to. `read` is the open file the
+    /// new version is made from: what protects it is given to the new version. With none, it is the file that is at
+    /// `path` now, where one is.
+    ///
+    /// Where something is at `path`, the new file will hold its whole new version: so it is its writer's alone while
+    /// it is written (mode 600). A file made where nothing was has the permissions of any new file.
+    pub fn create(path: &Path, read: Option<&File>) -> Result<(Beside, File)> {
+        let (old, alone) = match read {
+            Some(read) => (Some(hold(read)?), true),
+            None => match There::at(path)? {
+                There::Nothing => (None, false),
+                There::File(old) => (Some(old), true),
+                There::Other => (None, true),
+            },
+        };
+        let temp = beside(path, "tmp")?;
+        let mut options = fs::OpenOptions::new();
+        // A new file only: one of that name that is there already is not ours to overwrite, or to remove on an error.
+        // To read as well: where the new version is written into the file, its bytes are read from this open file.
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        if alone {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = alone;
+        let file = options.open(&temp)?;
+        // Which file it is. Where the system does not say, the file is left: it is not known to be the one under the
+        // name.
+        #[cfg(unix)]
+        let this = unix::id(&file.metadata()?);
+        let made = Beside {
+            path: path.to_owned(),
+            temp,
+            file: Some(file),
+            old,
+            #[cfg(unix)]
+            this,
+            gone: false,
+        };
+        // Its writer writes to the same open file. From here the file is removed when `made` is dropped.
+        let writer = made.open()?.try_clone()?;
+        Ok((made, writer))
     }
 
-    /// macOS: extended access lists are not looked at yet (TASKS H-108).
-    #[cfg(not(target_os = "linux"))]
-    fn lists_let(_path: &Path, _temp: &Path) -> bool {
+    /// The open file beside.
+    fn open(&self) -> Result<&File> {
+        self.file.as_ref().ok_or_else(|| Error::Validation("The file is closed".into()))
+    }
+
+    /// Whether the file under this file's name is still this file. (On Windows the standard library does not tell
+    /// which file is which.)
+    fn named(&self) -> bool {
+        #[cfg(unix)]
+        return fs::symlink_metadata(&self.temp).is_ok_and(|now| unix::id(&now) == self.this);
+        #[cfg(not(unix))]
         true
     }
 
-    fn give_owner(temp: &Path, owner: u32, group: u32) -> io::Result<()> {
-        #[cfg(test)]
-        if let Some(error) = super::tests::OWNER_ERROR.get() {
-            return Err(io::Error::from_raw_os_error(error));
+    /// Puts the file, which is whole and on storage, in the place of the file at the path, in one step. The file that
+    /// the new version was made from gives the new one its permissions, its owner and its group, and on Linux its
+    /// extended access list; where the new file cannot be given them, its bytes are written into that file.
+    ///
+    /// Where this fails the file at the path is as it was, unless the error says that it could not be written whole.
+    /// It is refused where another file was put under the name of the file beside meanwhile, and, when the new
+    /// version is written into the file, where another file is at the path by then.
+    pub fn put_in_place(mut self) -> Result<()> {
+        #[cfg(all(test, unix))]
+        tests::before_replace(&self.temp);
+        match self.old.take() {
+            None => self.rename(),
+            #[cfg(unix)]
+            Some(old) => {
+                if unix::given(self.open()?, &old)? {
+                    self.rename()
+                } else {
+                    self.write_into(&old)
+                }
+            }
+            // Windows: the read-only flag, as before. The access list of the file is not kept there yet (TASKS H-108).
+            #[cfg(not(unix))]
+            Some(was) => {
+                self.open()?.set_permissions(was)?;
+                self.rename()
+            }
         }
-        std::os::unix::fs::chown(temp, Some(owner), Some(group))
+    }
+
+    /// The file takes the place, by its name: readers never see half a file.
+    fn rename(&mut self) -> Result<()> {
+        // The name is all a rename has to go by: it must still be this file's.
+        if !self.named() {
+            return Err(refused(format!(
+                "Cannot replace {}: the file its new version was written to, {}, was replaced by another meanwhile. {} was not changed.",
+                self.path.display(),
+                self.temp.display(),
+                self.path.display()
+            )));
+        }
+        self.file = None; // closed before it is moved: Windows asks that
+        let (temp, path) = (&self.temp, &self.path);
+        match fs::rename(temp, path) {
+            Ok(()) => {}
+            // Windows refuses to replace a file another program has open, unless that program allows it to be
+            // renamed: the open file is moved aside, and the new version takes its place (spec 11.1, W-1).
+            Err(error) if cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied => {
+                let aside = beside(path, "old")?;
+                fs::rename(path, &aside).map_err(|_| {
+                    Error::Io(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!(
+                            "Cannot replace {}: another program has it open and does not allow it to be renamed",
+                            path.display()
+                        ),
+                    ))
+                })?;
+                if let Err(error) = fs::rename(temp, path) {
+                    let _ = fs::rename(&aside, path);
+                    return Err(error.into());
+                }
+                // The old version goes once its readers close it; a leftover is harmless.
+                let _ = fs::remove_file(&aside);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        self.gone = true;
+        Ok(())
     }
 
     /// The new version's bytes written into the file that is there, which stays the file it was: its owner, its
@@ -154,38 +252,183 @@ mod unix {
     /// new, so a reader that has it open is given a format error (spec 4.3), and a process that is stopped leaves a
     /// file that is not whole: the whole new version is then still beside it. It is done only where a new file
     /// cannot be given what protects the old one.
-    pub fn write_into(temp: &Path, path: &Path) -> Result<()> {
+    ///
+    /// The bytes are read from the open file beside, and the file written into is the one the new version was made
+    /// from: where another is at the path by now, nothing is written. On Linux that file is opened again through the
+    /// open file and not by its name, once its name is seen to lead to it still: nothing else is opened, since for
+    /// some of what a name can lead to (a device) the opening alone does something.
+    #[cfg(unix)]
+    fn write_into(&mut self, old: &File) -> Result<()> {
+        let was = unix::id(&old.metadata()?);
+        if unix::id(&fs::metadata(&self.path)?) != was {
+            return Err(not_the_file(&self.path));
+        }
+        let mut to = unix::open_again(old, &self.path)?;
+        if unix::id(&to.metadata()?) != was {
+            return Err(not_the_file(&self.path));
+        }
         #[cfg(test)]
-        super::tests::WRITTEN_INTO.set(super::tests::WRITTEN_INTO.get() + 1);
-        let mut from = File::open(temp)?;
-        let mut to = fs::OpenOptions::new().write(true).open(path)?;
+        tests::WRITTEN_INTO.set(tests::WRITTEN_INTO.get() + 1);
         let mut begun = false; // a byte of the file that is there may have been changed
-        match copy_into(&mut from, &mut to, &mut begun) {
-            Ok(()) => {
-                drop(from);
-                Ok(fs::remove_file(temp)?)
+        let failure = match unix::copy_into(self.open()?, &mut to, &mut begun) {
+            Ok(()) => None,
+            Err(error) if !begun => return Err(error.into()), // the file is as it was, and the new one is removed
+            Err(error) => Some(error),
+        };
+        drop(to);
+        let mine = self.named();
+        self.file = None;
+        self.gone = true;
+        let Some(failure) = failure else {
+            if mine {
+                fs::remove_file(&self.temp)?;
             }
-            Err(error) if !begun => Err(error.into()), // the file is as it was, and the caller removes the new one
-            Err(error) => {
-                // The file is part written. The whole new version is kept, under a name that its caller does not
-                // remove.
-                drop(from);
-                let kept = beside(path, "new")?;
-                fs::rename(temp, &kept)?;
-                Err(Error::Io(io::Error::new(
-                    error.kind(),
-                    format!(
-                        "{} could not be written whole ({error}). Its new version is whole in {}: put that file in its place.",
-                        path.display(),
-                        kept.display()
-                    ),
-                )))
+            return Ok(());
+        };
+        // The file is part written. The whole new version is kept, under a name that is not removed.
+        let path = self.path.display();
+        if !mine {
+            return Err(Error::Io(io::Error::new(
+                failure.kind(),
+                format!(
+                    "{path} could not be written whole ({failure}), and the file its new version was written to, {}, was replaced by another.",
+                    self.temp.display()
+                ),
+            )));
+        }
+        let kept = beside(&self.path, "new")?;
+        fs::rename(&self.temp, &kept)?;
+        Err(Error::Io(io::Error::new(
+            failure.kind(),
+            format!(
+                "{path} could not be written whole ({failure}). Its new version is whole in {}: put that file in its place.",
+                kept.display()
+            ),
+        )))
+    }
+}
+
+impl Drop for Beside {
+    /// Given up: the file is closed, and removed where it is still under its name. What another put there is not this
+    /// file, and is left. What cannot be removed is left too.
+    fn drop(&mut self) {
+        if self.gone {
+            return;
+        }
+        let mine = self.named();
+        self.file = None;
+        if mine {
+            let _ = fs::remove_file(&self.temp);
+        }
+    }
+}
+
+/// A refusal: the file at the path is as it was.
+fn refused(text: String) -> Error {
+    Error::Io(io::Error::other(text))
+}
+
+/// The refusal where the file at a path is no longer the one its new version was made from.
+#[cfg(unix)]
+fn not_the_file(path: &Path) -> Error {
+    refused(format!(
+        "Cannot replace {}: the file there now is not the file its new version was made from. It was not changed.",
+        path.display()
+    ))
+}
+
+#[cfg(unix)]
+mod unix {
+    use std::fs::{self, File};
+    use std::io::{self, Read, Seek, SeekFrom, Write};
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+
+    use crate::error::Result;
+
+    /// The system's error for what is not this user's to do (`EPERM`), on Linux and on macOS.
+    const NOT_PERMITTED: i32 = 1;
+
+    /// Which file this is: its device and its number.
+    pub fn id(known: &fs::Metadata) -> (u64, u64) {
+        (known.dev(), known.ino())
+    }
+
+    /// Gives the open new file what protects the file whose place it takes: its owner and group, then its
+    /// permissions, as that open file has them now (a change made while its new version was written is kept). False
+    /// where it cannot be given: the caller then writes the new version into the file, which keeps them. Only root
+    /// gives a file away; another user gives a group they are in.
+    pub fn given(made: &File, old: &File) -> Result<bool> {
+        #[cfg(test)]
+        if super::tests::CANNOT_GIVE.get() {
+            return Ok(false);
+        }
+        // Linux: the new file again, to read only, for the tool that reads its extended list. Opened while it is its
+        // writer's to read: the permissions it is given below may not let its writer read it.
+        #[cfg(target_os = "linux")]
+        let again = super::lists::to_read(made);
+        let was = old.metadata()?;
+        let now = made.metadata()?;
+        if (now.uid(), now.gid()) != (was.uid(), was.gid()) {
+            match give_owner(made, was.uid(), was.gid()) {
+                Ok(()) => {}
+                Err(error) if error.raw_os_error() == Some(NOT_PERMITTED) => return Ok(false),
+                Err(error) => return Err(error.into()),
             }
+        }
+        // After the owner: giving a file away clears some of its permissions.
+        made.set_permissions(was.permissions())?;
+        // Linux: where the extended access lists of the two differ, the new file does not take the place. macOS:
+        // extended access lists are not looked at yet (TASKS H-108).
+        #[cfg(target_os = "linux")]
+        return Ok(super::lists::extended_lists(old, again.as_ref()) != super::lists::Lists::Differ);
+        #[cfg(not(target_os = "linux"))]
+        Ok(true)
+    }
+
+    fn give_owner(made: &File, owner: u32, group: u32) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(error) = super::tests::OWNER_ERROR.get() {
+            return Err(io::Error::from_raw_os_error(error));
+        }
+        std::os::unix::fs::fchown(made, Some(owner), Some(group))
+    }
+
+    /// The file that is held open, opened again to write. Linux: through the open file, and not by its name. Where
+    /// the system has no `/proc` to open it through, it is not written into.
+    #[cfg(target_os = "linux")]
+    pub fn open_again(old: &File, path: &Path) -> Result<File> {
+        use std::os::fd::AsRawFd;
+        let through = format!("/proc/self/fd/{}", old.as_raw_fd());
+        #[cfg(test)]
+        let through = if super::tests::NO_PROC.get() {
+            "/proc-is-not-there/fd".to_owned()
+        } else {
+            through
+        };
+        #[cfg(test)]
+        super::tests::OPENED_AGAIN.with_borrow_mut(|opened| opened.push(through.clone()));
+        match fs::OpenOptions::new().write(true).open(through) {
+            Ok(file) => Ok(file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(super::refused(format!(
+                "Cannot replace {}: its new version cannot be given what protects the file, and this system has no /proc \
+                 through which the file that was read is opened to be written. It was not changed.",
+                path.display()
+            ))),
+            Err(error) => Err(error.into()),
         }
     }
 
-    fn copy_into(from: &mut File, to: &mut File, begun: &mut bool) -> io::Result<()> {
+    /// macOS: by its name. The caller looks which file was opened before a byte is written.
+    #[cfg(not(target_os = "linux"))]
+    pub fn open_again(_old: &File, path: &Path) -> Result<File> {
+        Ok(fs::OpenOptions::new().write(true).open(path)?)
+    }
+
+    /// The bytes of the open file `from`, from its start, written over those of `to`.
+    pub fn copy_into(mut from: &File, to: &mut File, begun: &mut bool) -> io::Result<()> {
         let mut block = vec![0u8; from.metadata()?.len().clamp(1, 1 << 20) as usize];
+        from.seek(SeekFrom::Start(0))?; // its writer wrote through the same open file
         let mut length = 0u64;
         for _number in 0usize.. {
             let mut filled = 0;
@@ -218,8 +461,9 @@ mod unix {
 /// or gives one, so the system's own tools are asked, as the JavaScript library asks them.
 #[cfg(target_os = "linux")]
 mod lists {
-    use std::ffi::OsStr;
-    use std::path::{Path, PathBuf};
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
+    use std::path::PathBuf;
     use std::process::{Command, Stdio};
 
     #[derive(Debug, PartialEq)]
@@ -241,39 +485,56 @@ mod lists {
         vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
     }
 
-    /// What a tool of the system prints, or None where it is not there or fails.
-    fn tool_output(name: &str, arguments: &[&OsStr]) -> Option<String> {
+    /// An open file again, open to read only: through the open file, and not by its name. None where the system has no
+    /// `/proc` to open it through.
+    pub fn to_read(file: &File) -> Option<File> {
+        #[cfg(test)]
+        if super::tests::NO_PROC.get() {
+            return None;
+        }
+        File::open(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
+    }
+
+    /// What a tool of the system prints for two open files, or None where it is not there or fails. The files are
+    /// handed to the tool as its own open files 0 and 2 (its input, which it does not read, and its error output),
+    /// and are named to it as such: it reads these very files, whatever is under their names by now, and needs no
+    /// leave to look into this process. The standard library hands a program no other open files than these. What
+    /// the tool is handed as its error output is open to read only: what it writes there goes nowhere.
+    fn tool_output(name: &str, arguments: &[&str], old: &File, made: &File) -> Option<String> {
         let tool = tool_folders().into_iter().map(|folder| folder.join(name)).find(|tool| tool.is_file())?;
         #[cfg(test)]
         super::tests::TOOLS_RUN.with_borrow_mut(|run| run.push(name.to_owned()));
         let output = Command::new(tool)
             .args(arguments)
+            .args(["--", "/proc/self/fd/0", "/proc/self/fd/2"])
             .env_clear()
             .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
+            .stdin(Stdio::from(old.try_clone().ok()?))
+            .stderr(Stdio::from(made.try_clone().ok()?))
             .output()
             .ok()?;
         output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
-    /// Whether the file and the new file beside it have the same extended access list. `getfacl` gives both lists.
-    /// Without it `ls` tells only whether a file has one: where either has, they are taken to differ. Where neither
-    /// tool tells (the `ls` of Alpine does not, and an image with no tools has none), nothing is known, and the
-    /// file is replaced as before.
-    pub fn extended_lists(path: &Path, temp: &Path) -> Lists {
-        let files = [OsStr::new("--"), path.as_os_str(), temp.as_os_str()];
-        let asked = [&[OsStr::new("-c"), OsStr::new("-n"), OsStr::new("-E")][..], &files[..]].concat();
-        if let Some(text) = tool_output("getfacl", &asked) {
+    /// Whether the file whose place is taken and the new file, which has its owner, group and permissions by now, have
+    /// the same extended access list. Both are open files (`made` to read only, see [`to_read`]), and the tool is
+    /// handed the two, so the lists are theirs whatever is under their names. `getfacl` gives both lists. Without it
+    /// `ls` tells only whether a file has one: where either has, they are taken to differ. Where neither tool tells
+    /// (the `ls` of Alpine does not, and an image with no tools has none), or the system has no `/proc`, nothing is
+    /// known, and the file is replaced as before.
+    pub fn extended_lists(old: &File, made: Option<&File>) -> Lists {
+        let Some(made) = made else {
+            return Lists::Unknown;
+        };
+        if let Some(text) = tool_output("getfacl", &["-c", "-n", "-E"], old, made) {
             let lists: Vec<&str> = text.split("\n\n").map(|list| list.trim_matches('\n')).filter(|list| !list.is_empty()).collect();
             if lists.len() == 2 {
                 return if lists[0] == lists[1] { Lists::Same } else { Lists::Differ };
             }
         }
-        // One line for each file, with a name that has a line end in it written on one line (-b): ten characters of
-        // its kind and permissions, and then a `+` where it has an extended list.
-        let asked = [&[OsStr::new("-ldb")][..], &files[..]].concat();
-        let Some(text) = tool_output("ls", &asked) else {
+        // One line for each file: ten characters of its kind and permissions, and then a `+` where it has an extended
+        // list. -L: the file, and not the entry of /proc that leads to it.
+        let Some(text) = tool_output("ls", &["-ldL"], old, made) else {
             return Lists::Unknown;
         };
         let lines: Vec<&[u8]> = text.lines().filter(|line| !line.is_empty()).map(str::as_bytes).collect();
@@ -317,6 +578,45 @@ mod tests {
         pub static TOOL_FOLDERS: RefCell<Option<Vec<PathBuf>>> = const { RefCell::new(None) };
         /// The tools that were run.
         pub static TOOLS_RUN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        /// Run just before a new version takes the place, with the name of the file beside: what another who may
+        /// write in the folder does meanwhile.
+        pub static BEFORE_REPLACE: RefCell<Option<Swap>> = const { RefCell::new(None) };
+        /// The part of the name of the file beside that is random, in place of random characters.
+        pub static BESIDE_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
+        /// The system has no /proc through which an open file is opened again.
+        pub static NO_PROC: Cell<bool> = const { Cell::new(false) };
+        /// Linux: what was opened to write a new version into a file.
+        pub static OPENED_AGAIN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// What is done meanwhile: it is given the name of the file beside.
+    type Swap = Box<dyn Fn(&Path)>;
+
+    pub fn before_replace(temp: &Path) {
+        BEFORE_REPLACE.with_borrow(|swap| {
+            if let Some(swap) = swap {
+                swap(temp);
+            }
+        });
+    }
+
+    /// `call` run with `swap` run just before its new version takes the place: `swap` is given the name of the file
+    /// beside, as one who may write in the folder could use it.
+    fn meanwhile<T>(swap: impl Fn(&Path) + 'static, call: impl FnOnce() -> T) -> T {
+        BEFORE_REPLACE.set(Some(Box::new(swap)));
+        let result = call();
+        BEFORE_REPLACE.set(None);
+        result
+    }
+
+    /// Moves the file beside aside, and puts `other` under its name: as a link to it, or as the file itself.
+    fn put_under(temp: &Path, other: &Path, link: bool) {
+        fs::rename(temp, temp.with_extension("aside")).unwrap();
+        if link {
+            std::os::unix::fs::symlink(other, temp).unwrap();
+        } else {
+            fs::rename(other, temp).unwrap();
+        }
     }
 
     /// A folder of its own for each test, removed when it ends.
@@ -416,19 +716,35 @@ mod tests {
 
     /// A new version put in the file's place as a writer of a binding does: made beside it, then put in place.
     fn write_over(path: &Path, content: &[u8]) -> crate::Result<()> {
-        let (temp, mut file) = super::create_beside(path)?;
+        write_over_with(path, content, |_| ())
+    }
+
+    /// As `write_over`, with `between` run when the file beside is written, before it is put in place: it is given
+    /// the name of the file beside.
+    fn write_over_with(path: &Path, content: &[u8], between: impl FnOnce(&Path)) -> crate::Result<()> {
+        let (beside, mut file) = super::Beside::create(path, None)?;
         std::io::Write::write_all(&mut file, content)?;
         file.sync_all()?;
         drop(file);
-        super::put_in_place(&temp, path).inspect_err(|_| {
-            let _ = fs::remove_file(&temp);
-        })
+        between(&beside.temp);
+        beside.put_in_place()
     }
 
     /// Each call that puts a new version in the file's place: what it is, the file before it, the call, and the rows
     /// after it.
     #[allow(clippy::type_complexity)]
     fn calls() -> Vec<(&'static str, Vec<u8>, Box<dyn Fn(&Path)>, Box<dyn Fn(&Path) -> usize>)> {
+        let unwrapped = |(what, before, call, after): Try| -> (&'static str, Vec<u8>, Box<dyn Fn(&Path)>, Box<dyn Fn(&Path) -> usize>) {
+            (what, before, Box::new(move |path| call(path).unwrap()), after)
+        };
+        tries().into_iter().map(unwrapped).collect()
+    }
+
+    /// A call that puts a new version in the file's place, with what it gives.
+    type Try = (&'static str, Vec<u8>, Box<dyn Fn(&Path) -> crate::Result<()>>, Box<dyn Fn(&Path) -> usize>);
+
+    /// The calls of `calls`, each with its result.
+    fn tries() -> Vec<Try> {
         let key = crate::generate_key().unwrap();
         let new_key = crate::generate_key().unwrap();
         let (old, new, opens) = (key.clone(), new_key.clone(), new_key.clone());
@@ -436,27 +752,25 @@ mod tests {
             (
                 "a writer over the file",
                 bytes(2, None, false),
-                Box::new(|path| write_over(path, &bytes(3, None, false)).unwrap()),
+                Box::new(|path| write_over(path, &bytes(3, None, false))),
                 Box::new(|path| rows(path, None)),
             ),
             (
                 "update",
                 bytes(2, None, false),
-                Box::new(|path| drop(update(path, &one_more()).unwrap())),
+                Box::new(|path| update(path, &one_more()).map(drop)),
                 Box::new(|path| rows(path, None)),
             ),
             (
                 "compact",
                 bytes(3, None, false),
-                Box::new(|path| drop(compact(path, &Update::default()).unwrap())),
+                Box::new(|path| compact(path, &Update::default()).map(drop)),
                 Box::new(|path| rows(path, None)),
             ),
             (
                 "rotate_key",
                 bytes(3, Some(&key), false),
-                Box::new(move |path| {
-                    rotate_key(path, Some(&old), None, Some(&new), None, None).unwrap();
-                }),
+                Box::new(move |path| rotate_key(path, Some(&old), None, Some(&new), None, None).map(drop)),
                 Box::new(move |path| rows(path, Some(&opens))),
             ),
         ]
@@ -552,6 +866,22 @@ mod tests {
     }
 
     #[test]
+    fn the_permissions_are_given_after_the_owner_so_a_file_keeps_the_bit_that_giving_it_away_clears() {
+        let folder = Folder::new();
+        let path = folder.file();
+        fs::write(&path, bytes(2, None, false)).unwrap();
+        if !given_away(&folder) {
+            return;
+        }
+        // It runs with the rights of its group: the system takes this bit off a file that is given to another.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o2750)).unwrap();
+        let (was, kept) = (number(&path), owner(&path));
+        update(&path, &one_more()).unwrap();
+        assert_eq!((mode(&path), owner(&path)), (0o2750, kept));
+        assert_ne!(number(&path), was, "a new file took the place, in one step");
+    }
+
+    #[test]
     fn where_a_new_file_cannot_be_given_the_owner_the_new_version_is_written_into_the_file_that_is_there() {
         let folder = Folder::new();
         let path = folder.file();
@@ -598,8 +928,13 @@ mod tests {
             fs::write(&path, before).unwrap();
             let was = number(&path);
             WRITTEN_INTO.set(0);
+            OPENED_AGAIN.take();
             call(&path);
             assert_eq!(WRITTEN_INTO.get(), 1, "{what}");
+            // Linux: the file is opened through the open file that was read, and not by its name.
+            let opened = OPENED_AGAIN.take();
+            assert!(opened.iter().all(|through| through.starts_with("/proc/self/fd/")), "{what}: {opened:?}");
+            assert_eq!(opened.len(), usize::from(cfg!(target_os = "linux")), "{what}: {opened:?}");
             assert_eq!(number(&path), was, "{what}: it is the file that was there");
             assert_eq!(after(&path), 3, "{what}");
             assert!(folder.besides().is_empty(), "{what}: {:?}", folder.besides());
@@ -680,11 +1015,7 @@ mod tests {
         let path = folder.file();
         fs::write(&path, bytes(2, None, false)).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
-        let (temp, file) = super::create_beside(&path).unwrap();
-        assert_eq!(mode(&temp), 0o600);
-        drop(file);
-        fs::write(&temp, bytes(3, None, false)).unwrap();
-        super::put_in_place(&temp, &path).unwrap();
+        write_over_with(&path, &bytes(3, None, false), |temp| assert_eq!(mode(temp), 0o600)).unwrap();
         assert_eq!(mode(&path), 0o664);
         assert_eq!(rows(&path, None), 3);
 
@@ -723,10 +1054,7 @@ mod tests {
         fs::write(&fresh, "").unwrap();
         let any = mode(&fresh);
         fs::remove_file(&fresh).unwrap();
-        let (temp, file) = super::create_beside(&fresh).unwrap();
-        drop(file);
-        fs::write(&temp, bytes(2, None, false)).unwrap();
-        super::put_in_place(&temp, &fresh).unwrap();
+        write_over_with(&fresh, &bytes(2, None, false), |temp| assert_eq!(mode(temp), any)).unwrap();
         assert_eq!(mode(&fresh), any);
         assert_eq!(rows(&fresh, None), 2);
     }
@@ -824,7 +1152,13 @@ mod tests {
             fs::write(&path, bytes(2, None, false)).unwrap();
             let (was, kept) = (number(&path), list(&path));
             assert!(kept.contains("user:1234:rw-"), "{kept}");
+            TOOLS_RUN.take();
             update(&path, &one_more()).unwrap();
+            assert_eq!(
+                TOOLS_RUN.take(),
+                ["getfacl"],
+                "it gave the lists of the two open files, and no other tool was asked"
+            );
             assert_eq!(list(&path), kept);
             assert_ne!(number(&path), was, "a new file took the place: the two had the same list");
             assert_eq!(rows(&path, None), 3);
@@ -874,6 +1208,476 @@ mod tests {
             assert_ne!(number(&path), was);
             assert_eq!(rows(&path, None), 3);
             assert!(folder_without_bin(&folder).is_empty(), "{:?}", folder.besides());
+        }
+
+        #[test]
+        fn the_lists_compared_are_those_of_the_two_open_files_whatever_is_under_their_names() {
+            let folder = Folder::new();
+            if !takes_lists(&folder) {
+                return;
+            }
+            let path = folder.file();
+            for (what, before, call, _) in tries() {
+                folder.clear();
+                fs::write(&path, before).unwrap();
+                run("setfacl", &["-m", "u:1234:rw", &path.to_string_lossy()]).unwrap();
+                let kept = list(&path);
+                // Meanwhile another file, with no list, is put at the path. The file that was read has a list that a
+                // new file has not: so its new version is to be written into it, and into no other file.
+                let place = path.clone();
+                let swap = move |_: &Path| {
+                    fs::rename(&place, place.with_extension("aside")).unwrap();
+                    fs::write(&place, "another file").unwrap();
+                };
+                let error = meanwhile(swap, || call(&path)).unwrap_err();
+                assert!(error.to_string().contains("is not the file its new version was made from"), "{what}: {error}");
+                assert_eq!(fs::read(&path).unwrap(), b"another file", "{what}");
+                assert_eq!(list(&path.with_extension("aside")), kept, "{what}");
+            }
+        }
+
+        #[test]
+        fn a_file_that_its_owner_may_write_to_and_not_read_keeps_its_extended_list() {
+            let folder = Folder::new();
+            if !takes_lists(&folder) || me(&folder).0 == 0 {
+                return; // root reads every file
+            }
+            let path = folder.file();
+            fs::write(&path, bytes(2, None, false)).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+            run("setfacl", &["-m", "u:1234:rw", &path.to_string_lossy()]).unwrap();
+            let (was, kept, whole) = (number(&path), list(&path), bytes(3, None, false));
+            WRITTEN_INTO.set(0);
+            write_over(&path, &whole).unwrap();
+            assert_eq!(list(&path), kept);
+            assert_eq!((WRITTEN_INTO.get(), number(&path)), (1, was), "written into");
+            assert_eq!(fs::metadata(&path).unwrap().len(), whole.len() as u64);
+            assert!(folder.besides().is_empty(), "{:?}", folder.besides());
+        }
+
+        #[test]
+        fn what_a_tool_writes_to_its_error_output_goes_nowhere_and_the_new_version_is_as_it_was_written() {
+            let folder = Folder::new();
+            let path = folder.file();
+            fs::write(&path, bytes(2, None, false)).unwrap();
+            // A getfacl that fails with a message, and no ls: nothing is told, and the file is replaced.
+            only(&folder, &[]);
+            let tool = folder.0.join("bin").join("getfacl");
+            fs::write(&tool, "#!/bin/sh\necho 'getfacl: this is not a list' >&2\necho 'nor is this'\nexit 1\n").unwrap();
+            fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+            let was = number(&path);
+            update(&path, &one_more()).unwrap();
+            TOOL_FOLDERS.set(None);
+            assert_eq!(TOOLS_RUN.take(), ["getfacl"]);
+            assert_ne!(number(&path), was);
+            assert_eq!(rows(&path, None), 3);
+            let written = fs::read(&path).unwrap();
+            assert!(!written.windows(4).any(|part| part == b"list"), "none of what the tool wrote is in the file");
+        }
+
+        #[test]
+        fn where_the_system_has_no_proc_the_lists_are_not_told_and_no_tool_is_run() {
+            let folder = Folder::new();
+            let path = folder.file();
+            fs::write(&path, bytes(2, None, false)).unwrap();
+            let was = number(&path);
+            NO_PROC.set(true);
+            TOOLS_RUN.take();
+            update(&path, &one_more()).unwrap();
+            NO_PROC.set(false);
+            assert!(TOOLS_RUN.take().is_empty());
+            assert_ne!(number(&path), was);
+            assert_eq!(rows(&path, None), 3);
+        }
+    }
+
+    // ---- Given to the open file, never by a name ----
+
+    mod open_file {
+        use std::cell::RefCell;
+        use std::os::unix::fs::{chown, symlink};
+        use std::rc::Rc;
+
+        use super::*;
+        use crate::update::Updating;
+
+        /// An update that adds a table: its rows are asked for while the new version is written.
+        fn adding() -> Update {
+            let add = WriteTable {
+                name: "more".into(),
+                columns: columns(),
+                ..WriteTable::default()
+            };
+            Update {
+                add_tables: vec![add],
+                rename_tables: vec![(String::new(), "people".into())],
+                ..Update::default()
+            }
+        }
+
+        #[test]
+        fn another_file_put_under_the_name_of_the_file_beside_is_given_nothing_and_the_call_is_refused() {
+            let folder = Folder::new();
+            let path = folder.file();
+            let root = me(&folder).0 == 0;
+            for link in [true, false] {
+                for (what, before, call, _) in tries() {
+                    folder.clear();
+                    fs::write(&path, &before).unwrap();
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
+                    if root {
+                        chown(&path, Some(1234), Some(2345)).unwrap();
+                    }
+                    let other = folder.0.join("other");
+                    fs::write(&other, "another file").unwrap();
+                    fs::set_permissions(&other, fs::Permissions::from_mode(0o600)).unwrap();
+                    let (kept, mine) = (owner(&path), owner(&other));
+                    let under = Rc::new(RefCell::new(PathBuf::new()));
+                    let (seen, moved) = (under.clone(), other.clone());
+                    let swap = move |temp: &Path| {
+                        seen.replace(temp.to_owned());
+                        put_under(temp, &moved, link);
+                    };
+                    let error = meanwhile(swap, || call(&path)).unwrap_err();
+                    let message = error.to_string();
+                    assert!(message.contains("was replaced by another meanwhile"), "{what}: {message}");
+                    assert!(message.ends_with("was not changed."), "{what}: {message}");
+                    // The other file has what it had: nothing was given to it by the name.
+                    let there = under.borrow().clone();
+                    let other = if link { other } else { there.clone() };
+                    assert_eq!((mode(&other), owner(&other)), (0o600, mine), "{what}");
+                    assert_eq!(fs::read(&other).unwrap(), b"another file", "{what}");
+                    // What was put under the name is left: it is not this call's file.
+                    assert_eq!(fs::symlink_metadata(&there).unwrap().file_type().is_symlink(), link, "{what}");
+                    // And the file is as it was.
+                    assert!(fs::symlink_metadata(&path).unwrap().file_type().is_file(), "{what}");
+                    assert_eq!(fs::read(&path).unwrap(), before, "{what}");
+                    assert_eq!((mode(&path), owner(&path)), (0o664, kept), "{what}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_link_under_the_name_of_the_file_beside_is_not_the_file_even_where_it_leads_to_it() {
+            let folder = Folder::new();
+            let path = folder.file();
+            fs::write(&path, bytes(2, None, false)).unwrap();
+            let swap = |temp: &Path| {
+                let aside = temp.with_extension("aside");
+                fs::rename(temp, &aside).unwrap();
+                symlink(&aside, temp).unwrap();
+            };
+            let error = meanwhile(swap, || update(&path, &one_more())).unwrap_err();
+            assert!(error.to_string().contains("was replaced by another meanwhile"), "{error}");
+            assert!(fs::symlink_metadata(&path).unwrap().file_type().is_file());
+            assert_eq!(rows(&path, None), 2);
+        }
+
+        #[test]
+        fn a_file_made_where_none_was_takes_the_place_only_while_its_name_is_still_its_own() {
+            let folder = Folder::new();
+            let path = folder.file();
+            let other = folder.0.join("other");
+            fs::write(&other, "another file").unwrap();
+            let error = write_over_with(&path, &bytes(2, None, false), |temp| put_under(temp, &other, false)).unwrap_err();
+            assert!(error.to_string().contains("was replaced by another meanwhile"), "{error}");
+            assert!(!path.exists());
+        }
+
+        #[test]
+        fn written_into_the_file_the_bytes_are_those_of_the_open_file_beside_whatever_is_under_its_name() {
+            let folder = Folder::new();
+            let path = folder.file();
+            CANNOT_GIVE.set(true);
+            for (what, before, call, after) in tries() {
+                folder.clear();
+                fs::write(&path, before).unwrap();
+                let was = number(&path);
+                let other = folder.0.join("other");
+                fs::write(&other, "not the new version").unwrap();
+                let under = Rc::new(RefCell::new(PathBuf::new()));
+                let seen = under.clone();
+                let swap = move |temp: &Path| {
+                    seen.replace(temp.to_owned());
+                    put_under(temp, &other, false);
+                };
+                WRITTEN_INTO.set(0);
+                meanwhile(swap, || call(&path)).unwrap();
+                assert_eq!(WRITTEN_INTO.get(), 1, "{what}");
+                assert_eq!(number(&path), was, "{what}: it is the file that was there");
+                assert_eq!(after(&path), 3, "{what}: the new version, whole");
+                // What is under the name is not this call's file: it is left as it is.
+                assert_eq!(fs::read(&*under.borrow()).unwrap(), b"not the new version", "{what}");
+            }
+            CANNOT_GIVE.set(false);
+        }
+
+        #[test]
+        fn the_new_version_is_written_into_the_file_it_was_made_from_and_into_no_other_that_is_at_the_path_by_then() {
+            let folder = Folder::new();
+            let path = folder.file();
+            CANNOT_GIVE.set(true);
+            for link in [true, false] {
+                for (what, before, call, _) in tries() {
+                    folder.clear();
+                    fs::write(&path, before).unwrap();
+                    let other = folder.0.join("other");
+                    fs::write(&other, "another file").unwrap();
+                    let (place, moved) = (path.clone(), other.clone());
+                    let swap = move |_: &Path| {
+                        fs::rename(&place, place.with_extension("aside")).unwrap();
+                        if link {
+                            symlink(&moved, &place).unwrap();
+                        } else {
+                            fs::rename(&moved, &place).unwrap();
+                        }
+                    };
+                    WRITTEN_INTO.set(0);
+                    let error = meanwhile(swap, || call(&path)).unwrap_err();
+                    let message = error.to_string();
+                    assert!(
+                        message.ends_with("is not the file its new version was made from. It was not changed."),
+                        "{what}: {message}"
+                    );
+                    assert_eq!(WRITTEN_INTO.get(), 0, "{what}");
+                    assert_eq!(fs::read(&path).unwrap(), b"another file", "{what}");
+                    assert_eq!(fs::symlink_metadata(&path).unwrap().file_type().is_symlink(), link, "{what}");
+                    // The file beside is removed: besides the file that was moved aside, nothing of the call is left.
+                    let left: &[&str] = if link { &["other", "people.aside"] } else { &["people.aside"] };
+                    assert_eq!(folder.besides(), left, "{what}");
+                }
+            }
+            CANNOT_GIVE.set(false);
+        }
+
+        #[test]
+        fn what_a_new_version_is_given_is_that_of_the_open_file_it_was_made_from_whatever_is_at_the_path_by_then() {
+            let folder = Folder::new();
+            let path = folder.file();
+            let root = me(&folder).0 == 0;
+            // The file that is read, and then another file at its path, which lets everyone in.
+            let start = || {
+                folder.clear();
+                fs::write(&path, bytes(2, None, false)).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+                if root {
+                    chown(&path, Some(1234), Some(2345)).unwrap();
+                }
+                owner(&path)
+            };
+            let swap = || {
+                fs::rename(&path, path.with_extension("aside")).unwrap();
+                fs::write(&path, "another file").unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+            };
+            // An update: the file is read when it is opened.
+            let kept = start();
+            let opened = Updating::open(&path, None, None).unwrap();
+            swap();
+            opened.apply(&one_more()).unwrap();
+            assert_eq!((mode(&path), owner(&path)), (0o640, kept));
+            assert_eq!(rows(&path, None), 3);
+            // A writer over a file: the file that was at the path when the file beside was made.
+            let kept = start();
+            write_over_with(&path, &bytes(3, None, false), |_| swap()).unwrap();
+            assert_eq!((mode(&path), owner(&path)), (0o640, kept));
+            assert_eq!(rows(&path, None), 3);
+        }
+
+        #[test]
+        fn a_change_made_to_the_file_while_its_new_version_is_written_is_kept_and_the_file_is_replaced_in_one_step() {
+            let folder = Folder::new();
+            let path = folder.file();
+            let root = me(&folder).0 == 0;
+            fs::write(&path, bytes(2, None, false)).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
+            let was = number(&path);
+            WRITTEN_INTO.set(0);
+            update_with(&path, &adding(), &mut |_, add| {
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+                if root {
+                    chown(&path, Some(1234), Some(2345)).unwrap();
+                }
+                add(vec![Value::Int(1), Value::String("one".into())])
+            })
+            .unwrap();
+            assert_eq!(mode(&path), 0o640);
+            if root {
+                assert_eq!(owner(&path), (1234, 2345));
+            }
+            assert_ne!(number(&path), was, "a new file took the place, in one step");
+            assert_eq!(WRITTEN_INTO.get(), 0);
+        }
+
+        #[test]
+        fn a_name_that_is_taken_is_never_used_for_the_file_beside() {
+            let folder = Folder::new();
+            let path = folder.file();
+            BESIDE_NAME.set(Some("0123456789ab".into()));
+            let taken = folder.0.join("people.jzm.0123456789ab.tmp");
+            for link in [true, false] {
+                for (what, before, call, _) in tries() {
+                    folder.clear();
+                    fs::write(&path, &before).unwrap();
+                    let other = folder.0.join("other");
+                    fs::write(&other, "another file").unwrap();
+                    if link {
+                        symlink(&other, &taken).unwrap();
+                    } else {
+                        fs::rename(&other, &taken).unwrap();
+                    }
+                    let error = call(&path).unwrap_err();
+                    assert!(
+                        matches!(&error, Error::Io(error) if error.kind() == std::io::ErrorKind::AlreadyExists),
+                        "{what}: {error}"
+                    );
+                    assert_eq!(fs::read(&taken).unwrap(), b"another file", "{what}");
+                    assert_eq!(fs::symlink_metadata(&taken).unwrap().file_type().is_symlink(), link, "{what}");
+                    assert_eq!(fs::read(&path).unwrap(), before, "{what}");
+                }
+            }
+            BESIDE_NAME.set(None);
+        }
+
+        #[test]
+        fn given_up_the_file_beside_is_removed_only_where_it_is_still_under_its_name() {
+            let folder = Folder::new();
+            let path = folder.file();
+            fs::write(&path, bytes(2, None, false)).unwrap();
+            let was = fs::read(&path).unwrap();
+            let stopped = |error: Error| assert!(matches!(&error, Error::Validation(text) if text == "stopped"), "{error}");
+            // An update that fails: nothing is left beside the file.
+            stopped(update_with(&path, &adding(), &mut |_, _| Err(Error::Validation("stopped".into()))).unwrap_err());
+            assert!(folder.besides().is_empty(), "{:?}", folder.besides());
+            // The same, with another file put under the name of the file beside meanwhile: that file is left.
+            let swap_and_stop = &mut |_: usize, _: &mut crate::update::AddRow| {
+                let name = folder.besides().into_iter().find(|name| name.ends_with(".tmp")).unwrap();
+                let temp = folder.0.join(name);
+                fs::rename(&temp, temp.with_extension("aside")).unwrap();
+                fs::write(&temp, "another file").unwrap();
+                Err(Error::Validation("stopped".into()))
+            };
+            stopped(update_with(&path, &adding(), swap_and_stop).unwrap_err());
+            let besides = folder.besides();
+            let left = besides.iter().find(|name| name.ends_with(".tmp")).unwrap_or_else(|| panic!("{besides:?}"));
+            assert_eq!(fs::read(folder.0.join(left)).unwrap(), b"another file");
+            assert_eq!(fs::read(&path).unwrap(), was);
+        }
+
+        #[test]
+        fn a_write_into_the_file_that_fails_part_way_moves_no_other_file_that_is_under_the_name_of_the_file_beside() {
+            let folder = Folder::new();
+            let path = folder.file();
+            fs::write(&path, bytes(2, None, false)).unwrap();
+            let other = folder.0.join("other");
+            fs::write(&other, "another file").unwrap();
+            CANNOT_GIVE.set(true);
+            FAIL_AT_BLOCK.set(Some(1));
+            let swap = move |temp: &Path| put_under(temp, &other, false);
+            let error = meanwhile(swap, || write_over(&path, &bytes(40_000, None, true))).unwrap_err();
+            CANNOT_GIVE.set(false);
+            FAIL_AT_BLOCK.set(None);
+            let message = error.to_string();
+            assert!(
+                message.contains("could not be written whole (the disk is gone), and the file its new version was written to"),
+                "{message}"
+            );
+            assert!(message.ends_with("was replaced by another."), "{message}");
+            let besides = folder.besides();
+            assert!(!besides.iter().any(|name| name.ends_with(".new")), "{besides:?}");
+            let left = besides.iter().find(|name| name.ends_with(".tmp")).unwrap_or_else(|| panic!("{besides:?}"));
+            assert_eq!(fs::read(folder.0.join(left)).unwrap(), b"another file");
+        }
+
+        #[test]
+        fn a_file_reached_through_a_link_of_the_callers_own_is_written_into_and_the_link_stays() {
+            let folder = Folder::new();
+            let (real, link) = (folder.0.join("real.jzm"), folder.file());
+            fs::write(&real, bytes(2, None, false)).unwrap();
+            symlink(&real, &link).unwrap();
+            let was = number(&real);
+            CANNOT_GIVE.set(true);
+            WRITTEN_INTO.set(0);
+            write_over(&link, &bytes(3, None, false)).unwrap();
+            CANNOT_GIVE.set(false);
+            assert_eq!(WRITTEN_INTO.get(), 1);
+            assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+            assert_eq!(number(&real), was);
+            assert_eq!(rows(&real, None), 3);
+            assert_eq!(folder.besides(), ["real.jzm"]);
+        }
+
+        #[test]
+        fn what_is_at_the_path_and_is_no_file_is_not_opened_and_the_new_file_stays_its_writers_alone() {
+            let folder = Folder::new();
+            // A folder: nothing takes its place, and nothing is left beside it.
+            let path = folder.file();
+            fs::create_dir(&path).unwrap();
+            assert!(write_over(&path, &bytes(2, None, false)).is_err());
+            assert!(path.is_dir());
+            assert!(folder.besides().is_empty(), "{:?}", folder.besides());
+            fs::remove_dir(&path).unwrap();
+            // A pipe: to open it would be to wait for its other end. (Where this system has the tool that makes one.)
+            if run("mkfifo", &[&path.to_string_lossy()]).is_none() {
+                return;
+            }
+            write_over_with(&path, &bytes(2, None, false), |temp| assert_eq!(mode(temp), 0o600)).unwrap();
+            assert!(fs::symlink_metadata(&path).unwrap().file_type().is_file());
+            assert_eq!(mode(&path), 0o600);
+            assert_eq!(rows(&path, None), 2);
+        }
+
+        #[test]
+        fn a_file_that_this_user_may_neither_read_nor_write_to_is_not_replaced() {
+            let folder = Folder::new();
+            if me(&folder).0 == 0 {
+                return; // root reads every file
+            }
+            let path = folder.file();
+            fs::write(&path, bytes(2, None, false)).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+            let was = number(&path);
+            let error = write_over(&path, &bytes(3, None, false)).unwrap_err();
+            assert!(
+                matches!(&error, Error::Io(error) if error.kind() == std::io::ErrorKind::PermissionDenied),
+                "{error}"
+            );
+            assert_eq!((number(&path), mode(&path)), (was, 0));
+            assert!(folder.besides().is_empty(), "{:?}", folder.besides());
+            // One that may only be read is replaced in one step and keeps its permissions, as before.
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+            write_over(&path, &bytes(3, None, false)).unwrap();
+            assert_ne!(number(&path), was);
+            assert_eq!(mode(&path), 0o444);
+            assert_eq!(rows(&path, None), 3);
+            // And so is one that may only be written to.
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+            let (was, whole) = (number(&path), bytes(2, None, false));
+            write_over(&path, &whole).unwrap();
+            assert_ne!(number(&path), was);
+            assert_eq!((mode(&path), fs::metadata(&path).unwrap().len()), (0o200, whole.len() as u64));
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn where_the_system_has_no_proc_nothing_is_written_into_a_file_and_the_file_is_as_it_was() {
+            let folder = Folder::new();
+            let path = folder.file();
+            CANNOT_GIVE.set(true);
+            NO_PROC.set(true);
+            for (what, before, call, _) in tries() {
+                folder.clear();
+                fs::write(&path, &before).unwrap();
+                WRITTEN_INTO.set(0);
+                let message = call(&path).unwrap_err().to_string();
+                assert!(message.contains("this system has no /proc"), "{what}: {message}");
+                assert!(message.ends_with("It was not changed."), "{what}: {message}");
+                assert_eq!(WRITTEN_INTO.get(), 0, "{what}");
+                assert_eq!(fs::read(&path).unwrap(), before, "{what}");
+                assert!(folder.besides().is_empty(), "{what}: {:?}", folder.besides());
+            }
+            NO_PROC.set(false);
+            CANNOT_GIVE.set(false);
         }
     }
 }

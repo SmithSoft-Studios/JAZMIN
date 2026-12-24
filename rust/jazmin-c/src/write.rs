@@ -126,9 +126,9 @@ struct TableState {
 pub struct NewFile {
     /// `None` once it is finished, or has failed.
     writer: Option<Writer<BufWriter<File>>>,
-    /// Where it is written, beside `path`. Removed when the file is given up.
-    temp: PathBuf,
-    path: PathBuf,
+    /// The file it is written to, beside its place. It is removed when the file is given up; None once it is in its
+    /// place, or given up.
+    beside: Option<jazmin::Beside>,
     tables: Vec<TableState>,
     current: usize,
     /// The Arrow stream, or the CSV text, that is being given for the current table.
@@ -147,7 +147,7 @@ impl NewFile {
         });
         let tables = tables.collect();
         // Beside the file that is there, and its writer's alone while it is written (spec 11).
-        let (temp, file) = jazmin::create_beside(&path)?;
+        let (beside, file) = jazmin::Beside::create(&path, None)?;
         let out = BufWriter::new(file);
         let writer = if create.named {
             Writer::with_tables(out, create.tables, &create.options)
@@ -158,18 +158,15 @@ impl NewFile {
         match writer {
             Ok(writer) => Ok(NewFile {
                 writer: Some(writer),
-                temp,
-                path,
+                beside: Some(beside),
                 tables,
                 current: 0,
                 arrow: RowsIn::default(),
                 finished: false,
             }),
-            // What the core refuses, it refuses before anything is written: nothing is left.
-            Err(error) => {
-                let _ = std::fs::remove_file(&temp);
-                Err(error)
-            }
+            // What the core refuses, it refuses before anything is written: nothing is left (the file beside is
+            // removed when it is dropped).
+            Err(error) => Err(error),
         }
     }
 
@@ -188,7 +185,7 @@ impl NewFile {
     /// Gives the file up after an error: it takes nothing more, and what was written beside its place is removed.
     fn fail<T>(&mut self, error: Error) -> Result<T, Error> {
         self.writer = None; // closes the file
-        let _ = std::fs::remove_file(&self.temp);
+        self.beside = None; // and removes it
         Err(error)
     }
 
@@ -287,7 +284,10 @@ impl NewFile {
         // On storage before it is reported written (spec 11), and closed before it is moved: Windows asks that.
         file.sync_all()?;
         drop(file);
-        jazmin::put_in_place(&self.temp, &self.path)
+        match self.beside.take() {
+            Some(beside) => beside.put_in_place(),
+            None => Err(invalid("The writer takes nothing more")),
+        }
     }
 }
 
@@ -295,7 +295,7 @@ impl Drop for NewFile {
     fn drop(&mut self) {
         if !self.finished {
             self.writer = None; // closes the file
-            let _ = std::fs::remove_file(&self.temp);
+            self.beside = None; // and removes it
         }
     }
 }

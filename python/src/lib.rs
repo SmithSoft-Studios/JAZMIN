@@ -2232,8 +2232,8 @@ struct Output {
     file: Option<std::fs::File>,
     /// Still to be emptied: nothing was written to it yet.
     fresh: bool,
-    /// Written beside the file that was there: the file that is written, and where it is to be.
-    beside: Option<(PathBuf, PathBuf)>,
+    /// Written beside the file that was there: the file that is written, which takes its place when it is whole.
+    beside: Option<core::Beside>,
 }
 
 /// What `Output::open` opened.
@@ -2282,19 +2282,19 @@ impl Output {
             false => path.to_owned(),
         };
         // As before, a file that may not be written to is not written over: the system refuses it here.
-        drop(std::fs::OpenOptions::new().write(true).open(&place)?);
-        Ok(Output::beside(&place))
+        let old = std::fs::OpenOptions::new().write(true).open(&place)?;
+        Ok(Output::beside(&place, &old))
     }
 
-    /// A new file beside `place`, where a file is; None when none can be made there.
-    fn beside(place: &std::path::Path) -> Option<Output> {
-        // Its writer's alone while it is written; it is given the permissions, owner and group of the file that was
-        // there when it takes the place (spec 11).
-        let (temp, file) = core::create_beside(place).ok()?;
+    /// A new file beside `place`, where the open file `old` is; None when none can be made there.
+    fn beside(place: &std::path::Path, old: &std::fs::File) -> Option<Output> {
+        // Its writer's alone while it is written; it is given the permissions, owner and group of the open file that
+        // was there, and not of what is under its name by then, when it takes the place (spec 11).
+        let (beside, file) = core::Beside::create(place, Some(old)).ok()?;
         Some(Output {
             file: Some(file),
             fresh: false,
-            beside: Some((temp, place.to_owned())),
+            beside: Some(beside),
         })
     }
 
@@ -2307,12 +2307,10 @@ impl Output {
     fn done(mut self) -> core::Result<()> {
         self.file()?.sync_all()?;
         self.file = None; // closed before it is moved: Windows asks that
-        match &self.beside {
-            Some((temp, place)) => core::put_in_place(temp, place)?,
-            None => return Ok(()),
+        match self.beside.take() {
+            Some(beside) => beside.put_in_place(),
+            None => Ok(()),
         }
-        self.beside = None;
-        Ok(())
     }
 }
 
@@ -2320,9 +2318,7 @@ impl Drop for Output {
     /// What was written beside a file that was there goes, unless it took the file's place.
     fn drop(&mut self) {
         self.file = None;
-        if let Some((temp, _)) = self.beside.take() {
-            let _ = std::fs::remove_file(temp);
-        }
+        self.beside = None; // removed, where it is still under its name
     }
 }
 
