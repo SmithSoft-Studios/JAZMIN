@@ -318,13 +318,16 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
     has none), the file is replaced in one step as before, and an extended list is **not** kept: install the
     `acl` package where files have such lists. On macOS extended lists are not looked at yet.
   - **Windows:** Node has no call that keeps an access list, so at each replace the library asks the system's
-    `icacls` whether the file's list is the one a new file gets in that folder. It nearly always is, and the
-    file is replaced in one step, as before. A file with a list of its own, and any file where `icacls` cannot
-    be run, has the new version written into it. The file's owner is not kept on Windows yet where the file is
+    `icacls` whether the file's list is the one a new file gets in that folder. It asks when the file beside is
+    made, before a byte is written to it. The lists nearly always are the same, and the file is replaced in one
+    step, as before. A file with a list of its own has its file beside closed to all but its owner while it is
+    written, and the new version is then written into the file. Where `icacls` cannot be run, the new version
+    is written into the file too, and the file beside has the list of its folder while it is written. The file's owner is not kept on Windows yet where the file is
     replaced in one step: it becomes the account that made the change (the access list says who may read and
     write, and that is kept).
-  - **What it costs:** one program is started for each replace: about 18 ms on Windows and 1 to 2 ms on Linux
-    (more in a process that holds much memory), as measured for the change log. `append` (section 17) replaces
+  - **What it costs:** one program is started for each replace: 20 to 25 ms on Windows (two for a file with a
+    list of its own) and 1 to 2 ms on Linux (more in a process that holds much memory), as measured for the
+    change log. `append` (section 17) replaces
     no file and starts none.
   - **Written into the file** is not one step. A reader that has the file open is given an error and not rows
     of a mix; a program that is stopped during it leaves a file that is not whole, with the whole new version

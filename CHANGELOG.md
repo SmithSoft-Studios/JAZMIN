@@ -27,9 +27,11 @@ numbers: their releases are under "Python package" and "Java library" headings.
     where either has one the new version is written into the file. The tools are those of `/usr/bin` and
     `/bin`, and never a program found by `PATH`.
   - **Windows:** Node has no call that keeps an access list. At each replace the library asks the system's
-    `icacls`, in one run, whether the file's list is the one a new file gets in that folder. If it is (nearly
-    every file), the file is replaced in one step, as before. A file with a list of its own, and any file where
-    the lists cannot be read, has the new version written into it.
+    `icacls`, in one run, whether the file's list is the one a new file gets in that folder. It asks when the
+    file beside is made, before a byte is written to it. If the lists are the same (nearly every file), the file
+    is replaced in one step, as before. A file with a list of its own has its file beside closed to all but its
+    owner while it is written (a second run), and the new version is then written into the file; so has any file
+    where the lists cannot be read. A file that changed while its new version was written is asked about again.
   - **While it is written** the new file is its writer's alone (mode 600), in a write, an export and an update;
     it had the old file's permissions, and in an update those of any new file.
   - **Written into the file** is not one step, so it is done only where a new file cannot be given what protects
@@ -40,11 +42,13 @@ numbers: their releases are under "Python package" and "Java library" headings.
     Windows: 1.0 ms at the median, 22 ms at most), so a list changed straight after a replace would have looked
     as it was. Measured for each call, median of 9 runs of 50 calls (lowest to highest), `main` and this change
     by turns.
-    - Windows: `update` of a small file 7.89 → 26.25 ms (7.55 to 8.26, 24.50 to 27.61), a write over it 3.30 →
-      22.08 ms (2.76 to 3.86, 21.23 to 23.30), `compact` 7.52 → 25.04 ms (6.80 to 8.57, 24.59 to 25.26),
-      `update` of a 1.6 MB file 123.78 → 141.42 ms (119.64 to 133.98, 138.60 to 151.03). A file with a list of
-      its own, written into: `update` 7.68 → 26.82 ms, a write 3.10 → 23.05 ms. Most memory 59 → 60, 58 → 59,
-      60 → 60 and 226 → 226 MB.
+    - Windows, the calls 20 ms apart: `update` of a small file 6.77 → 31.28 ms (6.47 to 7.18, 30.70 to 32.12),
+      a write over it 6.00 → 27.09 ms (5.82 to 6.14, 26.43 to 28.81), `compact` 6.89 → 31.49 ms (6.17 to 7.72,
+      30.68 to 32.30). A file with a list of its own: `update` 7.00 → 53.37 ms (6.35 to 8.33, 52.50 to 55.17),
+      a write 6.16 → 50.45 ms. One straight after another: `update` 7.99 → 29.43 ms, a write 2.95 → 32.03 ms,
+      `compact` 7.86 → 29.66 ms, `update` of a 1.6 MB file 125.71 → 145.64 ms (122.38 to 130.88, 141.85 to
+      154.75), and with a list of its own `update` 7.42 → 47.87 ms and a write 2.90 → 43.00 ms. Most memory 59 →
+      60, 58 → 59, 60 → 60 and 225 → 226 MB.
     - Linux (Docker, as root, `getfacl` installed): `update` 9.97 → 11.51 ms (8.87 to 12.01, 10.93 to 12.25),
       a write 9.65 → 11.04 ms (7.58 to 9.82, 10.45 to 11.13), `compact` 9.84 → 11.25 ms, the 1.6 MB `update`
       131.28 → 137.80 ms (128.45 to 141.82, 136.04 to 140.82), a file of another owner, given back at each call,
@@ -52,10 +56,11 @@ numbers: their releases are under "Python package" and "Java library" headings.
       ms, 9.74 → 11.25 ms, 10.08 → 11.54 ms, 130.58 → 138.23 ms and 9.75 → 11.43 ms. The start of a program
       takes longer in a process that holds more memory.
   - **Before you upgrade:**
-    - Each replace of a file starts a program of the system: `icacls.exe` of the system folder on Windows (about
-      18 ms a call here), `getfacl` or `ls` on Linux (about 1.5 ms, and 7 ms in a process of 248 MB).
-      `append` replaces no file and starts none. Where a process may not start a program, Windows has the new
-      version written into the file, and Linux replaces the file as before.
+    - Each replace of a file starts a program of the system: `icacls.exe` of the system folder on Windows (20 to
+      25 ms a call here, and twice that for a file with a list of its own), `getfacl` or `ls` on Linux (about
+      1.5 ms, and 7 ms in a process of 248 MB). `append` replaces no file and starts none. Where a process may
+      not start a program, Windows has the new version written into the file, with the file beside open to whom
+      its folder lets in while it is written, and Linux replaces the file as before.
     - A file that is written into (on Windows a file with an access list of its own; on Linux one whose extended
       list is not what its folder gives, and on Linux and macOS one whose owner cannot be given) is not replaced
       in one step. A reader that has it open is given an error and not rows of a mix, and a program that is
