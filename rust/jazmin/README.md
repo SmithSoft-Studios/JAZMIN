@@ -19,8 +19,8 @@ implementation runs against the shared fixtures.
 
 | Level | Cases | This crate |
 |---|---|---|
-| `plain`: files with no key, damaged files included | 69 | **passes all** |
-| `query`: every filter operator | 148 | **passes all** |
+| `plain`: files with no key, damaged files included | 72 | **passes all** |
+| `query`: every filter operator | 151 | **passes all** |
 | `encrypted`: a key or a password | 25 | **passes all** |
 | `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire, masked columns, an owner's chunk map that is wrong | 160 | **passes all** |
 | `files` (the first part): embedded files, listed and read whole or in part; package settings, actions and saved shapes; an export shape run to JSON and to XML, with links; files behind locks | 227 | **passes all** |

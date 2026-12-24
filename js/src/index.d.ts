@@ -678,6 +678,10 @@ export interface ProgressOptions {
 }
 
 export interface QueryOptions extends ProgressOptions {
+  /**
+   * The columns of a row, each named once, in this order (default: every column). A name that is not a column, and a
+   * column named twice, throw a JazminValidationError.
+   */
   select?: string[];
   limit?: number;
   offset?: number;

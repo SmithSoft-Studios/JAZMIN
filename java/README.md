@@ -87,7 +87,7 @@ try (JazminReader reader = Jazmin.open(Path.of("people.jzm"), OpenOptions.key("j
 | `Jazmin.open(path or bytes[, OpenOptions])` | A `JazminReader`. The options hold the key, the password, the unlock token, the time to check expiry at, and where a key's last use is recorded |
 | `describe()` | Tables, columns, sort orders, indexes, links, metadata and when the file was written |
 | `count([table,] filter)` | The number of rows a filter selects |
-| `query(Query)` | The rows as an Arrow IPC stream (`RowStream`, an `InputStream`), read a piece at a time, so a large table does not have to fit in memory |
+| `query(Query)` | The rows as an Arrow IPC stream (`RowStream`, an `InputStream`), read a piece at a time, so a large table does not have to fit in memory. A `select` names a column once: one that names a column twice is a `JazminValidationException`, as a name that is not a column is |
 | `new Query().maskedAsOne()`, `revealMasked(false or names)` | For `query`: each masked column as one column, as viewers show it: a row's value where it is not masked or the lock is open, else what its mask shows (the column is then text). When not asked, masked columns come as the file stores them. After 0.1.0 |
 | `getRow([table,] row)` | One row by its number, as a small Arrow stream |
 | `exportCsv([Query[, CsvOptions]])` | The rows as CSV text (`RowStream`), read a piece at a time: see "CSV" below. After 0.1.0 |

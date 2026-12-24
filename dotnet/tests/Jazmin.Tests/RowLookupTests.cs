@@ -78,13 +78,16 @@ public sealed class RowLookupTests : IDisposable
 
         string[] wide = [.. Names.Reverse().Take(12)]; // not in file order
         string[] narrow = ["balance", "n17", "country"];
-        string[] twice = ["id", "balance", "id"]; // the same column selected twice
-        foreach (var select in new[] { wide, narrow, twice })
+        foreach (var select in new[] { wide, narrow })
         {
             var rows = reader.Find(JazminFilter.Eq("country", "NA"), new JazminQueryOptions { Select = select }).ToList();
             Assert.Equal(100, rows.Count);
             foreach (var row in rows) AssertByName(row, select);
         }
+        // The same column selected twice is refused (spec 9.5): a row holds a column once, by name and by position.
+        string[] twice = ["id", "balance", "id"];
+        var refused = Assert.Throws<JazminValidationException>(() => reader.Find(JazminFilter.Eq("country", "NA"), new JazminQueryOptions { Select = twice }));
+        Assert.Equal("Column 'id' is in select more than once", refused.Message);
     }
 
     [Fact]

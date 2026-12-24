@@ -62,8 +62,8 @@ runs against the same files. This package runs it through its Python API (`tests
 
 | Level | Cases | This package |
 |---|---|---|
-| `plain`: files with no key, damaged files included | 69 | **passes all** |
-| `query`: every filter operator | 148 | **passes all** |
+| `plain`: files with no key, damaged files included | 72 | **passes all** |
+| `query`: every filter operator | 151 | **passes all** |
 | `encrypted`: a key or a password | 25 | **passes all** |
 | `shared`: files shared with access keys, by their owner key and by access keys | 160 | **passes all** |
 | `files`: embedded files, package settings and saved shapes, files behind locks | 227 | **passes all** |
@@ -343,7 +343,10 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
 
   A row's value is its unmasked value when it has one, else its value when the lock is open and the column is
   revealed, else what it shows (the shown column, or `••••`). A column that may hold what values show is text.
-  `select` names the view's columns, in the order wanted; a filter names the columns as stored.
+  `select` names the view's columns, in the order wanted; a filter names the columns as stored. A `select` names
+  a column once, with `masked="raw"` too: `select=["id", "name", "id"]` is a `JazminValidationError`, `Column 'id'
+  is in select more than once`, from `rows`, `find`, `to_columns`, `to_arrow`, `to_arrow_ipc`, `to_pandas` and
+  `to_csv` (not yet released: up to 0.6.0 a row held the column once and the Arrow stream twice).
 
   `to_pandas`, `to_arrow`, `to_arrow_ipc` and `to_columns` give the columns as stored too, and take the same
   two arguments (after 0.6.0): `reader.to_arrow(masked="merge")` has one `account` column, which is text until

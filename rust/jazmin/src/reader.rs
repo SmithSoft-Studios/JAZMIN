@@ -1703,7 +1703,8 @@ pub struct Index {
 /// Which rows to read, and what of them.
 #[derive(Debug, Clone, Default)]
 pub struct Query {
-    /// The columns to return, by name, in this order. `None`: every column, in the table's order.
+    /// The columns to return, by name, in this order, each named once. `None`: every column, in the table's order.
+    /// A name that is not a column, and a column named twice, are validation errors.
     pub select: Option<Vec<String>>,
     /// A filter (spec 9), such as `{"country":"ZA","age":{"gte":18}}`. `None`: every row. A filter that does not
     /// fit the table is a validation error.
@@ -1714,6 +1715,16 @@ pub struct Query {
     pub limit: Option<u64>,
     /// The last row first; `offset` and `limit` then count from the end.
     pub reverse: bool,
+}
+
+/// A `select` names a column once (spec 9.5): one that names a column twice is refused. A row would hold the
+/// column twice, and the Arrow stream two columns of one name, which no reader of it takes.
+pub(crate) fn select_once(names: &[String]) -> Result<()> {
+    let mut seen = std::collections::HashSet::with_capacity(names.len());
+    match names.iter().find(|name| !seen.insert(name.as_str())) {
+        Some(name) => Err(Error::Validation(format!("Column '{name}' is in select more than once"))),
+        None => Ok(()),
+    }
 }
 
 /// Rows of a table: the columns asked for, and each row's values in that order.
@@ -2902,10 +2913,16 @@ impl Table {
     /// A place in the rows a query selects, to read them a chunk at a time with [`Table::next_rows`]: for a caller
     /// that pulls rows (an iterator in another language) where [`Table::for_each_row`] pushes them.
     pub fn cursor(&self, query: &Query) -> Result<Cursor> {
-        self.start(query, false)
+        let cursor = self.start(query, false)?;
+        if let Some(names) = &query.select {
+            select_once(names)?;
+        }
+        Ok(cursor)
     }
 
-    fn start(&self, query: &Query, only_count: bool) -> Result<Cursor> {
+    /// The cursor of a query, whose `select` may name a column twice: for the core's own reads, of a link's side or
+    /// of an upsert's key columns, which may. A caller's query comes through [`Table::cursor`].
+    pub(crate) fn start(&self, query: &Query, only_count: bool) -> Result<Cursor> {
         let selected: Vec<usize> = match &query.select {
             Some(names) if !only_count => names.iter().map(|name| self.position(name)).collect::<Result<_>>()?,
             Some(_) => Vec::new(),
@@ -3127,7 +3144,7 @@ impl Table {
     }
 
     /// Calls `each` with the rows a query selects, one chunk in memory at a time.
-    fn scan(&self, query: &Query, only_count: bool, mut each: impl FnMut(Vec<Value>)) -> Result<()> {
+    pub(crate) fn scan(&self, query: &Query, only_count: bool, mut each: impl FnMut(Vec<Value>)) -> Result<()> {
         let mut cursor = self.start(query, only_count)?;
         while self.step(&mut cursor, &mut |_, row| each(row))? {}
         Ok(())
@@ -3136,8 +3153,10 @@ impl Table {
     /// Calls `each` with every row a query selects, in file order, and keeps none of them: one chunk of the table is
     /// in memory at a time, however large the table is. A row holds the columns `select` names, in that order
     /// (every column, in the table's order, without `select`).
-    pub fn for_each_row(&self, query: &Query, each: impl FnMut(Vec<Value>)) -> Result<()> {
-        self.scan(query, false, each)
+    pub fn for_each_row(&self, query: &Query, mut each: impl FnMut(Vec<Value>)) -> Result<()> {
+        let mut cursor = self.cursor(query)?;
+        while self.step(&mut cursor, &mut |_, row| each(row))? {}
+        Ok(())
     }
 
     /// The rows a query selects, in file order, all in memory. See [`Query`], and [`Table::for_each_row`] for a
@@ -3151,7 +3170,7 @@ impl Table {
             None => self.columns.clone(),
         };
         let mut rows = Vec::new();
-        self.scan(query, false, |row| rows.push(row))?;
+        self.for_each_row(query, |row| rows.push(row))?;
         Ok(Rows { columns, rows })
     }
 

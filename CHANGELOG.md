@@ -197,6 +197,48 @@ numbers: their releases are under "Python package" and "Java library" headings.
     and 614 → 618 ms; `FromXmlFile` 1,008 → 1,010 and 1,108 → 1,125 ms, with the columns given 991 → 991 and
     1,207 → 1,191 ms; most memory 79 to 90 MB before and after. Single runs: 599 to 1,216 ms before, 596 to
     1,207 ms after, and one of 13,957 ms after, while Windows was making a shadow copy of the disk.
+- **A `select` that names a column twice is refused, by every library** (TASKS H-78; the owner's decision of
+  2026-12-23, with H-70 and H-80).
+  - **What was answered, up to 1.8.10 (Python 0.6.0, Java 0.1.0):** with `select` `id, name, id` each library
+    gave an answer of its own. JavaScript's rows held `id` once and its exports twice: `toCSV` wrote the header
+    `id,name,id`, which no library reads again, `toJSON` objects with the member `id` twice, and `toXML` rows
+    with the element twice, which the XML import refuses. .NET's rows held the column twice. The Rust core's
+    rows held it twice, and its Arrow stream had two columns of one name, which the core's own reader of Arrow
+    data refuses; Python's `find` gave it once, as a dict does.
+  - **Now it is a validation error,** in the same words in every library: `Column 'id' is in select more than
+    once` (`JazminValidationError`, `JazminValidationException`, `JAZMIN_VALIDATION`), before any row is given.
+    It holds for rows and `find` (also last rows first, and where no row matches), column arrays, Arrow streams,
+    exports to JSON, CSV and XML, and masked columns given as one column each; and for the browser reader. A
+    name that is not a column is said first, as before.
+  - **Also fixed, JavaScript:** read last rows first (`reverse: true`), a `select` was looked at only when a
+    chunk was read, so where no row matched, a name that is not a column gave no rows and no error. Now it is
+    refused as in every other read. (.NET, the core and the browser reader refused it already.)
+  - **Not a select, and as before:** a link's side and an upsert's key columns may name a column twice. Tests in
+    each library hold this: a link checked with the target's keys held and with both tables read side by side
+    gives the answers it gave. The core's view of masked columns reads a column that two masked columns show
+    once, where it read it once for each: `MaskedView::select` and Python's `masked_view()["select"]` now name
+    each column once, as JavaScript's and .NET's views do. The rows of the view are the same.
+  - **Before you upgrade:** code that gives a `select` with a name twice gets an error where it got rows.
+    Take the repeat out; for a column twice in an export, select it once and write it twice yourself.
+  - **The spec says it** (9.5, a new section: the columns a query gives), and the suite has 7 more cases (850):
+    `select-a-column-twice` in `plain` and in `query`, two in `query` where no row matches and the last row is
+    asked for first (a column twice, and a name that is not a column), and three in `merged`.
+  - **Deliberate mistakes:** 52 (JavaScript and the browser reader 19, .NET 13, the core 20). 51 are caught by a
+    test or the suite; one cannot change an answer (the view copies every value, where it moves most).
+  - **Speed and memory: no difference measured.** 300,000 rows of seven columns, median of 9 runs by turns,
+    before → after. JavaScript (Node 26.14): rows of two columns 31.2 → 31.9 ms, the same last rows first 44.4
+    → 43.2 ms, 20,000 lookups of a row by an index 4,137 → 4,146 ms, `toCSV` of three columns 145.2 → 145.5 ms,
+    `columnArrays` 27.3 → 29.7 ms (single runs 25.8 to 30.4 before, 26.1 to 31.6 after); most memory within 4
+    MB, but last rows first, 73 to 74 MB before and 64 to 67 MB after (not looked into). .NET (Docker): 59.5 →
+    59.2 ms, lookups 3,063 → 3,081 ms, `ExportView` 64.2 → 67.4 ms (single runs 62.1 to 70.8 before, 63.7 to
+    73.3 after), `JazminJsonStream` 208.4 → 207.2 ms; most memory 69 to 84 MB before and after. The core
+    (Docker): 21.3 → 21.4 ms, seven columns 63.8 → 63.4 ms, lookups 5,160 → 5,187 ms, CSV 87.4 → 88.6 ms,
+    Arrow 49.9 → 48.4 ms, and the masked view of a fixture read 3,000 times 954 → 950 ms; most memory 3 to
+    15 MB, the same in each.
+  - **Seen and recorded:** a JavaScript export to a file that is refused leaves an empty file, and empties one
+    that was there (TASKS H-97); the core's writer refuses a table sorted by a column named twice, which
+    JavaScript and .NET write (H-98); a lookup of one row by an index takes 0.15 to 0.26 ms, and the
+    core's is the slowest of the three (H-99).
 - **XML out: a carriage return in a value comes back** (TASKS H-88; every library). An XML reader gives a carriage
   return that stands in a document as a line feed, and CR LF as one line feed. So a value with a carriage return
   did not come back from an XML export:
