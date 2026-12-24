@@ -7,6 +7,46 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **An export to a file that fails part way leaves the file that was there, and no part of the export** (TASKS
+  H-100). JavaScript's `exportFile` (and so `jazmin convert`) and Python's `reader.to_csv(path)` wrote the export
+  at its path as the rows came. An export that failed part way (a damaged chunk in the file that is read, a full
+  disk) left the part it had written, and what was at the path before was gone. A CSV that ends at the end of a
+  record reads as a whole file: run on a file of 40,000 rows with one damaged chunk, both left a CSV of 23,081
+  rows. A program that did not look at the error had a file of part of the rows.
+  - **Now, where a file with something in it is at the path, the export is written beside it**
+    (`customers.csv.<12 hex digits>.tmp`, same folder) **and takes its place in one step when it is whole**, as a
+    new `.jzm` file does (H-101, below). An export that fails part way leaves the file that was there byte for
+    byte, and nothing beside it. Where no file was, or one that holds nothing, the export is written at the path
+    as before, and what was written is removed when it fails: no file is left.
+  - The export is put on storage before it takes the place of a file, so that a power failure leaves one of the
+    two. The file beside has the old file's permissions from its first byte, a symbolic link at the path stays a
+    link, and a file that may not be written to is refused by the system, as before. A pipe or a device at the
+    path is written to as it is and is never removed (run: a named pipe in both, `/dev/null` in Python).
+  - An export whose file the system lets grow no further (run with a limit on the size of a file, as a full disk
+    stops a write) leaves no part and keeps the file that was there, in both.
+  - **JavaScript: a write that fails where what it wrote cannot be removed gives its own error.** In a folder
+    that takes no new file a `.jzm` file and an export are written in their place, as before, and what was written
+    cannot be removed there. Run: `write` with text for an `int` column ended in `EACCES, Permission denied`, up
+    to 1.8.10 too; now it ends in `JazminValidationError`, and an export of a damaged file in
+    `JazminFormatError`. Python gave the write's own error already.
+  - **Tests:** `js/test/export-file.test.js` (7 new, 12 in all) and `python/tests/test_export_file.py` (10), each
+    run as an ordinary user in Docker with nothing skipped; on the old code the tests of an export that fails part
+    way fail. Deliberate mistakes: JavaScript 15 made and 15 caught (one only after a test was added: a refused
+    export over a file that holds nothing leaves that file), Python 13 of 13.
+  - **Speed and memory**, median of 9 runs, before and after by turns, each export over a file that is there.
+    JavaScript on Windows: a CSV of 300,000 rows and 7 columns (18,974,502 bytes) 175.7 → 219.0 ms (168 to 184,
+    213 to 242); 200 exports of 10 rows 54.2 → 500 ms (43 to 60, 479 to 518), which is 0.27 → 2.5 ms for each;
+    most memory 149 → 148 MB. Nearly all that is added is the flush to storage: without it the same runs take
+    167.6 ms and 101.4 ms (0.5 ms for each). Python in Docker: the same CSV 196.3 → 203.3 ms (155 to 237, 199 to
+    317); 200 exports of 10 rows 171.5 → 937.3 ms (154 to 237, 857 to 1,275), which is 0.86 → 4.7 ms for each;
+    most memory 16 → 16 MB; without the flush 156.8 ms and 109.7 ms (0.55 ms for each).
+  - **Before you upgrade:** an export over a file that is there waits for its flush to storage (the figures
+    above). While it is written the folder holds both files, so the disk needs room for both; a program that is
+    stopped part way leaves the `.tmp` file beside the file, which is whole. Another name for the same file (a
+    hard link) keeps the old file. On Windows a file that another program holds open without letting it be renamed
+    is refused (`Cannot replace …`) and stays as it was.
+  - **Compatibility:** no change to the text of an export. The .NET library, the C library and Java have no
+    export to a file by name: they give text, or write to a stream that the caller opened.
 - **A new file written over one that is there: a write that fails leaves the file that was there** (TASKS H-101).
   The JavaScript library, the .NET library and the Python package opened the path of a new file to write, which
   empties it, and removed what they had written when the write failed. A write that was refused at a row (text in

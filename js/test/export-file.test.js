@@ -1,14 +1,16 @@
 // An export to a file by name (`exportFile`, and so `jazmin convert`). The file is made when the export has text for
 // it: an export that is refused before then makes no file, and leaves a file that was at its path as it was (TASKS
 // H-97). Before, the file was opened first: a refused export left an empty file, and emptied one that was there.
+// Over a file that is there, the export is written beside it and takes its place when it is whole (TASKS H-100).
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { JazminValidationError, exportFile, exportString, open, write } from '../src/index.js';
+import { JazminFormatError, JazminValidationError, exportFile, exportString, open, write } from '../src/index.js';
 
 const fixture = fileURLToPath(new URL('../../spec/fixtures/js-plain.jzm', import.meta.url));
 const cli = fileURLToPath(new URL('../bin/jazmin.mjs', import.meta.url));
@@ -54,6 +56,10 @@ test('an export to a file that is refused leaves the file that was there as it w
     fs.writeFileSync(target, KEPT);
     assert.throws(() => exportFile(reader, format, target, options), refusedWith(words), what);
     assert.equal(fs.readFileSync(target, 'utf8'), KEPT, `${what}: the file is as it was`);
+    // A file that holds nothing too: it is not removed, for nothing was written to it.
+    fs.writeFileSync(target, '');
+    assert.throws(() => exportFile(reader, format, target, options), refusedWith(words), what);
+    assert.equal(fs.readFileSync(target, 'utf8'), '', `${what}: a file that holds nothing is there still`);
   }
 });
 
@@ -131,4 +137,177 @@ test('jazmin convert: an export that is refused makes no file, and leaves the on
       reader.close();
     }
   }
+});
+
+// An export that fails part way (TASKS H-100): a chunk of the file that is read is damaged, so the rows before it are
+// written and then the reader throws. Before, the part that was written was left at the path, and a CSV that ends at
+// the end of a record reads as a whole file.
+const posix = process.platform !== 'win32';
+const root = process.getuid?.() === 0; // the system lets root write where others may not
+
+/** A file of 40 chunks of 1,000 rows with bytes damaged about 60% of the way in: [its path, the rows a reader gives before it throws]. */
+function damagedFile(folder) {
+  const damaged = path.join(folder, 'damaged.jzm');
+  write(damaged, Array.from({ length: 40_000 }, (_, id) => ({ id, name: `name ${id}`, note: `note ${(id * 7919) % 1000}` })), { chunkRows: 1000 });
+  const bytes = fs.readFileSync(damaged);
+  const at = Math.floor(bytes.length * 0.6);
+  for (let i = 0; i < 64; i++) bytes[at + i] ^= 0xff;
+  fs.writeFileSync(damaged, bytes);
+  const reader = open(damaged);
+  let given = 0;
+  try {
+    assert.throws(() => {
+      for (const row of reader.rows()) given += row ? 1 : 0;
+    }, JazminFormatError);
+  } finally {
+    reader.close();
+  }
+  assert.ok(given > 5000 && given < 40_000, `rows are given before the damage: ${given}`);
+  return damaged;
+}
+
+test('an export that fails part way leaves the file that was there as it was, and nothing beside it', (t) => {
+  const folder = folderOf(t);
+  const reader = open(damagedFile(folder));
+  t.after(() => reader.close());
+  for (const format of ['csv', 'json', 'xml']) {
+    const target = path.join(folder, `kept.${format}`);
+    fs.writeFileSync(target, KEPT);
+    assert.throws(() => exportFile(reader, format, target, { select: ['id', 'name'] }), JazminFormatError, format);
+    assert.equal(fs.readFileSync(target, 'utf8'), KEPT, `${format}: the file is as it was`);
+  }
+  assert.deepEqual(fs.readdirSync(folder).sort(), ['damaged.jzm', 'kept.csv', 'kept.json', 'kept.xml']);
+});
+
+test('an export that fails part way leaves no file where none was', (t) => {
+  const folder = folderOf(t);
+  const reader = open(damagedFile(folder));
+  t.after(() => reader.close());
+  for (const format of ['csv', 'json', 'xml']) {
+    const target = path.join(folder, `none.${format}`);
+    assert.throws(() => exportFile(reader, format, target, { select: ['id', 'name'] }), JazminFormatError, format);
+    assert.equal(fs.existsSync(target), false, `${format}: the part that was written is removed`);
+    // A file that holds nothing is written in its place, and goes too.
+    fs.writeFileSync(target, '');
+    assert.throws(() => exportFile(reader, format, target, { select: ['id', 'name'] }), JazminFormatError, format);
+    assert.equal(fs.existsSync(target), false, `${format}: over a file that held nothing`);
+  }
+  assert.deepEqual(fs.readdirSync(folder), ['damaged.jzm']);
+});
+
+test('an export that is whole takes the place of the file that was there, with its permissions, and leaves nothing beside it', (t) => {
+  const folder = folderOf(t);
+  const reader = open(fixture);
+  t.after(() => reader.close());
+  const target = path.join(folder, 'out.csv');
+  fs.writeFileSync(target, KEPT);
+  if (posix) fs.chmodSync(target, 0o600);
+  // The file that was there is at the path until the export is whole: looked at each time a piece is written.
+  const seen = [];
+  const writeSync = fs.writeSync;
+  const writes = t.mock.method(fs, 'writeSync', (...args) => {
+    seen.push(fs.readFileSync(target, 'utf8'));
+    return writeSync.apply(fs, args);
+  });
+  const synced = t.mock.method(fs, 'fsyncSync'); // counted, and done as it is
+  exportFile(reader, 'csv', target);
+  writes.mock.restore();
+  assert.ok(seen.length > 0 && seen.every((text) => text === KEPT), 'while the export is written, the file that was there is at the path');
+  assert.equal(fs.readFileSync(target, 'utf8'), exportString(reader, 'csv'));
+  if (posix) assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readdirSync(folder), ['out.csv']);
+  // It is on storage before it takes the place of the file that was there: a power failure leaves one of the two.
+  assert.equal(synced.mock.callCount(), 1, 'put on storage before it takes the place');
+  // Where no file was, and over one that holds nothing, it is written at the path as before.
+  for (const was of [null, '']) {
+    fs.rmSync(target);
+    if (was !== null) fs.writeFileSync(target, was);
+    exportFile(reader, 'csv', target);
+    assert.equal(fs.readFileSync(target, 'utf8'), exportString(reader, 'csv'));
+    assert.deepEqual(fs.readdirSync(folder), ['out.csv']);
+  }
+  assert.equal(synced.mock.callCount(), 1, 'as before where no file was');
+});
+
+test('an export to a pipe is written to it as it is, and a pipe is not removed when the export fails', { skip: !posix }, async (t) => {
+  const folder = folderOf(t);
+  const pipe = path.join(folder, 'pipe.csv');
+  execFileSync('mkfifo', [pipe]);
+  // Another program reads the pipe to its end, into a file.
+  const readInto = (file) => once(spawn('sh', ['-c', 'cat "$0" > "$1"', pipe, file]), 'exit');
+  const reader = open(fixture);
+  t.after(() => reader.close());
+  const whole = path.join(folder, 'whole.csv');
+  let read = readInto(whole);
+  exportFile(reader, 'csv', pipe);
+  await read;
+  assert.equal(fs.readFileSync(whole, 'utf8'), exportString(reader, 'csv'));
+
+  const damaged = open(damagedFile(folder));
+  t.after(() => damaged.close());
+  const part = path.join(folder, 'part.csv');
+  read = readInto(part);
+  assert.throws(() => exportFile(damaged, 'csv', pipe, { select: ['id', 'name'] }), JazminFormatError);
+  await read;
+  assert.ok(fs.statSync(pipe).isFIFO(), 'the pipe is there still');
+  assert.ok(fs.statSync(part).size > 65536, 'what was written before the export failed went to the pipe');
+});
+
+test('an export whose file the system lets grow no further, as on a full disk, leaves no part of it', { skip: !posix }, (t) => {
+  const folder = folderOf(t);
+  const large = path.join(folder, 'large.jzm');
+  write(large, Array.from({ length: 30_000 }, (_, id) => ({ id, name: `name ${id}` })));
+  const target = path.join(folder, 'out.csv');
+  // In another program, with a limit on the size of a file it writes: 200 blocks of 512 bytes, of an export of 517,789.
+  const code = `import { exportFile, open } from ${JSON.stringify(new URL('../src/index.js', import.meta.url).href)};
+    const reader = open(process.argv[1]);
+    try { exportFile(reader, 'csv', process.argv[2]); console.log('exported'); } catch (error) { console.log(error.code); }
+    reader.close();`;
+  const run = () => spawnSync('sh', ['-c', 'ulimit -f 200 && exec "$0" "$@"', process.execPath, '--input-type=module', '-e', code, large, target], { encoding: 'utf8' });
+  let ran = run();
+  assert.equal(ran.stdout.trim(), 'EFBIG', ran.stderr);
+  assert.equal(fs.existsSync(target), false, 'no file where none was');
+  fs.writeFileSync(target, KEPT);
+  ran = run();
+  assert.equal(ran.stdout.trim(), 'EFBIG', ran.stderr);
+  assert.equal(fs.readFileSync(target, 'utf8'), KEPT, 'the file is as it was');
+  assert.deepEqual(fs.readdirSync(folder).sort(), ['large.jzm', 'out.csv']);
+});
+
+test('in a folder that takes no new file, an export is written in its place, and one that fails gives its own error', { skip: !posix || root }, (t) => {
+  const folder = folderOf(t);
+  const damaged = open(damagedFile(folder));
+  t.after(() => damaged.close());
+  const reader = open(fixture);
+  t.after(() => reader.close());
+  const closed = path.join(folder, 'closed');
+  fs.mkdirSync(closed);
+  const target = path.join(closed, 'out.csv');
+  fs.writeFileSync(target, KEPT);
+  fs.chmodSync(closed, 0o555);
+  try {
+    // No file can be made beside it: it is written in its place, as before.
+    exportFile(reader, 'csv', target);
+    assert.equal(fs.readFileSync(target, 'utf8'), exportString(reader, 'csv'));
+    // What was written cannot be removed there either: the error is the export's, and not that of the removal.
+    assert.throws(() => exportFile(damaged, 'csv', target, { select: ['id', 'name'] }), JazminFormatError);
+    assert.deepEqual(fs.readdirSync(closed), ['out.csv']);
+  } finally {
+    fs.chmodSync(closed, 0o755); // so that the folder can be cleared
+  }
+});
+
+test('jazmin convert: an export that fails part way leaves the file that was there, and none where none was', (t) => {
+  const folder = folderOf(t);
+  const damaged = damagedFile(folder);
+  const jazmin = (args) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: { ...process.env, JAZMIN_KEY: '', JAZMIN_PASSWORD: '' } });
+  for (const format of ['csv', 'json', 'xml']) {
+    const target = path.join(folder, `out.${format}`);
+    assert.notEqual(jazmin(['convert', damaged, target]).status, 0, format);
+    assert.equal(fs.existsSync(target), false, `${format}: no file is left`);
+    fs.writeFileSync(target, KEPT);
+    assert.notEqual(jazmin(['convert', damaged, target]).status, 0, format);
+    assert.equal(fs.readFileSync(target, 'utf8'), KEPT, `${format}: the file is as it was`);
+  }
+  assert.deepEqual(fs.readdirSync(folder).sort(), ['damaged.jzm', 'out.csv', 'out.json', 'out.xml']);
 });

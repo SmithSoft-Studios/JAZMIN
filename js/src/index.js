@@ -14,6 +14,7 @@ import { TextColumnInference } from './formats/text.js';
 import { setField } from './schema.js';
 import { writeShape } from './shape.js';
 import { JazminWriter, PROGRESS_TOTAL } from './writer.js';
+import { NewFile } from './new-file.js';
 
 export { JazminReader } from './reader.js';
 export { JazminWriter } from './writer.js';
@@ -308,14 +309,15 @@ export function exportString(reader, format, options) {
 /**
  * Streams (optionally filtered) rows to a JSON / CSV / XML file with bounded memory. The file is made when the export
  * has text for it: an export that is refused before then makes no file, and leaves a file that was at `path` as it
- * was.
+ * was. Over a file that is there, the export is written beside it and takes its place when it is whole: an export that
+ * fails part way leaves that file as it was, and where none was it leaves none (new-file.js).
  */
 export function exportFile(reader, format, path, options) {
-  let fd = null;
+  let file = null;
   let buffer = '';
   const flush = () => {
-    fd ??= fs.openSync(path, 'w');
-    fs.writeSync(fd, buffer);
+    file ??= new NewFile(path);
+    fs.writeSync(file.fd, buffer);
     buffer = '';
   };
   try {
@@ -324,8 +326,12 @@ export function exportFile(reader, format, path, options) {
       if (buffer.length >= 65536) flush();
     });
     flush(); // also when no text is left: an export always makes its file
-  } finally {
-    if (fd !== null) fs.closeSync(fd);
+    // On storage before it takes the place of a file that was there: a power failure never leaves less than that file.
+    if (file.beside) fs.fsyncSync(file.fd);
+    file.done();
+  } catch (error) {
+    file?.giveUp();
+    throw error;
   }
 }
 

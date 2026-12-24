@@ -874,10 +874,14 @@ impl Reader {
             }
             Some(path) => {
                 let rows = py.detach(|| {
-                    let mut out = LazyFile::Path(&path);
-                    let rows = core::write_csv(&table, &query, delimiter, newline, reveal.as_ref(), &mut out)?;
-                    out.flush()?;
-                    Ok(rows)
+                    let mut out = LazyFile::new(&path);
+                    match core::write_csv(&table, &query, delimiter, newline, reveal.as_ref(), &mut out) {
+                        Ok(rows) => out.done().map(|()| rows),
+                        Err(error) => {
+                            out.give_up(); // the file that was there stays, and none is left where none was
+                            Err(error)
+                        }
+                    }
                 });
                 Ok(rows.map_err(raise)?.into_pyobject(py)?.into_any())
             }
@@ -2239,22 +2243,12 @@ struct Opened {
 impl Output {
     fn open(path: &std::path::Path) -> std::io::Result<Opened> {
         let there = std::fs::metadata(path).ok(); // through a symbolic link: what the link names
-        if let Some(was) = there.as_ref().filter(|was| was.is_file() && was.len() > 0) {
-            let place = match std::fs::symlink_metadata(path)?.file_type().is_symlink() {
-                true => std::fs::canonicalize(path)?,
-                false => path.to_owned(),
-            };
-            // As before, a file that may not be written to is not written over: the system refuses it here.
-            drop(std::fs::OpenOptions::new().write(true).open(&place)?);
-            if let Some(out) = Output::beside(&place, was) {
-                return Ok(Opened {
-                    out,
-                    made: false,
-                    in_place: false,
-                });
-            }
-            // No file can be made beside it (a folder that takes no new file): it is written in its place, as it was
-            // before files were written beside.
+        if let Some(out) = Output::over(path, there.as_ref())? {
+            return Ok(Opened {
+                out,
+                made: false,
+                in_place: false,
+            });
         }
         let in_place = there.is_none_or(|was| was.is_file()); // and not a device or a pipe, which is never removed
         let (file, made) = match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
@@ -2268,6 +2262,23 @@ impl Output {
             beside: None,
         };
         Ok(Opened { out, made, in_place })
+    }
+
+    /// Where a file with something in it is at `path` (`there`: what is at it), a new file beside it, to take its
+    /// place when it is whole. None where the path itself is written to: nothing is at it, or a file that holds
+    /// nothing, or what is no file, or no file can be made beside it (a folder that takes no new file), as it was
+    /// before files were written beside.
+    fn over(path: &std::path::Path, there: Option<&std::fs::Metadata>) -> std::io::Result<Option<Output>> {
+        let Some(was) = there.filter(|was| was.is_file() && was.len() > 0) else {
+            return Ok(None);
+        };
+        let place = match std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+            true => std::fs::canonicalize(path)?,
+            false => path.to_owned(),
+        };
+        // As before, a file that may not be written to is not written over: the system refuses it here.
+        drop(std::fs::OpenOptions::new().write(true).open(&place)?);
+        Ok(Output::beside(&place, was))
     }
 
     /// A new file beside `place`, where a file is; None when none can be made there.
@@ -2779,28 +2790,76 @@ impl<'py> Source<'py> {
     }
 }
 
-/// A file that is made when the first bytes are written to it: one that is asked for what its table has not is
-/// refused before then, and the file that was at its path stays.
-enum LazyFile<'a> {
-    Path(&'a std::path::Path),
-    Open(BufWriter<std::fs::File>),
+/// The file an export is written to. It is made when the first bytes are written to it: an export that is asked for
+/// what its table has not is refused before then, and the file that was at its path stays. Over a file that is there
+/// it is written beside that file and takes its place when it is whole (`Output`): an export that fails part way
+/// leaves the file that was there as it was, and where none was it leaves none.
+struct LazyFile<'a> {
+    path: &'a std::path::Path,
+    out: Option<BufWriter<Output>>,
+    /// What is written is a file at the path itself (and not a device or a pipe): it is removed when the export fails.
+    mine: bool,
+}
+
+impl<'a> LazyFile<'a> {
+    fn new(path: &'a std::path::Path) -> Self {
+        LazyFile { path, out: None, mine: false }
+    }
+
+    /// The export is whole. One written beside a file that was there is put on storage first, so that a power
+    /// failure never leaves less than that file, and then takes its place.
+    fn done(mut self) -> core::Result<()> {
+        let Some(out) = self.out.take() else {
+            return Ok(());
+        };
+        let whole = out.into_inner().map_err(|error| error.into_error().into()).and_then(|out| match out.beside {
+            Some(_) => out.done(),
+            None => Ok(()),
+        });
+        if whole.is_err() {
+            self.remove();
+        }
+        whole
+    }
+
+    /// The export failed: nothing of it is left. What was written beside a file goes as it is dropped.
+    fn give_up(mut self) {
+        self.out = None;
+        self.remove();
+    }
+
+    fn remove(&self) {
+        if self.mine {
+            let _ = std::fs::remove_file(self.path);
+        }
+    }
 }
 
 impl Write for LazyFile<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if let LazyFile::Path(path) = self {
-            *self = LazyFile::Open(BufWriter::new(std::fs::File::create(path)?));
+        if self.out.is_none() {
+            let there = std::fs::metadata(self.path).ok(); // through a symbolic link: what the link names
+            let out = match Output::over(self.path, there.as_ref())? {
+                Some(beside) => beside,
+                None => {
+                    let file = std::fs::File::create(self.path)?;
+                    self.mine = there.is_none_or(|was| was.is_file());
+                    Output {
+                        file: Some(file),
+                        fresh: false,
+                        beside: None,
+                    }
+                }
+            };
+            self.out = Some(BufWriter::new(out));
         }
-        match self {
-            LazyFile::Open(file) => file.write(bytes),
-            LazyFile::Path(_) => unreachable!("the file was made"),
-        }
+        self.out.as_mut().expect("the file was made").write(bytes)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        match self {
-            LazyFile::Open(file) => file.flush(),
-            LazyFile::Path(_) => Ok(()),
+        match &mut self.out {
+            Some(out) => out.flush(),
+            None => Ok(()),
         }
     }
 }
