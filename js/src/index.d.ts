@@ -1564,11 +1564,12 @@ export function fromXML(xml: string, target: string, options?: WriteOptions & { 
 
 /**
  * Converts a JSON file of any size (JSON array of objects, or JSON Lines) to JAZMIN without
- * loading it. Read twice (schema, then rows) unless options.columns is given.
+ * loading it. Read twice (schema, then rows) unless options.columns is given. The file is UTF-8 text: one with
+ * bytes that are not is refused (`JSON is not UTF-8 text`), and no file is left.
  */
 export function importJSONFile(inputPath: string, target: null, options?: WriteOptions): Buffer;
 export function importJSONFile(inputPath: string, target: string, options?: WriteOptions): undefined;
-/** Streams the objects of a JSON array or JSON Lines file one at a time. */
+/** Streams the objects of a JSON array or JSON Lines file one at a time. A file whose bytes are not UTF-8 text is refused. */
 export function readJsonObjects(path: string, options?: { blockSize?: number }): Generator<Record<string, unknown>>;
 
 /**
