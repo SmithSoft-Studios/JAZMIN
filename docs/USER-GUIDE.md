@@ -320,7 +320,9 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
   - **Windows:** Node has no call that keeps an access list, so at each replace the library asks the system's
     `icacls` whether the file's list is the one a new file gets in that folder. It nearly always is, and the
     file is replaced in one step, as before. A file with a list of its own, and any file where `icacls` cannot
-    be run, has the new version written into it.
+    be run, has the new version written into it. The file's owner is not kept on Windows yet where the file is
+    replaced in one step: it becomes the account that made the change (the access list says who may read and
+    write, and that is kept).
   - **What it costs:** one program is started for each replace: about 18 ms on Windows and 1 to 2 ms on Linux
     (more in a process that holds much memory), as measured for the change log. `append` (section 17) replaces
     no file and starts none.

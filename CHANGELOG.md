@@ -65,7 +65,9 @@ numbers: their releases are under "Python package" and "Java library" headings.
       becoming the writer's must give it away itself.
   - **Not kept yet:** an extended access list on a Linux system with no tool that tells (the `ls` of Alpine does
     not, and an image with no tools has none: install the `acl` package where files have such lists), and on
-    macOS; extended attributes, and on Windows a file's other streams (TASKS H-108).
+    macOS; on Windows the file's owner, where the file is replaced in one step (its access list is kept, and the
+    system's tool does not give the owner); extended attributes, and on Windows a file's other streams (TASKS
+    H-108).
   - **Not yet in .NET, Python, C and Java:** they keep the permissions, and not the owner, group or access list
     (TASKS H-108).
 - **A CSV delimiter or line end with no meaning, and a negative limit or offset, are refused, in every library**
