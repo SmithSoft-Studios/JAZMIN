@@ -305,21 +305,27 @@ export function exportString(reader, format, options) {
   return out;
 }
 
-/** Streams (optionally filtered) rows to a JSON / CSV / XML file with bounded memory. */
+/**
+ * Streams (optionally filtered) rows to a JSON / CSV / XML file with bounded memory. The file is made when the export
+ * has text for it: an export that is refused before then makes no file, and leaves a file that was at `path` as it
+ * was.
+ */
 export function exportFile(reader, format, path, options) {
-  const fd = fs.openSync(path, 'w');
+  let fd = null;
+  let buffer = '';
+  const flush = () => {
+    fd ??= fs.openSync(path, 'w');
+    fs.writeSync(fd, buffer);
+    buffer = '';
+  };
   try {
-    let buffer = '';
     exportTo(reader, format, options, (piece) => {
       buffer += piece;
-      if (buffer.length >= 65536) {
-        fs.writeSync(fd, buffer);
-        buffer = '';
-      }
+      if (buffer.length >= 65536) flush();
     });
-    if (buffer) fs.writeSync(fd, buffer);
+    flush(); // also when no text is left: an export always makes its file
   } finally {
-    fs.closeSync(fd);
+    if (fd !== null) fs.closeSync(fd);
   }
 }
 
