@@ -7,6 +7,26 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **Python: `update(tables=...)` takes the file's first table wherever it is named** (issue #555, TASKS H-112).
+  `tables` is a dict of each table's changes by its name. The package took the file's first table there only when it
+  was named first. Named after another table, a correct change was refused as
+  `tables: give table 'a''s changes either in tables or with the other arguments, not both`, with no other argument
+  given, and the file was left as it was. The check asked whether any change had been read yet, and the tables of
+  `tables` are read into the same list. It now asks whether the other arguments (`insert`, `delete`, `set` and
+  the rest) gave changes. So the order of the names makes no difference, and the first table's changes given both
+  ways are refused wherever the table is named.
+  - **Who has it:** the Python package from 0.3.0, where `update` came, to 0.6.0 (the line is in each tag; run on
+    `main`, and on 0.6.0 by the issue). **Until the next release, name the file's first table first in `tables`.**
+  - **The other libraries:** JavaScript takes both orders (run with this change). The issue found the same for
+    Java 0.1.0. .NET and C were not run.
+  - **Tests:** 6 new in `python/tests/test_update.py` (two tables in both orders; three tables with an insert, a
+    delete and a `set` in all 6 orders, to the same counts and rows; two of three tables in 6 orders; with a table
+    renamed, taken away and added; a file of the fixtures; the refusal that is meant, for 24 pairs of `tables` and
+    another argument). On `main` 4 of the 6 fail. Deliberate mistakes: 5 made, 5 caught. The whole Python suite:
+    265 tests pass, 5 skipped.
+  - **What it costs,** in Docker (Linux, Python 3.13), `main` and the change by turns in 5 processes each: an
+    update of a file of three tables, 200 calls a process, takes 5.26 ms (5.10 to 5.57) → 5.21 ms (5.11 to 5.23),
+    and the most memory is 16.9 to 17.5 MB → 17.3 to 17.5 MB. No difference that the runs show.
 - **XML out: a root or row name that is not an XML name is refused, by the JavaScript and the browser library**
   (spec 10.3, TASKS H-110). `toXML` and `exportFile(…, 'xml', …)`, and `toXML` and `exportBlob` of the browser
   library, take the name of the root element and of each row's (`root`, `row`). They wrote the two as given, with
