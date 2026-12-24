@@ -558,6 +558,32 @@ numbers: their releases are under "Python package" and "Java library" headings.
   ([how](rust/jazmin-c/README.md)). 200,000 rows of nine columns read in 121 to 130 ms with at most 7.7 MB of memory.
 
 ### Changes
+- **The Rust core reads compressed sections faster** (and so Python, C and Java; TASKS H-99). A section's length
+  is in its envelope. A DEFLATE payload is now inflated into one buffer of that length, in one pass, where a
+  vector was grown: filled, copied to one twice as long and filled again. A Brotli payload has its room set
+  aside by the same rule. Every read of a file goes through this.
+  - **Measured** on 300,000 rows of seven columns, in Docker, median of 9 runs by turns, before → after.
+    DEFLATE: 20,000 lookups of one row 5,183 → 4,680 ms (single runs 5,145 to 5,210 before, 4,656 to 4,713
+    after); an Arrow stream 47.4 → 41.4 ms (46.3 to 50.2, 40.1 to 44.7); the view of masked columns of a
+    fixture, read 3,000 times, 946 → 908 ms (935 to 995, 902 to 915); two columns of every row 22.1 → 19.6 ms
+    and seven columns 64.1 → 60.2 ms, where some single runs before and after are the same (20.8 to 26.1 and
+    19.0 to 22.7; 60.9 to 67.2 and 58.2 to 62.2); CSV 87.9 → 87.3 ms, no difference. Brotli: 20,000 lookups
+    5,544 → 3,416 ms (5,507 to 5,568, 3,393 to 3,431); seven columns 61.8 → 57.1 ms (60.8 to 63.9, 55.1 to
+    60.2); two columns 15.9 → 15.0 ms and an Arrow stream 41.0 → 39.9 ms, inside the spread. Why the lookups
+    of the Brotli file gain more than its scans was not found out. Most memory was 3 to 16 MB before and
+    after, the same in each.
+  - **What a file gives is the same, and what was refused is refused in the same words.** Tests hold it for
+    DEFLATE and for Brotli: the payload; a payload longer or shorter than its envelope says; a stream that is
+    damaged or cut short.
+  - **Memory on the word of an envelope.** Memory is set aside before a payload is unpacked only for a length
+    its stream can give (DEFLATE gives at most 1,032 bytes for each byte of its stream) and up to 16 MiB.
+    For any other length the payload is read as before, with memory taken as it is unpacked. A test holds what
+    is set aside for each case.
+  - **Where the time of one lookup goes** (profiled; about 258 µs before): inflating the chunk's columns 128 µs
+    (104 µs now), its CRC-32 11 µs, the filter's column decoded for every row 40 µs, the values of the one row
+    44 µs, the loop over the rows and the rest 35 µs. The index is not what is slow: for these rows the chunk
+    statistics leave one chunk, and the index is passed over. What is left is in TASKS H-99.
+  - **Deliberate mistakes:** 14, each caught by a test.
 - **Python: a grant that leaves out its rows or its columns now warns** (TASKS H-74, point 5 of the
   [design note](docs/design/access-info-in-the-core.md); JavaScript and .NET have this in 1.8.10, below). Such a
   grant opens every row, or every column (spec 7.6), so a line left out by mistake gives a key the whole file. **It
