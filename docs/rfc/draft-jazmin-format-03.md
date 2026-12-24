@@ -2399,6 +2399,15 @@ starts with `xml`, is written as `<field name="...">`. Values with characters
 forbidden by XML 1.0 cannot be exported: writers MUST report an error rather
 than corrupt the output.
 
+**The root element and the rows are named `jazmin` and `row`, or as the
+caller asks.** A writer that takes these names from its caller writes each
+as it stands, so it MUST refuse one that is not a name of the kind a reader
+reads (below): a letter of A-Z or a-z or `_`, then letters, digits, `_`,
+`.` and `-`. It MUST refuse it before it writes anything, and MUST NOT
+write it changed or escaped. Text that is no such name would make a
+document that is not XML, or one with other elements than the caller
+asked for. The same holds for the root element of an export shape (10.4).
+
 **Line ends, so that every character of a value comes back.** An XML
 reader gives a carriage return that stands in a document as a line feed, and
 CR LF as one line feed ([XML 1.0] section 2.11); in the value of an
