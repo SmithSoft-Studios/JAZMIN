@@ -558,6 +558,42 @@ fn a_file_that_is_given_up_leaves_nothing_and_the_one_that_was_there_stays() {
     assert_eq!(folder.names(), vec!["report.jzm".to_owned()]);
 }
 
+/// A new file written over one is its writer's alone while it is written, and has the file's permissions after (spec
+/// 11, TASKS H-108). Where no file was, it has the permissions of any new file.
+#[cfg(unix)]
+#[test]
+fn a_file_written_over_one_is_its_writers_alone_while_it_is_written_and_keeps_the_files_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = Folder::new("alone");
+    let pieces = pieces_of("js-plain.jzm", Some(c"{\"limit\":7}"));
+    let options = columns_for(&pieces[0]);
+    let path = folder.file("report.jzm");
+    let mode = |name: &str| std::fs::metadata(folder.0.join(name)).unwrap().permissions().mode() & 0o7777;
+    let write = |look: &mut dyn FnMut()| {
+        let writer = create(&path, None, None, &options).unwrap();
+        look();
+        for piece in &pieces {
+            ok(rows(writer, None, piece));
+        }
+        finish(writer).unwrap();
+        unsafe { jazmin_writer_free(writer) };
+    };
+
+    std::fs::write(folder.0.join("any"), "").unwrap();
+    let any = mode("any");
+    std::fs::remove_file(folder.0.join("any")).unwrap();
+    write(&mut || {});
+    assert_eq!(mode("report.jzm"), any, "where no file was");
+
+    std::fs::set_permissions(folder.0.join("report.jzm"), std::fs::Permissions::from_mode(0o664)).unwrap();
+    let mut seen = Vec::new();
+    write(&mut || seen.extend(folder.names().iter().filter(|name| *name != "report.jzm").map(|name| mode(name))));
+    assert_eq!(seen, [0o600], "one file beside it while it is written, for its writer alone");
+    assert_eq!(mode("report.jzm"), 0o664);
+    assert_eq!(all_rows(&path, None, None).unwrap(), pieces.concat());
+    assert_eq!(folder.names(), vec!["report.jzm".to_owned()]);
+}
+
 #[test]
 fn a_new_file_is_refused_for_what_is_wrong_with_it_and_no_message_repeats_a_value() {
     let folder = Folder::new("refused");

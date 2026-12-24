@@ -2274,32 +2274,23 @@ impl Output {
     /// nothing, or what is no file, or no file can be made beside it (a folder that takes no new file), as it was
     /// before files were written beside.
     fn over(path: &std::path::Path, there: Option<&std::fs::Metadata>) -> std::io::Result<Option<Output>> {
-        let Some(was) = there.filter(|was| was.is_file() && was.len() > 0) else {
+        if !there.is_some_and(|was| was.is_file() && was.len() > 0) {
             return Ok(None);
-        };
+        }
         let place = match std::fs::symlink_metadata(path)?.file_type().is_symlink() {
             true => std::fs::canonicalize(path)?,
             false => path.to_owned(),
         };
         // As before, a file that may not be written to is not written over: the system refuses it here.
         drop(std::fs::OpenOptions::new().write(true).open(&place)?);
-        Ok(Output::beside(&place, was))
+        Ok(Output::beside(&place))
     }
 
     /// A new file beside `place`, where a file is; None when none can be made there.
-    fn beside(place: &std::path::Path, was: &std::fs::Metadata) -> Option<Output> {
-        let temp = core::path_beside(place).ok()?;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        // With the permissions of the file that was there from the start: it is never open to more while it is written.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            options.mode(was.permissions().mode() & 0o777);
-        }
-        #[cfg(not(unix))]
-        let _ = was;
-        let file = options.open(&temp).ok()?;
+    fn beside(place: &std::path::Path) -> Option<Output> {
+        // Its writer's alone while it is written; it is given the permissions, owner and group of the file that was
+        // there when it takes the place (spec 11).
+        let (temp, file) = core::create_beside(place).ok()?;
         Some(Output {
             file: Some(file),
             fresh: false,

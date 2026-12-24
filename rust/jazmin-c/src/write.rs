@@ -139,7 +139,6 @@ pub struct NewFile {
 impl NewFile {
     pub fn create(path: &str, create: Create) -> Result<NewFile, Error> {
         let path = PathBuf::from(path);
-        let temp = jazmin::path_beside(&path)?;
         let tables = create.tables.iter().map(|table| TableState {
             name: table.name.clone(),
             columns: table.columns.clone(),
@@ -147,7 +146,8 @@ impl NewFile {
             left: false,
         });
         let tables = tables.collect();
-        let file = File::options().write(true).create_new(true).open(&temp)?;
+        // Beside the file that is there, and its writer's alone while it is written (spec 11).
+        let (temp, file) = jazmin::create_beside(&path)?;
         let out = BufWriter::new(file);
         let writer = if create.named {
             Writer::with_tables(out, create.tables, &create.options)
