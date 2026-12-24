@@ -438,13 +438,14 @@ public static class JazminFile
 
         var fileId = RandomNumberGenerator.GetBytes(FormatConstants.FileIdSize);
         var keys = new KeySchedule(master, salt) { Keyring = (plan.Header.Keyring ?? []).ToDictionary(k => k.Key, _ => RandomNumberGenerator.GetBytes(32)) };
-        var temp = $"{path}.{Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant()}.tmp";
+        Beside? beside = null; // the file beside, which the new version is written to (Beside.cs)
         long bytes;
         try
         {
             using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16))
-            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16))
             {
+                beside = Beside.Make(path, source);
+                var output = beside.Stream;
                 var preamble = new byte[FormatConstants.PreambleSize];
                 FormatConstants.Magic.CopyTo(preamble.AsSpan());
                 BinaryPrimitives.WriteUInt16LittleEndian(preamble.AsSpan(FormatConstants.FlagsOffset),
@@ -483,12 +484,12 @@ public static class JazminFile
                 bytes = output.Length;
             }
             reader.Dispose();
-            ReplaceFile(temp, path);
+            beside.Replace();
         }
         catch
         {
             reader.Dispose();
-            File.Delete(temp);
+            beside?.GiveUp();
             throw;
         }
         return new JazminKeyRotationResult(sections.Count + 1, bytes);
@@ -501,7 +502,7 @@ public static class JazminFile
         ArgumentNullException.ThrowIfNull(update);
         update.CancellationToken.ThrowIfCancellationRequested();
 
-        var temp = $"{path}.{Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant()}.tmp";
+        Beside? beside = null; // the file beside, which the new version is written to (Beside.cs)
         var reader = JazminReader.Open(path, new JazminReadOptions { Key = update.Key, Password = update.Password, Table = update.Table, Priority = update.Priority });
         var readers = new List<JazminReader> { reader }; // in a file with several tables, one per table, in file order
         JazminWriter? writer = null;
@@ -610,8 +611,10 @@ public static class JazminFile
                         .Concat(update.AddTables.Select(a => a.Table)).ToList()
                     : null,
             };
-            MakeBeside(temp, path); // its maker's alone while it is written (spec 11)
-            writer = named ? JazminWriter.Create(temp, options) : JazminWriter.Create(temp, main!.Columns, options);
+            // Its maker's alone while it is written, and one open file from its making to its place: it is given what
+            // protects the file that is read here when it takes that file's place (spec 11).
+            beside = Beside.Make(path, reader.OpenFileStream ?? throw new InvalidOperationException("The reader has no open file"));
+            writer = JazminWriter.CreateIn(beside.Stream, named ? null : main!.Columns, options);
             foreach (var source in CarriedFiles(reader, update, plan)) writer.AddSource(source);
             foreach (var file in update.AddFiles) writer.AddFile(file);
 
@@ -657,7 +660,7 @@ public static class JazminFile
             foreach (var s in sorters) s.Dispose();
             writer.Finish();
             update.CancellationToken.ThrowIfCancellationRequested(); // the last moment a stop leaves the file as it was
-            ReplaceFile(temp, path);
+            beside.Replace();
             return result with { ExpiredGrantsRemoved = writer.ExpiredGrants, Tables = update.Tables is null ? null : tableResults };
         }
         catch
@@ -665,7 +668,7 @@ public static class JazminFile
             writer?.Abort();
             foreach (var r in readers) r.Dispose();
             foreach (var s in sorters) s.Dispose();
-            File.Delete(temp);
+            beside?.GiveUp();
             throw;
         }
     }
@@ -1557,116 +1560,39 @@ public static class JazminFile
         }).ToList();
     }
 
-    /// <summary>
-    /// Atomically replaces <paramref name="path"/> with <paramref name="temp"/>: readers never see a half-written
-    /// file. Readers that have the file open keep reading the version they opened.
-    ///
-    /// The file keeps what protects it (spec 11): its permissions, its owner and its group, its extended access list
-    /// on Linux, and its access list on Windows. A new file is its maker's, with its maker's group and the list its
-    /// folder gives: put in the place as it is, it could shut out the file's owner, or let in people the file did not.
-    /// So it is given all of these first. Where it cannot be given them, the new version's bytes are written into the
-    /// file that is there, which keeps all that is its own.
-    /// </summary>
-    internal static void ReplaceFile(string temp, string path)
-    {
-        if (!GivenWhatProtects(temp, path))
-        {
-            WriteInto(temp, path);
-            return;
-        }
-        try
-        {
-            File.Move(temp, path, overwrite: true);
-        }
-        catch (Exception e) when (e is UnauthorizedAccessException or IOException)
-        {
-            // Windows refuses to replace an open file; readers allow it to be renamed, so it is replaced around them.
-            if (!OperatingSystem.IsWindows()) throw;
-            if (WindowsFiles.TryPosixReplace(temp, path) || WindowsFiles.TryReplaceInTwoSteps(temp, path)) return;
-            throw new JazminException($"Cannot replace {path}: another program has it open and doesn't allow it to be renamed. "
-                + "Close that program and retry, or use JazminFile.Append, which works while the file is open.", e);
-        }
-    }
-
     /// <summary>For tests: a new file cannot be given what protects the old one, as where the system does not let this user.</summary>
     internal static readonly AsyncLocal<bool> CannotGive = new();
+
+    /// <summary>For tests: called when a file beside is about to be made, once the file it is for is open.</summary>
+    internal static readonly AsyncLocal<Action?> BeforeBesideMade = new();
+
+    /// <summary>For tests: called with the path of the file beside when the new version is whole in it, before it takes the place.</summary>
+    internal static readonly AsyncLocal<Action<string>?> BeforeReplace = new();
+
+    /// <summary>For tests: the 12 characters in the name of the next file beside, in place of ones drawn at random.</summary>
+    internal static readonly AsyncLocal<string?> BesideSuffix = new();
+
+    /// <summary>For tests: what protects a file cannot be learnt, as where its list is not this user's to read.</summary>
+    internal static readonly AsyncLocal<bool> CannotLearn = new();
+
+    /// <summary>For tests: the system does not tell which file an open file is, as with a C library older than the call.</summary>
+    internal static readonly AsyncLocal<bool> CannotTell = new();
+
+    /// <summary>For tests: an open file cannot be opened again, as on a system without /proc.</summary>
+    internal static readonly AsyncLocal<bool> NoOpenAgain = new();
+
+    /// <summary>For tests: the number of times a file was opened by its name to be written into, in the code that set it to zero.</summary>
+    internal static readonly AsyncLocal<int[]?> OpenedByName = new();
+
+    /// <summary>The name of a new file beside <paramref name="path"/>: the path, 12 characters drawn at random, and ".tmp".</summary>
+    internal static string BesideName(string path) =>
+        $"{path}.{BesideSuffix.Value ?? Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant()}.tmp";
 
     /// <summary>For tests: the number of new versions written into the file that was there, in the code that set it to zero.</summary>
     internal static readonly AsyncLocal<int[]?> WrittenInto = new();
 
     /// <summary>For tests: called with the number of each block of a megabyte before it is written into the file that is there.</summary>
     internal static readonly AsyncLocal<Action<int>?> BeforeBlockWrittenInto = new();
-
-    /// <summary>Whether the new file now has what protects the file that is there, so that it may take its place.</summary>
-    private static bool GivenWhatProtects(string temp, string path)
-    {
-        if (OperatingSystem.IsWindows()) return WindowsFiles.TryGiveAccessList(path, temp);
-        if (CannotGive.Value) return false;
-        if (OperatingSystem.IsLinux()) return LinuxFiles.TryGiveOwnerAndList(path, temp);
-        File.SetUnixFileMode(temp, File.GetUnixFileMode(path)); // macOS and others: the permissions (TASKS H-108)
-        return true;
-    }
-
-    /// <summary>
-    /// Makes the empty file beside <paramref name="path"/> that its new version is written to. It will hold the whole
-    /// new version: so it is its maker's alone from the start (mode 600), and on Windows has the file's access list.
-    /// </summary>
-    internal static void MakeBeside(string temp, string path)
-    {
-        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, BufferSize = 0 };
-        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        new FileStream(temp, options).Dispose();
-        if (OperatingSystem.IsWindows()) WindowsFiles.ProtectBeside(path, temp);
-    }
-
-    /// <summary>
-    /// The new version's bytes written into the file that is there, which stays the file it was: its owner, its group
-    /// and its access list are kept. This is not one step. While it is written the file is part old and part new, so
-    /// a reader that has it open is given an error, and a process that is stopped leaves a file that is not whole:
-    /// the whole new version is then still beside it. It is done only where a new file cannot be given what protects
-    /// the old one.
-    /// </summary>
-    private static void WriteInto(string temp, string path)
-    {
-        if (WrittenInto.Value is { } count) count[0]++;
-        FileStream to;
-        try
-        {
-            to = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, 0);
-        }
-        catch (IOException e) when (OperatingSystem.IsWindows() && e.HResult == unchecked((int)0x80070020))
-        {
-            throw new JazminException($"Cannot replace {path}: another program has it open and doesn't allow it to be written. "
-                + "Close that program and retry, or use JazminFile.Append, which works while the file is open.", e);
-        }
-        var begun = false; // a byte of the file that is there may have been changed
-        try
-        {
-            using var into = to;
-            using var from = new FileStream(temp, FileMode.Open, FileAccess.Read, FileShare.Read, 0);
-            var block = new byte[(int)Math.Clamp(from.Length, 1, 1 << 20)];
-            for (var number = 0; ; number++)
-            {
-                var read = from.ReadAtLeast(block, block.Length, throwOnEndOfStream: false);
-                if (read == 0) break;
-                BeforeBlockWrittenInto.Value?.Invoke(number);
-                begun = true;
-                to.Write(block, 0, read);
-            }
-            begun = true;
-            to.SetLength(from.Length);
-            to.Flush(flushToDisk: true);
-        }
-        catch (Exception e) when (begun && e is not OutOfMemoryException)
-        {
-            // The file is part written. The whole new version is kept, under a name that its caller does not remove.
-            var kept = $"{path}.{Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant()}.new";
-            File.Move(temp, kept);
-            throw new JazminException($"{path} could not be written whole ({e.Message}). Its new version is whole in {kept}: "
-                + "put that file in its place.", e);
-        }
-        File.Delete(temp);
-    }
 
     private static bool ShouldCompact(JazminAppendResult result, JazminAutoCompact auto)
     {

@@ -15,7 +15,7 @@ namespace Jazmin.Tests;
 /// cannot be given, the new version's bytes are written into the file that is there. Mirrors
 /// js/test/replace-keeps-owner.test.js.
 /// </summary>
-public sealed class ReplaceKeepsOwnerTests : IDisposable
+public sealed partial class ReplaceKeepsOwnerTests : IDisposable
 {
     private static readonly JazminColumn[] Columns = [new("id", JazminType.Int), new("name", JazminType.String)];
     private static readonly bool Linux = OperatingSystem.IsLinux();
@@ -31,6 +31,13 @@ public sealed class ReplaceKeepsOwnerTests : IDisposable
         JazminFile.BeforeBlockWrittenInto.Value = null;
         JazminFile.CannotGive.Value = false;
         JazminFile.WrittenInto.Value = null;
+        JazminFile.BeforeBesideMade.Value = null;
+        JazminFile.BeforeReplace.Value = null;
+        JazminFile.BesideSuffix.Value = null;
+        JazminFile.NoOpenAgain.Value = false;
+        JazminFile.CannotLearn.Value = false;
+        JazminFile.CannotTell.Value = false;
+        JazminFile.OpenedByName.Value = null;
         Directory.Delete(_folder, recursive: true);
     }
 
