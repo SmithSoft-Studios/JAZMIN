@@ -18,9 +18,13 @@ export function replaceFile(temp, path) {
   if (process.platform === 'win32') {
     // Node has no call that gives a file an access list, or that replaces a file and keeps its list. A new file has
     // the list its folder gives, which is the list of nearly every file: then a rename keeps it. The lists are read
-    // at each replace, and no file is remembered as read: the time of a file's last change moves in steps (1 ms
-    // here, to some 16 ms), so a list that is changed straight after a replace would not be told from the one read.
-    if (!sameAccessList(path, temp)) return writeInto(temp, path);
+    // at each replace, when the file beside is made (protectBeside), and here where that did not settle it. No file
+    // is remembered from one replace to the next: the time of a file's last change moves in steps (1 ms here, to
+    // some 16 ms), so a list that is changed straight after a replace would not be told from the one read.
+    const learnt = BESIDE.get(temp);
+    BESIDE.delete(temp);
+    if (learnt?.own) return writeInto(temp, path);
+    if (!(learnt !== undefined && asItWas(path, learnt)) && !sameAccessList(path, temp)) return writeInto(temp, path);
     try {
       fs.renameSync(temp, path);
     } catch (error) {
@@ -44,6 +48,49 @@ export function replaceFile(temp, path) {
   // Node has no call that reads or gives one, so where the two differ the list is kept by writing into the file.
   if (process.platform === 'linux' && extendedLists(path, temp) === 'differ') return writeInto(temp, path);
   fs.renameSync(temp, path);
+}
+
+/**
+ * Windows: what was learnt of a file beside when it was made, until it takes the place or is given up: that the file
+ * has a list of its own (`own`), or the time of the file's last change when the two lists were the same, and whether
+ * a later change of the file is sure to move that time (`sure`).
+ */
+const BESIDE = new Map();
+const BESIDE_MOST = 64; // those of writes that failed are forgotten when newer ones come
+
+/**
+ * Called when the file beside `path` has just been made, with nothing in it yet. It will hold the whole new version,
+ * and a new file has the list its folder gives, which may let in people that the file's own list does not. On Windows
+ * the lists are read here, before a byte is written: where they differ, the file beside is closed to all but its
+ * owner, and its bytes are written into the file at the end. Elsewhere it was made for its maker alone (mode 600).
+ */
+export function protectBeside(temp, path) {
+  if (process.platform !== 'win32') return;
+  let learnt;
+  try {
+    const was = fs.statSync(path, { bigint: true });
+    const made = fs.statSync(temp, { bigint: true });
+    if (sameAccessList(path, temp)) {
+      // A change of the file after this is seen at the end by the time of its last change, if the clock had moved on
+      // from that time when the file beside was made: a change in the same step of the clock leaves the time as it is.
+      learnt = { ctimeNs: was.ctimeNs, sure: made.birthtimeNs > was.ctimeNs };
+    } else {
+      learnt = { own: true };
+      const icacls = nodePath.join(process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows', 'System32', 'icacls.exe');
+      // Nothing from the folder, and all to its owner (S-1-3-4, "owner rights"), who is the one writing it.
+      childProcess.execFileSync(icacls, [temp, '/inheritance:r', '/grant:r', '*S-1-3-4:F'], { stdio: 'ignore', windowsHide: true });
+    }
+  } catch {
+    // What could not be learnt or done here is settled at the end, where the lists are read.
+  }
+  if (learnt === undefined) return;
+  BESIDE.set(temp, learnt);
+  if (BESIDE.size > BESIDE_MOST) BESIDE.delete(BESIDE.keys().next().value);
+}
+
+/** Whether the file is as it was when its list was read: a change of its list, or another file, has another time. */
+function asItWas(path, learnt) {
+  return learnt.sure && fs.statSync(path, { bigint: true }).ctimeNs === learnt.ctimeNs;
 }
 
 /** The folders of the system's own tools. A tool is never looked for by PATH, which is not the system's to set. */
@@ -223,6 +270,7 @@ export class NewFile {
         // there when it takes the place (replaceFile), and is never open to more than that file was.
         this.fd = fs.openSync(beside, 'wx', 0o600);
         this.#beside = beside;
+        protectBeside(beside, this.#path);
         return;
       } catch {
         // No file can be made beside it (a folder that takes no new file): it is written in its place, as it was
@@ -259,8 +307,10 @@ export class NewFile {
     this.#close();
     if (this.#whole) return;
     try {
-      if (this.#beside !== null) fs.rmSync(this.#beside, { force: true });
-      else if (this.#mine) fs.rmSync(this.#path, { force: true });
+      if (this.#beside !== null) {
+        BESIDE.delete(this.#beside);
+        fs.rmSync(this.#beside, { force: true });
+      } else if (this.#mine) fs.rmSync(this.#path, { force: true });
     } catch {
       // Left where it is.
     }

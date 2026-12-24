@@ -268,6 +268,27 @@ const listOf = (file) => execFileSync(icacls, [file], { encoding: 'latin1' }).sp
 const alone = (file) => execFileSync(icacls, [file, '/inheritance:r', '/grant:r', `${process.env.USERNAME}:F`,
   '/remove:g', '*S-1-5-18', '*S-1-5-32-544', '*S-1-5-32-545', '*S-1-5-11', '*S-1-1-0'], { stdio: 'ignore' });
 
+/** Counts the programs that a call starts. */
+function programs(t, call) {
+  const run = childProcess.execFileSync;
+  let started = 0;
+  t.mock.method(childProcess, 'execFileSync', (...given) => {
+    started++;
+    return run(...given);
+  });
+  try {
+    call();
+  } finally {
+    t.mock.restoreAll();
+  }
+  return started;
+}
+
+/** Waits past a step of the clock that gives files their times (1 ms to 16 ms on Windows). */
+const pastAStep = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
+
+const COLUMNS = [{ name: 'id', type: 'int' }, { name: 'name', type: 'string' }];
+
 // Linux: the entries a file was given beyond its owner, its group and its permissions (setfacl). Node has no call
 // that reads or gives them, so the library asks the system's getfacl, or its ls where getfacl is not installed.
 const linux = process.platform === 'linux';
@@ -516,7 +537,9 @@ test('Windows: a path in other capitals than the folder has names the same file,
     asked++;
     return run(...given);
   });
+  pastAStep();
   update(file, { insert: [{ id: 3, name: 'Cy' }] });
+  pastAStep();
   update(file, { insert: [{ id: 4, name: 'Di' }] });
   t.mock.restoreAll();
   assert.equal(asked, 2, 'the lists were read, and were the same');
@@ -547,39 +570,116 @@ test('Windows: in a folder that tells capitals apart, the list read is that of t
   assert.deepEqual(besides(folder, 'People.jzm', 'people.jzm'), []);
 });
 
-// The lists are read at each replace. A file is not remembered as one whose list was read: the time of a file's last
-// change moves in steps (about 1 ms, and to some 16 ms), so a list changed straight after a replace would look as it
-// was, and the next replace would undo the change.
+// The file beside holds the whole new version. A new file has the list its folder gives, which may let in people
+// that the file's own list does not: so the lists are read when the file beside is made, before a byte is written to
+// it, and where they differ it is closed to all but its owner.
+test('Windows: the file beside a file with a list of its own is closed to all but its owner while it is written', { skip: posix }, (t) => {
+  const folder = folderOf(t);
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  alone(file);
+  const own = listOf(file);
+  /** The lists of what is beside the file now (the lock of an update is no part of the file). */
+  const look = () => besides(folder, 'people.jzm', 'people.jzm.lock').map((name) => listOf(path.join(folder, name)));
+  let seen = [];
+  function* looking(from) {
+    for (let id = from; id < from + 5000; id++) yield { id, name: `name ${id}` };
+    seen = look();
+  }
+  write(file, looking(10), { columns: COLUMNS, chunkRows: 1000 });
+  assert.equal(seen.length, 1, 'a write: one file beside it');
+  assert.ok(seen[0].length >= 1 && seen[0].every((entry) => !entry.includes('(I)')), `a write: nothing from the folder: ${seen[0]}`);
+  assert.ok(seen[0].some((entry) => /^OWNER RIGHTS:\(F\)$/.test(entry)), `a write: its owner's: ${seen[0]}`);
+  assert.deepEqual(listOf(file), own);
+  seen = [];
+  update(file, { insert: looking(6000) });
+  assert.equal(seen.length, 1, 'an update: one file beside it');
+  assert.ok(seen[0].length >= 1 && seen[0].every((entry) => !entry.includes('(I)')), `an update: nothing from the folder: ${seen[0]}`);
+  assert.deepEqual(listOf(file), own);
+  assert.equal(read(file).length, 10_000);
+  assert.deepEqual(besides(folder, 'people.jzm'), []);
+});
+
+// The lists are read at each replace, when the file beside is made. A file is not remembered from one replace to the
+// next as one whose list was read: the time of a file's last change moves in steps (about 1 ms, and to some 16 ms),
+// so a list changed straight after a replace would look as it was, and the next replace would undo the change.
 test('Windows: the lists are read at each replace, and a list given to the file between two of them is kept', { skip: posix }, (t) => {
   const folder = folderOf(t);
   const file = path.join(folder, 'people.jzm');
   write(file, WAS);
-  const run = childProcess.execFileSync;
-  let asked = 0;
-  const counted = (call) => {
-    asked = 0;
-    t.mock.method(childProcess, 'execFileSync', (...given) => {
-      asked++;
-      return run(...given);
-    });
-    try {
-      call();
-    } finally {
-      t.mock.restoreAll();
-    }
-    return asked;
-  };
-  assert.equal(counted(() => update(file, { insert: [{ id: 3, name: 'Cy' }] })), 1);
-  assert.equal(counted(() => update(file, { insert: [{ id: 4, name: 'Di' }] })), 1, 'the file is as this process left it, and is asked about again');
-  assert.equal(counted(() => write(file, WAS)), 1);
-  assert.equal(counted(() => compact(file)), 1);
+  pastAStep();
+  assert.equal(programs(t, () => update(file, { insert: [{ id: 3, name: 'Cy' }] })), 1);
+  pastAStep();
+  assert.equal(programs(t, () => update(file, { insert: [{ id: 4, name: 'Di' }] })), 1, 'the file is as this process left it, and is asked about again');
+  pastAStep();
+  assert.equal(programs(t, () => write(file, WAS)), 1);
+  pastAStep();
+  assert.equal(programs(t, () => compact(file)), 1);
   alone(file); // a list of its own, given by another program between two replaces
   const own = listOf(file);
   assert.equal(own.length, 1);
-  assert.equal(counted(() => update(file, { insert: [{ id: 5, name: 'Ed' }] })), 1);
+  assert.equal(programs(t, () => update(file, { insert: [{ id: 5, name: 'Ed' }] })), 2, 'the lists are read, and the file beside is closed');
   assert.deepEqual(listOf(file), own);
-  assert.equal(counted(() => write(file, NOW)), 1);
+  assert.equal(programs(t, () => write(file, NOW)), 2);
   assert.deepEqual(listOf(file), own);
   assert.deepEqual(read(file), NOW);
+  assert.deepEqual(besides(folder, 'people.jzm'), []);
+});
+
+test('Windows: a list given to the file while its new version is written is kept', { skip: posix }, (t) => {
+  const folder = folderOf(t);
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  pastAStep();
+  let own;
+  function* changing() {
+    for (let id = 10; id < 3010; id++) yield { id, name: `name ${id}` };
+    alone(file); // by another program, after the lists were read and were the same
+    own = listOf(file);
+  }
+  const run = childProcess.execFileSync;
+  const started = [];
+  t.mock.method(childProcess, 'execFileSync', (...given) => {
+    if (given[1].includes('/save')) started.push('lists');
+    return run(...given);
+  });
+  try {
+    write(file, changing(), { columns: COLUMNS, chunkRows: 1000 });
+  } finally {
+    t.mock.restoreAll();
+  }
+  assert.deepEqual(started, ['lists', 'lists'], 'read when the file beside was made, and again as the file had changed');
+  assert.equal(own.length, 1);
+  assert.deepEqual(listOf(file), own);
+  assert.equal(read(file).length, 3000);
+  assert.deepEqual(besides(folder, 'people.jzm'), []);
+});
+
+test('Windows: a file last changed in the same step of the clock as its file beside was made has its lists read again', { skip: posix }, (t) => {
+  const folder = folderOf(t);
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  pastAStep();
+  const statSync = fs.statSync;
+  const run = childProcess.execFileSync;
+  let started = 0;
+  t.mock.method(childProcess, 'execFileSync', (...given) => {
+    started++;
+    return run(...given);
+  });
+  // The file beside is made in the step of the clock in which the file was last changed: a change of the file's list
+  // in that step, after the lists were read, would leave the file's time as it is.
+  t.mock.method(fs, 'statSync', (target, options) => {
+    const stats = statSync(target, options);
+    if (options?.bigint && String(target).endsWith('.tmp')) stats.birthtimeNs = statSync(file, { bigint: true }).ctimeNs;
+    return stats;
+  });
+  try {
+    update(file, { insert: [{ id: 3, name: 'Cy' }] });
+  } finally {
+    t.mock.restoreAll();
+  }
+  assert.equal(started, 2);
+  assert.equal(read(file).length, 3);
   assert.deepEqual(besides(folder, 'people.jzm'), []);
 });

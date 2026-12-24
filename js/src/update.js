@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { warnOpenGrant } from './access.js';
 import { JazminKeyError, JazminValidationError } from './errors.js';
-import { replaceFile } from './new-file.js';
+import { protectBeside, replaceFile } from './new-file.js';
 import { growColumns } from './nested.js';
 import { keptShapes } from './saved-shapes.js';
 import { normalizeColumns } from './schema.js';
@@ -185,6 +185,7 @@ export function updateUnlocked(path, options = {}) {
     // The new version is its maker's alone while it is written: it is given the owner, group and permissions of the
     // file when it takes its place (replaceFile; spec 11).
     fs.closeSync(fs.openSync(temp, 'wx', 0o600));
+    protectBeside(temp, path);
     writer = new JazminWriter(temp, {
       ...(named
         ? {
