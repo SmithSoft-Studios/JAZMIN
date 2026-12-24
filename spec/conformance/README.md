@@ -139,6 +139,17 @@ longer answers so; they hold the browser library to the same XML. The .NET libra
 each text as text and as a file. The Rust core does not read XML, and writes it for an export shape only: the case
 `files/shape-xml/line-ends-and-tabs` holds it, and every other library, to the same rule.
 
+**JSON.** [json.json](json.json) is for JSON that is read from a file (spec 10.1). `bytes`: the bytes of files, as
+hex (`hex`), each an array of objects or JSON Lines, read with the columns worked out or with them given
+(`columns`). An entry gives the columns, the number of rows and those rows written as CSV (`written`), or it is
+refused (`error`). A file is UTF-8 text: an entry whose bytes are not (the bytes of the CSV vectors, in a value, in
+a name, between two objects, after a backslash, as the first byte and at the very end; a character cut in two by a
+quote; a file in Latin-1, or in UTF-16 or UTF-32 with its byte order mark) is refused as `JSON is not UTF-8 text`,
+and is not read with U+FFFD in place of those bytes; beside them are the first and the last character of each
+length, text as itself and as escapes, and a file that begins with the byte order mark of UTF-8, which are read. The
+JavaScript library writes the file (`node js/scripts/make-json-vectors.mjs`) and its tests fail when it no longer
+answers so; the .NET library (`JsonVectorTests`) runs it. The Rust core does not read rows from JSON.
+
 **The check of an export shape.** [shape-check.json](shape-check.json) is apart from the cases: it needs no file.
 It gives two tables' columns and 72 export shapes (spec 10.4) as JSON text, each read from the table named in
 `reads`. A shape is accepted (`ok`), or refused with the place of its first mistake (`at`; an empty string is the
