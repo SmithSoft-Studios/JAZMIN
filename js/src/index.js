@@ -318,7 +318,10 @@ export function exportFile(reader, format, path, options) {
   let buffer = '';
   const flush = () => {
     file ??= new NewFile(path);
-    fs.writeSync(file.fd, buffer);
+    // Until every byte is written. The system may take only a part of a piece (a disk that is nearly full) and say
+    // so by its count alone: the error comes with the next write, and after the last piece there would be none.
+    const bytes = Buffer.from(buffer, 'utf8');
+    for (let at = 0; at < bytes.length;) at += fs.writeSync(file.fd, bytes, at, bytes.length - at);
     buffer = '';
   };
   try {

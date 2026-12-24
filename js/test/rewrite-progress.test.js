@@ -81,13 +81,23 @@ test('compact() reports writing; no sort stage when the order stays', () => {
   assert.deepEqual(stage('write').at(-1), { stage: 'write', done: ROWS, total: ROWS });
 });
 
-test('a signal stops a rewrite: update and compact leave the file as it was, write leaves no file', () => {
+test('a signal stops a rewrite: update and compact leave the file as it was, write leaves no file', (t) => {
   const dir = tmpDir();
   const file = path.join(dir, 's.jzm');
   write(file, rows(), { columns, chunkRows: 50, sortedBy: ['id'] });
   const before = fs.readFileSync(file);
-  const sortDirs = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('jazmin-sort-')).length;
-  const sortDirsBefore = sortDirs();
+  // Sort runs are made in the system's temporary folder. This test has one of its own for them: other test files
+  // run at the same time and put folders in the shared one, and those were counted as sort runs that were left.
+  const runsIn = tmpDir();
+  const names = ['TMPDIR', 'TMP', 'TEMP'];
+  const were = names.map((name) => process.env[name]);
+  for (const name of names) process.env[name] = runsIn;
+  t.after(() => names.forEach((name, i) => {
+    if (were[i] === undefined) delete process.env[name];
+    else process.env[name] = were[i];
+  }));
+  const sortDirs = () => fs.readdirSync(runsIn).filter((n) => n.startsWith('jazmin-sort-')).length;
+  let most = 0; // the most sort folders seen while a rewrite ran: they are made in this folder
   for (const [label, stopWhen, run] of [
     ['update, while sorting', (p) => p.stage === 'sort', (o) => update(file, { sortedBy: ['amount'], sortRunRows: 300, ...o })],
     ['update, while writing', (p) => p.stage === 'write', (o) => update(file, { sortedBy: ['amount'], sortRunRows: 300, ...o })],
@@ -97,12 +107,16 @@ test('a signal stops a rewrite: update and compact leave the file as it was, wri
     ['compact', (p) => p.stage === 'write', (o) => compact(file, o)],
   ]) {
     const controller = new AbortController();
-    const { onProgress } = recorder((p) => { if (stopWhen(p)) controller.abort(); });
+    const { onProgress } = recorder((p) => {
+      most = Math.max(most, sortDirs());
+      if (stopWhen(p)) controller.abort();
+    });
     assert.throws(() => run({ onProgress, signal: controller.signal }), stopped, label);
     assert.ok(fs.readFileSync(file).equals(before), `${label}: the file is unchanged`);
     assert.deepEqual(fs.readdirSync(dir), ['s.jzm'], `${label}: no temporary file is left`);
   }
-  assert.equal(sortDirs(), sortDirsBefore, 'no sort runs are left');
+  assert.equal(most, 1, 'the sort runs of a rewrite are made in this folder');
+  assert.equal(sortDirs(), 0, 'no sort runs are left');
   // write: stopped part-way, the file it was writing is gone.
   const controller = new AbortController();
   const target = path.join(dir, 'new.jzm');
