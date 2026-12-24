@@ -115,7 +115,9 @@ function rotateUnlocked(path, { key, password, newKey, newPassword, kdfIteration
     const out = fs.openSync(temp, 'wx');
     try {
       const write = (buf) => {
-        fs.writeSync(out, buf, 0, buf.length, bytes);
+        // Until every byte is written. The system may take only a part (a disk that is nearly full) and say so by its
+        // count alone: the error comes with the next write, and after the trailer there would be none (issue #546).
+        for (let done = 0; done < buf.length;) done += fs.writeSync(out, buf, done, buf.length - done, bytes + done);
         bytes += buf.length;
       };
       const preamble = Buffer.alloc(PREAMBLE_SIZE);

@@ -210,3 +210,46 @@ test('index builder: spilled entries are not readable on disk, and close() delet
   builder.close();
   assert.ok(files.every((file) => !fs.existsSync(file)));
 });
+
+// The system may take only a part of the bytes it is given to write, and says so by the count it gives back, with no
+// error (issue #546). A run written so was short, or had bytes in the wrong place, and was read back as other entries.
+test('index builder: a run is written until every byte is written', (t) => {
+  const writeSync = fs.writeSync;
+  const values = Array.from({ length: 5000 }, (_, i) => `key ${String((i * 7919) % 1700).padStart(5, '0')}`);
+  const reference = new ReferenceBuilder('string');
+  values.forEach((v, row) => reference.add(row, v));
+  const expected = reference.pages(4096);
+  for (const part of [1, 7, 1000, 262_144]) {
+    const builder = new SortedIndexBuilder('string', Infinity, { spillEntries: 300 });
+    // Every write takes at most `part` bytes of what it is given.
+    const writes = t.mock.method(fs, 'writeSync', (fd, buffer, offset, length, position) => {
+      const count = length ?? buffer.length - (offset ?? 0);
+      return writeSync(fd, buffer, offset ?? 0, Math.min(part, count), position ?? null);
+    });
+    try {
+      values.forEach((v, row) => builder.add(row, v));
+      assert.ok(writes.mock.callCount() > 5, `${part}: runs were written (${writes.mock.callCount()} writes)`);
+      writes.mock.restore();
+      const actual = [...builder.pages(4096)];
+      assert.equal(actual.length, expected.length, `${part} bytes at a time`);
+      actual.forEach((page, i) => assert.ok(Buffer.from(page.raw).equals(Buffer.from(expected[i].raw)), `${part} bytes at a time: page ${i}`));
+    } finally {
+      writes.mock.restore();
+      builder.close();
+    }
+  }
+  // A part is taken and then the disk is full: the error of the system, and not a run that is short.
+  const full = Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+  const builder = new SortedIndexBuilder('string', Infinity, { spillEntries: 300 });
+  let seen = 0;
+  const writes = t.mock.method(fs, 'writeSync', (fd, buffer, offset, length, position) => {
+    if (seen++ > 0) throw full;
+    return writeSync(fd, buffer, offset ?? 0, 10, position ?? null);
+  });
+  try {
+    assert.throws(() => values.forEach((v, row) => builder.add(row, v)), (error) => error === full);
+  } finally {
+    writes.mock.restore();
+    builder.close();
+  }
+});
