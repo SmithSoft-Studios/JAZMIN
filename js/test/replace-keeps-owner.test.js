@@ -513,56 +513,44 @@ test('Windows: a path in other capitals than the folder has names the same file,
   update(file, { insert: [{ id: 3, name: 'Cy' }] });
   update(file, { insert: [{ id: 4, name: 'Di' }] });
   t.mock.restoreAll();
-  assert.equal(asked, 1, 'the lists were read and were the same: the file is remembered');
-  assert.deepEqual([...reader.rows()], WAS, 'a reader that had it open keeps the version it opened');
+  assert.equal(asked, 2, 'the lists were read, and were the same');
+  assert.deepEqual([...reader.rows()], WAS, 'a reader that had it open keeps the version it opened: a new file took the place');
   assert.equal(read(file).length, 4);
 });
 
-test('Windows: the lists are asked for once for a file that stays as it was, and again when its list or the file changes', { skip: posix }, (t) => {
+// The lists are read at each replace. A file is not remembered as one whose list was read: the time of a file's last
+// change moves in steps (about 1 ms, and to some 16 ms), so a list changed straight after a replace would look as it
+// was, and the next replace would undo the change.
+test('Windows: the lists are read at each replace, and a list given to the file between two of them is kept', { skip: posix }, (t) => {
   const folder = folderOf(t);
   const file = path.join(folder, 'people.jzm');
   write(file, WAS);
   const run = childProcess.execFileSync;
   let asked = 0;
-  t.mock.method(childProcess, 'execFileSync', (...given) => {
-    asked++;
-    return run(...given);
-  });
-  const calls = (call) => {
+  const counted = (call) => {
     asked = 0;
-    call();
+    t.mock.method(childProcess, 'execFileSync', (...given) => {
+      asked++;
+      return run(...given);
+    });
+    try {
+      call();
+    } finally {
+      t.mock.restoreAll();
+    }
     return asked;
   };
-  assert.equal(calls(() => update(file, { insert: [{ id: 3, name: 'Cy' }] })), 1, 'the first time');
-  assert.equal(calls(() => update(file, { insert: [{ id: 4, name: 'Di' }] })), 0, 'the file is as this process left it');
-  assert.equal(calls(() => write(file, WAS)), 0);
-  assert.equal(calls(() => compact(file)), 0);
-  // The file is given a list of its own: the time of its last change is another, so the lists are asked for, and
-  // they are not the same: the new version is written into the file, and the list is kept.
-  t.mock.restoreAll();
-  alone(file);
+  assert.equal(counted(() => update(file, { insert: [{ id: 3, name: 'Cy' }] })), 1);
+  assert.equal(counted(() => update(file, { insert: [{ id: 4, name: 'Di' }] })), 1, 'the file is as this process left it, and is asked about again');
+  assert.equal(counted(() => write(file, WAS)), 1);
+  assert.equal(counted(() => compact(file)), 1);
+  alone(file); // a list of its own, given by another program between two replaces
   const own = listOf(file);
   assert.equal(own.length, 1);
-  t.mock.method(childProcess, 'execFileSync', (...given) => {
-    asked++;
-    return run(...given);
-  });
-  assert.equal(calls(() => update(file, { insert: [{ id: 5, name: 'Ed' }] })), 1, 'its list was changed');
-  assert.equal(calls(() => update(file, { insert: [{ id: 6, name: 'Flo' }] })), 1, 'a file with a list of its own is asked about each time');
-  t.mock.restoreAll();
+  assert.equal(counted(() => update(file, { insert: [{ id: 5, name: 'Ed' }] })), 1);
   assert.deepEqual(listOf(file), own);
-  assert.equal(read(file).length, 4);
-  // Another file put at the path by something else is not the file this process left.
-  const other = path.join(folder, 'other.jzm');
-  write(other, NOW);
-  fs.rmSync(file);
-  fs.renameSync(other, file);
-  t.mock.method(childProcess, 'execFileSync', (...given) => {
-    asked++;
-    return run(...given);
-  });
-  assert.equal(calls(() => update(file, { insert: [{ id: 1, name: 'Ann' }] })), 1, 'another file is at the path');
-  assert.equal(calls(() => update(file, { insert: [{ id: 2, name: 'Bob' }] })), 0);
-  t.mock.restoreAll();
-  assert.equal(read(file).length, 5);
+  assert.equal(counted(() => write(file, NOW)), 1);
+  assert.deepEqual(listOf(file), own);
+  assert.deepEqual(read(file), NOW);
+  assert.deepEqual(besides(folder, 'people.jzm'), []);
 });

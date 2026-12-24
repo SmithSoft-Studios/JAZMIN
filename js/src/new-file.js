@@ -17,18 +17,16 @@ import { JazminError } from './errors.js';
 export function replaceFile(temp, path) {
   if (process.platform === 'win32') {
     // Node has no call that gives a file an access list, or that replaces a file and keeps its list. A new file has
-    // the list its folder gives, which is the list of nearly every file: then a rename keeps it.
-    if (!knownSame(path) && !sameAccessList(path, temp)) {
-      SAME_LIST.delete(nodePath.resolve(path));
-      return writeInto(temp, path);
-    }
+    // the list its folder gives, which is the list of nearly every file: then a rename keeps it. The lists are read
+    // at each replace, and no file is remembered as read: the time of a file's last change moves in steps (1 ms
+    // here, to some 16 ms), so a list that is changed straight after a replace would not be told from the one read.
+    if (!sameAccessList(path, temp)) return writeInto(temp, path);
     try {
       fs.renameSync(temp, path);
     } catch (error) {
       if (['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) replaceOpenFile(temp, path);
       else throw error;
     }
-    rememberSame(path);
     return;
   }
   const was = fs.statSync(path);
@@ -75,31 +73,6 @@ function extendedLists(path, temp) {
   const lines = toolOutput('ls', ['-ldb', '--', path, temp])?.split('\n').filter((line) => line !== '');
   if (lines?.length !== 2 || !lines.every((line) => /^[-a-zA-Z]{10}/.test(line))) return 'unknown';
   return lines.some((line) => line[10] === '+') ? 'differ' : 'same';
-}
-
-/**
- * Windows: the files this process put in their place with the list their folder gives, each as it was then: its
- * number in the file system and the time of its last change, which a change of its list is. While a file is as it
- * was, a new file beside it has the same list, and the system's tool is not run again (a process start takes some
- * 10 ms, more than a small update). The oldest is forgotten past SAME_LIST_MOST files.
- */
-const SAME_LIST = new Map();
-const SAME_LIST_MOST = 256;
-
-/** Whether the file at a path is one this process put there with its folder's list, and has not changed since. */
-function knownSame(path) {
-  const known = SAME_LIST.get(nodePath.resolve(path));
-  if (known === undefined) return false;
-  const now = fs.statSync(path, { bigint: true });
-  return now.ino === known.ino && now.ctimeNs === known.ctimeNs;
-}
-
-function rememberSame(path) {
-  const key = nodePath.resolve(path);
-  const now = fs.statSync(path, { bigint: true });
-  SAME_LIST.delete(key);
-  SAME_LIST.set(key, { ino: now.ino, ctimeNs: now.ctimeNs });
-  if (SAME_LIST.size > SAME_LIST_MOST) SAME_LIST.delete(SAME_LIST.keys().next().value);
 }
 
 /**
