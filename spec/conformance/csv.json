@@ -549,7 +549,7 @@
       "error": "The CSV delimiter can't be a quote or a line end"
     },
     {
-      "name": "a delimiter that is refused, with the columns given",
+      "name": "columns given: a delimiter that is refused",
       "csv": "a,b\n1,2\n",
       "delimiter": "\"",
       "columns": [

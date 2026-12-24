@@ -78,11 +78,22 @@ class Csv(unittest.TestCase):
                 os.remove(self.out)
 
     def test_files_give_the_csv_text_the_other_libraries_write(self):
-        self.assertGreaterEqual(len(VECTORS["writes"]), 7)
+        self.assertGreaterEqual(len(VECTORS["writes"]), 29)
+        self.assertGreaterEqual(sum("error" in entry for entry in VECTORS["writes"]), 15)
         for entry in VECTORS["writes"]:
             options = {name: entry[name] for name in ("select", "filter", "limit", "offset", "reverse", "delimiter", "newline") if name in entry}
             with self.subTest(entry=entry["fixture"], options=options), jazmin.open(FIXTURES / entry["fixture"]) as reader:
                 table = reader.table(entry["table"]) if "table" in entry else reader
+                if "error" in entry:
+                    # A delimiter or a line end with no meaning, and a negative limit or offset (spec 10.2, 9.6):
+                    # refused in the words the other libraries use, as text and to a file, and no file is made.
+                    target = Path(self.path("refused.csv"))
+                    for to in ((), (target,)):
+                        with self.assertRaises(jazmin.JazminValidationError) as refused:
+                            table.to_csv(*to, **options)
+                        self.assertEqual(str(refused.exception), entry["error"])
+                    self.assertFalse(target.exists())
+                    continue
                 self.assertEqual(table.to_csv(**options), entry["csv"])
                 # To a file: the same text as UTF-8, and the number of rows.
                 target = Path(self.path("out.csv"))

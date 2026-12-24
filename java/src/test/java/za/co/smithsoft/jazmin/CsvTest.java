@@ -55,6 +55,14 @@ class CsvTest {
         };
     }
 
+    /**
+     * Whether an entry's delimiter cannot be given to this library: its delimiter is a {@code char}, which holds one
+     * UTF-16 unit, so one of no character, of several or of a character above U+FFFF is refused by the type.
+     */
+    static boolean delimiterIsNoChar(Map<String, Object> entry) {
+        return entry.containsKey("delimiter") && ((String) entry.get("delimiter")).length() != 1;
+    }
+
     static CsvOptions options(Map<String, Object> entry) {
         CsvOptions options = new CsvOptions();
         if (entry.containsKey("delimiter")) {
@@ -123,8 +131,13 @@ class CsvTest {
         assertTrue(bytes.stream().filter(each -> "CSV is not UTF-8 text".equals(Json.object(each).get("error"))).count() >= 94, "the files that are not UTF-8");
         reads.addAll(bytes);
         List<String> differ = new ArrayList<>();
+        int byTheType = 0;
         for (int n = 0; n < reads.size(); n++) {
             Map<String, Object> entry = Json.object(reads.get(n));
+            if (delimiterIsNoChar(entry)) {
+                byTheType++;
+                continue;
+            }
             Map<String, Object> expected = new LinkedHashMap<>();
             if (entry.containsKey("error")) {
                 expected.put("error", entry.get("error"));
@@ -143,14 +156,26 @@ class CsvTest {
             }
         }
         assertEquals(List.of(), differ);
+        assertTrue(byTheType >= 4, byTheType + " delimiters that are not one char");
     }
 
     @Test
     void filesGiveTheCsvTextTheOtherLibrariesWrite() throws IOException {
         List<Object> writes = Json.list(vectors().get("writes"));
-        assertTrue(writes.size() >= 8, "the vectors were read");
+        assertTrue(writes.size() >= 29, "the vectors were read");
+        // What is wrong with a limit or an offset, the C library says in its own words, which name the JSON member it
+        // was given in. The vectors have the JavaScript library's words, which a library may use but need not.
+        Map<String, String> ownWords = Map.of(
+                "limit must be a whole number that is not negative", "query_json: limit is not a whole number from 0",
+                "offset must be a whole number that is not negative", "query_json: offset is not a whole number from 0");
+        int refused = 0;
+        int byTheType = 0;
         for (Object each : writes) {
             Map<String, Object> entry = Json.object(each);
+            if (delimiterIsNoChar(entry)) {
+                byTheType++;
+                continue;
+            }
             Query query = new Query().table((String) entry.get("table"));
             if (entry.containsKey("select")) {
                 query.select(Json.texts(entry.get("select")));
@@ -167,17 +192,31 @@ class CsvTest {
             if (entry.containsKey("reverse")) {
                 query.reverse(Json.flag(entry.get("reverse")));
             }
-            CsvOptions options = options(entry);
-            if (entry.containsKey("newline")) {
-                options.newline((String) entry.get("newline"));
-            }
             for (String member : entry.keySet()) {
-                assertTrue(List.of("fixture", "table", "select", "filter", "offset", "limit", "reverse", "delimiter", "newline", "csv").contains(member), member);
+                assertTrue(List.of("fixture", "table", "select", "filter", "offset", "limit", "reverse", "delimiter", "newline", "csv", "error").contains(member), member);
             }
+            // A delimiter or a line end with no meaning, and a negative limit or offset (spec 10.2, 9.6), are refused:
+            // where the option is set, or when the text is asked for.
+            String csv = null;
+            String error = null;
             try (JazminReader reader = Jazmin.open(SPEC.resolve("fixtures").resolve((String) entry.get("fixture")))) {
-                assertEquals(entry.get("csv"), text(reader.exportCsv(query, options)), entry.toString());
+                CsvOptions options = options(entry);
+                if (entry.containsKey("newline")) {
+                    options.newline((String) entry.get("newline"));
+                }
+                csv = text(reader.exportCsv(query, options));
+            } catch (JazminValidationException invalid) {
+                error = invalid.getMessage();
+            }
+            String expected = (String) entry.get("error");
+            if (expected == null) {
+                assertEquals(entry.get("csv"), csv, entry.toString() + (error == null ? "" : ": " + error));
+            } else {
+                assertEquals(ownWords.getOrDefault(expected, expected), error, entry.toString());
+                refused++;
             }
         }
+        assertTrue(refused >= 12 && byTheType >= 3, refused + " refused, " + byTheType + " by the type");
     }
 
     @Test

@@ -51,7 +51,7 @@ const READS = [
   ['a quote as delimiter is refused', 'a"b\n1"2\n', { delimiter: '"' }],
   ['a line feed as delimiter is refused', 'a,b\n1,2\n', { delimiter: '\n' }],
   ['a carriage return as delimiter is refused', 'a,b\n1,2\n', { delimiter: '\r' }],
-  ['a delimiter that is refused, with the columns given', 'a,b\n1,2\n', { delimiter: '"', columns: [{ name: 'a', type: 'int' }, { name: 'b', type: 'int' }] }],
+  ['columns given: a delimiter that is refused', 'a,b\n1,2\n', { delimiter: '"', columns: [{ name: 'a', type: 'int' }, { name: 'b', type: 'int' }] }],
   ['more fields than the header', 'a,b\n1,2\n3,4,5\n'],
   ['a quoted field that does not end', 'a\n"x\n'],
   ['nothing at all', ''],

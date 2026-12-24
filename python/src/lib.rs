@@ -309,7 +309,12 @@ fn filter_json(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<Json> {
     )))
 }
 
-fn query(filter: Option<&Bound<'_, PyAny>>, select: Option<Vec<String>>, offset: u64, limit: Option<u64>, reverse: bool) -> PyResult<Query> {
+/// The rows and columns a caller asks for. `offset` and `limit` are whole numbers that are not negative (spec 9.6):
+/// a negative one is refused as the other libraries refuse it, and not with Python's error for a number that does not
+/// fit (`OverflowError`), which is what it gave when these were taken as unsigned.
+fn query(filter: Option<&Bound<'_, PyAny>>, select: Option<Vec<String>>, offset: i64, limit: Option<i64>, reverse: bool) -> PyResult<Query> {
+    let rows = |given: i64, name: &str| u64::try_from(given).map_err(|_| invalid(format!("{name} must be a whole number that is not negative")));
+    let (offset, limit) = (rows(offset, "offset")?, limit.map(|limit| rows(limit, "limit")).transpose()?);
     let filter = match filter {
         Some(filter) if !filter.is_none() => {
             if !filter.is_instance_of::<PyDict>() {
@@ -537,8 +542,8 @@ impl Reader {
         py: Python<'_>,
         filter: Option<&Bound<'_, PyAny>>,
         select: Option<Vec<String>>,
-        offset: u64,
-        limit: Option<u64>,
+        offset: i64,
+        limit: Option<i64>,
         reverse: bool,
         masked: &str,
         reveal_masked: Option<&Bound<'_, PyAny>>,
@@ -737,8 +742,8 @@ impl Reader {
         &self,
         py: Python<'_>,
         select: Option<Vec<String>>,
-        offset: u64,
-        limit: Option<u64>,
+        offset: i64,
+        limit: Option<i64>,
         reverse: bool,
         masked: &str,
         reveal_masked: Option<&Bound<'_, PyAny>>,
@@ -781,8 +786,8 @@ impl Reader {
         py: Python<'_>,
         filter: Option<&Bound<'_, PyAny>>,
         select: Option<Vec<String>>,
-        offset: u64,
-        limit: Option<u64>,
+        offset: i64,
+        limit: Option<i64>,
         reverse: bool,
         masked: &str,
         reveal_masked: Option<&Bound<'_, PyAny>>,
@@ -851,8 +856,8 @@ impl Reader {
         path: Option<PathBuf>,
         filter: Option<&Bound<'_, PyAny>>,
         select: Option<Vec<String>>,
-        offset: u64,
-        limit: Option<u64>,
+        offset: i64,
+        limit: Option<i64>,
         reverse: bool,
         delimiter: &str,
         newline: &str,
@@ -1114,8 +1119,8 @@ impl Reader {
         py: Python<'py>,
         filter: Option<&Bound<'py, PyAny>>,
         select: Option<Vec<String>>,
-        offset: u64,
-        limit: Option<u64>,
+        offset: i64,
+        limit: Option<i64>,
         reverse: bool,
         masked: &str,
         reveal_masked: Option<&Bound<'py, PyAny>>,
@@ -1150,8 +1155,8 @@ impl Reader {
         py: Python<'py>,
         filter: Option<&Bound<'py, PyAny>>,
         select: Option<Vec<String>>,
-        offset: u64,
-        limit: Option<u64>,
+        offset: i64,
+        limit: Option<i64>,
         reverse: bool,
         masked: &str,
         reveal_masked: Option<&Bound<'py, PyAny>>,
@@ -1169,8 +1174,8 @@ impl Reader {
         py: Python<'py>,
         filter: Option<&Bound<'py, PyAny>>,
         select: Option<Vec<String>>,
-        offset: u64,
-        limit: Option<u64>,
+        offset: i64,
+        limit: Option<i64>,
         reverse: bool,
         masked: &str,
         reveal_masked: Option<&Bound<'py, PyAny>>,
@@ -1197,8 +1202,8 @@ impl Reader {
         py: Python<'py>,
         filter: Option<&Bound<'py, PyAny>>,
         select: Option<Vec<String>>,
-        offset: u64,
-        limit: Option<u64>,
+        offset: i64,
+        limit: Option<i64>,
         reverse: bool,
         masked: &str,
         reveal_masked: Option<&Bound<'py, PyAny>>,
