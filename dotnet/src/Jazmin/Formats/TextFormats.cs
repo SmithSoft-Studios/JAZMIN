@@ -1,9 +1,11 @@
+using System.Buffers;
 using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Text.Unicode;
 using System.Xml;
 using Jazmin.Format;
 using Jazmin.Query;
@@ -433,17 +435,18 @@ public static class JsonFormat
     /// <summary>
     /// Streams the objects of a JSON array file or a JSON Lines file (one object per line)
     /// without loading the whole file. Each element is independent and can be released after use.
+    /// A file whose bytes are not UTF-8 text is refused (spec 10.1).
     /// </summary>
     public static IEnumerable<JsonElement> ReadObjects(string path)
     {
         if (StartsWithArray(path))
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
+            using var stream = new Utf8FileBytes(path, "JSON");
             foreach (var element in JsonSerializer.DeserializeAsyncEnumerable<JsonElement>(stream).ToBlockingEnumerable())
                 yield return element;
             yield break;
         }
-        using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        using var reader = new Utf8FileText(path, "JSON");
         while (reader.ReadLine() is { } line)
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
@@ -454,7 +457,7 @@ public static class JsonFormat
 
     private static bool StartsWithArray(string path)
     {
-        using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        using var reader = new Utf8FileText(path, "JSON");
         int ch;
         while ((ch = reader.Read()) >= 0)
             if (!char.IsWhiteSpace((char)ch)) return ch == '[';
@@ -699,9 +702,9 @@ internal sealed class Utf8StringWriter() : StringWriter(CultureInfo.InvariantCul
 }
 
 /// <summary>
-/// The text of a file that is read (CSV, XML; spec 10.2, 10.3): UTF-8, and a file with a byte that is none of UTF-8 is
-/// refused. Decoded the usual way, each such byte becomes U+FFFD, and a file saved in another encoding is imported as
-/// other text than it holds, with no error.
+/// The text of a file that is read (CSV, XML, JSON Lines; spec 10.1, 10.2, 10.3): UTF-8, and a file with a byte that is
+/// none of UTF-8 is refused. Decoded the usual way, each such byte becomes U+FFFD, and a file saved in another
+/// encoding is imported as other text than it holds, with no error.
 /// </summary>
 internal sealed class Utf8FileText(string path, string format) : TextReader
 {
@@ -759,11 +762,110 @@ internal sealed class Utf8FileText(string path, string format) : TextReader
         }
     }
 
+    public override string? ReadLine()
+    {
+        try
+        {
+            return _reader.ReadLine();
+        }
+        catch (DecoderFallbackException)
+        {
+            throw NotUtf8();
+        }
+    }
+
     private JazminValidationException NotUtf8() => new($"{format} is not UTF-8 text");
 
     protected override void Dispose(bool disposing)
     {
         if (disposing) _reader.Dispose();
+        base.Dispose(disposing);
+    }
+}
+
+/// <summary>
+/// The bytes of a file that a reader of bytes reads as UTF-8 text (a JSON array; spec 10.1): they are given as they
+/// stand, and a file with a byte that is none of UTF-8 is refused. The platform's JSON reader looks at the bytes of a
+/// string only when the string is asked for, and then says an error of its own; bytes outside a string it names as a
+/// fault of the JSON. Here every byte is looked at before it is given, so such a file is refused in the library's
+/// words, wherever the bytes stand and however the file is asked for. A character that the end of a block cuts is not
+/// given until its other bytes have come: so what is given is only ever bytes that were looked at, and a file that
+/// ends inside a character is refused for that. (<c>blockSize</c>: the bytes read from the file at a time, 4 or more.)
+/// </summary>
+internal sealed class Utf8FileBytes(string path, string format, int blockSize = 1 << 16) : Stream
+{
+    // The blocks are held here, so the file keeps none of its own.
+    private readonly FileStream _file = new(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0, FileOptions.SequentialScan);
+    private readonly byte[] _block = new byte[Math.Max(blockSize, 4)]; // a character that is cut, and a byte more
+    private int _from; // _block[_from.._to]: bytes that were looked at and are not given yet
+    private int _to;
+    private int _cut; // _block[_to..(_to + _cut)]: the first bytes of a character that the end of the block cut
+    private bool _ended;
+
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+    public override int Read(Span<byte> buffer)
+    {
+        if (buffer.Length == 0) return 0;
+        while (_from == _to && !_ended) Fill();
+        var count = Math.Min(buffer.Length, _to - _from);
+        _block.AsSpan(_from, count).CopyTo(buffer);
+        _from += count;
+        return count;
+    }
+
+    // The file is read as it is asked for: its reader waits for each read anyway.
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return new ValueTask<int>(Read(buffer.Span));
+    }
+
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+    /// <summary>The next block of the file, after the bytes of a character that the end of the last one cut.</summary>
+    private void Fill()
+    {
+        _block.AsSpan(_to, _cut).CopyTo(_block);
+        var read = _file.Read(_block, _cut, _block.Length - _cut);
+        if (read == 0)
+        {
+            if (_cut > 0) throw NotUtf8(); // the file ends inside a character
+            (_from, _to, _ended) = (0, 0, true);
+            return;
+        }
+        var bytes = _block.AsSpan(0, _cut + read);
+        // The first byte of a character says how many bytes it has. When it is one of the last three and they are too
+        // few, the character is cut: it is held, and looked at when the rest has come.
+        var cut = 0;
+        for (var i = bytes.Length - 1; i >= 0 && i >= bytes.Length - 3; i--)
+        {
+            if (bytes[i] < 0x80) break;
+            if (bytes[i] < 0xC0) continue; // a byte inside a character
+            if (Rune.DecodeFromUtf8(bytes[i..], out _, out _) == OperationStatus.NeedMoreData) cut = bytes.Length - i;
+            break;
+        }
+        if (!Utf8.IsValid(bytes[..^cut])) throw NotUtf8();
+        (_from, _to, _cut) = (0, bytes.Length - cut, cut);
+    }
+
+    private JazminValidationException NotUtf8() => new($"{format} is not UTF-8 text");
+
+    public override void Flush() { }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _file.Dispose();
         base.Dispose(disposing);
     }
 }
