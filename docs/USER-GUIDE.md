@@ -379,6 +379,14 @@ reader.close();
 only one chunk is held in memory. Use `for...of` to stream, or `[...]` to
 collect.
 
+`select` names each column once, in the order you want them in a row. A name
+that is not a column, and a column named twice (`select: ['id', 'name',
+'id']`), are refused with a validation error (`Column 'id' is in select more
+than once`): by every library (JavaScript, .NET, Python, C, Java and the
+browser reader), and however the rows are asked for: rows, column arrays, an
+Arrow stream, and exports to JSON, CSV and XML. Releases up to 1.8.10 (Python
+0.6.0, Java 0.1.0) answered such a `select`, each library in its own way.
+
 ### 4.4 Streaming very large data
 
 ```js

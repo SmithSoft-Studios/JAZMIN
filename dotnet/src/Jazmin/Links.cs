@@ -147,8 +147,9 @@ internal static class Links
             void Missing(JazminRow row) { missing++; if (examples.Count < limit) examples.Add(ValuesOf(row, link.From.Columns)); }
             void Duplicate(JazminRow row) { duplicates++; if (duplicateExamples.Count < limit) duplicateExamples.Add(ValuesOf(row, link.To.Columns)); }
             bool Prefix(IReadOnlyList<string>? sorted, IReadOnlyList<string> cols) => sorted is not null && sorted.Count >= cols.Count && cols.Select((c, i) => sorted[i] == c).All(x => x);
-            var fromRows = from.Rows(new JazminQueryOptions { Select = link.From.Columns.ToArray() });
-            var toRows = to.Rows(new JazminQueryOptions { Select = link.To.Columns.ToArray() });
+            // A side may name a column twice; a select names it once, and a row gives it by name.
+            var fromRows = from.Rows(new JazminQueryOptions { Select = link.From.Columns.Distinct().ToArray() });
+            var toRows = to.Rows(new JazminQueryOptions { Select = link.To.Columns.Distinct().ToArray() });
             string method;
             if (Prefix(from.SortedBy, link.From.Columns) && Prefix(to.SortedBy, link.To.Columns))
             {

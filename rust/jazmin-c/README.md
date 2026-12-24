@@ -84,6 +84,8 @@ jazmin_reader_free(reader);
   list of column names, keeps what the mask shows when the lock is open. `select` then names the one column; a
   filter names the columns as stored. `examples/read.c` takes a query: `read pay.jzm rows.arrows '{"masked":
   "merge"}'`.
+- **A `select` names a column once.** One that names a column twice is `JAZMIN_VALIDATION`, `Column 'id' is in
+  select more than once`, from `jazmin_query` and `jazmin_export_csv`, as a name that is not a column is.
 - **Everything else is JSON text:** the query, the options, and what `jazmin_describe` says of a file. An option that
   is not known is an error, so that a mistake in a name shows. A message names an option as you gave it. A file's
   `writtenAt` is its last append or, if it was never appended to, when it was written (an update writes it again).

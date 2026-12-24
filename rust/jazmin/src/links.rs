@@ -274,6 +274,8 @@ fn check_link(reader: &Reader, link: &Link, limit: usize) -> Result<LinkCheck> {
         duplicate_examples: Vec::new(),
         method: LinkMethod::Hash,
     };
+    // A side may name a column twice, where a caller's select may not (spec 9.5): its rows are read with
+    // `Table::start` and `Table::scan`, which give a column for each time it is named.
     let select = |side: &LinkSide| Query {
         select: Some(side.columns.clone()),
         ..Query::default()
@@ -310,7 +312,7 @@ fn check_link(reader: &Reader, link: &Link, limit: usize) -> Result<LinkCheck> {
             }
             Ok(())
         };
-        let mut cursor = from.cursor(&select(&link.from))?;
+        let mut cursor = from.start(&select(&link.from), false)?;
         while let Some(rows) = from.next_rows(&mut cursor)? {
             for key in rows {
                 result.rows += 1;
@@ -333,7 +335,7 @@ fn check_link(reader: &Reader, link: &Link, limit: usize) -> Result<LinkCheck> {
     } else {
         let mut keys: HashSet<Vec<KeyPart>> = HashSet::new();
         let mut repeated: HashSet<Vec<KeyPart>> = HashSet::new();
-        to.for_each_row(&select(&link.to), |key| {
+        to.scan(&select(&link.to), false, |key| {
             let part: Vec<KeyPart> = key.iter().map(KeyPart::of).collect();
             if keys.contains(&part) {
                 if repeated.insert(part) {
@@ -343,7 +345,7 @@ fn check_link(reader: &Reader, link: &Link, limit: usize) -> Result<LinkCheck> {
                 keys.insert(part);
             }
         })?;
-        from.for_each_row(&select(&link.from), |key| {
+        from.scan(&select(&link.from), false, |key| {
             result.rows += 1;
             if key.contains(&Value::Null) {
                 result.empty += 1;
@@ -365,7 +367,7 @@ struct Targets<'t> {
 
 impl<'t> Targets<'t> {
     fn new(table: &'t Table, query: Query) -> Result<Targets<'t>> {
-        let cursor = table.cursor(&query)?;
+        let cursor = table.start(&query, false)?;
         let mut targets = Targets {
             table,
             cursor,

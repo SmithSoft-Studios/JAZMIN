@@ -204,7 +204,10 @@ write the JSON differently (`ô` or `ô`). A value XML 1.0 cannot hold is `valid
 order JavaScript's and .NET's plain string comparison gives. It differs from the order of the UTF-8 bytes only where
 a character outside the Basic Multilingual Plane meets one from U+E000 on.
 
-- **`select`** names the columns to return. A row then has those columns only.
+- **`select`** names the columns to return. A row then has those columns only. A name that is not a column, and a
+  column named twice, are `validation` errors (spec 9.5), also where no row matches: `select-a-column-twice` in `plain`
+  and `query`, two cases of `query` where no row matches and the last row is asked for first, and three cases of
+  `merged` (a column twice, a masked column twice, and a table with no masked column).
 - **`offset`** and **`limit`** count the rows that match, after deleted rows are left out.
 - **`reverse: true`** gives the last row first; `offset` and `limit` then count from the end.
 - **A row number** (`get`) counts every row ever written, deleted ones included. Asking for a deleted row, or a

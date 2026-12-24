@@ -98,7 +98,10 @@ public sealed class JazminReadOptions
 
 public sealed class JazminQueryOptions
 {
-    /// <summary>Columns to return (default: all visible).</summary>
+    /// <summary>
+    /// Columns to return, each named once, in the order wanted (default: all visible). A name that is not a column,
+    /// and a column named twice, are a <see cref="JazminValidationException"/>.
+    /// </summary>
     public IReadOnlyList<string>? Select { get; set; }
 
     public long Offset { get; set; }
@@ -1913,6 +1916,7 @@ public sealed class JazminReader : IDisposable, IIndexProvider
         var columns = options?.Select is { } select
             ? select.Select(name => all.FirstOrDefault(c => c.Name == name) ?? throw new JazminValidationException($"Unknown column '{name}'")).ToList()
             : all;
+        if (options?.Select is { } named) SelectedOnce(named);
         var shown = masks.Where(m => columns.Any(c => c.Name == m.Column)).ToList();
         var read = columns.SelectMany(c => shown.FirstOrDefault(m => m.Column == c.Name) is { } m
             ? new[] { m.Lock.Unlocked ? m.Column : null, m.Shown, m.Unmasked }.OfType<string>() : [c.Name]).Distinct().ToList();
@@ -2794,7 +2798,24 @@ public sealed class JazminReader : IDisposable, IIndexProvider
         return i;
     }
 
-    private int[] Selection(IReadOnlyList<string> select) => select.Select(name => VisibleIndex(name, "select")).ToArray();
+    private int[] Selection(IReadOnlyList<string> select)
+    {
+        var chosen = select.Select(name => VisibleIndex(name, "select")).ToArray();
+        SelectedOnce(select);
+        return chosen;
+    }
+
+    /// <summary>
+    /// <c>select</c> names a column once (spec 9.5). Named twice, a row would hold the column twice, and an export
+    /// would write it twice: CSV with a header that no library reads again.
+    /// </summary>
+    internal static void SelectedOnce(IReadOnlyList<string> select)
+    {
+        if (select.Count < 2) return;
+        var seen = new HashSet<string>(select.Count, StringComparer.Ordinal);
+        foreach (var name in select)
+            if (!seen.Add(name)) throw new JazminValidationException($"Column '{name}' is in select more than once");
+    }
 
     private int PartitionCol() => _table.PartitionBy.Length == 0 ? -1 : Array.FindIndex(_allColumns, c => c.Name == _table.PartitionBy);
 

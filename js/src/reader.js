@@ -27,6 +27,7 @@ import { HkdfKeys, JazminAccessKey, JazminKey, KeySchedule, deriveFromPassword, 
 import {
   LOCK_KINDS, checkLockIterations, lockKey, lockNeeds, openContentKey, openGroupSecret, parseFileUnlockToken, readOwnerLocks,
 } from './locks.js';
+import { selectedOnce } from './masks.js';
 import { checkPriority, readThreads } from './priority.js';
 import { directoryShapes, shapeFits } from './saved-shapes.js';
 import { setField } from './schema.js';
@@ -2382,7 +2383,9 @@ export class JazminReader {
 
   #selection(select) {
     if (!select) return this.#visibleCols;
-    return select.map((name) => this.#visibleIndex(name, 'select'));
+    const chosen = select.map((name) => this.#visibleIndex(name, 'select'));
+    selectedOnce(select);
+    return chosen;
   }
 
   #visibleIndex(name, where) {
@@ -2521,6 +2524,7 @@ export class JazminReader {
    */
   *#findReversed(filter, { select, limit = Infinity, offset = 0 } = {}, ticks) {
     const plan = this.#plan(filter);
+    this.#selection(select); // refused here, as #find refuses it: also when no chunk is read
     const rowIds = this.#candidates(plan);
     const runs = [...this.#chunkRuns(plan, rowIds)];
     const whole = this.#wholeChunkTest(plan);

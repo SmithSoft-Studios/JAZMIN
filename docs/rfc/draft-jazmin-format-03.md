@@ -2149,6 +2149,26 @@ particular, `ne` does not match nulls; to include them, combine it with
 Indexes and statistics are optimisations only: results MUST equal those of a
 full scan.
 
+### 9.5. The Columns a Query Gives
+
+A query MAY name the columns its rows are to have (`select`): each row then
+has those columns, in the order named, and no others. Before any row is
+given, and also where the query has no row to give, readers MUST refuse:
+
+- a name that is not a column the key reads; and
+- a list that names a column twice. A row holds a column once, so such a
+  list has no one answer: rows by name would hold the column once, rows by
+  position twice, and an export a column twice, which for CSV is a header
+  that 10.2 makes an error when it is read.
+
+The rule is for the columns a caller asks for, whatever gives the rows:
+rows, columns as arrays, an Arrow stream, or an export to JSON, CSV or XML;
+and it is the same where masked columns are given as one column each
+(7.6.8), whose names are then the names to give. What a reader reads for
+itself is not a `select`: the columns of a link's side (6.6) and the key
+columns of an upsert (11.1) MAY name a column twice, and a column that two
+masked columns show is read once for both.
+
 ## 10. Conversion to JSON, CSV and XML
 
 ### 10.1. JSON
@@ -3217,6 +3237,15 @@ indexes, embedded files) written by both reference implementations.
   platform's; the Rust core read `+5` as an `int`, Base64 with padding
   that was not its own, and the JSON text `null` as a value. No change to
   files.
+- **Since format 1.0, a clarification (9.5):** a `select` names a column
+  once, and one that names a column twice is refused. Releases up to 1.8.10
+  of the JavaScript and .NET libraries, and the Rust core up to 0.6.0 of the
+  Python package and 0.1.0 of the Java library, answered such a list, each
+  in its own way: JavaScript's rows held the column once and its CSV, JSON
+  and XML exports twice (a CSV header no library reads); .NET's rows held
+  it twice; the core's rows held it twice, and its Arrow stream had two
+  columns of one name, which its own reader of Arrow data refuses. No
+  change to files.
 
 ## Appendix C. Design Notes (informative)
 
