@@ -4272,6 +4272,13 @@
     return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\r/g, '&#xD;');
   }
   const xmlAttribute = (text) => xmlEscape(text).replace(/\t/g, '&#x9;').replace(/\n/g, '&#xA;');
+  // The name of the root element or of a row's, as the caller asks for it. It is written as it stands, so it has to be
+  // a name, of the kind that is read (spec 10.3): other text would make a document that is not XML.
+  function xmlElementName(asked, usual) {
+    const name = asked ?? usual;
+    if (typeof name !== 'string' || !XML_NAME.test(name)) throw new JazminValidationError(`'${String(name)}' is not a valid XML element name`);
+    return name;
+  }
   const xmlElement = (name) => (XML_NAME.test(name) && !/^xml/i.test(name)
     ? { open: `<${name}>`, close: `</${name}>` }
     : { open: `<field name="${xmlAttribute(name)}">`, close: '</field>' });
@@ -4348,6 +4355,7 @@
     const { filter, select, limit, offset, signal, onProgress, masked = 'merge', revealMasked = true, ...o } = options;
     if (masked !== 'merge' && masked !== 'raw') throw new JazminValidationError("masked is 'merge' (one column each, the default) or 'raw' (as stored)");
     const csv = format === 'csv' ? csvOptions(o) : null; // refused before the file is read
+    const xml = format === 'xml' ? { root: xmlElementName(o.root, 'jazmin'), row: xmlElementName(o.row, 'row') } : null; // as well
     rowBounds(options);
     // Masked columns: one column each, as viewers show them, unless asked for as stored.
     const view = masked === 'merge' && typeof reader.masked === 'function' ? maskedView(reader.columns, await reader.masked(), select, revealMasked) : null;
@@ -4364,8 +4372,7 @@
         }).join(delimiter) + newline;
       }
     } else if (format === 'xml') {
-      const rowName = o.row ?? 'row';
-      const root = o.root ?? 'jazmin';
+      const { root, row: rowName } = xml;
       const elements = columns.map((c) => xmlElement(c.name));
       yield `<?xml version="1.0" encoding="UTF-8"?>\n<${root}>\n`;
       for await (const row of rows) {
