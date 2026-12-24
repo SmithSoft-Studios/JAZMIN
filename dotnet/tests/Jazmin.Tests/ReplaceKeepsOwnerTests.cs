@@ -410,6 +410,19 @@ public sealed class ReplaceKeepsOwnerTests : IDisposable
     private static string List(string path) =>
         new FileInfo(path).GetAccessControl(AccessControlSections.Access).GetSecurityDescriptorSddlForm(AccessControlSections.Access);
 
+    /// <summary>
+    /// The entries of a file's list, each account by its number: the text form of a list writes some accounts by a
+    /// short name (the built-in administrator is LA), so it is not compared with a number.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    private static string Entries(string path)
+    {
+        var list = new FileInfo(path).GetAccessControl(AccessControlSections.Access);
+        var entries = list.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
+            .Select(entry => $"{entry.AccessControlType} {entry.FileSystemRights} {entry.IdentityReference.Value}{(entry.IsInherited ? " (from its folder)" : "")}");
+        return $"{(list.AreAccessRulesProtected ? "its own" : "with its folder's")}: {string.Join(", ", entries)}";
+    }
+
     /// <summary>Gives the file a list of its own: one entry, the user who runs this, and nothing from its folder.</summary>
     [SupportedOSPlatform("windows")]
     private static void Alone(string path)
@@ -493,12 +506,12 @@ public sealed class ReplaceKeepsOwnerTests : IDisposable
         Write(_file);
         OneMore(_file);
         var was = List(_file);
-        // Nothing from its folder (P), and one entry: all rights (FA) for the account that makes it.
-        var alone = $"D:PAI(A;;FA;;;{WindowsIdentity.GetCurrent().User!.Value})";
+        // Nothing from its folder, and one entry: all rights for the account that makes it.
+        var alone = $"its own: Allow FullControl {WindowsIdentity.GetCurrent().User!.Value}";
         Refuse();
         using (var writer = JazminWriter.Create(_file, Columns))
         {
-            Assert.Equal(alone, List(Path.Combine(_folder, Assert.Single(Besides()))));
+            Assert.Equal(alone, Entries(Path.Combine(_folder, Assert.Single(Besides()))));
             for (var id = 0; id < 5000; id++) writer.WriteValues((long)id, $"name {id}");
         }
         Assert.Equal(was, List(_file));
@@ -508,7 +521,7 @@ public sealed class ReplaceKeepsOwnerTests : IDisposable
             Insert = [.. Enumerable.Range(6000, 5000).Select(id => Row(id, $"name {id}"))],
             Progress = new Inline(_ =>
             {
-                if (seen.Count == 0) seen.AddRange(Besides().Where(name => name.EndsWith(".tmp", StringComparison.Ordinal)).Select(name => List(Path.Combine(_folder, name))));
+                if (seen.Count == 0) seen.AddRange(Besides().Where(name => name.EndsWith(".tmp", StringComparison.Ordinal)).Select(name => Entries(Path.Combine(_folder, name))));
             }),
         });
         Assert.Equal([alone], seen);
