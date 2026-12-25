@@ -52,15 +52,18 @@ class Output {
   #staged = 0;
   #stageAt = 0;
 
-  constructor(path, appendAt) {
+  constructor(path, appendAt, made) {
     this.path = path;
     this.appendAt = appendAt;
+    this.made = made !== undefined; // the file is its caller's: made, closed and put in its place there (update())
     this.parts = [];
     this.position = appendAt ?? 0;
     this.fd = null;
     if (path && appendAt !== undefined) {
       this.fd = fs.openSync(path, 'r+');
       fs.ftruncateSync(this.fd, appendAt);
+    } else if (path && made !== undefined) {
+      this.fd = made;
     } else if (path) {
       this.fd = fs.openSync(path, 'w');
     }
@@ -124,7 +127,7 @@ class Output {
 
   close() {
     this.#flush();
-    if (this.fd !== null) fs.closeSync(this.fd);
+    if (this.fd !== null && !this.made) fs.closeSync(this.fd);
     this.fd = null;
     return this.path ? undefined : Buffer.concat(this.parts);
   }
@@ -134,12 +137,18 @@ class Output {
     this.#staged = 0; // never written
     if (this.fd !== null && this.appendAt !== undefined) fs.ftruncateSync(this.fd, this.appendAt);
     this.close();
-    if (this.path && this.appendAt === undefined) fs.rmSync(this.path, { force: true });
+    if (this.path && this.appendAt === undefined && !this.made) fs.rmSync(this.path, { force: true });
   }
 }
 
 /** Internal option: continue an existing file instead of creating one (used by append()). */
 export const CONTINUE = Symbol('jazmin.continue');
+
+/**
+ * Internal option: the file at the path, open already (a descriptor). It is written to as it is and never opened by
+ * its name; its caller made it, closes it and puts it in its place (update()).
+ */
+export const MADE_FILE = Symbol('jazmin.madeFile');
 
 /** Internal: overrides the sorted-index page size ({ pageBytes }), so tests and fixtures can use many small pages. */
 export const PAGING = Symbol('jazmin.paging');
@@ -447,7 +456,7 @@ export class JazminWriter {
     this.#passwordBased = Boolean(password);
     this.#deltas = [...(cont?.header.deltas ?? [])];
     this.#beginTable(this.#tableDefs[0], cont ? cont.tableIndex : 0);
-    this.#out = cont ? new Output(target, cont.validEnd) : new Output(target);
+    this.#out = cont ? new Output(target, cont.validEnd) : new Output(target, undefined, options[MADE_FILE]);
     try {
       if (cont) {
         const flags = Buffer.alloc(2);

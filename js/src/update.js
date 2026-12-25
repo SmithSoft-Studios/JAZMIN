@@ -1,6 +1,5 @@
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import { JazminError, JazminKeyError, JazminValidationError } from './errors.js';
+import { JazminKeyError, JazminValidationError } from './errors.js';
+import { Beside } from './new-file.js';
 import { growColumns } from './nested.js';
 import { keptShapes } from './saved-shapes.js';
 import { normalizeColumns } from './schema.js';
@@ -8,55 +7,14 @@ import { compileFilter } from './filter.js';
 import { grantExpiry, toMs } from './expiry.js';
 import { JazminAccessKey, parseAnyKey } from './keys.js';
 import { FILE_SOURCE } from './files.js';
-import { COMPACT_INDEXES, FILE_STATE, JazminReader, OWNER_GRANTS, OWNER_LOCKS, OWNER_MASKS, ROWS_BY_PARTITION, checkWriterFeatures } from './reader.js';
+import { COMPACT_INDEXES, FILE_STATE, JazminReader, OPEN_FILE, OWNER_GRANTS, OWNER_LOCKS, OWNER_MASKS, ROWS_BY_PARTITION, checkWriterFeatures } from './reader.js';
 import { INDEX_KINDS, keyId, normalizeValue, toKey } from './types.js';
 import { withLock } from './lock.js';
 import { RowSorter, SORT_RUN_ROWS } from './sort-rows.js';
 import { normalizeOrder, orderComparer, orderKeyMaker } from './sort-keys.js';
 import { linksAfter } from './links.js';
 import { checkKeyColumns, maskGroupName, openGroupName, partlyMasked } from './masks.js';
-import { JazminWriter, KEPT_LOCKS, KEPT_MASKS, KEPT_TABLES, PROGRESS_TOTAL } from './writer.js';
-
-/**
- * Atomically replaces `path` with `temp`: readers never see a half-written file. Readers that have the file open keep
- * reading the version they opened.
- */
-export function replaceFile(temp, path) {
-  try {
-    fs.chmodSync(temp, fs.statSync(path).mode & 0o7777); // the new version keeps the file's permissions
-    fs.renameSync(temp, path);
-  } catch (error) {
-    if (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) replaceOpenFile(temp, path);
-    else throw error;
-  }
-}
-
-/**
- * Windows refuses to replace a file that is open (W-1), but readers open files so that they may be renamed: the open
- * file is moved aside, the new version takes its place, and the old one is deleted (readers keep it until they close
- * it). Node has no single-step way to do this, so for an instant the path is missing; if the new version can't take
- * its place, the old one is put back.
- */
-function replaceOpenFile(temp, path) {
-  const aside = `${path}.${crypto.randomBytes(6).toString('hex')}.old`;
-  try {
-    fs.renameSync(path, aside);
-  } catch {
-    throw new JazminError(`Cannot replace ${path}: another program has it open and doesn't allow it to be renamed. `
-      + 'Close that program and retry, or use append(), which works while the file is open.');
-  }
-  try {
-    fs.renameSync(temp, path);
-  } catch (error) {
-    fs.renameSync(aside, path);
-    throw error;
-  }
-  try {
-    fs.unlinkSync(aside);
-  } catch {
-    // Not deleted now: the new version is in place, and the old one is only a leftover.
-  }
-}
+import { JazminWriter, KEPT_LOCKS, KEPT_MASKS, KEPT_TABLES, MADE_FILE, PROGRESS_TOTAL } from './writer.js';
 
 function keyText(value) {
   return typeof value === 'bigint' ? `${value}n` : value;
@@ -141,7 +99,7 @@ export function updateUnlocked(path, options = {}) {
 
   const reader = new JazminReader(path, { key, password, table });
   const readers = [reader]; // in a file with several tables, one per table, in file order
-  const temp = `${path}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  let beside = null; // the file beside, which the new version is written to (new-file.js)
   let writer;
   const sorters = []; // rows put in a new sort order within a memory budget, closed at the end
   try {
@@ -218,7 +176,11 @@ export function updateUnlocked(path, options = {}) {
     }
     // Named tables (several, or one with a name) are written as tables, which keeps their names.
     const named = kept.length + addTables.length > 1 || kept.some((r) => finalName(r.table) !== '') || addTables.length > 0;
-    writer = new JazminWriter(temp, {
+    // The new version is its maker's alone while it is written, in one open file from its making to its place: it is
+    // given the owner, group and permissions of the file that is read here when it takes that file's place (spec 11).
+    beside = Beside.make(path, { read: reader[OPEN_FILE] });
+    writer = new JazminWriter(beside.temp, {
+      [MADE_FILE]: beside.fd,
       ...(named
         ? {
           tables: [
@@ -291,13 +253,13 @@ export function updateUnlocked(path, options = {}) {
     for (const s of sorters) s.close();
     writer.finish();
     signal?.throwIfAborted(); // the last moment a stop leaves the file as it was
-    replaceFile(temp, path);
+    beside.replace();
     return { ...stats, expiredGrantsRemoved: writer.expiredGrants, ...(tableChanges !== undefined ? { tables: tableStats } : {}) };
   } catch (error) {
     writer?.abort();
     for (const r of readers) r.close();
     for (const s of sorters) s.close();
-    fs.rmSync(temp, { force: true });
+    beside?.giveUp();
     throw error;
   }
 }

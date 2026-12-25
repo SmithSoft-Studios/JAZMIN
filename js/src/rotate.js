@@ -14,9 +14,10 @@ import { JazminFormatError, JazminValidationError } from './errors.js';
 import { grantExpiry, toMs } from './expiry.js';
 import { JazminAccessKey, JazminKey, KeySchedule, deriveFromPassword, hkdf, parseAnyKey } from './keys.js';
 import { withLock } from './lock.js';
-import { JazminReader, KEY_ROTATION, checkWriterFeatures } from './reader.js';
+import { JazminReader, KEY_ROTATION, OPEN_FILE, checkWriterFeatures } from './reader.js';
 import { encodeSection, reencryptSection } from './section.js';
-import { NEW_OWNER, replaceFile, updateUnlocked } from './update.js';
+import { Beside } from './new-file.js';
+import { NEW_OWNER, updateUnlocked } from './update.js';
 
 const CODEC_NAMES = Object.fromEntries(Object.entries(CODEC).map(([name, id]) => [id, name]));
 
@@ -105,12 +106,14 @@ function rotateUnlocked(path, { key, password, newKey, newPassword, kdfIteration
   const fileId = crypto.randomBytes(FILE_ID_SIZE);
   const keys = new KeySchedule(master, salt);
   keys.setKeyring(Object.fromEntries(Object.keys(header.keyring ?? {}).map((group) => [group, crypto.randomBytes(32)])));
-  const temp = `${path}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  let beside = null; // the file beside, which the new version is written to (new-file.js)
   let bytes = 0;
   try {
-    const source = fs.openSync(path, 'r');
-    const out = fs.openSync(temp, 'wx');
-    try {
+    // The file that was opened and checked above, and no other: it is not opened a second time by its name.
+    const source = reader[OPEN_FILE];
+    {
+      beside = Beside.make(path, { read: source });
+      const out = beside.fd;
       const write = (buf) => {
         fs.writeSync(out, buf, 0, buf.length, bytes);
         bytes += buf.length;
@@ -149,16 +152,13 @@ function rotateUnlocked(path, { key, password, newKey, newPassword, kdfIteration
       MAGIC.copy(trailer, 40);
       write(trailer);
       fs.fsyncSync(out);
-    } finally {
-      fs.closeSync(out);
-      fs.closeSync(source);
     }
     reader.close();
     reader = null;
-    replaceFile(temp, path);
+    beside.replace();
   } catch (error) {
     reader?.close();
-    fs.rmSync(temp, { force: true });
+    beside?.giveUp();
     throw error;
   }
   return { sections: sections.length + 1, bytes };
