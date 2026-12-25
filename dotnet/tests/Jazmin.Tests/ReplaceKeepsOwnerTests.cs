@@ -20,6 +20,7 @@ public sealed partial class ReplaceKeepsOwnerTests : IDisposable
 {
     private static readonly JazminColumn[] Columns = [new("id", JazminType.Int), new("name", JazminType.String)];
     private static readonly bool Linux = OperatingSystem.IsLinux();
+    private static readonly bool Mac = OperatingSystem.IsMacOS();
     private static readonly bool Root = !OperatingSystem.IsWindows() && Environment.IsPrivilegedProcess;
     private readonly string _folder = Directory.CreateTempSubdirectory("jazmin-keeps-").FullName;
     private readonly string _file;
@@ -28,7 +29,7 @@ public sealed partial class ReplaceKeepsOwnerTests : IDisposable
 
     public void Dispose()
     {
-        if (OperatingSystem.IsLinux()) LinuxFiles.GiveOwner.Value = null;
+        StandInForGiving(null);
         JazminFile.BeforeBlockWrittenInto.Value = null;
         JazminFile.CannotGive.Value = false;
         JazminFile.WrittenInto.Value = null;
@@ -96,8 +97,8 @@ public sealed partial class ReplaceKeepsOwnerTests : IDisposable
     }
 
     /// <summary>A file's owner, group and permissions, as "1234:2345:640", and its number in the file system.</summary>
-    private static string Owner(string path) => Run("stat", "-c", "%u:%g:%a", path)!;
-    private static string Number(string path) => Run("stat", "-c", "%i", path)!;
+    private static string Owner(string path) => (Mac ? Run("/usr/bin/stat", "-f", "%u:%g:%Lp", path) : Run("stat", "-c", "%u:%g:%a", path))!;
+    private static string Number(string path) => (Mac ? Run("/usr/bin/stat", "-f", "%i", path) : Run("stat", "-c", "%i", path))!;
 
     /// <summary>A handle to the file as it is now. After a call, what it reads tells whether the same file was written into.</summary>
     private static FileStream Hold(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -132,18 +133,35 @@ public sealed partial class ReplaceKeepsOwnerTests : IDisposable
         }
     }
 
-    /// <summary>A group this user is in that is not the group of the files this user makes, or null.</summary>
-    private static string? AnotherGroup()
+    /// <summary>
+    /// A group this user is in that is not the group of the files this user makes, or null. On macOS a new file has the
+    /// group of its folder, so it is a group that a file made in the test's folder has not, and can be given.
+    /// </summary>
+    private string? AnotherGroup()
     {
         var mine = Run("id", "-g");
-        return Run("id", "-G")?.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault(group => group != mine);
+        var groups = Run("id", "-G")?.Split(' ', StringSplitOptions.RemoveEmptyEntries) ?? [];
+        if (!Mac) return groups.FirstOrDefault(group => group != mine);
+        var probe = Path.Combine(_folder, "probe");
+        File.WriteAllBytes(probe, []);
+        try
+        {
+            mine = Owner(probe).Split(':')[1];
+            return groups.FirstOrDefault(group => group != mine && Run("chgrp", group, probe) is not null);
+        }
+        finally
+        {
+            File.Delete(probe);
+        }
     }
 
     [Fact]
     [UnsupportedOSPlatform("windows")]
     public void A_file_of_ones_own_in_another_of_ones_groups_keeps_that_group()
     {
-        if (!Linux || Root || AnotherGroup() is not { } group) return;
+        if (!(Linux || Mac) || Root) return;
+        // Every account of macOS is in more than one group: the test is not left out there for want of one.
+        if (AnotherGroup() is not { } group) { Assert.False(Mac, "macOS: this user is in no second group to give the file"); return; }
         foreach (var (what, make, call, right) in Calls())
         {
             Clear();
@@ -161,6 +179,46 @@ public sealed partial class ReplaceKeepsOwnerTests : IDisposable
         }
     }
 
+    /// <summary>Stands in for the system call that gives an open file an owner and group (null: the call itself).</summary>
+    private static void StandInForGiving(Func<string, uint, uint, int>? stand)
+    {
+        if (OperatingSystem.IsLinux()) LinuxFiles.GiveOwner.Value = stand;
+        else if (OperatingSystem.IsMacOS()) MacFiles.GiveOwner.Value = stand;
+    }
+
+    /// <summary>From here on a symbolic link is taken as made by another user, or no longer.</summary>
+    private static void LinkIsAnothers(bool so)
+    {
+        if (OperatingSystem.IsLinux()) LinuxFiles.LinkIsAnothers.Value = so;
+        else if (OperatingSystem.IsMacOS()) MacFiles.LinkIsAnothers.Value = so;
+    }
+
+    [Fact]
+    public void MacOS_tells_which_file_an_open_file_is_and_whose_as_the_systems_own_tool_does()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        Write(_file);
+        var other = Path.Combine(_folder, "other.jzm");
+        Write(other);
+        using var open = Hold(_file);
+        using var another = Hold(other);
+        var id = MacFiles.Id(open.SafeFileHandle);
+        Assert.NotNull(id);
+        Assert.Equal(Number(_file), id.Value.Number.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(id, MacFiles.Id(_file));
+        Assert.NotEqual(id, MacFiles.Id(another.SafeFileHandle));
+        Assert.Null(MacFiles.Id(Path.Combine(_folder, "none.jzm")));
+        var owner = MacFiles.Owner(open.SafeFileHandle);
+        Assert.NotNull(owner);
+        Assert.StartsWith($"{owner.Value.Owner}:{owner.Value.Group}:", Owner(_file));
+        // A link is told of itself, not of the file it leads to.
+        var link = Path.Combine(_folder, "link.jzm");
+        File.CreateSymbolicLink(link, _file);
+        Assert.NotEqual(id, MacFiles.Id(link));
+        Assert.False(MacFiles.AnothersLink(link)); // this user's own
+        Assert.False(MacFiles.AnothersLink(_file)); // no link
+    }
+
     /// <summary>The file given another owner or group than a new file gets, where this user can; false where it cannot.</summary>
     private bool GivenAway()
     {
@@ -171,17 +229,17 @@ public sealed partial class ReplaceKeepsOwnerTests : IDisposable
     [Fact]
     public void Where_a_new_file_cannot_be_given_the_owner_the_new_version_is_written_into_the_file_that_is_there()
     {
-        if (!OperatingSystem.IsLinux()) return;
+        if (!(Linux || Mac)) return;
         Write(_file);
         if (!GivenAway()) return;
         var was = Owner(_file);
         var number = Number(_file);
         var asked = new List<string>();
-        LinuxFiles.GiveOwner.Value = (path, owner, group) =>
+        StandInForGiving((path, owner, group) =>
         {
             asked.Add($"{Path.GetFileName(path)[^4..]} {owner}:{group}");
             return 1; // EPERM: not this user's to give
-        };
+        });
         JazminFile.Update(_file, new JazminUpdate { Insert = [Row(7, "Gus")] });
         Assert.Equal([$".tmp {was[..was.LastIndexOf(':')]}"], asked); // the owner and group of the file, asked for once
         Assert.Equal(was, Owner(_file));
@@ -193,12 +251,12 @@ public sealed partial class ReplaceKeepsOwnerTests : IDisposable
     [Fact]
     public void An_owner_this_system_has_no_number_for_cannot_be_given_and_the_new_version_is_written_into_the_file()
     {
-        if (!OperatingSystem.IsLinux()) return;
+        if (!(Linux || Mac)) return;
         Write(_file);
         if (!GivenAway()) return;
         var was = Owner(_file);
         var number = Number(_file);
-        LinuxFiles.GiveOwner.Value = (_, _, _) => 22; // EINVAL: as in a container that maps only some users
+        StandInForGiving((_, _, _) => 22); // EINVAL: as in a container that maps only some users
         JazminFile.Update(_file, new JazminUpdate { Insert = [Row(7, "Gus")] });
         Assert.Equal(was, Owner(_file));
         Assert.Equal(number, Number(_file)); // it is the file that was there
@@ -235,7 +293,7 @@ public sealed partial class ReplaceKeepsOwnerTests : IDisposable
     [Fact]
     public void A_symbolic_link_at_the_path_is_followed_to_write_into_its_file_only_where_the_link_is_the_writers_own()
     {
-        if (!OperatingSystem.IsLinux()) return;
+        if (!(Linux || Mac)) return;
         var real = Path.Combine(_folder, "real.jzm");
         Write(real);
         File.CreateSymbolicLink(_file, real);
@@ -249,7 +307,7 @@ public sealed partial class ReplaceKeepsOwnerTests : IDisposable
         Assert.Equal(3, Rows(real));
         // The same link, as made by another user.
         var bytes = File.ReadAllBytes(real);
-        LinuxFiles.LinkIsAnothers.Value = true;
+        LinkIsAnothers(true);
         try
         {
             var error = Assert.Throws<JazminException>(() => JazminFile.Update(_file, new JazminUpdate { Insert = [Row(8, "Hal")] }));
@@ -258,7 +316,7 @@ public sealed partial class ReplaceKeepsOwnerTests : IDisposable
         }
         finally
         {
-            LinuxFiles.LinkIsAnothers.Value = false;
+            LinkIsAnothers(false);
         }
         Assert.Equal(bytes, File.ReadAllBytes(real));
         Assert.NotNull(new FileInfo(_file).LinkTarget);
@@ -268,11 +326,11 @@ public sealed partial class ReplaceKeepsOwnerTests : IDisposable
     [Fact]
     public void Another_error_of_the_system_when_the_owner_is_given_is_that_error_and_the_file_stays_as_it_was()
     {
-        if (!OperatingSystem.IsLinux()) return;
+        if (!(Linux || Mac)) return;
         Write(_file);
         if (!GivenAway()) return;
         var bytes = File.ReadAllBytes(_file);
-        LinuxFiles.GiveOwner.Value = (_, _, _) => 5; // EIO
+        StandInForGiving((_, _, _) => 5); // EIO
         Assert.Throws<IOException>(() => JazminFile.Update(_file, new JazminUpdate { Insert = [Row(7, "Gus")] }));
         Assert.Equal(bytes, File.ReadAllBytes(_file));
         Assert.Empty(Besides());
