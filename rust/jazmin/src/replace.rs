@@ -2281,6 +2281,71 @@ mod windows_tests {
         assert!(folder.besides().is_empty(), "{:?}", folder.besides());
     }
 
+    /// Another program's open file: to read, letting others read and remove it, and none write it.
+    fn read_by_one_who_lets_none_write(path: &Path) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).share_mode(0x1 | 0x4).open(path).unwrap()
+    }
+
+    #[test]
+    fn a_file_that_a_reader_lets_none_write_is_still_replaced_in_one_step() {
+        for (what, call) in calls() {
+            let folder = Folder::new();
+            let file = folder.file();
+            let old = bytes(2);
+            fs::write(&file, &old).unwrap();
+            let mut held = read_by_one_who_lets_none_write(&file);
+            WRITTEN_INTO.set(0);
+            call(&file).unwrap();
+            assert_eq!(through(&mut held), old, "{what}: a new file took the place, in one step");
+            assert_eq!(WRITTEN_INTO.get(), 0, "{what}");
+            assert_eq!(rows(&file), 3, "{what}");
+            assert!(folder.besides().is_empty(), "{what}: {:?}", folder.besides());
+        }
+    }
+
+    #[test]
+    fn a_file_with_a_list_of_its_own_that_a_reader_lets_none_write_is_refused_and_stays_as_it_was() {
+        for (what, call) in calls() {
+            let folder = Folder::new();
+            let file = folder.file();
+            let old = bytes(2);
+            fs::write(&file, &old).unwrap();
+            own_list(&file);
+            let was = list(&file);
+            let mut held = read_by_one_who_lets_none_write(&file);
+            WRITTEN_INTO.set(0);
+            let error = call(&file).unwrap_err().to_string();
+            assert!(error.contains(&format!("Cannot replace {}", file.display())), "{what}: {error}");
+            assert!(error.contains("cannot be written"), "{what}: {error}");
+            assert!(error.ends_with("It was not changed."), "{what}: {error}");
+            assert_eq!(WRITTEN_INTO.get(), 0, "{what}");
+            assert_eq!(through(&mut held), old, "{what}");
+            assert_eq!(fs::read(&file).unwrap(), old, "{what}");
+            assert_eq!(list(&file), was, "{what}");
+            assert!(folder.besides().is_empty(), "{what}: {:?}", folder.besides());
+        }
+    }
+
+    #[test]
+    fn the_file_is_not_moved_or_removed_while_its_new_version_is_written() {
+        let folder = Folder::new();
+        let file = folder.file();
+        fs::write(&file, bytes(2)).unwrap();
+        let refused = RefCell::new(Vec::new());
+        let tried = |_: &Path| {
+            let aside = file.with_extension("aside");
+            let mut refused = refused.borrow_mut();
+            refused.push(("move", fs::rename(&file, &aside).err().and_then(|error| error.raw_os_error())));
+            refused.push(("remove", fs::remove_file(&file).err().and_then(|error| error.raw_os_error())));
+        };
+        write_over(&file, &bytes(3), tried).unwrap();
+        // 32: the file is used by another program, which does not let it be moved or removed.
+        assert_eq!(*refused.borrow(), [("move", Some(32)), ("remove", Some(32))]);
+        assert_eq!(rows(&file), 3);
+        assert!(folder.besides().is_empty(), "{:?}", folder.besides());
+    }
+
     #[test]
     fn a_read_only_file_is_read_only_after_its_new_version_took_its_place() {
         let folder = Folder::new();

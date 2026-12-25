@@ -303,8 +303,8 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
   owner and its group, its extended access list on Linux, and its access list on Windows. While it is written the
   new file is its writer's alone (mode 600). This holds for every call that puts a new version in a file's place:
   a write or an export over a file, `update`, `compact` and the calls that change keys. Python, C and Java
-  do it on Linux and macOS, in the way JavaScript does there; on Windows they keep the read-only flag only, and
-  the file takes the access list of its folder (TASKS H-108). Every library gives all of it to the open file
+  do it in the way JavaScript does, on Linux, macOS and Windows (what differs on Windows is below). Every library
+  gives all of it to the open file
   that was written, and takes it from the open file that was read, never by a name: a call is refused, and the
   file is as it was, where another file was put under the name of its file beside meanwhile. JavaScript and .NET
   do it in different ways, since Node has no call for an access list and .NET has. JavaScript:
@@ -333,6 +333,14 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
     folder. A read-only file is read-only after it. The
     file's owner is not kept on Windows yet where the file is replaced in one step: it becomes the account that
     made the change (the access list says who may read and write, and that is kept).
+  - **Python, C and Java on Windows** ask `icacls` as JavaScript does, and twice: when the file beside is made,
+    and again when the new version is whole, so a list given to the file meanwhile is kept. The file is held open
+    while its new version is made: it is not moved or removed meanwhile, and a program that opens it and lets no
+    other program write it (`File.OpenRead` of .NET does) is refused until the call ends. The readers of the
+    JAZMIN libraries share the file, and are not refused. A new version that is written into the file goes through
+    that open file. Where it cannot be written (a read-only file, or one that another program lets no one write),
+    the call is refused and the file is as it was. It costs two runs of `icacls` for each replace, about 35 ms
+    as measured (the change log has the figures).
   - **What it costs:** one program is started for each replace: 20 to 25 ms on Windows (two for a file with a
     list of its own) and 1 to 2 ms on Linux (more in a process that holds much memory), as measured for the
     change log. `append` (section 17) replaces
