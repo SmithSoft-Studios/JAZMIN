@@ -7,6 +7,101 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **JavaScript: a file that takes the place of another keeps its owner, its group and its access list** (spec
+  11, TASKS H-108). `update`, `compact`, `rotateKey` and the other calls that write a new version beside a
+  file and put it in the file's place gave the new file the old one's permissions and nothing more. The file then
+  belonged to whoever made the change, with that user's group; on Windows it had the access list of its folder in
+  place of a list of its own, and on Linux it lost an extended access list. So a file's owner could lose a file
+  that root or a member of its group changed, and people the file did not let in could be let in. A new file and
+  an export written over a file did the same since #544 and #545, which are in no release; up to 1.8.10 they wrote
+  into the file that was there.
+  Now the file keeps all of these, in every call that puts a new version in a file's place:
+  - **Given to the open file, never by a name.** The permissions were given to the new file by its name, and what
+    was given was read by the name of the file: a name leads to whatever is under it at that moment. Now the file
+    beside is made once and stays one open file until it is in its place. Its owner, group and permissions are
+    given through that open file, and they are those of the open file the new version was made from (for a write
+    over a file: of the file that was there when the file beside was made). On Linux they are read from that
+    open file when the new version is whole, so a change made to the file meanwhile is kept, and the file is
+    still replaced in one step. The lists compared there are those of the two open files, which are handed to
+    the system's tool themselves: this also holds in a process that gave up root after it started. Where the new
+    version is written into the file, its bytes come from the open file beside, and go only into the file the new
+    version was made from, which Linux opens again through the open file and not by its name. A name that is
+    taken already is never used for the file beside. A call is refused, and the file is as it was, where the
+    file beside is no longer the one under its name when it is to take the place (`... was replaced by another
+    meanwhile`), and where the new version is to be written into the file and another file is at the path by
+    then (`... is not the file its new version was made from`).
+  - **Linux and macOS:** the new file is given the owner and group of the file that was there, then its
+    permissions, and then takes the place in one step. Root can give any owner; another user can give a group they
+    are in. Where the owner cannot be given, the new version's bytes are written into the file that is there,
+    which stays the same file.
+  - **Linux, extended access lists** (the entries of `setfacl`): a file that had one lost it, and its group
+    could gain what the list withheld. Node has no call that reads or gives such a list, so at each replace the
+    library asks the system's `getfacl` whether the file and the new file beside it have the same list. Where
+    they have (nearly every file), the file is replaced in one step. Where they differ, the new version is
+    written into the file. Without `getfacl` the system's `ls` tells whether a file has an extended list, and
+    where either has one the new version is written into the file. The tools are those of `/usr/bin` and
+    `/bin`, and never a program found by `PATH`.
+  - **Windows:** Node has no call that keeps an access list. At each replace the library asks the system's
+    `icacls`, in one run, whether the file's list is the one a new file gets in that folder. It asks when the
+    file beside is made, before a byte is written to it. If the lists are the same (nearly every file), the file
+    is replaced in one step, as before. A file with a list of its own has its file beside closed to all but its
+    owner while it is written (a second run), and the new version is then written into the file; so has any file
+    where the lists cannot be read. A file that changed while its new version was written is asked about again.
+  - **While it is written** the new file is its writer's alone (mode 600), in a write, an export, an update and a
+    key rotation; it had the old file's permissions, and in an update and a key rotation those of any new file.
+  - **Written into the file** is not one step, so it is done only where a new file cannot be given what protects
+    the old one. If it fails part way the error says so and names the whole new version, which is kept beside the
+    file (`<file>.<12 hex digits>.new`).
+  - **What it costs:** one program is started for each replace, since the lists are read each time. A memory of
+    the files already read was tried and taken out: the time of a file's last change moves in steps (measured on
+    Windows: 1.0 ms at the median, 22 ms at most), so a list changed straight after a replace would have looked
+    as it was. Measured for each call, median of 9 runs of 50 calls (lowest to highest), `main` and this change
+    by turns.
+    - Windows, the calls 20 ms apart: `update` of a small file 6.58 → 31.31 ms (6.42 to 8.02, 30.70 to 32.70),
+      a write over it 6.04 → 27.69 ms (5.68 to 6.41, 26.51 to 28.49), `compact` 6.59 → 31.36 ms (6.43 to 7.01,
+      30.65 to 31.89). A file with a list of its own: `update` 6.66 → 46.99 ms (6.35 to 7.09, 46.03 to 48.79),
+      a write 5.94 → 44.28 ms. One straight after another: `update` 7.96 → 28.09 ms, a write 2.94 → 31.20 ms,
+      `compact` 8.00 → 29.59 ms, `update` of a 1.6 MB file 127.06 → 146.34 ms (121.62 to 131.24, 142.42 to
+      151.65), and with a list of its own `update` 7.59 → 46.43 ms and a write 2.99 → 38.76 ms. Most memory 56 →
+      57, 54 → 55, 56 → 57 and 224 → 224 MB.
+    - Linux (Docker, as root, `getfacl` installed): `update` 9.98 → 11.46 ms (7.98 to 10.70, 10.60 to
+      11.95), a write 9.56 → 10.50 ms (9.07 to 10.20, 8.10 to 11.43), `compact` 10.53 → 11.31 ms, the 1.6 MB
+      `update` 132.27 → 137.82 ms (129.94 to 141.16, 135.62 to 141.02), a file of another owner, given back at
+      each call, 9.83 → 11.33 ms; most memory 79 → 79 and 248 → 250 MB. With `ls` in place of `getfacl`: 9.94
+      → 11.36 ms, 9.36 → 10.83 ms, 9.79 → 11.31 ms, 133.46 → 138.06 ms and 9.95 → 11.66 ms. The start of a
+      program takes longer in a process that holds more memory.
+    - With the repository's own comparison (`bench/compare-previous.mjs`, Windows, 500,000 rows): an `update`
+      is 596.3 ms with 1.8.10 (582.9 to 610.5), 599.6 ms with `main` (585.6 to 632.7) and 631.2 ms with this
+      change (616.7 to 688.4), by turns, 9 rounds, with 217, 219 and 219 MB at the most. The whole tool against
+      1.8.10 (5 rounds): none of its seven workloads more than 10% slower, `update` 602.7 → 618.8 ms, `write`
+      595.3 → 583.1 ms. A processor profile of one such update (`node --cpu-prof`) has 21.0 ms in the reading
+      of the lists when the file beside is made, 16.2 ms of it the start of `icacls`, and 3.3 ms in the
+      replace.
+  - **Before you upgrade:**
+    - Each replace of a file starts a program of the system: `icacls.exe` of the system folder on Windows (20 to
+      25 ms a call here, and twice that for a file with a list of its own), `getfacl` or `ls` on Linux (about
+      1.5 ms, and 7 ms in a process of 248 MB). `append` replaces no file and starts none. Where a process may
+      not start a program, Windows has the new version written into the file, with the file beside open to whom
+      its folder lets in while it is written, and Linux replaces the file as before.
+    - A file that is written into (on Windows a file with an access list of its own; on Linux one whose extended
+      list is not what its folder gives, and on Linux and macOS one whose owner cannot be given) is not replaced
+      in one step. A reader that has it open is given an error and not rows of a mix, and a program that is
+      stopped during the write leaves a file that is not whole, with the whole new version beside it. Use
+      `append` where readers hold such a file open.
+    - A file changed by root, or by a member of its group, stays its owner's. Code that counted on the file
+      becoming the writer's must give it away itself.
+    - A call is refused where another file was put under the name of its file beside while it was written, or,
+      where the new version is written into the file, where another file is at the path by then. The file is as
+      it was, and what is under the name of the file beside is left there.
+  - **Not kept yet:** an extended access list on a Linux system with no tool that tells (the `ls` of Alpine does
+    not, and an image with no tools or no `/proc` has none: install the `acl` package where files have such
+    lists), and on macOS; on Windows the file's owner, where the file is replaced in one step (its access list is
+    kept, and the
+    system's tool does not give the owner); extended attributes, and on Windows a file's other streams (TASKS
+    H-108). On Windows the access lists are read by the names of the two files, since Node has no call for the
+    list of an open file.
+  - **Not yet in .NET, Python, C and Java:** they keep the permissions, and not the owner, group or access list
+    (TASKS H-108).
 - **A damaged file with no key: a section marked as encrypted is a format error, in JavaScript, the browser library
   and .NET** (spec 11, issue #344, TASKS H-113). All the sections of a file with no key are stored as they are. When
   damage set the "encrypted" mark of one (one bit of its envelope, which the CRC-32 does not cover), reading rows

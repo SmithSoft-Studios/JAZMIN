@@ -388,6 +388,9 @@ function release(source) {
 /** Internal: a source object carrying this symbol is used by the reader as-is (see openAsync). */
 export const SOURCE = Symbol('jazmin.source');
 
+/** Internal: the reader's open file (a descriptor), or null for a reader of bytes: a new version is made from it. */
+export const OPEN_FILE = Symbol('jazmin.openFile');
+
 /**
  * Byte source over an open file. Besides synchronous reads, it can load byte ranges ahead with non-blocking
  * reads (`load`); `read` then serves them from memory. findAsync and openAsync use this, so the synchronous
@@ -400,6 +403,7 @@ export function fileSource(fd, size) {
   let closing = false;
   return {
     [SOURCE]: true,
+    fd,
     size,
     onRead: null, // called with a loaded range's start when it is read (findAsync tracks progress with it)
     read(position, length, scratch) {
@@ -2123,6 +2127,10 @@ export class JazminReader {
       package: this.package,
       shapes: [...this.#files().shapes.values()].map((s) => ({ ...s, groups: s.groups ?? [EVERYONE] })),
     };
+  }
+
+  get [OPEN_FILE]() {
+    return this.#source.fd ?? null;
   }
 
   /** Owner only: grants including access keys, used by update() to re-issue them. */
