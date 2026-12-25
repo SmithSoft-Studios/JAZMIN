@@ -30,9 +30,21 @@ list of its own.
     file the link leads to is as it was. A link of the writer's own is followed, and a replace in one step is as it
     was.
   - **Not kept yet:** in JavaScript on Windows the file's owner where it is replaced in one step (the access list is
-    kept); in .NET on macOS the owner and group (the permissions are kept); on macOS extended lists are not looked
-    at. On Linux without `getfacl`, and with an `ls` that does not tell of lists, an extended list is not kept in
-    JavaScript: install the `acl` package where files have such lists.
+    kept); on macOS extended lists are not looked at. On Linux without `getfacl`, and with an `ls` that does not
+    tell of lists, an extended list is not kept in JavaScript: install the `acl` package where files have such lists.
+- **.NET on macOS: a file that takes the place of another keeps its owner and group** (TASKS H-114). The .NET
+  library gave the new file the old one's permissions there and nothing more. It now asks macOS itself, through the
+  open files: the new file is given the owner and group of the file that was read, then its permissions, and takes
+  the place in one step. Where they cannot be given, the new version is written into the file that is there. The
+  .NET tests of the replace step now run on macOS in CI, on an Apple processor and on an Intel one.
+- **JavaScript: `rotateKey` on a disk that becomes full at its last write is an error, and the file is as it was**
+  (issue #546, TASKS H-107). `rotateKey` gave each run of bytes to the system once and did not look at the count
+  that comes back. The system may take only a part and give no error, and the last write of a rotation (the
+  trailer) has no write after it to give one: so where the room on the disk ended there, the call ended with no
+  error and a file without its end took the place of the old one, which neither key opened. Now every write goes on
+  until each byte is written: the call ends in the system's error, the old file is as it was, and nothing is left
+  beside it. The runs on disk of a large sorted index were written the same way, and are written until each byte is
+  written too. It needs the room to end within the last bytes of the new file, so it is rare.
 - **Compatibility:** the same file format; every file reads as before. A write over a file (`write`,
   `JazminWriter`) writes to the file itself in 1.7, as it always did, and is not changed. `update`, `compact` and
   `rotateKey` may now write into the file where they replaced it before, and refuse a path that is another user's
