@@ -2282,7 +2282,16 @@ impl Output {
             false => path.to_owned(),
         };
         // As before, a file that may not be written to is not written over: the system refuses it here.
-        let old = std::fs::OpenOptions::new().write(true).open(&place)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true);
+        // Windows: held so that it is not moved or removed while its new version is written. A new version that
+        // cannot be given its access list is written through this open file (the core's replace.rs).
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(0x1 | 0x2);
+        }
+        let old = options.open(&place)?;
         Ok(Output::beside(&place, &old))
     }
 

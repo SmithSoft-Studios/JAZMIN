@@ -7,6 +7,31 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **Python, C and Java on Windows: a file that takes the place of another keeps its access list** (the Rust core;
+  TASKS H-108, H-115). On Windows the core gave a new file the read-only flag of the old one and nothing more, so a
+  file with an access list of its own took the list of its folder at each `update`, `compact`, key change or write
+  over it. The standard library has no call for an access list, so the core now does what the JavaScript library
+  does there: it asks the system's `icacls` whether the file's list is the one a new file gets in that folder,
+  when the file beside is made and again when the new version is whole (a list given to the file meanwhile is
+  kept). Nearly always it is, and the file is replaced in one step, as before. A file with a list of its own keeps
+  it: its file beside is closed to all but its owner, and the new version is written into the file, through the
+  open file that was held from the start and never one opened by its name later. Where that open file cannot be
+  written (a read-only file, or one that another program lets no one write), the call is refused and the file is as
+  it was. Where `icacls` cannot be run, the new version is written into the file too.
+  - **While a new version is made** the file beside is opened with nothing shared, and the file itself is held
+    open: it is not moved or removed meanwhile, and a program that opens it and lets no other program write it
+    (`File.OpenRead` of .NET does) is refused until the call ends. The readers of the JAZMIN libraries share the
+    file, and are not refused.
+  - **Not kept yet:** the file's owner where the file is replaced in one step, as in JavaScript (the access list
+    says who may read and write, and that is kept).
+  - **What it costs, measured** (Windows 11, a file of 1,000 rows, the median of 7 runs of 25 calls, three rounds
+    of each): `update` took 5.9 to 6.5 ms a call before and 40.0 to 40.8 ms after; a write over the file 1.8 to
+    1.9 ms and 35.6 to 36.6 ms. That is the two runs of `icacls`, about 17 ms each; a file with a list of its own
+    costs the same. Peak memory of the timing program: 7.3 MB before and 7.7 MB after (working set, three runs of
+    each). Linux and macOS are as they were. TASKS H-115 has the way to take the cost away (the system's own
+    calls, which the core does not allow itself today).
+  - **Tests:** eleven in the core, run on Windows in CI. Before the change five of the first eight failed there;
+    nine deliberate mistakes in the new code were each caught by at least one.
 - **.NET on macOS: a file that takes the place of another keeps its owner and group** (TASKS H-114, point 1). The
   .NET library gave the new file the old one's permissions there and nothing more, since .NET has no call that
   tells or gives an owner. The file then had the group of its folder, and as root its owner changed. The library
