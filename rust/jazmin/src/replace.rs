@@ -397,6 +397,8 @@ impl Beside {
         if let Err(error) = to.sync_all() {
             return Err(neither(error.to_string()));
         }
+        // From its start: the open file is the one its reader read through, and is where that reader left it.
+        std::io::Seek::seek(&mut to, io::SeekFrom::Start(0))?;
         #[cfg(test)]
         windows_tests::WRITTEN_INTO.set(windows_tests::WRITTEN_INTO.get() + 1);
         let mut begun = false; // a byte of the file that is there may have been changed
