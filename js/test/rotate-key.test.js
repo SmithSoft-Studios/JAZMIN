@@ -149,3 +149,76 @@ test('rotation refuses what it cannot do, and leaves the file as it was', () => 
   write(shared, [{ region: 'ZA', n: 1 }], { key: owner, access: { partitionBy: 'region', grants: [] } });
   assert.throws(() => rotateKey(shared, { key: owner, newKey: JazminKey.generate() }), /key or password/);
 });
+
+// The system may take only a part of the bytes it is given to write, and says so by the count it gives back, with no
+// error (issue #546): on a disk that is nearly full the error comes with the next write, and after the last write of
+// a rotation (the trailer) there was none. The new file then took the place of the old one without its end, and
+// neither key opened it.
+const writeSync = fs.writeSync;
+/** fs.writeSync that takes at most `part` bytes of what it is given each time; `fail` says when it throws instead. */
+function cutShort(part, fail) {
+  let calls = 0;
+  return (fd, buffer, offset, length, position) => {
+    const count = length ?? buffer.length - (offset ?? 0);
+    const error = fail?.(calls++, count);
+    if (error) throw error;
+    return writeSync(fd, buffer, offset ?? 0, Math.min(part, count), position ?? null);
+  };
+}
+
+test('a rotation writes until every byte is written', (t) => {
+  const file = path.join(dir, 'short.jzm');
+  const key = JazminKey.generate();
+  writeFile(file, { key });
+  const before = snapshot(file, { key });
+  let old = key;
+  // A byte at a time is slow for a file of this size: a few bytes, and sizes that cut the preamble, a section and the trailer.
+  for (const part of [5, 40, 1000]) {
+    const newKey = JazminKey.generate();
+    const writes = t.mock.method(fs, 'writeSync', cutShort(part));
+    let result;
+    try {
+      result = rotateKey(file, { key: old, newKey });
+    } finally {
+      writes.mock.restore();
+    }
+    assert.equal(fs.statSync(file).size, result.bytes, `${part} bytes at a time: the file is as long as the rotation says`);
+    assert.deepEqual(snapshot(file, { key: newKey }), before, `${part} bytes at a time`);
+    assert.throws(() => open(file, { key: old }), JazminKeyError);
+    old = newKey;
+  }
+  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), []);
+});
+
+test('a rotation whose last bytes the disk has no room for is an error, and the file is as it was', (t) => {
+  const file = path.join(dir, 'full.jzm');
+  const key = JazminKey.generate();
+  write(file, Array.from({ length: 50 }, (_, n) => ({ n, text: `row ${n}` })), { key });
+  const bytes = fs.readFileSync(file);
+  // How many writes a rotation of this file makes, to cut the last one (the trailer) and then each one before it.
+  const counted = t.mock.method(fs, 'writeSync', cutShort(Infinity));
+  const copy = path.join(dir, 'full-copy.jzm');
+  fs.copyFileSync(file, copy);
+  rotateKey(copy, { key, newKey: JazminKey.generate() });
+  const calls = counted.mock.callCount();
+  counted.mock.restore();
+  assert.ok(calls >= 4, `${calls} writes`);
+  const full = Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+  for (let cut = calls - 1; cut >= 0; cut--) {
+    // Write `cut` takes 3 bytes of what it is given, and nothing can be written after it.
+    let seen = 0;
+    const writes = t.mock.method(fs, 'writeSync', (fd, buffer, offset, length, position) => {
+      const at = seen++;
+      if (at > cut) throw full;
+      return writeSync(fd, buffer, offset, at === cut ? Math.min(3, length) : length, position);
+    });
+    try {
+      assert.throws(() => rotateKey(file, { key, newKey: JazminKey.generate() }), (error) => error === full, `write ${cut} of ${calls} cut short`);
+    } finally {
+      writes.mock.restore();
+    }
+    assert.ok(fs.readFileSync(file).equals(bytes), `write ${cut} cut short: the file is as it was`);
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), [], `write ${cut} cut short: nothing is left beside it`);
+  }
+  assert.deepEqual([...open(file, { key }).rows()].length, 50);
+});
