@@ -6,32 +6,39 @@ numbers: their releases are under "Python package" and "Java library" headings.
 
 ## Unreleased
 
-### Fixed
-- **Python, C and Java on Windows: a file that takes the place of another keeps its access list** (the Rust core;
-  TASKS H-108, H-115). On Windows the core gave a new file the read-only flag of the old one and nothing more, so a
-  file with an access list of its own took the list of its folder at each `update`, `compact`, key change or write
-  over it. The standard library has no call for an access list, so the core now does what the JavaScript library
-  does there: it asks the system's `icacls` whether the file's list is the one a new file gets in that folder,
-  when the file beside is made and again when the new version is whole (a list given to the file meanwhile is
-  kept). Nearly always it is, and the file is replaced in one step, as before. A file with a list of its own keeps
-  it: its file beside is closed to all but its owner, and the new version is written into the file, through the
-  open file that was held from the start and never one opened by its name later. Where that open file cannot be
-  written (a read-only file, or one that another program lets no one write), the call is refused and the file is as
-  it was. Where `icacls` cannot be run, the new version is written into the file too.
-  - **While a new version is made** the file beside is opened with nothing shared, and the file itself is held
-    open: it is not moved or removed meanwhile, and a program that opens it and lets no other program write it
-    (`File.OpenRead` of .NET does) is refused until the call ends. The readers of the JAZMIN libraries share the
-    file, and are not refused.
-  - **Not kept yet:** the file's owner where the file is replaced in one step, as in JavaScript (the access list
-    says who may read and write, and that is kept).
-  - **What it costs, measured** (Windows 11, a file of 1,000 rows, the median of 7 runs of 25 calls, three rounds
-    of each): `update` took 5.9 to 6.5 ms a call before and 40.0 to 40.8 ms after; a write over the file 1.8 to
-    1.9 ms and 35.6 to 36.6 ms. That is the two runs of `icacls`, about 17 ms each; a file with a list of its own
-    costs the same. Peak memory of the timing program: 7.3 MB before and 7.7 MB after (working set, three runs of
-    each). Linux and macOS are as they were. TASKS H-115 has the way to take the cost away (the system's own
-    calls, which the core does not allow itself today).
-  - **Tests:** eleven in the core, run on Windows in CI. Before the change five of the first eight failed there;
-    nine deliberate mistakes in the new code were each caught by at least one.
+## 1.8.11 - 2026-12-25 (file format 1.0)
+A security fix in both libraries for a file that a new version takes the place of: it keeps its owner, its group and
+its access list. Fixes for CSV, XML and JSON in and out, where text that was read as something else is now refused;
+and a write, an export or a key rotation that fails leaves the file that was there. No change to the file format.
+`npm install @smithsoft-studios/jazmin@1.8.11`, `dotnet add package Jazmin --version 1.8.11`.
+
+- **Upgrade every program that puts a new version of a file in its place** (`update`, `compact`, the calls that change
+  keys, a write or an export over a file) **as another user than the file's owner, or in a folder that other users can
+  write in.** Up to 1.8.10 `update`, `compact` and the calls that change keys gave the new file the old one's
+  permissions and nothing more, so the file could lose its owner, its group or its access list; a write or an export
+  over a file now takes the file's place too, and keeps them. After the upgrade, look at the owner, group and access
+  list of the files that were changed that way, and set them again where they changed. The entry "A file that takes
+  the place of another keeps its owner, its group and its access list" under "Security" says more.
+- **Compatibility:** the same file format, and every file reads as before. What behaves differently:
+  - JavaScript starts a program of the system at each replace of a file: `icacls` on Windows (20 to 25 ms a call, and
+    twice that for a file with an access list of its own), `getfacl` or `ls` on Linux. `append` starts none.
+  - A file that cannot be given what protects it (its owner, its access list) is written into, and not replaced in one
+    step. A file changed by root, or by a member of its group, stays its owner's.
+  - .NET on Linux: a file that this user may not write to, and whose owner cannot be given, is no longer replaced.
+  - A write or an export over a file needs room on the disk for both files. On Windows it is refused while another
+    program holds the file open without letting it be renamed.
+  - CSV, XML and JSON files that are not UTF-8 are refused; .NET refuses UTF-16 and UTF-32 too.
+  - CSV and XML values that are not of their column's type are refused, and so are two XML elements for one column in
+    a row, XML that is not well-formed (in JavaScript), and XML names with a prefix or with a letter outside ASCII.
+  - A `select` that names a column twice, a CSV delimiter or line end with no meaning, a negative `limit` or `offset`,
+    and an XML root or row name that is not an XML name are refused.
+  - .NET code that catches `XmlException` from `FromXml` or `ArgumentException` from `ToXml` must catch
+    `JazminValidationException`. .NET no longer updates a file with a column group whose name ends with a line feed
+    (it still reads it).
+  - XML with a carriage return in a value that the JavaScript library wrote up to 1.8.10 is read with a line feed
+    there.
+
+### Security
 - **.NET on macOS: a file that takes the place of another keeps its owner and group** (TASKS H-114, point 1). The
   .NET library gave the new file the old one's permissions there and nothing more, since .NET has no call that
   tells or gives an owner. The file then had the group of its folder, and as root its owner changed. The library
@@ -277,11 +284,10 @@ numbers: their releases are under "Python package" and "Java library" headings.
       read nor write to is no longer replaced: the system's error says so. What is at the path and is no file
       (a pipe, a device) is not opened there, and the file that takes its place is its writer's alone (it had
       the permissions of what was there).
-    - **Not yet on Windows in Python, C and Java:** the file takes the access list of its folder there, as
-      before; its read-only flag is given through the open file. The core allows itself no `unsafe` code and
-      no dependency for the system's calls, so the choice is the owner's (TASKS H-108).
-  - **Not yet in Python, C and Java:** they keep the permissions, and not the owner, group or access list
-    (TASKS H-108).
+    - **On Windows** Python, C and Java keep the access list too: see "Python, C and Java on Windows: a file
+      that takes the place of another keeps its access list" under Python package 0.7.0.
+
+### Fixes
 - **A damaged file with no key: a section marked as encrypted is a format error, in JavaScript, the browser library
   and .NET** (spec 11, issue #344, TASKS H-113). All the sections of a file with no key are stored as they are. When
   damage set the "encrypted" mark of one (one bit of its envelope, which the CRC-32 does not cover), reading rows
@@ -332,26 +338,6 @@ numbers: their releases are under "Python package" and "Java library" headings.
   153 sections) 28.1 → 30.1 ms (26.4 to 38.2 and 26.0 to 50.0); a sorted index of 2,000,000 keys with runs
   on disk 1,977.6 → 1,993.6 ms (1,939.8 to 1,991.1 and 1,938.3 to 2,036.2); the most memory held 283 → 286 MB (261
   to 290 and 260 to 291): no difference that the spread shows.
-- **Python: `update(tables=...)` takes the file's first table wherever it is named** (issue #555, TASKS H-112).
-  `tables` is a dict of each table's changes by its name. The package took the file's first table there only when it
-  was named first. Named after another table, a correct change was refused as
-  `tables: give table 'a''s changes either in tables or with the other arguments, not both`, with no other argument
-  given, and the file was left as it was. The check asked whether any change had been read yet, and the tables of
-  `tables` are read into the same list. It now asks whether the other arguments (`insert`, `delete`, `set` and
-  the rest) gave changes. So the order of the names makes no difference, and the first table's changes given both
-  ways are refused wherever the table is named.
-  - **Who has it:** the Python package from 0.3.0, where `update` came, to 0.6.0 (the line is in each tag; run on
-    `main`, and on 0.6.0 by the issue). **Until the next release, name the file's first table first in `tables`.**
-  - **The other libraries:** JavaScript takes both orders (run with this change). The issue found the same for
-    Java 0.1.0. .NET and C were not run.
-  - **Tests:** 6 new in `python/tests/test_update.py` (two tables in both orders; three tables with an insert, a
-    delete and a `set` in all 6 orders, to the same counts and rows; two of three tables in 6 orders; with a table
-    renamed, taken away and added; a file of the fixtures; the refusal that is meant, for 24 pairs of `tables` and
-    another argument). On `main` 4 of the 6 fail. Deliberate mistakes: 5 made, 5 caught. The whole Python suite:
-    265 tests pass, 5 skipped.
-  - **What it costs,** in Docker (Linux, Python 3.13), `main` and the change by turns in 5 processes each: an
-    update of a file of three tables, 200 calls a process, takes 5.26 ms (5.10 to 5.57) → 5.21 ms (5.11 to 5.23),
-    and the most memory is 16.9 to 17.5 MB → 17.3 to 17.5 MB. No difference that the runs show.
 - **XML out: a root or row name that is not an XML name is refused, by the JavaScript and the browser library**
   (spec 10.3, TASKS H-110). `toXML` and `exportFile(…, 'xml', …)`, and `toXML` and `exportBlob` of the browser
   library, take the name of the root element and of each row's (`root`, `row`). They wrote the two as given, with
@@ -923,6 +909,8 @@ numbers: their releases are under "Python package" and "Java library" headings.
     78 MB and 75 MB; worked out: 635 ms (629 to 643) and 622 ms (618 to 672), 80 MB and 79 MB. The Rust core, the rows
     read with the columns given (three processes of nine runs, the medians): 170 to 174 ms before and 174 to 177 ms
     after; read and written as a file, 496 to 498 ms and 503 to 505 ms; 43 MB at most both times.
+
+### Changes
 - **Seven checks in CI could not fail, and now can** (TASKS H-83). Each was a line of a step that began with `!`,
   to say that a thing must be refused or must not be there. GitHub runs a step with `bash -e`, which does not stop
   for a command whose result is turned round, so the lines checked nothing. Four were of the C examples (a shared
@@ -932,109 +920,12 @@ numbers: their releases are under "Python package" and "Java library" headings.
   sources jar). None hid a fault: the four examples refuse, and the Java 0.1.0 jar on Maven Central was looked at
   and has none of the three. The lines are written so that they fail, and a new CI job refuses a line that starts
   with `!`. No change to the libraries.
-- **Python, C and Java: a CSV header that names a column twice is refused** (TASKS H-77; JavaScript and .NET have
-  this in 1.8.10, below). When the caller gives the columns (`columns=` in Python, `jazmin_writer_csv` in C,
-  `writer.csv` in Java), a header such as `id,name,id` was taken, and both fields went to the one column: in the
-  Rust core the later one won when it had a value, and the other was dropped without a word. Now it is refused:
-  `CSV column 'id' is in the header more than once`. **Compatibility:** a CSV file with such a header that was
-  imported before is refused now; before, one value of every row was left out.
-- **The Rust core, Python, C and Java: CSV bytes that are not UTF-8 are refused when the columns are worked out**
-  (TASKS H-77). Only the header was looked at then, so such text gave a column of strings and was refused later,
-  when its rows were read (`CSV is not UTF-8 text`); no file was ever written from it. Measured through C
-  (`jazmin_csv_columns` of a file, three processes of five runs): 500,000 rows as 29.0 MB take 40 to 45 ms where
-  they took 34 to 39 ms, and 42.2 MB with letters that are not ASCII in every text field 53 to 56 ms where they
-  took 37 to 41 ms; the most memory of the process was 3.2 MB (3.4 MB before). The import of either file as a whole
-  (Python's `import_csv_file`, six processes of five runs on the same machine, which was not quiet) took 512 to
-  1447 ms.
-
-### New
-- **New keys for a file, through C and Java** (TASKS H-75, point 4 of the
-  [design note](docs/design/access-info-in-the-core.md); issue #337). What `rotateKey` and `rotateOwnerKey` do in
-  JavaScript, and `rotate_key` and `rotate_owner_key` in Python, for when a key may be known to someone who should
-  not have it. **C:** `jazmin_rotate_key` writes a file again under another key or a password (`{"kdfIterations"}`
-  for a password), and gives `{"bytes": ...}`. `jazmin_rotate_owner_key` gives a shared file a new owner key (the
-  caller's, or one it makes), every grant a new access key, and every online grant a new unlock token. No secret is
-  in its answer, as nowhere in this interface: the caller gives an empty set of secrets (`jazmin_secrets_new`), the
-  new keys and tokens are put in it under names, and the answer has the names, with the id of the key each grant
-  had (`previous`), the new key's id, and the grant's label, kind and expiry. `jazmin_secrets_get`, also new, reads
-  a secret of a set by its name. A set that is not empty is refused before the file is touched. **Java:**
-  `Jazmin.rotateKey(path, new RotateOptions().key(old).newKey(new))` (or `password`, `newPassword`,
-  `kdfIterations`), which gives the new size, and `Jazmin.rotateOwnerKey(path, ownerKey[, newOwnerKey])`, which
-  gives an `OwnerKeyRotation`: the new owner key and a `RotatedAccessKey` for each grant (`previous()`,
-  `keyId()`, `key()`, `label()`, `online()`, `expires()`, `unlockToken()`). Printed, both have ids and labels
-  and no key or token. In both languages the old keys open nothing of the new version, a grant keeps its rows,
-  columns, file groups, label, expiry and limit, a grant whose time has passed is left out, and what is refused
-  leaves the file the same byte for byte. The C interface version stays 1: functions are added and none changes.
-  Checked through the built C library on copies of the suite's test files: 26 files written under another key and a
-  password, and 25 shared files under a new owner key, with 73 grants followed from old key to new. Measured on
-  Linux in Docker, three processes of five runs, a file of 1,000,000 rows of four columns: another key for a file
-  of 7.1 MB takes 505 to 536 ms through C, 544 to 596 ms through Java and 552 to 623 ms through Python; a new
-  owner key for a shared file of 6.5 MB with 50 grants takes 516 to 550 ms through C, 554 to 659 ms through Java
-  and 524 to 673 ms through Python. The C process grows by 6.1 MB for another key and by 7.4 to 7.5 MB for a new
-  owner key. The Rust core is not changed, and no file is.
-- **A masked column as one column in Arrow output: C, Java and Python** (TASKS H-73 points 3 and 5, and H-75,
-  point 6 of the [design note](docs/design/access-info-in-the-core.md)). Viewers, CSV and Python's `find` give a
-  masked column as one column (spec 7.6.8). Rows as Arrow came only as the file stores them: for each masked
-  column, the columns that hold what it shows and what is not masked, and the column itself once its lock is open.
-  Now a caller can ask for the one column. **C:** `"masked": "merge"` in the query of `jazmin_query`, with
-  `"reveal"` (true, false or a list of column names). **Java:** `new Query().maskedAsOne()`, with
-  `revealMasked(false)` or `revealMasked("card")`. **Python:** `masked="merge"` and `reveal_masked=` for
-  `to_arrow`, `to_arrow_ipc`, `to_pandas` and `to_columns`, as `find` and `rows` have them. A row gives its
-  value when it is not masked there or when the column's lock is open, and else what its mask shows. A column that
-  may hold what a mask shows is text; one that is revealed has its own type. `select` names the view's columns
-  and a filter the columns as stored. **Nothing changes for a caller of today:** without the option the stream is
-  the one it was, and the same bytes (checked against the build before, on three files). In
-  `jazmin_export_csv` and Java's `exportCsv` the options say how masked columns are written, as before, and a
-  query that says it is refused. C and Java now pass the conformance suite's level `merged` (24 cases), so every
-  implementation passes every level. Measured through C on 500,000 rows of six columns, two of them masked, three
-  processes of five runs: as stored 148 to 158 ms with the lock shut and 182 to 201 ms with it open (149 to 173 ms
-  and 182 to 198 ms before this change); as one column 171 to 185 ms shut, 171 to 182 ms open, and 216 to 234 ms
-  open with nothing revealed. The process grows by 6.7 to 7.7 MB in each (7.0 to 8.0 MB before). In the Rust
-  core: `Table::arrow_cursor_merged` and `Table::arrow_merged`. No change to any file.
-- **CSV through C and Java** (TASKS H-75, point 7 of the [design note](docs/design/access-info-in-the-core.md); issue
-  #337). Neither needs an Arrow library for it. **C:** `jazmin_export_csv` gives the rows a query selects as CSV
-  text, read a piece at a time as an Arrow stream is; `jazmin_csv_columns` gives the columns that CSV text makes,
-  from memory or from a file on disk; `jazmin_writer_csv` gives a table rows from CSV text, in pieces cut anywhere,
-  in a new file, an append and an update (`"upsert"` too). **Java:** `reader.exportCsv`, `Jazmin.csvColumns`,
-  `writer.csv`, `writer.upsertCsv` and `CsvOptions`; and `writer.upsert(InputStream)`, which was missing (TASKS
-  H-76). The text and the rules are those of the other libraries (spec 10.2): both run the shared CSV vectors, each
-  text whole and again a few bytes at a time. The header names the table's columns, in any order. CSV has no mark
-  for its end, so the caller says it, and a file is not finished while a text is open; text with no header is
-  refused. The C interface version stays 1: functions are added and none changes. **In the Rust core,** CSV text
-  can be given a piece at a time (`CsvRows::pieces`) and a table's CSV asked for a piece at a time
-  (`Table::csv_cursor`, `Table::next_csv`). `write_csv` writes the text it wrote before, and Python's
-  `import_csv_file` and `to_csv` take the time and the memory they took (measured before and after: 477 to 561 ms
-  and 249 to 357 ms before, 484 to 578 ms and 233 to 335 ms after, within 0.2 MB). 500,000 rows as 29.0 MB of CSV
-  are made into a file in 469 to 520 ms through C and 497 to 524 ms through Java, and written as CSV again in 206
-  to 220 ms and 219 to 243 ms; the C process grows by 6.8 MB. New examples:
-  [csv.c](rust/jazmin-c/examples/csv.c), and a CSV step in [Write.java](java/examples/Write.java). The spec (10.2)
-  now also says how CSV is read when the columns are given, that text of no bytes has no header, and that text
-  given in pieces reads the same. No change to any file.
-- **Who a shared file is shared with, from the Rust core, Python, C and Java** (TASKS H-75,
-  [design note](docs/design/access-info-in-the-core.md)). The JavaScript and .NET libraries have given a shared
-  file's owner the list of its grants for a long time (`reader.access.grants`, `reader.Access.Grants`); the others
-  gave nothing, so a program there could not check a grant or a revocation it had just made. Now: the core's
-  `Table::access()`, Python's `reader.access`, C's `jazmin_describe(reader, "access", ...)` and Java's
-  `reader.access()`. With the owner key: each grant by its key's id (never its key), with its rows, column groups,
-  label, kind, expiry, file groups and limit, and the columns of each column group. With an access key: its own id,
-  whether it is an online key, its expiry and its limit. A file that is not shared gives nothing. The conformance
-  suite's level `shared` has 19 new cases, which all six implementations pass. For the owner, the first ask takes
-  about 1.5 ms for 1,000 grants and 16 to 20 ms for 10,000 (JavaScript: 3 to 9 ms and 20 to 53 ms). No change to
-  any file.
 - **Shared vectors for CSV** ([spec/conformance/csv.json](spec/conformance/csv.json)): 31 CSV texts with the
   columns and rows they give, or their refusal, and 7 exports of the fixtures. The JavaScript and .NET libraries,
   the Rust core and the Python package each run them. The spec (10.2) now says in full what they pin: line ends,
   the byte order mark, a quote inside an unquoted field, a header name left out, records shorter and longer than
   the header, how types are worked out, and when a field is quoted. Two differences in the .NET library showed and
   are recorded, not changed (TASKS H-69, H-70).
-- **Change files can be made and applied from C** (TASKS L-1, issue #337; design step 2, last part):
-  `jazmin_write_changes` makes a change file of the rows that the holder of a key wants updated, added and deleted,
-  and `jazmin_apply_changes` applies one for the file's owner, with `overwrite`, `dryRun`, `keyId` and
-  `receivedAt`. It gives the sender, the rows updated, added and deleted, the changes held (with the values seen,
-  wanted and there now) and those refused. The whole `sequences` level of the conformance suite (53 cases) now runs
-  through the C interface. A change file of 12,000 changes to a file of 1,000,000 rows is made in 94 to 101 ms and
-  applied in 237 to 244 ms. A new example, [changes.c](rust/jazmin-c/examples/changes.c). With this the C interface
-  does everything the design note for writing planned.
 - **The conformance suite checks a file after a series of changes** (TASKS H-66): a new level, `sequences`, of 22
   cases. Each writes a shared file, changes it step by step as its owner (updates, appends, grants given, changed
   and revoked, the document's settings changed), and then says what each key reads and may send back. The
@@ -1061,43 +952,142 @@ numbers: their releases are under "Python package" and "Java library" headings.
   a grant is made again when masks change (9 in JavaScript, 8 in .NET, 7 in the core), the new cases catch 22, and
   no other case of the suite catches any of those. An earlier case catches one, and the core's own tests the last,
   which needs a file of an earlier release. No change to the libraries or the format.
-- **New JAZMIN files can be written from C** (TASKS L-1, issue #337; design:
-  [c-header-writing.md](docs/design/c-header-writing.md), step 1, first part). Eight new functions in
-  [jazmin.h](rust/jazmin-c/include/jazmin.h): `jazmin_create`, `jazmin_writer_rows`, `jazmin_writer_finish`,
-  `jazmin_writer_free`, `jazmin_arrow_columns`, `jazmin_generate`, and `jazmin_secrets_new`, `_set` and `_free`. Rows
-  go in as an Arrow stream in pieces of any size. The file is written beside its path and put there only when it is
-  whole and flushed, so a file that was there is never lost to a failed write. It writes files with no key, a key or
-  a password, of one table or several, with indexes, a sort order, metadata and links. Files shared with access keys,
-  1,000,000 rows of three columns are written in 321 to 333 ms with 3.3 MB of memory. Not published: you build it from
-  this repository ([how](rust/jazmin-c/README.md)).
-- **Files can be updated from C** (TASKS L-1, issue #337; design step 2, second part): `jazmin_update` starts an
-  update, which writes the file again with changes. Its options delete rows and set values in each table, give a
-  table a new order, indexes, new fields and masks, add, remove and rename tables, change the links, the metadata,
-  the document's settings and the saved shapes, and in a shared file grant and revoke keys and change or remove
-  locks. The writer functions give it rows (for any table, and for the tables it adds) and stored files. The file's
-  lock is held from the start, and the file is as it was until `jazmin_writer_finish`. A file of 1,000,000 rows is
-  updated in 403 to 413 ms. A new example, [update.c](rust/jazmin-c/examples/update.c). The core has
-  `jazmin::datetime_from_text`, the filters' reading of a date and time, for bindings. A message that refuses an
-  option names it as C gives it (`removeTables`, not the core's `remove_tables`), and `jazmin_describe` gives
-  `writtenAt` (the last append, or when the file was written) as the other libraries do, in place of `modified`,
-  which was 1970 for a file never appended to.
-- **Files can be appended to from C** (TASKS L-1, issue #337; design step 2, first part): `jazmin_append` starts an
-  append, and the writer functions give it rows (`"insert"` or `"upsert"` by key columns) and stored files. Its
-  options delete rows by a filter, add to the metadata, take stored files out, give object columns new fields, and
-  in a shared file grant keys access. The file's lock is held from the start; nothing changes in the file until
-  `jazmin_writer_finish`. 100,000 rows are appended to a file of 1,000,000 in 89 to 107 ms. A new example,
-  [append.c](rust/jazmin-c/examples/append.c).
-- **Shared files can be written from C** (TASKS L-1, issue #337; the second part of the step above): `access` (a
-  partition column, column groups, and grants with their partitions, column groups, file groups, expiry, unlock token
-  and edit limit), masked columns and their `locks`, stored files (`jazmin_writer_file`, from memory or from a file on
-  disk, read a block at a time), the document's `package` settings, saved `shapes` and `regroup`. No key, password or
-  token goes in the options: each is given under a name in a `jazmin_secrets`, and the options hold the name. A new
-  example, [share.c](rust/jazmin-c/examples/share.c).
-- **JAZMIN files can be read from C** (TASKS L-1, issue #337): a C header,
-  [rust/jazmin-c/include/jazmin.h](rust/jazmin-c/include/jazmin.h), on the Rust core, for languages that can call a C
-  library. Rows come as an Arrow stream, a piece at a time; queries, options and descriptions are JSON text. It reads
-  everything the other libraries read; writing comes later. It is not published: you build it from this repository
-  ([how](rust/jazmin-c/README.md)). 200,000 rows of nine columns read in 121 to 130 ms with at most 7.7 MB of memory.
+
+## Python package 0.7.0 - 2026-12-25 (file format 1.0)
+
+`pip install --upgrade jazmin`. **A security fix for a file that a new version takes the place of, CSV checked by one
+rule in every library, and masked columns as one column in Arrow output.** A file that takes the place of another now
+keeps its owner, its group and its access list, on Linux, macOS and Windows. The package also tells a shared file's
+owner who it is shared with (`reader.access`), and warns for a grant that leaves out its rows or its columns. Section
+27 of the [user guide](docs/USER-GUIDE.md#27-python-guide) shows each call. The file format is 1.0, as before.
+
+- **Upgrade every program that puts a new version of a file in its place** (`update`, `compact`, `rotate_key` and
+  `rotate_owner_key`, a write or an export over a file) **as another user than the file's owner, or in a folder that
+  other users can write in.** Up to 0.6.0 a file replaced so kept its permissions and nothing more: on Linux and macOS
+  it lost its owner and group, on Linux an extended access list, and on Windows an access list of its own. After the
+  upgrade, look at the owner, group and access list of the files that were changed that way, and set them again where
+  they changed. See the entry under "Security" below, and "A file that takes the place of another keeps its owner, its
+  group and its access list" under "Security" of 1.8.11.
+- **Compatibility:** the same file format, and every file an earlier version wrote reads as before. What behaves
+  differently:
+  - On Windows each `update`, `compact`, key change or write over a file runs `icacls` twice: a small `update` took
+    5.9 to 6.5 ms before and 40.0 to 40.8 ms now. While it runs, a program that opens the file and lets no other
+    program write it is refused. A file with an access list of its own that cannot be written (read-only, or held by
+    another program) is refused, and is as it was.
+  - On Linux each replace starts `getfacl` or `ls` (0.5 to 0.7 ms). On Linux and macOS a file whose owner or extended
+    list cannot be given is written into, and not replaced in one step, and a file changed by root, or by a member of
+    its group, stays its owner's.
+  - A write over a file needs room on the disk for both files.
+  - A CSV header that names a column twice is refused when the columns are given. CSV that is not UTF-8 is refused,
+    and already when its columns are worked out (it was refused later then, when its rows were read).
+  - In CSV, `+5` in an `int` column, Base64 with padding that is not its own and a time with a fraction and no seconds
+    are refused, and the JSON text `null` in a `json` column is a null.
+  - A `select` that names a column twice and a CSV delimiter with no meaning are refused. A negative count is a
+    `JazminValidationError` (it was an `OverflowError`).
+  - A grant that leaves out its rows or its columns gives a `FutureWarning` (it works as before).
+- **Also in this version** of the Python package, under 1.8.11 above: "A file that takes the place of another keeps
+  its owner, its group and its access list"; "Replacing a file: what a second reading of the fix below found, before
+  any release had it"; "A CSV delimiter or line end with no meaning, and a negative limit or offset, are refused, in
+  every library"; "An export to a file that fails part way leaves the file that was there, and no part of the export";
+  "A new file written over one that is there: a write that fails leaves the file that was there"; "CSV in and XML in:
+  a file whose bytes are not UTF-8 is refused"; "A `select` that names a column twice is refused, by every library";
+  "XML out: a carriage return in a value comes back"; "CSV: a value that is not of its column's type is refused, by
+  one rule in every library".
+
+### Security
+- **Python, C and Java on Windows: a file that takes the place of another keeps its access list** (the Rust core;
+  TASKS H-108, H-115). On Windows the core gave a new file the read-only flag of the old one and nothing more, so a
+  file with an access list of its own took the list of its folder at each `update`, `compact`, key change or write
+  over it. The standard library has no call for an access list, so the core now does what the JavaScript library
+  does there: it asks the system's `icacls` whether the file's list is the one a new file gets in that folder,
+  when the file beside is made and again when the new version is whole (a list given to the file meanwhile is
+  kept). Nearly always it is, and the file is replaced in one step, as before. A file with a list of its own keeps
+  it: its file beside is closed to all but its owner, and the new version is written into the file, through the
+  open file that was held from the start and never one opened by its name later. Where that open file cannot be
+  written (a read-only file, or one that another program lets no one write), the call is refused and the file is as
+  it was. Where `icacls` cannot be run, the new version is written into the file too.
+  - **While a new version is made** the file beside is opened with nothing shared, and the file itself is held
+    open: it is not moved or removed meanwhile, and a program that opens it and lets no other program write it
+    (`File.OpenRead` of .NET does) is refused until the call ends. The readers of the JAZMIN libraries share the
+    file, and are not refused.
+  - **Not kept yet:** the file's owner where the file is replaced in one step, as in JavaScript (the access list
+    says who may read and write, and that is kept).
+  - **What it costs, measured** (Windows 11, a file of 1,000 rows, the median of 7 runs of 25 calls, three rounds
+    of each): `update` took 5.9 to 6.5 ms a call before and 40.0 to 40.8 ms after; a write over the file 1.8 to
+    1.9 ms and 35.6 to 36.6 ms. That is the two runs of `icacls`, about 17 ms each; a file with a list of its own
+    costs the same. Peak memory of the timing program: 7.3 MB before and 7.7 MB after (working set, three runs of
+    each). Linux and macOS are as they were. TASKS H-115 has the way to take the cost away (the system's own
+    calls, which the core does not allow itself today).
+  - **Tests:** eleven in the core, run on Windows in CI. Before the change five of the first eight failed there;
+    nine deliberate mistakes in the new code were each caught by at least one.
+
+### New
+- **A masked column as one column in Arrow output: C, Java and Python** (TASKS H-73 points 3 and 5, and H-75,
+  point 6 of the [design note](docs/design/access-info-in-the-core.md)). Viewers, CSV and Python's `find` give a
+  masked column as one column (spec 7.6.8). Rows as Arrow came only as the file stores them: for each masked
+  column, the columns that hold what it shows and what is not masked, and the column itself once its lock is open.
+  Now a caller can ask for the one column. **C:** `"masked": "merge"` in the query of `jazmin_query`, with
+  `"reveal"` (true, false or a list of column names). **Java:** `new Query().maskedAsOne()`, with
+  `revealMasked(false)` or `revealMasked("card")`. **Python:** `masked="merge"` and `reveal_masked=` for
+  `to_arrow`, `to_arrow_ipc`, `to_pandas` and `to_columns`, as `find` and `rows` have them. A row gives its
+  value when it is not masked there or when the column's lock is open, and else what its mask shows. A column that
+  may hold what a mask shows is text; one that is revealed has its own type. `select` names the view's columns
+  and a filter the columns as stored. **Nothing changes for a caller of today:** without the option the stream is
+  the one it was, and the same bytes (checked against the build before, on three files). In
+  `jazmin_export_csv` and Java's `exportCsv` the options say how masked columns are written, as before, and a
+  query that says it is refused. C and Java now pass the conformance suite's level `merged` (24 cases), so every
+  implementation passes every level. Measured through C on 500,000 rows of six columns, two of them masked, three
+  processes of five runs: as stored 148 to 158 ms with the lock shut and 182 to 201 ms with it open (149 to 173 ms
+  and 182 to 198 ms before this change); as one column 171 to 185 ms shut, 171 to 182 ms open, and 216 to 234 ms
+  open with nothing revealed. The process grows by 6.7 to 7.7 MB in each (7.0 to 8.0 MB before). In the Rust
+  core: `Table::arrow_cursor_merged` and `Table::arrow_merged`. No change to any file.
+- **Who a shared file is shared with, from the Rust core, Python, C and Java** (TASKS H-75,
+  [design note](docs/design/access-info-in-the-core.md)). The JavaScript and .NET libraries have given a shared
+  file's owner the list of its grants for a long time (`reader.access.grants`, `reader.Access.Grants`); the others
+  gave nothing, so a program there could not check a grant or a revocation it had just made. Now: the core's
+  `Table::access()`, Python's `reader.access`, C's `jazmin_describe(reader, "access", ...)` and Java's
+  `reader.access()`. With the owner key: each grant by its key's id (never its key), with its rows, column groups,
+  label, kind, expiry, file groups and limit, and the columns of each column group. With an access key: its own id,
+  whether it is an online key, its expiry and its limit. A file that is not shared gives nothing. The conformance
+  suite's level `shared` has 19 new cases, which all six implementations pass. For the owner, the first ask takes
+  about 1.5 ms for 1,000 grants and 16 to 20 ms for 10,000 (JavaScript: 3 to 9 ms and 20 to 53 ms). No change to
+  any file.
+
+### Fixes
+- **Python: `update(tables=...)` takes the file's first table wherever it is named** (issue #555, TASKS H-112).
+  `tables` is a dict of each table's changes by its name. The package took the file's first table there only when it
+  was named first. Named after another table, a correct change was refused as
+  `tables: give table 'a''s changes either in tables or with the other arguments, not both`, with no other argument
+  given, and the file was left as it was. The check asked whether any change had been read yet, and the tables of
+  `tables` are read into the same list. It now asks whether the other arguments (`insert`, `delete`, `set` and
+  the rest) gave changes. So the order of the names makes no difference, and the first table's changes given both
+  ways are refused wherever the table is named.
+  - **Who has it:** the Python package from 0.3.0, where `update` came, to 0.6.0 (the line is in each tag; run on
+    `main`, and on 0.6.0 by the issue). **Until 0.7.0, name the file's first table first in `tables`.**
+  - **The other libraries:** JavaScript takes both orders (run with this change). The issue found the same for
+    Java 0.1.0. .NET and C were not run.
+  - **Tests:** 6 new in `python/tests/test_update.py` (two tables in both orders; three tables with an insert, a
+    delete and a `set` in all 6 orders, to the same counts and rows; two of three tables in 6 orders; with a table
+    renamed, taken away and added; a file of the fixtures; the refusal that is meant, for 24 pairs of `tables` and
+    another argument). On `main` 4 of the 6 fail. Deliberate mistakes: 5 made, 5 caught. The whole Python suite:
+    265 tests pass, 5 skipped.
+  - **What it costs,** in Docker (Linux, Python 3.13), `main` and the change by turns in 5 processes each: an
+    update of a file of three tables, 200 calls a process, takes 5.26 ms (5.10 to 5.57) → 5.21 ms (5.11 to 5.23),
+    and the most memory is 16.9 to 17.5 MB → 17.3 to 17.5 MB. No difference that the runs show.
+- **Python, C and Java: a CSV header that names a column twice is refused** (TASKS H-77; JavaScript and .NET have
+  this in 1.8.10, below). When the caller gives the columns (`columns=` in Python, `jazmin_writer_csv` in C,
+  `writer.csv` in Java), a header such as `id,name,id` was taken, and both fields went to the one column: in the
+  Rust core the later one won when it had a value, and the other was dropped without a word. Now it is refused:
+  `CSV column 'id' is in the header more than once`. **Compatibility:** a CSV file with such a header that was
+  imported before is refused now; before, one value of every row was left out.
+- **The Rust core, Python, C and Java: CSV bytes that are not UTF-8 are refused when the columns are worked out**
+  (TASKS H-77). Only the header was looked at then, so such text gave a column of strings and was refused later,
+  when its rows were read (`CSV is not UTF-8 text`); no file was ever written from it. Measured through C
+  (`jazmin_csv_columns` of a file, three processes of five runs): 500,000 rows as 29.0 MB take 40 to 45 ms where
+  they took 34 to 39 ms, and 42.2 MB with letters that are not ASCII in every text field 53 to 56 ms where they
+  took 37 to 41 ms; the most memory of the process was 3.2 MB (3.4 MB before). The import of either file as a whole
+  (Python's `import_csv_file`, six processes of five runs on the same machine, which was not quiet) took 512 to
+  1447 ms.
 
 ### Changes
 - **The Rust core reads compressed sections faster** (and so Python, C and Java; TASKS H-99). A section's length
@@ -1138,6 +1128,135 @@ numbers: their releases are under "Python package" and "Java library" headings.
   given no rows or no columns (that look takes 0.16 to 0.32 ms on a file of 200,000 rows with 50 grants, three
   sets of 15 runs; the grant itself takes 96 to 113 ms, three processes of nine runs). The Python quickstart runs
   with the warning made an error. The C interface and the Rust core take such a grant as before.
+
+## Java library 0.2.0 - 2026-12-25 (file format 1.0)
+
+`za.co.smithsoft:jazmin:0.2.0` on Maven Central. **CSV in and out, new keys for a file, and a masked column as one
+column, from Java and C; and a security fix for a file that a new version takes the place of.** `reader.exportCsv`,
+`Jazmin.csvColumns` and `writer.csv` read and write CSV with no Arrow library; `Jazmin.rotateKey` and
+`Jazmin.rotateOwnerKey` give a file new keys; `new Query().maskedAsOne()` gives a masked column as one column. A file
+that takes the place of another now keeps its owner, its group and its access list. Most entries below are of the C
+interface ([rust/jazmin-c](rust/jazmin-c/README.md)), which the jar has inside and which is not published on its own:
+reading, writing, updating, appending, shared files and change files from C were already in the 0.1.0 jar, and are
+listed here because no release named them before. Section 29 of the [user
+guide](docs/USER-GUIDE.md) and [java/README.md](java/README.md) show each call. Until 1.0 a method may still change
+between versions.
+
+- **Upgrade every program that puts a new version of a file in its place** (`Jazmin.update`, a write over a file) **as
+  another user than the file's owner, or in a folder that other users can write in.** Up to 0.1.0 a file replaced so
+  kept its permissions and nothing more: on Linux and macOS it lost its owner and group, on Linux an extended access
+  list, and on Windows an access list of its own. After the upgrade, look at the owner, group and access list of the
+  files that were changed that way, and set them again where they changed. See "Python, C and Java on Windows: a file
+  that takes the place of another keeps its access list" under "Security" of Python package 0.7.0, and "A file that
+  takes the place of another keeps its owner, its group and its access list" under "Security" of 1.8.11.
+- **Compatibility:** the same file format, and every file reads as before. What behaves differently:
+  - On Windows each replace of a file runs `icacls` twice (about 17 ms each). While it runs, a program that opens the
+    file and lets no other program write it is refused. A file with an access list of its own that cannot be written
+    (read-only, or held by another program) is refused, and is as it was.
+  - On Linux each replace starts `getfacl` or `ls`. On Linux and macOS a file whose owner or extended list cannot be
+    given is written into, and not replaced in one step; a file changed by root, or by a member of its group, stays
+    its owner's; and a file that the user may neither read nor write to is no longer replaced.
+  - A `select` that names a column twice is refused.
+- **Also in this version** of the Java library, under 1.8.11 above: "A file that takes the place of another keeps its
+  owner, its group and its access list"; "Replacing a file: what a second reading of the fix below found, before any
+  release had it"; "A CSV delimiter or line end with no meaning, and a negative limit or offset, are refused, in every
+  library"; "CSV in and XML in: a file whose bytes are not UTF-8 is refused"; "A `select` that names a column twice is
+  refused, by every library"; "XML out: a carriage return in a value comes back"; "CSV: a value that is not of its
+  column's type is refused, by one rule in every library". Under Python package 0.7.0 above: "Python, C and Java on
+  Windows: a file that takes the place of another keeps its access list"; "A masked column as one column in Arrow
+  output: C, Java and Python"; "Python, C and Java: a CSV header that names a column twice is refused"; "The Rust
+  core, Python, C and Java: CSV bytes that are not UTF-8 are refused when the columns are worked out"; "The Rust core
+  reads compressed sections faster".
+
+### New
+- **New keys for a file, through C and Java** (TASKS H-75, point 4 of the
+  [design note](docs/design/access-info-in-the-core.md); issue #337). What `rotateKey` and `rotateOwnerKey` do in
+  JavaScript, and `rotate_key` and `rotate_owner_key` in Python, for when a key may be known to someone who should
+  not have it. **C:** `jazmin_rotate_key` writes a file again under another key or a password (`{"kdfIterations"}`
+  for a password), and gives `{"bytes": ...}`. `jazmin_rotate_owner_key` gives a shared file a new owner key (the
+  caller's, or one it makes), every grant a new access key, and every online grant a new unlock token. No secret is
+  in its answer, as nowhere in this interface: the caller gives an empty set of secrets (`jazmin_secrets_new`), the
+  new keys and tokens are put in it under names, and the answer has the names, with the id of the key each grant
+  had (`previous`), the new key's id, and the grant's label, kind and expiry. `jazmin_secrets_get`, also new, reads
+  a secret of a set by its name. A set that is not empty is refused before the file is touched. **Java:**
+  `Jazmin.rotateKey(path, new RotateOptions().key(old).newKey(new))` (or `password`, `newPassword`,
+  `kdfIterations`), which gives the new size, and `Jazmin.rotateOwnerKey(path, ownerKey[, newOwnerKey])`, which
+  gives an `OwnerKeyRotation`: the new owner key and a `RotatedAccessKey` for each grant (`previous()`,
+  `keyId()`, `key()`, `label()`, `online()`, `expires()`, `unlockToken()`). Printed, both have ids and labels
+  and no key or token. In both languages the old keys open nothing of the new version, a grant keeps its rows,
+  columns, file groups, label, expiry and limit, a grant whose time has passed is left out, and what is refused
+  leaves the file the same byte for byte. The C interface version stays 1: functions are added and none changes.
+  Checked through the built C library on copies of the suite's test files: 26 files written under another key and a
+  password, and 25 shared files under a new owner key, with 73 grants followed from old key to new. Measured on
+  Linux in Docker, three processes of five runs, a file of 1,000,000 rows of four columns: another key for a file
+  of 7.1 MB takes 505 to 536 ms through C, 544 to 596 ms through Java and 552 to 623 ms through Python; a new
+  owner key for a shared file of 6.5 MB with 50 grants takes 516 to 550 ms through C, 554 to 659 ms through Java
+  and 524 to 673 ms through Python. The C process grows by 6.1 MB for another key and by 7.4 to 7.5 MB for a new
+  owner key. The Rust core is not changed, and no file is.
+- **CSV through C and Java** (TASKS H-75, point 7 of the [design note](docs/design/access-info-in-the-core.md); issue
+  #337). Neither needs an Arrow library for it. **C:** `jazmin_export_csv` gives the rows a query selects as CSV
+  text, read a piece at a time as an Arrow stream is; `jazmin_csv_columns` gives the columns that CSV text makes,
+  from memory or from a file on disk; `jazmin_writer_csv` gives a table rows from CSV text, in pieces cut anywhere,
+  in a new file, an append and an update (`"upsert"` too). **Java:** `reader.exportCsv`, `Jazmin.csvColumns`,
+  `writer.csv`, `writer.upsertCsv` and `CsvOptions`; and `writer.upsert(InputStream)`, which was missing (TASKS
+  H-76). The text and the rules are those of the other libraries (spec 10.2): both run the shared CSV vectors, each
+  text whole and again a few bytes at a time. The header names the table's columns, in any order. CSV has no mark
+  for its end, so the caller says it, and a file is not finished while a text is open; text with no header is
+  refused. The C interface version stays 1: functions are added and none changes. **In the Rust core,** CSV text
+  can be given a piece at a time (`CsvRows::pieces`) and a table's CSV asked for a piece at a time
+  (`Table::csv_cursor`, `Table::next_csv`). `write_csv` writes the text it wrote before, and Python's
+  `import_csv_file` and `to_csv` take the time and the memory they took (measured before and after: 477 to 561 ms
+  and 249 to 357 ms before, 484 to 578 ms and 233 to 335 ms after, within 0.2 MB). 500,000 rows as 29.0 MB of CSV
+  are made into a file in 469 to 520 ms through C and 497 to 524 ms through Java, and written as CSV again in 206
+  to 220 ms and 219 to 243 ms; the C process grows by 6.8 MB. New examples:
+  [csv.c](rust/jazmin-c/examples/csv.c), and a CSV step in [Write.java](java/examples/Write.java). The spec (10.2)
+  now also says how CSV is read when the columns are given, that text of no bytes has no header, and that text
+  given in pieces reads the same. No change to any file.
+- **Change files can be made and applied from C** (TASKS L-1, issue #337; design step 2, last part):
+  `jazmin_write_changes` makes a change file of the rows that the holder of a key wants updated, added and deleted,
+  and `jazmin_apply_changes` applies one for the file's owner, with `overwrite`, `dryRun`, `keyId` and
+  `receivedAt`. It gives the sender, the rows updated, added and deleted, the changes held (with the values seen,
+  wanted and there now) and those refused. The whole `sequences` level of the conformance suite (53 cases) now runs
+  through the C interface. A change file of 12,000 changes to a file of 1,000,000 rows is made in 94 to 101 ms and
+  applied in 237 to 244 ms. A new example, [changes.c](rust/jazmin-c/examples/changes.c). With this the C interface
+  does everything the design note for writing planned.
+- **New JAZMIN files can be written from C** (TASKS L-1, issue #337; design:
+  [c-header-writing.md](docs/design/c-header-writing.md), step 1, first part). Eight new functions in
+  [jazmin.h](rust/jazmin-c/include/jazmin.h): `jazmin_create`, `jazmin_writer_rows`, `jazmin_writer_finish`,
+  `jazmin_writer_free`, `jazmin_arrow_columns`, `jazmin_generate`, and `jazmin_secrets_new`, `_set` and `_free`. Rows
+  go in as an Arrow stream in pieces of any size. The file is written beside its path and put there only when it is
+  whole and flushed, so a file that was there is never lost to a failed write. It writes files with no key, a key or
+  a password, of one table or several, with indexes, a sort order, metadata and links. Files shared with access keys,
+  1,000,000 rows of three columns are written in 321 to 333 ms with 3.3 MB of memory. Not published: you build it from
+  this repository ([how](rust/jazmin-c/README.md)).
+- **Files can be updated from C** (TASKS L-1, issue #337; design step 2, second part): `jazmin_update` starts an
+  update, which writes the file again with changes. Its options delete rows and set values in each table, give a
+  table a new order, indexes, new fields and masks, add, remove and rename tables, change the links, the metadata,
+  the document's settings and the saved shapes, and in a shared file grant and revoke keys and change or remove
+  locks. The writer functions give it rows (for any table, and for the tables it adds) and stored files. The file's
+  lock is held from the start, and the file is as it was until `jazmin_writer_finish`. A file of 1,000,000 rows is
+  updated in 403 to 413 ms. A new example, [update.c](rust/jazmin-c/examples/update.c). The core has
+  `jazmin::datetime_from_text`, the filters' reading of a date and time, for bindings. A message that refuses an
+  option names it as C gives it (`removeTables`, not the core's `remove_tables`), and `jazmin_describe` gives
+  `writtenAt` (the last append, or when the file was written) as the other libraries do, in place of `modified`,
+  which was 1970 for a file never appended to.
+- **Files can be appended to from C** (TASKS L-1, issue #337; design step 2, first part): `jazmin_append` starts an
+  append, and the writer functions give it rows (`"insert"` or `"upsert"` by key columns) and stored files. Its
+  options delete rows by a filter, add to the metadata, take stored files out, give object columns new fields, and
+  in a shared file grant keys access. The file's lock is held from the start; nothing changes in the file until
+  `jazmin_writer_finish`. 100,000 rows are appended to a file of 1,000,000 in 89 to 107 ms. A new example,
+  [append.c](rust/jazmin-c/examples/append.c).
+- **Shared files can be written from C** (TASKS L-1, issue #337; the second part of the step above): `access` (a
+  partition column, column groups, and grants with their partitions, column groups, file groups, expiry, unlock token
+  and edit limit), masked columns and their `locks`, stored files (`jazmin_writer_file`, from memory or from a file on
+  disk, read a block at a time), the document's `package` settings, saved `shapes` and `regroup`. No key, password or
+  token goes in the options: each is given under a name in a `jazmin_secrets`, and the options hold the name. A new
+  example, [share.c](rust/jazmin-c/examples/share.c).
+- **JAZMIN files can be read from C** (TASKS L-1, issue #337): a C header,
+  [rust/jazmin-c/include/jazmin.h](rust/jazmin-c/include/jazmin.h), on the Rust core, for languages that can call a C
+  library. Rows come as an Arrow stream, a piece at a time; queries, options and descriptions are JSON text. It reads
+  everything the other libraries read; writing comes later. It is not published: you build it from this repository
+  ([how](rust/jazmin-c/README.md)). 200,000 rows of nine columns read in 121 to 130 ms with at most 7.7 MB of memory.
 
 ## 1.8.10 - 2026-12-23 (file format 1.0)
 A security fix in the .NET library, for files shared with access keys whose keys have limits; two fixes for CSV; and a
@@ -1226,7 +1345,7 @@ warning for a grant that does not say its rows or its columns. No change to the 
 JAZMIN files from Java 22 and later, with no other library needed. The jar has the C library on the Rust core inside
 for Linux (x86-64 and arm64, glibc 2.28 or later), macOS (arm64 and x86-64) and Windows (x86-64), so Java reads and
 writes exactly what Python and C do. It passes the conformance suite's reading levels (733 cases), its `write`
-level and its `sequences` level. `reader.access()` (who a shared file is shared with; under "Unreleased" below for
+level and its `sequences` level. `reader.access()` (who a shared file is shared with; under "Python package 0.7.0" above for
 the other libraries) is in it. Section 29 of the [user guide](docs/USER-GUIDE.md) and
 [java/README.md](java/README.md) show each call. Until 1.0 a method may still change between versions.
 

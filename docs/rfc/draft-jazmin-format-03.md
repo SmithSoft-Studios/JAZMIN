@@ -3377,14 +3377,13 @@ indexes, embedded files) written by both reference implementations.
   Releases up to 1.8.10 of the JavaScript and .NET libraries gave the
   new file the permissions only, and by its name: the file became its
   writer's, and on Windows it took the access list of its directory.
-  Both keep them from the release after 1.8.10 (JavaScript: an extended
-  access list of Linux where the system has a tool that reads it, and
-  none of macOS yet; .NET: on macOS the permissions only). The Rust
-  core, and so the Python, C and Java libraries, keeps them from the
-  release after Python 0.6.0 and Java 0.1.0, as the JavaScript library
-  does: on Linux and macOS, and on Windows the access list (a file's
-  owner is not kept there yet where the file is replaced in one step).
-  No change to files.
+  Both keep them from 1.8.11 (JavaScript: an extended access list of
+  Linux where the system has a tool that reads it, and none of macOS
+  yet). The Rust core, and so the
+  Python, C and Java libraries, keeps them from Python 0.7.0 and Java
+  0.2.0, as the JavaScript library does: on Linux and macOS, and on
+  Windows the access list (a file's owner is not kept there yet where
+  the file is replaced in one step). No change to files.
 - **Since format 1.0, a recommendation (11):** a new file whose path has a
   file already is written beside that file and moved into its place when it
   is whole. Releases up to 1.8.10 of the JavaScript and .NET libraries, and

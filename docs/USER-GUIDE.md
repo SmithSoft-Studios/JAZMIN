@@ -119,7 +119,7 @@ On Maven Central, with the format's core inside the jar for Linux, macOS and Win
 <dependency>
   <groupId>za.co.smithsoft</groupId>
   <artifactId>jazmin</artifactId>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
 </dependency>
 ```
 
@@ -299,7 +299,7 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
 `JazminSerializer.Serialize(path, value)`; in Python for `jazmin.write`, `jazmin.Writer`, `from_csv` and
 `import_csv_file`. The C library and the Java library have always written a new file this way. Good to know:
 
-- The file keeps what protects it (JavaScript and .NET, since the release after 1.8.10): its permissions, its
+- The file keeps what protects it (JavaScript and .NET, since 1.8.11): its permissions, its
   owner and its group, its extended access list on Linux, and its access list on Windows. While it is written the
   new file is its writer's alone (mode 600). This holds for every call that puts a new version in a file's place:
   a write or an export over a file, `update`, `compact` and the calls that change keys. Python, C and Java
@@ -2073,7 +2073,7 @@ Conversion rules worth knowing:
 
   A date alone is midnight UTC. A time must say its zone, as what it means
   would otherwise depend on the computer that reads it. The digits are `0`
-  to `9`: digits of another script are text. **Not yet released in
+  to `9`: digits of another script are text. **Since 1.8.11 in
   JavaScript and .NET:** up to 1.8.10 they read much else (an empty text in
   an `int` column as 0, `1,5` in a `float` column as 15 in .NET and NaN in
   JavaScript, `yes` as `false`, `2026-02-30` as 2 March in JavaScript), or
@@ -2082,9 +2082,10 @@ Conversion rules worth knowing:
   64 bits do not hold became a float in .NET, rounded: now it is refused
   there too, as it was in JavaScript (set `inferTypes: false` to keep such
   numbers as text). Python, C and Java refused nearly all of this already;
-  with their next releases they also refuse `+5` in an `int` column,
-  Base64 with padding that is not its own and a time with a fraction but
-  no seconds (`22:00.5Z`), and read the JSON text `null` as a null.
+  since Python 0.7.0 and Java 0.2.0 they also refuse `+5` in an `int`
+  column, Base64 with padding that is not its own and a time with a
+  fraction but no seconds (`22:00.5Z`), and read the JSON text `null` as a
+  null.
 - **XML:** the shape is `<jazmin><row><column>value</column></row></jazmin>`.
   Null values are left out. Column names that are not valid XML names are
   written as `<field name="...">`. A value or a column name with a
@@ -2114,14 +2115,14 @@ Conversion rules worth knowing:
   reader gives `a\r\nb` for it. In the name of a `field` a tab and a line
   feed are written `&#x9;` and `&#xA;`, as a reader gives them as spaces
   there. This holds for `toXML`, for an export shape's XML (section 21) and
-  for the browser library, and for `to_xml` in Python, C and Java with
-  their next releases. **Up to 1.8.10 a carriage return in a value did not
-  come back from an XML export:** the .NET library wrote each line end of a
-  value as the line end of the computer (`a\r\nb` as `a\nb` on Linux,
-  `a\nb` as `a\r\nb` on Windows), and the others wrote the carriage
-  return as it was, which an XML reader gives as a line feed. CSV and JSON
-  always kept it.
-- **XML in** (spec 10.3; not yet released, see below what 1.8.10 does):
+  for the browser library, and for `to_xml` in Python, C and Java since
+  Python 0.7.0 and Java 0.2.0. **Up to 1.8.10 a carriage return in a value
+  did not come back from an XML export:** the .NET library wrote each line
+  end of a value as the line end of the computer (`a\r\nb` as `a\nb` on
+  Linux, `a\nb` as `a\r\nb` on Windows), and the others wrote the
+  carriage return as it was, which an XML reader gives as a line feed. CSV
+  and JSON always kept it.
+- **XML in** (spec 10.3; since 1.8.11, see below what 1.8.10 does):
   - **A null is an element left out.** An empty element (`<n/>` or
     `<n></n>`) is the empty text, not a null.
   - **A value is read by the rule CSV has,** in the table above, and text
@@ -2184,7 +2185,7 @@ Conversion rules worth knowing:
   the rows after it were left out, with no error.** The JavaScript library
   read the rows of a second root element as more rows. And XML that is not
   well-formed was an `XmlException` in .NET: code that catches that must
-  catch `JazminValidationException` from the next release. **The
+  catch `JazminValidationException` since 1.8.11. **The
   JavaScript library read text that is not well-formed XML:** `&#0;` as
   the character 0, `x & y` as it stood, `<a>1</b>` as a value, an
   attribute twice as its first, and `&constructor;` as the text of a
@@ -2587,7 +2588,7 @@ compilation.
   |---|---|---|---|
   | JavaScript | `rows: '*'` | `columns: '*'` | opens all, with a warning (since 1.8.10) |
   | .NET | `AllRows = true` (since 1.8.10) | `AllColumns = true` (since 1.8.10) | opens all, with a warning (since 1.8.10) |
-  | Python | `"rows": "*"` | `"columns": "*"` | opens all, with a warning (not yet released) |
+  | Python | `"rows": "*"` | `"columns": "*"` | opens all, with a warning (since 0.7.0) |
   | Java | `allRows()` | `allColumns()` | is refused |
   | C | `"rows": "*"` | `"columns": "*"` | opens all, and says nothing |
 
@@ -3008,7 +3009,7 @@ JAZMIN files are written once and **updated by rewriting**:
 
 The new version keeps the file's permissions, owner and group, its extended
 access list on Linux and its access list on Windows (JavaScript and .NET, since
-the release after 1.8.10: section 4.2, "Writing over a file", says how, what it
+1.8.11: section 4.2, "Writing over a file", says how, what it
 costs, and what happens where a new file cannot be given them).
 
 Readers never see a half-written file, and memory is bounded by the size of
@@ -6551,7 +6552,9 @@ grant keys too; and both keep stored files, locks and masked columns. Since vers
 tables as they are, and an update also changes tables, sort orders, indexes, files, settings and locks. Since version
 0.6.0 it reads and writes CSV (section 27.11), compacts a file, reports progress while writing, gives a key more
 access or takes access away, gives a file new keys, does the owner's side of online keys and locks (a key service),
-and gives a masked column as one column, as viewers show it.
+and gives a masked column as one column, as viewers show it. Since version 0.7.0 a file that takes the place of
+another keeps its owner, its group and its access list, `reader.access` says who a shared file is shared with, and
+Arrow output and pandas give a masked column as one column when asked.
 
 The reading is done by a Rust core in this repository, behind a Python module, so no JavaScript or .NET is needed.
 A runnable tour of the same calls is [python/examples/quickstart.py](../python/examples/quickstart.py).
@@ -6878,7 +6881,7 @@ wanted (the shown and unmasked columns are not among them); a filter names the c
 columns it reads (`select`).
 
 `to_pandas`, `to_arrow`, `to_arrow_ipc` and `to_columns` give the columns as stored too, and take the same two
-arguments (not in 0.6.0: they come with the next release):
+arguments (since 0.7.0):
 
 ```python
     table = reader.to_arrow(masked="merge")                       # 'account' is a text column until its lock is open
@@ -6998,7 +7001,7 @@ Writing rows:
   "columns": ["*"]}]})`. The file's `key` is then its owner key, which reads everything;
   `jazmin.generate_access_key(owner)` makes an access key (`jza1-...`), and each grant says which partitions
   (`rows`) and which column groups (`columns`) its key reads: `"*"` is all of them. Say both: one left out is all
-  of them too, with a `FutureWarning` (not yet released), and the next major version refuses it (section 15.5). Give the rows a
+  of them too, with a `FutureWarning` (since 0.7.0), and the next major version refuses it (section 15.5). Give the rows a
   partition at a time. With `tables`, each table has its own `partition_by` and `column_groups`. A grant may
   have `"expires"` (a datetime with a time zone: the key opens the file until then) and `"unlock_token"`
   (from `jazmin.generate_unlock_token()`: an online grant, whose key opens the file only together with the
@@ -7134,7 +7137,7 @@ done = jazmin.update("people.jzm",
   Every key that had the column gets it masked, or reads it again once the mask is gone; no other key gets it. Filters,
   `set` and `key_columns` in the same update name the column itself, and find its values in every row.
 
-- Not yet released: `reader.access` says how a shared file is shared, as `reader.access` does in JavaScript
+- Since version 0.7.0: `reader.access` says how a shared file is shared, as `reader.access` does in JavaScript
   (section 15): with the owner key the list of grants, each by its key's id (`jazmin.access_key_id`) and never by
   its key; with an access key what that key opens, when it expires and its limit. `None` for a file that is not
   shared.
@@ -7144,7 +7147,7 @@ done = jazmin.update("people.jzm",
   the key keeps what is not given: its rows, column groups, label, the time it expires, that it is an online key
   and its unlock token, its file groups and its limit. `grants=[...]` in `jazmin.update` puts a whole grant in the
   place of the old one instead. A key with no grant, or one whose time has passed, gets every row and column
-  group unless told otherwise (not yet released: with a `FutureWarning` when its rows or its columns are not
+  group unless told otherwise (since 0.7.0 with a `FutureWarning` when its rows or its columns are not
   given, section 15.5). Both write the file again with new secrets, and give what `update` gives.
 - Since version 0.6.0, for a key service (section 18): `jazmin.inspect("statement.jzm")` gives what a file says
   with no key, as a dict: `file_id`, `version`, `encrypted`, `password_protected`, `access_controlled` and
@@ -7356,15 +7359,15 @@ jazmin_secrets_get(made, "ownerKey", &secret, &error);                /* and "ac
 The repository has a Java library, [java/](../java/README.md), that reads and writes JAZMIN files by calling the C
 library of section 28. It needs Java 22 or later and no other library. It reads what the C interface reads: rows,
 filters, export shapes, stored files, locks, masked columns, links and publisher signatures. It writes what the C
-interface writes: new files, appends, updates and change files (below). After 0.1.0 it also reads and writes CSV text
+interface writes: new files, appends, updates and change files (below). Since 0.2.0 it also reads and writes CSV text
 and gives a file new keys (both below). It is on Maven Central as
-`za.co.smithsoft:jazmin` (since 0.1.0; Gradle: `implementation("za.co.smithsoft:jazmin:0.1.0")`):
+`za.co.smithsoft:jazmin` (since 0.1.0; Gradle: `implementation("za.co.smithsoft:jazmin:0.2.0")`):
 
 ```xml
 <dependency>
   <groupId>za.co.smithsoft</groupId>
   <artifactId>jazmin</artifactId>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
 </dependency>
 ```
 
@@ -7438,7 +7441,7 @@ try (JazminWriter writer = Jazmin.update(path, new UpdateOptions().key(ownerKey)
 - `reader.writeChanges(new Changes().update(Map.of("id", 7, "status", "closed")))` makes a change file with a key,
   and `Jazmin.applyChanges(path, changeFile, new ApplyOptions().key(ownerKey))` applies it for the owner (section 27.10 describes change files).
 
-**CSV** (not in 0.1.0: it comes with the next release). Text out and in, by the rules of section 11, a piece at a
+**CSV** (since 0.2.0). Text out and in, by the rules of section 11, a piece at a
 time, so a file of any size is never held:
 
 ```java
@@ -7470,7 +7473,7 @@ try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions(
   the writer then takes nothing more.
 - `writer.upsert(InputStream)` is there too now: rows to upsert in the first table, from an Arrow stream.
 
-**New keys for a file** (not in 0.1.0: it comes with the next release; section 14 says when, and what it does):
+**New keys for a file** (since 0.2.0; section 14 says when, and what it does):
 
 ```java
 long bytes = Jazmin.rotateKey(path, new RotateOptions().key(oldKey).newKey(Jazmin.newKey()));

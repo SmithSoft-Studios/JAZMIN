@@ -11,11 +11,11 @@ versions.
 <dependency>
   <groupId>za.co.smithsoft</groupId>
   <artifactId>jazmin</artifactId>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
 </dependency>
 ```
 
-Gradle: `implementation("za.co.smithsoft:jazmin:0.1.0")`. You can also build everything from the repository.
+Gradle: `implementation("za.co.smithsoft:jazmin:0.2.0")`. You can also build everything from the repository.
 
 ## What you need
 
@@ -27,10 +27,10 @@ Start Java with `--enable-native-access=ALL-UNNAMED` (Java warns without it; as 
 
 ### With the jar
 
-With the jar from Maven Central (`jazmin-0.1.0.jar`) on the class path:
+With the jar from Maven Central (`jazmin-0.2.0.jar`) on the class path:
 
 ```bash
-java --enable-native-access=ALL-UNNAMED -cp jazmin-0.1.0.jar examples/Quickstart.java ../spec/fixtures
+java --enable-native-access=ALL-UNNAMED -cp jazmin-0.2.0.jar examples/Quickstart.java ../spec/fixtures
 ```
 
 The jar (13.6 MB) has the C library for five systems inside, and nothing has to be installed or named:
@@ -88,9 +88,9 @@ try (JazminReader reader = Jazmin.open(Path.of("people.jzm"), OpenOptions.key("j
 | `describe()` | Tables, columns, sort orders, indexes, links, metadata and when the file was written |
 | `count([table,] filter)` | The number of rows a filter selects |
 | `query(Query)` | The rows as an Arrow IPC stream (`RowStream`, an `InputStream`), read a piece at a time, so a large table does not have to fit in memory. A `select` names a column once: one that names a column twice is a `JazminValidationException`, as a name that is not a column is |
-| `new Query().maskedAsOne()`, `revealMasked(false or names)` | For `query`: each masked column as one column, as viewers show it: a row's value where it is not masked or the lock is open, else what its mask shows (the column is then text). When not asked, masked columns come as the file stores them. After 0.1.0 |
+| `new Query().maskedAsOne()`, `revealMasked(false or names)` | For `query`: each masked column as one column, as viewers show it: a row's value where it is not masked or the lock is open, else what its mask shows (the column is then text). When not asked, masked columns come as the file stores them. Since 0.2.0 |
 | `getRow([table,] row)` | One row by its number, as a small Arrow stream |
-| `exportCsv([Query[, CsvOptions]])` | The rows as CSV text (`RowStream`), read a piece at a time: see "CSV" below. After 0.1.0 |
+| `exportCsv([Query[, CsvOptions]])` | The rows as CSV text (`RowStream`), read a piece at a time: see "CSV" below. Since 0.2.0 |
 | `export(shape[, ExportOptions])`, `exportSaved(name[, …])` | Rows as JSON or XML text in an export shape, given or saved in the file |
 | `files()`, `readFile(path[, start, end])` | The stored files, and the bytes of one, or of a part of one |
 | `locks()`, `unlock(lock, password, unlockToken)` | The locks, and opening one |
@@ -136,9 +136,9 @@ try (JazminWriter writer = Jazmin.update(path, changes)) {
 | `JazminWriter.rows`, `upsert`, `file(FileSpec, bytes or path)`, `finish()` | Rows for a table, stored files, and the work itself; `finish()` gives `Written`: the rows each table has, and those inserted, updated and deleted |
 | `reader.writeChanges(Changes)`, `Jazmin.applyChanges(path, changeFile, ApplyOptions)` | A change file made by the holder of a key, and applied by the file's owner: `Applied` has the rows changed, the changes held and those refused |
 | `Jazmin.newKey()`, `newAccessKey(ownerKey)`, `newUnlockToken()`, `newFileUnlockToken()` | New secrets |
-| `Jazmin.rotateKey(path, RotateOptions)`, `Jazmin.rotateOwnerKey(path, ownerKey[, newOwnerKey])` | A file under another key or password, and a shared file under a new owner key: see "New keys for a file" below. After 0.1.0 |
+| `Jazmin.rotateKey(path, RotateOptions)`, `Jazmin.rotateOwnerKey(path, ownerKey[, newOwnerKey])` | A file under another key or password, and a shared file under a new owner key: see "New keys for a file" below. Since 0.2.0 |
 | `Jazmin.arrowColumns(arrowBytes)` | The columns of a table made for Arrow data, from the start of its stream |
-| `Jazmin.csvColumns(bytes or path[, CsvOptions])`, `JazminWriter.csv`, `upsertCsv` | The columns of a table made for CSV text, and rows from CSV text: see "CSV" below. After 0.1.0 |
+| `Jazmin.csvColumns(bytes or path[, CsvOptions])`, `JazminWriter.csv`, `upsertCsv` | The columns of a table made for CSV text, and rows from CSV text: see "CSV" below. Since 0.2.0 |
 
 A `Grant` must say what its key opens: `rows(...)` or `allRows()`, and `columns(...)` or `allColumns()`. One that
 does not is refused with `JazminValidationException` before anything is written, so that no key is given the whole
@@ -155,7 +155,7 @@ that is read. To make Arrow data from values of your own, see
 
 ## CSV
 
-Not in 0.1.0: it comes with the next release. Rows out as CSV text and in from it, as every JAZMIN library reads and
+Since 0.2.0. Rows out as CSV text and in from it, as every JAZMIN library reads and
 writes it (user guide, section 11), a piece at a time, so that a file of any size is never held. No Arrow library is
 needed.
 
@@ -186,7 +186,7 @@ takes nothing more, and a new file is not left behind. List and object columns a
 
 ## New keys for a file
 
-Not in 0.1.0: it comes with the next release. For when a key may be known to someone who should not have it.
+Since 0.2.0. For when a key may be known to someone who should not have it.
 
 ```java
 long bytes = Jazmin.rotateKey(path, new RotateOptions().key(oldKey).newKey(Jazmin.newKey()));

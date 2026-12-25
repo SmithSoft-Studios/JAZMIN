@@ -28,6 +28,10 @@ writing the file again ([Appending](#appending)).
 revokes access by key, gives a file new keys, does the owner's side of online keys and locks (a key service), and
 gives a masked column as one column, as viewers show it.
 
+**Since version 0.7.0** a file that takes the place of another keeps its owner, its group and its access list;
+`reader.access` says who a shared file is shared with; and Arrow output and pandas give a masked column as one
+column when asked.
+
 ## Install
 
 ```bash
@@ -96,7 +100,7 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
     reader.locks                                    # locks of files and masked columns: [{'id': 'contracts', 'kind': 'password', ...}]
     reader.unlock("contracts", password="...")      # opens a lock while the file is open (since 0.3.0)
     reader.masked                                   # masked columns: [{'column': 'salary', 'lock': {...}, 'shown': 'salary_shown', ...}]
-    reader.access                                   # how a shared file is shared: the owner's list of grants, or what this key is (not yet released)
+    reader.access                                   # how a shared file is shared: the owner's list of grants, or what this key is (since 0.7.0)
     reader.unlock("pay", password="...")            # a masked column's lock: 'salary' is now in reader.columns (since 0.3.0)
     reader.read_file_range("video.mp4", 0, 65536)   # a part of one: only that part is read
     reader.package                                  # the package settings, a dict, or None (since 0.3.0)
@@ -287,7 +291,7 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   `partition_by` names a `string` or `int` column; a partition is named by the value as text. A grant's `rows`
   is `"*"` for every partition, or a list of them; its `columns` is `"*"` for every column group, or a list of
   their names, where `"*"` in the list is the columns in no group. Say both: one left out is all of them too, with
-  a `FutureWarning` (not yet released; see [Granting and revoking](#updating)). Give the rows a
+  a `FutureWarning` (since 0.7.0; see [Granting and revoking](#updating)). Give the rows a
   partition at a time: a chunk holds rows of one partition, so each change of partition starts a chunk; or give
   `regroup=True`, which stores each partition's rows together in the order the other libraries keep (200,000 rows
   in 100 partitions given mixed: 0.27 s, 30 MB and a file of 1.0 MB, against 5.4 s, 120 MB and 25 MB). With
@@ -355,10 +359,10 @@ jazmin.write("copy.jzm", columns, rows)                      # the same in one c
   `select` names the view's columns, in the order wanted; a filter names the columns as stored. A `select` names
   a column once, with `masked="raw"` too: `select=["id", "name", "id"]` is a `JazminValidationError`, `Column 'id'
   is in select more than once`, from `rows`, `find`, `to_columns`, `to_arrow`, `to_arrow_ipc`, `to_pandas` and
-  `to_csv` (not yet released: up to 0.6.0 a row held the column once and the Arrow stream twice).
+  `to_csv` (since 0.7.0: up to 0.6.0 a row held the column once and the Arrow stream twice).
 
   `to_pandas`, `to_arrow`, `to_arrow_ipc` and `to_columns` give the columns as stored too, and take the same
-  two arguments (after 0.6.0): `reader.to_arrow(masked="merge")` has one `account` column, which is text until
+  two arguments (since 0.7.0): `reader.to_arrow(masked="merge")` has one `account` column, which is text until
   its lock is open, and `reader.to_pandas(masked="merge", reveal_masked=False)` keeps what values show.
 
   A lock has its `id`, and a `password`, an `unlock_token` (`jzf1-...`, from
@@ -586,7 +590,7 @@ jazmin.grant_access("team.jzm", owner, sipho, rows="*", columns="*")    # a new 
 jazmin.revoke_access("team.jzm", owner, sipho)
 ```
 
-- **Who the file is shared with** (not yet released). `reader.access` is `None` for a file that is not shared. With the
+- **Who the file is shared with** (since 0.7.0). `reader.access` is `None` for a file that is not shared. With the
   owner key it has `grants`: a list of dicts with `key_id`, `rows`, `columns`, `files`, `label`, `mode`
   (`'offline'` or `'online'`), `expires`, `edit`, `edit_lost` and `edit_unreadable`, so a grant or a revocation
   can be checked. A grant is named by its key's id, which `jazmin.access_key_id(key)` gives for a key: no key is
@@ -598,7 +602,7 @@ jazmin.revoke_access("team.jzm", owner, sipho)
   key and its unlock token, its file groups and its limit. So a key granted again is never widened by accident.
   `jazmin.update(file, grants=[...])` puts a whole grant in the place of the old one instead.
 - A key with no grant, or one whose time has passed, gets every row and column group unless told otherwise.
-- **Say a grant's rows and its columns** (the warning is not yet released). `"*"` is all of them. A grant that
+- **Say a grant's rows and its columns** (the warning since 0.7.0). `"*"` is all of them. A grant that
   leaves out its rows or its columns opens all of them too, so a line left out by mistake gives a key the whole
   file: `write`, `Writer`, `update` and `append` then give a `FutureWarning` at the line that gave the grant, and
   so does `grant_access` for a key with no grant. The next major version refuses such a grant, as the Java library
@@ -798,7 +802,7 @@ jazmin.import_csv_file("za.csv", "za.jzm", columns=[{"name": "id", "type": "int"
   (a column the table has not, say) makes no file and leaves the one that was there. Over a file that is there the
   CSV is written beside it (`<name>.<12 hex digits>.tmp`) and takes its place when it is whole: an export that
   fails part way (a damaged chunk, a full disk) leaves the file that was there as it was, and where none was it
-  leaves none (not yet released: up to 0.6.0 the part that was written stayed at the path, and it reads as a whole
+  leaves none (since 0.7.0: up to 0.6.0 the part that was written stayed at the path, and it reads as a whole
   CSV). A pipe or a device at the path is written to as it is. A masked column is written as
   one column, as viewers show it (below, "A masked column as one column"); `masked="raw"` writes the columns as
   the file stores them.
@@ -814,7 +818,7 @@ jazmin.import_csv_file("za.csv", "za.jzm", columns=[{"name": "id", "type": "int"
   read as its column's type: a datetime as ISO 8601 with `Z` or an offset, binary as Base64, json as JSON text. So
   a file goes to CSV and back with every value. A value that is not of its type is a `JazminValidationError` with
   its line and column (`CSV line 3, column 'id': not a whole number that an int holds`), as in every JAZMIN
-  library (the JavaScript and .NET libraries from their next release; they convert what they can up to 1.8.10).
+  library (the JavaScript and .NET libraries since 1.8.11; they convert what they can up to 1.8.10).
   List and object columns are not read from CSV.
 - Every other keyword is the `Writer`'s: `metadata`, `indexes`, `sorted_by`, `key`, `password`, `access`,
   `chunk_rows` and the rest. CSV that is refused leaves no file.

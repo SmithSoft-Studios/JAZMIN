@@ -64,7 +64,7 @@ Measured on 200,000 records (details and caveats in the user guide):
 | Reading order | Read the **last rows first** (`reverse: true`) as fast as the first, and keep rows in orders that ignore case or put `A2` before `A10` |
 | Viewer | Open `.jzm` files in a browser, as an installed app, a hosted page, a folder on disk, inside your own page (which can pass it the file) or one HTML file: the document, the data and the files, with any kind of key. Nothing is uploaded. Small files open from disk with no choosing, as scripts ([sample](js/examples/from-disk)) |
 | Documents | A file's own document prints as the file asks: page settings, a print mode, Save as PDF, and images, in the viewer or on a server. **Editable documents** let people change, add and delete rows; their changes travel as small change files the owner applies, with conflicts held back. A document can have several **pages**, shown as tabs (a client list, the transactions, a summary with charts), each saying whether it needs the internet |
-| Platforms | Node.js 22.23.4, 24.22.1 or 26.15.1 and later, and TypeScript; .NET 10 (10.0.14 or later for Brotli files; no third-party dependencies); Python 3.9 and later (Linux, Windows and macOS). The Python package does not have every feature listed here yet: see [its README](python/README.md) |
+| Platforms | Node.js 22.23.4, 24.22.1 or 26.15.1 and later, and TypeScript; .NET 10 (10.0.14 or later for Brotli files; no third-party dependencies); Python 3.9 and later (Linux, Windows and macOS); Java 22 and later (Linux, Windows and macOS). The Python package does not have every feature listed here yet: see [its README](python/README.md) |
 
 Writing with indexes is slower than System.Text.Json, because the indexes are
 built as the file is written. JSON remains the right choice for small API
@@ -77,7 +77,8 @@ npm install @smithsoft-studios/jazmin   # Node.js 22.23.4, 24.22.1 or 26.15.1 an
 dotnet add package Jazmin               # .NET 10
 dotnet add package Jazmin.AspNetCore    # .NET: serve embedded files from ASP.NET Core
 pip install jazmin                      # Python 3.9 and later: reads, writes and updates files
-# Java 22 and later (Maven Central): za.co.smithsoft:jazmin:0.1.0, see java/README.md
+# Java 22 and later (Maven Central): za.co.smithsoft:jazmin:0.2.0, see java/README.md
+# C (and languages that call a C library): built from this repository, see rust/jazmin-c/README.md
 ```
 
 ## Documentation
