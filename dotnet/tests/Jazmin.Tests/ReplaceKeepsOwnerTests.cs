@@ -19,6 +19,7 @@ public sealed partial class ReplaceKeepsOwnerTests : IDisposable
 {
     private static readonly JazminColumn[] Columns = [new("id", JazminType.Int), new("name", JazminType.String)];
     private static readonly bool Linux = OperatingSystem.IsLinux();
+    private static readonly bool Mac = OperatingSystem.IsMacOS();
     private static readonly bool Root = !OperatingSystem.IsWindows() && Environment.IsPrivilegedProcess;
     private readonly string _folder = Directory.CreateTempSubdirectory("jazmin-keeps-").FullName;
     private readonly string _file;
@@ -92,8 +93,8 @@ public sealed partial class ReplaceKeepsOwnerTests : IDisposable
     }
 
     /// <summary>A file's owner, group and permissions, as "1234:2345:640", and its number in the file system.</summary>
-    private static string Owner(string path) => Run("stat", "-c", "%u:%g:%a", path)!;
-    private static string Number(string path) => Run("stat", "-c", "%i", path)!;
+    private static string Owner(string path) => (Mac ? Run("/usr/bin/stat", "-f", "%u:%g:%Lp", path) : Run("stat", "-c", "%u:%g:%a", path))!;
+    private static string Number(string path) => (Mac ? Run("/usr/bin/stat", "-f", "%i", path) : Run("stat", "-c", "%i", path))!;
 
     /// <summary>A handle to the file as it is now. After a call, what it reads tells whether the same file was written into.</summary>
     private static FileStream Hold(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -128,18 +129,35 @@ public sealed partial class ReplaceKeepsOwnerTests : IDisposable
         }
     }
 
-    /// <summary>A group this user is in that is not the group of the files this user makes, or null.</summary>
-    private static string? AnotherGroup()
+    /// <summary>
+    /// A group this user is in that is not the group of the files this user makes, or null. On macOS a new file has the
+    /// group of its folder, so it is a group that a file made in the test's folder has not, and can be given.
+    /// </summary>
+    private string? AnotherGroup()
     {
         var mine = Run("id", "-g");
-        return Run("id", "-G")?.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault(group => group != mine);
+        var groups = Run("id", "-G")?.Split(' ', StringSplitOptions.RemoveEmptyEntries) ?? [];
+        if (!Mac) return groups.FirstOrDefault(group => group != mine);
+        var probe = Path.Combine(_folder, "probe");
+        File.WriteAllBytes(probe, []);
+        try
+        {
+            mine = Owner(probe).Split(':')[1];
+            return groups.FirstOrDefault(group => group != mine && Run("chgrp", group, probe) is not null);
+        }
+        finally
+        {
+            File.Delete(probe);
+        }
     }
 
     [Fact]
     [UnsupportedOSPlatform("windows")]
     public void A_file_of_ones_own_in_another_of_ones_groups_keeps_that_group()
     {
-        if (!Linux || Root || AnotherGroup() is not { } group) return;
+        if (!(Linux || Mac) || Root) return;
+        // Every account of macOS is in more than one group: the test is not left out there for want of one.
+        if (AnotherGroup() is not { } group) { Assert.False(Mac, "macOS: this user is in no second group to give the file"); return; }
         foreach (var (what, make, call, right) in Calls())
         {
             Clear();
