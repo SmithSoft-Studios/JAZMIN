@@ -2153,6 +2153,19 @@ mod windows_tests {
         beside.put_in_place()
     }
 
+    /// As the writer of the Python library does: the file is opened to be written and held, and is given as the
+    /// file whose place the new version takes.
+    fn write_over_opened(path: &Path, content: &[u8]) -> crate::Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let old = fs::OpenOptions::new().write(true).share_mode(0x1 | 0x2).open(path)?;
+        let (beside, mut file) = super::Beside::create(path, Some(&old))?;
+        drop(old);
+        std::io::Write::write_all(&mut file, content)?;
+        file.sync_all()?;
+        drop(file);
+        beside.put_in_place()
+    }
+
     type Call = (&'static str, Box<dyn Fn(&Path) -> crate::Result<()>>);
 
     /// The calls that put a new version of three rows in the place of a file of two.
@@ -2163,9 +2176,16 @@ mod windows_tests {
         ]
     }
 
+    /// Those, and a writer that opened the file itself, to write.
+    fn calls_and_a_writer_that_opened_the_file() -> Vec<Call> {
+        let mut calls = calls();
+        calls.push(("a writer that opened the file", Box::new(|path| write_over_opened(path, &bytes(3)))));
+        calls
+    }
+
     #[test]
     fn a_file_with_the_list_of_its_folder_is_replaced_in_one_step_and_keeps_that_list() {
-        for (what, call) in calls() {
+        for (what, call) in calls_and_a_writer_that_opened_the_file() {
             let folder = Folder::new();
             let file = folder.file();
             let old = bytes(2);
@@ -2184,7 +2204,7 @@ mod windows_tests {
 
     #[test]
     fn a_path_written_with_forward_slashes_is_replaced_in_one_step_as_well() {
-        for (what, call) in calls() {
+        for (what, call) in calls_and_a_writer_that_opened_the_file() {
             let folder = Folder::new();
             let file = folder.file();
             let old = bytes(2);
@@ -2201,7 +2221,7 @@ mod windows_tests {
 
     #[test]
     fn a_file_with_a_list_of_its_own_keeps_it() {
-        for (what, call) in calls() {
+        for (what, call) in calls_and_a_writer_that_opened_the_file() {
             let folder = Folder::new();
             let file = folder.file();
             fs::write(&file, bytes(2)).unwrap();
