@@ -7,6 +7,17 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **.NET on macOS: a file that takes the place of another keeps its owner and group** (TASKS H-114, point 1). The
+  .NET library gave the new file the old one's permissions there and nothing more, since .NET has no call that
+  tells or gives an owner. The file then had the group of its folder, and as root its owner changed. The library
+  now asks macOS itself, through the open files: the new file is given the owner and group of the file that was
+  read, then its permissions, and takes the place in one step. Where they are not this user's to give, the new
+  version is written into the file: it is opened by its name there, and written only if it is the file the new
+  version was made from; a symbolic link that another user made is not followed for it. Where the system's answer
+  is not in the layout the library knows, it does as before (the permissions only). Extended access lists are not
+  looked at on macOS, as in the other libraries. The .NET tests of the replace step now run on macOS in CI, on an
+  Apple processor and on an Intel one: 1 of 55 failed there before (the group was lost), and 56 of 56 pass now.
+  They were also run on Alpine Linux for the first time (61 pass, nothing changed for it).
 - **Replacing a file: what a second reading of the fix below found, before any release had it** (JavaScript, .NET
   and the Rust core, so Python, C and Java too; spec 11, TASKS H-108 and H-114). The entry below was read again by
   fresh eyes before a release. Changed:

@@ -350,7 +350,10 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
       Where the list cannot be given whole (a file that was moved keeps entries of the folder it came from; an
       account may write a file and not change its list), the file beside is closed to all but the account that
       writes it, and the new version is written into the file.
-    - **macOS:** the permissions only, through the open file; the owner and group are not kept there yet.
+    - **macOS:** the new file is given the owner and group of the file that was there, then its permissions,
+      through the open file, and takes the place in one step. Where the owner cannot be given, the new version
+      is written into the file that is there: it is opened by its name, and written only if it is the file that
+      was read. Extended lists are not looked at yet.
   - **Python, C and Java** (Linux and macOS) give the owner and group, then the permissions, as the open file
     that was read has them when the new version is whole: a change made meanwhile is kept. On Linux `getfacl`
     (or `ls`) is handed the two open files, and where their extended lists differ the new version is written

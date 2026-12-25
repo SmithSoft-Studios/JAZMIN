@@ -75,6 +75,24 @@ jobs:
           npm ci
           node scripts/viewer-e2e.mjs --browser chrome --browser firefox
 
+  # The .NET library's replace step on macOS. The .NET tests above run on Linux and Windows; what keeps a file's owner
+  # and group asks each system in its own way, so the tests of it run on macOS too (TASKS H-114).
+  dotnet-macos:
+    name: .NET replace step (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel] # an Apple processor and an Intel one: the system call has two names
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: The replace step's tests
+        working-directory: dotnet
+        run: dotnet test tests/Jazmin.Tests --configuration Release --filter "FullyQualifiedName~Replace"
+
   # The same checks in Safari (GitHub issue #9), on macOS, where safaridriver is built in but must be switched on.
   viewer-safari:
     name: Viewer (Safari)
