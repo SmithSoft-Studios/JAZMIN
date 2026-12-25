@@ -22,6 +22,7 @@ internal sealed record Was(FileId? Id, UnixFileMode Mode, (uint Owner, uint Grou
         var told = !JazminFile.CannotTell.Value;
         if (OperatingSystem.IsWindows()) return new Was(told ? WindowsFiles.Id(handle) : null, default, null, false, null, unknown ? null : WindowsFiles.Security(file));
         var mode = File.GetUnixFileMode(handle);
+        if (OperatingSystem.IsMacOS()) return new Was(told ? MacFiles.Id(handle) : null, mode, MacFiles.Owner(handle), false, null, null);
         if (!OperatingSystem.IsLinux()) return new Was(null, mode, null, false, null, null);
         byte[]? list = null;
         var known = !unknown && LinuxFiles.TryList(handle, out list);
@@ -62,7 +63,7 @@ internal sealed class Beside
         Stream = stream;
         _was = was;
         _old = old;
-        _self = OperatingSystem.IsLinux() ? LinuxFiles.Id(stream.SafeFileHandle) : null;
+        _self = OperatingSystem.IsLinux() ? LinuxFiles.Id(stream.SafeFileHandle) : OperatingSystem.IsMacOS() ? MacFiles.Id(stream.SafeFileHandle) : null;
     }
 
     /// <summary>
@@ -137,7 +138,14 @@ internal sealed class Beside
     /// Whether the name of the file beside still leads to it. Linux asks the system. On Windows it does while the
     /// file is held open, since nothing is shared, and macOS has no call here that tells (TASKS H-108).
     /// </summary>
-    private bool Named() => !OperatingSystem.IsLinux() || _self is null || LinuxFiles.Id(_temp, follow: false) == _self;
+    private bool Named() => _self is null || UnderItsName() == _self;
+
+    private FileId? UnderItsName() =>
+        OperatingSystem.IsLinux() ? LinuxFiles.Id(_temp, follow: false) : OperatingSystem.IsMacOS() ? MacFiles.Id(_temp) : _self;
+
+    private JazminException AnothersLink() =>
+        new($"Cannot replace {_path}: it is a symbolic link made by another user, and the file it leads to is not written into. "
+            + "Give the path of the file itself. It was not changed.");
 
     private JazminException NotTheFile() =>
         new($"Cannot replace {_path}: the file there now is not the file its new version was made from. It was not changed.");
@@ -181,7 +189,9 @@ internal sealed class Beside
         if (OperatingSystem.IsWindows()) return WindowsFiles.TryGiveAccessList(was.Security, Stream);
         if (JazminFile.CannotGive.Value) return false;
         if (OperatingSystem.IsLinux() && was.Id is not null) return LinuxFiles.TryGive(Stream.SafeFileHandle, _temp, was);
-        // macOS, and a Linux whose C library does not tell which file an open file is: the permissions (TASKS H-108).
+        if (OperatingSystem.IsMacOS() && was.Id is not null) return MacFiles.TryGive(Stream.SafeFileHandle, _temp, was);
+        // Where the system does not tell which file an open file is (a C library older than the call): the permissions
+        // (TASKS H-114).
         // Nothing is written into a file there, since it could not be told that it is the file that was read.
         File.SetUnixFileMode(Stream.SafeFileHandle, was.Mode);
         return true;
@@ -222,13 +232,14 @@ internal sealed class Beside
             if (was.Id is null) throw NotTold();
             // A symbolic link at the path is followed only where it is the writer's own: another's link leads where
             // that user chose, and what is written into is not theirs to choose.
-            if (LinuxFiles.AnothersLink(_path))
-            {
-                throw new JazminException($"Cannot replace {_path}: it is a symbolic link made by another user, and the file it leads to is not written into. "
-                    + "Give the path of the file itself. It was not changed.");
-            }
+            if (LinuxFiles.AnothersLink(_path)) throw AnothersLink();
             if (LinuxFiles.Id(_path, follow: true) != was.Id) throw NotTheFile();
             return LinuxFiles.OpenAgain(old.SafeFileHandle, FileAccess.Write);
+        }
+        if (OperatingSystem.IsMacOS())
+        {
+            if (was.Id is null) throw NotTold();
+            if (MacFiles.AnothersLink(_path)) throw AnothersLink(); // as on Linux
         }
         if (JazminFile.OpenedByName.Value is { } count) count[0]++;
         return new FileStream(_path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, 0);
@@ -266,11 +277,16 @@ internal sealed class Beside
         try
         {
             using var into = to;
-            // Which file was opened: it is the one the new version was made from, or not a byte is written. Windows
-            // and Linux tell; where one of them does not, nothing is written either.
-            if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
+            // Which file was opened: it is the one the new version was made from, or not a byte is written. Windows,
+            // Linux and macOS tell; where one of them does not, nothing is written either.
+            var tells = true;
+            FileId? opened = null;
+            if (OperatingSystem.IsWindows()) opened = WindowsFiles.Id(to.SafeFileHandle);
+            else if (OperatingSystem.IsLinux()) opened = LinuxFiles.Id(to.SafeFileHandle);
+            else if (OperatingSystem.IsMacOS()) opened = MacFiles.Id(to.SafeFileHandle);
+            else tells = false;
+            if (tells)
             {
-                var opened = OperatingSystem.IsWindows() ? WindowsFiles.Id(to.SafeFileHandle) : LinuxFiles.Id(to.SafeFileHandle);
                 if (opened is null || was.Id is null) throw NotTold();
                 if (opened != was.Id) throw NotTheFile();
             }
