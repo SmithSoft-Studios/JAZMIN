@@ -1785,3 +1785,313 @@ mod tests {
         }
     }
 }
+
+/// Windows: a file that takes the place of another keeps its access list (TASKS H-108). The lists are read here with
+/// the system's `icacls`, as the library reads them.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use std::cell::{Cell, RefCell};
+    use std::fs::{self, File};
+    use std::io::{Read, Seek, SeekFrom};
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::reader::Reader;
+    use crate::update::{update, TableChanges, Update};
+    use crate::value::{Column, Type, Value};
+    use crate::writer::{WriteOptions, Writer};
+
+    thread_local! {
+        /// The number of new versions written into the file that was there, in this thread.
+        pub static WRITTEN_INTO: Cell<usize> = const { Cell::new(0) };
+    }
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    /// A folder of its own for each test, removed when it ends.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Folder {
+            let name = format!("jazmin-replace-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+            let path = std::env::temp_dir().join(name);
+            fs::create_dir_all(&path).unwrap();
+            Folder(path)
+        }
+
+        fn file(&self) -> PathBuf {
+            self.0.join("people.jzm")
+        }
+
+        /// The names of the other files in the folder: a call leaves none of its own behind.
+        fn besides(&self) -> Vec<String> {
+            let names = fs::read_dir(&self.0)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned());
+            let mut names: Vec<String> = names.filter(|name| name != "people.jzm").collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            read_only(&self.file(), false);
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn icacls(arguments: &[&str]) -> bool {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let tool = PathBuf::from(root).join("System32").join("icacls.exe");
+        let run = Command::new(tool)
+            .args(arguments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        run.is_ok_and(|status| status.success())
+    }
+
+    /// A file's access list, as the system's tool writes it.
+    fn list(path: &Path) -> String {
+        let name = format!("jazmin-list-{}-{}.acl", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let saved = std::env::temp_dir().join(name);
+        assert!(
+            icacls(&[path.to_str().unwrap(), "/save", saved.to_str().unwrap()]),
+            "the list of {}",
+            path.display()
+        );
+        let bytes = fs::read(&saved).unwrap();
+        let _ = fs::remove_file(&saved);
+        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+        String::from_utf16_lossy(&units).split("\r\n").nth(1).unwrap().to_owned()
+    }
+
+    /// Gives a file a list of its own: nothing from its folder, all to its owner, and reading to the administrators.
+    fn own_list(path: &Path) {
+        let path = path.to_str().unwrap();
+        assert!(icacls(&[path, "/inheritance:r", "/grant:r", "*S-1-3-4:F", "/grant", "*S-1-5-32-544:(R)"]));
+    }
+
+    fn read_only(path: &Path, so: bool) {
+        if let Ok(known) = fs::metadata(path) {
+            let mut permissions = known.permissions();
+            permissions.set_readonly(so);
+            let _ = fs::set_permissions(path, permissions);
+        }
+    }
+
+    /// The bytes that an open file gives now, from its start: those of the file it was opened as.
+    fn through(held: &mut File) -> Vec<u8> {
+        held.seek(SeekFrom::Start(0)).unwrap();
+        let mut bytes = Vec::new();
+        held.read_to_end(&mut bytes).unwrap();
+        bytes
+    }
+
+    fn columns() -> Vec<Column> {
+        let column = |name: &str, column_type| Column {
+            name: name.into(),
+            column_type,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        };
+        vec![column("id", Type::Int), column("name", Type::String)]
+    }
+
+    /// The bytes of a file of `rows` rows.
+    fn bytes(rows: usize) -> Vec<u8> {
+        let mut writer = Writer::new(Vec::new(), columns(), &WriteOptions::default()).unwrap();
+        for id in 0..rows {
+            writer.write_row(vec![Value::Int(id as i64), Value::String(format!("name {id}"))]).unwrap();
+        }
+        writer.finish().unwrap()
+    }
+
+    fn rows(path: &Path) -> usize {
+        Reader::open_path(path).unwrap().table(None).unwrap().row_count() as usize
+    }
+
+    fn one_more() -> Update {
+        let changes = TableChanges {
+            insert: vec![vec![Value::Int(7), Value::String("Gus".into())]],
+            ..TableChanges::default()
+        };
+        Update {
+            tables: vec![(String::new(), changes)],
+            ..Update::default()
+        }
+    }
+
+    /// A new version put in the file's place as a writer of a binding does: made beside it, then put in place.
+    /// `between` is run when the file beside is written, before it is put in place, with the name of the file beside.
+    fn write_over(path: &Path, content: &[u8], between: impl FnOnce(&Path)) -> crate::Result<()> {
+        let (beside, mut file) = super::Beside::create(path, None)?;
+        std::io::Write::write_all(&mut file, content)?;
+        file.sync_all()?;
+        drop(file);
+        between(&beside.temp);
+        beside.put_in_place()
+    }
+
+    type Call = (&'static str, Box<dyn Fn(&Path) -> crate::Result<()>>);
+
+    /// The calls that put a new version of three rows in the place of a file of two.
+    fn calls() -> Vec<Call> {
+        vec![
+            ("a writer over the file", Box::new(|path| write_over(path, &bytes(3), |_| ()))),
+            ("update", Box::new(|path| update(path, &one_more()).map(drop))),
+        ]
+    }
+
+    #[test]
+    fn a_file_with_the_list_of_its_folder_is_replaced_in_one_step_and_keeps_that_list() {
+        for (what, call) in calls() {
+            let folder = Folder::new();
+            let file = folder.file();
+            let old = bytes(2);
+            fs::write(&file, &old).unwrap();
+            let was = list(&file);
+            let mut held = File::open(&file).unwrap();
+            WRITTEN_INTO.set(0);
+            call(&file).unwrap();
+            assert_eq!(list(&file), was, "{what}");
+            assert_eq!(through(&mut held), old, "{what}: a new file took the place, in one step");
+            assert_eq!(WRITTEN_INTO.get(), 0, "{what}");
+            assert_eq!(rows(&file), 3, "{what}");
+            assert!(folder.besides().is_empty(), "{what}: {:?}", folder.besides());
+        }
+    }
+
+    #[test]
+    fn a_path_written_with_forward_slashes_is_replaced_in_one_step_as_well() {
+        for (what, call) in calls() {
+            let folder = Folder::new();
+            let file = folder.file();
+            let old = bytes(2);
+            fs::write(&file, &old).unwrap();
+            let mut held = File::open(&file).unwrap();
+            WRITTEN_INTO.set(0);
+            call(Path::new(&file.to_str().unwrap().replace('\\', "/"))).unwrap();
+            assert_eq!(through(&mut held), old, "{what}: a new file took the place, in one step");
+            assert_eq!(WRITTEN_INTO.get(), 0, "{what}");
+            assert_eq!(rows(&file), 3, "{what}");
+            assert!(folder.besides().is_empty(), "{what}: {:?}", folder.besides());
+        }
+    }
+
+    #[test]
+    fn a_file_with_a_list_of_its_own_keeps_it() {
+        for (what, call) in calls() {
+            let folder = Folder::new();
+            let file = folder.file();
+            fs::write(&file, bytes(2)).unwrap();
+            let folders = list(&file);
+            own_list(&file);
+            let was = list(&file);
+            assert_ne!(was, folders);
+            let mut held = File::open(&file).unwrap();
+            WRITTEN_INTO.set(0);
+            call(&file).unwrap();
+            assert_eq!(list(&file), was, "{what}");
+            assert_eq!(rows(&file), 3, "{what}");
+            // The new version was written into the file, which stays the file it was.
+            assert_eq!(WRITTEN_INTO.get(), 1, "{what}");
+            assert_eq!(through(&mut held), fs::read(&file).unwrap(), "{what}");
+            assert!(folder.besides().is_empty(), "{what}: {:?}", folder.besides());
+        }
+    }
+
+    #[test]
+    fn the_file_beside_of_a_file_with_a_list_of_its_own_is_its_writers_alone_while_it_is_written() {
+        let folder = Folder::new();
+        let file = folder.file();
+        fs::write(&file, bytes(2)).unwrap();
+        own_list(&file);
+        let seen = RefCell::new(String::new());
+        write_over(&file, &bytes(3), |temp| *seen.borrow_mut() = list(temp)).unwrap();
+        // Nothing from its folder, and one entry: all rights for its owner, who is the one writing it.
+        assert_eq!(*seen.borrow(), "D:PAI(A;;FA;;;OW)");
+        assert_eq!(rows(&file), 3);
+    }
+
+    #[test]
+    fn no_other_program_opens_moves_or_removes_the_file_beside_while_it_is_written() {
+        let folder = Folder::new();
+        let file = folder.file();
+        fs::write(&file, bytes(2)).unwrap();
+        let refused = RefCell::new(Vec::new());
+        let tried = |temp: &Path| {
+            let aside = temp.with_extension("aside");
+            let mut refused = refused.borrow_mut();
+            refused.push(("read", File::open(temp).err().and_then(|error| error.raw_os_error())));
+            refused.push((
+                "write",
+                fs::OpenOptions::new().write(true).open(temp).err().and_then(|error| error.raw_os_error()),
+            ));
+            refused.push(("move", fs::rename(temp, &aside).err().and_then(|error| error.raw_os_error())));
+            refused.push(("remove", fs::remove_file(temp).err().and_then(|error| error.raw_os_error())));
+        };
+        write_over(&file, &bytes(3), tried).unwrap();
+        // 32: the file is used by another program, which shares it with no one.
+        assert_eq!(
+            *refused.borrow(),
+            [("read", Some(32)), ("write", Some(32)), ("move", Some(32)), ("remove", Some(32))]
+        );
+        assert_eq!(rows(&file), 3);
+        assert!(folder.besides().is_empty(), "{:?}", folder.besides());
+    }
+
+    #[test]
+    fn a_list_given_to_the_file_while_its_new_version_is_written_is_kept() {
+        let folder = Folder::new();
+        let file = folder.file();
+        fs::write(&file, bytes(2)).unwrap();
+        let folders = list(&file);
+        let mut held = File::open(&file).unwrap();
+        WRITTEN_INTO.set(0);
+        write_over(&file, &bytes(3), |_| own_list(&file)).unwrap();
+        let now = list(&file);
+        assert_ne!(now, folders);
+        assert!(now.starts_with("D:PAI(") && now.contains("(A;;FA;;;OW)"), "{now}");
+        assert_eq!(WRITTEN_INTO.get(), 1);
+        assert_eq!(through(&mut held), fs::read(&file).unwrap());
+        assert_eq!(rows(&file), 3);
+        assert!(folder.besides().is_empty(), "{:?}", folder.besides());
+    }
+
+    #[test]
+    fn a_read_only_file_is_read_only_after_its_new_version_took_its_place() {
+        let folder = Folder::new();
+        let file = folder.file();
+        fs::write(&file, bytes(2)).unwrap();
+        read_only(&file, true);
+        write_over(&file, &bytes(3), |_| ()).unwrap();
+        assert!(fs::metadata(&file).unwrap().permissions().readonly());
+        assert_eq!(rows(&file), 3);
+        assert!(folder.besides().is_empty(), "{:?}", folder.besides());
+    }
+
+    #[test]
+    fn a_file_with_a_list_of_its_own_that_cannot_be_written_is_refused_with_its_path_and_stays_as_it_was() {
+        let folder = Folder::new();
+        let file = folder.file();
+        let old = bytes(2);
+        fs::write(&file, &old).unwrap();
+        own_list(&file);
+        let was = list(&file);
+        read_only(&file, true);
+        let error = write_over(&file, &bytes(3), |_| ()).unwrap_err().to_string();
+        assert!(error.contains(&format!("Cannot replace {}", file.display())), "{error}");
+        assert!(error.contains("cannot be written"), "{error}");
+        assert!(error.ends_with("It was not changed."), "{error}");
+        assert_eq!(fs::read(&file).unwrap(), old);
+        assert_eq!(list(&file), was);
+        assert!(folder.besides().is_empty(), "{:?}", folder.besides());
+    }
+}
