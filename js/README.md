@@ -10,6 +10,9 @@ Node.js 22+ and TypeScript. It reads and writes the same files as the libraries 
 npm install @smithsoft-studios/jazmin
 ```
 
+This is the 1.7 line. 1.7.12 is its last release, with no more fixes after it: upgrade to 1.8, which reads and writes
+the same files.
+
 ```js
 import { JAZMIN, JazminKey, open, write } from '@smithsoft-studios/jazmin';
 

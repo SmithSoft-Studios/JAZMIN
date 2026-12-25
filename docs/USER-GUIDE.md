@@ -2496,7 +2496,7 @@ Rules:
     because Node has no single-step way: for an instant the file's name is
     missing, so a program opening it at that moment may not find it. .NET
     replaces it in one step.
-- **The file keeps what protects it** (since the release after 1.7.11): its
+- **The file keeps what protects it** (since 1.7.12): its
   owner and group, its permissions, its extended access list on Linux and
   its access list on Windows. They are given to the new file while it is
   open, and the new file is its writer's alone while it is written.

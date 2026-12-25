@@ -3,10 +3,15 @@
 Both libraries share a version number. File format versions are listed separately and
 are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
 
-## Unreleased (file format 1.0)
-A security fix for 1.7, not in a release yet: the fix for replacing a file that is on `main` for 1.8. It matters to you
-if `update`, `compact` or `rotateKey` is run on a file by another user than its owner, or on a file with an access
-list of its own.
+## 1.7.12 - 2026-12-25 (file format 1.0)
+The last release of the 1.7 line: the security fix for replacing a file, as in 1.8.11, and two other fixes. The
+security fix matters to you if `update`, `compact` or `rotateKey` is run on a file by another user than its owner,
+on a file with an access list of its own, or in a folder that other users can write in. .NET on macOS now keeps a
+file's owner and group when it is replaced, and `rotateKey` in JavaScript writes every byte.
+`npm install @smithsoft-studios/jazmin@1.7.12`, `dotnet add package Jazmin --version 1.7.12`.
+
+1.7.12 is the last release of the 1.7 line, and there will be no more fixes for 1.7. Upgrade to 1.8, which reads and
+writes the same file format.
 
 - **Security: a file that takes the place of another keeps its owner, its group and its access list** (JavaScript and
   .NET, 1.7.0 to 1.7.11). `update`, `compact` and `rotateKey` write a new version beside the file and put it in the
