@@ -2510,13 +2510,13 @@ Rules:
   - **JavaScript** asks the system's `getfacl` (Linux) or `icacls`
     (Windows) at each replace, since Node has no call for an access list:
     one program is started. Install the `acl` package on Linux where files
-    have extended lists. .NET asks the system itself.
+    have extended lists. .NET asks the system itself, and on macOS gives the
+    owner and group too, through the open file.
   - **A symbolic link at the path that another user made** is not followed
     to write into a file: the call is refused, and the file is as it was.
     Give the path of the file itself.
   - **Not kept yet:** the owner in JavaScript on Windows where the file is
-    replaced in one step (its access list is kept), and the owner and group
-    in .NET on macOS (the permissions are kept).
+    replaced in one step (its access list is kept).
 
 ### 16.1 Changing indexes and the sort order
 
