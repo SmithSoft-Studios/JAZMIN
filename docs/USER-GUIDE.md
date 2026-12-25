@@ -310,8 +310,9 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
   do it in different ways, since Node has no call for an access list and .NET has. JavaScript:
   - **Linux and macOS:** the new file is given the owner and group of the file that was there, then its
     permissions. Root can give any; another user can give a group they are in. Where the owner cannot be given
-    (a file of someone else, changed by a member of its group), the new version is written into the file that is
-    there, which stays the same file.
+    (a file of someone else, changed by a member of its group; or, in a container that maps only some users, an
+    owner the system has no number for), the new version is written into the file that is there, which stays the
+    same file.
   - **Linux, extended access lists** (the entries of `setfacl`): Node has no call that reads or gives one, so at each
     replace the library asks the system's `getfacl` (in `/usr/bin` or `/bin`, never one found by `PATH`) whether the
     file and the new file beside it have the same list. The tool is handed the two open files, so it tells of these
@@ -325,9 +326,11 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
   - **Windows:** Node has no call that keeps an access list, so at each replace the library asks the system's
     `icacls` whether the file's list is the one a new file gets in that folder. It asks when the file beside is
     made, before a byte is written to it. The lists nearly always are the same, and the file is replaced in one
-    step, as before. A file with a list of its own has its file beside closed to all but its owner while it is
-    written, and the new version is then written into the file. Where `icacls` cannot be run, the new version
-    is written into the file too, and the file beside has the list of its folder while it is written. The
+    step, as before. The file beside is opened with nothing shared: no other program opens, moves or removes it
+    while it is written, whatever list it has. A file with a list of its own has its file beside closed to all but
+    its owner as well, and the new version is then written into the file; where `icacls` cannot be run, the new
+    version is written into the file too. The path may be written with forward slashes, or from the working
+    folder. A read-only file is read-only after it. The
     file's owner is not kept on Windows yet where the file is replaced in one step: it becomes the account that
     made the change (the access list says who may read and write, and that is kept).
   - **What it costs:** one program is started for each replace: 20 to 25 ms on Windows (two for a file with a
@@ -361,7 +364,12 @@ convert`; in .NET for `JazminWriter.Create`, `JazminConvert.FromCsvFile`, `FromJ
     of a mix; a program that is stopped during it leaves a file that is not whole, with the whole new version
     beside it. If it fails part way, the error names that file (`customers.jzm.<12 hex digits>.new`): put it in
     the file's place. On Windows the .NET library does not write into a file that another program holds open
-    against writing: the error says to close that program, or to use `Append`.
+    against writing: the error says to close that program, or to use `Append`. While its bytes are written into
+    the file, the file beside is its writer's alone. A symbolic link at the path is followed for this only where
+    the link is the writer's own: where another user made the link, the call is refused (`Cannot replace <path>:
+    it is a symbolic link made by another user ...`) and the file it leads to is as it was; give the path of the
+    file itself. Where the file itself cannot be written either (it is read-only, or not the user's to write),
+    the call is refused with an error that names the file, and the file is as it was.
 - A symbolic link at the path stays, and the file it names is replaced. Another name for the same file (a hard
   link) keeps the old file.
 - For the time of the write the folder holds both files, so the disk needs room for both. A program that is
