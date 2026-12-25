@@ -493,7 +493,8 @@ impl Updating {
             (None, None) => OpenOptions::default(),
         };
         let path = path.to_path_buf();
-        let file = File::open(&path)?;
+        // On Windows to be written as well, and held so that it is not moved meanwhile (replace.rs).
+        let file = crate::replace::open_to_update(&path)?;
         let reader = Reader::open_with(FileSource::new(file.try_clone()?)?, &options)?;
         let directory = owner_directory(&reader)?;
         refuse_what_is_not_kept(&reader)?;

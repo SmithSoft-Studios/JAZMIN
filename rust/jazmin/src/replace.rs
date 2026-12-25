@@ -37,9 +37,12 @@ fn beside(path: &Path, ending: &str) -> Result<PathBuf> {
 #[cfg(unix)]
 type Held = File;
 
-/// Windows replaces no file that is open: what is kept there is the read-only flag the file had when the file beside
-/// was made.
-#[cfg(not(unix))]
+/// Windows: the read-only flag the file had when the file beside was made, and the open file (`windows::Old`).
+#[cfg(windows)]
+type Held = windows::Old;
+
+/// Elsewhere: the read-only flag the file had when the file beside was made.
+#[cfg(not(any(unix, windows)))]
 type Held = fs::Permissions;
 
 /// The same open file again, whatever is under its name by now.
@@ -48,9 +51,29 @@ fn hold(file: &File) -> io::Result<Held> {
     file.try_clone()
 }
 
-#[cfg(not(unix))]
+/// The same open file again. Where the new version is written into the file, it goes through this open file, so it
+/// is its caller's to open the file so that it can be written (`open_to_update`).
+#[cfg(windows)]
+fn hold(file: &File) -> io::Result<Held> {
+    Ok(windows::Old {
+        was: file.metadata()?.permissions(),
+        file: Some(file.try_clone()?),
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
 fn hold(file: &File) -> io::Result<Held> {
     Ok(file.metadata()?.permissions())
+}
+
+/// Opens the file that a new version is made from. On Windows it is opened to be written as well, where it may be:
+/// a new version that cannot be given the file's access list is written into this open file, and into nothing that
+/// is opened by a name later. It is held so that it is not moved or removed meanwhile (`windows::open`).
+pub(crate) fn open_to_update(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    return windows::open(path);
+    #[cfg(not(windows))]
+    File::open(path)
 }
 
 /// What is at a path that is to be written over.
@@ -86,7 +109,21 @@ impl There {
     }
 
     /// Windows: the read-only flag, read by the name as before. The file is not opened.
-    #[cfg(not(unix))]
+    /// Windows: the file is held open from here on, to be written where it may be, so that its name leads to it
+    /// until its new version is in its place. What cannot be opened is replaced as before, where its list allows.
+    #[cfg(windows)]
+    fn at(path: &Path) -> io::Result<There> {
+        let Ok(known) = fs::metadata(path) else {
+            return Ok(There::Nothing);
+        };
+        let old = windows::Old {
+            was: known.permissions(),
+            file: windows::open(path).ok(),
+        };
+        Ok(There::File(old))
+    }
+
+    #[cfg(not(any(unix, windows)))]
     fn at(path: &Path) -> io::Result<There> {
         Ok(fs::metadata(path).map_or(There::Nothing, |known| There::File(known.permissions())))
     }
@@ -114,6 +151,10 @@ pub struct Beside {
     /// The user it was made by: the one who writes.
     #[cfg(unix)]
     mine: u32,
+    /// Windows: the file has an access list that a new file in its folder does not get, or the lists were not told:
+    /// the new version is written into the file.
+    #[cfg(windows)]
+    own: bool,
     /// Nothing is under the name any more that is this file's to remove: it took the place, or it was removed, or its
     /// whole new version is kept.
     gone: bool,
@@ -145,6 +186,13 @@ impl Beside {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
+        // Windows: shared with no one. No other program opens, moves or removes it while it is written, whatever list
+        // its folder gave it.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(0);
+        }
         #[cfg(not(unix))]
         let _ = alone;
         let file = options.open(&temp)?;
@@ -161,7 +209,20 @@ impl Beside {
             this,
             #[cfg(unix)]
             mine,
+            #[cfg(windows)]
+            own: false,
             gone: false,
+        };
+        // Windows: the lists are read now, before a byte is written. Where the file has one that the file beside did
+        // not get, the file beside is closed to all but its owner: it will hold the whole new version.
+        #[cfg(windows)]
+        let made = {
+            let mut made = made;
+            if made.old.is_some() && !windows::same_lists(&made.path, &made.temp) {
+                made.own = true;
+                windows::alone(&made.temp);
+            }
+            made
         };
         // Its writer writes to the same open file. From here the file is removed when `made` is dropped.
         let writer = made.open()?.try_clone()?;
@@ -206,8 +267,23 @@ impl Beside {
                     self.write_into(&old)
                 }
             }
-            // Windows: the read-only flag, as before. The access list of the file is not kept there yet (TASKS H-108).
-            #[cfg(not(unix))]
+            // Windows: a new file has the list its folder gives, which is the list of nearly every file: then a
+            // rename keeps it, and the read-only flag is given as before. The lists are read again here, so that one
+            // given to the file while its new version was written is kept. The owner is not kept there yet.
+            #[cfg(windows)]
+            Some(old) => {
+                if !self.own && windows::same_lists(&self.path, &self.temp) {
+                    self.open()?.set_permissions(old.was)?;
+                    drop(old.file); // let go before the move: Windows replaces no file that is held so
+                    self.rename()
+                } else {
+                    if !self.own {
+                        windows::alone(&self.temp);
+                    }
+                    self.write_into(old)
+                }
+            }
+            #[cfg(not(any(unix, windows)))]
             Some(was) => {
                 self.open()?.set_permissions(was)?;
                 self.rename()
@@ -290,12 +366,53 @@ impl Beside {
             tests::MODE_WRITTEN_INTO.set(unix::mode(self.open()?));
         }
         let mut begun = false; // a byte of the file that is there may have been changed
-        let failure = match unix::copy_into(self.open()?, &mut to, &mut begun) {
+        let failure = match copy_into(self.open()?, &mut to, &mut begun) {
             Ok(()) => None,
             Err(error) if !begun => return Err(error.into()), // the file is as it was, and the new one is removed
             Err(error) => Some(error),
         };
         drop(to);
+        self.written_into(failure)
+    }
+
+    /// Windows: the new version's bytes written into the open file that was held from the start, which stays the
+    /// file it was and so keeps its access list and its owner. Nothing is opened by a name for it. This is not one
+    /// step: while it is written the file is part old and part new, and the whole new version is still beside it.
+    #[cfg(windows)]
+    fn write_into(&mut self, old: windows::Old) -> Result<()> {
+        let path = self.path.display().to_string();
+        let neither = |why: String| {
+            refused(format!(
+                "Cannot replace {path}: a new file cannot be given its access list, and the file itself cannot be written ({why}). It was not changed."
+            ))
+        };
+        if old.was.readonly() {
+            return Err(neither("it is read-only".into()));
+        }
+        let Some(mut to) = old.file else {
+            return Err(neither("it could not be opened".into()));
+        };
+        // Whether the open file may be written, before a byte of it is changed: what is not open to be written
+        // cannot be put on storage either, and the system says so here.
+        if let Err(error) = to.sync_all() {
+            return Err(neither(error.to_string()));
+        }
+        #[cfg(test)]
+        windows_tests::WRITTEN_INTO.set(windows_tests::WRITTEN_INTO.get() + 1);
+        let mut begun = false; // a byte of the file that is there may have been changed
+        let failure = match copy_into(self.open()?, &mut to, &mut begun) {
+            Ok(()) => None,
+            Err(error) if !begun => return Err(error.into()), // the file is as it was, and the new one is removed
+            Err(error) => Some(error),
+        };
+        drop(to);
+        self.written_into(failure)
+    }
+
+    /// The end of a write into the file: the file beside is closed and removed, or kept where the write failed part
+    /// way, under a name that is not removed.
+    #[cfg(any(unix, windows))]
+    fn written_into(&mut self, failure: Option<io::Error>) -> Result<()> {
         let mine = self.named();
         self.file = None;
         self.gone = true;
@@ -357,10 +474,136 @@ fn not_the_file(path: &Path) -> Error {
     ))
 }
 
+/// The bytes of the open file `from`, from its start, written over those of `to`.
+#[cfg(any(unix, windows))]
+fn copy_into(mut from: &File, to: &mut File, begun: &mut bool) -> io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut block = vec![0u8; from.metadata()?.len().clamp(1, 1 << 20) as usize];
+    from.seek(SeekFrom::Start(0))?; // its writer wrote through the same open file
+    let mut length = 0u64;
+    for _number in 0usize.. {
+        let mut filled = 0;
+        while filled < block.len() {
+            match from.read(&mut block[filled..]) {
+                Ok(0) => break,
+                Ok(read) => filled += read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if filled == 0 {
+            break;
+        }
+        #[cfg(all(test, unix))]
+        if tests::FAIL_AT_BLOCK.get() == Some(_number) {
+            return Err(io::Error::other("the disk is gone"));
+        }
+        *begun = true;
+        to.write_all(&block[..filled])?;
+        length += filled as u64;
+    }
+    *begun = true;
+    to.set_len(length)?; // what is left of a longer old version goes
+    to.sync_all()
+}
+
+/// Windows: the access list of a file (TASKS H-108). The standard library has no call that reads or gives one, and
+/// none that tells which file an open file is. So the lists are read with the system's `icacls`, and nothing is
+/// done through a name that could lead elsewhere meanwhile: the file is held open so that it is not moved or removed,
+/// the file beside is shared with no one, and a new version that is written into the file goes through the open file
+/// that was held from the start.
+#[cfg(windows)]
+mod windows {
+    use std::ffi::OsString;
+    use std::fs::{self, File};
+    use std::io;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+
+    /// To read and to write, and not to remove: the file is not moved or removed while it is held.
+    const SHARED_TO_READ_AND_WRITE: u32 = 0x1 | 0x2;
+    /// The tool is run with no window of its own.
+    const NO_WINDOW: u32 = 0x0800_0000;
+
+    /// The file whose place a new version takes: its read-only flag, and the open file where it could be opened.
+    pub struct Old {
+        pub was: fs::Permissions,
+        pub file: Option<File>,
+    }
+
+    /// Opens a file to hold it while its new version is made: to read and to write where it may be written (a new
+    /// version that cannot be given its list is written through this open file), else to read.
+    pub fn open(path: &Path) -> io::Result<File> {
+        let mut options = fs::OpenOptions::new();
+        options.read(true).share_mode(SHARED_TO_READ_AND_WRITE);
+        match options.clone().write(true).open(path) {
+            Ok(file) => Ok(file),
+            // Read-only, not this user's to write, or held by a program that lets no one write: it is read.
+            Err(_) => options.open(path),
+        }
+    }
+
+    /// The system's own tool, by its full path: never a program found by `PATH`.
+    fn icacls(arguments: &[OsString]) -> bool {
+        let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir"));
+        let tool = PathBuf::from(root.unwrap_or_else(|| "C:\\Windows".into())).join("System32").join("icacls.exe");
+        let mut run = Command::new(tool);
+        run.args(arguments).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        run.creation_flags(NO_WINDOW);
+        run.status().is_ok_and(|status| status.success())
+    }
+
+    /// The access lists of the file and of the file beside it, as the tool writes them; None where it does not
+    /// tell both. One run reads both. What it writes goes to a file of this user's own temporary folder, under a
+    /// name drawn at random, and not into the folder of the file, which others may write in.
+    fn lists(path: &Path, temp: &Path) -> Option<(String, String)> {
+        let path = std::path::absolute(path).ok()?; // from its drive: the tool finds no other spelling
+        let temp = std::path::absolute(temp).ok()?;
+        let random: [u8; 12] = crate::crypto::random_bytes().ok()?;
+        let hex: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let saved = std::env::temp_dir().join(format!("jazmin-{hex}.acl"));
+        let mut both = path.clone().into_os_string();
+        both.push("*"); // the file, and the file beside it, whose name starts with the file's
+        let ran = icacls(&[both, "/save".into(), saved.clone().into_os_string()]);
+        let told = fs::read(&saved);
+        let _ = fs::remove_file(&saved);
+        if !ran {
+            return None;
+        }
+        // Lines of 16-bit characters, in pairs: a name, then its list.
+        let units: Vec<u16> = told.ok()?.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+        let text = String::from_utf16(&units).ok()?;
+        let lines: Vec<&str> = text.trim_start_matches('\u{feff}').split("\r\n").collect();
+        let list = |of: &Path| {
+            let name = of.file_name()?.to_str()?.to_lowercase();
+            let at = lines.iter().step_by(2).position(|line| line.to_lowercase() == name)?;
+            lines.get(2 * at + 1).map(|list| (*list).to_owned())
+        };
+        Some((list(&path)?, list(&temp)?))
+    }
+
+    /// Whether the file and the file beside it have the same access list: then the file beside may take the place.
+    /// False where they differ, and where the tool does not tell.
+    pub fn same_lists(path: &Path, temp: &Path) -> bool {
+        lists(path, temp).is_some_and(|(was, made)| !was.is_empty() && was == made)
+    }
+
+    /// Closes the file beside to all but its owner, who is the one writing it: nothing from its folder, and all to
+    /// its owner (S-1-3-4, "owner rights"). Where this cannot be done it stays as it is: no other program opens it
+    /// while it is written, and it is removed when its bytes are in the file.
+    pub fn alone(temp: &Path) {
+        if let Ok(temp) = std::path::absolute(temp) {
+            icacls(&[temp.into_os_string(), "/inheritance:r".into(), "/grant:r".into(), "*S-1-3-4:F".into()]);
+        }
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     use std::fs::{self, File};
-    use std::io::{self, Read, Seek, SeekFrom, Write};
+    use std::io;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
 
@@ -471,37 +714,6 @@ mod unix {
     #[cfg(not(target_os = "linux"))]
     pub fn open_again(_old: &File, path: &Path) -> Result<File> {
         Ok(fs::OpenOptions::new().write(true).open(path)?)
-    }
-
-    /// The bytes of the open file `from`, from its start, written over those of `to`.
-    pub fn copy_into(mut from: &File, to: &mut File, begun: &mut bool) -> io::Result<()> {
-        let mut block = vec![0u8; from.metadata()?.len().clamp(1, 1 << 20) as usize];
-        from.seek(SeekFrom::Start(0))?; // its writer wrote through the same open file
-        let mut length = 0u64;
-        for _number in 0usize.. {
-            let mut filled = 0;
-            while filled < block.len() {
-                match from.read(&mut block[filled..]) {
-                    Ok(0) => break,
-                    Ok(read) => filled += read,
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            if filled == 0 {
-                break;
-            }
-            #[cfg(test)]
-            if super::tests::FAIL_AT_BLOCK.get() == Some(_number) {
-                return Err(io::Error::other("the disk is gone"));
-            }
-            *begun = true;
-            to.write_all(&block[..filled])?;
-            length += filled as u64;
-        }
-        *begun = true;
-        to.set_len(length)?; // what is left of a longer old version goes
-        to.sync_all()
     }
 }
 
@@ -2015,8 +2227,10 @@ mod windows_tests {
         own_list(&file);
         let seen = RefCell::new(String::new());
         write_over(&file, &bytes(3), |temp| *seen.borrow_mut() = list(temp)).unwrap();
-        // Nothing from its folder, and one entry: all rights for its owner, who is the one writing it.
-        assert_eq!(*seen.borrow(), "D:PAI(A;;FA;;;OW)");
+        // Nothing from its folder, and all rights for its owner, who is the one writing it. (Where a folder gives
+        // its files no entries, a new file has those of the account that makes it, and keeps them.)
+        let seen = seen.borrow();
+        assert!(seen.starts_with("D:PAI(") && seen.contains("(A;;FA;;;OW)") && !seen.contains(";ID;"), "{seen}");
         assert_eq!(rows(&file), 3);
     }
 
