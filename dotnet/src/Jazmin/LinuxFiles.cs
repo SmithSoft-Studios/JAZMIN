@@ -14,8 +14,8 @@ namespace Jazmin;
 internal static class LinuxFiles
 {
     private const int AtCurrentFolder = -100, TheOpenFile = 0x1000, NotWhatALinkNames = 0x100;
-    private const int NotPermitted = 1, NoSuchList = 61, NoListsHere = 95;
-    private const uint WithOwner = 0x8, WithGroup = 0x10, WithNumber = 0x100;
+    private const int NotPermitted = 1, NoSuchUser = 22, NoSuchList = 61, NoListsHere = 95;
+    private const uint WithKind = 0x1, WithOwner = 0x8, WithGroup = 0x10, WithNumber = 0x100;
     private const string AccessList = "system.posix_acl_access";
 
     /// <summary>
@@ -23,6 +23,9 @@ internal static class LinuxFiles
     /// (0 when done). It is told the name of the file beside. Seen only by the code that set it, and the code it calls.
     /// </summary>
     internal static readonly AsyncLocal<Func<string, uint, uint, int>?> GiveOwner = new();
+
+    /// <summary>For tests: a symbolic link at a path is taken to be one that another user made.</summary>
+    internal static readonly AsyncLocal<bool> LinkIsAnothers = new();
 
     /// <summary>The system's number of an open file: its holder keeps the file open for as long as the number is used.</summary>
     private static int Number(SafeFileHandle file) => (int)file.DangerousGetHandle();
@@ -51,7 +54,9 @@ internal static class LinuxFiles
         {
             var error = GiveOwner.Value is { } stand ? stand(name, owner.Owner, owner.Group)
                 : fchown(Number(temp), owner.Owner, owner.Group) == 0 ? 0 : Marshal.GetLastPInvokeError();
-            if (error == NotPermitted) return false;
+            // Not this user's to give: only root gives a file away, and a group one is in. Or an owner this system
+            // has no number for (a container that maps only some users): the file itself keeps that owner.
+            if (error is NotPermitted or NoSuchUser) return false;
             if (error != 0) throw new IOException($"Cannot give {name} the owner and group of the file it is for: {Marshal.GetPInvokeErrorMessage(error)}");
         }
 
@@ -95,6 +100,17 @@ internal static class LinuxFiles
         var told = Told(Number(file), "", TheOpenFile, WithOwner | WithGroup);
         GC.KeepAlive(file);
         return told is null ? null : (BitConverter.ToUInt32(told, 20), BitConverter.ToUInt32(told, 24));
+    }
+
+    /// <summary>
+    /// Whether what is under a name is a symbolic link that another user than <paramref name="mine"/> made. Such a
+    /// link leads where that user chose: it is not followed to write into a file. Nothing is opened.
+    /// </summary>
+    public static bool AnothersLink(string path, uint? mine)
+    {
+        var told = Told(AtCurrentFolder, path, NotWhatALinkNames, WithKind | WithOwner);
+        if (told is null || (BitConverter.ToUInt16(told, 28) & 0xF000) != 0xA000) return false; // no link, or nothing there
+        return LinkIsAnothers.Value || mine is null || BitConverter.ToUInt32(told, 20) != mine;
     }
 
     private static FileId? IdIn(byte[]? told) =>

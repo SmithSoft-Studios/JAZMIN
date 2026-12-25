@@ -151,8 +151,10 @@ export class Beside {
       try {
         fs.fchownSync(this.fd, Number(was.uid), Number(was.gid));
       } catch (error) {
-        if (error.code !== 'EPERM') throw error;
-        return false; // not this user's to give: only root gives a file away, and a group one is in
+        // Not this user's to give: only root gives a file away, and a group one is in. Or an owner this system has no
+        // number for (a container that maps only some users): the file itself keeps that owner.
+        if (error.code !== 'EPERM' && error.code !== 'EINVAL') throw error;
+        return false;
       }
     }
     fs.fchmodSync(this.fd, Number(was.mode & 0o7777n)); // after the owner: giving a file away clears some of its permissions

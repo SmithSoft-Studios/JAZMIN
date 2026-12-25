@@ -235,6 +235,24 @@ test('a file that cannot be written into either is refused with its path, and st
   assert.deepEqual(besides(folder, 'people.jzm'), []);
 });
 
+test('an owner this system has no number for cannot be given, and the new version is written into the file', { skip: !posix }, (t) => {
+  const folder = folderOf(t);
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  const number = fs.statSync(file, { bigint: true }).ino;
+  saidOf(t, file, (stats, one) => { stats.uid += one; });
+  // As in a container that maps only some users: the system has no such user to give the file to.
+  t.mock.method(fs, 'fchownSync', () => { throw Object.assign(new Error('EINVAL: invalid argument, fchown'), { code: 'EINVAL' }); });
+  try {
+    update(file, { insert: [{ id: 3, name: 'Cy' }] });
+  } finally {
+    t.mock.restoreAll();
+  }
+  assert.equal(fs.statSync(file, { bigint: true }).ino, number, 'it is the file that was there');
+  assert.equal(read(file).length, 3);
+  assert.deepEqual(besides(folder, 'people.jzm'), []);
+});
+
 test('another error of the system when the owner is given is that error, and the file stays as it was', { skip: !posix }, (t) => {
   const folder = folderOf(t);
   for (const [what, target, make, call] of calls(folder)) {

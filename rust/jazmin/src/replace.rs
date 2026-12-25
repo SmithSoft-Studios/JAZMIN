@@ -368,6 +368,8 @@ mod unix {
 
     /// The system's error for what is not this user's to do (`EPERM`), on Linux and on macOS.
     const NOT_PERMITTED: i32 = 1;
+    /// An owner this system has no number for: a container that maps only some users.
+    const NO_SUCH_USER: i32 = 22;
 
     /// Which file this is: its device and its number.
     pub fn id(known: &fs::Metadata) -> (u64, u64) {
@@ -418,7 +420,7 @@ mod unix {
         if (now.uid(), now.gid()) != (was.uid(), was.gid()) {
             match give_owner(made, was.uid(), was.gid()) {
                 Ok(()) => {}
-                Err(error) if error.raw_os_error() == Some(NOT_PERMITTED) => return Ok(false),
+                Err(error) if matches!(error.raw_os_error(), Some(NOT_PERMITTED | NO_SUCH_USER)) => return Ok(false),
                 Err(error) => return Err(error.into()),
             }
         }
@@ -947,6 +949,25 @@ mod tests {
         assert_eq!(WRITTEN_INTO.get(), 1);
         assert_eq!(number(&path), was, "it is the file that was there");
         assert_eq!(owner(&path), kept);
+        assert_eq!(rows(&path, None), 3);
+        assert!(folder.besides().is_empty(), "{:?}", folder.besides());
+    }
+
+    #[test]
+    fn an_owner_this_system_has_no_number_for_cannot_be_given_and_the_new_version_is_written_into_the_file() {
+        let folder = Folder::new();
+        let path = folder.file();
+        fs::write(&path, bytes(2, None, false)).unwrap();
+        if !given_away(&folder) {
+            return;
+        }
+        let (was, owner) = (number(&path), fs::metadata(&path).unwrap().uid());
+        OWNER_ERROR.set(Some(22)); // as in a container that maps only some users
+        WRITTEN_INTO.set(0);
+        update(&path, &one_more()).unwrap();
+        OWNER_ERROR.set(None);
+        assert_eq!(WRITTEN_INTO.get(), 1);
+        assert_eq!((number(&path), fs::metadata(&path).unwrap().uid()), (was, owner));
         assert_eq!(rows(&path, None), 3);
         assert!(folder.besides().is_empty(), "{:?}", folder.besides());
     }
