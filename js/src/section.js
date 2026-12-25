@@ -147,8 +147,12 @@ export function sectionKeyCheck(section, { fileId, sectionId }) {
   return (key) => opens(key, body, data);
 }
 
-/** Verifies, decrypts and decompresses a section (envelope + payload). */
-export function decodeSection(section, { key, fileId, sectionId }) {
+/**
+ * Verifies, decrypts and decompresses a section (envelope + payload). `plainFile`: the file has no key. All its
+ * sections are stored as they are, so one that is marked as encrypted is damage: a format error, and no key is
+ * missing (spec 11).
+ */
+export function decodeSection(section, { key, fileId, sectionId, plainFile = false }) {
   if (section.length < ENVELOPE_SIZE) throw new JazminFormatError(`Section '${sectionId}' is truncated`);
   const envelope = section.subarray(0, ENVELOPE_SIZE);
   const codecId = envelope[0];
@@ -164,6 +168,7 @@ export function decodeSection(section, { key, fileId, sectionId }) {
     throw new JazminFormatError(`Section '${sectionId}' is not encrypted but the file is`);
   }
   if (encrypted) {
+    if (!key && plainFile) throw new JazminFormatError(`Section '${sectionId}' is marked as encrypted but the file is not`);
     if (!key) throw new JazminKeyError('This file is encrypted - supply a key or password');
     body = decrypt(key, body, aad(fileId, envelope, sectionId));
   }

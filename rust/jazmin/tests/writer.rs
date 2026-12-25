@@ -2442,7 +2442,7 @@ fn a_shared_file_that_cannot_be_written_is_refused_and_says_why() {
         ..base()
     };
     let long = "g".repeat(65);
-    for name in ["*", "", "two words", "a/b", "é", long.as_str()] {
+    for name in ["*", "", "two words", "a/b", "é", "pii\n", "\n", long.as_str()] {
         refused(options(groups(vec![group(name, &["note"])])), &format!("Invalid column group name '{name}'"));
     }
     for name in ["A-z_0.9", &long[..64]] {
