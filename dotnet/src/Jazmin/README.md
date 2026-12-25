@@ -9,6 +9,9 @@ and Python (PyPI: [`jazmin`](https://pypi.org/project/jazmin/)).
 dotnet add package Jazmin
 ```
 
+This is the 1.7 line. 1.7.12 is its last release, with no more fixes after it: upgrade to 1.8, which reads and writes
+the same files.
+
 ```csharp
 using Jazmin;
 using Jazmin.Serialization;

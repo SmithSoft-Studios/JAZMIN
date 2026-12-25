@@ -62,6 +62,9 @@ dotnet add package Jazmin.AspNetCore    # .NET: serve embedded files from ASP.NE
 pip install jazmin                      # Python 3.9 and later (has its own version numbers)
 ```
 
+1.7.12 is the last release of the 1.7 line, and there will be no more fixes for 1.7. Upgrade to 1.8, which reads and
+writes the same files.
+
 ## Documentation
 
 - [User guide](docs/USER-GUIDE.md): JavaScript, TypeScript and .NET examples; migrating from Newtonsoft; benchmarks; security
