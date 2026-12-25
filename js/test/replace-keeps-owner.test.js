@@ -172,6 +172,69 @@ test('a shorter new version written into the file leaves none of the old one, al
   assert.deepEqual(besides(folder, 'people.jzm'), []);
 });
 
+// A symbolic link leads where the user who made it chose. Written into, the file would be one of that user's choosing.
+test('a symbolic link at the path is followed to write into its file only where the link is the writer\'s own', { skip: !posix }, (t) => {
+  const folder = folderOf(t);
+  const real = path.join(folder, 'real.jzm');
+  const link = path.join(folder, 'people.jzm');
+  write(real, WAS);
+  fs.symlinkSync(real, link);
+  const number = fs.statSync(real, { bigint: true }).ino;
+  asAnothersFile(t, real);
+  try {
+    update(link, { insert: [{ id: 3, name: 'Cy' }] });
+  } finally {
+    t.mock.restoreAll();
+  }
+  assert.ok(fs.lstatSync(link).isSymbolicLink(), 'the link stays');
+  assert.equal(fs.statSync(real, { bigint: true }).ino, number, 'its file was written into');
+  assert.equal(read(real).length, 3);
+  // The same link, as made by another user.
+  const was = fs.readFileSync(real);
+  asAnothersFile(t, real);
+  const lstatSync = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (file, options) => {
+    const stats = lstatSync(file, options);
+    if (file === link) stats.uid += typeof stats.uid === 'bigint' ? 1n : 1;
+    return stats;
+  });
+  let thrown = null;
+  try {
+    update(link, { insert: [{ id: 4, name: 'Di' }] });
+  } catch (error) {
+    thrown = error;
+  } finally {
+    t.mock.restoreAll();
+  }
+  assert.ok(thrown instanceof JazminError, String(thrown?.stack));
+  assert.match(thrown.message, /people\.jzm: it is a symbolic link made by another user, and the file it leads to is not written into\. Give the path of the file itself\. It was not changed\.$/);
+  assert.deepEqual(fs.readFileSync(real), was);
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+  assert.deepEqual(besides(folder, 'people.jzm', 'real.jzm'), []);
+});
+
+test('a file that cannot be written into either is refused with its path, and stays as it was', { skip: !posix || process.getuid() === 0 }, (t) => {
+  const folder = folderOf(t);
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  fs.chmodSync(file, 0o444);
+  const was = fs.readFileSync(file);
+  asAnothersFile(t, file);
+  let thrown = null;
+  try {
+    update(file, { insert: [{ id: 3, name: 'Cy' }] });
+  } catch (error) {
+    thrown = error;
+  } finally {
+    t.mock.restoreAll();
+  }
+  assert.ok(thrown instanceof JazminError, String(thrown?.stack));
+  assert.match(thrown.message, /people\.jzm: a new file cannot be given its owner, group or access list, and the file itself cannot be written \(EACCES.*\)\. It was not changed\.$/);
+  assert.equal(thrown.code, 'EACCES');
+  assert.deepEqual(fs.readFileSync(file), was);
+  assert.deepEqual(besides(folder, 'people.jzm'), []);
+});
+
 test('another error of the system when the owner is given is that error, and the file stays as it was', { skip: !posix }, (t) => {
   const folder = folderOf(t);
   for (const [what, target, make, call] of calls(folder)) {
@@ -376,6 +439,34 @@ test('Linux: a file with no extended list keeps having none in a folder that giv
   assert.deepEqual(besides(folder, 'people.jzm'), []);
 });
 
+// The permissions a new file is given open it, through a list its folder gave it, to the people of that list. Where
+// the lists differ its bytes are written into the file, and it is its maker's alone again while they are.
+test('Linux: the file beside is its maker\'s alone while its bytes are written into the file', { skip: !linux }, (t) => {
+  const folder = folderWithLists(t);
+  if (folder === null) return t.skip('this system has no setfacl and getfacl, or its files take no extended lists');
+  const file = path.join(folder, 'people.jzm');
+  write(file, WAS);
+  fs.chmodSync(file, 0o640);
+  execFileSync('setfacl', ['-d', '-m', 'u:1234:rw', folder]);
+  const number = fs.statSync(file, { bigint: true }).ino;
+  const seen = []; // the permissions of the file beside, each time a file is put on storage
+  const fsyncSync = fs.fsyncSync;
+  t.mock.method(fs, 'fsyncSync', (fd) => {
+    fsyncSync(fd);
+    for (const name of besides(folder, 'people.jzm', 'people.jzm.lock')) seen.push(fs.statSync(path.join(folder, name)).mode & 0o777);
+  });
+  try {
+    update(file, { insert: [{ id: 3, name: 'Cy' }] });
+  } finally {
+    t.mock.restoreAll();
+  }
+  assert.equal(fs.statSync(file, { bigint: true }).ino, number, 'the new version was written into the file');
+  assert.ok(seen.length >= 3, `while it was written, and while its bytes were written into the file: ${seen}`);
+  assert.deepEqual([...new Set(seen)], [0o600]);
+  assert.equal(read(file).length, 3);
+  assert.deepEqual(besides(folder, 'people.jzm'), []);
+});
+
 test('Linux: a file with the list its folder gives is replaced in one step, and a reader that has it open keeps its rows', { skip: !linux }, (t) => {
   const folder = folderWithLists(t);
   if (folder === null) return t.skip('this system has no setfacl and getfacl, or its files take no extended lists');
@@ -488,6 +579,41 @@ test('Windows: a file with an access list of its own keeps it, and a file with i
       check();
       assert.deepEqual(besides(folder, 'people.jzm', 'people.csv'), [], `${what}: nothing is left beside it`);
     }
+  }
+});
+
+// The system's tool takes a path from its drive, with backslashes. A path given otherwise names the same file.
+test('Windows: a path with forward slashes, or from the working folder, is replaced in one step as well', { skip: posix }, (t) => {
+  const folder = folderOf(t);
+  const file = path.join(folder, 'people.jzm');
+  const from = path.relative(process.cwd(), file);
+  const spellings = [file.replaceAll('\\', '/'), ...(path.isAbsolute(from) ? [] : [from, from.replaceAll('\\', '/')])];
+  for (const spelt of spellings) {
+    write(file, WAS);
+    pastAStep();
+    const was = fs.statSync(file, { bigint: true }).ino;
+    assert.equal(programs(t, () => update(spelt, { insert: [{ id: 3, name: 'Cy' }] })), 1, `${spelt}: the lists were read once, and were the same`);
+    assert.notEqual(fs.statSync(file, { bigint: true }).ino, was, `${spelt}: a new file took the place`);
+    assert.equal(read(file).length, 3, spelt);
+    assert.deepEqual(besides(folder, 'people.jzm'), [], spelt);
+  }
+});
+
+test('Windows: a read-only file is read-only after its new version took its place', { skip: posix }, (t) => {
+  const folder = folderOf(t);
+  for (const [what, target, make, call, check] of calls(folder)) {
+    if (what.includes('over')) continue; // a write over a file that is read-only is refused by the system, as before
+    for (const name of fs.readdirSync(folder)) fs.rmSync(path.join(folder, name));
+    make();
+    fs.chmodSync(target, 0o444);
+    try {
+      call();
+      assert.equal(fs.statSync(target).mode & 0o222, 0, `${what}: it is read-only still`);
+    } finally {
+      fs.chmodSync(target, 0o666);
+    }
+    check();
+    assert.deepEqual(besides(folder, 'people.jzm', 'people.csv'), [], `${what}: nothing is left beside it`);
   }
 });
 

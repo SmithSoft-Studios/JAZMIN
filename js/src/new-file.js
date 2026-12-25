@@ -10,6 +10,15 @@ import { JazminError } from './errors.js';
  */
 const sameFile = (a, b) => a.ino === b.ino && (process.platform === 'win32' || a.dev === b.dev);
 
+/**
+ * How the file beside is made: a file that must not exist yet, to read and to write. On Windows with nothing shared
+ * (libuv's UV_FS_O_EXLOCK, which Node passes on and does not name): a new file has the list its folder gives, and so
+ * no other program opens, moves or removes it for as long as it is open here, whatever that list lets in.
+ */
+const MAKE = process.platform === 'win32'
+  ? fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_RDWR | 0x10000000
+  : 'wx+';
+
 /** What is under a name now (itself, and not what a link under it leads to), or null where nothing is. */
 function underName(file) {
   try {
@@ -65,7 +74,7 @@ export class Beside {
         }
       }
       temp = `${path}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-      fd = fs.openSync(temp, 'wx+', 0o600);
+      fd = fs.openSync(temp, MAKE, 0o600);
       const beside = new Beside(path, temp, fd, was, fs.fstatSync(fd, { bigint: true }), old);
       protectBeside(temp, path);
       return beside;
@@ -108,8 +117,16 @@ export class Beside {
   replace() {
     try {
       const made = fs.fstatSync(this.fd, { bigint: true });
-      if (this.#given(made)) this.#rename();
-      else this.#writeInto(Number(made.size));
+      if (this.#given(made)) {
+        // Windows: the read-only flag, which the system keeps with the file and not in its list.
+        if (process.platform === 'win32' && !(this.#was.mode & 0o200n)) fs.fchmodSync(this.fd, 0o444);
+        this.#rename();
+      } else {
+        // Its maker's alone again: the permissions it was given may open it, through a list its folder gave it, to
+        // people the file does not let in, and it holds the whole new version while that is written into the file.
+        if (process.platform !== 'win32') fs.fchmodSync(this.fd, 0o600);
+        this.#writeInto(Number(made.size));
+      }
     } finally {
       this.#close();
     }
@@ -174,14 +191,27 @@ export class Beside {
     const held = process.platform === 'linux' && this.#old !== null;
     let to;
     try {
+      // A symbolic link at the path is followed only where it is the writer's own: another's link leads where that
+      // user chose, and what is written into is not theirs to choose.
+      const name = underName(path);
+      if (name?.isSymbolicLink() && name.uid !== this.#self.uid) {
+        throw new JazminError(`Cannot replace ${path}: it is a symbolic link made by another user, and the file it leads to is not written into. `
+          + 'Give the path of the file itself. It was not changed.');
+      }
       if (held && !sameFile(fs.statSync(path, { bigint: true }), this.#was)) throw notTheFile(path);
       to = fs.openSync(held ? `/proc/self/fd/${this.#old}` : path, 'r+');
     } catch (error) {
-      if (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) {
+      if (error instanceof JazminError) throw error;
+      if (process.platform === 'win32' && error.code === 'EBUSY') {
         throw new JazminError(`Cannot replace ${path}: another program has it open and doesn't allow it to be written. `
           + 'Close that program and retry, or use append(), which works while the file is open.');
       }
-      throw error;
+      // A new file cannot take its place with what protects it, and the file itself may not be written: read-only, or
+      // not this user's to write.
+      const refused = new JazminError(`Cannot replace ${path}: a new file cannot be given its owner, group or access list, and the file itself cannot be written (${error.message}). It was not changed.`);
+      refused.cause = error;
+      refused.code = error.code;
+      throw refused;
     }
     let begun = false; // a byte of the file that is there may have been changed
     let failure = null;
@@ -205,6 +235,8 @@ export class Beside {
     }
     if (failure !== null && !begun) throw failure; // the file that is there was not touched: giveUp() removes the new one
     const mine = this.#named();
+    // Once closed it can be opened by its name until it is removed: nothing of the new version is left in it then.
+    if (failure === null) fs.ftruncateSync(this.fd, 0);
     this.#close();
     if (failure === null) {
       if (mine) fs.rmSync(this.temp, { force: true });
@@ -267,7 +299,7 @@ function protectBeside(temp, path) {
       learnt = { own: true };
       const icacls = nodePath.join(process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows', 'System32', 'icacls.exe');
       // Nothing from the folder, and all to its owner (S-1-3-4, "owner rights"), who is the one writing it.
-      childProcess.execFileSync(icacls, [temp, '/inheritance:r', '/grant:r', '*S-1-3-4:F'], { stdio: 'ignore', windowsHide: true });
+      childProcess.execFileSync(icacls, [nodePath.resolve(temp), '/inheritance:r', '/grant:r', '*S-1-3-4:F'], { stdio: 'ignore', windowsHide: true });
     }
   } catch {
     // What could not be learnt or done here is settled at the end, where the lists are read.
@@ -326,7 +358,10 @@ function extendedLists(old, made) {
  * cannot be told (no tool, no run, a name it does not give): the caller then keeps the list by writing into the file.
  */
 function sameAccessList(path, temp) {
-  const saved = `${temp}.acl`;
+  // The tool takes a path from its drive, with backslashes: one with forward slashes, or from the working folder, it
+  // does not find, and the lists would never be the same.
+  path = nodePath.resolve(path);
+  const saved = `${nodePath.resolve(temp)}.acl`;
   try {
     const icacls = nodePath.join(process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows', 'System32', 'icacls.exe');
     // The pattern takes the file and the files whose names start with its name: the new one is beside it.
