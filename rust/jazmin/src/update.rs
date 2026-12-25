@@ -5,7 +5,7 @@
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
@@ -23,8 +23,10 @@ use crate::mask_plan::{replaces, MaskPlan, Regrouping};
 use crate::masks::Mask;
 use crate::order::{Comparison, SortKey};
 use crate::reader::{Index, OpenOptions, Query, Reader, Table};
+use crate::replace::Beside;
 use crate::shape::{ordered, KeyPart};
 use crate::sort_rows::RowSorter;
+use crate::source::FileSource;
 use crate::table_plan::TablePlan;
 use crate::value::{Column, Type, Value};
 use crate::writer::{
@@ -457,6 +459,9 @@ pub fn update_with(path: impl AsRef<Path>, update: &Update, rows: &mut RowsOf) -
 /// and a password's key derived, once. [`update`] does both.
 pub struct Updating {
     path: PathBuf,
+    /// The open file that is read: its new version is given what protects this file (spec 11), whatever is at the
+    /// path by then.
+    file: File,
     reader: Reader,
     tables: Vec<Table>,
     /// The owner directory of a file shared with access keys (spec 7.6.5): its grants.
@@ -488,13 +493,15 @@ impl Updating {
             (None, None) => OpenOptions::default(),
         };
         let path = path.to_path_buf();
-        let reader = Reader::open_path_with(&path, &options)?;
+        let file = File::open(&path)?;
+        let reader = Reader::open_with(FileSource::new(file.try_clone()?)?, &options)?;
         let directory = owner_directory(&reader)?;
         refuse_what_is_not_kept(&reader)?;
         let names: Vec<String> = reader.tables().into_iter().map(str::to_owned).collect();
         let tables = names.iter().map(|name| reader.table(Some(name))).collect::<Result<Vec<Table>>>()?;
         Ok(Updating {
             path,
+            file,
             reader,
             tables,
             directory,
@@ -597,6 +604,7 @@ impl Updating {
     fn apply_holding(self, update: &Update, rows: &mut RowsOf) -> Result<(Tables, Option<WriterLock>)> {
         let Updating {
             path,
+            file,
             reader,
             tables,
             directory,
@@ -658,6 +666,7 @@ impl Updating {
         let document = Document { settings, package };
         let done = apply(
             path,
+            file,
             reader,
             tables,
             &names,
@@ -688,6 +697,7 @@ struct Document {
 #[allow(clippy::too_many_arguments)]
 fn apply(
     path: &Path,
+    file: File,
     reader: Reader,
     tables: Vec<Table>,
     names: &[String],
@@ -770,11 +780,12 @@ fn apply(
     if let Some(bytes) = update.chunk_bytes {
         write.chunk_bytes = bytes;
     }
-    let temp = temp_path(path)?;
-    // A new file only: one of that name that is there already is not ours to overwrite, or to remove on an error.
-    let file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    // Beside the file, and its writer's alone while it is written (spec 11). What protects the open file that is read
+    // is given to the new version when it is whole.
+    let (beside, made) = Beside::create(path, Some(&file))?;
+    drop(file); // on Windows an open file is not replaced
     let done = (|| -> Result<Vec<(String, Updated)>> {
-        let out = BufWriter::new(file);
+        let out = BufWriter::new(made);
         let unlocked = carried.unlocked.clone();
         let mut writer = Writer::rewriting(out, definitions, &write, settings, carried)?;
         if let Some(each) = on_progress {
@@ -825,19 +836,10 @@ fn apply(
     // The reader's tables are let go before the file is replaced: on Windows an open file is not replaced.
     drop(tables);
     drop(reader);
-    match done {
-        Ok(done) => {
-            if let Err(error) = replace_file(&temp, path) {
-                let _ = fs::remove_file(&temp);
-                return Err(error);
-            }
-            Ok(done)
-        }
-        Err(error) => {
-            let _ = fs::remove_file(&temp);
-            Err(error)
-        }
-    }
+    // After an error the file beside is removed, when it is dropped.
+    let done = done?;
+    beside.put_in_place()?;
+    Ok(done)
 }
 
 /// The tables of the new version: those the file keeps, with their changes, then those added. The `grants` of a shared
@@ -1689,66 +1691,6 @@ fn each_row(table: &Table, query: &Query, mut each: impl FnMut(Vec<Value>) -> Re
         }
     }
     Ok(())
-}
-
-/// A file beside `path` for the new version: in the same folder, so that it can take the file's place.
-fn temp_path(path: &Path) -> Result<PathBuf> {
-    let random: [u8; 6] = crate::crypto::random_bytes()?;
-    let hex: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let mut name = path.file_name().ok_or_else(|| invalid("The path names no file"))?.to_os_string();
-    name.push(format!(".{hex}.tmp"));
-    Ok(path.with_file_name(name))
-}
-
-/// A path beside `path` for a file that is to take its place once it is whole (see [`put_in_place`]): in the same
-/// folder, with a name no other file has.
-pub fn path_beside(path: &Path) -> Result<PathBuf> {
-    temp_path(path)
-}
-
-/// Puts the file at `temp`, made beside `path` (see [`path_beside`]), in the place of `path` in one step: a reader
-/// sees the file that was there or the new one, never half of one. A file that was there gives the new one its
-/// permissions.
-pub fn put_in_place(temp: &Path, path: &Path) -> Result<()> {
-    if path.exists() {
-        replace_file(temp, path)
-    } else {
-        Ok(fs::rename(temp, path)?)
-    }
-}
-
-/// Puts `temp` in the place of `path` in one step, with the file's permissions: readers never see half a file.
-fn replace_file(temp: &Path, path: &Path) -> Result<()> {
-    fs::set_permissions(temp, fs::metadata(path)?.permissions())?;
-    match fs::rename(temp, path) {
-        Ok(()) => Ok(()),
-        // Windows refuses to replace a file another program has open, unless that program allows it to be renamed:
-        // the open file is moved aside, and the new version takes its place (spec 11.1, W-1).
-        Err(error) if cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied => {
-            let random: [u8; 6] = crate::crypto::random_bytes()?;
-            let hex: String = random.iter().map(|b| format!("{b:02x}")).collect();
-            let mut name = path.file_name().unwrap_or_default().to_os_string();
-            name.push(format!(".{hex}.old"));
-            let aside = path.with_file_name(name);
-            fs::rename(path, &aside).map_err(|_| {
-                Error::Io(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!(
-                        "Cannot replace {}: another program has it open and does not allow it to be renamed",
-                        path.display()
-                    ),
-                ))
-            })?;
-            if let Err(error) = fs::rename(temp, path) {
-                let _ = fs::rename(&aside, path);
-                return Err(error.into());
-            }
-            // The old version goes once its readers close it; a leftover is harmless.
-            let _ = fs::remove_file(&aside);
-            Ok(())
-        }
-        Err(error) => Err(error.into()),
-    }
 }
 
 fn table_place(name: &str) -> String {

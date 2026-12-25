@@ -7,15 +7,17 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
-- **JavaScript and .NET: a file that takes the place of another keeps its owner, its group and its access list**
-  (spec 11, TASKS H-108). `update`, `compact`, `rotateKey` and the other calls that write a new version beside a
-  file and put it in the file's place gave the new file the old one's permissions and nothing more. The file then
+- **A file that takes the place of another keeps its owner, its group and its access list** (JavaScript and .NET;
+  Python, C and Java on Linux and macOS; spec 11, TASKS H-108). `update`, `compact`, `rotateKey` and the
+  other calls that write a new version beside a file and put it in the file's place gave the new file the old
+  one's permissions and nothing more. The file then
   belonged to whoever made the change, with that user's group; on Windows it had the access list of its folder in
   place of a list of its own, and on Linux it lost an extended access list. So a file's owner could lose a file
   that root or a member of its group changed, and people the file did not let in could be let in. A new file and
   an export written over a file did the same since #544 and #545, which are in no release; up to 1.8.10 they wrote
   into the file that was there. The .NET library did the same in `Update`, `Compact`, `RotateKey` and a writer
-  over a file (run on Linux as root, as a member of the file's group and with an extended list, and on Windows).
+  over a file (run on Linux as root, as a member of the file's group and with an extended list, and on Windows),
+  and so did the Rust core, which Python, C and Java use (run through Python on Linux as root).
   Now the file keeps all of these, in every call that puts a new version in a file's place. JavaScript first:
   - **Given to the open file, never by a name.** The permissions were given to the new file by its name, and what
     was given was read by the name of the file: a name leads to whatever is under it at that moment. Now the file
@@ -167,6 +169,50 @@ numbers: their releases are under "Python package" and "Java library" headings.
       taken already is never used for the file beside: `Update`, `Compact` and `RotateKey` give the
       system's error then, and a writer writes the file in its place. On macOS the permissions are given
       through the open file, and the name of the file beside is not looked at again (TASKS H-108).
+  - **Python, C and Java** (the Rust core), **on Linux and macOS**, do as JavaScript does there. The new file is
+    given the owner and group of the file that was there, then its permissions, and takes the place in one step;
+    where the owner cannot be given, the new version is written into the file. On Linux the system's `getfacl`
+    (or `ls`) is asked at each replace whether the two have the same extended access list, and where they
+    differ the new version is written into the file; where no tool tells, the file is replaced as before. While
+    it is written the file beside is its writer's alone (mode 600), in a write and an export over a file, an
+    update, `compact` and a key rotation; it had the old file's permissions in Python, and those of any new file
+    in C, in Java and in every update. A file made where none was has the permissions of any new file, as
+    before.
+    - **Given to the open file, never by a name.** The file beside is made once, as a file that must not exist
+      yet, and is one open file until it is in its place. Its owner, group and permissions are given through
+      that open file. They are those of the open file the new version was made from (for a write over a file:
+      the file that was at the path when the file beside was made), read when the new version is whole, so a
+      change made to the file meanwhile is kept and the file is still replaced in one step. On Linux the tool
+      is handed the two open files. Written into the file, the bytes come from the open file beside and go only
+      into the file that was read, which Linux opens again through the open file. Given up, the file beside is
+      removed only where it is still under its name.
+    - **What it costs:** on Linux one program of the system is started for each replace (`getfacl`, or
+      `ls`), 0.5 to 0.7 ms here; macOS starts none. Through Python, in Docker as root, median of 9 runs of 50
+      calls (lowest to highest), `main`, the first form of this change and this one by turns, after 3 calls
+      that are not timed; `main` → this change: `update` of a small file 5.03 → 5.58 ms (4.63 to 5.21, 5.45
+      to 5.98), a write over it 5.00 → 5.64 ms (4.70 to 5.19, 5.33 to 5.86), `compact` 4.94 → 5.65 ms (3.28 to
+      5.16, 3.72 to 5.97), `update` of a 1.5 MB file 51.83 → 52.60 ms (51.66 to 52.68, 52.36 to 53.71), a file
+      of another owner, given back at each call, 4.80 → 5.38 ms (3.22 to 5.21, 4.17 to 5.80), and that file with
+      an extended list of its own, which is written into, 4.86 → 9.87 ms (4.46 to 5.17, 8.15 to 10.44). Most
+      memory 18 → 19, 18 → 18, 18 → 19, 20 → 20, 19 → 18 and 19 → 18 MB. With `ls` in place of `getfacl`:
+      4.64 → 5.62 ms (3.91 to 4.80, 4.61 to 5.90), 4.58 → 5.70 ms (3.85 to 8.33, 5.33 to 11.80) and, for the
+      1.5 MB file, 51.51 → 53.03 ms (51.17 to 53.28, 52.64 to 55.75). To give through the open file costs
+      nothing that stands out of the spread: the first form of this change, which gave by the name, had 5.58,
+      5.66, 5.61, 52.84, 5.65 and 9.81 ms in the same turns. Counted with `strace` for each update: the
+      `chmod` by a name is one `fchmod` of the open file, and the name of the file beside is used three
+      times (made, looked at, moved into the place).
+    - **Before you upgrade (Python, C, Java):** as for JavaScript on Linux. Each replace starts `getfacl` or
+      `ls` of `/usr/bin` or `/bin`, and never one found by `PATH`; a file that is written into is not
+      replaced in one step; and a file changed by root, or by a member of its group, stays its owner's. A call
+      is refused, and the file is as it was, where another file was put under the name of its file beside
+      while it was written, or, where the new version is to be written into the file, where another file is at
+      the path by then or the system has no `/proc` (Linux). In C and Java a file that the user may neither
+      read nor write to is no longer replaced: the system's error says so. What is at the path and is no file
+      (a pipe, a device) is not opened there, and the file that takes its place is its writer's alone (it had
+      the permissions of what was there).
+    - **Not yet on Windows in Python, C and Java:** the file takes the access list of its folder there, as
+      before; its read-only flag is given through the open file. The core allows itself no `unsafe` code and
+      no dependency for the system's calls, so the choice is the owner's (TASKS H-108).
   - **Not yet in Python, C and Java:** they keep the permissions, and not the owner, group or access list
     (TASKS H-108).
 - **A damaged file with no key: a section marked as encrypted is a format error, in JavaScript, the browser library
