@@ -53,7 +53,6 @@ internal sealed class Beside
     private readonly string _temp; // its name beside that file
     private readonly Was _was; // what that file said of itself when this one was made
     private readonly FileId? _self; // which file this is
-    private readonly uint? _mine; // Linux: the user who made it, who writes
     private FileStream? _old; // that file, held open to the end where it can be: what protects it is read again then
 
     private Beside(string path, string temp, FileStream stream, Was was, FileStream? old)
@@ -64,7 +63,6 @@ internal sealed class Beside
         _was = was;
         _old = old;
         _self = OperatingSystem.IsLinux() ? LinuxFiles.Id(stream.SafeFileHandle) : null;
-        _mine = OperatingSystem.IsLinux() ? LinuxFiles.Owner(stream.SafeFileHandle)?.Owner : null;
     }
 
     /// <summary>
@@ -224,7 +222,7 @@ internal sealed class Beside
             if (was.Id is null) throw NotTold();
             // A symbolic link at the path is followed only where it is the writer's own: another's link leads where
             // that user chose, and what is written into is not theirs to choose.
-            if (LinuxFiles.AnothersLink(_path, _mine))
+            if (LinuxFiles.AnothersLink(_path))
             {
                 throw new JazminException($"Cannot replace {_path}: it is a symbolic link made by another user, and the file it leads to is not written into. "
                     + "Give the path of the file itself. It was not changed.");

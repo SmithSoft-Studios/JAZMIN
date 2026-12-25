@@ -103,14 +103,15 @@ internal static class LinuxFiles
     }
 
     /// <summary>
-    /// Whether what is under a name is a symbolic link that another user than <paramref name="mine"/> made. Such a
-    /// link leads where that user chose: it is not followed to write into a file. Nothing is opened.
+    /// Whether what is under a name is a symbolic link that another user than the one who writes made. Such a link
+    /// leads where that user chose: it is not followed to write into a file. Nothing is opened. It is asked only
+    /// where a new version is written into a file, so a replace in one step pays nothing for it.
     /// </summary>
-    public static bool AnothersLink(string path, uint? mine)
+    public static bool AnothersLink(string path)
     {
         var told = Told(AtCurrentFolder, path, NotWhatALinkNames, WithKind | WithOwner);
         if (told is null || (BitConverter.ToUInt16(told, 28) & 0xF000) != 0xA000) return false; // no link, or nothing there
-        return LinkIsAnothers.Value || mine is null || BitConverter.ToUInt32(told, 20) != mine;
+        return LinkIsAnothers.Value || BitConverter.ToUInt32(told, 20) != geteuid();
     }
 
     private static FileId? IdIn(byte[]? told) =>
@@ -166,6 +167,9 @@ internal static class LinuxFiles
 
     [DllImport("libc", SetLastError = true)]
     private static extern int fchown(int file, uint owner, uint group);
+
+    [DllImport("libc")]
+    private static extern uint geteuid();
 
     [DllImport("libc", SetLastError = true)]
     private static extern nint fgetxattr(int file, string name, byte[]? value, nuint size);
