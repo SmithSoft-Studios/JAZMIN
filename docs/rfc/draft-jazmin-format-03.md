@@ -2691,6 +2691,10 @@ Readers:
 - MUST treat every length, offset and count as untrusted. Values outside the
   file or inconsistent with each other MUST produce a format error, never a
   crash or an over-read, and memory MUST be bounded by `raw_length`.
+- MUST treat a section that is marked as encrypted, in a file whose flags
+  say it has no key, as a format error wherever the section is read. All
+  the sections of such a file are stored as they are, so the mark is
+  damage: a reader MUST NOT report a missing key for it.
 
 ### 11.1. Updating Files
 

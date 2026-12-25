@@ -650,6 +650,12 @@ mod tests {
     fn group_names() {
         assert_eq!(group_name("card"), "mask.card");
         assert_eq!(open_group_name("mask.card"), "mask.card.open");
+        // A name with a line feed at its end is no group name: the names the JavaScript and .NET tests hold too.
+        assert_eq!(group_name("account\n"), "mask.b4c43717363e9ee6");
+        assert_eq!(group_name(&format!("{}\n", "c".repeat(58))), "mask.c6ac47d6c54d865f");
+        assert_eq!(open_group_name(&group_name("account\n")), "mask.b4c43717363e9ee6.open");
+        assert_eq!(open_group_name("pii\n"), "mask.589cc8587a9193c6.open");
+        assert_eq!(open_group_name(&group_name(&"c".repeat(59))), "mask.b6d04f3a8ef970c9.open");
         assert_eq!(group_name("card number").len(), 21);
         assert!(group_name("card number").starts_with("mask."));
         let long = "c".repeat(59);

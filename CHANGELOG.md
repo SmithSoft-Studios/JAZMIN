@@ -169,6 +169,56 @@ numbers: their releases are under "Python package" and "Java library" headings.
       through the open file, and the name of the file beside is not looked at again (TASKS H-108).
   - **Not yet in Python, C and Java:** they keep the permissions, and not the owner, group or access list
     (TASKS H-108).
+- **A damaged file with no key: a section marked as encrypted is a format error, in JavaScript, the browser library
+  and .NET** (spec 11, issue #344, TASKS H-113). All the sections of a file with no key are stored as they are. When
+  damage set the "encrypted" mark of one (one bit of its envelope, which the CRC-32 does not cover), reading rows
+  ended in `JazminKeyError: This file is encrypted - supply a key or password`, which sends the reader looking for a
+  key that does not exist. `verify()` named the damage already, and the Rust core (Python, C, Java) was right. Now
+  every read gives `JazminFormatError` (.NET `JazminFormatException`):
+  `Section '0/chunk/0/*' is marked as encrypted but the file is not`, the core's words. A file whose own flags say
+  it has a key still asks for the key, as before.
+  - **Tests:** a new damaged fixture (`spec/fixtures/damaged/section-marked-encrypted.jzm`: `js-tables.jzm` with
+    one bit changed) and its conformance case, which every library runs. In JavaScript and .NET, the lowest bit of
+    every byte of three fixtures is changed in turn (47,568 files): reading never asks for a key, except where the
+    file's own flags were changed. Both find the same 35 sections at the same bytes, and the browser library gives
+    the same words for each. On `main` all 5 JavaScript tests and all 4 .NET tests fail.
+  - **Cost:** not measured. The check is inside the branch for a section that is marked as encrypted, which a file
+    with no key takes only when it is damaged.
+- **.NET: the name of a column group has no line feed at its end** (TASKS H-90). The pattern that says what a
+  group name is ended with `$`, which in .NET also matches before a line feed that ends the text.
+  - **A column group named `"pii\n"` was taken** by the .NET library. The JavaScript library and the Rust core
+    (Python, C, Java) refuse it. Now .NET refuses it too: `Invalid column group name 'pii\n'`.
+  - **The group of a masked column whose name ends with a line feed** (`"account\n"`) was named
+    `mask.account\n` by .NET, where the others name it from a hash of the column's name
+    (`mask.b4c43717363e9ee6`). Now every library gives it the same name; a test in each holds it to the
+    same names.
+  - **Nothing was shown that should not be.** Run with both libraries: such a file from .NET is read the
+    same by .NET and by JavaScript, masked until its lock opens and whole after. But the JavaScript
+    library could not update it (`Invalid column group name 'mask.account\n'`).
+  - **Compatibility:** no change to how any file is read. A file that the .NET library wrote up to 1.8.10
+    with such a group (a column group, or a masked column, whose name ends with a line feed) is still read
+    by every library, but the .NET library no longer updates it, as the JavaScript library never did: read
+    it as the owner and write it again.
+- **JavaScript: `rotateKey` on a disk that becomes full at its last write is an error, and the file is as it was**
+  (issue #546, TASKS H-107). **This one lost the file.** `rotateKey` writes the file under its new key beside the
+  old one and puts it in the old one's place when it is whole. It gave each run of bytes to the system once and did
+  not look at the count that comes back. The system may take only a part and give no error: the error comes with
+  the next write, and the last write of a rotation (the trailer, 44 bytes) has none after it. So where the room
+  ended inside the trailer, the call ended with no error and a file without its end took the place of the old one:
+  neither the old key nor the new one opens it (`Missing trailer - file is truncated or incomplete`). Run in Docker
+  with a limit on the size of the file that falls 4, 20 and 43 bytes before its end, on 1.8.10 and on `main`: no
+  error, and the file is lost, each time. Where the room ends earlier the next write gives the error, and the old
+  file stays. Now every write goes on until each byte is written: the same runs end in `EFBIG` (`ENOSPC` on a
+  full disk), the old file opens with the old key as before, and nothing is left beside it. The runs on disk of a
+  large sorted index (`js/src/indexes.js`) were written the same way; in the runs made, a run that was cut short
+  was refused when it was read back (`A temporary index run is truncated`), which is not the system's error. They
+  are written until each byte is written too. Who is affected: a program that rotates a key on a disk that is nearly
+  full; it needs the room to end within the last 44 bytes of the new file, so it is rare, and nothing is left to
+  recover from unless a copy was kept. Measured in JavaScript on Windows, the same source with and without the
+  change, median of 9 runs by turns after one that is not counted: a rotation of a file of 300,000 rows (1.69 MB,
+  153 sections) 28.1 → 30.1 ms (26.4 to 38.2 and 26.0 to 50.0); a sorted index of 2,000,000 keys with runs
+  on disk 1,977.6 → 1,993.6 ms (1,939.8 to 1,991.1 and 1,938.3 to 2,036.2); the most memory held 283 → 286 MB (261
+  to 290 and 260 to 291): no difference that the spread shows.
 - **Python: `update(tables=...)` takes the file's first table wherever it is named** (issue #555, TASKS H-112).
   `tables` is a dict of each table's changes by its name. The package took the file's first table there only when it
   was named first. Named after another table, a correct change was refused as

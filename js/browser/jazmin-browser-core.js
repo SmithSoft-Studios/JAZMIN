@@ -2735,6 +2735,8 @@
       if (crc32(body) !== v.getUint32(12, true)) throw new JazminFormatError(`Section '${sectionId}' failed its CRC-32 check`);
       if (key && !encrypted) throw new JazminFormatError(`Section '${sectionId}' is not encrypted but the file is`);
       if (encrypted) {
+        // All the sections of a file with no key are stored as they are: there the flag is damage (spec 11).
+        if (!key && !(flags & (FLAG_ENCRYPTED | FLAG_ACCESS))) throw new JazminFormatError(`Section '${sectionId}' is marked as encrypted but the file is not`);
         if (!key) throw new JazminKeyError('This file is encrypted - enter its key or password');
         body = await decrypt(key, body, concat(fileId, s.subarray(0, 8), utf8.encode(sectionId)));
       }
