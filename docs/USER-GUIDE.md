@@ -2496,6 +2496,27 @@ Rules:
     because Node has no single-step way: for an instant the file's name is
     missing, so a program opening it at that moment may not find it. .NET
     replaces it in one step.
+- **The file keeps what protects it** (since the release after 1.7.11): its
+  owner and group, its permissions, its extended access list on Linux and
+  its access list on Windows. They are given to the new file while it is
+  open, and the new file is its writer's alone while it is written.
+  - **Where they cannot be given,** the new version is written into the file
+    that is there, which keeps them. This happens where a member of the
+    file's group changes a file of someone else, and in JavaScript where the
+    file has an access list of its own. It is not one step: a reader that
+    has the file open is given an error and opens it again, and if it fails
+    part way the error names the file that holds the whole new version
+    (`customers.jzm.<12 hex digits>.new`): put it in the file's place.
+  - **JavaScript** asks the system's `getfacl` (Linux) or `icacls`
+    (Windows) at each replace, since Node has no call for an access list:
+    one program is started. Install the `acl` package on Linux where files
+    have extended lists. .NET asks the system itself.
+  - **A symbolic link at the path that another user made** is not followed
+    to write into a file: the call is refused, and the file is as it was.
+    Give the path of the file itself.
+  - **Not kept yet:** the owner in JavaScript on Windows where the file is
+    replaced in one step (its access list is kept), and the owner and group
+    in .NET on macOS (the permissions are kept).
 
 ### 16.1 Changing indexes and the sort order
 

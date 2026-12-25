@@ -3,6 +3,41 @@
 Both libraries share a version number. File format versions are listed separately and
 are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md).
 
+## Unreleased (file format 1.0)
+A security fix for 1.7, not in a release yet: the fix for replacing a file that is on `main` for 1.8. It matters to you
+if `update`, `compact` or `rotateKey` is run on a file by another user than its owner, or on a file with an access
+list of its own.
+
+- **Security: a file that takes the place of another keeps its owner, its group and its access list** (JavaScript and
+  .NET, 1.7.0 to 1.7.11). `update`, `compact` and `rotateKey` write a new version beside the file and put it in the
+  file's place. The new file was given the old one's permissions and nothing more: it belonged to whoever made the
+  change, with that user's group; on Windows it had the access list of its folder in place of a list of its own, and
+  on Linux it lost an extended access list. So a file's owner could lose a file that root or a member of its group
+  changed, and people the file did not let in could be let in. While it was written, the file beside had the
+  permissions any new file gets. Now:
+  - **The file keeps all of these.** Its owner, group, permissions and access list are given to the new file while it
+    is open, and are read from the open file the new version was made from, never by a name. The file beside is its
+    writer's alone while it is written (mode 600; on Windows it is shared with no other program in JavaScript, and
+    has the file's own list in .NET).
+  - **Where they cannot be given, the new version is written into the file that is there,** which stays the same
+    file and so keeps them. This is not one step: a reader that has the file open is given an error and not rows of
+    a mix, and if it fails part way the error names the file that holds the whole new version
+    (`<file>.<12 hex digits>.new`). It happens where a member of the file's group changes a file of someone else,
+    and in JavaScript where the file has a list of its own (Node has no call for an access list: the library asks the
+    system's `getfacl` on Linux and `icacls` on Windows, one program started for each replace).
+  - **A key rotation opens its file once**, and makes the new version from the file its reader opened and checked.
+  - **A symbolic link that another user made is not followed to write into a file.** The call is refused and the
+    file the link leads to is as it was. A link of the writer's own is followed, and a replace in one step is as it
+    was.
+  - **Not kept yet:** in JavaScript on Windows the file's owner where it is replaced in one step (the access list is
+    kept); in .NET on macOS the owner and group (the permissions are kept); on macOS extended lists are not looked
+    at. On Linux without `getfacl`, and with an `ls` that does not tell of lists, an extended list is not kept in
+    JavaScript: install the `acl` package where files have such lists.
+- **Compatibility:** the same file format; every file reads as before. A write over a file (`write`,
+  `JazminWriter`) writes to the file itself in 1.7, as it always did, and is not changed. `update`, `compact` and
+  `rotateKey` may now write into the file where they replaced it before, and refuse a path that is another user's
+  symbolic link in that case. JavaScript starts one system program for each replace.
+
 ## 1.7.11 - 2026-12-20 (file format 1.0)
 A security patch for 1.7: the fix for masks whose column group has other columns, that is also in 1.8.8. It matters to you
 if you named a column group `mask.<column>` or `mask.<column>.open` yourself in a file with masked columns.
