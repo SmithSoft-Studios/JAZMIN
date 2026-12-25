@@ -608,6 +608,14 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
         else _output.Flush();
     }
 
+    /// <summary>
+    /// A writer for a file that is open already (the file beside of an update): it is written to as it is and never
+    /// opened by its name. Its caller made it, closes it and puts it in its place. <paramref name="columns"/> is null
+    /// for several tables (<see cref="JazminWriteOptions.Tables"/>).
+    /// </summary>
+    internal static JazminWriter CreateIn(FileStream made, IEnumerable<JazminColumn>? columns, JazminWriteOptions options) =>
+        new(made, columns, options, true, null);
+
     /// <summary>Creates (overwrites) a file. A refused option leaves the file as it was, or creates none.</summary>
     public static JazminWriter Create(string path, IEnumerable<JazminColumn> columns, JazminWriteOptions? options = null) =>
         new(null, columns ?? throw new ArgumentNullException(nameof(columns)), options, false, null, path ?? throw new ArgumentNullException(nameof(path)));

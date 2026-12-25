@@ -272,6 +272,9 @@ public sealed class JazminReader : IDisposable, IIndexProvider
     }
 
     private readonly Stream _stream;
+
+    /// <summary>The open file of a reader that was opened from a path, or null: a new version of the file is made from it.</summary>
+    internal FileStream? OpenFileStream => _stream as FileStream;
     private readonly bool _leaveOpen;
     private readonly bool _refuseBrotli; // JazminReadOptions.RefuseBrotli
     private readonly StringPool _strings = new();
