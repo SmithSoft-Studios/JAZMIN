@@ -10,7 +10,8 @@ namespace Jazmin.Format;
 /// <summary>Validated access options for a writer (spec section 7.6).</summary>
 internal sealed partial class AccessConfig
 {
-    [GeneratedRegex("^[A-Za-z0-9_.-]{1,64}$")]
+    // \z and not $: in a .NET pattern $ also matches before a line feed that ends the text, and "pii\n" is no name.
+    [GeneratedRegex(@"^[A-Za-z0-9_.-]{1,64}\z")]
     private static partial Regex GroupName();
 
     public string? PartitionBy { get; private init; }
