@@ -19,7 +19,7 @@ it, and credit you in the release notes unless you prefer not to be named.
 | Version | Supported |
 |---|---|
 | 1.8.x | Yes |
-| 1.7.x | Security fixes until 31 January 2027, then upgrade to 1.8 (the same file format; Node.js 22.23.4, 24.22.1 or 26.15.1 or later) |
+| 1.7.x | No: 1.7.12 (25 December 2026) is the last release of the 1.7 line, and no more fixes follow. Upgrade to 1.8 (the same file format; Node.js 22.23.4, 24.22.1 or 26.15.1 or later) |
 | 1.6.x | No: upgrade to 1.8 (the same file format) |
 | 1.5.x | No: upgrade to 1.8 (the same file format) |
 | 1.4.x | No: upgrade to 1.8 (the same file format) |
@@ -35,8 +35,8 @@ it, and credit you in the release notes unless you prefer not to be named.
 Node.js 26.0.0 to 26.15.0: certain malformed, deeply nested JSON corrupts the process's memory. JAZMIN reads a file's
 JSON text (`json` columns, metadata, settings) with `JSON.parse`, so a file from someone else could carry such text.
 The library cannot work round it, and it does not refuse to run: `engines` names the fixed release, so npm warns on
-an older one. Node.js 22 and 24 are not affected, and neither are the .NET library and the Python package, which do
-not use Node.js. Source:
+an older one. Node.js 22 and 24 are not affected, and neither are the .NET library, the Python package and the Java library,
+which do not use Node.js. Source:
 [Node.js](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability).
 
 JAZMIN decompresses with the Brotli and deflate decoders built into Node.js and .NET. CVE-2026-111497 (October 2026,
