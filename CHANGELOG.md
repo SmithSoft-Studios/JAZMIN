@@ -22,6 +22,26 @@ numbers: their releases are under "Python package" and "Java library" headings.
     with such a group (a column group, or a masked column, whose name ends with a line feed) is still read
     by every library, but the .NET library no longer updates it, as the JavaScript library never did: read
     it as the owner and write it again.
+- **JavaScript: `rotateKey` on a disk that becomes full at its last write is an error, and the file is as it was**
+  (issue #546, TASKS H-107). **This one lost the file.** `rotateKey` writes the file under its new key beside the
+  old one and puts it in the old one's place when it is whole. It gave each run of bytes to the system once and did
+  not look at the count that comes back. The system may take only a part and give no error: the error comes with
+  the next write, and the last write of a rotation (the trailer, 44 bytes) has none after it. So where the room
+  ended inside the trailer, the call ended with no error and a file without its end took the place of the old one:
+  neither the old key nor the new one opens it (`Missing trailer - file is truncated or incomplete`). Run in Docker
+  with a limit on the size of the file that falls 4, 20 and 43 bytes before its end, on 1.8.10 and on `main`: no
+  error, and the file is lost, each time. Where the room ends earlier the next write gives the error, and the old
+  file stays. Now every write goes on until each byte is written: the same runs end in `EFBIG` (`ENOSPC` on a
+  full disk), the old file opens with the old key as before, and nothing is left beside it. The runs on disk of a
+  large sorted index (`js/src/indexes.js`) were written the same way; in the runs made, a run that was cut short
+  was refused when it was read back (`A temporary index run is truncated`), which is not the system's error. They
+  are written until each byte is written too. Who is affected: a program that rotates a key on a disk that is nearly
+  full; it needs the room to end within the last 44 bytes of the new file, so it is rare, and nothing is left to
+  recover from unless a copy was kept. Measured in JavaScript on Windows, the same source with and without the
+  change, median of 9 runs by turns after one that is not counted: a rotation of a file of 300,000 rows (1.69 MB,
+  153 sections) 28.1 → 30.1 ms (26.4 to 38.2 and 26.0 to 50.0); a sorted index of 2,000,000 keys with runs
+  on disk 1,977.6 → 1,993.6 ms (1,939.8 to 1,991.1 and 1,938.3 to 2,036.2); the most memory held 283 → 286 MB (261
+  to 290 and 260 to 291): no difference that the spread shows.
 - **Python: `update(tables=...)` takes the file's first table wherever it is named** (issue #555, TASKS H-112).
   `tables` is a dict of each table's changes by its name. The package took the file's first table there only when it
   was named first. Named after another table, a correct change was refused as

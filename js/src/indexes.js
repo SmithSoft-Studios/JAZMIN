@@ -152,12 +152,16 @@ class SpillRun {
     const fd = fs.openSync(this.file, 'wx', 0o600);
     try {
       const body = new ByteWriter(SPILL_FRAME_BYTES + 1024);
+      // Until every byte is written: the system may take only a part, and says so by its count alone (issue #546).
+      const put = (buf) => {
+        for (let done = 0; done < buf.length;) done += fs.writeSync(fd, buf, done, buf.length - done);
+      };
       const flush = () => {
         if (!body.length) return;
         const frame = Buffer.allocUnsafe(4 + body.length);
         frame.writeUInt32LE(body.length, 0);
         body.buf.copy(frame, 4, 0, body.length);
-        fs.writeSync(fd, cipher.update(frame));
+        put(cipher.update(frame));
         body.length = 0;
       };
       for (const entry of entries) {
@@ -174,8 +178,7 @@ class SpillRun {
         if (body.length >= SPILL_FRAME_BYTES) flush();
       }
       flush();
-      const rest = cipher.final();
-      if (rest.length) fs.writeSync(fd, rest);
+      put(cipher.final());
     } finally {
       fs.closeSync(fd);
     }
