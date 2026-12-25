@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { JazminKey, JazminKeyError, JazminValidationError, append, applyChanges, compact, issueFileUnlockToken, maskedView, open, toCSV, toJSON, toXML, update, write, writeChanges } from '../src/index.js';
-import { rowMasker, shownCodePoints, shownText, tableMasks } from '../src/masks.js';
+import { maskGroupName, openGroupName, rowMasker, shownCodePoints, shownText, tableMasks } from '../src/masks.js';
 
 // Masked columns (spec 7.6.8): a column shown masked until its lock opens, with a shown column made by a rule and,
 // for masked rows only, an unmasked column.
@@ -37,6 +37,25 @@ function staffFile(file = path.join(tmpDir(), 'staff.jzm')) {
 }
 
 const asKey = (file, key) => open(fs.readFileSync(file), { key: key.toString(), accessState: false });
+
+test('the group of a masked column whose name is no group name is named from a hash, by every library the same', () => {
+  // The .NET library named the group of a column that ends with a line feed "mask.<name>" with the line feed in it
+  // (TASKS H-90). These are the names its tests and the core's hold too.
+  assert.equal(maskGroupName('account\n'), 'mask.b4c43717363e9ee6');
+  assert.equal(maskGroupName(`${'c'.repeat(58)}\n`), 'mask.c6ac47d6c54d865f');
+  assert.equal(openGroupName(maskGroupName('account\n')), 'mask.b4c43717363e9ee6.open');
+  assert.equal(openGroupName('pii\n'), 'mask.589cc8587a9193c6.open');
+  assert.equal(maskGroupName('card'), 'mask.card');
+  assert.equal(openGroupName('mask.card'), 'mask.card.open');
+  assert.equal(maskGroupName('c'.repeat(59)), `mask.${'c'.repeat(59)}`);
+  assert.equal(openGroupName(maskGroupName('c'.repeat(59))), 'mask.b6d04f3a8ef970c9.open');
+  const owner = JazminKey.generate();
+  const grants = [{ key: owner.createAccessKey().toString(), rows: '*', columns: '*' }];
+  for (const name of ['pii\n', '\n', 'pii\r\n', 'a\nb', 'pii\n\n']) {
+    assert.throws(() => write(path.join(tmpDir(), 'g.jzm'), [{ id: 1, note: 'n' }], { key: owner.toString(), access: { columnGroups: { [name]: ['note'] }, grants } }),
+      (e) => e instanceof JazminValidationError && e.message === `Invalid column group name '${name}'`, JSON.stringify(name));
+  }
+});
 
 test('what a masked value shows, by each rule', () => {
   assert.equal(shownText({ kind: 'last', last: 4 }, '4821 0393 7712 4821'), '••••4821');

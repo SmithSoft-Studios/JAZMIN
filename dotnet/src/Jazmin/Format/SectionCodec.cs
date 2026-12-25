@@ -105,8 +105,9 @@ internal static class SectionCodec
     /// <summary>
     /// Verifies, decrypts and decompresses a section held in <paramref name="section"/>[0..sectionLength) into a buffer
     /// rented from <see cref="ArrayPool{T}.Shared"/> (return it when decoded). Intermediate buffers are pooled too.
+    /// <paramref name="plainFile"/>: as for <see cref="Decode"/>.
     /// </summary>
-    public static (byte[] Buffer, int Length) DecodePooled(byte[] section, int sectionLength, byte[]? key, byte[] fileId, string sectionId)
+    public static (byte[] Buffer, int Length) DecodePooled(byte[] section, int sectionLength, byte[]? key, byte[] fileId, string sectionId, bool plainFile = false)
     {
         if (sectionLength < FormatConstants.EnvelopeSize) throw new JazminFormatException($"Section '{sectionId}' is truncated");
         var envelope = section.AsSpan(0, FormatConstants.EnvelopeSize);
@@ -131,6 +132,7 @@ internal static class SectionCodec
         {
             if (encrypted)
             {
+                if (key is null && plainFile) throw MarkedEncrypted(sectionId);
                 if (key is null) throw new JazminKeyException("This file is encrypted - supply a key or password");
                 if (payloadLength < Crypto.NonceSize + Crypto.TagSize) throw new JazminKeyException("Encrypted section is too short");
                 plainLength = payloadLength - Crypto.NonceSize - Crypto.TagSize;
@@ -176,8 +178,11 @@ internal static class SectionCodec
         }
     }
 
-    /// <summary>Verifies, decrypts and decompresses a section.</summary>
-    public static byte[] Decode(byte[] section, byte[]? key, byte[] fileId, string sectionId)
+    /// <summary>
+    /// Verifies, decrypts and decompresses a section. <paramref name="plainFile"/>: the file has no key, so a section
+    /// that is marked as encrypted is damage (a format error), and no key is missing.
+    /// </summary>
+    public static byte[] Decode(byte[] section, byte[]? key, byte[] fileId, string sectionId, bool plainFile = false)
     {
         if (section.Length < FormatConstants.EnvelopeSize) throw new JazminFormatException($"Section '{sectionId}' is truncated");
         var envelope = section.AsSpan(0, FormatConstants.EnvelopeSize);
@@ -195,6 +200,7 @@ internal static class SectionCodec
         byte[] plain;
         if (encrypted)
         {
+            if (key is null && plainFile) throw MarkedEncrypted(sectionId);
             if (key is null) throw new JazminKeyException("This file is encrypted - supply a key or password");
             plain = Crypto.Decrypt(key, body, Aad(fileId, envelope, sectionId));
         }
@@ -236,6 +242,13 @@ internal static class SectionCodec
     /// Internal (a change file's sender): a check of whether a key opens an encrypted section, with its envelope, CRC and
     /// AAD worked out once. Null when the section isn't encrypted.
     /// </summary>
+    /// <summary>
+    /// All the sections of a file with no key are stored as they are, so one that is marked as encrypted there is
+    /// damage: a format error, and no key is missing (spec 11).
+    /// </summary>
+    private static JazminFormatException MarkedEncrypted(string sectionId) =>
+        new($"Section '{sectionId}' is marked as encrypted but the file is not");
+
     public static Func<byte[], bool>? KeyCheck(byte[] section, byte[] fileId, string sectionId)
     {
         if (section.Length < FormatConstants.EnvelopeSize) throw new JazminFormatException($"Section '{sectionId}' is truncated");
