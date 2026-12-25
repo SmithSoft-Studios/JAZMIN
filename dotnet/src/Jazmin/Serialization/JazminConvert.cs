@@ -306,12 +306,11 @@ public sealed class JazminSerializer(JazminSerializerSettings? settings = null)
         var file = new NewFile(path); // beside a file that is there, which stays until this one is whole (spec 11)
         try
         {
-            using (file.Stream) Serialize(file.Stream, value);
-            file.Done();
+            Serialize(file.Stream, value);
+            file.Done(); // closed there, once it has what protects the file that was there
         }
         catch
         {
-            file.Stream.Dispose();
             file.GiveUp();
             throw;
         }

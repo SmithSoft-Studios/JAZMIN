@@ -21,7 +21,7 @@ Requires the .NET diagnostic CLI tools (one-time):
 dotnet tool install --global dotnet-trace
 ```
 
-Build and trace one path (`read` | `readreuse` | `deser` | `write`):
+Build and trace one path (`read` | `readreuse` | `deser` | `write` | `update`):
 
 ```
 dotnet build profiling/ProfDrive/ProfDrive.csproj -c Release -f net10.0
@@ -34,6 +34,8 @@ dotnet-trace collect --format speedscope -o profiling/traces/prof-read.nettrace 
 - `readreuse` - same lookup, reader opened once and reused (isolates per-open cost)
 - `deser`     - full materialization of every row
 - `write`     - serialize + build 3 indexes
+- `update`    - one row more in the file on disk with `JazminFile.Update`: the file is written whole beside it and
+  takes its place. With few rows (`update 100 2000`) the trace shows the replace step; with many, the rewrite
 
 ## Opening the traces
 
