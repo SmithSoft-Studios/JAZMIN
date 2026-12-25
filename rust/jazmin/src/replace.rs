@@ -111,6 +111,9 @@ pub struct Beside {
     /// Which file the one beside is: its device and its number.
     #[cfg(unix)]
     this: (u64, u64),
+    /// The user it was made by: the one who writes.
+    #[cfg(unix)]
+    mine: u32,
     /// Nothing is under the name any more that is this file's to remove: it took the place, or it was removed, or its
     /// whole new version is kept.
     gone: bool,
@@ -148,7 +151,7 @@ impl Beside {
         // Which file it is. Where the system does not say, the file is left: it is not known to be the one under the
         // name.
         #[cfg(unix)]
-        let this = unix::id(&file.metadata()?);
+        let (this, mine) = unix::id_and_owner(&file.metadata()?);
         let made = Beside {
             path: path.to_owned(),
             temp,
@@ -156,6 +159,8 @@ impl Beside {
             old,
             #[cfg(unix)]
             this,
+            #[cfg(unix)]
+            mine,
             gone: false,
         };
         // Its writer writes to the same open file. From here the file is removed when `made` is dropped.
@@ -194,6 +199,10 @@ impl Beside {
                 if unix::given(self.open()?, &old)? {
                     self.rename()
                 } else {
+                    // Its writer's alone again: the permissions it was given may open it, through a list its folder
+                    // gave it, to people the file does not let in, and it holds the whole new version while that is
+                    // written into the file.
+                    unix::alone(self.open()?)?;
                     self.write_into(&old)
                 }
             }
@@ -259,6 +268,14 @@ impl Beside {
     /// some of what a name can lead to (a device) the opening alone does something.
     #[cfg(unix)]
     fn write_into(&mut self, old: &File) -> Result<()> {
+        // A symbolic link at the path is followed only where it is the writer's own: another's link leads where that
+        // user chose, and what is written into is not theirs to choose.
+        if unix::anothers_link(&self.path, self.mine) {
+            return Err(refused(format!(
+                "Cannot replace {}: it is a symbolic link made by another user, and the file it leads to is not written into. Give the path of the file itself. It was not changed.",
+                self.path.display()
+            )));
+        }
         let was = unix::id(&old.metadata()?);
         if unix::id(&fs::metadata(&self.path)?) != was {
             return Err(not_the_file(&self.path));
@@ -268,7 +285,10 @@ impl Beside {
             return Err(not_the_file(&self.path));
         }
         #[cfg(test)]
-        tests::WRITTEN_INTO.set(tests::WRITTEN_INTO.get() + 1);
+        {
+            tests::WRITTEN_INTO.set(tests::WRITTEN_INTO.get() + 1);
+            tests::MODE_WRITTEN_INTO.set(unix::mode(self.open()?));
+        }
         let mut begun = false; // a byte of the file that is there may have been changed
         let failure = match unix::copy_into(self.open()?, &mut to, &mut begun) {
             Ok(()) => None,
@@ -348,10 +368,38 @@ mod unix {
 
     /// The system's error for what is not this user's to do (`EPERM`), on Linux and on macOS.
     const NOT_PERMITTED: i32 = 1;
+    /// An owner this system has no number for: a container that maps only some users.
+    const NO_SUCH_USER: i32 = 22;
 
     /// Which file this is: its device and its number.
     pub fn id(known: &fs::Metadata) -> (u64, u64) {
         (known.dev(), known.ino())
+    }
+
+    /// Which file it is, and whose.
+    pub fn id_and_owner(known: &fs::Metadata) -> ((u64, u64), u32) {
+        (id(known), known.uid())
+    }
+
+    /// The open file for its owner alone (mode 600).
+    pub fn alone(made: &File) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        made.set_permissions(fs::Permissions::from_mode(0o600))
+    }
+
+    /// The permissions of the open file.
+    #[cfg(test)]
+    pub fn mode(file: &File) -> u32 {
+        file.metadata().map_or(0, |known| known.mode() & 0o7777)
+    }
+
+    /// Whether what is under the name is a symbolic link that another user made (`mine`: the user who writes).
+    pub fn anothers_link(path: &Path, mine: u32) -> bool {
+        #[cfg(test)]
+        if super::tests::LINK_IS_ANOTHERS.get() {
+            return fs::symlink_metadata(path).is_ok_and(|name| name.file_type().is_symlink());
+        }
+        fs::symlink_metadata(path).is_ok_and(|name| name.file_type().is_symlink() && name.uid() != mine)
     }
 
     /// Gives the open new file what protects the file whose place it takes: its owner and group, then its
@@ -372,7 +420,7 @@ mod unix {
         if (now.uid(), now.gid()) != (was.uid(), was.gid()) {
             match give_owner(made, was.uid(), was.gid()) {
                 Ok(()) => {}
-                Err(error) if error.raw_os_error() == Some(NOT_PERMITTED) => return Ok(false),
+                Err(error) if matches!(error.raw_os_error(), Some(NOT_PERMITTED | NO_SUCH_USER)) => return Ok(false),
                 Err(error) => return Err(error.into()),
             }
         }
@@ -574,6 +622,10 @@ mod tests {
         pub static FAIL_AT_BLOCK: Cell<Option<usize>> = const { Cell::new(None) };
         /// The number of new versions written into the file that was there.
         pub static WRITTEN_INTO: Cell<usize> = const { Cell::new(0) };
+        /// The permissions the file beside had when its bytes were written into the file that was there.
+        pub static MODE_WRITTEN_INTO: Cell<u32> = const { Cell::new(0) };
+        /// A symbolic link at the path is taken to be one that another user made.
+        pub static LINK_IS_ANOTHERS: Cell<bool> = const { Cell::new(false) };
         /// The folders the system's tools are looked for in, in place of the system's.
         pub static TOOL_FOLDERS: RefCell<Option<Vec<PathBuf>>> = const { RefCell::new(None) };
         /// The tools that were run.
@@ -902,6 +954,25 @@ mod tests {
     }
 
     #[test]
+    fn an_owner_this_system_has_no_number_for_cannot_be_given_and_the_new_version_is_written_into_the_file() {
+        let folder = Folder::new();
+        let path = folder.file();
+        fs::write(&path, bytes(2, None, false)).unwrap();
+        if !given_away(&folder) {
+            return;
+        }
+        let (was, owner) = (number(&path), fs::metadata(&path).unwrap().uid());
+        OWNER_ERROR.set(Some(22)); // as in a container that maps only some users
+        WRITTEN_INTO.set(0);
+        update(&path, &one_more()).unwrap();
+        OWNER_ERROR.set(None);
+        assert_eq!(WRITTEN_INTO.get(), 1);
+        assert_eq!((number(&path), fs::metadata(&path).unwrap().uid()), (was, owner));
+        assert_eq!(rows(&path, None), 3);
+        assert!(folder.besides().is_empty(), "{:?}", folder.besides());
+    }
+
+    #[test]
     fn another_error_of_the_system_when_the_owner_is_given_is_that_error_and_the_file_stays_as_it_was() {
         let folder = Folder::new();
         let path = folder.file();
@@ -1133,10 +1204,17 @@ mod tests {
             run("setfacl", &["-d", "-m", "u:1234:rw", &folder.0.to_string_lossy()]).unwrap();
             let (was, kept) = (number(&path), list(&path));
             assert!(!kept.contains("user:1234"), "{kept}");
+            MODE_WRITTEN_INTO.set(0);
             update(&path, &one_more()).unwrap();
             assert_eq!(list(&path), kept);
             assert_eq!(mode(&path), 0o640);
             assert_eq!(number(&path), was, "written into: the new file had a list that the file has not");
+            // With the file's permissions the list its folder gave it would let that user read the whole new version.
+            assert_eq!(
+                MODE_WRITTEN_INTO.get(),
+                0o600,
+                "the file beside is its writer's alone while its bytes are written into the file"
+            );
             assert_eq!(rows(&path, None), 3);
             assert!(folder.besides().is_empty(), "{:?}", folder.besides());
         }
@@ -1604,6 +1682,32 @@ mod tests {
             assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
             assert_eq!(number(&real), was);
             assert_eq!(rows(&real, None), 3);
+            assert_eq!(folder.besides(), ["real.jzm"]);
+        }
+
+        #[test]
+        fn a_link_made_by_another_user_is_not_followed_to_write_into_the_file_it_leads_to() {
+            let folder = Folder::new();
+            let (real, link) = (folder.0.join("real.jzm"), folder.file());
+            fs::write(&real, bytes(2, None, false)).unwrap();
+            symlink(&real, &link).unwrap();
+            let was = fs::read(&real).unwrap();
+            CANNOT_GIVE.set(true);
+            LINK_IS_ANOTHERS.set(true);
+            WRITTEN_INTO.set(0);
+            let refused = write_over(&link, &bytes(3, None, false));
+            let updated = update(&link, &one_more());
+            CANNOT_GIVE.set(false);
+            LINK_IS_ANOTHERS.set(false);
+            for refused in [refused.unwrap_err().to_string(), updated.unwrap_err().to_string()] {
+                assert!(
+                    refused.contains("it is a symbolic link made by another user, and the file it leads to is not written into"),
+                    "{refused}"
+                );
+            }
+            assert_eq!(WRITTEN_INTO.get(), 0);
+            assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+            assert_eq!(fs::read(&real).unwrap(), was);
             assert_eq!(folder.besides(), ["real.jzm"]);
         }
 

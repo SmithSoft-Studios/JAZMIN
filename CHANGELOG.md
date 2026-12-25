@@ -7,6 +7,37 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Fixed
+- **Replacing a file: what a second reading of the fix below found, before any release had it** (JavaScript, .NET
+  and the Rust core, so Python, C and Java too; spec 11, TASKS H-108 and H-114). The entry below was read again by
+  fresh eyes before a release. Changed:
+  - **JavaScript on Windows: a path written with forward slashes, or from the working folder, is replaced in one
+    step.** The system's `icacls` does not find a path spelt so, the two lists were then never the same, and every
+    call wrote its new version into the file. The tool is now given the path from its drive. 1.8.10 replaced
+    these in one step.
+  - **JavaScript on Windows: a read-only file is read-only after its new version took its place.** The fix below
+    lost the flag; 1.8.10 kept it.
+  - **JavaScript on Windows: the file beside is shared with no one.** A new file has the list its folder gives
+    until it is closed to others, and it holds the whole new version. It is now opened so that no other program
+    opens, moves or removes it while it is written. Where its bytes are written into the file, it is closed with
+    nothing in it.
+  - **JavaScript and .NET: a key rotation opens its file once.** It opened the file a second time by its name, and
+    made the new version from that one; it now reads from the file its reader opened and checked.
+  - **Linux, every library: the file beside is its writer's alone while its bytes are written into the file.** It
+    had the file's permissions by then, and in a folder that gives new files an extended list those permissions
+    let the people of that list read it. In .NET on Windows the same holds where the file's list could not be
+    given whole.
+  - **A symbolic link that another user made is not followed to write into a file** (Linux and macOS; in .NET on
+    Linux). The call is refused, and the file the link leads to is as it was: `Cannot replace <path>: it is a
+    symbolic link made by another user, and the file it leads to is not written into. Give the path of the file
+    itself. It was not changed.` A link of the writer's own is followed as before, and a replace in one step is
+    as it was.
+  - **An owner the system has no number for is kept** (Linux; a container that maps only some users). Giving the
+    file that owner is not possible there; the call was refused, and now writes the new version into the file.
+  - **A refusal names the file** (JavaScript and .NET). Where a new file cannot be given what protects the file,
+    and the file itself cannot be written either (it is read-only, or not the user's to write), the call is
+    refused with a JAZMIN error that names the file, which is as it was. The system's own error came through
+    before, and in .NET on Linux it named an entry of `/proc`.
+  Not changed, and recorded as TASKS H-114: what is still open of the review.
 - **A file that takes the place of another keeps its owner, its group and its access list** (JavaScript and .NET;
   Python, C and Java on Linux and macOS; spec 11, TASKS H-108). `update`, `compact`, `rotateKey` and the
   other calls that write a new version beside a file and put it in the file's place gave the new file the old

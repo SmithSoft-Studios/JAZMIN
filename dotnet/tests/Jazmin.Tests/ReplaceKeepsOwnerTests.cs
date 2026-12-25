@@ -187,6 +187,81 @@ public sealed partial class ReplaceKeepsOwnerTests : IDisposable
     }
 
     [Fact]
+    public void An_owner_this_system_has_no_number_for_cannot_be_given_and_the_new_version_is_written_into_the_file()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        Write(_file);
+        if (!GivenAway()) return;
+        var was = Owner(_file);
+        var number = Number(_file);
+        LinuxFiles.GiveOwner.Value = (_, _, _) => 22; // EINVAL: as in a container that maps only some users
+        JazminFile.Update(_file, new JazminUpdate { Insert = [Row(7, "Gus")] });
+        Assert.Equal(was, Owner(_file));
+        Assert.Equal(number, Number(_file)); // it is the file that was there
+        Assert.Equal(3, Rows(_file));
+        Assert.Empty(Besides());
+    }
+
+    [Fact]
+    public void A_file_that_cannot_be_written_into_either_is_refused_with_its_path_and_stays_as_it_was()
+    {
+        if (Root) return; // root writes to a file whatever its permissions say
+        Write(_file);
+        var bytes = File.ReadAllBytes(_file);
+        if (OperatingSystem.IsWindows()) File.SetAttributes(_file, FileAttributes.ReadOnly);
+        else File.SetUnixFileMode(_file, UnixFileMode.UserRead | UnixFileMode.GroupRead);
+        try
+        {
+            Refuse();
+            var error = Assert.Throws<JazminException>(() => JazminFile.Update(_file, new JazminUpdate { Insert = [Row(7, "Gus")] }));
+            Assert.StartsWith($"Cannot replace {_file}: a new file cannot be given its owner, group or access list, and the file itself cannot be opened to be written (", error.Message);
+            Assert.EndsWith("). It was not changed.", error.Message);
+            Assert.DoesNotContain("/proc/", error.Message);
+            Assert.NotNull(error.InnerException);
+        }
+        finally
+        {
+            if (OperatingSystem.IsWindows()) File.SetAttributes(_file, FileAttributes.Normal);
+            else File.SetUnixFileMode(_file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+        Assert.Equal(bytes, File.ReadAllBytes(_file));
+        Assert.Empty(Besides());
+    }
+
+    [Fact]
+    public void A_symbolic_link_at_the_path_is_followed_to_write_into_its_file_only_where_the_link_is_the_writers_own()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var real = Path.Combine(_folder, "real.jzm");
+        Write(real);
+        File.CreateSymbolicLink(_file, real);
+        var number = Number(real);
+        Refuse();
+        var written = JazminFile.WrittenInto.Value = [0];
+        JazminFile.Update(_file, new JazminUpdate { Insert = [Row(7, "Gus")] });
+        Assert.Equal(1, written[0]);
+        Assert.NotNull(new FileInfo(_file).LinkTarget); // the link stays
+        Assert.Equal(number, Number(real)); // its file was written into
+        Assert.Equal(3, Rows(real));
+        // The same link, as made by another user.
+        var bytes = File.ReadAllBytes(real);
+        LinuxFiles.LinkIsAnothers.Value = true;
+        try
+        {
+            var error = Assert.Throws<JazminException>(() => JazminFile.Update(_file, new JazminUpdate { Insert = [Row(8, "Hal")] }));
+            Assert.Equal($"Cannot replace {_file}: it is a symbolic link made by another user, and the file it leads to is not written into. "
+                + "Give the path of the file itself. It was not changed.", error.Message);
+        }
+        finally
+        {
+            LinuxFiles.LinkIsAnothers.Value = false;
+        }
+        Assert.Equal(bytes, File.ReadAllBytes(real));
+        Assert.NotNull(new FileInfo(_file).LinkTarget);
+        Assert.Equal(["real.jzm"], Besides());
+    }
+
+    [Fact]
     public void Another_error_of_the_system_when_the_owner_is_given_is_that_error_and_the_file_stays_as_it_was()
     {
         if (!OperatingSystem.IsLinux()) return;

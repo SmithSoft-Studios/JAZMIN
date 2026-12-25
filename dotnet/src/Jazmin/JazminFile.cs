@@ -442,7 +442,8 @@ public static class JazminFile
         long bytes;
         try
         {
-            using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16))
+            // The file that was opened and checked above, and no other: it is not opened a second time by its name.
+            var source = reader.OpenFileStream ?? throw new InvalidOperationException("The reader has no open file");
             {
                 beside = Beside.Make(path, source);
                 var output = beside.Stream;

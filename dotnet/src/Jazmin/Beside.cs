@@ -158,8 +158,16 @@ internal sealed class Beside
             JazminFile.BeforeReplace.Value?.Invoke(_temp);
             // What protects the file now, where it is held open; else what protected it when the file beside was made.
             var was = _old is { } old ? Was.Of(old) : _was;
-            if (Given(was)) Rename();
-            else WriteInto(was);
+            if (Given(was))
+            {
+                Rename();
+                return;
+            }
+            // Its maker's alone again: what it was given part of may open it to people the file does not let in, and
+            // it holds the whole new version while that is written into the file, and after where that fails.
+            if (OperatingSystem.IsWindows()) WindowsFiles.Alone(Stream);
+            else File.SetUnixFileMode(Stream.SafeFileHandle, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            WriteInto(was);
         }
         finally
         {
@@ -212,6 +220,13 @@ internal sealed class Beside
         if (OperatingSystem.IsLinux() && _old is { } old)
         {
             if (was.Id is null) throw NotTold();
+            // A symbolic link at the path is followed only where it is the writer's own: another's link leads where
+            // that user chose, and what is written into is not theirs to choose.
+            if (LinuxFiles.AnothersLink(_path))
+            {
+                throw new JazminException($"Cannot replace {_path}: it is a symbolic link made by another user, and the file it leads to is not written into. "
+                    + "Give the path of the file itself. It was not changed.");
+            }
             if (LinuxFiles.Id(_path, follow: true) != was.Id) throw NotTheFile();
             return LinuxFiles.OpenAgain(old.SafeFileHandle, FileAccess.Write);
         }
@@ -239,6 +254,13 @@ internal sealed class Beside
         {
             throw new JazminException($"Cannot replace {_path}: another program has it open and doesn't allow it to be written. "
                 + "Close that program and retry, or use JazminFile.Append, which works while the file is open.", e);
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException)
+        {
+            // The system's own words may name the open file it was opened through, and not the file: these name it.
+            var why = e is UnauthorizedAccessException ? "it is read-only, or not this user's to write" : e.Message;
+            throw new JazminException($"Cannot replace {_path}: a new file cannot be given its owner, group or access list, and the file itself cannot be "
+                + $"opened to be written ({why}). It was not changed.", e);
         }
         var begun = false; // a byte of the file that is there may have been changed
         try

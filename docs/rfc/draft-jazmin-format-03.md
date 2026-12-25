@@ -2672,7 +2672,12 @@ Writers:
   whole beside it, and it SHOULD NOT put in the place a file that people
   can read who could not read the file that was there. It SHOULD write
   them only into the file the new version was made from, and SHOULD
-  refuse where another file is at the path by then. What a writer learns
+  refuse where another file is at the path by then. While it writes
+  them the new file beside SHOULD still be open to no one but its
+  writer: what it was given for the place may open it to others. A
+  writer SHOULD NOT follow a symbolic link at the path to write into a
+  file unless the link is the writer's own: a link that another user
+  made leads where that user chose. What a writer learns
   of a file's access list it SHOULD learn at each replace: the time of a
   file's last change moves in steps on common systems (a millisecond and
   more), so it does not tell that a list is as it was. That write is not

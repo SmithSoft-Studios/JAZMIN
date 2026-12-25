@@ -173,7 +173,15 @@ internal static class WindowsFiles
     /// </summary>
     public static void ProtectBeside(FileSecurity? was, FileStream temp)
     {
-        if (TryGiveAccessList(was, temp)) return;
+        if (!TryGiveAccessList(was, temp)) Alone(temp);
+    }
+
+    /// <summary>
+    /// The open file for the account that writes it alone, with nothing from its folder. Where that cannot be given,
+    /// it keeps the list it has.
+    /// </summary>
+    public static void Alone(FileStream temp)
+    {
         try
         {
             var alone = new FileSecurity();

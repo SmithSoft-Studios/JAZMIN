@@ -59,9 +59,9 @@ const others = (folder, ...names) => fs.readdirSync(folder).filter((name) => !na
 
 /**
  * Does something once in the middle of a call: 'read', when the file `target` has just been opened to read its old
- * version (the last of `opens` such opens: a key rotation opens it twice, and reads the old version from the
- * second); 'made', when the file beside has just been made; or 'written', when that file is put on storage, before
- * it takes the place. For the last two, with the name of the file beside.
+ * version (the last of `opens` such opens: each call opens it once); 'made', when the file beside has just been
+ * made; or 'written', when that file is put on storage, before it takes the place. For the last two, with the name of
+ * the file beside.
  */
 function once(t, when, folder, act, target, opens = 1) {
   let done = false;
@@ -82,7 +82,9 @@ function once(t, when, folder, act, target, opens = 1) {
     const openSync = fs.openSync;
     t.mock.method(fs, 'openSync', (file, flags, ...more) => {
       const fd = openSync(file, flags, ...more);
-      if (!done && typeof file === 'string' && BESIDE.test(file) && String(flags).startsWith('wx')) {
+      // A file that must not exist yet: 'wx+', or on Windows the same as numbers (with nothing shared).
+      const mustBeNew = typeof flags === 'number' ? (flags & fs.constants.O_EXCL) !== 0 : String(flags).startsWith('wx');
+      if (!done && typeof file === 'string' && BESIDE.test(file) && mustBeNew) {
         done = true;
         act(file);
       }
@@ -104,7 +106,7 @@ function once(t, when, folder, act, target, opens = 1) {
 
 /** The calls that make a new version from the file they read, each with the number of times it opens the file to read. */
 const readers = (folder) => calls(folder).flatMap((call) => {
-  const opens = { update: 1, compact: 1, rotateKey: 2 }[call[0]];
+  const opens = { update: 1, compact: 1, rotateKey: 1 }[call[0]]; // each opens the file once, and makes its new version from that open file
   return opens === undefined ? [] : [[...call, opens]];
 });
 
@@ -171,11 +173,29 @@ test('a file beside that is moved away, with another file under its name, does n
       make();
       const before = fs.readFileSync(target);
       let stranger;
+      let held = false;
       once(t, when, folder, (beside) => {
-        fs.renameSync(beside, path.join(folder, 'moved'));
+        try {
+          fs.renameSync(beside, path.join(folder, 'moved'));
+        } catch (error) {
+          // Windows: the file beside is open with nothing shared, and no other program moves it.
+          if (process.platform !== 'win32' || error.code !== 'EBUSY') throw error;
+          held = true;
+          return;
+        }
         fs.writeFileSync(beside, 'a stranger');
         stranger = beside;
       });
+      if (process.platform === 'win32') {
+        try {
+          call();
+        } finally {
+          t.mock.restoreAll();
+        }
+        assert.ok(held, `${where}: the file beside was not to be moved away`);
+        assert.deepEqual(others(folder, 'people.jzm', 'people.csv'), [], where);
+        continue;
+      }
       const error = refused(t, call, where);
       assert.match(error.message, /was replaced by another meanwhile/, where);
       assert.deepEqual(fs.readFileSync(target), before, `${where}: the file is as it was`);
@@ -495,28 +515,43 @@ const icacls = path.join(process.env.SystemRoot ?? '', 'System32', 'icacls.exe')
 const alone = (file) => execFileSync(icacls, [file, '/inheritance:r', '/grant:r', `${process.env.USERNAME}:F`,
   '/remove:g', '*S-1-5-18', '*S-1-5-32-544', '*S-1-5-32-545', '*S-1-5-11', '*S-1-1-0'], { stdio: 'ignore' });
 
-test('Windows: written into the file, the bytes are those that were written to the file beside, whatever is under its name', { skip: posix }, (t) => {
+test('Windows: while it is written, the file beside is opened, moved or removed by no other program', { skip: posix }, (t) => {
   const folder = folderOf(t);
   for (const [what, target, make, call, check] of calls(folder)) {
     emptied(folder);
     make();
     alone(target);
     const was = fs.statSync(target, { bigint: true }).ino;
-    let stranger;
-    const done = once(t, 'written', folder, (beside) => {
-      fs.renameSync(beside, path.join(folder, 'moved'));
-      fs.writeFileSync(beside, 'a stranger');
-      stranger = beside;
+    // A new file has the list its folder gives, which lets in people that this file's own list does not: it holds
+    // the whole new version, so it is made with nothing shared, and stays so until it is closed with nothing in it.
+    const tried = [];
+    for (const when of ['made', 'written']) {
+      once(t, when, folder, (beside) => {
+        for (const act of [() => fs.openSync(beside, 'r'), () => fs.readFileSync(beside), () => fs.renameSync(beside, path.join(folder, 'moved')), () => fs.rmSync(beside)]) {
+          // Refused by the system: it is in use (to remove it, some systems say that it is not permitted).
+          assert.throws(act, (error) => ['EBUSY', 'EPERM'].includes(error.code), `${what}, when the file beside is ${when}: ${act}`);
+        }
+        tried.push(when);
+      });
+    }
+    const sizes = [];
+    const closeSync = fs.closeSync;
+    t.mock.method(fs, 'closeSync', (fd) => {
+      const known = fs.fstatSync(fd, { bigint: true });
+      const name = fs.readdirSync(folder).find((one) => BESIDE.test(one));
+      if (name !== undefined && fs.lstatSync(path.join(folder, name), { bigint: true }).ino === known.ino) sizes.push(Number(known.size));
+      closeSync(fd);
     });
     try {
       call();
     } finally {
       t.mock.restoreAll();
     }
-    assert.ok(done(), what);
+    assert.deepEqual(tried, ['made', 'written'], what);
+    assert.deepEqual(sizes, [0], `${what}: closed with nothing of the new version in it`);
     assert.equal(fs.statSync(target, { bigint: true }).ino, was, `${what}: it is the file that was there`);
     check();
-    assert.equal(fs.readFileSync(stranger, 'utf8'), 'a stranger', `${what}: what is under the name is left as it is`);
+    assert.deepEqual(others(folder, 'people.jzm', 'people.csv'), [], what);
   }
 });
 
