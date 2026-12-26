@@ -14,8 +14,12 @@ namespace Jazmin.Tests;
 /// </summary>
 public class JsonVectorTests
 {
-    private static readonly JsonArray Bytes =
-        JsonNode.Parse(File.ReadAllText(Path.Combine(ConformanceTests.Spec, "conformance", "json.json")))!["bytes"]!.AsArray();
+    private static readonly JsonNode Vectors =
+        JsonNode.Parse(File.ReadAllText(Path.Combine(ConformanceTests.Spec, "conformance", "json.json")))!;
+
+    private static readonly JsonArray Bytes = Vectors["bytes"]!.AsArray();
+
+    private static readonly JsonArray Reads = Vectors["reads"]!.AsArray();
 
     private static string Found(JazminReader reader)
     {
@@ -72,5 +76,47 @@ public class JsonVectorTests
         Assert.True(Bytes.Count >= 184, "the vectors were read");
         Assert.True(Bytes.Count(entry => (string?)entry!["error"] == "JSON is not UTF-8 text") >= 154, "the files that are not UTF-8");
         Assert.True(differ.Count == 0, $"{differ.Count} of {Bytes.Count} differ:\n{string.Join("\n", differ)}");
+    }
+
+    [Fact]
+    public void JsonTextGivesTheColumnsAndRowsOfEveryLibrary()
+    {
+        var folder = Directory.CreateTempSubdirectory("jazmin-json-").FullName;
+        var differ = new List<string>();
+        try
+        {
+            foreach (var entry in Reads)
+            {
+                var name = (string)entry!["name"]!;
+                var (input, output) = (Path.Combine(folder, "in.json"), Path.Combine(folder, "out.jzm"));
+                var given = name.StartsWith("columns given", StringComparison.Ordinal) ? entry["columns"]!.AsArray().Select(c => Column(c!)).ToList() : null;
+                var expected = entry["error"] is { } error ? $"refused: {(string)error!}"
+                    : $"{string.Join(", ", entry["columns"]!.AsArray().Select(c => $"{(string)c!["name"]!} {(string)c["type"]!} {(bool)c["nullable"]!}"))} | {(long)entry["rows"]!} | {(string)entry["written"]!}";
+                string found;
+                File.WriteAllText(input, (string)entry["json"]!);
+                File.Delete(output);
+                try
+                {
+                    JazminConvert.FromJsonFile(input, output, columns: given);
+                    using var reader = JazminReader.Open(File.ReadAllBytes(output));
+                    found = Found(reader);
+                }
+                catch (JazminValidationException e)
+                {
+                    found = $"refused: {e.Message}";
+                }
+                catch (Exception e)
+                {
+                    found = $"an error that is not the library's, {e.GetType().Name}: {e.Message}";
+                }
+                if (found != expected) differ.Add($"{name}:\n  found    {found}\n  expected {expected}");
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+        Assert.True(Reads.Count >= 17, "the reads vectors were read");
+        Assert.True(differ.Count == 0, $"{differ.Count} of {Reads.Count} differ:\n{string.Join("\n", differ)}");
     }
 }

@@ -4,6 +4,18 @@ Both libraries share a version number. File format versions are listed separatel
 are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md). The Python package and the Java library have their own version
 numbers: their releases are under "Python package" and "Java library" headings.
 
+## Unreleased
+
+### Added
+- **Conformance: JSON that is read from a file now has `reads` vectors (spec 10.1).** `spec/conformance/json.json`
+  gains a `reads` list beside `bytes`: 17 JSON texts, each read with the columns worked out or with them given, with
+  the columns, rows and the rows as CSV (`written`) that every library must give. They hold only what the JavaScript
+  and .NET libraries already agree on — type inference (int, float, bool, string, nested values as `json`),
+  nullability, first-seen column order, both file forms (an array and JSON Lines), and columns given with coercion and
+  a missing field as null. Run by `js/test/json-vectors.test.js` and the .NET `JsonVectorTests`. The open differences
+  stay out until they are decided (numbers H-84, a value not of its column H-103, which files are read H-109). This is
+  the shared baseline the Rust core's JSON import (issue #573) will be held to.
+
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it
 is written. No change to the file format.

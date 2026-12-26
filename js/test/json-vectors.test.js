@@ -11,5 +11,5 @@ const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sc
 
 test('JSON vectors: the library gives what spec/conformance/json.json records', () => {
   const said = execFileSync(process.execPath, [script, '--check'], { encoding: 'utf8' });
-  assert.match(said, /json\.json: \d+ files of bytes read, as recorded/);
+  assert.match(said, /json\.json: \d+ texts and \d+ files of bytes read, as recorded/);
 });
