@@ -12,6 +12,31 @@ drafts. Format numbers 1.1–1.3 below refer to those drafts.
 
 Status: ✅ done · 🔶 partly done · 🔜 next · ⬜ later
 
+## Next up: close language parity, then more languages, then the root key
+
+Ordered and explained in [ROADMAP.md](ROADMAP.md), with a parity matrix. Parity first across JavaScript, .NET, the
+Rust core, Python, C and Java; then C++/Swift/Go; then the root key.
+
+**Phase 1 — close cross-language parity (with the #574 conformance levels):**
+
+1. 🔜 **#573** JSON/XML import in the core → Python, C, Java (+ **#574** vectors). No format change. The one asymmetry:
+   all export JSON/XML, none but JS/.NET import them.
+2. 🔜 **#568** key service for **C** (thin today) and **Java** (absent) — Python already has it. Crypto; owner merges.
+3. 🔜 **Reader lifecycle** (`refresh`/`changed`/cache, J-11 parity) in the core → Python, C, Java.
+4. 🔜 **Progress/cancel** on long writes: append progress in Python; progress and cancel in C and Java.
+5. 🔜 **Compaction**: dedicated `compact` in C and Java; regroup-on-compact and the expired-grant count in core/Python
+   (H-71).
+
+**Phase 2 — smaller parity + reports:** `shapeSchema`, streamed single-file embeds, a quick-verify mode, Java
+ergonomics (`open(InputStream)`, Arrow cursor, `char[]` secrets); and **#569** page/report/PDF helpers for Python/.NET.
+
+**Phase 3 — more languages on a complete C interface:** **#570** Go → **#572** C++ → **#571** Swift (design-first).
+
+**Phase 4 — root key** (#191): design and H-33/H-34 now; ceremony after Phases 1–3 and the external review (**S-4**).
+
+**Parallel (agentic, no parity gate):** **J-8** schema + codegen (JS/.NET first, then port); **#305 item 3** file
+versions — design note first (format change).
+
 ## Renderer fixes in 1.8.4 (1.7.7)
 
 - **Stored page PDF layouts:** JS server rendering composes `package.pages[].pdf` or the visible directory page's
