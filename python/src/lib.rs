@@ -2925,6 +2925,43 @@ fn _csv_columns<'py>(py: Python<'py>, source: &Bound<'py, PyAny>, delimiter: &st
     columns.iter().map(|column| column_dict(py, column)).collect()
 }
 
+/// JSON to read: bytes that Python holds, or the path of a file. A JSON file is read whole (spec 10.1), so there is
+/// one source for both the columns and the rows.
+enum JsonSource {
+    Bytes(pyo3::pybacked::PyBackedBytes),
+    Path(PathBuf),
+}
+
+impl JsonSource {
+    fn of(given: &Bound<'_, PyAny>) -> PyResult<JsonSource> {
+        if given.is_instance_of::<PyBytes>() {
+            return Ok(JsonSource::Bytes(given.extract()?));
+        }
+        Ok(JsonSource::Path(
+            given
+                .extract()
+                .map_err(|_| PyTypeError::new_err("JSON is read from bytes, or from the path of a file"))?,
+        ))
+    }
+
+    /// The file's bytes, read whole. Held to UTF-8 by the core, which gives the one error every library gives.
+    fn bytes(&self) -> core::Result<std::borrow::Cow<'_, [u8]>> {
+        Ok(match self {
+            JsonSource::Bytes(bytes) => std::borrow::Cow::Borrowed(bytes.as_ref()),
+            JsonSource::Path(path) => std::borrow::Cow::Owned(std::fs::read(path)?),
+        })
+    }
+}
+
+/// The columns of JSON (bytes, or the path of a file), worked out from its objects: see `jazmin.from_json`.
+#[pyfunction]
+#[pyo3(signature = (source, detect_dates))]
+fn _json_columns<'py>(py: Python<'py>, source: &Bound<'py, PyAny>, detect_dates: bool) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    let source = JsonSource::of(source)?;
+    let columns = py.detach(|| core::json_columns_bytes(&source.bytes()?, detect_dates)).map_err(raise)?;
+    columns.iter().map(|column| column_dict(py, column)).collect()
+}
+
 /// A refused value's error with `what` before its message, of the same type; any other error as it is.
 fn prefixed(py: Python<'_>, error: PyErr, what: &str) -> PyErr {
     let message = format!("{what}: {}", error.value(py));
@@ -3285,6 +3322,37 @@ impl Writer {
             let mut written = 0;
             let all = || {
                 let mut rows = core::CsvRows::new(source.input()?, delimiter, columns, by_name)?;
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let Writing::Open(writer) = &mut *state else {
+                    return Err(core::Error::Validation("The writer is closed".into()));
+                };
+                while let Some(row) = rows.next_row()? {
+                    writer.write_row(row)?;
+                    written += 1;
+                }
+                Ok(())
+            };
+            let result = all();
+            (written, result)
+        });
+        self.rows.fetch_add(written, Ordering::Relaxed);
+        result.map_err(|error| self.failed(error))?;
+        Ok(written)
+    }
+
+    /// Writes the rows of JSON (bytes, or the path of a file) as the table's columns, and gives the number written:
+    /// see `jazmin.from_json`. The columns are the table's (worked out or given); a field that is no column is left
+    /// out, and a column a row leaves out is null.
+    #[pyo3(signature = (source,))]
+    fn _write_json(&self, py: Python<'_>, source: &Bound<'_, PyAny>) -> PyResult<u64> {
+        self.open()?;
+        let source = JsonSource::of(source)?;
+        let columns = self.tables[self.current.load(Ordering::Relaxed)].0.columns.clone();
+        let (written, result) = py.detach(|| {
+            let mut written = 0;
+            let all = || {
+                let bytes = source.bytes()?;
+                let mut rows = core::JsonRows::from_bytes(&bytes, columns)?;
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                 let Writing::Open(writer) = &mut *state else {
                     return Err(core::Error::Validation("The writer is closed".into()));
@@ -4899,6 +4967,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;
     m.add_function(wrap_pyfunction!(_csv_columns, m)?)?;
+    m.add_function(wrap_pyfunction!(_json_columns, m)?)?;
     m.add_function(wrap_pyfunction!(grant_access, m)?)?;
     m.add_function(wrap_pyfunction!(revoke_access, m)?)?;
     m.add_function(wrap_pyfunction!(rotate_key, m)?)?;

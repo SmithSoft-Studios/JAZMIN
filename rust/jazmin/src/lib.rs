@@ -67,6 +67,7 @@ mod update;
 mod value;
 mod write_index;
 mod writer;
+mod xml_in;
 
 pub use access::AccessState;
 pub use access_info::{AccessInfo, GrantInfo, KeyAccess, OwnerAccess};
@@ -78,7 +79,7 @@ pub use error::{Error, Result};
 pub use export::value_text;
 pub use files::{EmbeddedFile, SavedShape};
 pub use json::Json;
-pub use json_in::{json_columns, read_json_objects, JsonRows};
+pub use json_in::{json_columns, json_columns_bytes, read_json_objects, JsonRows};
 pub use keys::{generate_access_key, generate_key, generate_unlock_token};
 pub use links::{Link, LinkCheck, LinkMethod, LinkSide};
 pub use locks::{generate_file_unlock_token, LockInfo, LockKind, MaskedColumn};
@@ -106,3 +107,4 @@ pub use writer::{
     Access, Codec, ColumnGroup, EditLimit, EditSettings, FileLock, Grant, Granted, MaskSettings, Online, Package, Page, PdfMargin, PdfSettings, Progress,
     Reveal, SaveShape, Stage, StoreFile, WriteOptions, WriteTable, Writer,
 };
+pub use xml_in::{xml_columns, XmlRows};

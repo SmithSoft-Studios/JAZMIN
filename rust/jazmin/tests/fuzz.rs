@@ -8,6 +8,9 @@
 //! vectors (spec 6.9) are damaged in their signature block, whose CRC is put right too, so that the damage reaches the
 //! protobuf, DER, CMS, JWS and checkpoint readers, and are verified with the suite's test root.
 //!
+//! The XML import (spec 10.3), a from-scratch parser on untrusted text, is fuzzed too: arbitrary bytes (a seed corpus
+//! of tricky snippets, mutated with the same generator) must give columns and rows or an error, never a panic.
+//!
 //! `cargo test --release --test fuzz` runs a short fuzz with fixed seeds. For a long run:
 //! `JAZMIN_FUZZ_MINUTES=60 JAZMIN_FUZZ_OUT=fuzz-findings cargo test --release --test fuzz -- --ignored long_run`,
 //! and `JAZMIN_FUZZ_REPLAY=<seed>` to run one seed again (docs/CONTRIBUTING.md, "Fuzzing the readers").
@@ -18,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use jazmin::{AccessState, Json, OpenOptions, PublisherOptions, Query, Reader, ShapeOptions};
+use jazmin::{xml_columns, AccessState, Error, Json, OpenOptions, PublisherOptions, Query, Reader, ShapeOptions, XmlRows};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // A runaway allocation: no file here is more than 120 KB, so asking for more than 256 MiB at once is a reader that
@@ -598,6 +601,179 @@ fn corpus() -> &'static Corpus {
 
 fn report(findings: &[Finding]) -> String {
     findings.iter().map(|f| format!("seed {}: {}: {}\n", f.seed, f.what, f.problem)).collect()
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// XML import (spec 10.3): a from-scratch parser on untrusted text. Arbitrary bytes must give columns and rows, or an
+// error, never a panic, and never `Error::Io` (the input is in-memory bytes). Mirrors the readers above: a seed
+// corpus of tricky snippets, randomised mutation with the same generator, a short run in `cargo test` and a longer
+// one under `JAZMIN_FUZZ_MINUTES`.
+
+/// The seed corpus: well-formed tables and the shapes most likely to catch a hand-rolled parser out.
+fn xml_seeds() -> Vec<Vec<u8>> {
+    let snippets = [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<jazmin>\n  <row><id>1</id><name>Ann</name><score>2.5</score></row>\n</jazmin>\n",
+        "<jazmin><row><id>1</id><field name=\"a b\">x</field><field name='x y'>2</field></row></jazmin>",
+        "<jazmin><row><a>1</a></row>",      // the root is not ended
+        "<jazmin><row><a>1</a></jazmin>",   // an end tag of another name
+        "<jazmin><row><a>1</row></jazmin>", // an element is not ended
+        "<jazmin><row><a>1</a></row><row",  // a tag is not ended
+        "<jazmin><row><a>&amp;&lt;&gt;&quot;&apos;&#65;&#x42;</a></row></jazmin>",
+        "<jazmin><row><a>&#xD800;</a></row></jazmin>",   // a reference to a surrogate
+        "<jazmin><row><a>&#x110000;</a></row></jazmin>", // past Unicode
+        "<jazmin><row><a>&#;</a></row></jazmin>",        // a character reference with no digits
+        "<jazmin><row><a>&#xZ;</a></row></jazmin>",      // a character reference with no digits
+        "<jazmin><row><a>&</a></row></jazmin>",          // a lone ampersand
+        "<jazmin><row><a>&unknown;</a></row></jazmin>",  // an unknown entity
+        "<jazmin><row><a>plain &amp text</a></row></jazmin>",
+        "<jazmin><row><a><![CDATA[x]]>y</a></row></jazmin>",
+        "<jazmin><row><a><![CDATA[x", // CDATA without end
+        "<jazmin><row><a>]]> in text</a></row></jazmin>",
+        "<jazmin><row><a><!-- a comment --></a></row></jazmin>",
+        "<jazmin><row><a><!-- -- --></a></row></jazmin>", // -- in a comment
+        "<jazmin><row><a><!-- unended",                   // a comment without end
+        "<?pi target?><jazmin><row><a>1</a></row></jazmin>",
+        "<jazmin><row><a>1</a></row></jazmin><?pi", // a processing instruction without end
+        "<?xml version=\"1.1\"?><jazmin><row><a>1</a></row></jazmin>",
+        "<!DOCTYPE jazmin><jazmin><row><a>1</a></row></jazmin>",
+        "<!DOCTYPE jazmin [<!ENTITY x \"y\">]><jazmin><row><a>&x;</a></row></jazmin>",
+        "<jazmin xmlns:p=\"urn:x\"><row><p:a>1</p:a></row></jazmin>",
+        "<jazmin xmlns=\"http://www.w3.org/XML/1998/namespace\"><row><a>1</a></row></jazmin>",
+        "<jazmin><row><a xml:space=\"wrong\">1</a></row></jazmin>",
+        "<jazmin><row><a xml:space=\"preserve\">1</a></row></jazmin>",
+        "<jazmin><row><näme>1</näme></row></jazmin>",           // a name with a letter outside ASCII
+        "<jazmin><row><a b=\"1\" b=\"2\">x</a></row></jazmin>", // an attribute twice
+        "<jazmin><row><a b=\"<\">x</a></row></jazmin>",         // a '<' in an attribute value
+        "<jazmin><row><1a>1</1a></row></jazmin>",               // a name that starts with a digit
+        "\u{feff}<jazmin><row><a>1</a></row></jazmin>",         // a byte order mark
+        "<jazmin>\n  <row>\n    <a>1</a>\n  </row>\n</jazmin>\n",
+        "<jazmin><row/><row></row></jazmin>",
+        "<jazmin><row><id>1</id><id>2</id></row></jazmin>", // two elements for one column
+        "<jazmin></jazmin>text",                            // text after the root
+        "<jazmin><row><a>café €1 👋</a></row></jazmin>",
+        "id,name\n1,x\n", // not XML at all
+        "",
+        "<",
+        "<jazmin",
+        "<jazmin/>",
+    ];
+    let mut seeds: Vec<Vec<u8>> = snippets.iter().map(|s| s.as_bytes().to_vec()).collect();
+    // Deeply nested elements, well past the root > row > field cap.
+    let mut deep = b"<jazmin>".to_vec();
+    for _ in 0..600 {
+        deep.extend_from_slice(b"<a>");
+    }
+    for _ in 0..600 {
+        deep.extend_from_slice(b"</a>");
+    }
+    deep.extend_from_slice(b"</jazmin>");
+    seeds.push(deep);
+    // A huge attribute run on a row element.
+    let mut attrs = b"<jazmin><row".to_vec();
+    for i in 0..3000 {
+        attrs.extend_from_slice(format!(" a{i}=\"{i}\"").as_bytes());
+    }
+    attrs.extend_from_slice(b"><a>1</a></row></jazmin>");
+    seeds.push(attrs);
+    // A multi-byte UTF-8 character cut short at the end (not UTF-8 text).
+    let mut cut = "<jazmin><row><a>é€👋".as_bytes().to_vec();
+    cut.pop();
+    seeds.push(cut);
+    seeds
+}
+
+/// Arbitrary bytes read as XML: the only outcomes are columns and rows, or a validation or format error.
+fn xml_read(bytes: &[u8]) {
+    let ok = |error: &Error| {
+        assert!(matches!(error, Error::Validation(_) | Error::Format(_)), "{error:?} (kind {})", error.kind());
+    };
+    match xml_columns(bytes, true) {
+        Err(error) => ok(&error),
+        Ok(columns) => match XmlRows::new(bytes, columns, false) {
+            Err(error) => ok(&error),
+            Ok(mut rows) => loop {
+                match rows.next_row() {
+                    Ok(Some(_)) => {}
+                    Ok(None) => break,
+                    Err(error) => {
+                        ok(&error);
+                        break;
+                    }
+                }
+            },
+        },
+    }
+}
+
+/// The bytes one seed reads: a seed snippet, mostly with a few bytes of damage (which may make it not UTF-8).
+fn xml_case(seeds: &[Vec<u8>], seed: u64) -> Vec<u8> {
+    let mut rnd = Random::new(seed);
+    let mut bytes = rnd.pick(seeds).clone();
+    if rnd.next() < 0.9 && !bytes.is_empty() {
+        let n = bytes.len();
+        for _ in 0..1 + rnd.int(4) {
+            damage(&mut bytes, 0, n, &mut rnd);
+        }
+        if rnd.next() < 0.1 {
+            bytes.truncate(rnd.int(n + 1));
+        }
+    }
+    bytes
+}
+
+/// Runs XML seeds from `first`, each under `catch_unwind`, until `stop` says so; a panic or a wrong error kind is a
+/// finding (its seed and input kept), and the run goes on.
+fn xml_run(seeds: &[Vec<u8>], first: u64, mut stop: impl FnMut(u64) -> bool) -> (u64, Vec<Finding>) {
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut findings = Vec::new();
+    let mut ran = 0;
+    while !stop(ran) {
+        let seed = first + ran;
+        let bytes = xml_case(seeds, seed);
+        let input = bytes.clone();
+        if let Err(panic) = catch_unwind(AssertUnwindSafe(|| xml_read(&input))) {
+            let message = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                .unwrap_or_default();
+            findings.push(Finding {
+                seed,
+                what: format!("XML import of {} bytes", bytes.len()),
+                problem: format!("panicked: {message}"),
+                bytes,
+            });
+        }
+        ran += 1;
+    }
+    let _ = std::panic::take_hook();
+    (ran, findings)
+}
+
+#[test]
+fn xml_import_of_arbitrary_bytes_gives_an_error_never_a_panic() {
+    let seeds = xml_seeds();
+    assert!(seeds.len() >= 40, "{} seeds", seeds.len());
+    // The seed snippets themselves (no damage), so each tricky shape is read whole.
+    for (i, bytes) in seeds.iter().enumerate() {
+        assert!(catch_unwind(AssertUnwindSafe(|| xml_read(bytes))).is_ok(), "seed snippet {i}");
+    }
+    // A short run in `cargo test`; a longer one for `JAZMIN_FUZZ_MINUTES=<n> ... -- xml_import` (seed JAZMIN_FUZZ_SEED).
+    let minutes = std::env::var("JAZMIN_FUZZ_MINUTES").ok().and_then(|v| v.parse::<u64>().ok());
+    let first = std::env::var("JAZMIN_FUZZ_SEED").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(1);
+    let start = Instant::now();
+    let (ran, findings) = match minutes {
+        Some(minutes) => xml_run(&seeds, first, |_| start.elapsed() >= Duration::from_secs(60 * minutes)),
+        None => xml_run(&seeds, first, |ran| ran == 50_000),
+    };
+    if minutes.is_some() {
+        println!(
+            "xml fuzz: {ran} seeds from {first} in {:.0} s: {} findings",
+            start.elapsed().as_secs_f64(),
+            findings.len()
+        );
+    }
+    assert!(findings.is_empty(), "{}", report(&findings));
 }
 
 #[test]
