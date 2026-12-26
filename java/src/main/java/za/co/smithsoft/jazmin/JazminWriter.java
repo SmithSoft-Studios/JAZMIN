@@ -12,8 +12,8 @@ import java.util.Objects;
 /**
  * Writes a file: a new one ({@link Jazmin#create}), rows added to one ({@link Jazmin#append}), or one written again
  * with changes ({@link Jazmin#update}). Rows are given as Arrow IPC data, which an Arrow library makes (Apache
- * Arrow's {@code ArrowStreamWriter}, for one), or as CSV text ({@link #csv}); nothing is done to the file until
- * {@link #finish}.
+ * Arrow's {@code ArrowStreamWriter}, for one), as CSV text ({@link #csv}), or as a whole JSON document
+ * ({@link #json}); nothing is done to the file until {@link #finish}.
  *
  * <pre>{@code
  * try (JazminWriter writer = Jazmin.create(path, new CreateOptions().columns(columns))) {
@@ -23,8 +23,8 @@ import java.util.Objects;
  * }</pre>
  *
  * <p>A writer that is closed without {@link #finish} is given up: a new file is not there, and a file that was being
- * changed is as it was. One writer is for one thread at a time. After an exception from {@link #rows} or
- * {@link #csv} the writer takes nothing more: close it.
+ * changed is as it was. One writer is for one thread at a time. After an exception from {@link #rows},
+ * {@link #csv} or {@link #json} the writer takes nothing more: close it.
  */
 public final class JazminWriter implements AutoCloseable {
     /** How much of a stream, or of text, is given to the C library at a time. */
@@ -147,6 +147,55 @@ public final class JazminWriter implements AutoCloseable {
         return text(table, "upsert", csv, options);
     }
 
+    /** Rows for the first table, or the only one, from a whole JSON document: see {@link #json(String, byte[])}. */
+    public JazminWriter json(byte[] json) throws IOException {
+        return json(null, json);
+    }
+
+    /**
+     * Rows for a table from a whole JSON document (spec 10.1, UTF-8): an array of objects, JSON Lines (one object a
+     * line), or a single object. The whole document is given in one call, as the core reads JSON whole. The table is
+     * the first when null.
+     *
+     * <p>Each object is a row; a member is a column by its name, read as its column's type, and a member that is no
+     * column is left out. A column an object leaves out, or gives null, is null. The columns a JSON document would make
+     * are {@link Jazmin#jsonColumns}.
+     *
+     * @throws JazminValidationException for a value that is not of its column's type, with its row and its column; for
+     *         JSON whose bytes are not UTF-8
+     */
+    public JazminWriter json(String table, byte[] json) throws IOException {
+        return json(table, "insert", json);
+    }
+
+    /** Rows for the first table from a whole JSON document, read from a stream to its end. The stream is not closed. */
+    public JazminWriter json(InputStream json) throws IOException {
+        return json(null, json);
+    }
+
+    /**
+     * As {@link #json(String, byte[])}, read from a stream to its end and given whole: the core reads JSON whole, so
+     * the whole document is held for the one call. The stream is not closed.
+     */
+    public JazminWriter json(String table, InputStream json) throws IOException {
+        Objects.requireNonNull(json, "json");
+        return json(table, "insert", json.readAllBytes());
+    }
+
+    /**
+     * In an append or an update: rows from a whole JSON document that replace the rows with the same values in the key
+     * columns of the options, or are added when there are none. As {@link #json(String, byte[])}.
+     */
+    public JazminWriter upsertJson(String table, byte[] json) throws IOException {
+        return json(table, "upsert", json);
+    }
+
+    /** As {@link #upsertJson(String, byte[])}, read from a stream to its end and given whole. The stream is not closed. */
+    public JazminWriter upsertJson(String table, InputStream json) throws IOException {
+        Objects.requireNonNull(json, "json");
+        return json(table, "upsert", json.readAllBytes());
+    }
+
     private JazminWriter text(String table, String how, byte[] csv, CsvOptions options) throws IOException {
         Objects.requireNonNull(csv, "csv");
         String json = options == null ? null : options.writerJson();
@@ -183,6 +232,28 @@ public final class JazminWriter implements AutoCloseable {
             try {
                 status = (int) Native.Csv.WRITER.invokeExact(writer, Native.text(arena, table), Native.text(arena, how), data, (long) length,
                         Native.text(arena, options), error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            }
+            Native.check(status, error);
+        }
+        return this;
+    }
+
+    /** A whole JSON document for the C library, given in one call: the core reads JSON whole, so there is no end mark. */
+    private synchronized JazminWriter json(String table, String how, byte[] json) throws IOException {
+        Objects.requireNonNull(json, "json");
+        MemorySegment writer = open();
+        try (Arena arena = Arena.ofConfined()) {
+            // A non-null place even for no bytes, so the length read is 0, not a NULL that jazmin_writer_json refuses.
+            MemorySegment data = arena.allocate(Math.max(1, json.length));
+            if (json.length > 0) {
+                MemorySegment.copy(json, 0, data, ValueLayout.JAVA_BYTE, 0, json.length);
+            }
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.Json.WRITER.invokeExact(writer, Native.text(arena, table), Native.text(arena, how), data, (long) json.length, error);
             } catch (Throwable failed) {
                 throw Native.unexpected(failed);
             }

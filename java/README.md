@@ -139,6 +139,7 @@ try (JazminWriter writer = Jazmin.update(path, changes)) {
 | `Jazmin.rotateKey(path, RotateOptions)`, `Jazmin.rotateOwnerKey(path, ownerKey[, newOwnerKey])` | A file under another key or password, and a shared file under a new owner key: see "New keys for a file" below. Since 0.2.0 |
 | `Jazmin.arrowColumns(arrowBytes)` | The columns of a table made for Arrow data, from the start of its stream |
 | `Jazmin.csvColumns(bytes or path[, CsvOptions])`, `JazminWriter.csv`, `upsertCsv` | The columns of a table made for CSV text, and rows from CSV text: see "CSV" below. Since 0.2.0 |
+| `Jazmin.jsonColumns(bytes or path[, JsonOptions])`, `JazminWriter.json`, `upsertJson` | The columns of a table made for JSON, and rows from a whole JSON document: see "JSON" below |
 
 A `Grant` must say what its key opens: `rows(...)` or `allRows()`, and `columns(...)` or `allColumns()`. One that
 does not is refused with `JazminValidationException` before anything is written, so that no key is given the whole
@@ -183,6 +184,30 @@ try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions(
 Text that is refused (no header, a record with more fields than the header, a header name the table does not have or
 one that is there twice, a value that is not of its column's type) is a `JazminValidationException`; the writer then
 takes nothing more, and a new file is not left behind. List and object columns are not read from CSV.
+
+## JSON
+
+Rows in from JSON — an array of objects, JSON Lines (one object a line), or a single object (user guide, section 10.1)
+— as every JAZMIN library reads it. The document is given whole in one call, since the core reads JSON whole (unlike
+CSV, which is given a piece at a time). No Arrow library is needed.
+
+```java
+List<ColumnSpec> columns = Jazmin.jsonColumns(Path.of("rows.json"));        // worked out from the objects
+try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions().columns(columns));
+        InputStream json = Files.newInputStream(Path.of("rows.json"))) {
+    writer.json(json).finish();                                             // the whole document, read to its end
+}
+```
+
+| Call | What it does |
+|---|---|
+| `Jazmin.jsonColumns(bytes)`, `jsonColumns(path)`, each also with `JsonOptions` | The columns JSON makes: an int, a float, a bool or a string per value, a nested array or object as `json`, nullable when an object leaves the member out or gives it null. A file on disk is read whole |
+| `writer.json(bytes or InputStream)`, `json(table, bytes)` | Rows for a table from a whole JSON document, in one call. A member is a column by its name; a member that is no column is left out, and a column an object leaves out is null |
+| `writer.upsertJson(table, bytes or InputStream)` | The same, upserted by the key columns, in an append and an update |
+| `JsonOptions.detectDates(boolean)` | Read a string that is an ISO 8601 datetime as a datetime column (for `jsonColumns`) |
+
+A value that is not of its column's type is a `JazminValidationException` with its row and column, and JSON whose bytes
+are not UTF-8 is refused; the writer then takes nothing more, and a new file is not left behind.
 
 ## New keys for a file
 

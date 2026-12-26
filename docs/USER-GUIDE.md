@@ -7489,6 +7489,11 @@ try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions(
   options)` upserts by the key columns, in an append and an update. Text that is refused (no header, a record with
   more fields than the header, a value that is not of its column's type) is a `JazminValidationException`, and
   the writer then takes nothing more.
+- `Jazmin.jsonColumns(bytes or path, new JsonOptions().detectDates(true))` works the columns out from JSON — an
+  array of objects, JSON Lines, or a single object (spec 10.1) — and `writer.json(bytes or stream)` gives the rows as
+  a whole JSON document in one call, since the core reads JSON whole (unlike CSV, there is no end mark). A member is a
+  column by its name; a member that is no column is left out, a column an object leaves out is null.
+  `writer.upsertJson(table, json)` upserts by the key columns. JSON whose bytes are not UTF-8 is refused.
 - `writer.upsert(InputStream)` is there too now: rows to upsert in the first table, from an Arrow stream.
 
 **New keys for a file** (since 0.2.0; section 14 says when, and what it does):

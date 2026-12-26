@@ -209,6 +209,64 @@ public final class Jazmin {
         }
     }
 
+    /** The columns of a table made for JSON (an array of objects, JSON Lines, or one object): see {@link #jsonColumns(byte[], JsonOptions)}. */
+    public static java.util.List<ColumnSpec> jsonColumns(byte[] json) {
+        return jsonColumns(json, null);
+    }
+
+    /**
+     * The columns of a table made for JSON (spec 10.1, UTF-8): an array of objects, JSON Lines (one object a line), or
+     * a single object. A member's name is a column; its type is an int, a float, a bool or a string when every value
+     * in it is one, a nested array or object is json, and a mix that no scalar type holds is json. The columns are in
+     * the order the objects first show them, and one is nullable when an object leaves it out or gives it null. With
+     * {@link JsonOptions#detectDates} true a string that is an ISO 8601 datetime is a datetime. Change the columns
+     * before giving them to {@link CreateOptions#columns}: a decimal, a datetime, an index. The rows are given with
+     * {@link JazminWriter#json}.
+     *
+     * @throws JazminValidationException for JSON that is not an object or an array of them, or that has no object
+     */
+    public static java.util.List<ColumnSpec> jsonColumns(byte[] json, JsonOptions options) {
+        java.util.Objects.requireNonNull(json, "json");
+        try {
+            return jsonColumns(json, null, options);
+        } catch (IOException failed) {
+            throw new JazminException(failed.getMessage());
+        }
+    }
+
+    /** The columns of a table made for a file of JSON on disk. */
+    public static java.util.List<ColumnSpec> jsonColumns(Path json) throws IOException {
+        return jsonColumns(json, null);
+    }
+
+    /**
+     * As {@link #jsonColumns(byte[], JsonOptions)}, for a file of JSON on disk. The file is read whole, as the core
+     * reads JSON; unlike {@link #csvColumns(Path, CsvOptions)}, which reads a block at a time.
+     *
+     * @throws IOException when the file can't be read
+     */
+    public static java.util.List<ColumnSpec> jsonColumns(Path json, JsonOptions options) throws IOException {
+        java.util.Objects.requireNonNull(json, "json");
+        return jsonColumns(null, json, options);
+    }
+
+    private static java.util.List<ColumnSpec> jsonColumns(byte[] json, Path from, JsonOptions options) throws IOException {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment data = json == null || json.length == 0 ? MemorySegment.NULL : arena.allocateFrom(ValueLayout.JAVA_BYTE, json);
+            MemorySegment out = Native.bufferPlace(arena);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.Json.COLUMNS.invokeExact(data, json == null ? 0L : (long) json.length, Native.text(arena, from == null ? null : from.toString()),
+                        Native.text(arena, options == null ? null : options.columnsJson()), out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            }
+            Native.check(status, error);
+            return Json.list(Json.parse(Native.takenText(out))).stream().map(column -> ColumnSpec.from(Json.object(column))).toList();
+        }
+    }
+
     /**
      * Starts a new file at a path. Nothing is at the path until {@link JazminWriter#finish}; a file that was there is
      * there, as it was, until then, and if the writer is given up.
