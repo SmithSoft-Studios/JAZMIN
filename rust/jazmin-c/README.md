@@ -348,6 +348,11 @@ jazmin_writer_finish(writer, &done, &error);
   from CSV.
 - **CSV has no mark for its end, so you say it:** a call with `data` NULL and `len` 0. While a text is open the
   file is not finished and no other rows are taken. Text with no header (text of no bytes, too) is refused.
+- **In, from JSON** (spec 10.1): `jazmin_json_columns` works the columns out from JSON — an array of objects, JSON
+  Lines, or a single object — and `jazmin_writer_json` takes the whole document in one call: the core reads JSON
+  whole, so there is no end mark and no cutting (unlike CSV). A member is a column by its name, read as the column's
+  type; a member that is no column is left out, a column an object leaves out is null. `{"detectDates": true}` to
+  `jazmin_json_columns` reads an ISO 8601 string as a datetime; a document whose bytes are not UTF-8 is refused.
 - `"upsert"` in place of `"insert"` upserts by the key columns, in an append and an update, as for Arrow rows.
   After an error from the text the writer takes nothing more: free it.
 
