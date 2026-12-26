@@ -900,6 +900,42 @@ pub unsafe extern "C" fn jazmin_csv_columns(
     }
 }
 
+/// The columns of a table made for JSON text, as the JSON that jazmin_create takes for "columns": [{"name", "type",
+/// "nullable"}]. The text is data and len; or, when from_path is not NULL, that of the file on disk (data is then NULL
+/// and len 0). All of it is read: a JSON file is read whole. The JSON is an array of objects, JSON Lines, or a single
+/// object.
+///
+/// A column's type is worked out from the objects: int, float, bool or string, a nested array or object as json, and a
+/// mix that no scalar type holds as json. The columns are in the order the objects first show them, and one is nullable
+/// when an object leaves it out or gives it null. The text is UTF-8; one whose bytes are not is refused.
+///
+/// options_json: {"detectDates": true}, optional, or NULL. With it an ISO 8601 string is read as a datetime. The caller
+/// may change the columns before giving them: a decimal, a description, an index.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_json_columns(
+    data: *const u8,
+    len: usize,
+    from_path: *const c_char,
+    options_json: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let detect_dates = request::json_in(text_or_none("options_json", options_json)?)?;
+            let columns = match text_or_none("from_path", from_path)? {
+                Some(_) if len > 0 => return Err(invalid("Give the JSON text (data and len) or from_path, not both")),
+                Some(from) => jazmin::json_columns_bytes(&std::fs::read(from)?, detect_dates)?,
+                None => jazmin::json_columns_bytes(bytes_of("data", data, len)?, detect_dates)?,
+            };
+            let columns = Json::Array(columns.iter().map(describe::column).collect());
+            give(buffer(columns.to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
 /// Starts a new file at path. key and password may be NULL: give one of them to encrypt the file. secrets may be NULL.
 ///
 /// Nothing is at path until jazmin_writer_finish: the file is written beside it, under another name, and takes its
@@ -1130,6 +1166,40 @@ pub unsafe extern "C" fn jazmin_writer_csv(
                 (false, _) => Some(bytes_of("data", data, len)?),
             };
             let data = write::Piece::Csv(data, delimiter);
+            match &mut writer.to {
+                Target::New(file) => file.rows(table, how, data),
+                Target::Append(append) => append.rows(table, how, data),
+                Target::Update(update) => update.rows(table, how, data),
+            }
+        })
+    }
+}
+
+/// A whole JSON document (spec 10.1, UTF-8) with rows for a table: what jazmin_writer_csv is for CSV, but the JSON is
+/// given whole in one call (the core reads it whole), as data and len; table and how are as there. The JSON is an array
+/// of objects, JSON Lines, or a single object.
+///
+/// Each object is a row; a member is a column by its name, read as the column's type; a member that is no column is
+/// left out, and a column an object leaves out is null. A value that is not of its column's type is JAZMIN_VALIDATION,
+/// with its row and its column. A document whose bytes are not UTF-8 is refused. No options are read when the rows are
+/// written (detectDates is for jazmin_json_columns).
+///
+/// After an error from the JSON the writer takes nothing more: free it. An error in the call itself (a table that is
+/// not there) changes nothing, and the writer goes on.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_writer_json(
+    writer: *mut jazmin_writer,
+    table: *const c_char,
+    how: *const c_char,
+    data: *const u8,
+    len: usize,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let writer = writer.as_mut().ok_or_else(|| invalid("writer is NULL"))?;
+            let (table, how) = (text_or_none("table", table)?, text("how", how)?);
+            let data = write::Piece::Json(bytes_of("data", data, len)?);
             match &mut writer.to {
                 Target::New(file) => file.rows(table, how, data),
                 Target::Append(append) => append.rows(table, how, data),

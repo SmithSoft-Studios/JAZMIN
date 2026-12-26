@@ -7336,6 +7336,20 @@ jazmin_writer_csv(writer, NULL, "insert", NULL, 0, NULL, &error);        /* the 
   have, or one that is there twice, is refused. Each value is read as its column's type.
 - CSV has no mark for its end, so the caller says it: a call with `data` NULL. A file is not finished while a text
   is open, and text with no header is refused.
+
+**JSON** (spec 10.1), the same table from JSON — an array of objects, JSON Lines, or a single object — given whole:
+
+```c
+/* In: the columns the JSON makes (JSON, yours to change), a new file with them, then the whole JSON in one call. */
+jazmin_json_columns(NULL, 0, "rows.json", NULL, &columns, &error);       /* or bytes in memory: data and len */
+/* ... jazmin_create with {"columns": ...}, then the document, whole: */
+jazmin_writer_json(writer, NULL, "insert", data, length, &error);
+```
+
+- The JSON is given whole in one call: the core reads it whole, so there is no end mark and no cutting (unlike CSV).
+  `{"detectDates": true}` to `jazmin_json_columns` reads an ISO 8601 string as a datetime. A member is a column by
+  its name; a member that is no column is left out, a column an object leaves out is null. A document whose bytes are
+  not UTF-8 is refused.
 - `"upsert"` in place of `"insert"` upserts by the key columns, in an append and an update.
 - A masked column is one column, as viewers show it. `"reveal": false` (or a list of columns) keeps what the mask
   shows when the lock is open, and `"masked": "raw"` gives the columns as the file stores them.
