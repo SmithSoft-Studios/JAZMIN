@@ -80,6 +80,18 @@ final class Native {
     }
 
     /**
+     * The functions for JSON, looked up when JSON is first asked for: a C library built before it had them (one named
+     * with jazmin.library) still loads, and does all else.
+     */
+    static final class Json {
+        static final MethodHandle COLUMNS = status("jazmin_json_columns", ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle WRITER = status("jazmin_writer_json", ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG);
+
+        private Json() {
+        }
+    }
+
+    /**
      * The functions for new keys, looked up when a new key is first asked for: a C library built before it had them
      * (one named with jazmin.library) still loads, and does all else.
      */

@@ -7,6 +7,12 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Java: import JSON — `Jazmin.jsonColumns` and `JazminWriter.json` / `upsertJson` (spec 10.1, issue #573).**
+  `Jazmin.jsonColumns(bytes|Path, JsonOptions)` works a table's columns out from JSON (an array of objects, JSON
+  Lines, or a single object), with `JsonOptions.detectDates`; `JazminWriter.json(...)` gives the rows as a whole JSON
+  document in one call (the core reads JSON whole), the counterpart of `JazminWriter.csv`, with `upsertJson` for an
+  append or update. Binds the C interface's `jazmin_json_columns` / `jazmin_writer_json`, held to the shared
+  `json.json` vectors by `JsonTest` (the JavaScript, .NET, Rust-core, Python and C libraries run the same vectors).
 - **C interface: import JSON — `jazmin_json_columns` and `jazmin_writer_json` (spec 10.1, issue #573).**
   `jazmin_json_columns` works the columns out from JSON bytes or a file (as the JSON that `jazmin_create` takes);
   `jazmin_writer_json` gives a table's rows as a whole JSON document (an array of objects, JSON Lines, or a single
