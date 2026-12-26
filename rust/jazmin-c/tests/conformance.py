@@ -82,6 +82,8 @@ for name, arguments in {
     "jazmin_writer_csv": [POINTER, TEXT, TEXT, TEXT, ctypes.c_size_t, TEXT],
     "jazmin_json_columns": [TEXT, ctypes.c_size_t, TEXT, TEXT, OUT],
     "jazmin_writer_json": [POINTER, TEXT, TEXT, TEXT, ctypes.c_size_t],
+    "jazmin_xml_columns": [TEXT, ctypes.c_size_t, TEXT, TEXT, OUT],
+    "jazmin_writer_xml": [POINTER, TEXT, TEXT, TEXT, TEXT, ctypes.c_size_t],
     "jazmin_export_csv": [POINTER, TEXT, TEXT, TEXT, ERROR],
     "jazmin_secrets_get": [POINTER, TEXT, OUT],
     "jazmin_rotate_key": [TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, OUT],
@@ -998,6 +1000,80 @@ def json_vectors():
     return len(reads), wrong
 
 
+def xml_read(entry, path, source):
+    """The success answer for a `reads` entry of the XML vectors: the columns and rows of the file its XML makes, and
+    that file as CSV. `source`: the path of a file holding the entry's bytes, so the XML is streamed from disk (data
+    NULL, len 0); None gives it as bytes (data and len). Raises Failed when the text is refused."""
+    data = bytes.fromhex(entry["hex"]) if "hex" in entry else entry["xml"].encode("utf-8")
+    if entry["name"].startswith("columns given"):
+        # The XML vectors give the columns with their nullability, and those are the answer's too.
+        columns = entry["columns"]
+    else:
+        infer = {"inferTypes": entry["inferTypes"]} if "inferTypes" in entry else None
+        if source is None:
+            columns = json.loads(given(lib.jazmin_xml_columns, data, len(data), None, as_json(infer)))
+        else:
+            columns = json.loads(given(lib.jazmin_xml_columns, None, 0, text(str(source)), as_json(infer)))
+    writer = ctypes.c_void_p()
+    call(lib.jazmin_create, text(str(path)), None, None, None, as_json({"columns": columns}), ctypes.byref(writer))
+    try:
+        if source is None:
+            call(lib.jazmin_writer_xml, writer, None, b"insert", None, data, len(data))
+        else:
+            call(lib.jazmin_writer_xml, writer, None, b"insert", text(str(source)), None, 0)
+        done = json.loads(given(lib.jazmin_writer_finish, writer))
+    finally:
+        lib.jazmin_writer_free(writer)
+    with Reader(path, {}, from_memory=False) as reader:
+        columns = [{n: c[n] for n in ("name", "type", "nullable")} for c in reader.table(None)["columns"]]
+        return {"columns": columns, "rows": done[0]["rowCount"], "written": reader.csv()[0]}
+
+
+def xml_vectors():
+    """The XML vectors (spec/conformance/xml.json, spec 10.3): what XML text gives. Each entry is read both as bytes
+    (data and len) and streamed from a file on disk (from_path), which must give the same answer. An entry is one of
+    three kinds: `"refused": true` is refused with any validation error (the parser's words, not compared); `"error"`
+    gives the exact message; else the columns, rows and CSV text are compared. Gives (reads run, failures as text)."""
+    vectors = read_json(SPEC / "conformance" / "xml.json")
+    wrong, run = [], 0
+    reads = vectors["reads"] + vectors["bytes"]
+    if sum(entry.get("error") == "XML is not UTF-8 text" for entry in vectors["bytes"]) < 83:
+        wrong.append("xml: the files that are not UTF-8 are not in the vectors")
+    with tempfile.TemporaryDirectory(prefix="jazmin-c-xml-") as folder:
+        for n, entry in enumerate(reads):
+            data = bytes.fromhex(entry["hex"]) if "hex" in entry else entry["xml"].encode("utf-8")
+            on_disk = Path(folder) / f"source-{n}.xml"
+            on_disk.write_bytes(data)
+            # As bytes, then streamed from the file: the same answer either way.
+            for source in (None, on_disk):
+                run += 1
+                how = "bytes" if source is None else "from_path"
+                path = Path(folder) / f"read-{n}-{how}.jzm"
+                try:
+                    answer = xml_read(entry, path, source)
+                except Failed as error:
+                    if entry.get("refused"):
+                        if error.kind != "validation":
+                            wrong.append(f"xml read '{entry['name']}' ({how}): a {error.kind} error: {error}, expected a refusal")
+                    elif "error" in entry:
+                        got = str(error) if error.kind == "validation" else f"a {error.kind} error: {error}"
+                        want = OWN_WORDS.get(entry["error"], entry["error"])
+                        if got != want:
+                            wrong.append(f"xml read '{entry['name']}' ({how}): refused with '{got}', expected '{want}'")
+                    else:
+                        wrong.append(f"xml read '{entry['name']}' ({how}): a {error.kind} error: {error}")
+                    if path.exists():
+                        wrong.append(f"xml read '{entry['name']}' ({how}): a file is left of text that was refused")
+                    continue
+                if entry.get("refused") or "error" in entry:
+                    wrong.append(f"xml read '{entry['name']}' ({how}): {short(answer)}, expected a refusal")
+                    continue
+                expected = {"columns": entry["columns"], "rows": entry["rows"], "written": entry["written"]}
+                if answer != expected:
+                    wrong.append(f"xml read '{entry['name']}' ({how}): {short(answer)}, expected {short(expected)}")
+    return run, wrong
+
+
 def main():
     known = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
     assert known == sorted([*LEVELS, "write", "sequences"]), f"a level this does not know: {known}"
@@ -1034,6 +1110,11 @@ def main():
     reads, wrong = json_vectors()
     assert reads >= 200, reads
     print(f"json: {reads} texts and files of bytes read, {len(wrong)} wrong")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
+    run, wrong = xml_vectors()
+    assert run >= 480, run
+    print(f"xml: {run} reads (each as bytes and streamed from a file), {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     rekeyed, owners, followed, wrong = new_keys()

@@ -198,6 +198,18 @@ pub fn json_in(text: Option<&str>) -> Result<bool, Error> {
     Ok(detect_dates)
 }
 
+/// The options of XML import (spec 10.3): `{"inferTypes": bool}`, or none; `inferTypes` is true when it is not given.
+/// With it false every column is text, which keeps a value such as 0042 as it is. It is asked only where the columns
+/// are worked out.
+pub fn xml_in(text: Option<&str>) -> Result<bool, Error> {
+    const NAME: &str = "options_json";
+    let mut infer = true;
+    for (_member, value) in members(NAME, text, &["inferTypes"])? {
+        infer = flag(NAME, "inferTypes", &value)?;
+    }
+    Ok(infer)
+}
+
 /// How a table's rows are written as CSV: the delimiter, the line end, and how masked columns are given (`None`: as
 /// the file stores them).
 pub fn csv_out(text: Option<&str>) -> Result<(String, String, Option<RevealMasked>), Error> {

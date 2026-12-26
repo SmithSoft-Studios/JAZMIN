@@ -7354,6 +7354,23 @@ jazmin_writer_json(writer, NULL, "insert", data, length, &error);
 - A masked column is one column, as viewers show it. `"reveal": false` (or a list of columns) keeps what the mask
   shows when the lock is open, and `"masked": "raw"` gives the columns as the file stores them.
 
+**XML** (spec 10.3), the same table from the canonical tabular shape, given whole as bytes or streamed from a file:
+
+```c
+/* In: the columns the XML makes (JSON, yours to change), a new file with them, then the XML. */
+jazmin_xml_columns(NULL, 0, "rows.xml", NULL, &columns, &error);         /* or bytes in memory: data and len */
+/* ... jazmin_create with {"columns": ...}, then the XML whole as bytes: */
+jazmin_writer_xml(writer, NULL, "insert", NULL, data, length, &error);
+/* ... or streamed from a file a block at a time (data NULL, len 0), for a file of any size: */
+jazmin_writer_xml(writer, NULL, "insert", "rows.xml", NULL, 0, &error);
+```
+
+- The XML is `<jazmin><row><name>Ann</name>…</row></jazmin>`: one `row` element for each row, and in it one element per
+  value, its name the column's name. From a file path (`from_path`) it is read a block at a time, so the peak does not
+  grow with the file; as `data` and `len` it is given whole in one call. `{"inferTypes": false}` to `jazmin_xml_columns`
+  keeps every column text. An element that is no column is left out, a column no row has is null; a DOCTYPE,
+  non-well-formed XML and non-UTF-8 bytes are refused. List and object columns are not read from XML.
+
 **New keys for a file** (section 14 says when, and what it does):
 
 ```c

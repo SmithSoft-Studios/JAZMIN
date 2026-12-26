@@ -514,6 +514,42 @@ static void csv(void) {
         CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)) && holds(&buffer, "\"rowCount\":2"));
         jazmin_writer_free(writer);
     }
+
+    /* The columns XML makes, from memory and streamed from a file on disk, and a file of them, the XML given whole in
+     * one call and then streamed from the file a block at a time (data NULL, len 0). */
+    {
+        const char *doc = "<jazmin><row><a>1</a><b>x</b></row><row><a>2</a><b>y</b></row></jazmin>";
+        const char *xml = "xml-by-every-function.xml";
+        FILE *on_disk = fopen(xml, "wb");
+        CHECK(on_disk != NULL);
+        if (on_disk != NULL) {
+            CHECK(fwrite(doc, 1, strlen(doc), on_disk) == strlen(doc));
+            fclose(on_disk);
+        }
+        /* From memory the types are worked out; streamed from the file, "inferTypes": false makes every column text. */
+        CHECK(GOOD(jazmin_xml_columns((const uint8_t *)doc, strlen(doc), NULL, NULL, &columns, &error)));
+        CHECK(columns.data != NULL && strstr((const char *)columns.data, "{\"name\":\"a\",\"type\":\"int\",\"nullable\":false}") != NULL);
+        jazmin_buffer_free(&columns);
+        CHECK(GOOD(jazmin_xml_columns(NULL, 0, xml, "{\"inferTypes\": false}", &columns, &error)));
+        CHECK(columns.data != NULL && strstr((const char *)columns.data, "{\"name\":\"a\",\"type\":\"string\",\"nullable\":false}") != NULL);
+        CHECK(snprintf(options, sizeof options, "{\"columns\": %s}", (const char *)columns.data) < (int)sizeof options);
+        jazmin_buffer_free(&columns);
+        CHECK(jazmin_xml_columns(NULL, 0, NULL, NULL, &columns, NULL) == JAZMIN_VALIDATION && columns.data == NULL);
+        /* A file of those columns from the XML given whole in one call. */
+        CHECK(GOOD(jazmin_create(out, NULL, NULL, NULL, options, &writer, &error)));
+        CHECK(GOOD(jazmin_writer_xml(writer, NULL, "insert", NULL, (const uint8_t *)doc, strlen(doc), &error)));
+        CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)) && holds(&buffer, "\"rowCount\":2"));
+        jazmin_writer_free(writer);
+        remove(out);
+        /* And a file made by streaming the XML from disk; giving both the bytes and from_path is refused, and the
+         * writer goes on to be finished. */
+        CHECK(GOOD(jazmin_create(out, NULL, NULL, NULL, options, &writer, &error)));
+        CHECK(jazmin_writer_xml(writer, NULL, "insert", xml, (const uint8_t *)doc, strlen(doc), NULL) == JAZMIN_VALIDATION);
+        CHECK(GOOD(jazmin_writer_xml(writer, NULL, "insert", xml, NULL, 0, &error)));
+        CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)) && holds(&buffer, "\"rowCount\":2"));
+        jazmin_writer_free(writer);
+        remove(xml);
+    }
     remove(out);
     remove(text);
 }

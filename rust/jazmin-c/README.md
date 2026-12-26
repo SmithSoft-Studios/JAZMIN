@@ -353,6 +353,12 @@ jazmin_writer_finish(writer, &done, &error);
   whole, so there is no end mark and no cutting (unlike CSV). A member is a column by its name, read as the column's
   type; a member that is no column is left out, a column an object leaves out is null. `{"detectDates": true}` to
   `jazmin_json_columns` reads an ISO 8601 string as a datetime; a document whose bytes are not UTF-8 is refused.
+- **In, from XML** (spec 10.3): `jazmin_xml_columns` works the columns out from the canonical tabular shape
+  (`<jazmin><row><name>Ann</name>…</row></jazmin>`), and `jazmin_writer_xml` takes the rows — whole as `data` and
+  `len`, or **streamed from a file path** a block at a time (`from_path`, `data` NULL and `len` 0), so a file of any
+  size is read with bounded memory. Each element names a column; `{"inferTypes": false}` keeps every column text; an
+  element that is no column is left out, a column no row has is null; a DOCTYPE, non-well-formed XML and non-UTF-8
+  bytes are refused. List and object columns are not read from XML.
 - `"upsert"` in place of `"insert"` upserts by the key columns, in an append and an update, as for Arrow rows.
   After an error from the text the writer takes nothing more: free it.
 
