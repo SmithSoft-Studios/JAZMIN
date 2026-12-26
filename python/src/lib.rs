@@ -2962,6 +2962,57 @@ fn _json_columns<'py>(py: Python<'py>, source: &Bound<'py, PyAny>, detect_dates:
     columns.iter().map(|column| column_dict(py, column)).collect()
 }
 
+/// XML to read: bytes that Python holds, or the path of a file. Read a block at a time (spec 10.3), so a file of any
+/// size takes one block and the row being built, never the whole file.
+enum XmlSource {
+    Bytes(pyo3::pybacked::PyBackedBytes),
+    Path(PathBuf),
+}
+
+/// XML as it is read, a block at a time.
+enum XmlInput<'a> {
+    Bytes(&'a [u8]),
+    File(std::fs::File),
+}
+
+impl Read for XmlInput<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            XmlInput::Bytes(bytes) => bytes.read(out),
+            XmlInput::File(file) => file.read(out),
+        }
+    }
+}
+
+impl XmlSource {
+    fn of(given: &Bound<'_, PyAny>) -> PyResult<XmlSource> {
+        if given.is_instance_of::<PyBytes>() {
+            return Ok(XmlSource::Bytes(given.extract()?));
+        }
+        Ok(XmlSource::Path(
+            given
+                .extract()
+                .map_err(|_| PyTypeError::new_err("XML is read from bytes, or from the path of a file"))?,
+        ))
+    }
+
+    fn input(&self) -> core::Result<XmlInput<'_>> {
+        Ok(match self {
+            XmlSource::Bytes(bytes) => XmlInput::Bytes(bytes),
+            XmlSource::Path(path) => XmlInput::File(std::fs::File::open(path)?),
+        })
+    }
+}
+
+/// The columns of XML (bytes, or the path of a file), worked out from its rows: see `jazmin.from_xml`.
+#[pyfunction]
+#[pyo3(signature = (source, infer_types))]
+fn _xml_columns<'py>(py: Python<'py>, source: &Bound<'py, PyAny>, infer_types: bool) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    let source = XmlSource::of(source)?;
+    let columns = py.detach(|| core::xml_columns(source.input()?, infer_types)).map_err(raise)?;
+    columns.iter().map(|column| column_dict(py, column)).collect()
+}
+
 /// A refused value's error with `what` before its message, of the same type; any other error as it is.
 fn prefixed(py: Python<'_>, error: PyErr, what: &str) -> PyErr {
     let message = format!("{what}: {}", error.value(py));
@@ -3353,6 +3404,36 @@ impl Writer {
             let all = || {
                 let bytes = source.bytes()?;
                 let mut rows = core::JsonRows::from_bytes(&bytes, columns)?;
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let Writing::Open(writer) = &mut *state else {
+                    return Err(core::Error::Validation("The writer is closed".into()));
+                };
+                while let Some(row) = rows.next_row()? {
+                    writer.write_row(row)?;
+                    written += 1;
+                }
+                Ok(())
+            };
+            let result = all();
+            (written, result)
+        });
+        self.rows.fetch_add(written, Ordering::Relaxed);
+        result.map_err(|error| self.failed(error))?;
+        Ok(written)
+    }
+
+    /// Writes the rows of XML (bytes, or the path of a file) as the table's columns, and gives the number written:
+    /// see `jazmin.from_xml`. `by_name`: each element names a column; otherwise the elements are the columns in their
+    /// order. The XML is read a block at a time and no Python value is made of it.
+    #[pyo3(signature = (source, by_name))]
+    fn _write_xml(&self, py: Python<'_>, source: &Bound<'_, PyAny>, by_name: bool) -> PyResult<u64> {
+        self.open()?;
+        let source = XmlSource::of(source)?;
+        let columns = self.tables[self.current.load(Ordering::Relaxed)].0.columns.clone();
+        let (written, result) = py.detach(|| {
+            let mut written = 0;
+            let all = || {
+                let mut rows = core::XmlRows::new(source.input()?, columns, by_name)?;
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                 let Writing::Open(writer) = &mut *state else {
                     return Err(core::Error::Validation("The writer is closed".into()));
@@ -4968,6 +5049,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(write, m)?)?;
     m.add_function(wrap_pyfunction!(_csv_columns, m)?)?;
     m.add_function(wrap_pyfunction!(_json_columns, m)?)?;
+    m.add_function(wrap_pyfunction!(_xml_columns, m)?)?;
     m.add_function(wrap_pyfunction!(grant_access, m)?)?;
     m.add_function(wrap_pyfunction!(revoke_access, m)?)?;
     m.add_function(wrap_pyfunction!(rotate_key, m)?)?;
