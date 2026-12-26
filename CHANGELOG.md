@@ -7,6 +7,14 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **C interface: import JSON — `jazmin_json_columns` and `jazmin_writer_json` (spec 10.1, issue #573).**
+  `jazmin_json_columns` works the columns out from JSON bytes or a file (as the JSON that `jazmin_create` takes);
+  `jazmin_writer_json` gives a table's rows as a whole JSON document (an array of objects, JSON Lines, or a single
+  object), the counterpart of `jazmin_writer_csv` but in one call, since the core reads JSON whole. A member is a
+  column by its name, read as the column's type; a member that is no column is left out, a column an object leaves out
+  is null; a document whose bytes are not UTF-8 is refused. This is what Python's JSON import (below) uses, now from C,
+  so the C++, Swift and Go libraries that bind the C interface get it too. The header (`include/jazmin.h`) is
+  regenerated, and `rust/jazmin-c/tests/conformance.py` runs the shared `json.json` vectors through the built library.
 - **Python: import JSON into a file — `jazmin.from_json` and `jazmin.import_json_file` (spec 10.1, issue #573).**
   `from_json(json, file, *, columns=None, detect_dates=False, **writer_options)` makes a file from JSON text or bytes;
   `import_json_file(path, file, ...)` from a file. The JSON is an array of objects, JSON Lines, or a single object;

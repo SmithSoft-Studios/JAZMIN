@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::PathBuf;
 
-use jazmin::{arrow_piece, ArrowPiece, ArrowSchema, Column, CsvPieces, CsvRows, Error, Json, Value, Writer};
+use jazmin::{arrow_piece, ArrowPiece, ArrowSchema, Column, CsvPieces, CsvRows, Error, Json, JsonRows, Value, Writer};
 
 use crate::create::Create;
 use crate::invalid;
@@ -17,6 +17,8 @@ pub enum Piece<'a> {
     Arrow(&'a [u8]),
     /// Of CSV text with this delimiter; no bytes at all (NULL) is the end of the text.
     Csv(Option<&'a [u8]>, char),
+    /// A whole JSON document (spec 10.1): an array of objects, JSON Lines, or one object, given in one call.
+    Json(&'a [u8]),
 }
 
 const NOT_ENDED: &str = "The CSV text was not ended: after its last piece, call jazmin_writer_csv with data NULL";
@@ -56,6 +58,16 @@ impl RowsIn {
                     Some((rows, of)) if *of == delimiter => rows.take(data, row),
                     _ => Err(invalid("options_json: the delimiter is the same for every piece of a CSV text")),
                 }
+            }
+            // A JSON document comes whole in one call (the core reads it whole): any Arrow or CSV being given must be
+            // at its end first, and the rows are all taken now.
+            Piece::Json(data) => {
+                self.end()?;
+                let mut rows = JsonRows::from_bytes(data, columns.to_vec())?;
+                while let Some(values) = rows.next_row()? {
+                    row(values)?;
+                }
+                Ok(())
             }
         }
     }

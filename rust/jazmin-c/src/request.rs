@@ -187,6 +187,17 @@ pub fn csv_in(text: Option<&str>, infer: bool) -> Result<(char, bool), Error> {
     Ok(out)
 }
 
+/// The options of JSON import (spec 10.1): `{"detectDates": bool}`, or none. `detectDates` reads an ISO 8601 string
+/// as a datetime when the columns are worked out.
+pub fn json_in(text: Option<&str>) -> Result<bool, Error> {
+    const NAME: &str = "options_json";
+    let mut detect_dates = false;
+    for (_member, value) in members(NAME, text, &["detectDates"])? {
+        detect_dates = flag(NAME, "detectDates", &value)?;
+    }
+    Ok(detect_dates)
+}
+
 /// How a table's rows are written as CSV: the delimiter, the line end, and how masked columns are given (`None`: as
 /// the file stores them).
 pub fn csv_out(text: Option<&str>) -> Result<(String, String, Option<RevealMasked>), Error> {
