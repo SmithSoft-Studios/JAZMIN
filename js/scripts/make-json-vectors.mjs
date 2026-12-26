@@ -79,6 +79,59 @@ const BYTES = [
   ...both('columns given: UTF-8: text outside ASCII', [[`{"id":1,"a":${text('caf\u00e9 \u{1F44B}')}}`]], { columns: ID_A }),
 ];
 
+// Readable cases (spec 10.1): JSON text, read with the columns worked out or with them given (`columns`). An entry
+// gives the columns (name, type, nullable), the number of rows, and the rows as CSV (`written`, spec 10.2, which says
+// what each value was read as), or it is refused (`error`). These hold only what the JavaScript and .NET libraries
+// agree on today; the open differences stay out until they are decided (numbers H-84, a value not of its column H-103,
+// which files are read H-109).
+const col = (name, type, nullable = true) => ({ name, type, nullable });
+const READS = [
+  ['types: int, float, bool and string', '[{"id":1,"score":2.5,"active":true,"name":"Ann"},{"id":2,"score":3,"active":false,"name":"Bob"}]'],
+  ['types: an int then a float is a float', '[{"n":1},{"n":2.5}]'],
+  ['types: int and string mixed is json', '[{"v":1},{"v":"x"}]'],
+  ['types: a nested object is json', '[{"o":{"a":1,"b":[2,3]}}]'],
+  ['types: a nested array is json', '[{"a":[1,2,3]}]'],
+  ['nullable: a field a later row leaves out', '[{"a":1,"b":2},{"a":3}]'],
+  ['nullable: an explicit null', '[{"a":1},{"a":null}]'],
+  ['nullable: a field only a later row has', '[{"a":1},{"a":2,"b":3}]'],
+  ['order: columns in first-seen order', '[{"b":1,"a":2},{"a":3,"b":4}]'],
+  ['numbers: negative, zero and a fraction', '[{"a":-3,"b":0,"c":-0.5}]'],
+  ['form: JSON Lines, two objects', '{"a":1}\n{"a":2}\n'],
+  ['form: one object on a line', '{"a":1,"b":"x"}\n'],
+  ['form: an array of one object', '[{"a":1}]'],
+  ['an empty array is refused', '[]'],
+  ['columns given: values coerced to the columns', '[{"id":1,"name":"Ann","score":2.5}]', { columns: [col('id', 'int', false), col('name', 'string', false), col('score', 'float', false)] }],
+  ['columns given: a missing field is null', '[{"id":1},{"id":2,"name":"Bob"}]', { columns: [col('id', 'int', false), col('name', 'string', true)] }],
+  ['columns given: a json column keeps its nesting', '[{"j":{"a":[1,2]}}]', { columns: [col('j', 'json', false)] }],
+  // Left out until the libraries agree (H-109): with the columns given, the JavaScript library refuses an extra field
+  // ('Row 0: unknown column ...') where .NET drops it, and reads a datetime from a string where .NET refuses it (H-85).
+];
+
+function readText([name, json, options = {}]) {
+  const entry = { name, json };
+  if (options.columns) entry.columns = options.columns;
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-json-'));
+  const output = path.join(folder, 'out.jzm');
+  try {
+    fs.writeFileSync(path.join(folder, 'in.json'), json);
+    importJSONFile(path.join(folder, 'in.json'), output, options);
+    const reader = open(fs.readFileSync(output));
+    entry.columns = reader.columns.map((c) => ({ name: c.name, type: c.type, nullable: c.nullable }));
+    entry.rows = reader.rowCount;
+    entry.written = toCSV(reader);
+  } catch (e) {
+    if (!(e instanceof JazminValidationError)) throw e;
+    if (fs.existsSync(output)) throw new Error(`'${name}': a file is left of a file that was refused`);
+    // A columns-given case keeps the given columns so a reader can replay it; others carry none.
+    if (options.columns) entry.columns = options.columns;
+    else delete entry.columns;
+    entry.error = e.message;
+  } finally {
+    fs.rmSync(folder, { recursive: true });
+  }
+  return entry;
+}
+
 function read([name, parts, options = {}]) {
   const data = bytes(...parts);
   const entry = { name, hex: data.toString('hex'), ...options };
@@ -108,10 +161,13 @@ function read([name, parts, options = {}]) {
 }
 
 const vectors = {
-  about: 'JSON read from a file (spec 10.1). bytes: each entry is the bytes of a file (hex), an array of objects or JSON Lines, read with the columns worked out or with them given (columns). '
-    + 'It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as), or it is refused (error: the message). '
+  about: 'JSON read from a file (spec 10.1). reads: each entry is JSON text (json), an array of objects or JSON Lines, read with the columns worked out or with them given (columns). '
+    + 'bytes: the same, with the bytes of a file as hex (hex) in place of the text, to hold the bytes a file may have. '
+    + 'Each gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as), or it is refused (error: the message). '
     + 'A file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place; '
-    + 'a file in UTF-16 or UTF-32 is such a file, with its byte order mark as without. A byte order mark of UTF-8 at the start is passed over.',
+    + 'a file in UTF-16 or UTF-32 is such a file, with its byte order mark as without. A byte order mark of UTF-8 at the start is passed over. '
+    + 'The reads entries are what the JavaScript and .NET libraries agree on; the open differences (numbers H-84, a value not of its column H-103, which files are read H-109) are not here yet.',
+  reads: READS.map(readText),
   bytes: BYTES.map(read),
 };
 const made = `${JSON.stringify(vectors, null, 2)}\n`;
@@ -120,8 +176,8 @@ if (process.argv.includes('--check')) {
     console.error('spec/conformance/json.json is not what this library answers: run node scripts/make-json-vectors.mjs');
     process.exit(1);
   }
-  console.log(`json.json: ${vectors.bytes.length} files of bytes read, as recorded`);
+  console.log(`json.json: ${vectors.reads.length} texts and ${vectors.bytes.length} files of bytes read, as recorded`);
 } else {
   fs.writeFileSync(target, made);
-  console.log(`wrote ${target}: ${vectors.bytes.length} files of bytes read`);
+  console.log(`wrote ${target}: ${vectors.reads.length} texts and ${vectors.bytes.length} files of bytes read`);
 }

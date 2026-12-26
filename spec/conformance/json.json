@@ -1,5 +1,280 @@
 {
-  "about": "JSON read from a file (spec 10.1). bytes: each entry is the bytes of a file (hex), an array of objects or JSON Lines, read with the columns worked out or with them given (columns). It gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as), or it is refused (error: the message). A file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place; a file in UTF-16 or UTF-32 is such a file, with its byte order mark as without. A byte order mark of UTF-8 at the start is passed over.",
+  "about": "JSON read from a file (spec 10.1). reads: each entry is JSON text (json), an array of objects or JSON Lines, read with the columns worked out or with them given (columns). bytes: the same, with the bytes of a file as hex (hex) in place of the text, to hold the bytes a file may have. Each gives columns (name, type, nullable), rows (how many) and written (the rows as CSV text, spec 10.2, which says what each value was read as), or it is refused (error: the message). A file is UTF-8 text, and one with bytes that are not UTF-8 is refused, wherever they stand, and is not read with U+FFFD in their place; a file in UTF-16 or UTF-32 is such a file, with its byte order mark as without. A byte order mark of UTF-8 at the start is passed over. The reads entries are what the JavaScript and .NET libraries agree on; the open differences (numbers H-84, a value not of its column H-103, which files are read H-109) are not here yet.",
+  "reads": [
+    {
+      "name": "types: int, float, bool and string",
+      "json": "[{\"id\":1,\"score\":2.5,\"active\":true,\"name\":\"Ann\"},{\"id\":2,\"score\":3,\"active\":false,\"name\":\"Bob\"}]",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "score",
+          "type": "float",
+          "nullable": false
+        },
+        {
+          "name": "active",
+          "type": "bool",
+          "nullable": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "id,score,active,name\r\n1,2.5,true,Ann\r\n2,3,false,Bob\r\n"
+    },
+    {
+      "name": "types: an int then a float is a float",
+      "json": "[{\"n\":1},{\"n\":2.5}]",
+      "columns": [
+        {
+          "name": "n",
+          "type": "float",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "n\r\n1\r\n2.5\r\n"
+    },
+    {
+      "name": "types: int and string mixed is json",
+      "json": "[{\"v\":1},{\"v\":\"x\"}]",
+      "columns": [
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "v\r\n1\r\n\"\"\"x\"\"\"\r\n"
+    },
+    {
+      "name": "types: a nested object is json",
+      "json": "[{\"o\":{\"a\":1,\"b\":[2,3]}}]",
+      "columns": [
+        {
+          "name": "o",
+          "type": "json",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "o\r\n\"{\"\"a\"\":1,\"\"b\"\":[2,3]}\"\r\n"
+    },
+    {
+      "name": "types: a nested array is json",
+      "json": "[{\"a\":[1,2,3]}]",
+      "columns": [
+        {
+          "name": "a",
+          "type": "json",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n\"[1,2,3]\"\r\n"
+    },
+    {
+      "name": "nullable: a field a later row leaves out",
+      "json": "[{\"a\":1,\"b\":2},{\"a\":3}]",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "rows": 2,
+      "written": "a,b\r\n1,2\r\n3,\r\n"
+    },
+    {
+      "name": "nullable: an explicit null",
+      "json": "[{\"a\":1},{\"a\":null}]",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "rows": 2,
+      "written": "a\r\n1\r\n\r\n"
+    },
+    {
+      "name": "nullable: a field only a later row has",
+      "json": "[{\"a\":1},{\"a\":2,\"b\":3}]",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "int",
+          "nullable": true
+        }
+      ],
+      "rows": 2,
+      "written": "a,b\r\n1,\r\n2,3\r\n"
+    },
+    {
+      "name": "order: columns in first-seen order",
+      "json": "[{\"b\":1,\"a\":2},{\"a\":3,\"b\":4}]",
+      "columns": [
+        {
+          "name": "b",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "b,a\r\n1,2\r\n4,3\r\n"
+    },
+    {
+      "name": "numbers: negative, zero and a fraction",
+      "json": "[{\"a\":-3,\"b\":0,\"c\":-0.5}]",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "c",
+          "type": "float",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b,c\r\n-3,0,-0.5\r\n"
+    },
+    {
+      "name": "form: JSON Lines, two objects",
+      "json": "{\"a\":1}\n{\"a\":2}\n",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 2,
+      "written": "a\r\n1\r\n2\r\n"
+    },
+    {
+      "name": "form: one object on a line",
+      "json": "{\"a\":1,\"b\":\"x\"}\n",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "b",
+          "type": "string",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a,b\r\n1,x\r\n"
+    },
+    {
+      "name": "form: an array of one object",
+      "json": "[{\"a\":1}]",
+      "columns": [
+        {
+          "name": "a",
+          "type": "int",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "a\r\n1\r\n"
+    },
+    {
+      "name": "an empty array is refused",
+      "json": "[]",
+      "error": "At least one column is required"
+    },
+    {
+      "name": "columns given: values coerced to the columns",
+      "json": "[{\"id\":1,\"name\":\"Ann\",\"score\":2.5}]",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "score",
+          "type": "float",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "id,name,score\r\n1,Ann,2.5\r\n"
+    },
+    {
+      "name": "columns given: a missing field is null",
+      "json": "[{\"id\":1},{\"id\":2,\"name\":\"Bob\"}]",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true
+        }
+      ],
+      "rows": 2,
+      "written": "id,name\r\n1,\r\n2,Bob\r\n"
+    },
+    {
+      "name": "columns given: a json column keeps its nesting",
+      "json": "[{\"j\":{\"a\":[1,2]}}]",
+      "columns": [
+        {
+          "name": "j",
+          "type": "json",
+          "nullable": false
+        }
+      ],
+      "rows": 1,
+      "written": "j\r\n\"{\"\"a\"\":[1,2]}\"\r\n"
+    }
+  ],
   "bytes": [
     {
       "name": "not UTF-8: a byte of Latin-1 (E9) in a value, in an array",
