@@ -67,6 +67,7 @@ mod update;
 mod value;
 mod write_index;
 mod writer;
+mod xml_in;
 
 pub use access::AccessState;
 pub use access_info::{AccessInfo, GrantInfo, KeyAccess, OwnerAccess};
@@ -106,3 +107,4 @@ pub use writer::{
     Access, Codec, ColumnGroup, EditLimit, EditSettings, FileLock, Grant, Granted, MaskSettings, Online, Package, Page, PdfMargin, PdfSettings, Progress,
     Reveal, SaveShape, Stage, StoreFile, WriteOptions, WriteTable, Writer,
 };
+pub use xml_in::{xml_columns, XmlRows};
