@@ -2,16 +2,31 @@
 //! anywhere, and the file is written beside its place and put there only when it is whole.
 
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::{BufWriter, Read};
 use std::path::PathBuf;
 
-use jazmin::{arrow_piece, ArrowPiece, ArrowSchema, Column, CsvPieces, CsvRows, Error, Json, JsonRows, Value, Writer};
+use jazmin::{arrow_piece, ArrowPiece, ArrowSchema, Column, CsvPieces, CsvRows, Error, Json, JsonRows, Value, Writer, XmlRows};
 
 use crate::create::Create;
 use crate::invalid;
 
-/// A piece of a table's rows, as it was given.
-#[derive(Clone, Copy)]
+/// Where the XML of a table's rows is read from: the caller's bytes, or a file on disk, which is streamed a block at
+/// a time so that a file of any size is never held. Either is a `Read` for the core's streaming XML reader.
+pub enum XmlInput<'a> {
+    Bytes(&'a [u8]),
+    File(File),
+}
+
+impl Read for XmlInput<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            XmlInput::Bytes(bytes) => bytes.read(buf),
+            XmlInput::File(file) => file.read(buf),
+        }
+    }
+}
+
+/// A piece of a table's rows, as it was given. Not `Copy`: `Xml` may own an open file.
 pub enum Piece<'a> {
     /// Of an Arrow IPC stream.
     Arrow(&'a [u8]),
@@ -19,6 +34,8 @@ pub enum Piece<'a> {
     Csv(Option<&'a [u8]>, char),
     /// A whole JSON document (spec 10.1): an array of objects, JSON Lines, or one object, given in one call.
     Json(&'a [u8]),
+    /// XML (spec 10.3): the bytes given whole in one call, or a file streamed a block at a time.
+    Xml(XmlInput<'a>),
 }
 
 const NOT_ENDED: &str = "The CSV text was not ended: after its last piece, call jazmin_writer_csv with data NULL";
@@ -64,6 +81,17 @@ impl RowsIn {
             Piece::Json(data) => {
                 self.end()?;
                 let mut rows = JsonRows::from_bytes(data, columns.to_vec())?;
+                while let Some(values) = rows.next_row()? {
+                    row(values)?;
+                }
+                Ok(())
+            }
+            // XML comes in one call too, as bytes or as a file; the core streams it a block at a time, so a file of
+            // any size is never held. Each element names one of the columns (by_name), as the JSON members do. Any
+            // Arrow or CSV being given must be at its end first.
+            Piece::Xml(input) => {
+                self.end()?;
+                let mut rows = XmlRows::new(input, columns.to_vec(), true)?;
                 while let Some(values) = rows.next_row()? {
                     row(values)?;
                 }

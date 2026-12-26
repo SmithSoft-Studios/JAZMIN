@@ -7,6 +7,17 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **C interface: import XML — `jazmin_xml_columns` and `jazmin_writer_xml` (spec 10.3, issue #573).**
+  `jazmin_xml_columns` works a table's columns out from XML bytes or a file (as the JSON that `jazmin_create` takes),
+  with `{"inferTypes": false}` to keep every column text; `jazmin_writer_xml` gives a table's rows from the canonical
+  tabular shape (`<jazmin><row><name>Ann</name>…</row></jazmin>`), given whole as bytes **or streamed from a file path
+  a block at a time** (`from_path`, `data` NULL and `len` 0), so a file of any size is read with bounded memory — the
+  import's peak measured flat at ~21 MB for a 52 MB and a 419 MB file (8× larger). Each element names a column; an
+  element that is no column is left out, a column no row has is null; a DOCTYPE, non-well-formed XML and non-UTF-8
+  bytes are refused. Binds the core's streaming `jazmin::xml_columns` / `jazmin::XmlRows`, so the C++, Swift and Go
+  libraries that bind the C interface get it too. The header (`include/jazmin.h`) is regenerated, and
+  `rust/jazmin-c/tests/conformance.py` runs the shared `xml.json` vectors (487 texts and 98 files of bytes, each as
+  bytes and streamed from a file) through the built library.
 - **Python: import XML into a file — `jazmin.from_xml` and `jazmin.import_xml_file` (spec 10.3, issue #573).**
   `from_xml(xml, file, *, columns=None, infer_types=True, **writer_options)` makes a file from XML text or bytes;
   `import_xml_file(path, file, ...)` from a file, read a block at a time so a file of any size takes one block and the

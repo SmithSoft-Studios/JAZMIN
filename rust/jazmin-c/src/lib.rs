@@ -936,6 +936,46 @@ pub unsafe extern "C" fn jazmin_json_columns(
     }
 }
 
+/// The columns of a table made for XML text (spec 10.3), as the JSON that jazmin_create takes for "columns": [{"name",
+/// "type", "nullable"}]. The text is data and len; or, when from_path is not NULL, that of the file on disk (data is
+/// then NULL and len 0). All of it is read, a block at a time: a column's type is that of every value in it. The file
+/// is never held in memory, so a file of any size is read.
+///
+/// The text has the canonical tabular shape: a root element with one element for each row (<jazmin><row>...</row>...),
+/// and in a row one element for each value, the element's name its column's name (<name>Ann</name>). The columns are in
+/// the order the rows first show them, and one is nullable when a row leaves it out or it is first seen after the first
+/// row. A column is an int, a float or a bool when every value in it is one (whole numbers among other numbers make a
+/// float), and else a string. The text is UTF-8; one whose bytes are not is refused, as is a DOCTYPE and text that is
+/// not well-formed XML.
+///
+/// options_json: {"inferTypes": true}, optional, or NULL. With "inferTypes": false every column is a string, which
+/// keeps a value such as 0042 as it is. The caller may change the columns before giving them: a decimal, a datetime, a
+/// description, an index.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_xml_columns(
+    data: *const u8,
+    len: usize,
+    from_path: *const c_char,
+    options_json: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let infer = request::xml_in(text_or_none("options_json", options_json)?)?;
+            let columns = match text_or_none("from_path", from_path)? {
+                Some(_) if len > 0 => return Err(invalid("Give the XML text (data and len) or from_path, not both")),
+                Some(from) => jazmin::xml_columns(std::fs::File::open(from)?, infer)?,
+                None => jazmin::xml_columns(bytes_of("data", data, len)?, infer)?,
+            };
+            let columns = Json::Array(columns.iter().map(describe::column).collect());
+            give(buffer(columns.to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
 /// Starts a new file at path. key and password may be NULL: give one of them to encrypt the file. secrets may be NULL.
 ///
 /// Nothing is at path until jazmin_writer_finish: the file is written beside it, under another name, and takes its
@@ -1200,6 +1240,52 @@ pub unsafe extern "C" fn jazmin_writer_json(
             let writer = writer.as_mut().ok_or_else(|| invalid("writer is NULL"))?;
             let (table, how) = (text_or_none("table", table)?, text("how", how)?);
             let data = write::Piece::Json(bytes_of("data", data, len)?);
+            match &mut writer.to {
+                Target::New(file) => file.rows(table, how, data),
+                Target::Append(append) => append.rows(table, how, data),
+                Target::Update(update) => update.rows(table, how, data),
+            }
+        })
+    }
+}
+
+/// XML (spec 10.3) with rows for a table: what jazmin_writer_json is for JSON, but the XML may be streamed from a file.
+/// Give it whole in one call as bytes (data and len, from_path NULL), or stream it from from_path a block at a time
+/// (data NULL, len 0), so that a file of any size is never held. table and how are as for jazmin_writer_json. Giving
+/// both the bytes and from_path is refused.
+///
+/// The XML has the canonical tabular shape: a root element with one element for each row, and in a row one element for
+/// each value, the element's name the column it is of (<jazmin><row><name>Ann</name>...</row></jazmin>). An element that
+/// is no column is left out, and a column no row has is null. A value that is not of its column's type is
+/// JAZMIN_VALIDATION, with its row and its column; list and object columns are not read from XML. A DOCTYPE, text that
+/// is not well-formed XML, and text whose bytes are not UTF-8 are refused. No options are read when the rows are
+/// written (inferTypes is for jazmin_xml_columns).
+///
+/// After an error from the XML the writer takes nothing more: free it. An error in the call itself (a table that is
+/// not there, a from_path that can't be opened) changes nothing, and the writer goes on.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_writer_xml(
+    writer: *mut jazmin_writer,
+    table: *const c_char,
+    how: *const c_char,
+    from_path: *const c_char,
+    data: *const u8,
+    len: usize,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let writer = writer.as_mut().ok_or_else(|| invalid("writer is NULL"))?;
+            let (table, how) = (text_or_none("table", table)?, text("how", how)?);
+            let from = text_or_none("from_path", from_path)?;
+            if from.is_some() && len > 0 {
+                return Err(invalid("Give the XML (data and len) or from_path, not both"));
+            }
+            let source = match from {
+                Some(from) => write::XmlInput::File(std::fs::File::open(from)?),
+                None => write::XmlInput::Bytes(bytes_of("data", data, len)?),
+            };
+            let data = write::Piece::Xml(source);
             match &mut writer.to {
                 Target::New(file) => file.rows(table, how, data),
                 Target::Append(append) => append.rows(table, how, data),
