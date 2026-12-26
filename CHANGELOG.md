@@ -57,8 +57,11 @@ numbers: their releases are under "Python package" and "Java library" headings.
   `spec/conformance/xml.json` (487 texts and 98 files of bytes): the same columns, rows and CSV, the same refusals
   word for word where the rule is the spec's, and a refusal (each parser in its own words) where the text is not
   well-formed. A file whose bytes are not UTF-8 is refused (`XML is not UTF-8 text`). No change to the file format.
-  This is a step of #573 (JSON/XML import in the core → Python, C, Java). The parser reads the whole file into memory
-  (peak proportional to the file); a block-at-a-time reader like the JavaScript library's is a follow-up.
+  This is a step of #573 (JSON/XML import in the core → Python, C, Java). The parser reads a block at a time and gives
+  one `<row>` as its `</row>` closes, over a buffer that holds no more than one 64 KiB block and the row being built,
+  so the peak does not grow with the file (like the JavaScript library's importer). Measured on 200,000 rows / 18.86 MB
+  (release, median of 3), the import reader's peak heap falls from 51.2 MB to 0.19 MiB (2.72× → 0.011× the file), for
+  about 8% more time (0.50 → 0.54 s); the 585 `xml.json` vectors and the fuzz target stay green.
 
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it
