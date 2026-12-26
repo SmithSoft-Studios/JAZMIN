@@ -4,7 +4,10 @@ Both libraries share a version number. File format versions are listed separatel
 are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md). The Python package and the Java library have their own version
 numbers: their releases are under "Python package" and "Java library" headings.
 
-## Unreleased
+## 1.8.12 - 2026-12-26 (file format 1.0)
+A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it
+is written. No change to the file format.
+`npm install @smithsoft-studios/jazmin@1.8.12`, `dotnet add package Jazmin --version 1.8.12`.
 
 - **Security (both libraries): a document's allowed origins are checked when a file is read, not only when it is
   written.** A file's `package.allowedOrigins` are the only network access a viewer or server gives the document's
@@ -15,6 +18,10 @@ numbers: their releases are under "Python package" and "Java library" headings.
   the ASP.NET Core handler keep only entries that are exactly an https origin, and drop the rest. This affects only a
   server or viewer that handles files it did not write; files from the writer are unchanged. No change to the file
   format. The spec (6.8) now says readers and policies must ignore any entry that is not an https origin.
+- **Compatibility:** the same file format, and every file reads as before. A server or viewer that renders a file
+  written by another tool now drops any `allowedOrigins` entry that is not a clean https origin, instead of passing it
+  into the page's Content-Security-Policy; files written by the libraries are unaffected, since their origins already
+  pass. Python, C and Java build no policy and are unchanged.
 
 ## 1.8.11 - 2026-12-25 (file format 1.0)
 A security fix in both libraries for a file that a new version takes the place of: it keeps its owner, its group and
