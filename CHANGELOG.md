@@ -7,6 +7,18 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Python: import XML into a file — `jazmin.from_xml` and `jazmin.import_xml_file` (spec 10.3, issue #573).**
+  `from_xml(xml, file, *, columns=None, infer_types=True, **writer_options)` makes a file from XML text or bytes;
+  `import_xml_file(path, file, ...)` from a file, read a block at a time so a file of any size takes one block and the
+  row being built (not the whole file in memory). The XML is the canonical tabular shape (`<jazmin><row><name>Ann
+  </name>…</row>…</jazmin>`, spec 10.3): a field's element name is its column, or `<field name="…">` for a name that
+  is not an element name. Columns are worked out from the rows (the same inference as the other libraries) or given,
+  and every `Writer` option (`key`, `indexes`, `sorted_by`, `metadata` and the rest) applies. A DOCTYPE, a document
+  that is not well-formed XML 1.0, and bytes that are not UTF-8 (`XML is not UTF-8 text`) are refused, and no file is
+  left. The reading and writing are done by the core (`xml_columns`, `XmlRows`), a block at a time; nothing of the XML
+  is made into Python values. Held to the shared vectors (`python/tests/test_xml.py`, 487 `reads` and 98 `bytes`).
+  Measured (200,000 rows / 19.06 MB): `import_xml_file` grows the peak working set ~2.0 MB (~0.11× the file) against
+  `from_xml` holding the whole bytes at ~21 MB.
 - **Java: import JSON — `Jazmin.jsonColumns` and `JazminWriter.json` / `upsertJson` (spec 10.1, issue #573).**
   `Jazmin.jsonColumns(bytes|Path, JsonOptions)` works a table's columns out from JSON (an array of objects, JSON
   Lines, or a single object), with `JsonOptions.detectDates`; `JazminWriter.json(...)` gives the rows as a whole JSON

@@ -2,6 +2,7 @@ target/
 __pycache__/
 *.so
 *.pyd
+*.pdb
 *.dylib
 dist/
 .venv/
