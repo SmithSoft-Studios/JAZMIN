@@ -92,6 +92,19 @@ final class Native {
     }
 
     /**
+     * The functions for XML, looked up when XML is first asked for: a C library built before it had them (one named
+     * with jazmin.library) still loads, and does all else. The writer takes a from_path: XML, like CSV, streams from a
+     * file a block at a time, so a file of any size is read with bounded memory.
+     */
+    static final class Xml {
+        static final MethodHandle COLUMNS = status("jazmin_xml_columns", ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle WRITER = status("jazmin_writer_xml", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG);
+
+        private Xml() {
+        }
+    }
+
+    /**
      * The functions for new keys, looked up when a new key is first asked for: a C library built before it had them
      * (one named with jazmin.library) still loads, and does all else.
      */

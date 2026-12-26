@@ -196,6 +196,74 @@ public final class JazminWriter implements AutoCloseable {
         return json(table, "upsert", json.readAllBytes());
     }
 
+    /** Rows for the first table, or the only one, from whole XML bytes: see {@link #xml(String, byte[])}. */
+    public JazminWriter xml(byte[] xml) throws IOException {
+        return xml(null, xml);
+    }
+
+    /**
+     * Rows for a table from XML (the canonical tabular shape, UTF-8): a root element whose children are rows, each
+     * row's child elements the fields ({@code <jazmin><row><id>1</id><name>Ann</name></row></jazmin>}). The table is
+     * the first when null.
+     *
+     * <p>Each child of the root is a row; a field is a column by its name, read as its column's type, and a field that
+     * is no column is left out. A column a row leaves out, or gives empty, is null. The columns XML would make are
+     * {@link Jazmin#xmlColumns}.
+     *
+     * @throws JazminValidationException for a value that is not of its column's type; for XML that is not well formed,
+     *         has a DOCTYPE, or whose bytes are not UTF-8
+     */
+    public JazminWriter xml(String table, byte[] xml) throws IOException {
+        return xml(table, "insert", xml, null);
+    }
+
+    /** Rows for the first table from XML, read from a stream to its end and given whole. The stream is not closed. */
+    public JazminWriter xml(InputStream xml) throws IOException {
+        return xml(null, xml);
+    }
+
+    /** As {@link #xml(String, byte[])}, read from a stream to its end and given whole. The stream is not closed. */
+    public JazminWriter xml(String table, InputStream xml) throws IOException {
+        Objects.requireNonNull(xml, "xml");
+        return xml(table, "insert", xml.readAllBytes(), null);
+    }
+
+    /** Rows for the first table from a file of XML on disk: see {@link #xml(String, Path)}. */
+    public JazminWriter xml(Path xml) throws IOException {
+        return xml(null, xml);
+    }
+
+    /**
+     * As {@link #xml(String, byte[])}, for a file of XML on disk, which is read a block at a time: a file of any size
+     * is never held, so the rows of a large file are added with bounded memory.
+     *
+     * @throws IOException when the file can't be read
+     */
+    public JazminWriter xml(String table, Path xml) throws IOException {
+        Objects.requireNonNull(xml, "xml");
+        return xml(table, "insert", null, xml);
+    }
+
+    /**
+     * In an append or an update: rows from XML that replace the rows with the same values in the key columns of the
+     * options, or are added when there are none. As {@link #xml(String, byte[])}.
+     */
+    public JazminWriter upsertXml(String table, byte[] xml) throws IOException {
+        return xml(table, "upsert", xml, null);
+    }
+
+    /** As {@link #upsertXml(String, byte[])}, read from a stream to its end and given whole. The stream is not closed. */
+    public JazminWriter upsertXml(String table, InputStream xml) throws IOException {
+        Objects.requireNonNull(xml, "xml");
+        return xml(table, "upsert", xml.readAllBytes(), null);
+    }
+
+    /** As {@link #upsertXml(String, byte[])}, for a file of XML on disk, read a block at a time. */
+    public JazminWriter upsertXml(String table, Path xml) throws IOException {
+        Objects.requireNonNull(xml, "xml");
+        return xml(table, "upsert", null, xml);
+    }
+
     private JazminWriter text(String table, String how, byte[] csv, CsvOptions options) throws IOException {
         Objects.requireNonNull(csv, "csv");
         String json = options == null ? null : options.writerJson();
@@ -254,6 +322,41 @@ public final class JazminWriter implements AutoCloseable {
             int status;
             try {
                 status = (int) Native.Json.WRITER.invokeExact(writer, Native.text(arena, table), Native.text(arena, how), data, (long) json.length, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            }
+            Native.check(status, error);
+        }
+        return this;
+    }
+
+    /**
+     * XML for the C library, given whole as bytes or streamed from a file: exactly one of {@code xml} and {@code from}
+     * is non-null. From a file the C library reads it a block at a time, so a file of any size is never held; the core
+     * reads given bytes whole.
+     */
+    private synchronized JazminWriter xml(String table, String how, byte[] xml, Path from) throws IOException {
+        MemorySegment writer = open();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment fromPath = Native.text(arena, from == null ? null : from.toString());
+            MemorySegment data;
+            long length;
+            if (from != null) {
+                data = MemorySegment.NULL;
+                length = 0;
+            } else {
+                Objects.requireNonNull(xml, "xml");
+                // A non-null place even for no bytes, so the length read is 0, not a NULL that jazmin_writer_xml refuses.
+                data = arena.allocate(Math.max(1, xml.length));
+                if (xml.length > 0) {
+                    MemorySegment.copy(xml, 0, data, ValueLayout.JAVA_BYTE, 0, xml.length);
+                }
+                length = xml.length;
+            }
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.Xml.WRITER.invokeExact(writer, Native.text(arena, table), Native.text(arena, how), fromPath, data, length, error);
             } catch (Throwable failed) {
                 throw Native.unexpected(failed);
             }
