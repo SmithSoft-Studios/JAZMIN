@@ -158,4 +158,23 @@ public sealed class AspNetCoreTests : IAsyncLifetime
             + "object-src blob:; frame-src blob:; worker-src blob:; connect-src blob: data: https://api.example.com",
             DocumentPolicy.For(new JazminPackage { AllowedOrigins = ["https://api.example.com"], AllowWasm = true }));
     }
+
+    [Fact]
+    public void DocumentPolicy_KeepsOnlyCleanHttpsOrigins()
+    {
+        // Defence in depth: even if a package reached here with origins a conformant writer refuses, the policy keeps
+        // only clean https origins, so nothing widens it and no ';' injects a directive.
+        var policy = DocumentPolicy.For(
+            new JazminPackage
+            {
+                AllowedOrigins = ["https://api.example.com", "http://plain.example", "*", "evil", "https://a.example; script-src https://attacker.example *", "https://b.example"],
+            },
+            "'self'");
+        var scriptSrc = policy.Split("; ").Where(d => d.StartsWith("script-src")).ToList();
+        Assert.Single(scriptSrc);
+        Assert.Equal("script-src 'unsafe-inline' blob: 'self' https://api.example.com https://b.example", scriptSrc[0]);
+        Assert.DoesNotContain("http://plain.example", policy);
+        Assert.DoesNotContain("attacker", policy);
+        Assert.DoesNotContain(" *", policy);
+    }
 }

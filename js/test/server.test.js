@@ -127,7 +127,7 @@ test("the document policy is the viewer's", () => {
   const source = fs.readFileSync(path.resolve(here, '../viewer/viewer.js'), 'utf8').replace(/\r\n/g, '\n'); // Windows checkouts: CRLF
   const start = source.indexOf('function policy(settings) {');
   const end = source.indexOf('\n  }\n', start);
-  const viewerPolicy = vm.runInNewContext(`(${source.slice(start, end + 4)})`);
+  const viewerPolicy = vm.runInNewContext(`(${source.slice(start, end + 4)})`, { URL }); // the viewer runs in a browser, where URL is a global
   for (const settings of [{}, { allowedOrigins: ['https://fonts.googleapis.com', 'https://fonts.gstatic.com'] }, { allowedOrigins: ['https://api.example.com'], allowWasm: true }]) {
     assert.equal(documentPolicy(settings), viewerPolicy(settings), JSON.stringify(settings));
   }

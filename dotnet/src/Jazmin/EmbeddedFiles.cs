@@ -307,7 +307,7 @@ internal static class EmbeddedFiles
             var origins = new JsonArray();
             foreach (var o in package.AllowedOrigins)
             {
-                if (!Uri.TryCreate(o, UriKind.Absolute, out var uri) || uri.Scheme != "https" || $"{uri.Scheme}://{uri.Authority}" != o)
+                if (!IsHttpsOrigin(o))
                     throw new JazminValidationException($"package.allowedOrigins: '{o}' must be an https origin such as https://api.example.com");
                 origins.Add(o);
             }
@@ -489,14 +489,25 @@ internal static class EmbeddedFiles
         ?? throw new JazminValidationException($"{where} must be an https address without a user name, password or #fragment, such as https://keys.example.com/unlock");
 
     /// <summary>
+    /// Whether <paramref name="o"/> is a clean https origin, the only thing package.allowedOrigins may hold (spec 6.8):
+    /// an absolute https URL that is exactly its own origin (no path, query, fragment or userinfo). A document's
+    /// Content-Security-Policy is built from these, so anything else (http, a bare word, '*', or a string with a ';'
+    /// that would inject a directive) must never reach the policy.
+    /// </summary>
+    public static bool IsHttpsOrigin(string? o) =>
+        o is not null && Uri.TryCreate(o, UriKind.Absolute, out var uri) && uri.Scheme == "https" && $"{uri.Scheme}://{uri.Authority}" == o;
+
+    /// <summary>
     /// The package settings as a file has them, read leniently: a setting of the wrong type (a damaged file's) is left
-    /// out, as the JavaScript reader, which gives them as they are, leaves it to whoever uses them.
+    /// out, as the JavaScript reader, which gives them as they are, leaves it to whoever uses them. A file written by
+    /// another tool may hold allowedOrigins entries a conformant writer refuses; only clean https origins are kept, so
+    /// no consumer (a server policy, rendering) can be widened by a crafted file.
     /// </summary>
     public static JazminPackage? PackageFrom(JsonNode? json) => json is not JsonObject o ? null : new JazminPackage
     {
         Entry = TextOf(o["entry"]),
         Title = TextOf(o["title"]),
-        AllowedOrigins = o["allowedOrigins"] is JsonArray a ? a.Select(TextOf).OfType<string>().ToList() : null,
+        AllowedOrigins = o["allowedOrigins"] is JsonArray a ? a.Select(TextOf).OfType<string>().Where(IsHttpsOrigin).ToList() : null,
         AllowWasm = o["allowWasm"] is JsonValue wasm && wasm.TryGetValue<bool>(out var allow) ? allow : null,
         Pdf = o["pdf"] is JsonObject pdf ? PdfFrom(pdf, strict: false) : null,
         Edit = Changes.EditFrom(o["edit"] ?? o["editByKey"]), // a file with limits per key stores it as editByKey (spec 7.9.1)

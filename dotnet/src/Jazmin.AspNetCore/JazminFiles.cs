@@ -99,7 +99,12 @@ internal static class DocumentPolicy
     /// </summary>
     public static string For(JazminPackage? package, string? self = null)
     {
-        var origins = string.Join(' ', (self is null ? [] : new[] { self }).Concat(package?.AllowedOrigins ?? []));
+        // Keep only clean https origins (spec 6.8). The reader already drops anything else; the policy is built here
+        // too, so a stray entry (http, a bare word, '*', or a ';' that would inject a directive) never reaches it.
+        static bool IsHttpsOrigin(string o) =>
+            Uri.TryCreate(o, UriKind.Absolute, out var uri) && uri.Scheme == "https" && $"{uri.Scheme}://{uri.Authority}" == o;
+        var clean = (package?.AllowedOrigins ?? []).Where(IsHttpsOrigin);
+        var origins = string.Join(' ', (self is null ? [] : new[] { self }).Concat(clean));
         var extra = origins.Length > 0 ? $" {origins}" : "";
         var wasm = package?.AllowWasm == true ? " 'wasm-unsafe-eval'" : "";
         return string.Join("; ",

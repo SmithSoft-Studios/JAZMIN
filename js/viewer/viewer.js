@@ -1106,7 +1106,18 @@
    * scripts, styles, images, fonts, audio and video, and requests.
    */
   function policy(settings) {
-    const origins = (settings.allowedOrigins || []).join(' ');
+    // Keep only clean https origins (spec 6.8). The reader already drops anything else, but the policy is built
+    // here too, so a stray entry (http, a bare word, '*', or a ';' that would inject a directive) never reaches it.
+    const httpsOrigin = (o) => {
+      if (typeof o !== 'string') return false;
+      try {
+        const u = new URL(o);
+        return u.protocol === 'https:' && u.origin === o;
+      } catch {
+        return false;
+      }
+    };
+    const origins = (settings.allowedOrigins || []).filter(httpsOrigin).join(' ');
     const extra = origins ? ` ${origins}` : '';
     return [
       "default-src 'none'",
