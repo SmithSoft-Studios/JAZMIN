@@ -159,6 +159,28 @@ function normalizeMaskSettings(masks) {
   return out;
 }
 
+/**
+ * Whether `o` is a clean https origin, the only thing package.allowedOrigins may hold (spec 6.8): an https URL that
+ * is exactly its own origin (no path, query, fragment, userinfo, and the scheme and host as a URL normalizes them).
+ * A document's Content-Security-Policy is built from these, so anything else (http, a bare word, '*', or a string
+ * with a ';' that would inject a directive) must never reach the policy.
+ */
+export function isHttpsOrigin(o) {
+  if (typeof o !== 'string') return false;
+  let url;
+  try {
+    url = new URL(o);
+  } catch {
+    return false;
+  }
+  return url.protocol === 'https:' && url.origin === o;
+}
+
+/** The clean https origins of a list, in order, dropping anything else. For reading a file another tool may have written. */
+export function httpsOriginsOnly(list) {
+  return Array.isArray(list) ? list.filter(isHttpsOrigin) : [];
+}
+
 export function normalizePackage(settings, paths) {
   if (settings === undefined || settings === null) return undefined;
   if (typeof settings !== 'object' || Array.isArray(settings)) throw new JazminValidationError('package must be an object');
@@ -171,13 +193,7 @@ export function normalizePackage(settings, paths) {
   if (settings.allowedOrigins !== undefined) {
     if (!Array.isArray(settings.allowedOrigins)) throw new JazminValidationError('package.allowedOrigins must be an array');
     out.allowedOrigins = settings.allowedOrigins.map((o) => {
-      let url;
-      try {
-        url = new URL(o);
-      } catch {
-        url = null;
-      }
-      if (!url || url.protocol !== 'https:' || url.origin !== o) throw new JazminValidationError(`package.allowedOrigins: '${o}' must be an https origin such as https://api.example.com`);
+      if (!isHttpsOrigin(o)) throw new JazminValidationError(`package.allowedOrigins: '${o}' must be an https origin such as https://api.example.com`);
       return o;
     });
   }

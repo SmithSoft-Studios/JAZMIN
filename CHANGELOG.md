@@ -6,6 +6,16 @@ numbers: their releases are under "Python package" and "Java library" headings.
 
 ## Unreleased
 
+- **Security (both libraries): a document's allowed origins are checked when a file is read, not only when it is
+  written.** A file's `package.allowedOrigins` are the only network access a viewer or server gives the document's
+  page, through its Content-Security-Policy. The writer already refuses an entry that is not a clean https origin, but
+  a file written by another tool could hold one, and the reader and the server helpers used it as stored. A page
+  served or rendered from such a file could then load from an origin the file chose, or have an extra policy directive
+  injected. Now the reader (`reader.package.allowedOrigins`), `documentPolicy`, the server helpers, the viewer and
+  the ASP.NET Core handler keep only entries that are exactly an https origin, and drop the rest. This affects only a
+  server or viewer that handles files it did not write; files from the writer are unchanged. No change to the file
+  format. The spec (6.8) now says readers and policies must ignore any entry that is not an https origin.
+
 ## 1.8.11 - 2026-12-25 (file format 1.0)
 A security fix in both libraries for a file that a new version takes the place of: it keeps its owner, its group and
 its access list. Fixes for CSV, XML and JSON in and out, where text that was read as something else is now refused;

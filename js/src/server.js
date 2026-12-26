@@ -3,7 +3,7 @@
 // the viewer gives it, so one template serves both. No dependencies.
 import { Readable } from 'node:stream';
 import { JazminValidationError } from './errors.js';
-import { FILE_BLOCK_SIZE, normalizePdf } from './files.js';
+import { FILE_BLOCK_SIZE, httpsOriginsOnly, normalizePdf } from './files.js';
 import { JazminReader } from './reader.js';
 
 /** The origin a document has when rendered here: requests to it are answered from the file (.invalid never resolves). */
@@ -21,7 +21,7 @@ const ACTIVE = /^(text\/html|application\/xhtml\+xml|image\/svg\+xml|text\/xml|a
  * `self` names where the package's own files are served from (an origin, or "'self'").
  */
 export function documentPolicy(settings = {}, { self = null } = {}) {
-  const origins = [...(self ? [self] : []), ...(settings.allowedOrigins || [])].join(' ');
+  const origins = [...(self ? [self] : []), ...httpsOriginsOnly(settings.allowedOrigins)].join(' ');
   const extra = origins ? ` ${origins}` : '';
   return [
     "default-src 'none'",

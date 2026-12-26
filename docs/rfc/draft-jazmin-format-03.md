@@ -684,6 +684,12 @@ text) and `segment` when an append wrote the directories.
   and `files`, the document's own files (below). Viewers MUST
   treat stored files as untrusted content and SHOULD derive the page's
   security policy from these settings only.
+- Each entry of `allowedOrigins` MUST be exactly an https origin: an https
+  URL equal to its own origin, with no path, query, fragment or userinfo. A
+  writer MUST refuse anything else. Because the page's security policy is
+  built from these entries, a reader, and anything that builds that policy,
+  MUST ignore any entry that is not such an origin, so that a file written
+  by another tool cannot widen the policy or inject a directive into it.
 - **Settings that cannot be read:** `package`, when it is not empty, MUST
   be a JSON object. A file whose `package` is not JSON, repeats a name
   (2), or is any other JSON value (an array, a number, text, `null`) is

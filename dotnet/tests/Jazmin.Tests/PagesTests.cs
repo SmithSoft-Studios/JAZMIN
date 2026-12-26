@@ -228,4 +228,23 @@ public sealed class PagesTests
         Assert.Equal(new JazminPage { Title = "Mine" }, EmbeddedFiles.PageFrom(JsonNode.Parse("""{ "title": "Mine", "path": "x.html", "order": "first", "online": "sometimes" }"""), directory: true));
         Assert.Equal(new JazminPage { Title = "Mine", Order = 3 }, EmbeddedFiles.PageFrom(JsonNode.Parse("""{ "title": "Mine", "order": 3 }"""), directory: true));
     }
+
+    [Fact]
+    public void Readers_keep_only_clean_https_allowed_origins()
+    {
+        // A file written by another tool may hold allowedOrigins entries a conformant writer refuses. They feed a
+        // document's Content-Security-Policy, so the reader keeps only clean https origins.
+        var package = EmbeddedFiles.PackageFrom(JsonNode.Parse("""
+            { "allowedOrigins": ["https://ok.example", "http://plain.example", "*", "evil",
+                                 "https://x.example; script-src https://attacker.example", "https://two.example"] }
+            """))!;
+        Assert.Equal(["https://ok.example", "https://two.example"], package.AllowedOrigins);
+
+        Assert.False(EmbeddedFiles.IsHttpsOrigin("http://plain.example"));
+        Assert.False(EmbeddedFiles.IsHttpsOrigin("*"));
+        Assert.False(EmbeddedFiles.IsHttpsOrigin("https://a.example; script-src *"));
+        Assert.False(EmbeddedFiles.IsHttpsOrigin("https://a.example/"));
+        Assert.True(EmbeddedFiles.IsHttpsOrigin("https://a.example"));
+        Assert.True(EmbeddedFiles.IsHttpsOrigin("https://a.example:8443"));
+    }
 }

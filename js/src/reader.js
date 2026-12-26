@@ -20,7 +20,7 @@ import {
 } from './constants.js';
 import { JazminFileLockedError, JazminFormatError, JazminKeyError, JazminValidationError } from './errors.js';
 import { enforceExpiry, toMs } from './expiry.js';
-import { EVERYONE, effectiveEdit, keyServiceAddress, mergeActions, normalizeEdit, normalizeEditLimit, readActions, readPage } from './files.js';
+import { EVERYONE, effectiveEdit, httpsOriginsOnly, keyServiceAddress, mergeActions, normalizeEdit, normalizeEditLimit, readActions, readPage } from './files.js';
 import { answeredExactly, evaluate, filterReads, indexPlan, mayMatch, mustMatch, normalizeFilter } from './filter.js';
 import { CompositeIndex, LazyTrigramIndex, PagedSortedIndex, TrigramIndex, decodePostingsSection } from './indexes.js';
 import { HkdfKeys, JazminAccessKey, JazminKey, KeySchedule, deriveFromPassword, hkdf, parseAnyKey, parseUnlockToken, slotId } from './keys.js';
@@ -1859,8 +1859,13 @@ export class JazminReader {
    */
   get package() {
     const settings = this.#rawPackage();
-    if (!settings || settings.editByKey === undefined) return settings;
-    const { editByKey, ...rest } = settings;
+    if (!settings) return settings;
+    // A file written by another tool may hold allowedOrigins entries a conformant writer refuses (spec 6.8). They
+    // feed a document's Content-Security-Policy, so keep only clean https origins; anything else is dropped here so
+    // no consumer (the viewer, documentPolicy, rendering) can be widened by a crafted file.
+    const cleaned = settings.allowedOrigins === undefined ? settings : { ...settings, allowedOrigins: httpsOriginsOnly(settings.allowedOrigins) };
+    if (cleaned.editByKey === undefined) return cleaned;
+    const { editByKey, ...rest } = cleaned;
     return rest.edit === undefined ? { ...rest, edit: editByKey } : rest;
   }
 
