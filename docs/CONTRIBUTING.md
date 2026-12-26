@@ -63,6 +63,16 @@ python -m unittest discover -s tests -v   # its tests and the conformance suite,
 dotnet run -c Release -f net10.0 --project bench/Jazmin.Benchmarks
 ```
 
+On a machine without a Rust toolchain, build and test the core in Docker instead. The image in `rust/Dockerfile`
+holds the pinned toolchain plus CMake and Clang (all that `aws-lc-rs` needs; its `prebuilt-nasm` pin means no NASM):
+
+```bash
+docker build -t jazmin-rust rust/
+# source mounted read-only, the build dir kept inside the container so a bind mount does not slow it down:
+docker run --rm -v "$PWD":/work:ro -e CARGO_TARGET_DIR=/tmp/target jazmin-rust \
+  bash -lc 'cd /work/rust && cargo test --locked'
+```
+
 When you change the format, run `JAZMIN_WRITE_FIXTURES=1 dotnet test` before
 `npm test`, so that the JavaScript side reads fresh .NET files. CI always does
 this.
