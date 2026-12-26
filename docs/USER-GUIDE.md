@@ -7514,6 +7514,12 @@ try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions(
   a whole JSON document in one call, since the core reads JSON whole (unlike CSV, there is no end mark). A member is a
   column by its name; a member that is no column is left out, a column an object leaves out is null.
   `writer.upsertJson(table, json)` upserts by the key columns. JSON whose bytes are not UTF-8 is refused.
+- `Jazmin.xmlColumns(bytes or path, new XmlOptions().inferTypes(false))` works the columns out from the canonical
+  tabular XML shape (`<jazmin><row><id>1</id>…</row></jazmin>`, spec 10.3), and `writer.xml(bytes, stream or path)`
+  gives the rows; `writer.upsertXml(table, xml)` upserts by the key columns. `xmlColumns(path)` and `xml(path)` stream
+  the file a block at a time, as CSV does, so a file of any size is read with bounded memory. An element names a
+  column; an element that is no column is left out, a column a row leaves out is null. A DOCTYPE, non-well-formed XML,
+  and bytes that are not UTF-8 are refused.
 - `writer.upsert(InputStream)` is there too now: rows to upsert in the first table, from an Arrow stream.
 
 **New keys for a file** (since 0.2.0; section 14 says when, and what it does):

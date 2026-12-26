@@ -7,6 +7,15 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Java: import XML — `Jazmin.xmlColumns` and `JazminWriter.xml` / `upsertXml` (spec 10.3, issue #573).**
+  `Jazmin.xmlColumns(bytes|Path, XmlOptions)` works a table's columns out from the canonical tabular XML shape
+  (`<jazmin><row><id>1</id>…</row></jazmin>`), with `XmlOptions.inferTypes(false)` to keep every column text;
+  `JazminWriter.xml(...)` gives a table's rows, and `upsertXml` upserts by the key columns in an append or update.
+  `xmlColumns(Path)` and `xml(Path)` **stream the file a block at a time**, as CSV does, so a file of any size is read
+  with bounded memory (the whole-bytes and `InputStream` forms hold the document). Binds the C interface's
+  `jazmin_xml_columns` / `jazmin_writer_xml` (the core's streaming `xml_columns` / `XmlRows`), held to the shared
+  `xml.json` vectors by `XmlTest` as bytes, read whole from a stream, and streamed from a file (the JavaScript, .NET,
+  Rust-core, Python and C libraries run the same vectors).
 - **C interface: import XML — `jazmin_xml_columns` and `jazmin_writer_xml` (spec 10.3, issue #573).**
   `jazmin_xml_columns` works a table's columns out from XML bytes or a file (as the JSON that `jazmin_create` takes),
   with `{"inferTypes": false}` to keep every column text; `jazmin_writer_xml` gives a table's rows from the canonical
