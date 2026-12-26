@@ -687,93 +687,213 @@ fn starts_with(bytes: &[u8], at: usize, prefix: &[u8]) -> i8 {
     1
 }
 
-/// Parses the canonical XML shape into the column names (first-seen order) and the rows (each a positional record
-/// over those columns, `None` for a column the row has not).
-struct Parser<'a> {
-    bytes: &'a [u8],
-    names: Vec<String>,
-    index: HashMap<String, usize>,
-    rows: Vec<Vec<Option<String>>>,
+/// A block of the input, read and fed to the parser at a time: the buffer holds at most a block and the row being
+/// built, so peak memory does not grow with the file.
+const BLOCK: usize = 64 * 1024;
+
+/// What a step of the parser gives: a row (its `</row>` has closed), that more input is needed, or that the input
+/// has ended and the whole document is read.
+enum Step {
+    Row(Vec<Option<String>>),
+    NeedMore,
+    Done,
+}
+
+/// What reading one token gives: where the next token starts, or that the token is not whole in the buffer. The
+/// latter comes only while more input may still be fed; once the input has ended, an incomplete token is an error.
+enum Tokened {
+    Next(usize),
+    NeedMore,
+}
+
+/// Reads up to `block.len()` bytes, retrying a read a signal cut short; gives how many were read (0 at the end).
+fn read_block<R: Read>(input: &mut R, block: &mut [u8]) -> Result<usize> {
+    loop {
+        match input.read(block) {
+            Ok(read) => return Ok(read),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(Error::Io(error)),
+        }
+    }
+}
+
+/// Whether the input from where it was refused to its end is not UTF-8: `remaining` (the bytes read but not yet
+/// consumed) and then what is still to be read. The bytes consumed before this were read through [`XmlParser::slice`]
+/// (or are ASCII white space), so they are UTF-8; this tells whether the input as a whole is UTF-8, which a file read
+/// at once checks up front and which is refused ahead of any other error (spec 10.3). Checked a block at a time, so
+/// no more than a block is held even here.
+fn rest_is_not_utf8<R: Read>(input: &mut R, remaining: &[u8]) -> bool {
+    let mut tail = remaining.to_vec();
+    let mut block = [0u8; BLOCK];
+    loop {
+        match std::str::from_utf8(&tail) {
+            Ok(_) => tail.clear(),
+            Err(error) if error.error_len().is_some() => return true,
+            // The tail ends inside a character that the next block may complete: keep only that unfinished part.
+            Err(error) => {
+                let valid = error.valid_up_to();
+                tail.drain(..valid);
+            }
+        }
+        match input.read(&mut block) {
+            Ok(0) => break,
+            Ok(read) => tail.extend_from_slice(&block[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    // A character left unfinished at the very end is not UTF-8.
+    !tail.is_empty()
+}
+
+/// Parses the canonical XML shape one piece of input at a time, so a file of any size is never held. Bytes are fed
+/// with [`XmlParser::feed`] (and [`XmlParser::finish`] after the last), and [`XmlParser::step`] gives each row as its
+/// `</row>` closes. It keeps the column names (first-seen order) and the row being built (a positional record over
+/// those columns, `None` for a column the row has not).
+struct XmlParser {
+    /// The bytes fed and not read yet; `at` is how far into them the reader has gone.
+    buf: Vec<u8>,
+    at: usize,
     depth: usize,
     open: [Option<String>; 4],
     first: bool,
     rooted: bool,
+    names: Vec<String>,
+    index: HashMap<String, usize>,
     record: Vec<Option<String>>,
     field_name: String,
     field_text: String,
+    /// The byte order mark at the very start was looked for (and passed over) once there were bytes enough to tell.
+    bom_checked: bool,
+    /// No more bytes will be fed.
+    ended: bool,
+    /// The input's end was reached and its well-formedness checked: [`XmlParser::step`] gives `Done` from now on.
+    finished: bool,
+    /// How many rows have been given.
+    n: u64,
+    /// A row whose `</row>` has closed, waiting to be given by [`XmlParser::step`].
+    pending: Option<Vec<Option<String>>>,
 }
 
-/// The column names (first-seen order) and the rows (each a positional record over those columns) of parsed XML.
-type Parsed = (Vec<String>, Vec<Vec<Option<String>>>);
-
-fn parse(bytes: &[u8]) -> Result<Parsed> {
-    // A file is UTF-8 text (spec 10.3): one with bytes that are not is refused, wherever they stand, and is not read
-    // with U+FFFD in their place.
-    if std::str::from_utf8(bytes).is_err() {
-        return Err(invalid("XML is not UTF-8 text"));
-    }
-    let mut parser = Parser {
-        bytes,
-        names: Vec::new(),
-        index: HashMap::new(),
-        rows: Vec::new(),
-        depth: 0,
-        open: [const { None }; 4],
-        first: true,
-        rooted: false,
-        record: Vec::new(),
-        field_name: String::new(),
-        field_text: String::new(),
-    };
-    parser.run()?;
-    Ok((parser.names, parser.rows))
-}
-
-impl Parser<'_> {
-    fn run(&mut self) -> Result<()> {
-        let mut at = 0;
-        if self.bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
-            at = 3;
+impl XmlParser {
+    fn new() -> XmlParser {
+        XmlParser {
+            buf: Vec::new(),
+            at: 0,
+            depth: 0,
+            open: [const { None }; 4],
+            first: true,
+            rooted: false,
+            names: Vec::new(),
+            index: HashMap::new(),
+            record: Vec::new(),
+            field_name: String::new(),
+            field_text: String::new(),
+            bom_checked: false,
+            ended: false,
+            finished: false,
+            n: 0,
+            pending: None,
         }
-        while at < self.bytes.len() {
-            at = self.token(at)?;
-            self.first = false;
-        }
-        if self.depth != 0 {
-            return Err(not_well_formed("unclosed elements"));
-        }
-        if !self.rooted {
-            return Err(not_well_formed("no root element"));
-        }
-        Ok(())
     }
 
-    /// The text at `at` up to the next `<`, decoded. `at` and the end are at a `<` or the input's bounds, so each is
-    /// at a character boundary.
-    fn slice(&self, from: usize, to: usize) -> &str {
-        std::str::from_utf8(&self.bytes[from..to]).unwrap()
+    /// Adds bytes to be read.
+    fn feed(&mut self, more: &[u8]) {
+        self.buf.extend_from_slice(more);
     }
 
-    /// Reads the token at `at`; gives where the next one starts.
-    fn token(&mut self, at: usize) -> Result<usize> {
-        let bytes = self.bytes;
-        if bytes[at] != b'<' {
-            let end = find_from(bytes, b"<", at).unwrap_or(bytes.len());
+    /// Says no more bytes will be fed: what is left is read as the end of the input.
+    fn finish(&mut self) {
+        self.ended = true;
+    }
+
+    /// Drops the bytes already read, so only what is unread (at most a block and the row being built) is held.
+    fn compact(&mut self) {
+        if self.at > 0 {
+            self.buf.drain(..self.at);
+            self.at = 0;
+        }
+    }
+
+    /// The bytes `from..to` as text. The whole-input UTF-8 check of a file read at once, made here byte region by
+    /// byte region as they are consumed (every region the tokenizer takes passes through this): a file that is not
+    /// UTF-8 is still refused, with the same message, wherever the byte that is not stands.
+    fn slice(&self, from: usize, to: usize) -> Result<&str> {
+        std::str::from_utf8(&self.buf[from..to]).map_err(|_| invalid("XML is not UTF-8 text"))
+    }
+
+    /// Reads from the buffer until a `</row>` closes (its row is given), the buffer is used up (more is needed, or,
+    /// once the input has ended, the document is finished and its well-formedness checked), or the text is refused.
+    fn step(&mut self) -> Result<Step> {
+        // A byte order mark at the very start is passed over, once there are bytes enough to tell it from text.
+        if !self.bom_checked {
+            if self.buf.len() < 3 && !self.ended {
+                return Ok(Step::NeedMore);
+            }
+            if self.buf.starts_with(&[0xef, 0xbb, 0xbf]) {
+                self.at = 3;
+            }
+            self.bom_checked = true;
+        }
+        loop {
+            if self.at >= self.buf.len() {
+                if !self.ended {
+                    self.compact();
+                    return Ok(Step::NeedMore);
+                }
+                if self.finished {
+                    return Ok(Step::Done);
+                }
+                self.finished = true;
+                if self.depth != 0 {
+                    return Err(not_well_formed("unclosed elements"));
+                }
+                if !self.rooted {
+                    return Err(not_well_formed("no root element"));
+                }
+                return Ok(Step::Done);
+            }
+            match self.token(self.at)? {
+                Tokened::NeedMore => {
+                    self.compact();
+                    return Ok(Step::NeedMore);
+                }
+                Tokened::Next(next) => {
+                    self.at = next;
+                    self.first = false;
+                    if let Some(record) = self.pending.take() {
+                        return Ok(Step::Row(record));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reads the token at `at`; gives where the next one starts, or that it is not whole in the buffer yet.
+    fn token(&mut self, at: usize) -> Result<Tokened> {
+        let len = self.buf.len();
+        if self.buf[at] != b'<' {
+            let end = match find_from(&self.buf, b"<", at) {
+                Some(end) => end,
+                None if !self.ended => return Ok(Tokened::NeedMore),
+                None => len,
+            };
             // White space between elements (indentation) needs no text.
             let mut k = at;
             if self.depth != 3 {
-                while k < end && is_space(bytes[k]) {
+                while k < end && is_space(self.buf[k]) {
                     k += 1;
                 }
             }
             if k < end {
-                let text = character_data(self.slice(at, end))?;
+                let text = character_data(self.slice(at, end)?)?;
                 self.text(&text)?;
             }
-            return Ok(end);
+            return Ok(Tokened::Next(end));
         }
         for (open, close) in MARKUP {
-            match starts_with(bytes, at, open) {
+            match starts_with(&self.buf, at, open) {
+                -1 if !self.ended => return Ok(Tokened::NeedMore),
                 -1 => return Err(malformed()),
                 0 => continue,
                 _ => {}
@@ -782,39 +902,45 @@ impl Parser<'_> {
             if open == b"<!DOCTYPE" {
                 return Err(invalid("XML with a document type declaration (DOCTYPE) is not read"));
             }
-            let end = find_from(bytes, close, at + open.len()).ok_or_else(malformed)?;
-            let inside = self.slice(at + open.len(), end);
+            let end = match find_from(&self.buf, close, at + open.len()) {
+                Some(end) => end,
+                None if !self.ended => return Ok(Tokened::NeedMore),
+                None => return Err(malformed()),
+            };
             if open == b"<![CDATA[" {
-                let text = cdata_text(inside)?;
+                let text = cdata_text(self.slice(at + open.len(), end)?)?;
                 self.text(&text)?;
-            } else if has_not_xml(inside) {
-                return Err(not_xml_character());
-            } else if open == b"<!--" {
-                if inside.contains("--") || inside.ends_with('-') {
-                    return Err(not_well_formed("-- in a comment"));
-                }
-            } else if open == b"<?" {
-                match instruction_target(inside) {
-                    None => {
-                        return Err(match wider_instruction_target(inside) {
-                            Some(wider) => name_not_read(&wider),
-                            None => not_well_formed("a processing instruction with no name"),
-                        });
+            } else {
+                let inside = self.slice(at + open.len(), end)?;
+                if has_not_xml(inside) {
+                    return Err(not_xml_character());
+                } else if open == b"<!--" {
+                    if inside.contains("--") || inside.ends_with('-') {
+                        return Err(not_well_formed("-- in a comment"));
                     }
-                    Some(target) => {
-                        if target.eq_ignore_ascii_case("xml") && !(self.first && is_declaration(inside)) {
-                            return Err(not_well_formed("an XML declaration that is not the first thing, or not of XML 1.0"));
+                } else if open == b"<?" {
+                    match instruction_target(inside) {
+                        None => {
+                            return Err(match wider_instruction_target(inside) {
+                                Some(wider) => name_not_read(&wider),
+                                None => not_well_formed("a processing instruction with no name"),
+                            });
+                        }
+                        Some(target) => {
+                            if target.eq_ignore_ascii_case("xml") && !(self.first && is_declaration(inside)) {
+                                return Err(not_well_formed("an XML declaration that is not the first thing, or not of XML 1.0"));
+                            }
                         }
                     }
                 }
             }
-            return Ok(end + close.len());
+            return Ok(Tokened::Next(end + close.len()));
         }
         // An element tag: up to the first '>' outside quoted attribute values.
         let mut quote = 0u8;
         let mut end = at + 1;
-        while end < bytes.len() {
-            let b = bytes[end];
+        while end < len {
+            let b = self.buf[end];
             if quote != 0 {
                 if b == quote {
                     quote = 0;
@@ -826,12 +952,16 @@ impl Parser<'_> {
             }
             end += 1;
         }
-        if end == bytes.len() {
+        if end == len {
+            if !self.ended {
+                return Ok(Tokened::NeedMore);
+            }
             return Err(malformed());
         }
-        let text = self.slice(at, end + 1);
+        // Owned, so the tag can be read while the row it changes is borrowed.
+        let text = self.slice(at, end + 1)?.to_string();
         let Some(tag) = parse_tag(text.as_bytes()) else {
-            return Err(refused_tag(text));
+            return Err(refused_tag(&text));
         };
         if tag.closing && (!tag.attrs.is_empty() || tag.self_closing) {
             return Err(malformed());
@@ -841,7 +971,7 @@ impl Parser<'_> {
         } else {
             self.start(tag.name, &tag.attrs, tag.self_closing)?;
         }
-        Ok(end + 1)
+        Ok(Tokened::Next(end + 1))
     }
 
     fn text(&mut self, text: &str) -> Result<()> {
@@ -915,13 +1045,14 @@ impl Parser<'_> {
             if self.record[at].is_some() {
                 return Err(invalid(format!(
                     "XML row {} has more than one element for column '{}'",
-                    self.rows.len() + 1,
+                    self.n + 1,
                     self.field_name
                 )));
             }
             self.record[at] = Some(std::mem::take(&mut self.field_text));
         } else if self.depth == 2 {
-            self.rows.push(std::mem::take(&mut self.record));
+            self.pending = Some(std::mem::take(&mut self.record));
+            self.n += 1;
         }
         self.depth -= 1;
         Ok(())
@@ -937,31 +1068,66 @@ fn widen(record: &[Option<String>], width: usize) -> impl Iterator<Item = Option
 /// that is there is one (whole numbers among other numbers make a float), and else text. Without `infer_types` every
 /// column is text. A column is nullable when a row omits it or it is first seen after the first row.
 pub fn xml_columns<R: Read>(mut input: R, infer_types: bool) -> Result<Vec<Column>> {
-    let mut bytes = Vec::new();
-    input.read_to_end(&mut bytes)?;
-    let (names, rows) = parse(&bytes)?;
-    let width = names.len();
-    let mut types: Vec<Option<Type>> = vec![None; width];
-    let mut nullable = vec![false; width];
-    for record in &rows {
-        for (at, value) in widen(record, width).enumerate() {
-            let Some(text) = value else {
-                nullable[at] = true;
-                continue;
-            };
-            if types[at] == Some(Type::String) {
-                continue; // a column of text stays one
+    let mut parser = XmlParser::new();
+    let mut block = vec![0u8; BLOCK];
+    // Grown as the column names are (first-seen order). A row is worked out positional over the names seen when its
+    // `</row>` closes, so this gives the same types and the same nullable columns as a parse of the whole file: a
+    // column first seen after the first row, or that a row omits, is nullable.
+    let mut types: Vec<Option<Type>> = Vec::new();
+    let mut nullable: Vec<bool> = Vec::new();
+    let mut rows_done: u64 = 0;
+    loop {
+        match parser.step() {
+            Ok(Step::Row(record)) => {
+                let width = parser.names.len();
+                while types.len() < width {
+                    types.push(None);
+                    // A column first seen now was omitted by the rows before it, so it is nullable but for row one.
+                    nullable.push(rows_done > 0);
+                }
+                for (at, value) in widen(&record, width).enumerate() {
+                    let Some(text) = value else {
+                        nullable[at] = true;
+                        continue;
+                    };
+                    if types[at] == Some(Type::String) {
+                        continue; // a column of text stays one
+                    }
+                    let found = if infer_types { text_type(text.as_bytes()) } else { Type::String };
+                    types[at] = Some(match (types[at], found) {
+                        (None, found) => found,
+                        (Some(before), found) if before == found => found,
+                        (Some(Type::Int), Type::Float) | (Some(Type::Float), Type::Int) => Type::Float,
+                        _ => Type::String,
+                    });
+                }
+                rows_done += 1;
             }
-            let found = if infer_types { text_type(text.as_bytes()) } else { Type::String };
-            types[at] = Some(match (types[at], found) {
-                (None, found) => found,
-                (Some(before), found) if before == found => found,
-                (Some(Type::Int), Type::Float) | (Some(Type::Float), Type::Int) => Type::Float,
-                _ => Type::String,
-            });
+            Ok(Step::NeedMore) => {
+                let read = read_block(&mut input, &mut block)?;
+                if read == 0 {
+                    parser.finish();
+                } else {
+                    parser.feed(&block[..read]);
+                }
+            }
+            Ok(Step::Done) => break,
+            Err(error) => {
+                return Err(if rest_is_not_utf8(&mut input, &parser.buf[parser.at..]) {
+                    invalid("XML is not UTF-8 text")
+                } else {
+                    error
+                })
+            }
         }
     }
-    Ok(names
+    let width = parser.names.len();
+    while types.len() < width {
+        types.push(None);
+        nullable.push(false);
+    }
+    Ok(parser
+        .names
         .into_iter()
         .zip(types)
         .zip(nullable)
@@ -981,41 +1147,32 @@ fn column(name: String, column_type: Type, nullable: bool) -> Column {
     }
 }
 
-/// The rows of XML text, each as the values of `columns` in their order.
-pub struct XmlRows {
+/// The rows of XML text, each as the values of `columns` in their order, read a block at a time.
+pub struct XmlRows<R> {
+    parser: XmlParser,
+    input: R,
+    block: Vec<u8>,
     columns: Vec<Column>,
-    rows: std::vec::IntoIter<Vec<Option<String>>>,
-    /// For each column name found in the XML, by its first-seen place: the column it is of.
+    /// For each column name found in the XML, by its first-seen place: the column it is of. Grown as names are.
     order: Vec<usize>,
-    width: usize,
+    by_name: bool,
     n: u64,
 }
 
-impl XmlRows {
+impl<R: Read> XmlRows<R> {
     /// `by_name`: each element names one of `columns` (a column no row has is null in every row). Otherwise the
     /// elements are the columns in their order, as [`xml_columns`] gave them.
-    pub fn new<R: Read>(mut input: R, columns: Vec<Column>, by_name: bool) -> Result<XmlRows> {
-        let mut bytes = Vec::new();
-        input.read_to_end(&mut bytes)?;
-        let (names, rows) = parse(&bytes)?;
-        let width = names.len();
-        let mut order = Vec::with_capacity(width);
-        for name in &names {
-            let to = if by_name {
-                columns.iter().position(|c| &c.name == name)
-            } else {
-                Some(order.len()).filter(|at| *at < columns.len())
-            };
-            match to {
-                Some(to) => order.push(to),
-                None => return Err(invalid(format!("XML element '{name}' is not one of the columns given"))),
-            }
-        }
+    ///
+    /// The mapping is worked out as the column names are first seen rather than up front, so an element that is not
+    /// one of the columns given is refused when it first appears; the answer is the same either way.
+    pub fn new(input: R, columns: Vec<Column>, by_name: bool) -> Result<XmlRows<R>> {
         Ok(XmlRows {
+            parser: XmlParser::new(),
+            input,
+            block: vec![0u8; BLOCK],
             columns,
-            rows: rows.into_iter(),
-            order,
-            width,
+            order: Vec::new(),
+            by_name,
             n: 0,
         })
     }
@@ -1024,19 +1181,70 @@ impl XmlRows {
         &self.columns
     }
 
+    /// Maps each column name that has been seen but not mapped yet to the column it is of, growing `order`.
+    fn map_names(&mut self) -> Result<()> {
+        while self.order.len() < self.parser.names.len() {
+            let at = self.order.len();
+            let to = if self.by_name {
+                self.columns.iter().position(|c| c.name == self.parser.names[at])
+            } else {
+                Some(at).filter(|at| *at < self.columns.len())
+            };
+            match to {
+                Some(to) => self.order.push(to),
+                None => return Err(invalid(format!("XML element '{}' is not one of the columns given", self.parser.names[at]))),
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses as not UTF-8 ahead of `error` when what is left of the input (spec 10.3), the row read last aside, is
+    /// not UTF-8: a file read at once would have been refused so before it was read as rows at all.
+    fn or_not_utf8(&mut self, error: Error) -> Error {
+        if rest_is_not_utf8(&mut self.input, &self.parser.buf[self.parser.at..]) {
+            invalid("XML is not UTF-8 text")
+        } else {
+            error
+        }
+    }
+
     /// The next row; `None` when there are no more.
     pub fn next_row(&mut self) -> Result<Option<Vec<Value>>> {
-        let Some(record) = self.rows.next() else {
-            return Ok(None);
+        let record = loop {
+            match self.parser.step() {
+                Ok(Step::Row(record)) => break record,
+                Ok(Step::Done) => return Ok(None),
+                Ok(Step::NeedMore) => {
+                    let read = read_block(&mut self.input, &mut self.block)?;
+                    if read == 0 {
+                        self.parser.finish();
+                    } else {
+                        self.parser.feed(&self.block[..read]);
+                    }
+                }
+                Err(error) => return Err(self.or_not_utf8(error)),
+            }
         };
+        if let Err(error) = self.map_names() {
+            return Err(self.or_not_utf8(error));
+        }
+        let width = self.parser.names.len();
         let n = self.n;
         self.n += 1;
         let mut row = vec![Value::Null; self.columns.len()];
-        for (at, text) in widen(&record, self.width).enumerate() {
+        for (at, text) in widen(&record, width).enumerate() {
             if let Some(text) = text {
                 let to = self.order[at];
-                let column = &self.columns[to];
-                row[to] = value(column, text, &|| format!("XML row {}, column '{}'", n + 1, column.name), "XML")?;
+                let result = value(
+                    &self.columns[to],
+                    text,
+                    &|| format!("XML row {}, column '{}'", n + 1, self.columns[to].name),
+                    "XML",
+                );
+                match result {
+                    Ok(value) => row[to] = value,
+                    Err(error) => return Err(self.or_not_utf8(error)),
+                }
             }
         }
         Ok(Some(row))
