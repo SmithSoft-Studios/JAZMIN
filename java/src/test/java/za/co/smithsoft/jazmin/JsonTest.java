@@ -169,8 +169,8 @@ class JsonTest {
             assertEquals(List.of(3L, 1L, 1L), List.of(done.rowCount(), done.inserted(), done.updated()));
         }
 
-        // An update: rows upserted into a table of the file, and a new table given its rows from JSON.
-        UpdateOptions update = new UpdateOptions().table("", new TableChange().keyColumns("id"))
+        // An update: rows upserted into a table of the file (unnamed, so named first), and a new table from JSON.
+        UpdateOptions update = new UpdateOptions().renameTable("", "people").table("", new TableChange().keyColumns("id"))
                 .addTable(TableSpec.of("notes", ColumnSpec.of("n", "int"), ColumnSpec.of("note", "string")));
         try (JazminWriter writer = Jazmin.update(path, update)) {
             writer.upsertJson("", utf8("[{\"id\":2,\"score\":9.5,\"active\":false,\"name\":\"Bo\"}]"))
