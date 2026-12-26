@@ -54,6 +54,7 @@ from ._core import (
 )
 from ._compact import compact
 from ._csv import from_csv, import_csv_file
+from ._json import from_json, import_json_file
 
 __all__ = [
     "JazminAccessExpiredError",
@@ -72,6 +73,8 @@ __all__ = [
     "compact",
     "from_csv",
     "import_csv_file",
+    "from_json",
+    "import_json_file",
     "apply_changes",
     "generate_access_key",
     "generate_file_unlock_token",

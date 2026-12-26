@@ -195,6 +195,17 @@ pub fn json_columns(input: &str, detect_dates: bool) -> Result<Vec<Column>> {
     columns_of(&read_json_objects(input)?, detect_dates)
 }
 
+/// The bytes of a JSON file as text: a file is UTF-8 (spec 10.1), and one whose bytes are not is refused. The one
+/// place the bindings (Python, C, Java) share this rule.
+fn as_text(bytes: &[u8]) -> Result<&str> {
+    std::str::from_utf8(bytes).map_err(|_| invalid("JSON is not UTF-8 text"))
+}
+
+/// The columns of a JSON file given as bytes: [`json_columns`] after the file's bytes are held to UTF-8.
+pub fn json_columns_bytes(bytes: &[u8], detect_dates: bool) -> Result<Vec<Column>> {
+    json_columns(as_text(bytes)?, detect_dates)
+}
+
 /// A JSON value as a value of its column (spec 10.1): the forms the column's type is read from, and no others. Text
 /// that is not of the type is refused, and never made into another value.
 fn value(column: &Column, json: &Json, row: usize) -> Result<Value> {
@@ -251,6 +262,11 @@ impl JsonRows {
             columns,
             at: 0,
         })
+    }
+
+    /// The rows of a JSON file given as bytes: [`JsonRows::new`] after the file's bytes are held to UTF-8.
+    pub fn from_bytes(bytes: &[u8], columns: Vec<Column>) -> Result<JsonRows> {
+        JsonRows::new(as_text(bytes)?, columns)
     }
 
     pub fn columns(&self) -> &[Column] {
