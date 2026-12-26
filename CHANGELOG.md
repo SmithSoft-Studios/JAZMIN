@@ -25,6 +25,18 @@ numbers: their releases are under "Python package" and "Java library" headings.
   a missing field as null. Run by `js/test/json-vectors.test.js` and the .NET `JsonVectorTests`. The open differences
   stay out until they are decided (numbers H-84, a value not of its column H-103, which files are read H-109). This is
   the shared baseline the Rust core's JSON import (issue #573) will be held to.
+- **Rust core: XML import (spec 10.3).** The core reads the canonical tabular XML shape
+  (`<jazmin><row><name>Ann</name>…</row>…</jazmin>`) into columns and rows, the counterpart of the CSV import and of
+  the XML export the core already had. New `jazmin::xml_columns` (work out the columns, with or without type
+  inference) and `jazmin::XmlRows` (the rows, as the columns worked out or with columns given, each element naming its
+  column). It is a small parser for tabular XML, not a general XML parser: it enforces XML 1.0 well-formedness so a
+  file that is not XML is refused, never read as other rows than it holds, and it reads values as CSV does (spec
+  10.2). The answers match the JavaScript and .NET libraries, held to them by the 585 shared vectors in
+  `spec/conformance/xml.json` (487 texts and 98 files of bytes): the same columns, rows and CSV, the same refusals
+  word for word where the rule is the spec's, and a refusal (each parser in its own words) where the text is not
+  well-formed. A file whose bytes are not UTF-8 is refused (`XML is not UTF-8 text`). No change to the file format.
+  This is a step of #573 (JSON/XML import in the core → Python, C, Java). The parser reads the whole file into memory
+  (peak proportional to the file); a block-at-a-time reader like the JavaScript library's is a follow-up.
 
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it

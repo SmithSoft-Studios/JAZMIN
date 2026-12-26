@@ -290,7 +290,7 @@ impl<R: Read> CsvReader<R> {
 
 /// The type a field's text is read as when types are worked out: a whole number is an int, another number a float,
 /// `true` and `false` in any case a bool, and all else text.
-fn text_type(bytes: &[u8]) -> Type {
+pub(crate) fn text_type(bytes: &[u8]) -> Type {
     let digits = |from: usize| from + bytes[from..].iter().take_while(|byte| byte.is_ascii_digit()).count();
     let first = usize::from(bytes.first() == Some(&b'-'));
     let whole = digits(first);
@@ -421,8 +421,8 @@ fn datetime_ms(text: &str) -> Option<i64> {
 
 /// A field's text as a value of its column (spec 10.2): the forms of the column's type and no others. Text that is
 /// not of the type is refused, and never made into another value. `place` names the record and the column in an
-/// error.
-fn value(column: &Column, text: &str, place: &dyn Fn() -> String) -> Result<Value> {
+/// error, and `format` what the text is of ('CSV', 'XML'): the same reading, shared with the XML import (spec 10.3).
+pub(crate) fn value(column: &Column, text: &str, place: &dyn Fn() -> String, format: &str) -> Result<Value> {
     let wrong = |wanted: &str| invalid(format!("{}: not {wanted}", place()));
     Ok(match column.column_type {
         Type::String => Value::String(text.to_owned()),
@@ -450,7 +450,7 @@ fn value(column: &Column, text: &str, place: &dyn Fn() -> String) -> Result<Valu
         },
         Type::List | Type::Object => {
             return Err(invalid(format!(
-                "CSV column '{}': a list or an object column is not read from CSV",
+                "{format} column '{}': a list or an object column is not read from {format}",
                 column.name
             )))
         }
@@ -540,7 +540,7 @@ impl<R: Read> CsvRows<R> {
         for (at, to) in self.order.iter().enumerate() {
             if let Some(text) = self.record.field(at)? {
                 let column = &self.columns[*to];
-                row[*to] = value(column, text, &|| format!("CSV line {}, column '{}'", n + 2, column.name))?;
+                row[*to] = value(column, text, &|| format!("CSV line {}, column '{}'", n + 2, column.name), "CSV")?;
             }
         }
         Ok(Some(row))
