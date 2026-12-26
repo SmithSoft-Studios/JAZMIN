@@ -4,6 +4,28 @@ Both libraries share a version number. File format versions are listed separatel
 are specified in [docs/rfc](docs/rfc/draft-jazmin-format-03.md). The Python package and the Java library have their own version
 numbers: their releases are under "Python package" and "Java library" headings.
 
+## Unreleased
+
+### Added
+- **Rust core: a table can be read from JSON (spec 10.1), the first core-backed library to do so (issue #573).**
+  `json_columns` works the columns out from the objects — type inference (int, float, bool, string; nested arrays and
+  objects as `json`), first-seen column order and nullability — exactly as `js/src/schema.js` does; `JsonRows` reads
+  each object's values as the columns say; and `read_json_objects` takes a file as an array of objects, as JSON Lines,
+  or as a single object. It is held to the shared `reads` baseline (`rust/jazmin/tests/json.rs`, the 17 vectors). This
+  is internal plumbing for now: the Python, C and Java bindings that expose it, and the XML half of #573, are still to
+  come, so no published package changes yet. A 11.7 MiB array of 200,000 rows imports in ~0.35 s (release, median of
+  three); peak heap is ~6.4× the file because the objects are parsed whole before they are written. Streaming the
+  objects a block at a time, to bring peak memory below the file size as the JavaScript and .NET importers already do
+  (`docs/TASKS.md` C-1, C-2), is the recorded follow-up (C-3).
+- **Conformance: JSON that is read from a file now has `reads` vectors (spec 10.1).** `spec/conformance/json.json`
+  gains a `reads` list beside `bytes`: 17 JSON texts, each read with the columns worked out or with them given, with
+  the columns, rows and the rows as CSV (`written`) that every library must give. They hold only what the JavaScript
+  and .NET libraries already agree on — type inference (int, float, bool, string, nested values as `json`),
+  nullability, first-seen column order, both file forms (an array and JSON Lines), and columns given with coercion and
+  a missing field as null. Run by `js/test/json-vectors.test.js` and the .NET `JsonVectorTests`. The open differences
+  stay out until they are decided (numbers H-84, a value not of its column H-103, which files are read H-109). This is
+  the shared baseline the Rust core's JSON import (issue #573) will be held to.
+
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it
 is written. No change to the file format.
