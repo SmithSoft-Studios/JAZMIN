@@ -79,7 +79,7 @@ pub use error::{Error, Result};
 pub use export::value_text;
 pub use files::{EmbeddedFile, SavedShape};
 pub use json::Json;
-pub use json_in::{json_columns, read_json_objects, JsonRows};
+pub use json_in::{json_columns, json_columns_bytes, read_json_objects, JsonRows};
 pub use keys::{generate_access_key, generate_key, generate_unlock_token};
 pub use links::{Link, LinkCheck, LinkMethod, LinkSide};
 pub use locks::{generate_file_unlock_token, LockInfo, LockKind, MaskedColumn};
