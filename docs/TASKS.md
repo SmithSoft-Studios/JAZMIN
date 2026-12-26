@@ -12,6 +12,21 @@ drafts. Format numbers 1.1–1.3 below refer to those drafts.
 
 Status: ✅ done · 🔶 partly done · 🔜 next · ⬜ later
 
+## Next up: Scout 0.4.0 and agentic development
+
+Prioritised in [ROADMAP.md](ROADMAP.md). In order:
+
+1. 🔜 **#573** JSON/XML import in the core (Python, C, Java), with the **#574** conformance levels — one effort. No
+   format change. (Track A1 + C1.)
+2. 🔜 **J-8** schema as JSON Schema and as code (C#/TypeScript). No format change; agentic leverage. (Track B2.)
+3. 🔜 **#305 item 3** file versions (`versions()`, open "as of", optional row hash chain) — **design note first**, a
+   format change the owner approves. The "what did the AI change?" feature. (Track B1.)
+4. 🔜 **#568** Java and C key service (`inspect`, tokens, `compact`) — crypto, the owner merges. (Track A2.)
+5. ⬜ **#569** Python/.NET page, report and PDF helpers — settle the issue's open Decisions first. (Track A3.)
+6. ⬜ **Verified origin / root key** — move the design and close **H-33**, **H-34** now; run the ceremony the cycle
+   after 0.4.0 ships, after the external review (**S-4**). (Track D; #191.)
+7. ⬜ **C2** spec-ambiguity closures in themed batches (H-84/85/86, H-96/109, H-13/14/15/19/20, H-73/74/79).
+
 ## Unreleased renderer fixes
 
 - **Stored page PDF layouts:** JS server rendering composes `package.pages[].pdf` or the visible directory page's
