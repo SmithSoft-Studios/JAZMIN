@@ -1,0 +1,125 @@
+# JAZMIN roadmap: parity first, then more languages, then the root key
+
+Written 2026-12-26, against `origin/main` at 1.8.12. This note sets the order of the larger pieces of work. It is a
+planning note, not a design note: any format change named here still needs its own design note and the owner's
+approval first (see [CONTRIBUTING.md](CONTRIBUTING.md)); the per-task detail stays in [TASKS.md](TASKS.md).
+
+Operational matters of keys, hosting, vetting, vendors and costs do not belong in this public repository. The root-key
+ceremony and the certification service are planned in the private `smithsoft-trust` repository; this note refers only
+to what the libraries and the spec must do.
+
+## The decision that shapes the order
+
+Close the gaps in the **existing** languages first, so that everything an application needs is possible in every one
+of them (JavaScript, .NET, the Rust core, Python, C, Java) — **then** add C++, Swift and Go, **then** stand up the
+root key. Adding languages before parity would copy today's gaps into three more bindings; C++, Swift and Go all bind
+the **C** interface, so closing C's gaps is a prerequisite for them, not a parallel nicety.
+
+## What counts as "parity"
+
+- **In the parity bar** (must be possible everywhere): open and read, the query/filter language, write with indexes,
+  import and export, update, append, change files, access control and sharing, the owner-side key service, rotation,
+  compaction, masks, embedded files, publisher verification, saved shapes, whole-file verify, and Arrow interop.
+- **Host-specific, not held to uniform parity:** the **viewer and browser reader** (JavaScript by nature), and the
+  **page / server / PDF-render helpers**, which only make sense where there is an HTTP stack and a renderer — that is
+  issue #569 for Python and .NET, not something the C or Java bindings should carry.
+- **Idiomatic, optional:** a language's native query sugar — JavaScript arrow-function queries (J-10), .NET LINQ
+  (J-2). Each binding has the portable dict/JSON filter already; a native builder is a nicety, not a gap.
+
+## Parity matrix (2026-12-26)
+
+Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript and .NET are the reference.
+
+| Capability | JS | .NET | Core | Python | C | Java |
+|---|---|---|---|---|---|---|
+| Open (path/bytes/key/password/access/online) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Read / query (filter, count, select, lookup) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Write rows + indexes + regroup | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Import CSV | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Import JSON / XML** | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Export CSV / JSON / XML | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Export shapes (+ table links) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **shapeSchema (JSON Schema of a shape)** | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Update (full editing surface) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Append (insert/upsert/delete/grow/files/grant) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Progress / cancel on long writes** | ✅ | ✅ | 🔶 | 🔶 | ❌ | ❌ |
+| **Transactions / group-commit** | ✅ | ✅ | ❌ | ❌ | 🔶 | 🔶 |
+| Change files (+limits, read-back, dry run) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Shared write (grants/expiry/online/masks/files/shapes) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Incremental grant + revoke + access() list | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Key service (issue/list tokens, accessKeyOf, …)** | ✅ | ✅ | ✅ | ✅ | 🔶 | ❌ |
+| Rotation (rotateKey / rotateOwnerKey) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Compact (dedicated + regroup + after-append)** | ✅ | ✅ | 🔶 | 🔶 | 🔶 | 🔶 |
+| Masks (read / merged view / reveal) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Embedded files (add/read/range/pkg/locks/tokens) | ✅ | ✅ | ✅ | 🔶 | 🔶 | 🔶 |
+| Whole-file verify (full) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| &nbsp;&nbsp;↳ quick verify variant | ✅ | ✅ | 🔶 | 🔶 | 🔶 | 🔶 |
+| Publisher verify | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Saved shapes (write / list / use by name) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Arrow interop | — | 🔶 | ✅ | ✅ | ✅ | 🔶 |
+| **Reader refresh / changed / cache** | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| — Host-specific — | | | | | | |
+| Page / server / PDF-render helpers (#569) | ✅ | 🔶 | — | ❌ | — | — |
+| Viewer / browser reader | ✅ | — | — | — | — | — |
+| — Net-new, missing everywhere — | | | | | | |
+| Schema as JSON Schema + codegen (J-8) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| File versions / "what changed" (#305) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+
+## The gap program (parity first)
+
+### Tier 1 — cross-language capability gaps that block real apps
+
+1. **JSON / XML import in the core (#573)** → Python, C, Java, with the **#574** conformance levels. No format change.
+   The clearest asymmetry: all six export JSON/XML, none but JS/.NET import them. One effort with the suite.
+2. **Key service for C and Java (#568).** Python already has all seven calls; C is thin (only static
+   `jazmin_generate`), Java has none. Crypto / key-handling — the owner reviews and merges. Without it, C and Java
+   cannot operate the online-unlock side of sharing.
+3. **Reader lifecycle (J-11 parity):** `refresh()` / `changed()` and a reader cache in the core → Python, C, Java.
+   Today these bindings must re-open a file to see appended rows — a real gap for long-lived and served readers
+   (dashboards, an MCP server). No format change.
+4. **Progress and cancel on long writes** (update, append, rotate): add append progress in Python; add progress and
+   cancel to C and Java. No format change.
+5. **Compaction ergonomics:** a dedicated `compact` in C and Java; regroup-on-compact and the expired-grant count in
+   the core and Python (H-71). No format change.
+
+### Tier 2 — smaller parity gaps
+
+6. **`shapeSchema`** in Python, C, Java. 7. **Streaming a single embedded file** (file-like / chunked): Python, C,
+   Java. 8. **A quick verify** mode on an open reader: Python, C, Java. 9. **Java ergonomics:** `open(InputStream)`,
+   a random-access Arrow cursor, and `char[]` (wipeable) passwords and keys.
+
+### Tier 3 — host-specific helpers (the Scout "reports" item)
+
+10. **#569 page, server and PDF helpers for Python and .NET** (and .NET's own gaps: `renderPdf`, `portableHtml`).
+    Settle the issue's open Decisions first. Not held against C or Java.
+
+## Sequence
+
+- **Phase 1 — close parity (Tier 1), as one coordinated effort with the conformance suite (#574).** This is the bulk
+  of "everything possible everywhere".
+- **Phase 2 — Tier 2 parity + #569** (Python/.NET report and PDF helpers — the Scout "report code beyond JavaScript"
+  need).
+- **Phase 3 — new languages, on a now-complete C interface:** #570 Go → #572 C++ → #571 Swift. Design-first each.
+- **Phase 4 — the root key** (see below).
+
+### Parallel track — agentic development (net-new, not gated on parity)
+
+- **J-8 schema + codegen** (JSON Schema per table, C#/TypeScript). Build in JS/.NET first, then port. No format gate.
+- **File versions (#305 item 3):** `versions()`, open "as of", optional row hash chain — the "what did the AI change?"
+  feature. **Design note first** (format change).
+
+### Phase 4 — verified origin and the root key
+
+Reader verification is already shipped in all six surfaces (publisher verify is ✅ across the matrix) and the viewer
+renders every state, with `certified` gated behind the service launching. What remains is the trust anchor and its
+operation — the irreversible part. **Move the design now** (built-in root, rotation, cross-certificate, revocation)
+and close **H-33** and **H-34** with vectors, in parallel with Phase 1. **Run the ceremony the cycle after the parity
+work and the new languages land**, and only after the external security review (**S-4**) is complete. A root baked
+into released libraries cannot be cleanly walked back; agentic use raises the value of provenance, which is a reason to
+design now and not to rush the anchor. (#191.)
+
+## Owner-approval gates (do not start without sign-off)
+
+- **Format changes:** file versions (#305), per-column compression (P-25), P-13 default, #191, #455, #192.
+- **Crypto / key-handling:** the key service (#568), rotation changes, Track D / the root key.
+- **Releases, tags and publishing** — always the owner.
