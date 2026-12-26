@@ -63,10 +63,10 @@ class XmlTest {
             List<ColumnSpec> columns;
             if (((String) entry.get("name")).startsWith("columns given")) {
                 columns = new ArrayList<>();
+                // The given columns are taken whole (name, type, nullability, and a list's item or an object's fields),
+                // so a list or object column reaches the writer, which refuses it as XML carries no such value.
                 for (Object each : Json.list(entry.get("columns"))) {
-                    Map<String, Object> column = Json.object(each);
-                    // The XML vectors give each column's nullability, and the answer's columns are the ones given.
-                    columns.add(ColumnSpec.of((String) column.get("name"), (String) column.get("type")).nullable(Json.flag(column.get("nullable"))));
+                    columns.add(ColumnSpec.from(Json.object(each)));
                 }
             } else {
                 XmlOptions options = entry.containsKey("inferTypes") ? new XmlOptions().inferTypes(Json.flag(entry.get("inferTypes"))) : null;
