@@ -7255,6 +7255,10 @@ jazmin.from_csv("id,name\n1,Thandi\n2,\n", "people.jzm")           # text (or by
 jazmin.import_csv_file("transactions.csv", "transactions.jzm",     # a CSV file of any size
                        indexes=[("account", "sorted")], key=key)
 jazmin.import_csv_file("za.csv", "za.jzm", columns=[{"name": "id", "type": "int"}, {"name": "name", "type": "string"}])
+
+jazmin.from_json('[{"id":1,"name":"Thandi"},{"id":2}]', "people.jzm")   # an array, JSON Lines or one object: gives 2
+jazmin.import_json_file("events.jsonl", "events.jzm", key=key)          # a JSON file of any size
+jazmin.import_json_file("za.json", "za.jzm", columns=[{"name": "id", "type": "int"}, {"name": "name", "type": "string"}])
 ```
 
 - **Out:** a null is an empty field and the empty text is `""`. A datetime is ISO 8601 in UTC, binary is Base64,
