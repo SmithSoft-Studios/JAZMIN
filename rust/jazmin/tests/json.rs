@@ -73,9 +73,9 @@ fn given_columns(entry: &Json, name: &str) -> Option<Vec<Column>> {
 fn file_of(json: &str, detect_dates: bool, given: Option<Vec<Column>>) -> Result<Vec<u8>, Error> {
     let columns = match given {
         Some(columns) => columns,
-        None => json_columns(json, detect_dates)?,
+        None => json_columns(json.as_bytes(), detect_dates)?,
     };
-    let mut rows = JsonRows::new(json, columns.clone())?;
+    let mut rows = JsonRows::new(json.as_bytes(), columns.clone())?;
     let mut writer = Writer::new(Vec::new(), columns, &WriteOptions::default())?;
     while let Some(row) = rows.next_row()? {
         writer.write_row(row)?;
