@@ -500,7 +500,8 @@ class WriteConformanceTest {
             tried = Jazmin.applyChanges(path, change, new ApplyOptions().key(key).overwrite(overwrite).dryRun(true));
             assertTrue(Arrays.equals(before, Files.readAllBytes(path)), "a dry run changed the file");
             done = Jazmin.applyChanges(path, change, new ApplyOptions().key(key).overwrite(overwrite));
-        } catch (JazminException error) {
+        } catch (IOException | JazminException error) {
+            // A lock another writer holds (spec 11.2) surfaces as a file (IO) error, not a JazminException.
             assertTrue(Arrays.equals(before, Files.readAllBytes(path)), "a change file that was refused changed the file");
             return Map.of("error", kindOf(error));
         }
