@@ -21,6 +21,38 @@
     "secret": { "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/reference" }] },
     "time": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$" },
     "errorKind": { "enum": ["format", "key", "validation", "unlock-required", "access-expired", "file-locked"] },
+    "stringOrList": { "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
+    "accessGrant": {
+      "description": "A grant as a reader sees it (spec 7.6): keyId and label name it, mode is offline or online; rows/columns/files are '*' or a list; expires, edit and editLost are the key's limits.",
+      "type": "object",
+      "required": ["keyId", "label", "mode"],
+      "additionalProperties": false,
+      "properties": {
+        "keyId": { "type": "string" }, "label": { "type": "string" }, "mode": { "enum": ["offline", "online"] },
+        "rows": { "$ref": "#/$defs/stringOrList" }, "columns": { "$ref": "#/$defs/stringOrList" }, "files": { "$ref": "#/$defs/stringOrList" },
+        "expires": { "$ref": "#/$defs/timeOrNull" }, "edit": { "type": ["object", "null"] }, "editLost": { "type": "boolean" }
+      }
+    },
+    "accessInfo": {
+      "description": "What a key sees of a shared file's access (spec 7.6): the op 'access'. isOwner is always there; the owner also sees partitionBy, the grants and groupColumns.",
+      "type": "object",
+      "required": ["isOwner"],
+      "additionalProperties": false,
+      "properties": {
+        "isOwner": { "type": "boolean" },
+        "partitionBy": { "type": ["string", "null"] },
+        "columnGroups": { "type": "array", "items": { "type": "string" } },
+        "visiblePartitions": { "type": "array", "items": { "type": "string" } },
+        "visibleColumnGroups": { "type": "array", "items": { "type": "string" } },
+        "grants": { "type": "array", "items": { "$ref": "#/$defs/accessGrant" } },
+        "groupColumns": { "type": "object" },
+        "keyId": { "type": ["string", "null"] },
+        "online": { "type": "boolean" },
+        "expires": { "$ref": "#/$defs/timeOrNull" },
+        "edit": { "type": ["object", "null"] },
+        "editLost": { "type": "boolean" }
+      }
+    },
     "case": {
       "type": "object",
       "required": ["id", "spec", "files", "do", "expect"],
@@ -52,7 +84,7 @@
           "required": ["op"],
           "additionalProperties": false,
           "properties": {
-            "op": { "enum": ["open", "describe", "rows", "find", "count", "get", "verify", "read-all", "files", "read-file", "read-file-range", "locks", "masked", "merged", "package", "actions", "shapes", "shape", "verify-publisher", "send"] },
+            "op": { "enum": ["open", "describe", "rows", "find", "count", "get", "verify", "read-all", "files", "read-file", "read-file-range", "locks", "masked", "merged", "package", "actions", "access", "shapes", "shape", "verify-publisher", "send"] },
             "update": { "$ref": "#/$defs/changedRows" },
             "add": { "$ref": "#/$defs/changedRows" },
             "delete": { "$ref": "#/$defs/changedRows" },
@@ -144,6 +176,7 @@
             },
             "package": { "type": ["object", "null"] },
             "actions": { "type": "object" },
+            "access": { "anyOf": [{ "$ref": "#/$defs/accessInfo" }, { "type": "null" }] },
             "shapes": { "type": "array" },
             "json": { "type": "string" },
             "xml": { "type": "string" },
@@ -278,6 +311,7 @@
         "rows": { "type": "array", "items": { "type": "string" } },
         "columns": { "type": "array", "items": { "type": "string" } },
         "label": { "type": "string" },
+        "expires": { "$ref": "#/$defs/time" },
         "edit": {
           "type": "object",
           "additionalProperties": false,
@@ -314,7 +348,16 @@
               "type": "object",
               "required": ["partitionBy", "grants"],
               "additionalProperties": false,
-              "properties": { "partitionBy": { "type": "string" }, "grants": { "type": "array", "items": { "$ref": "#/$defs/grant" } } }
+              "properties": { "partitionBy": { "type": "string" }, "grants": { "type": "array", "items": { "$ref": "#/$defs/grant" } }, "columnGroups": { "type": "object" } }
+            },
+            "locks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "password"],
+                "additionalProperties": false,
+                "properties": { "id": { "type": "string" }, "password": { "$ref": "#/$defs/secret" }, "iterations": { "type": "integer" } }
+              }
             },
             "edit": { "$ref": "#/$defs/editSettings" }
           }
@@ -340,6 +383,7 @@
                   "delete": { "type": "object" },
                   "grants": { "type": "array", "items": { "$ref": "#/$defs/grant" } },
                   "revoke": { "type": "array", "items": { "$ref": "#/$defs/secret" } },
+                  "masks": { "type": "object" },
                   "edit": { "$ref": "#/$defs/editSettings" }
                 }
               },
@@ -391,7 +435,7 @@
             "required": ["open", "do", "expect"],
             "additionalProperties": false,
             "properties": {
-              "open": { "type": "object", "required": ["key"], "additionalProperties": false, "properties": { "key": { "$ref": "#/$defs/secret" } } },
+              "open": { "$ref": "#/$defs/case/properties/open" },
               "do": { "$ref": "#/$defs/case/properties/do" },
               "expect": { "$ref": "#/$defs/case/properties/expect" }
             }
@@ -411,6 +455,7 @@
         "nullable": { "type": "boolean" },
         "description": { "type": "string" },
         "attributes": { "type": "object" },
+        "mask": { "type": "object" },
         "index": { "type": "array", "uniqueItems": true, "items": { "enum": ["sorted", "trigram"] } },
         "item": { "$ref": "#/$defs/writeColumn" },
         "fields": { "type": "array", "items": { "$ref": "#/$defs/writeColumn" } }
