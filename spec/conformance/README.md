@@ -533,6 +533,10 @@ node scripts/make-conformance.mjs           # writes cases/ and rows/
 node scripts/make-conformance.mjs --check   # fails if a file would change (npm test runs this)
 ```
 
+Both commands also check every case file against `case.schema.json` (with a JSON Schema validator kept as a
+development dependency of `js/`, not of the library) and fail if one does not match, so the schema is held in step
+with the cases. Add a case's new member to the schema in the same change.
+
 Then run `npm test` and `dotnet test`. Do not edit the files under `cases/` and `rows/` by hand.
 
 ## Not in the suite

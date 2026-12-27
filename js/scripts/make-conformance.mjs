@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Ajv2020 from 'ajv/dist/2020.js';
 import { JazminKey, listFileUnlockTokens, listUnlockTokens } from '../src/index.js';
 import { FIXTURES, SUITE, resolve, run, writeCase, writtenName } from '../test/conformance-helpers.js';
 
@@ -1532,6 +1533,17 @@ for (const folder of ['cases', 'rows']) {
     else fs.rmSync(full);
   }
 }
+// Every case file must match case.schema.json, so the schema never lags the cases it describes (issue #574).
+const schema = JSON.parse(fs.readFileSync(path.join(SUITE, 'case.schema.json'), 'utf8'));
+const validateCase = new Ajv2020({ allErrors: true, strict: false }).compile(schema);
+let invalid = 0;
+for (const [name, value] of files) {
+  if (!name.startsWith('cases/') || validateCase(value)) continue;
+  invalid++;
+  console.error(`schema: spec/conformance/${name} does not match case.schema.json`);
+  for (const e of validateCase.errors) console.error(`  ${e.instancePath || '/'} ${e.message}`);
+}
+
 const total = [...groups, ...writeGroups].reduce((n, g) => n + g.cases.length, 0);
-console.log(`${total} cases in ${groups.length + writeGroups.length} files, ${sets.size} row sets; ${changed} file(s) ${check ? 'differ' : 'written or removed'}`);
-if (check && changed) process.exit(1);
+console.log(`${total} cases in ${groups.length + writeGroups.length} files, ${sets.size} row sets; ${changed} file(s) ${check ? 'differ' : 'written or removed'}${invalid ? `; ${invalid} not matching case.schema.json` : ''}`);
+if (invalid || (check && changed)) process.exit(1);

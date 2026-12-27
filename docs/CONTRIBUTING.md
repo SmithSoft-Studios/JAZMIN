@@ -77,6 +77,9 @@ fixture, how to open it, one thing to do, and the result. Both libraries run eve
   library. The .NET tests then run the written files, so a case the two libraries answer differently fails the build.
 - **To add or change a case,** edit the list, run the script, then `npm test` and `dotnet test`. Never edit the files
   under `spec/conformance/cases` and `rows` by hand: `npm test` fails when they are not what the script writes.
+- **The schema is held in step.** The script checks every case file against `spec/conformance/case.schema.json` and
+  fails when one does not match, so a case that uses a new member needs that member added to the schema in the same
+  change. The validator is a development dependency of `js/`, not of the library.
 - **A change in what readers return** (a new operator, a new type) gets a case here, beside its tests in both
   libraries. **A change in what writers write or refuse** gets a `write` case (`writeGroup` in the same script):
   every library's tests write it and read it back.

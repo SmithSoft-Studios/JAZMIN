@@ -7,6 +7,14 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Conformance suite: every case file is checked against `case.schema.json` on each build, and the schema brought up
+  to date (issue #574, groundwork).** `scripts/make-conformance.mjs` — and its `--check`, which `npm test` runs —
+  now validates each file under `spec/conformance/cases` against `spec/conformance/case.schema.json` with a JSON
+  Schema validator kept as a development dependency of `js/` (not the library), and fails if one does not match, so
+  the schema never lags the cases. The schema gained the members today's cases already use but it had drifted behind:
+  the `access` read and its result, a sequence file's `locks`, `access.columnGroups`, a grant's `expires`, a column's
+  `mask`, an `update` step's `masks`, and the full `open` (key, password, unlock) on a sequence check. No change to
+  any library or to the file format.
 - **.NET: render a document to PDF or an image (`Jazmin.Playwright`, a new package) — `JazminDocument.RenderPdfAsync`
   / `RenderImageAsync` and `JazminDocument.CheckPageSettings` (parity with the JavaScript `renderPdf` / `renderImage`
   / `checkPageSettings` and the Python `render_pdf` / `render_image`, issue #569).** Given a Microsoft.Playwright
