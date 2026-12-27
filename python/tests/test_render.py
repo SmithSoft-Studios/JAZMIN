@@ -6,6 +6,7 @@ and the page-settings check. The Playwright orchestration and its end-to-end ren
 """
 
 import base64
+import json
 import math
 import unittest
 from datetime import datetime, timezone
@@ -15,16 +16,22 @@ from pathlib import Path
 import jazmin
 from jazmin._render import (
     ORDERED,
+    ORIGIN,
     SORT_KEEP,
+    TEMPLATE_ROWS,
     _compare_values,
+    build_boot,
     check_page_settings,
+    document_tables,
     encode_value,
+    handle_call,
     normalize_pdf,
     template_query,
     within,
 )
 
 FIXTURES = Path(__file__).resolve().parents[2] / "spec" / "fixtures"
+SECRETS = json.loads((FIXTURES / "keys.json").read_text(encoding="utf-8"))  # made up, and published on purpose
 
 
 class EncodeValue(unittest.TestCase):
@@ -183,6 +190,136 @@ class NormalizePdf(unittest.TestCase):
         with self.assertRaisesRegex(jazmin.JazminValidationError, "Page settings.format"):
             check_page_settings({"format": "A9"})
         self.assertEqual(check_page_settings({"format": "Letter"}), {"format": "Letter"})
+
+
+class DocumentTables(unittest.TestCase):
+    def setUp(self):
+        self.reader = jazmin.open(FIXTURES / "js-tables.jzm")  # tables people (main) and countries
+        self.addCleanup(self.reader.close)  # closes the file and every sub-reader with it
+        self.opened: list = []
+
+    def test_lists_every_table_whole_without_a_filter(self):
+        tables = document_tables(self.reader, None, None, self.opened)
+        self.assertEqual(set(tables), {"people", "countries"})
+        self.assertIs(tables["people"]["reader"], self.reader, "the main table is the reader itself")
+        self.assertEqual(tables["people"]["row_count"], 500)
+        self.assertEqual(tables["countries"]["row_count"], 5)
+        self.assertIsNone(tables["countries"]["refused"])
+
+    def test_a_filter_that_does_not_fit_a_table_refuses_it(self):
+        # 'name' is a people column; countries has none, so the filter cannot limit it.
+        tables = document_tables(self.reader, {"name": "Person 1 Smith"}, None, self.opened)
+        self.assertIsNone(tables["people"]["refused"])
+        refused = tables["countries"]
+        self.assertIsNotNone(refused["refused"])
+        self.assertIn("doesn't fit table 'countries'", refused["refused"])
+        self.assertIsNone(refused["scope"], "a refused table is read whole, not with the document's filter")
+
+    def test_table_filters_give_a_table_its_own_and_null_reads_it_whole(self):
+        tables = document_tables(self.reader, {"name": "x"}, {"countries": None}, self.opened)
+        self.assertIsNone(tables["countries"]["refused"])
+        self.assertIsNone(tables["countries"]["scope"])
+        self.assertEqual(tables["countries"]["row_count"], 5)
+
+    def test_table_filters_are_checked(self):
+        with self.assertRaisesRegex(jazmin.JazminValidationError, "the file has no table 'nope'"):
+            document_tables(self.reader, None, {"nope": None}, self.opened)
+        with self.assertRaisesRegex(jazmin.JazminValidationError, "tableName: filter or null"):
+            document_tables(self.reader, None, [], self.opened)
+
+
+class BuildBoot(unittest.TestCase):
+    def test_boot_carries_the_file_facts_with_encoded_rows(self):
+        reader = jazmin.open(FIXTURES / "browser-plain.jzm")
+        self.addCleanup(reader.close)
+        opened: list = []
+        tables = document_tables(reader, None, None, opened)
+        main = tables[reader.name]
+        boot = build_boot(reader, tables, main, [])
+        self.assertEqual(boot["origin"], ORIGIN)
+        self.assertEqual(boot["mode"], "print")
+        self.assertIsNone(boot["filter"])
+        self.assertIsNone(boot["access"])
+        self.assertEqual(boot["allowedOrigins"], [])
+        self.assertEqual(boot["table"], reader.name)
+        self.assertEqual(boot["columns"], reader.columns)
+        self.assertEqual(boot["rowCount"], reader.row_count)
+        self.assertLessEqual(reader.row_count, TEMPLATE_ROWS)
+        self.assertEqual(len(boot["rows"]), reader.row_count, "a small table ships its rows")
+        # The bridge encoded the rows: a datetime is ISO text, binary is base64 text, an int past 2^53 is a string.
+        joined = [r["joined"] for r in boot["rows"] if r["joined"] is not None]
+        self.assertTrue(joined and all(isinstance(v, str) and v.endswith("Z") for v in joined))
+        blobs = [r["blob"] for r in boot["rows"] if r["blob"] is not None]
+        self.assertTrue(blobs and all(isinstance(v, str) for v in blobs))
+        self.assertIn("9007199254740993", [r["id"] for r in boot["rows"] if isinstance(r["id"], str)])
+        json.dumps(boot)  # the whole boot is JSON-serialisable, as it must be to cross into the page
+
+    def test_access_crosses_as_camelcase_is_owner_online_expires(self):
+        reader = jazmin.open(FIXTURES / "dotnet-access.jzm", key=SECRETS["bob"])
+        self.addCleanup(reader.close)
+        opened: list = []
+        tables = document_tables(reader, None, None, opened)
+        boot = build_boot(reader, tables, tables[reader.name], [])
+        self.assertEqual(boot["access"], {"isOwner": False, "online": False, "expires": None})
+
+
+class HandleCall(unittest.TestCase):
+    def setUp(self):
+        self.reader = jazmin.open(FIXTURES / "browser-plain.jzm")
+        self.addCleanup(self.reader.close)
+        self.opened: list = []
+        self.tables = document_tables(self.reader, None, None, self.opened)
+        self.main = self.tables[self.reader.name]
+
+    def call(self, kind, payload, on_download=None):
+        text = handle_call(json.dumps({"type": kind, "payload": payload}), self.reader, self.tables, self.main, on_download)
+        return json.loads(text)
+
+    def test_query_returns_encoded_rows(self):
+        answer = self.call("query", {"options": {"limit": 3}})
+        self.assertEqual(len(answer["result"]), 3)
+        joined = [r["joined"] for r in answer["result"] if r["joined"] is not None]
+        self.assertTrue(all(isinstance(v, str) and v.endswith("Z") for v in joined))
+
+    def test_query_sorts_by_order_by(self):
+        ids = [r["id"] for r in self.call("query", {"options": {"orderBy": "id", "limit": 10}})["result"]]
+        values = [v for v in ids if v is not None]
+        self.assertEqual(values, sorted(values))
+
+    def test_count_with_and_without_a_filter(self):
+        self.assertEqual(self.call("count", {})["result"], self.reader.row_count)
+        self.assertIsInstance(self.call("count", {"filter": {"name": "Person 1 Smith"}})["result"], int)
+
+    def test_file_returns_type_and_base64_bytes(self):
+        reader = jazmin.open(FIXTURES / "js-files-key.jzm", key=SECRETS["key"])
+        self.addCleanup(reader.close)
+        opened: list = []
+        tables = document_tables(reader, None, None, opened)
+        text = handle_call(json.dumps({"type": "file", "payload": {"path": "empty.txt"}}),
+                           reader, tables, tables[reader.name], None)
+        result = json.loads(text)["result"]
+        self.assertEqual(result["type"], "text/plain")
+        self.assertEqual(base64.b64decode(result["bytes"]), reader.read_file("empty.txt"))
+
+    def test_download_hands_the_bytes_to_on_download(self):
+        got = []
+        answer = self.call("download", {"filename": "a.txt", "type": "text/plain",
+                                        "bytes": base64.b64encode(b"hi there").decode()}, on_download=got.append)
+        self.assertIs(answer["result"], True)
+        self.assertEqual(got[0]["filename"], "a.txt")
+        self.assertEqual(got[0]["bytes"], b"hi there")
+
+    def test_an_unknown_request_crosses_back_as_an_error(self):
+        self.assertEqual(self.call("bogus", {})["error"], "Unknown request 'bogus'")
+
+    def test_a_refused_table_crosses_back_as_an_error(self):
+        reader = jazmin.open(FIXTURES / "js-tables.jzm")
+        self.addCleanup(reader.close)
+        opened: list = []
+        tables = document_tables(reader, {"name": "Person 1 Smith"}, None, opened)
+        text = handle_call(json.dumps({"type": "query", "payload": {"options": {"table": "countries"}}}),
+                           reader, tables, tables[reader.name], None)
+        self.assertIn("doesn't fit table 'countries'", json.loads(text)["error"])
 
 
 if __name__ == "__main__":

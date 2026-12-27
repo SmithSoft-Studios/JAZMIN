@@ -8,14 +8,18 @@
 from __future__ import annotations
 
 import base64
+import json
 import math
 import re
 from datetime import timezone
 from decimal import Decimal
 from functools import cmp_to_key
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from ._core import JazminValidationError
+
+# The origin a document has when rendered here: requests to it are answered from the file (.invalid never resolves).
+ORIGIN = "https://jazmin.invalid"
 
 # jazmin.rows() holds up to this many rows (as in the viewer); a larger table reads a page at a time with query().
 TEMPLATE_ROWS = 20000
@@ -170,3 +174,122 @@ def check_page_settings(settings: Any) -> dict:
     """Page settings checked as a writer checks package.pdf, for settings from untrusted places (a page's savePdf)
     before they reach a browser: a clean copy, or a JazminValidationError."""
     return normalize_pdf(settings, "Page settings")
+
+
+def _row_encoder(reader: Any) -> Callable[[dict], dict]:
+    """A function that encodes a row of `reader`'s table for the page (encode_value by column type)."""
+    types = {c["name"]: c["type"] for c in reader.columns}
+    return lambda row: {name: encode_value(types.get(name), value) for name, value in row.items()}
+
+
+def document_tables(reader: Any, filter: Optional[dict], table_filters: Optional[dict], opened: list) -> dict:
+    """The tables a document reads, by name: ``{name, reader, scope, row_count, refused}``. `filter` limits the
+    document's own table and every other table it fits; `table_filters` gives a table its own ({'rates': None} reads
+    it whole). With a filter, a table it doesn't fit and table_filters doesn't name is refused, so a document limited
+    to one client's rows can't read anyone else's in another table. Mirrors js/src/server.js documentTables.
+
+    Sub-readers opened here are appended to `opened`; the caller keeps them referenced for the render and must never
+    close one (in this binding closing any reader of a file closes the whole file) — closing the owned main reader at
+    the end releases them all."""
+    names = reader.tables or [reader.name]
+    if table_filters is not None and not isinstance(table_filters, dict):
+        raise JazminValidationError("tableFilters: { tableName: filter or null }")
+    for name in table_filters or {}:
+        if name not in names:
+            raise JazminValidationError(f"tableFilters: the file has no table '{name}'")
+    tables: dict = {}
+    for name in names:
+        # The main table is the reader itself; another table opens a sub-reader (always a new object in this binding).
+        r = reader if name == reader.name else reader.table(name)
+        if r is not reader:
+            opened.append(r)
+        own = table_filters is not None and name in table_filters
+        scope = (table_filters[name] or None) if own else filter
+        refused = None
+        row_count: Optional[int] = None
+        if not scope:
+            row_count = r.row_count
+        else:
+            try:
+                row_count = r.count(scope)
+            except JazminValidationError as error:
+                if own or r is reader:
+                    raise
+                refused = (f"This document is limited to {json.dumps(filter)}, which doesn't fit table '{name}' "
+                           f"({error}): give it a filter of its own (renderPdf tableFilters; null reads it whole)")
+                scope = None
+        tables[name] = {"name": name, "reader": r, "scope": scope, "row_count": row_count, "refused": refused}
+    return tables
+
+
+def build_boot(reader: Any, tables: dict, main: dict, allowed: list) -> dict:
+    """The window.jazmin boot the page is given (mode 'print'), answered from the file. Mirrors the boot that
+    js/src/server.js renderDocument builds; access is given camelCase (isOwner/online/expires) as the page reads it,
+    from the reader's snake_case access."""
+    scope = main["scope"]
+    row_count = main["row_count"]
+    encode = _row_encoder(main["reader"])
+    access = reader.access
+    rows = [encode(row) for row in main["reader"].find(scope)] if row_count is not None and row_count <= TEMPLATE_ROWS else None
+    return {
+        "origin": ORIGIN,
+        "mode": "print",
+        "filter": scope,
+        "metadata": reader.metadata if reader.metadata is not None else None,
+        "table": reader.name,
+        "tables": [{"name": t["name"], "columns": t["reader"].columns,
+                    "rowCount": None if t["refused"] else t["row_count"]} for t in tables.values()],
+        "columns": reader.columns,
+        "access": ({"isOwner": False, "online": access.get("online", False), "expires": access.get("expires")}
+                   if access else None),
+        "rowCount": row_count,
+        "rows": rows,
+        "paths": [f["path"] for f in reader.files],
+        "allowedOrigins": list(allowed),
+    }
+
+
+def handle_call(text: str, reader: Any, tables: dict, main: dict, on_download: Optional[Callable[[dict], Any]]) -> str:
+    """Answer one window.__jazminCall request (query, count, file, download) as JSON text {"result"} or {"error"},
+    mirroring the handler in js/src/server.js renderDocument."""
+    message = json.loads(text)
+    kind = message.get("type")
+    payload = message.get("payload") or {}
+
+    def table_for(name: Any) -> dict:
+        t = main if name is None else tables.get(str(name))
+        if not t:
+            raise JazminValidationError(f"The file has no table '{name}'")
+        if t["refused"]:
+            raise JazminValidationError(t["refused"])
+        return t
+
+    try:
+        if kind == "query":
+            options = payload.get("options") or {}
+            t = table_for(options.get("table"))
+            encode = _row_encoder(t["reader"])
+            rows = template_query(
+                t["reader"], within(t["scope"], payload.get("filter")),
+                select=options.get("select"), order_by=options.get("orderBy"),
+                reverse=options.get("reverse", False), offset=options.get("offset", 0),
+                limit=options.get("limit", 100),
+            )
+            result: Any = [encode(row) for row in rows]
+        elif kind == "count":
+            t = table_for(payload.get("table"))
+            result = t["reader"].count(within(t["scope"], payload.get("filter")) or None)
+        elif kind == "file":
+            info = next((f for f in reader.files if f["path"] == payload["path"]), None)
+            result = {"type": (info["type"] if info else "") or "",
+                      "bytes": base64.b64encode(reader.read_file(payload["path"])).decode("ascii")}
+        elif kind == "download":
+            if on_download:
+                on_download({"filename": payload["filename"], "type": payload["type"],
+                             "bytes": base64.b64decode(payload["bytes"])})
+            result = True
+        else:
+            raise JazminValidationError(f"Unknown request '{kind}'")
+        return json.dumps({"result": result})
+    except Exception as error:  # noqa: BLE001 — any failure crosses back as {error}, as the JavaScript handler does
+        return json.dumps({"error": str(error)})
