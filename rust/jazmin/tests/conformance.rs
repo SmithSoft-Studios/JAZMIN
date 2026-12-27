@@ -1152,8 +1152,18 @@ fn stored_file(given: &Json) -> (StoreFile, Vec<u8>) {
     let file = StoreFile {
         path: given.get("path").and_then(Json::as_str).expect("a file has a path").to_owned(),
         media_type: given.get("type").and_then(Json::as_str).map(str::to_owned),
-        groups: given.get("groups").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(str::to_owned).collect(),
-        actions: members(given.get("actions")).iter().filter_map(|(name, value)| value.as_bool().map(|allowed| (name.clone(), allowed))).collect(),
+        groups: given
+            .get("groups")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Json::as_str)
+            .map(str::to_owned)
+            .collect(),
+        actions: members(given.get("actions"))
+            .iter()
+            .filter_map(|(name, value)| value.as_bool().map(|allowed| (name.clone(), allowed)))
+            .collect(),
         lock: given.get("lock").and_then(Json::as_str).map(str::to_owned),
         ..StoreFile::default()
     };
