@@ -7,6 +7,14 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **.NET: a public `DocumentPolicy` in the core `Jazmin` package (spec 6.8, issue #569).** `DocumentPolicy.For(package,
+  self)` returns the Content-Security-Policy the viewer gives a document — the same text as the JavaScript
+  (`documentPolicy`) and Python (`document_policy`) libraries — and `DocumentPolicy.Sandbox` is the sandbox directive.
+  It was `internal` in `Jazmin.AspNetCore`, reachable only through `MapJazminFiles`; the single implementation now
+  lives in the core package, so any host (Blazor, a plain `HttpListener`, a web view that intercepts requests) can
+  set the same policy. `Jazmin.AspNetCore` calls the core one (no second copy to drift). Held to the viewer's strings
+  by `DocumentPolicyTests` in the core test project, which does not reference `Jazmin.AspNetCore`. Read-path only; no
+  change to the file format.
 - **Python: a `.jzm` as a portable script — `jazmin.portable_script` (spec 6.8, issue #569).** Writes a file as a
   script a page opened from disk can load (`JazminBrowser.openScript()`), registering it as base64 in
   `globalThis.JazminScripts`; the file inside stays encrypted, so the page still needs the key. `file` is a path or
