@@ -336,6 +336,7 @@
         "key": { "$ref": "#/$defs/secret" },
         "rows": { "type": "array", "items": { "type": "string" } },
         "columns": { "type": "array", "items": { "type": "string" } },
+        "files": { "type": "array", "items": { "type": "string" } },
         "label": { "type": "string" },
         "expires": { "$ref": "#/$defs/time" },
         "edit": {
@@ -354,6 +355,20 @@
         "properties": { "key": { "type": "array", "items": { "type": "string" } }, "columns": { "type": "array", "items": { "type": "string" } }, "add": { "type": "boolean" }, "delete": { "type": "boolean" } }
       }]
     },
+    "stepLock": {
+      "description": "A lock a step adds or changes (spec 6.8.1): its id, a new password and its KDF count. Just the id removes it (its files stay, readable to the key).",
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": { "id": { "type": "string" }, "password": { "$ref": "#/$defs/secret" }, "iterations": { "type": "integer" } }
+    },
+    "stepExpect": {
+      "description": "A step the writer must refuse (spec 11.1, 11.2): the error, and the file is left as it was.",
+      "type": "object",
+      "required": ["error"],
+      "additionalProperties": false,
+      "properties": { "error": { "$ref": "#/$defs/errorKind" } }
+    },
     "sequenceCase": {
       "description": "A case of the sequences level: a shared file to write, the owner's steps on it in order, and then the reads and sends that check it, each with a key.",
       "type": "object",
@@ -364,12 +379,14 @@
         "spec": { "$ref": "#/$defs/case/properties/spec" },
         "write": {
           "type": "object",
-          "required": ["columns", "rows", "key", "access"],
+          "required": ["columns", "rows"],
           "additionalProperties": false,
           "properties": {
             "columns": { "$ref": "#/$defs/writeColumns" },
             "rows": { "$ref": "#/$defs/writeRows" },
             "key": { "$ref": "#/$defs/secret" },
+            "password": { "$ref": "#/$defs/secret" },
+            "kdfIterations": { "anyOf": [{ "type": "integer" }, { "$ref": "#/$defs/reference" }] },
             "access": {
               "type": "object",
               "required": ["partitionBy", "grants"],
@@ -385,7 +402,8 @@
                 "properties": { "id": { "type": "string" }, "password": { "$ref": "#/$defs/secret" }, "iterations": { "type": "integer" } }
               }
             },
-            "edit": { "$ref": "#/$defs/editSettings" }
+            "edit": { "$ref": "#/$defs/editSettings" },
+            "files": { "type": "array", "items": { "$ref": "#/$defs/storedFile" } }
           }
         },
         "steps": {
@@ -399,7 +417,14 @@
               "append": {
                 "type": "object",
                 "additionalProperties": false,
-                "properties": { "insert": { "$ref": "#/$defs/writeRows" }, "grants": { "type": "array", "items": { "$ref": "#/$defs/grant" } } }
+                "properties": {
+                  "insert": { "$ref": "#/$defs/writeRows" },
+                  "grants": { "type": "array", "items": { "$ref": "#/$defs/grant" } },
+                  "addFiles": { "type": "array", "items": { "$ref": "#/$defs/storedFile" } },
+                  "removeFiles": { "type": "array", "items": { "type": "string" } },
+                  "locks": { "type": "array", "items": { "$ref": "#/$defs/stepLock" } },
+                  "expect": { "$ref": "#/$defs/stepExpect" }
+                }
               },
               "update": {
                 "type": "object",
@@ -410,7 +435,11 @@
                   "grants": { "type": "array", "items": { "$ref": "#/$defs/grant" } },
                   "revoke": { "type": "array", "items": { "$ref": "#/$defs/secret" } },
                   "masks": { "type": "object" },
-                  "edit": { "$ref": "#/$defs/editSettings" }
+                  "edit": { "$ref": "#/$defs/editSettings" },
+                  "addFiles": { "type": "array", "items": { "$ref": "#/$defs/storedFile" } },
+                  "removeFiles": { "type": "array", "items": { "type": "string" } },
+                  "locks": { "type": "array", "items": { "$ref": "#/$defs/stepLock" } },
+                  "expect": { "$ref": "#/$defs/stepExpect" }
                 }
               },
               "change": {
@@ -458,7 +487,7 @@
           "minItems": 1,
           "items": {
             "type": "object",
-            "required": ["open", "do", "expect"],
+            "required": ["do", "expect"],
             "additionalProperties": false,
             "properties": {
               "open": { "$ref": "#/$defs/case/properties/open" },

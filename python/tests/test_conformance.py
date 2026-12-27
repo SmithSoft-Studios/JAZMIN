@@ -431,7 +431,8 @@ def grant_of(given):
     grant = {"key": resolve(given["key"]), "rows": given.get("rows", "*"), "columns": given.get("columns", "*")}
     if "expires" in given:
         grant["expires"] = datetime.strptime(given["expires"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
-    return {**grant, **{name: given[name] for name in ("label", "edit") if name in given}}
+    # `files` are the file groups the key sees besides everyone's and its partitions'; left out: no others.
+    return {**grant, **{name: given[name] for name in ("label", "edit", "files") if name in given}}
 
 
 def settings_of(edit):
@@ -458,13 +459,29 @@ def applied(path, change, key, overwrite):
     }
 
 
-def step(kind, given, columns, key, path):
+def file_dict(stored):
+    """A stored file as append() and update() take it in `add_files`: its path and bytes, with type, groups, actions, lock."""
+    out = {"path": stored["path"], "content": stored_bytes(stored["content"])}
+    return {**out, **{name: stored[name] for name in ("type", "groups", "actions", "lock") if name in stored}}
+
+
+def step(kind, given, columns, key, password, path):
     """One step of a sequences case, by the file's owner."""
-    changes = {"key": key}
+    changes = {}
+    if key:
+        changes["key"] = key
+    # A non-shared file's password: a step opens and rewrites the file with it, keeping its KDF count.
+    if password:
+        changes["password"] = password
     if "insert" in given:
         changes["insert"] = [{c["name"]: native(c, row[c["name"]]) for c in columns if c["name"] in row} for row in given["insert"]]
     if "grants" in given:
         changes["grants"] = [grant_of(grant) for grant in given["grants"]]
+    # Stored files a step adds or replaces (spec 6.8), and the paths it removes.
+    if "addFiles" in given:
+        changes["add_files"] = [file_dict(f) for f in given["addFiles"]]
+    if "removeFiles" in given:
+        changes["remove_files"] = given["removeFiles"]
     if kind == "append":
         jazmin.append(path, **changes)
         return
@@ -474,6 +491,9 @@ def step(kind, given, columns, key, path):
         changes["package"] = settings_of(given["edit"])
     if "masks" in given:
         changes["masks"] = {column: mask_of(mask) for column, mask in given["masks"].items()}
+    # Locks a step adds or changes (spec 6.8.1): a new password for a lock the file has, keeping its KDF count.
+    if "locks" in given:
+        changes["locks"] = given["locks"]
     jazmin.update(path, delete=given.get("delete"), **changes)
 
 
@@ -495,8 +515,9 @@ def write_case(given, path, steps=()):
     if key:
         options["key"] = key
     # A file encrypted with a password (spec 7.2, 7.3), and the KDF count it is written with, resolved or given.
-    if "password" in given:
-        options["password"] = resolve(given["password"])
+    password = resolve(given["password"]) if "password" in given else None
+    if password is not None:
+        options["password"] = password
     if "kdfIterations" in given:
         options["kdf_iterations"] = resolve(given["kdfIterations"])
     if "access" in given:
@@ -541,7 +562,18 @@ def write_case(given, path, steps=()):
                 if got != changes["expect"]:
                     raise AssertionError(f"applying {changes['change']} gave {got}, not {changes['expect']}")
             else:
-                step(kind, changes, tables[0][1]["columns"], key, path)
+                try:
+                    step(kind, changes, tables[0][1]["columns"], key, password, path)
+                except jazmin.JazminError as error:
+                    # A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, the steps go on.
+                    if "expect" not in changes:
+                        raise
+                    got = {"error": next(k for cls, k in KINDS.items() if isinstance(error, cls))}
+                    if got != changes["expect"]:
+                        raise AssertionError(f"{kind} refused with {got}, not {changes['expect']}")
+                    continue
+                if "expect" in changes:
+                    raise AssertionError(f"{kind} was not refused, expected {changes['expect']}")
         return None
     except jazmin.JazminError as error:
         if path.exists():
@@ -605,7 +637,7 @@ class Conformance(unittest.TestCase):
                 for file in folder.iterdir():
                     file.unlink()
                 folder.rmdir()
-        self.assertGreaterEqual(cases, 95)
+        self.assertGreaterEqual(cases, 115)
         self.assertEqual(failures, [], f"level write: {len(failures)} failures in its {cases} cases:\n" + "\n".join(failures))
         print(f"level write: {cases} cases pass")
 

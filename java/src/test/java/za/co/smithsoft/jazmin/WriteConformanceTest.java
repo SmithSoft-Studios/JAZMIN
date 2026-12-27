@@ -387,15 +387,20 @@ class WriteConformanceTest {
         assertEquals(List.of(), wrong, String.join("\n", wrong));
     }
 
-    /** An `append` step, by the file's owner: rows inserted, and keys granted access. */
+    /** An `append` step, by the file's owner: rows inserted, keys granted access, and stored files added or removed. */
     static void append(Map<String, Object> write, Map<String, Object> step, Path path) throws IOException {
-        AppendOptions options = new AppendOptions().key((String) ConformanceTest.resolve(write.get("key")));
+        AppendOptions options = new AppendOptions();
+        credentials(options, write);
         for (Object each : Json.list(ConformanceTest.resolve(step.get("grants")))) {
             options.grant(grant(Json.object(each)));
+        }
+        if (step.containsKey("removeFiles")) {
+            options.removeFiles(Json.texts(step.get("removeFiles")).toArray(new String[0]));
         }
         List<Object> rows = Json.list(ConformanceTest.resolve(step.get("insert")));
         try (JazminWriter writer = Jazmin.append(path, options)) {
             give(writer, null, ArrowData.stream(Json.list(ConformanceTest.resolve(write.get("columns"))), rows), 11);
+            addFiles(writer, step);
             Written done = writer.finish();
             assertEquals(rows.size(), done.tables().get(0).inserted(), done.json());
         }
@@ -406,12 +411,28 @@ class WriteConformanceTest {
      * away, and the document's settings given anew.
      */
     static void update(Map<String, Object> write, Map<String, Object> step, Path path) throws IOException {
-        UpdateOptions options = new UpdateOptions().key((String) ConformanceTest.resolve(write.get("key")));
+        UpdateOptions options = new UpdateOptions();
+        credentials(options, write);
         for (Object each : Json.list(ConformanceTest.resolve(step.get("grants")))) {
             options.grant(grant(Json.object(each)));
         }
         for (Object each : Json.list(ConformanceTest.resolve(step.get("revoke")))) {
             options.revoke((String) each);
+        }
+        if (step.containsKey("removeFiles")) {
+            options.removeFiles(Json.texts(step.get("removeFiles")).toArray(new String[0]));
+        }
+        // Locks a step adds or changes (spec 6.8.1): a new password for a lock the file has, keeping its KDF count.
+        for (Object each : Json.list(step.get("locks"))) {
+            Map<String, Object> lock = Json.object(each);
+            LockSpec spec = LockSpec.id((String) lock.get("id"));
+            if (lock.containsKey("password")) {
+                spec.password((String) lock.get("password"));
+            }
+            if (lock.containsKey("iterations")) {
+                spec.iterations((int) Json.whole(lock.get("iterations")));
+            }
+            options.lock(spec);
         }
         TableChange change = new TableChange();
         if (step.containsKey("delete")) {
@@ -434,10 +455,31 @@ class WriteConformanceTest {
         List<Object> rows = Json.list(ConformanceTest.resolve(step.get("insert")));
         try (JazminWriter writer = Jazmin.update(path, options)) {
             give(writer, "", ArrowData.stream(Json.list(ConformanceTest.resolve(write.get("columns"))), rows), 13);
+            addFiles(writer, step);
             Written done = writer.finish();
             assertEquals(rows.size(), done.tables().get(0).inserted(), done.json());
         }
         assertFalse(Files.exists(Path.of(path + ".lock")), "the lock is given back");
+    }
+
+    /** A non-shared file opens and rewrites with its key or password; the new sections keep the file's keys. */
+    static void credentials(WriteOptions<?> options, Map<String, Object> write) throws IOException {
+        String key = (String) ConformanceTest.resolve(write.get("key"));
+        String password = (String) ConformanceTest.resolve(write.get("password"));
+        if (key != null) {
+            options.key(key);
+        }
+        if (password != null) {
+            options.password(password);
+        }
+    }
+
+    /** Stored files a step adds or replaces (spec 6.8), written through the open writer: each as text, base64 or a unit. */
+    static void addFiles(JazminWriter writer, Map<String, Object> step) throws IOException {
+        for (Object each : Json.list(step.get("addFiles"))) {
+            Map<String, Object> stored = Json.object(each);
+            writer.file(fileSpec(stored), storedBytes(Json.object(ConformanceTest.resolve(stored.get("content")))));
+        }
     }
 
     /** The change file that a key makes of the rows a `change` step updates, adds and deletes (spec 7.9). */
@@ -476,7 +518,7 @@ class WriteConformanceTest {
     @Test
     void theSequencesLevel() throws IOException {
         List<Map<String, Object>> cases = casesOf("sequences");
-        assertTrue(cases.size() >= 70, cases.size() + " cases");
+        assertTrue(cases.size() >= 90, cases.size() + " cases");
         String kept = System.getenv("JAZMIN_WRITTEN");
         Path folder = folder(kept, "jazmin-java-sequences-");
         List<String> wrong = new ArrayList<>();
@@ -506,11 +548,31 @@ class WriteConformanceTest {
                                     break;
                                 }
                                 case "append":
-                                    append(write, step, path);
+                                case "update": {
+                                    // A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, the steps go on.
+                                    Object refuse = step.get("expect");
+                                    try {
+                                        if (one.getKey().equals("append")) {
+                                            append(write, step, path);
+                                        } else {
+                                            update(write, step, path);
+                                        }
+                                    } catch (JazminException error) {
+                                        if (refuse == null) {
+                                            throw error;
+                                        }
+                                        Map<String, Object> got = new LinkedHashMap<>();
+                                        got.put("error", kindOf(error));
+                                        if (stopped == null && !ConformanceTest.same(refuse, got)) {
+                                            stopped = one.getKey() + " refused with " + Json.write(got) + ", not " + Json.write(refuse);
+                                        }
+                                        break;
+                                    }
+                                    if (refuse != null && stopped == null) {
+                                        stopped = one.getKey() + " was not refused, expected " + Json.write(refuse);
+                                    }
                                     break;
-                                case "update":
-                                    update(write, step, path);
-                                    break;
+                                }
                                 default:
                                     throw new AssertionError("Unknown step " + one.getKey());
                             }

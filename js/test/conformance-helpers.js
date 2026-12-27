@@ -334,9 +334,18 @@ export function writeCase(testCase, target, applied = []) {
   });
   // A shared file (README, "Sequences"): its owner key, its grants, and what its document lets keys send back.
   const key = given.key === undefined ? undefined : JazminKey.parse(resolve(given.key));
-  const grantOf = ({ key: accessKey, rows = '*', columns = '*', label, expires, edit }) => ({
-    key: JazminAccessKey.parse(resolve(accessKey)), rows, columns, ...(label === undefined ? {} : { label }), ...(expires === undefined ? {} : { expires }),
+  // The password a non-shared file was written with: a step opens and rewrites the file with it, keeping its KDF count.
+  const password = given.password === undefined ? undefined : resolve(given.password);
+  const grantOf = ({ key: accessKey, rows = '*', columns = '*', files, label, expires, edit }) => ({
+    key: JazminAccessKey.parse(resolve(accessKey)), rows, columns, ...(files === undefined ? {} : { files }), ...(label === undefined ? {} : { label }), ...(expires === undefined ? {} : { expires }),
     ...(edit === undefined ? {} : { edit: Object.keys(edit).length ? edit : null }), // {}: no limit
+  });
+  // The stored files a step adds or replaces (spec 6.8), the paths it removes, and the locks it adds, changes or removes
+  // (6.8.1), as append() and update() take them: a lock as a map of its id to { password, iterations } (null removes it).
+  const stepFiles = (s) => ({
+    ...(s.addFiles ? { addFiles: s.addFiles.map(storedFile) } : {}),
+    ...(s.removeFiles ? { removeFiles: s.removeFiles } : {}),
+    ...(s.locks ? { locks: Object.fromEntries(s.locks.map(({ id, ...lock }) => [id, Object.keys(lock).length ? lock : null])) } : {}),
   });
   const settings = (edit) => (edit ? { edit } : {});
   const access = given.access && { ...given.access, grants: given.access.grants.map(grantOf) };
@@ -387,15 +396,27 @@ export function writeCase(testCase, target, applied = []) {
         continue;
       }
       const changes = {
-        ...(key ? { key } : {}), ...(s.insert ? { insert: rowsOf(tables[0].columns, s.insert) } : {}), ...(s.grants ? { grant: s.grants.map(grantOf) } : {}),
+        ...(key ? { key } : {}), ...(password === undefined ? {} : { password }),
+        ...(s.insert ? { insert: rowsOf(tables[0].columns, s.insert) } : {}), ...(s.grants ? { grant: s.grants.map(grantOf) } : {}),
+        ...stepFiles(s),
       };
-      if (kind === 'append') append(target, changes);
-      else {
-        update(target, {
-          ...changes, ...(s.delete ? { delete: s.delete } : {}), ...(s.revoke ? { revoke: s.revoke.map((k) => JazminAccessKey.parse(resolve(k))) } : {}),
-          ...('edit' in s ? { package: settings(s.edit) } : {}), ...(s.masks ? { masks: s.masks } : {}),
-        });
+      try {
+        if (kind === 'append') append(target, changes);
+        else {
+          update(target, {
+            ...changes, ...(s.delete ? { delete: s.delete } : {}), ...(s.revoke ? { revoke: s.revoke.map((k) => JazminAccessKey.parse(resolve(k))) } : {}),
+            ...('edit' in s ? { package: settings(s.edit) } : {}), ...(s.masks ? { masks: s.masks } : {}),
+          });
+        }
+      } catch (error) {
+        // A step the writer must refuse (narrowing file groups by an append, a lock file another writer holds): the
+        // step gives its `expect`, and the file is left as it was (the library changes nothing on a refusal). An
+        // error with no `expect` is a fault that stops the case.
+        if (!s.expect) throw error;
+        assert.deepEqual({ error: errorKind(error) }, s.expect, `${testCase.id}: ${kind} refused`);
+        continue;
       }
+      if (s.expect) assert.fail(`${testCase.id}: ${kind} was not refused, expected ${JSON.stringify(s.expect)}`);
     }
     return {};
   } catch (error) {
