@@ -4807,6 +4807,16 @@ board = board.refresh()?;                // the new version, or the same reader 
 board.changed()?;                        // false: the cheap check on its own
 ```
 
+```python
+board = jazmin.open("sales.jzm", key=key)
+# ... later, before serving a page:
+latest = board.refresh()                 # board itself when nothing changed
+if latest is not board:
+    board.close()                        # the old reader read its version until now
+    board = latest
+board.changed()                          # False: the cheap check on its own
+```
+
 - **What counts as a change:** an append (a new version at the end of the
   same file), or a file that `update()`, `compact()`, `rotateKey()` or
   `rotateOwnerKey()` replaced (a new file id), or a file that is gone. So is

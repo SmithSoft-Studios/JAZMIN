@@ -113,6 +113,15 @@ class Reader:
     @property
     def closed(self) -> bool: ...
     def table(self, name: Optional[str] = None) -> "Reader": ...
+    def changed(self) -> bool:
+        """Whether the file at this reader's path is no longer the version it opened (spec 11.2): an append, or an
+        `update`/`compact`/key rotation that replaced it, or a copy put in its place. A file that is gone counts as
+        changed; an unfinished append does not. A reader opened from bytes raises `JazminValidationError`."""
+    def refresh(self) -> "Reader":
+        """This reader when the file is unchanged (see `changed`); otherwise a new reader of the new version, opened
+        from the same path with the same options and reading the same table. The old reader keeps its version until it
+        is closed. A refresh that cannot open the new version raises what `open` would and leaves this reader working.
+        A reader opened from bytes raises `JazminValidationError`."""
     def rows(
         self,
         *,

@@ -57,7 +57,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | Publisher verify | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Saved shapes (write / list / use by name) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Arrow interop | — | 🔶 | ✅ | ✅ | ✅ | 🔶 |
-| **Reader refresh / changed / cache** | ✅ | ✅ | 🔶 | ❌ | ❌ | ❌ |
+| **Reader refresh / changed / cache** | ✅ | ✅ | 🔶 | 🔶 | ❌ | ❌ |
 | — Host-specific — | | | | | | |
 | Page / server / PDF-render helpers (#569) | ✅ | 🔶 | — | ❌ | — | — |
 | Viewer / browser reader | ✅ | — | — | — | — | — |
