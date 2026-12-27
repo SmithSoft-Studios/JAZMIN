@@ -12,9 +12,10 @@ numbers: their releases are under "Python package" and "Java library" headings.
   only by the right one, and with no Unicode normalization of a password — its own UTF-8 bytes), writes a password
   file at the KDF count it is given and refuses a count below the floor (1,000) or above the reference limit
   (10,000,000), and stores files read back whole, by range (across a block's end, to the end and past it) and with
-  their actions — plain, with a key and with a password. The JavaScript and .NET runners learned the new `write`
-  members (`key`, `password`, `kdfIterations`, `files`) and a check's `open`; both libraries write every case and read
-  back what the other wrote. No change to any library or to the file format.
+  their actions — plain, with a key and with a password. All six runners (JavaScript, .NET, the Rust core, Python, C
+  and Java) learned the new `write` members (`key`, `password`, `kdfIterations`, `files`) and a check's `open`; every
+  library writes each case and reads it back, and the core, C and Java files are read by JavaScript and .NET too (CI's
+  "Core writes" job). No change to any library or to the file format.
 - **Conformance suite: every case file is checked against `case.schema.json` on each build, and the schema brought up
   to date (issue #574, groundwork).** `scripts/make-conformance.mjs` — and its `--check`, which `npm test` runs —
   now validates each file under `spec/conformance/cases` against `spec/conformance/case.schema.json` with a JSON
