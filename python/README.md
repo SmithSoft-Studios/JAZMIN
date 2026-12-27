@@ -707,6 +707,10 @@ done = jazmin.append(
 - A file with a key or a password needs it; the new rows are encrypted with the file's own keys.
 - `<file>.lock` is held while it works: an append that finds another writer's lock fails with `OSError`. If
   anything fails, the file is as it was. Python's lock is released while the file is read and written.
+- `progress=report` (since this version) calls `report` with `{"stage": "write", "done": 5000, "total": None}` as
+  each chunk is written (`"indexes"` as a table's indexes are built), as `update` does; `total` is None, since an
+  append does not know how many rows are to come. An exception it raises stops the append, comes out of the call,
+  and leaves the file as it was; Ctrl+C stops it too.
 - A file shared with access keys takes appends from its owner key (`key=` the owner's `jzk1-...`): the new rows go
   to their partitions, each access key sees what its grant opens of them, and every grant stays as it was. An
   access key is refused with `JazminKeyError`.

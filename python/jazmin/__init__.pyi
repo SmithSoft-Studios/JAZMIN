@@ -430,6 +430,7 @@ def append(
     add_files: Optional[Iterable[dict[str, Any]]] = None,
     remove_files: Optional[Iterable[str]] = None,
     grants: Optional[Iterable[dict[str, Any]]] = None,
+    progress: Optional[Callable[[dict[str, Any]], object]] = None,
 ) -> _Appended:
     """Appends to a table of a file without writing the file again (spec 11.2), and gives what was done:
     `row_count`, `inserted`, `updated`, `deleted`, `append_count`, `deleted_row_count` and `expired_grants_removed`.
