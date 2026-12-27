@@ -181,6 +181,26 @@ jazmin_status jazmin_open_memory(const uint8_t *data,
 void jazmin_reader_free(struct jazmin_reader *reader);
 
 /*
+ Whether the file at this reader's path is no longer the version it opened (spec 11.2): an append added a version,
+ or update, compaction or a key rotation replaced it, or a copy with another version was put in its place. A file
+ that is gone counts as changed; an unfinished append does not. The check is cheap (the file's id, size, last 44
+ bytes and header are compared). *out is set to 1 when the file changed and 0 when it did not. A reader opened from
+ bytes has no path and gives JAZMIN_VALIDATION.
+ */
+jazmin_status jazmin_reader_changed(const struct jazmin_reader *reader, uint8_t *out, struct jazmin_error **error);
+
+/*
+ Opens the new version of the file, if there is one (see jazmin_reader_changed). When nothing changed, *out is set
+ to NULL and this reader goes on reading its version; otherwise *out is a new reader of the new version, opened from
+ the same path with the same options, which the caller frees with jazmin_reader_free, and this reader still reads
+ its own version until it is freed. A new version that cannot be opened (a revoked or expired key, a damaged file)
+ gives what jazmin_open_path would, and this reader is untouched. A reader opened from bytes gives JAZMIN_VALIDATION.
+ */
+jazmin_status jazmin_reader_refresh(const struct jazmin_reader *reader,
+                                    struct jazmin_reader **out,
+                                    struct jazmin_error **error);
+
+/*
  What the file says, as JSON text. what is one of:
 
  "file": {"tables": [{"name", "columns", "rowCount", "sortedBy", "sort", "indexes"}], "metadata", "links",

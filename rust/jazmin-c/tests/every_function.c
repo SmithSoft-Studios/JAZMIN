@@ -114,6 +114,12 @@ static void rows(void) {
           holds(&buffer, "</people>"));
     CHECK(GOOD(jazmin_verify(reader, &buffer, &error)) && holds(&buffer, "\"checkedBy\":\"checksum\""));
 
+    /* The file has not changed since it was opened, so refresh() gives no new reader. */
+    uint8_t changed_flag = 1;
+    jazmin_reader *fresh = NULL;
+    CHECK(GOOD(jazmin_reader_changed(reader, &changed_flag, &error)) && changed_flag == 0);
+    CHECK(GOOD(jazmin_reader_refresh(reader, &fresh, &error)) && fresh == NULL);
+
     /* A stream works on after its reader is freed, and may be freed before its end. */
     if (GOOD(jazmin_query(reader, NULL, NULL, &stream, &error))) {
         jazmin_stream *left = NULL;

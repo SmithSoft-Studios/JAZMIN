@@ -371,6 +371,41 @@ pub unsafe extern "C" fn jazmin_reader_free(reader: *mut jazmin_reader) {
     }
 }
 
+/// Whether the file at this reader's path is no longer the version it opened (spec 11.2): an append added a version,
+/// or update, compaction or a key rotation replaced it, or a copy with another version was put in its place. A file
+/// that is gone counts as changed; an unfinished append does not. The check is cheap (the file's id, size, last 44
+/// bytes and header are compared). *out is set to 1 when the file changed and 0 when it did not. A reader opened from
+/// bytes has no path and gives JAZMIN_VALIDATION.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_changed(reader: *const jazmin_reader, out: *mut u8, error: *mut *mut jazmin_error) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, 0u8)?;
+            give(u8::from(open(reader)?.reader.changed()?));
+            Ok(())
+        })
+    }
+}
+
+/// Opens the new version of the file, if there is one (see jazmin_reader_changed). When nothing changed, *out is set
+/// to NULL and this reader goes on reading its version; otherwise *out is a new reader of the new version, opened from
+/// the same path with the same options, which the caller frees with jazmin_reader_free, and this reader still reads
+/// its own version until it is freed. A new version that cannot be opened (a revoked or expired key, a damaged file)
+/// gives what jazmin_open_path would, and this reader is untouched. A reader opened from bytes gives JAZMIN_VALIDATION.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_refresh(reader: *const jazmin_reader, out: *mut *mut jazmin_reader, error: *mut *mut jazmin_error) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, std::ptr::null_mut())?;
+            let reader = open(reader)?;
+            if reader.reader.changed()? {
+                give(jazmin_reader::new(reader.reader.refresh()?));
+            }
+            Ok(())
+        })
+    }
+}
+
 /// What the file says, as JSON text. what is one of:
 ///
 /// "file": {"tables": [{"name", "columns", "rowCount", "sortedBy", "sort", "indexes"}], "metadata", "links",

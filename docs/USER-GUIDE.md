@@ -4817,6 +4817,19 @@ if latest is not board:
 board.changed()                          # False: the cheap check on its own
 ```
 
+```c
+/* C: changed() sets a flag; refresh() gives a new reader, or NULL when nothing changed. */
+uint8_t changed = 0;
+jazmin_reader_changed(board, &changed, &error);   /* the cheap check on its own */
+
+jazmin_reader *latest = NULL;
+jazmin_reader_refresh(board, &latest, &error);
+if (latest != NULL) {                              /* NULL: the file had not changed */
+    jazmin_reader_free(board);                     /* the old reader read its version until now */
+    board = latest;
+}
+```
+
 - **What counts as a change:** an append (a new version at the end of the
   same file), or a file that `update()`, `compact()`, `rotateKey()` or
   `rotateOwnerKey()` replaced (a new file id), or a file that is gone. So is
@@ -4847,7 +4860,8 @@ board.changed()                          # False: the cheap check on its own
   it is closed or dropped, to open the next version. A reader opened from
   bytes or a stream has no path: `changed()` and `refresh()` throw
   `JazminValidationError` (.NET `JazminValidationException`, Rust
-  `Error::Validation`). `openAsync` readers have their path.
+  `Error::Validation`, C `JAZMIN_VALIDATION`). `openAsync` readers have their
+  path.
 
 **One file per tenant: `JazminReaderCache`.** A server that keeps each
 customer's data in a file of its own, with a key of its own, would otherwise
