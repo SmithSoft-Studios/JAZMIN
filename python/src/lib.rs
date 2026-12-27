@@ -738,6 +738,44 @@ impl Reader {
         })
     }
 
+    /// Whether the file at this reader's path is no longer the version it opened (spec 11.2): an append added a
+    /// version, or `update`, `compact` or a key rotation replaced it, or a copy with another version was put in its
+    /// place. A file that is gone counts as changed; an unfinished append does not. Cheap: the file's id, size, last
+    /// 44 bytes and header are compared with what the reader opened. A reader opened from bytes has no path and
+    /// raises `JazminValidationError`.
+    fn changed(&self, py: Python<'_>) -> PyResult<bool> {
+        let file = self.shared.file()?;
+        py.detach(|| file.reader.changed()).map_err(raise)
+    }
+
+    /// This reader when the file is unchanged (see `changed`); otherwise a new reader of the new version, opened from
+    /// the same path with the same options and reading the same table. This reader keeps its version until it is
+    /// closed. A refresh that cannot open the new version (a revoked or expired key, a damaged file) raises what
+    /// `open` would and leaves this reader working. A reader opened from bytes raises `JazminValidationError`.
+    fn refresh(slf: Bound<'_, Self>) -> PyResult<Py<Reader>> {
+        let py = slf.py();
+        let (file, table) = {
+            let this = slf.borrow();
+            (this.shared.file()?, this.table.clone())
+        };
+        if !py.detach(|| file.reader.changed()).map_err(raise)? {
+            return Ok(slf.unbind()); // the same reader object, as JavaScript and .NET return
+        }
+        let refreshed = py.detach(|| file.reader.refresh()).map_err(raise)?;
+        let new_file = Arc::new(File {
+            reader: refreshed,
+            tables: Mutex::new(HashMap::new()),
+        });
+        new_file.table(&table)?;
+        Py::new(
+            py,
+            Reader {
+                shared: Shared(Arc::new(Mutex::new(Some(new_file)))),
+                table,
+            },
+        )
+    }
+
     /// Every row, as a dict by column name, in file order. `select` names the columns to give; `offset` and `limit`
     /// count rows; `reverse=True` gives the last row first. With `masked='merge'` each masked column is one column,
     /// as viewers show it (see `masked_view`), and `reveal_masked` says which unlocked ones give their values: True
