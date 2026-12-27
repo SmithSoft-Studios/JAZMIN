@@ -463,7 +463,7 @@ class WriteConformanceTest {
     }
 
     /** A non-shared file opens and rewrites with its key or password; the new sections keep the file's keys. */
-    static void credentials(WriteOptions<?> options, Map<String, Object> write) {
+    static void credentials(WriteOptions<?> options, Map<String, Object> write) throws IOException {
         String key = (String) ConformanceTest.resolve(write.get("key"));
         String password = (String) ConformanceTest.resolve(write.get("password"));
         if (key != null) {
