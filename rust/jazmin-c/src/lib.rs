@@ -926,8 +926,9 @@ pub unsafe extern "C" fn jazmin_json_columns(
             let detect_dates = request::json_in(text_or_none("options_json", options_json)?)?;
             let columns = match text_or_none("from_path", from_path)? {
                 Some(_) if len > 0 => return Err(invalid("Give the JSON text (data and len) or from_path, not both")),
-                Some(from) => jazmin::json_columns_bytes(&std::fs::read(from)?, detect_dates)?,
-                None => jazmin::json_columns_bytes(bytes_of("data", data, len)?, detect_dates)?,
+                // Streamed a block at a time, so a file of any size is never held.
+                Some(from) => jazmin::json_columns(std::fs::File::open(from)?, detect_dates)?,
+                None => jazmin::json_columns(bytes_of("data", data, len)?, detect_dates)?,
             };
             let columns = Json::Array(columns.iter().map(describe::column).collect());
             give(buffer(columns.to_string().into_bytes()));
@@ -1215,9 +1216,11 @@ pub unsafe extern "C" fn jazmin_writer_csv(
     }
 }
 
-/// A whole JSON document (spec 10.1, UTF-8) with rows for a table: what jazmin_writer_csv is for CSV, but the JSON is
-/// given whole in one call (the core reads it whole), as data and len; table and how are as there. The JSON is an array
-/// of objects, JSON Lines, or a single object.
+/// JSON (spec 10.1, UTF-8) with rows for a table: what jazmin_writer_csv is for CSV, but, like jazmin_writer_xml, the
+/// JSON may be streamed from a file. Give it whole in one call as bytes (data and len, from_path NULL), or stream it
+/// from from_path a block at a time (data NULL, len 0), so that a file of any size is never held. table and how are as
+/// for jazmin_writer_csv. Giving both the bytes and from_path is refused. The JSON is an array of objects, JSON Lines,
+/// or a single object.
 ///
 /// Each object is a row; a member is a column by its name, read as the column's type; a member that is no column is
 /// left out, and a column an object leaves out is null. A value that is not of its column's type is JAZMIN_VALIDATION,
@@ -1225,12 +1228,13 @@ pub unsafe extern "C" fn jazmin_writer_csv(
 /// written (detectDates is for jazmin_json_columns).
 ///
 /// After an error from the JSON the writer takes nothing more: free it. An error in the call itself (a table that is
-/// not there) changes nothing, and the writer goes on.
+/// not there, a from_path that can't be opened) changes nothing, and the writer goes on.
 #[no_mangle]
 pub unsafe extern "C" fn jazmin_writer_json(
     writer: *mut jazmin_writer,
     table: *const c_char,
     how: *const c_char,
+    from_path: *const c_char,
     data: *const u8,
     len: usize,
     error: *mut *mut jazmin_error,
@@ -1239,7 +1243,15 @@ pub unsafe extern "C" fn jazmin_writer_json(
         call(error, || {
             let writer = writer.as_mut().ok_or_else(|| invalid("writer is NULL"))?;
             let (table, how) = (text_or_none("table", table)?, text("how", how)?);
-            let data = write::Piece::Json(bytes_of("data", data, len)?);
+            let from = text_or_none("from_path", from_path)?;
+            if from.is_some() && len > 0 {
+                return Err(invalid("Give the JSON (data and len) or from_path, not both"));
+            }
+            let source = match from {
+                Some(from) => write::Input::File(std::fs::File::open(from)?),
+                None => write::Input::Bytes(bytes_of("data", data, len)?),
+            };
+            let data = write::Piece::Json(source);
             match &mut writer.to {
                 Target::New(file) => file.rows(table, how, data),
                 Target::Append(append) => append.rows(table, how, data),
@@ -1282,8 +1294,8 @@ pub unsafe extern "C" fn jazmin_writer_xml(
                 return Err(invalid("Give the XML (data and len) or from_path, not both"));
             }
             let source = match from {
-                Some(from) => write::XmlInput::File(std::fs::File::open(from)?),
-                None => write::XmlInput::Bytes(bytes_of("data", data, len)?),
+                Some(from) => write::Input::File(std::fs::File::open(from)?),
+                None => write::Input::Bytes(bytes_of("data", data, len)?),
             };
             let data = write::Piece::Xml(source);
             match &mut writer.to {

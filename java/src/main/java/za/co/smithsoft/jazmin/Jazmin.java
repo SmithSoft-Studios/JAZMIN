@@ -240,8 +240,8 @@ public final class Jazmin {
     }
 
     /**
-     * As {@link #jsonColumns(byte[], JsonOptions)}, for a file of JSON on disk. The file is read whole, as the core
-     * reads JSON; unlike {@link #csvColumns(Path, CsvOptions)}, which reads a block at a time.
+     * As {@link #jsonColumns(byte[], JsonOptions)}, for a file of JSON on disk, which is read a block at a time: a file
+     * of any size is never held, so the columns of a large file are found with bounded memory.
      *
      * @throws IOException when the file can't be read
      */

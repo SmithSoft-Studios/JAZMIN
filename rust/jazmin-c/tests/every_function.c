@@ -500,19 +500,42 @@ static void csv(void) {
     jazmin_reader_free(reader);
     CHECK(written > 10000 && again == written);
 
-    /* The columns JSON makes, and a file of them from the JSON given whole in one call. */
+    /* The columns JSON makes, from memory and streamed from a file on disk, and a file of them, the JSON given whole
+     * in one call and then streamed from the file a block at a time (data NULL, len 0). */
     {
         const char *doc = "[{\"a\":1,\"b\":\"x\"},{\"a\":2,\"b\":\"y\"}]";
+        const char *js = "json-by-every-function.json";
+        FILE *on_disk = fopen(js, "wb");
+        CHECK(on_disk != NULL);
+        if (on_disk != NULL) {
+            CHECK(fwrite(doc, 1, strlen(doc), on_disk) == strlen(doc));
+            fclose(on_disk);
+        }
         CHECK(GOOD(jazmin_json_columns((const uint8_t *)doc, strlen(doc), NULL, NULL, &columns, &error)));
+        CHECK(columns.data != NULL && strstr((const char *)columns.data,
+            "{\"name\":\"a\",\"type\":\"int\",\"nullable\":false}") != NULL);
+        jazmin_buffer_free(&columns);
+        /* The same columns, streamed from the file on disk (data NULL, len 0). */
+        CHECK(GOOD(jazmin_json_columns(NULL, 0, js, NULL, &columns, &error)));
         CHECK(columns.data != NULL && strstr((const char *)columns.data,
             "{\"name\":\"a\",\"type\":\"int\",\"nullable\":false}") != NULL);
         CHECK(snprintf(options, sizeof options, "{\"columns\": %s}", (const char *)columns.data) < (int)sizeof options);
         jazmin_buffer_free(&columns);
         CHECK(jazmin_json_columns(NULL, 0, NULL, NULL, &columns, NULL) == JAZMIN_VALIDATION && columns.data == NULL);
+        /* A file of those columns from the JSON given whole in one call. */
         CHECK(GOOD(jazmin_create(out, NULL, NULL, NULL, options, &writer, &error)));
-        CHECK(GOOD(jazmin_writer_json(writer, NULL, "insert", (const uint8_t *)doc, strlen(doc), &error)));
+        CHECK(GOOD(jazmin_writer_json(writer, NULL, "insert", NULL, (const uint8_t *)doc, strlen(doc), &error)));
         CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)) && holds(&buffer, "\"rowCount\":2"));
         jazmin_writer_free(writer);
+        remove(out);
+        /* And a file made by streaming the JSON from disk; giving both the bytes and from_path is refused, and the
+         * writer goes on to be finished. */
+        CHECK(GOOD(jazmin_create(out, NULL, NULL, NULL, options, &writer, &error)));
+        CHECK(jazmin_writer_json(writer, NULL, "insert", js, (const uint8_t *)doc, strlen(doc), NULL) == JAZMIN_VALIDATION);
+        CHECK(GOOD(jazmin_writer_json(writer, NULL, "insert", js, NULL, 0, &error)));
+        CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)) && holds(&buffer, "\"rowCount\":2"));
+        jazmin_writer_free(writer);
+        remove(js);
     }
 
     /* The columns XML makes, from memory and streamed from a file on disk, and a file of them, the XML given whole in
