@@ -31,5 +31,8 @@ app.Run();
 - **ETags** are the files' SHA-256: an unchanged file answers 304.
 - **Pages and SVG are sandboxed** with the JAZMIN viewer's document policy, so a stored page cannot act as your site.
   To show a file's document, open the `.jzm` in the JAZMIN viewer.
+- **Another host** (Blazor, a plain `HttpListener`, request interception): `DocumentPolicy.For(reader.Package, self)`
+  in the core `Jazmin` package returns the same policy string, and `DocumentPolicy.Sandbox` the sandbox directive,
+  without this package.
 
 See the [user guide](https://github.com/SmithSoft-Studios/JAZMIN/blob/main/docs/USER-GUIDE.md), section 19.

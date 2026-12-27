@@ -4100,6 +4100,12 @@ app.MapJazminFiles("/docs/{id}", async context =>
 - **Pages and SVG** get the same policy and sandbox as in JavaScript;
   `new JazminFilesOptions { Sandbox = false, Origin = "https://files.example.com" }`
   turns the sandbox off for files served from an origin of their own.
+- **Another host** (Blazor, a plain `HttpListener`, request interception in a
+  web view): `DocumentPolicy.For(reader.Package, self)` in the core `Jazmin`
+  package returns the same Content-Security-Policy string, and
+  `DocumentPolicy.Sandbox` the sandbox directive, so you can set them yourself
+  without `MapJazminFiles`. (Python: `jazmin.document_policy`; JavaScript:
+  `documentPolicy`.)
 - **PDFs from .NET:** not built in. Render them with `renderPdf` from
   JavaScript (above).
 
