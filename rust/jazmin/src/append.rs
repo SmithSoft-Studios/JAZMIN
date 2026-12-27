@@ -747,7 +747,13 @@ mod tests {
             writer.write_row(vec![Value::Int(n)]).unwrap();
         }
         fs::write(&path, writer.finish().unwrap()).unwrap();
-        let count = |path: &Path| Reader::open_path_with(path, &crate::OpenOptions::default()).unwrap().table(None).unwrap().row_count();
+        let count = |path: &Path| {
+            Reader::open_path_with(path, &crate::OpenOptions::default())
+                .unwrap()
+                .table(None)
+                .unwrap()
+                .row_count()
+        };
 
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, u64)>::new()));
         let heard = seen.clone();
