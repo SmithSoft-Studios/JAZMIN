@@ -7,6 +7,15 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Python: a `.jzm` as a portable script — `jazmin.portable_script` (spec 6.8, issue #569).** Writes a file as a
+  script a page opened from disk can load (`JazminBrowser.openScript()`), registering it as base64 in
+  `globalThis.JazminScripts`; the file inside stays encrypted, so the page still needs the key. `file` is a path or
+  bytes; anything under 64 bytes or without the `JZM1` magic is refused, and a file too large for a browser script
+  (about 380 MB) is refused with the shared message. The text is **byte-for-byte** the JavaScript
+  (`portableScript`) and .NET (`JazminFile.PortableScript`) output — proven by `python/tests/test_portable.py`
+  against the same `js-key.jzm` fixture and the name-quoting cases the JavaScript and .NET suites use (quotes,
+  backslashes, control characters, a lone surrogate, non-ASCII kept raw). Read-path only; no change to the file
+  format.
 - **Python: serve a file's embedded files — `jazmin.document_policy`, `jazmin.file_handler`, `jazmin.serve_files`
   (WSGI) and `jazmin.serve_files_asgi` (ASGI) (spec 6.8, issue #569).** The same helpers the JavaScript library has,
   ported to Python with no new dependency. `file_handler(reader)` answers a request for one of the reader's embedded

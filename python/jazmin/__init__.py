@@ -57,6 +57,7 @@ from ._csv import from_csv, import_csv_file
 from ._json import from_json, import_json_file
 from ._xml import from_xml, import_xml_file
 from ._server import document_policy, file_handler, serve_files, serve_files_asgi
+from ._portable import portable_script
 
 __all__ = [
     "JazminAccessExpiredError",
@@ -83,6 +84,7 @@ __all__ = [
     "file_handler",
     "serve_files",
     "serve_files_asgi",
+    "portable_script",
     "apply_changes",
     "generate_access_key",
     "generate_file_unlock_token",

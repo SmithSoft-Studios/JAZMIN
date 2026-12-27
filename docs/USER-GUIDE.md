@@ -6205,10 +6205,10 @@ choosing:
 jazmin script reports/statement.jzm      # writes reports/statement.jzm.js
 ```
 
-In code, `portableScript(file)` (Node) and `JazminFile.PortableScript(path)`
-(.NET) return the same text (quickstart step 18, .NET sample step 20). Your
-page, with the browser reader (the sample's `small-file.html` is a whole
-one):
+In code, `portableScript(file)` (Node), `JazminFile.PortableScript(path)`
+(.NET) and `jazmin.portable_script(file)` (Python) return the same text
+(quickstart step 18, .NET sample step 20). Your page, with the browser reader
+(the sample's `small-file.html` is a whole one):
 
 ```html
 <script src="jazmin-browser.js"></script>
@@ -7327,6 +7327,9 @@ make_server("", 8080, app).serve_forever()
   `handle(path, *, method="GET", range=None, if_none_match=None)` → an object with `status`, `headers`, `body()` and
   `chunks()`, without a server. `jazmin.document_policy(reader.package)` builds the viewer's security-policy string
   on its own. Python has no document rendering (the viewer and `renderPdf` are JavaScript, section 19.4).
+- **A page opened from disk:** `jazmin.portable_script(file, name=...)` writes the `.jzm` as a script a page can
+  load (section 24.4), byte-for-byte the text the Node and .NET libraries write. `file` is a path or bytes; the file
+  inside stays encrypted, so the page still needs the key.
 
 ## 28. Reading from C
 
