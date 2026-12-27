@@ -4830,6 +4830,17 @@ if (latest != NULL) {                              /* NULL: the file had not cha
 }
 ```
 
+```java
+JazminReader board = Jazmin.open(Path.of("sales.jzm"), OpenOptions.key(key));
+// ... later, before serving a page:
+JazminReader latest = board.refresh();   // board itself when nothing changed
+if (latest != board) {
+    board.close();                       // the old reader read its version until now
+    board = latest;
+}
+board.changed();                         // false: the cheap check on its own
+```
+
 - **What counts as a change:** an append (a new version at the end of the
   same file), or a file that `update()`, `compact()`, `rotateKey()` or
   `rotateOwnerKey()` replaced (a new file id), or a file that is gone. So is
@@ -4859,7 +4870,7 @@ if (latest != NULL) {                              /* NULL: the file had not cha
 - A reader opened from a path keeps the key or password it was given until
   it is closed or dropped, to open the next version. A reader opened from
   bytes or a stream has no path: `changed()` and `refresh()` throw
-  `JazminValidationError` (.NET `JazminValidationException`, Rust
+  `JazminValidationError` (.NET and Java `JazminValidationException`, Rust
   `Error::Validation`, C `JAZMIN_VALIDATION`). `openAsync` readers have their
   path.
 
