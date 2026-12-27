@@ -81,6 +81,11 @@ export function createFileHandler(reader, { origin = "'self'", sandbox = true } 
     const file = files.get(path);
     if (!file) return reply(404, { 'content-type': 'text/plain; charset=utf-8' }, () => Buffer.from('Not found'));
     if (method !== 'GET' && method !== 'HEAD') return reply(405, { allow: 'GET, HEAD' });
+    // A file behind a lock the reader has not unlocked (spec 6.8.1): refused before any header, so nothing of it is
+    // written and no byte sent. The caller can unlock the reader first. Checked live, so an unlock is seen at once.
+    if (file.lock && !reader.locks.some((l) => l.id === file.lock.id && l.unlocked)) {
+      return reply(403, { 'content-type': 'text/plain; charset=utf-8' }, () => Buffer.from('File is locked'));
+    }
     const etag = `"${file.sha256}"`;
     const headers = {
       'content-type': file.type || 'application/octet-stream',

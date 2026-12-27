@@ -159,6 +159,14 @@ and a write, an export or a key rotation that fails leaves the file that was the
   - XML with a carriage return in a value that the JavaScript library wrote up to 1.8.10 is read with a line feed
     there.
 
+### Changed
+- **The file handler answers 403 for a file behind a lock the reader has not unlocked (spec 6.8.1), decided before
+  any header is written** (issue #569). JavaScript's `serveFiles` / `createFileHandler` wrote 200 and the file's
+  headers and then failed mid-stream when the read hit the lock; .NET's `MapJazminFiles` threw after staging the
+  headers. Both now fail closed with 403 (HEAD the same) and send nothing of the file. The caller can `unlock()` the
+  reader first to serve it; the lock state is checked live, so an unlock on the same reader is seen at once. New tests
+  in `js/test/server.test.js` and `dotnet/tests/.../AspNetCoreTests.cs`.
+
 ### Security
 - **.NET on macOS: a file that takes the place of another keeps its owner and group** (TASKS H-114, point 1). The
   .NET library gave the new file the old one's permissions there and nothing more, since .NET has no call that
