@@ -2927,9 +2927,26 @@ fn _csv_columns<'py>(py: Python<'py>, source: &Bound<'py, PyAny>, delimiter: &st
 
 /// JSON to read: bytes that Python holds, or the path of a file. A JSON file is read whole (spec 10.1), so there is
 /// one source for both the columns and the rows.
+/// JSON to read: bytes that Python holds, or the path of a file. Read a block at a time (spec 10.1), so a file of any
+/// size takes one block and the one object being read, never the whole file.
 enum JsonSource {
     Bytes(pyo3::pybacked::PyBackedBytes),
     Path(PathBuf),
+}
+
+/// JSON as it is read, a block at a time.
+enum JsonInput<'a> {
+    Bytes(&'a [u8]),
+    File(std::fs::File),
+}
+
+impl Read for JsonInput<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            JsonInput::Bytes(bytes) => bytes.read(out),
+            JsonInput::File(file) => file.read(out),
+        }
+    }
 }
 
 impl JsonSource {
@@ -2944,11 +2961,10 @@ impl JsonSource {
         ))
     }
 
-    /// The file's bytes, read whole. Held to UTF-8 by the core, which gives the one error every library gives.
-    fn bytes(&self) -> core::Result<std::borrow::Cow<'_, [u8]>> {
+    fn input(&self) -> core::Result<JsonInput<'_>> {
         Ok(match self {
-            JsonSource::Bytes(bytes) => std::borrow::Cow::Borrowed(bytes.as_ref()),
-            JsonSource::Path(path) => std::borrow::Cow::Owned(std::fs::read(path)?),
+            JsonSource::Bytes(bytes) => JsonInput::Bytes(bytes),
+            JsonSource::Path(path) => JsonInput::File(std::fs::File::open(path)?),
         })
     }
 }
@@ -2958,7 +2974,7 @@ impl JsonSource {
 #[pyo3(signature = (source, detect_dates))]
 fn _json_columns<'py>(py: Python<'py>, source: &Bound<'py, PyAny>, detect_dates: bool) -> PyResult<Vec<Bound<'py, PyDict>>> {
     let source = JsonSource::of(source)?;
-    let columns = py.detach(|| core::json_columns_bytes(&source.bytes()?, detect_dates)).map_err(raise)?;
+    let columns = py.detach(|| core::json_columns(source.input()?, detect_dates)).map_err(raise)?;
     columns.iter().map(|column| column_dict(py, column)).collect()
 }
 
@@ -3402,8 +3418,7 @@ impl Writer {
         let (written, result) = py.detach(|| {
             let mut written = 0;
             let all = || {
-                let bytes = source.bytes()?;
-                let mut rows = core::JsonRows::from_bytes(&bytes, columns)?;
+                let mut rows = core::JsonRows::new(source.input()?, columns)?;
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                 let Writing::Open(writer) = &mut *state else {
                     return Err(core::Error::Validation("The writer is closed".into()));

@@ -55,12 +55,15 @@ numbers: their releases are under "Python package" and "Java library" headings.
   regenerated, and `rust/jazmin-c/tests/conformance.py` runs the shared `json.json` vectors through the built library.
 - **Python: import JSON into a file — `jazmin.from_json` and `jazmin.import_json_file` (spec 10.1, issue #573).**
   `from_json(json, file, *, columns=None, detect_dates=False, **writer_options)` makes a file from JSON text or bytes;
-  `import_json_file(path, file, ...)` from a file. The JSON is an array of objects, JSON Lines, or a single object;
-  the columns are worked out from the objects (the same inference as the other libraries) or given, and every `Writer`
-  option (`key`, `indexes`, `sorted_by`, `metadata` and the rest) applies. A file whose bytes are not UTF-8 is refused
-  (`JSON is not UTF-8 text`) and none is left. The reading and writing are done by the core (`json_columns_bytes`,
-  `JsonRows`); nothing of the JSON is made into Python values. Held to the shared vectors (`python/tests/test_json.py`
-  over `spec/conformance/json.json`). The C and Java bindings, and the XML half of #573, are still to come.
+  `import_json_file(path, file, ...)` from a file, read a block at a time so a file of any size takes one block and
+  the one object being read (not the whole file in memory). The JSON is an array of objects, JSON Lines, or a single
+  object; the columns are worked out from the objects (the same inference as the other libraries) or given, and every
+  `Writer` option (`key`, `indexes`, `sorted_by`, `metadata` and the rest) applies. A file whose bytes are not UTF-8
+  is refused (`JSON is not UTF-8 text`) and none is left. The reading and writing are done by the core
+  (`json_columns`, `JsonRows`) a block at a time; nothing of the JSON is made into Python values. Held to the shared
+  vectors (`python/tests/test_json.py` over `spec/conformance/json.json`). Measured (200,000 rows / 12.39 MB):
+  `import_json_file` grows the peak working set ~2.2 MB (~0.18× the file) against `from_json` holding the whole bytes
+  at ~14.6 MB.
 - **Rust core: a table can be read from JSON (spec 10.1), the first core-backed library to do so (issue #573).**
   `json_columns` works the columns out from the objects — type inference (int, float, bool, string; nested arrays and
   objects as `json`), first-seen column order and nullability — exactly as `js/src/schema.js` does; `JsonRows` reads
