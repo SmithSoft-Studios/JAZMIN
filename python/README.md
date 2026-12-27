@@ -838,6 +838,36 @@ Measured (in Docker on one machine, a new process each, three runs): a CSV file 
 The CSV that comes out is byte for byte the CSV that went in, from both libraries. The core reads and writes it a
 block at a time, and no Python value is made of a cell.
 
+### Serving embedded files
+
+The same helpers the JavaScript library has, for serving a file's embedded files (spec 6.8) — invoices, photos or
+videos stored with the records. A WSGI application for Flask, Django or `wsgiref`, and an ASGI one for Starlette or
+FastAPI; standard library only, no new dependency.
+
+```python
+import jazmin
+from wsgiref.simple_server import make_server
+
+reader = jazmin.open("claims.jzm", key=access_key)      # what this key can see is what is served
+app = jazmin.serve_files(reader, prefix="/files/")       # a WSGI app; serve_files_asgi(reader, ...) for ASGI
+make_server("", 8080, app).serve_forever()               # GET /files/claims/CL-0015/photo-1.png
+```
+
+- **Byte ranges** (`Range: bytes=…`, one per request, 206) are served from the blocks they fall in, so a video
+  streams and seeks without reading the whole file. Whole files stream a 256 KiB block at a time, with the file's
+  SHA-256 checked at the end.
+- **Caching:** each file's ETag is its SHA-256, so an unchanged file is answered 304.
+- **Only what the key can see** is served; other files are 404, as if absent.
+- **A file behind a lock** the reader has not unlocked is 403, decided before any header, so nothing of it is sent.
+  `reader.unlock(...)` first to serve it; the lock state is checked live.
+- **Pages and SVG are sandboxed:** they get the document's security policy and, by default, a sandbox.
+- **A request outside the prefix, and a 404,** go to a `fallback` application when you pass one.
+- **Your own server, interception or tests:** `jazmin.file_handler(reader)` gives
+  `handle(path, *, method="GET", range=None, if_none_match=None)` → an object with `status`, `headers`, `body()`
+  and `chunks()`, with no server; `jazmin.document_policy(reader.package)` builds the policy string on its own. The
+  policy string is byte-for-byte the JavaScript and .NET libraries'. Python has no document rendering (the viewer
+  and `renderPdf` are JavaScript).
+
 ### Publisher signatures
 
 `jazmin.verify_publisher` checks a file's publisher signature (spec 6.9.8), as the JavaScript and .NET libraries'

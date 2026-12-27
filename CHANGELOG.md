@@ -7,6 +7,18 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Python: serve a file's embedded files — `jazmin.document_policy`, `jazmin.file_handler`, `jazmin.serve_files`
+  (WSGI) and `jazmin.serve_files_asgi` (ASGI) (spec 6.8, issue #569).** The same helpers the JavaScript library has,
+  ported to Python with no new dependency. `file_handler(reader)` answers a request for one of the reader's embedded
+  files by path with a `FileResponse` (`status`, `headers`, `body()`, `chunks()`): only files the key can see are
+  served (404 otherwise), a file behind a lock the reader has not unlocked is 403 before any header (spec 6.8.1), one
+  byte range per request (206), an ETag from each file's SHA-256 (304), and pages and SVG get the document's
+  Content-Security-Policy (and, by default, a sandbox). `serve_files(reader, prefix=…, fallback=…)` is a WSGI
+  application (Flask, Django, `wsgiref`) and `serve_files_asgi` an ASGI one (Starlette, FastAPI), each streaming the
+  body a 256 KiB block at a time so a large file is never held whole, and a whole file's SHA-256 checked at the end.
+  `document_policy(reader.package)` builds the viewer's policy string, byte-for-byte the JavaScript and .NET text.
+  Held to the JavaScript and .NET answers by `python/tests/test_server.py`. Read-path only; no change to the file
+  format.
 - **Java: import XML — `Jazmin.xmlColumns` and `JazminWriter.xml` / `upsertXml` (spec 10.3, issue #573).**
   `Jazmin.xmlColumns(bytes|Path, XmlOptions)` works a table's columns out from the canonical tabular XML shape
   (`<jazmin><row><id>1</id>…</row></jazmin>`), with `XmlOptions.inferTypes(false)` to keep every column text;
@@ -108,6 +120,15 @@ numbers: their releases are under "Python package" and "Java library" headings.
   (release, median of 3), the import reader's peak heap falls from 51.2 MB to 0.19 MiB (2.72× → 0.011× the file), for
   about 8% more time (0.50 → 0.54 s); the 585 `xml.json` vectors and the fuzz target stay green.
 
+### Changed
+- **The file handler answers 403 for a file behind a lock the reader has not unlocked (spec 6.8.1), decided before
+  any header is written** (issue #569). JavaScript's `serveFiles` / `createFileHandler` wrote 200 and the file's
+  headers and then failed mid-stream when the read hit the lock; .NET's `MapJazminFiles` threw after staging the
+  headers. Both now fail closed with 403 (HEAD the same) and send nothing of the file; Python's new `file_handler`
+  does the same. The caller can `unlock()` the reader first to serve it; the lock state is checked live, so an unlock
+  on the same reader is seen at once. New tests in `js/test/server.test.js`, `dotnet/tests/.../AspNetCoreTests.cs` and
+  `python/tests/test_server.py`.
+
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it
 is written. No change to the file format.
@@ -158,14 +179,6 @@ and a write, an export or a key rotation that fails leaves the file that was the
     (it still reads it).
   - XML with a carriage return in a value that the JavaScript library wrote up to 1.8.10 is read with a line feed
     there.
-
-### Changed
-- **The file handler answers 403 for a file behind a lock the reader has not unlocked (spec 6.8.1), decided before
-  any header is written** (issue #569). JavaScript's `serveFiles` / `createFileHandler` wrote 200 and the file's
-  headers and then failed mid-stream when the read hit the lock; .NET's `MapJazminFiles` threw after staging the
-  headers. Both now fail closed with 403 (HEAD the same) and send nothing of the file. The caller can `unlock()` the
-  reader first to serve it; the lock state is checked live, so an unlock on the same reader is seen at once. New tests
-  in `js/test/server.test.js` and `dotnet/tests/.../AspNetCoreTests.cs`.
 
 ### Security
 - **.NET on macOS: a file that takes the place of another keeps its owner and group** (TASKS H-114, point 1). The

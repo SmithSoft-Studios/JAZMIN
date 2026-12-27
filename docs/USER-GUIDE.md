@@ -7297,6 +7297,37 @@ jazmin.import_xml_file("export.xml", "export.jzm", key=key)            # an XML 
   and .NET libraries'. All of them read file format 1.0.
 - **Measured speed and memory** are in [python/README.md](../python/README.md), with how they were measured.
 
+### 27.13 Serving a file's embedded files
+
+The same helpers the JavaScript library has (section 19.4), for serving a file's embedded files — the invoices,
+photos or videos stored with the records — to browsers or apps. A WSGI application for Flask, Django or `wsgiref`,
+and an ASGI one for Starlette or FastAPI; standard library only.
+
+```python
+import jazmin
+from wsgiref.simple_server import make_server
+
+reader = jazmin.open("claims.jzm", key=access_key)   # what this key can see is what is served
+app = jazmin.serve_files(reader, prefix="/files/")    # a WSGI app; serve_files_asgi for ASGI
+make_server("", 8080, app).serve_forever()
+# GET /files/claims/CL-0015/photo-1.png
+```
+
+- **Byte ranges** (`Range: bytes=…`, one range per request) are served from the blocks they fall in, so a video can
+  be streamed and sought without reading the whole file. Whole files stream a 256 KiB block at a time, with the
+  file's SHA-256 checked at the end.
+- **Caching:** each file's ETag is its SHA-256, so an unchanged file is answered with 304.
+- **Only what the key can see:** other files are 404, as if absent.
+- **A file behind a lock** the reader has not unlocked (section 19.6) is 403, decided before any header, so nothing
+  of it is sent. Unlock the reader first (`reader.unlock(...)`) to serve it; the lock state is checked live.
+- **Pages and SVG are sandboxed:** they get the document's security policy (section 24.1) and, by default, a sandbox,
+  so a file's page served from your site cannot act as your site.
+- **A request outside the prefix, and a 404,** go to `fallback` (another WSGI/ASGI application) when you pass one.
+- **Your own server, interception or tests:** `jazmin.file_handler(reader)` gives
+  `handle(path, *, method="GET", range=None, if_none_match=None)` → an object with `status`, `headers`, `body()` and
+  `chunks()`, without a server. `jazmin.document_policy(reader.package)` builds the viewer's security-policy string
+  on its own. Python has no document rendering (the viewer and `renderPdf` are JavaScript, section 19.4).
+
 ## 28. Reading from C
 
 For C, and for languages that can call a C library, the repository has a C header on the Rust core:

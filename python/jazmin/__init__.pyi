@@ -809,3 +809,49 @@ def open(
     time a key that expires is checked against (a datetime with a time zone): the system clock when not given.
     A key that expires keeps a record of when it last opened the file; `access_state` is the folder for it (by
     default one of the user's own), or False to keep none."""
+
+class FileResponse:
+    status: int
+    headers: dict[str, str]
+    def body(self) -> bytes: ...
+    def chunks(self) -> Iterator[bytes]: ...
+
+class _FileHandler(Protocol):
+    def __call__(
+        self,
+        request_path: str,
+        *,
+        method: str = ...,
+        range: Optional[str] = ...,
+        if_none_match: Optional[str] = ...,
+    ) -> FileResponse: ...
+
+def document_policy(settings: Optional[dict[str, Any]] = None, *, self_origin: Optional[str] = None) -> str:
+    """The Content-Security-Policy the JAZMIN viewer gives a package's document (spec 24.1): the package's allowed
+    origins are its only network access. `settings` is the document's package (`reader.package`); `self_origin`
+    names where its own files are served from. The same text as the JavaScript and .NET libraries."""
+
+def file_handler(reader: Reader, *, origin: str = "'self'", sandbox: bool = True) -> _FileHandler:
+    """Answers requests for `reader`'s embedded files by path, with no server, for request interception or your own
+    server. Only files the key can see are served (404 otherwise); a file behind a lock the reader has not unlocked
+    is 403. Pages and SVG get the document policy (and a sandbox, by default). One byte range per request."""
+
+def serve_files(
+    reader: Reader,
+    *,
+    prefix: str = "/",
+    origin: Optional[str] = None,
+    fallback: Optional[Callable[..., Any]] = None,
+) -> Callable[..., Any]:
+    """A WSGI application serving `reader`'s embedded files under `prefix`. Requests outside `prefix`, and 404s, go
+    to `fallback` (another WSGI application) when given. The body is streamed a block at a time."""
+
+def serve_files_asgi(
+    reader: Reader,
+    *,
+    prefix: str = "/",
+    origin: Optional[str] = None,
+    fallback: Optional[Callable[..., Any]] = None,
+) -> Callable[..., Any]:
+    """An ASGI 3 application serving `reader`'s embedded files under `prefix`, each read run off the event loop.
+    Requests outside `prefix`, and 404s, go to `fallback` (another ASGI application) when given."""
