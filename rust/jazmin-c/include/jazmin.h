@@ -632,9 +632,11 @@ jazmin_status jazmin_writer_csv(struct jazmin_writer *writer,
                                 struct jazmin_error **error);
 
 /*
- A whole JSON document (spec 10.1, UTF-8) with rows for a table: what jazmin_writer_csv is for CSV, but the JSON is
- given whole in one call (the core reads it whole), as data and len; table and how are as there. The JSON is an array
- of objects, JSON Lines, or a single object.
+ JSON (spec 10.1, UTF-8) with rows for a table: what jazmin_writer_csv is for CSV, but, like jazmin_writer_xml, the
+ JSON may be streamed from a file. Give it whole in one call as bytes (data and len, from_path NULL), or stream it
+ from from_path a block at a time (data NULL, len 0), so that a file of any size is never held. table and how are as
+ for jazmin_writer_csv. Giving both the bytes and from_path is refused. The JSON is an array of objects, JSON Lines,
+ or a single object.
 
  Each object is a row; a member is a column by its name, read as the column's type; a member that is no column is
  left out, and a column an object leaves out is null. A value that is not of its column's type is JAZMIN_VALIDATION,
@@ -642,11 +644,12 @@ jazmin_status jazmin_writer_csv(struct jazmin_writer *writer,
  written (detectDates is for jazmin_json_columns).
 
  After an error from the JSON the writer takes nothing more: free it. An error in the call itself (a table that is
- not there) changes nothing, and the writer goes on.
+ not there, a from_path that can't be opened) changes nothing, and the writer goes on.
  */
 jazmin_status jazmin_writer_json(struct jazmin_writer *writer,
                                  const char *table,
                                  const char *how,
+                                 const char *from_path,
                                  const uint8_t *data,
                                  size_t len,
                                  struct jazmin_error **error);

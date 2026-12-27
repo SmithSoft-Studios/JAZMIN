@@ -81,11 +81,12 @@ final class Native {
 
     /**
      * The functions for JSON, looked up when JSON is first asked for: a C library built before it had them (one named
-     * with jazmin.library) still loads, and does all else.
+     * with jazmin.library) still loads, and does all else. The columns and the writer take a from_path: JSON, like CSV
+     * and XML, streams from a file a block at a time, so a file of any size is read with bounded memory.
      */
     static final class Json {
         static final MethodHandle COLUMNS = status("jazmin_json_columns", ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, ADDRESS);
-        static final MethodHandle WRITER = status("jazmin_writer_json", ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG);
+        static final MethodHandle WRITER = status("jazmin_writer_json", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG);
 
         private Json() {
         }

@@ -165,7 +165,7 @@ public final class JazminWriter implements AutoCloseable {
      *         JSON whose bytes are not UTF-8
      */
     public JazminWriter json(String table, byte[] json) throws IOException {
-        return json(table, "insert", json);
+        return json(table, "insert", json, null);
     }
 
     /** Rows for the first table from a whole JSON document, read from a stream to its end. The stream is not closed. */
@@ -179,7 +179,23 @@ public final class JazminWriter implements AutoCloseable {
      */
     public JazminWriter json(String table, InputStream json) throws IOException {
         Objects.requireNonNull(json, "json");
-        return json(table, "insert", json.readAllBytes());
+        return json(table, "insert", json.readAllBytes(), null);
+    }
+
+    /** Rows for the first table from a file of JSON on disk: see {@link #json(String, Path)}. */
+    public JazminWriter json(Path json) throws IOException {
+        return json(null, json);
+    }
+
+    /**
+     * As {@link #json(String, byte[])}, for a file of JSON on disk, which is read a block at a time: a file of any size
+     * is never held, so the rows of a large file are added with bounded memory.
+     *
+     * @throws IOException when the file can't be read
+     */
+    public JazminWriter json(String table, Path json) throws IOException {
+        Objects.requireNonNull(json, "json");
+        return json(table, "insert", null, json);
     }
 
     /**
@@ -187,13 +203,19 @@ public final class JazminWriter implements AutoCloseable {
      * columns of the options, or are added when there are none. As {@link #json(String, byte[])}.
      */
     public JazminWriter upsertJson(String table, byte[] json) throws IOException {
-        return json(table, "upsert", json);
+        return json(table, "upsert", json, null);
     }
 
     /** As {@link #upsertJson(String, byte[])}, read from a stream to its end and given whole. The stream is not closed. */
     public JazminWriter upsertJson(String table, InputStream json) throws IOException {
         Objects.requireNonNull(json, "json");
-        return json(table, "upsert", json.readAllBytes());
+        return json(table, "upsert", json.readAllBytes(), null);
+    }
+
+    /** As {@link #upsertJson(String, byte[])}, for a file of JSON on disk, read a block at a time. */
+    public JazminWriter upsertJson(String table, Path json) throws IOException {
+        Objects.requireNonNull(json, "json");
+        return json(table, "upsert", null, json);
     }
 
     /** Rows for the first table, or the only one, from whole XML bytes: see {@link #xml(String, byte[])}. */
@@ -308,20 +330,33 @@ public final class JazminWriter implements AutoCloseable {
         return this;
     }
 
-    /** A whole JSON document for the C library, given in one call: the core reads JSON whole, so there is no end mark. */
-    private synchronized JazminWriter json(String table, String how, byte[] json) throws IOException {
-        Objects.requireNonNull(json, "json");
+    /**
+     * JSON for the C library, given whole as bytes or streamed from a file: exactly one of {@code json} and {@code from}
+     * is non-null. From a file the C library reads it a block at a time, so a file of any size is never held; the core
+     * reads given bytes whole.
+     */
+    private synchronized JazminWriter json(String table, String how, byte[] json, Path from) throws IOException {
         MemorySegment writer = open();
         try (Arena arena = Arena.ofConfined()) {
-            // A non-null place even for no bytes, so the length read is 0, not a NULL that jazmin_writer_json refuses.
-            MemorySegment data = arena.allocate(Math.max(1, json.length));
-            if (json.length > 0) {
-                MemorySegment.copy(json, 0, data, ValueLayout.JAVA_BYTE, 0, json.length);
+            MemorySegment fromPath = Native.text(arena, from == null ? null : from.toString());
+            MemorySegment data;
+            long length;
+            if (from != null) {
+                data = MemorySegment.NULL;
+                length = 0;
+            } else {
+                Objects.requireNonNull(json, "json");
+                // A non-null place even for no bytes, so the length read is 0, not a NULL that jazmin_writer_json refuses.
+                data = arena.allocate(Math.max(1, json.length));
+                if (json.length > 0) {
+                    MemorySegment.copy(json, 0, data, ValueLayout.JAVA_BYTE, 0, json.length);
+                }
+                length = json.length;
             }
             MemorySegment error = Native.errorPlace(arena);
             int status;
             try {
-                status = (int) Native.Json.WRITER.invokeExact(writer, Native.text(arena, table), Native.text(arena, how), data, (long) json.length, error);
+                status = (int) Native.Json.WRITER.invokeExact(writer, Native.text(arena, table), Native.text(arena, how), fromPath, data, length, error);
             } catch (Throwable failed) {
                 throw Native.unexpected(failed);
             }

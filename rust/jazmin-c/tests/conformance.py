@@ -81,7 +81,7 @@ for name, arguments in {
     "jazmin_csv_columns": [TEXT, ctypes.c_size_t, TEXT, TEXT, OUT],
     "jazmin_writer_csv": [POINTER, TEXT, TEXT, TEXT, ctypes.c_size_t, TEXT],
     "jazmin_json_columns": [TEXT, ctypes.c_size_t, TEXT, TEXT, OUT],
-    "jazmin_writer_json": [POINTER, TEXT, TEXT, TEXT, ctypes.c_size_t],
+    "jazmin_writer_json": [POINTER, TEXT, TEXT, TEXT, TEXT, ctypes.c_size_t],
     "jazmin_xml_columns": [TEXT, ctypes.c_size_t, TEXT, TEXT, OUT],
     "jazmin_writer_xml": [POINTER, TEXT, TEXT, TEXT, TEXT, ctypes.c_size_t],
     "jazmin_export_csv": [POINTER, TEXT, TEXT, TEXT, ERROR],
@@ -953,10 +953,11 @@ def new_keys():
     return rekeyed, owners, followed, wrong
 
 
-def json_read(entry, path):
+def json_read(entry, path, source):
     """What the library makes of a `reads` entry of the JSON vectors, in the entry's own form: the columns and rows of
-    the file its JSON makes, and that file as CSV; or the error. The JSON is given whole in one call (the core reads it
-    whole). An entry of `bytes` holds the bytes of a file as hex, which need not be UTF-8."""
+    the file its JSON makes, and that file as CSV; or the error. `source`: the path of a file holding the entry's
+    bytes, so the JSON is streamed from disk (data NULL, len 0); None gives it as bytes (data and len). An entry of
+    `bytes` holds the bytes of a file as hex, which need not be UTF-8."""
     data = bytes.fromhex(entry["hex"]) if "hex" in entry else entry["json"].encode("utf-8")
     try:
         if entry["name"].startswith("columns given"):
@@ -964,11 +965,17 @@ def json_read(entry, path):
             columns = entry["columns"]
         else:
             detect = {"detectDates": entry["detectDates"]} if "detectDates" in entry else None
-            columns = json.loads(given(lib.jazmin_json_columns, data, len(data), None, as_json(detect)))
+            if source is None:
+                columns = json.loads(given(lib.jazmin_json_columns, data, len(data), None, as_json(detect)))
+            else:
+                columns = json.loads(given(lib.jazmin_json_columns, None, 0, text(str(source)), as_json(detect)))
         writer = ctypes.c_void_p()
         call(lib.jazmin_create, text(str(path)), None, None, None, as_json({"columns": columns}), ctypes.byref(writer))
         try:
-            call(lib.jazmin_writer_json, writer, None, b"insert", data, len(data))
+            if source is None:
+                call(lib.jazmin_writer_json, writer, None, b"insert", None, data, len(data))
+            else:
+                call(lib.jazmin_writer_json, writer, None, b"insert", text(str(source)), None, 0)
             done = json.loads(given(lib.jazmin_writer_finish, writer))
         finally:
             lib.jazmin_writer_free(writer)
@@ -980,24 +987,33 @@ def json_read(entry, path):
 
 
 def json_vectors():
-    """The JSON vectors (spec/conformance/json.json, spec 10.1): what JSON gives. Gives (reads, failures as text)."""
+    """The JSON vectors (spec/conformance/json.json, spec 10.1): what JSON gives. Each entry is read both as bytes
+    (data and len) and streamed from a file on disk (from_path), which must give the same answer. Gives (reads run,
+    failures as text)."""
     vectors = read_json(SPEC / "conformance" / "json.json")
-    wrong = []
+    wrong, run = [], 0
     reads = vectors["reads"] + vectors["bytes"]
     if sum(entry.get("error") == "JSON is not UTF-8 text" for entry in vectors["bytes"]) < 150:
         wrong.append("json: the files that are not UTF-8 are not in the vectors")
     with tempfile.TemporaryDirectory(prefix="jazmin-c-json-") as folder:
         for n, entry in enumerate(reads):
+            data = bytes.fromhex(entry["hex"]) if "hex" in entry else entry["json"].encode("utf-8")
+            on_disk = Path(folder) / f"source-{n}.json"
+            on_disk.write_bytes(data)
             expected = {name: entry[name] for name in ("columns", "rows", "written", "error") if name in entry}
             if "error" in expected:
                 expected = {"error": OWN_WORDS.get(expected["error"], expected["error"])}
-            path = Path(folder) / f"read-{n}.jzm"
-            answer = json_read(entry, path)
-            if answer != expected:
-                wrong.append(f"json read '{entry['name']}': {short(answer)}, expected {short(expected)}")
-            if "error" in answer and path.exists():
-                wrong.append(f"json read '{entry['name']}': a file is left of text that was refused")
-    return len(reads), wrong
+            # As bytes, then streamed from the file: the same answer either way.
+            for source in (None, on_disk):
+                run += 1
+                how = "bytes" if source is None else "from_path"
+                path = Path(folder) / f"read-{n}-{how}.jzm"
+                answer = json_read(entry, path, source)
+                if answer != expected:
+                    wrong.append(f"json read '{entry['name']}' ({how}): {short(answer)}, expected {short(expected)}")
+                if "error" in answer and path.exists():
+                    wrong.append(f"json read '{entry['name']}' ({how}): a file is left of text that was refused")
+    return run, wrong
 
 
 def xml_read(entry, path, source):

@@ -139,7 +139,7 @@ try (JazminWriter writer = Jazmin.update(path, changes)) {
 | `Jazmin.rotateKey(path, RotateOptions)`, `Jazmin.rotateOwnerKey(path, ownerKey[, newOwnerKey])` | A file under another key or password, and a shared file under a new owner key: see "New keys for a file" below. Since 0.2.0 |
 | `Jazmin.arrowColumns(arrowBytes)` | The columns of a table made for Arrow data, from the start of its stream |
 | `Jazmin.csvColumns(bytes or path[, CsvOptions])`, `JazminWriter.csv`, `upsertCsv` | The columns of a table made for CSV text, and rows from CSV text: see "CSV" below. Since 0.2.0 |
-| `Jazmin.jsonColumns(bytes or path[, JsonOptions])`, `JazminWriter.json`, `upsertJson` | The columns of a table made for JSON, and rows from a whole JSON document: see "JSON" below |
+| `Jazmin.jsonColumns(bytes or path[, JsonOptions])`, `JazminWriter.json`, `upsertJson` | The columns of a table made for JSON, and rows from JSON (bytes, a stream, or a file streamed a block at a time): see "JSON" below |
 | `Jazmin.xmlColumns(bytes or path[, XmlOptions])`, `JazminWriter.xml`, `upsertXml` | The columns of a table made for the canonical tabular XML, and rows from it (a file streamed a block at a time): see "XML" below |
 
 A `Grant` must say what its key opens: `rows(...)` or `allRows()`, and `columns(...)` or `allColumns()`. One that
@@ -189,22 +189,21 @@ takes nothing more, and a new file is not left behind. List and object columns a
 ## JSON
 
 Rows in from JSON — an array of objects, JSON Lines (one object a line), or a single object (user guide, section 10.1)
-— as every JAZMIN library reads it. The document is given whole in one call, since the core reads JSON whole (unlike
-CSV, which is given a piece at a time). No Arrow library is needed.
+— as every JAZMIN library reads it. Given whole as bytes or a stream, or streamed from a file path a block at a time
+(like CSV and XML), so a file of any size is read with bounded memory. No Arrow library is needed.
 
 ```java
 List<ColumnSpec> columns = Jazmin.jsonColumns(Path.of("rows.json"));        // worked out from the objects
-try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions().columns(columns));
-        InputStream json = Files.newInputStream(Path.of("rows.json"))) {
-    writer.json(json).finish();                                             // the whole document, read to its end
+try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions().columns(columns))) {
+    writer.json(Path.of("rows.json")).finish();                             // the file streamed a block at a time
 }
 ```
 
 | Call | What it does |
 |---|---|
-| `Jazmin.jsonColumns(bytes)`, `jsonColumns(path)`, each also with `JsonOptions` | The columns JSON makes: an int, a float, a bool or a string per value, a nested array or object as `json`, nullable when an object leaves the member out or gives it null. A file on disk is read whole |
-| `writer.json(bytes or InputStream)`, `json(table, bytes)` | Rows for a table from a whole JSON document, in one call. A member is a column by its name; a member that is no column is left out, and a column an object leaves out is null |
-| `writer.upsertJson(table, bytes or InputStream)` | The same, upserted by the key columns, in an append and an update |
+| `Jazmin.jsonColumns(bytes)`, `jsonColumns(path)`, each also with `JsonOptions` | The columns JSON makes: an int, a float, a bool or a string per value, a nested array or object as `json`, nullable when an object leaves the member out or gives it null. A file on disk is read a block at a time |
+| `writer.json(bytes, InputStream or Path)`, `json(table, …)` | Rows for a table from JSON — bytes and a stream are given whole, a `Path` is streamed a block at a time. A member is a column by its name; a member that is no column is left out, and a column an object leaves out is null |
+| `writer.upsertJson(table, bytes, InputStream or Path)` | The same, upserted by the key columns, in an append and an update |
 | `JsonOptions.detectDates(boolean)` | Read a string that is an ISO 8601 datetime as a datetime column (for `jsonColumns`) |
 
 A value that is not of its column's type is a `JazminValidationException` with its row and column, and JSON whose bytes

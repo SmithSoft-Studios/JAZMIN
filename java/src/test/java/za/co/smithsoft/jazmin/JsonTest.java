@@ -23,7 +23,7 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * JSON (spec 10.1) through the Java library, against the shared vectors (spec/conformance/json.json), which hold the
  * JavaScript library's answers: the columns and rows that JSON gives (an array of objects, JSON Lines, or a single
- * object), and what is refused. The JSON is given whole in one call, as the core reads it whole.
+ * object), and what is refused. The JSON is given as bytes, read whole from a stream, or streamed from a file on disk.
  */
 class JsonTest {
     static final Path SPEC = ConformanceTest.SPEC;
@@ -47,11 +47,15 @@ class JsonTest {
 
     /**
      * What the library makes of a {@code reads} entry, in the entry's own form: the columns and the rows of the file
-     * its JSON makes, and that file as CSV; or the error. The JSON is given as bytes, or read whole from a stream.
+     * its JSON makes, and that file as CSV; or the error. The JSON is given as bytes, read whole from a stream, or
+     * streamed from a file on disk ({@code mode} "bytes", "stream" or "file").
      */
-    Map<String, Object> answer(Map<String, Object> entry, Path path, boolean stream) throws IOException {
+    Map<String, Object> answer(Map<String, Object> entry, Path path, Path source, String mode) throws IOException {
         // An entry of bytes holds the bytes of a file as hex, which need not be UTF-8.
         byte[] json = entry.containsKey("hex") ? HexFormat.of().parseHex((String) entry.get("hex")) : utf8((String) entry.get("json"));
+        if (mode.equals("file")) {
+            Files.write(source, json);
+        }
         Map<String, Object> answer = new LinkedHashMap<>();
         long rows;
         try {
@@ -64,13 +68,13 @@ class JsonTest {
                     columns.add(ColumnSpec.of((String) column.get("name"), (String) column.get("type")).nullable(Json.flag(column.get("nullable"))));
                 }
             } else {
-                columns = Jazmin.jsonColumns(json);
+                columns = mode.equals("file") ? Jazmin.jsonColumns(source) : Jazmin.jsonColumns(json);
             }
             try (JazminWriter writer = Jazmin.create(path, new CreateOptions().columns(columns))) {
-                if (stream) {
-                    writer.json(new ByteArrayInputStream(json));
-                } else {
-                    writer.json(json);
+                switch (mode) {
+                    case "stream" -> writer.json(new ByteArrayInputStream(json));
+                    case "file" -> writer.json(source);
+                    default -> writer.json(json);
                 }
                 rows = writer.finish().tables().get(0).rowCount();
             }
@@ -114,11 +118,12 @@ class JsonTest {
                 expected.put("rows", Json.whole(entry.get("rows")));
                 expected.put("written", entry.get("written"));
             }
-            for (boolean stream : new boolean[] {false, true}) { // as bytes, and read whole from a stream
-                Path path = folder.resolve("read-" + n + "-" + stream + ".jzm");
-                Map<String, Object> answer = answer(entry, path, stream);
+            for (String mode : new String[] {"bytes", "stream", "file"}) { // as bytes, whole from a stream, streamed from a file
+                Path path = folder.resolve("read-" + n + "-" + mode + ".jzm");
+                Path source = folder.resolve("src-" + n + "-" + mode + ".json");
+                Map<String, Object> answer = answer(entry, path, source, mode);
                 if (!expected.equals(answer)) {
-                    differ.add(entry.get("name") + " (stream " + stream + "): " + answer + ", expected " + expected);
+                    differ.add(entry.get("name") + " (" + mode + "): " + answer + ", expected " + expected);
                 }
                 assertEquals(!answer.containsKey("error"), Files.exists(path), "a file is left only of JSON that was read: " + entry.get("name"));
             }
@@ -138,13 +143,18 @@ class JsonTest {
         Files.write(jsonFile, data);
         assertEquals(Json.write(ColumnSpec.all(columns)), Json.write(ColumnSpec.all(Jazmin.jsonColumns(jsonFile))));
 
-        // A new file from the bytes, and from the bytes read whole as a stream: the same two rows and the same CSV back.
+        // A new file from the bytes, from the bytes read whole as a stream, and streamed from the file on disk a block
+        // at a time: the same two rows and the same CSV back each way.
         Path path = folder.resolve("rows.jzm");
-        for (boolean stream : new boolean[] {false, true}) {
-            Path at = stream ? folder.resolve("rows-stream.jzm") : path;
+        for (String mode : new String[] {"bytes", "stream", "file"}) {
+            Path at = mode.equals("bytes") ? path : folder.resolve("rows-" + mode + ".jzm");
             try (JazminWriter writer = Jazmin.create(at, new CreateOptions().columns(columns))) {
-                long rows = (stream ? writer.json(new ByteArrayInputStream(data)) : writer.json(data)).finish().tables().get(0).rowCount();
-                assertEquals(2, rows);
+                JazminWriter after = switch (mode) {
+                    case "stream" -> writer.json(new ByteArrayInputStream(data));
+                    case "file" -> writer.json(jsonFile);
+                    default -> writer.json(data);
+                };
+                assertEquals(2, after.finish().tables().get(0).rowCount());
             }
             try (JazminReader reader = Jazmin.open(at)) {
                 assertEquals("id,score,active,name\r\n1,2.5,true,Ann\r\n2,3,false,Bob\r\n", text(reader.exportCsv()));
