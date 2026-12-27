@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use jazmin::{
     append, apply_changes, datetime_text, update, verify_publisher_trusting, write_changes, Access, AccessState, Append, ApplyOptions, Changes, Codec, Column,
     ColumnGroup, EditLimit, EditSettings, Error, FileLock, FileSource, Grant, Granted, Json, Mask, MaskShow, OpenOptions, Package, PublisherIdentity,
-    PublisherOptions, Query, Reader, SortKey, StatusAnswer, Table, TableChanges, Type, Update, Value, WriteOptions, WriteTable, Writer,
+    PublisherOptions, Query, Reader, SortKey, StatusAnswer, StoreFile, Table, TableChanges, Type, Update, Value, WriteOptions, WriteTable, Writer,
 };
 
 /// The levels of the suite this library passes. `the_levels_this_library_passes` fails if any of their cases fails.
@@ -1134,6 +1134,32 @@ fn step(kind: &str, given: &Json, key: Option<String>, path: &Path) -> Result<()
     update(path, &changes).map(|_| ())
 }
 
+/// A stored file's bytes (spec 6.8): its text as UTF-8, its base64, or a unit repeated to a size.
+fn stored_bytes(content: &Json) -> Vec<u8> {
+    if let Some(text) = content.get("text").and_then(Json::as_str) {
+        return text.as_bytes().to_vec();
+    }
+    if let Some(b64) = content.get("base64").and_then(Json::as_str) {
+        return unbase64(b64);
+    }
+    let unit = unbase64(content.get("repeat").and_then(Json::as_str).expect("repeat is base64"));
+    let size = content.get("size").and_then(Json::as_f64).expect("a file has a size") as usize;
+    (0..size).map(|i| unit[i % unit.len()]).collect()
+}
+
+/// A stored file as the writer takes it (spec 6.8): its path and bytes, with its type, groups, actions and lock.
+fn stored_file(given: &Json) -> (StoreFile, Vec<u8>) {
+    let file = StoreFile {
+        path: given.get("path").and_then(Json::as_str).expect("a file has a path").to_owned(),
+        media_type: given.get("type").and_then(Json::as_str).map(str::to_owned),
+        groups: given.get("groups").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(str::to_owned).collect(),
+        actions: members(given.get("actions")).iter().filter_map(|(name, value)| value.as_bool().map(|allowed| (name.clone(), allowed))).collect(),
+        lock: given.get("lock").and_then(Json::as_str).map(str::to_owned),
+        ..StoreFile::default()
+    };
+    (file, stored_bytes(given.get("content").expect("a file has content")))
+}
+
 /// Writes a `write` case to `path`, and then does the steps of a `sequences` case; an error is the writer's refusal.
 fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Error> {
     let key = given.get("key").map(|key| resolve(key).as_str().expect("a key").to_owned());
@@ -1166,6 +1192,13 @@ fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Err
             })
             .collect(),
         package: given.get("edit").map(settings_from),
+        // A file encrypted with a password (spec 7.2, 7.3), and the KDF count it is written with, resolved or given.
+        password: given.get("password").map(|p| resolve(p).as_str().expect("a password is text").to_owned()),
+        kdf_iterations: given
+            .get("kdfIterations")
+            .map(resolve)
+            .and_then(|n| n.as_f64())
+            .map_or(WriteOptions::default().kdf_iterations, |n| n as u32),
         chunk_rows: given
             .get("chunkRows")
             .and_then(Json::as_f64)
@@ -1201,6 +1234,11 @@ fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Err
         for row in rows {
             writer.write_row(row.clone())?;
         }
+    }
+    // Files stored in the document (spec 6.8): each given as text, base64 or a repeated unit.
+    for stored in given.get("files").and_then(Json::as_array).into_iter().flatten() {
+        let (file, bytes) = stored_file(stored);
+        writer.add_file(&file, &bytes)?;
     }
     writer.finish()?;
     let columns = &tables[0].0.columns;

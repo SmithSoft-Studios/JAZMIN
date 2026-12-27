@@ -125,6 +125,16 @@ def as_json(value):
     return None if value is None else json.dumps(value).encode("utf-8")
 
 
+def stored_bytes(content):
+    """A stored file's bytes (spec 6.8): its text as UTF-8, its base64, or a unit repeated to a size."""
+    if "text" in content:
+        return content["text"].encode("utf-8")
+    if "base64" in content:
+        return base64.b64decode(content["base64"])
+    unit, size = base64.b64decode(content["repeat"]), content["size"]
+    return (unit * (size // len(unit) + 1))[:size]
+
+
 def milliseconds(moment):
     return (datetime.strptime(moment, "%Y-%m-%dT%H:%M:%S.%f%z") - EPOCH) // timedelta(milliseconds=1)
 
@@ -525,14 +535,14 @@ def write_case(given_case, path, cut):
     """Writes a write case to path through the library; Failed when it is refused. The stream of each table is given
     in pieces of `cut` bytes, wherever that falls."""
     tables = resolve(given_case.get("tables")) or [{"name": None, **{n: resolve(given_case[n]) for n in ("columns", "rows", "sortedBy") if n in given_case}}]
-    options = {name: resolve(given_case[name]) for name in ("metadata", "chunkRows", "codec") if name in given_case}
+    options = {name: resolve(given_case[name]) for name in ("metadata", "chunkRows", "codec", "kdfIterations") if name in given_case}
     if "tables" in given_case:
         options["tables"] = [{n: t[n] for n in ("name", "columns", "sortedBy") if n in t} for t in tables]
     else:
         options.update({n: tables[0][n] for n in ("columns", "sortedBy") if n in tables[0]})
     # A shared file (README, "Sequences"): its owner key, its grants, and what its document lets keys send back. The
     # access keys go in as secrets, and each grant names its own.
-    key, secrets = resolve(given_case.get("key")), ctypes.c_void_p()
+    key, password, secrets = resolve(given_case.get("key")), resolve(given_case.get("password")), ctypes.c_void_p()
     if "access" in given_case:
         access = resolve(given_case["access"])
         call(lib.jazmin_secrets_new, ctypes.byref(secrets))
@@ -549,7 +559,7 @@ def write_case(given_case, path, cut):
         options["package"] = {"edit": given_case["edit"]}
     writer = ctypes.c_void_p()
     try:
-        call(lib.jazmin_create, text(str(path)), text(key) if key else None, None, secrets, as_json(options), ctypes.byref(writer))
+        call(lib.jazmin_create, text(str(path)), text(key) if key else None, text(password) if password else None, secrets, as_json(options), ctypes.byref(writer))
     finally:
         lib.jazmin_secrets_free(secrets)
     try:
@@ -559,6 +569,11 @@ def write_case(given_case, path, cut):
             for start in range(0, len(stream), cut):
                 piece = stream[start : start + cut]
                 call(lib.jazmin_writer_rows, writer, text(table["name"]), b"insert", piece, len(piece))
+        # Files stored in the document (spec 6.8): each given as text, base64 or a repeated unit.
+        for stored in given_case.get("files", []):
+            data = stored_bytes(resolve(stored["content"]))
+            file_json = {name: stored[name] for name in ("path", "type", "groups", "actions", "lock") if name in stored}
+            call(lib.jazmin_writer_file, writer, as_json(file_json), data, len(data), None)
         done = json.loads(given(lib.jazmin_writer_finish, writer))
         assert [t["rowCount"] for t in done] == [len(t.get("rows", [])) for t in tables], done
     finally:
