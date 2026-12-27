@@ -7,6 +7,22 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **.NET: render a document to PDF or an image (`Jazmin.Playwright`, a new package) — `JazminDocument.RenderPdfAsync`
+  / `RenderImageAsync` and `JazminDocument.CheckPageSettings` (parity with the JavaScript `renderPdf` / `renderImage`
+  / `checkPageSettings` and the Python `render_pdf` / `render_image`, issue #569).** Given a Microsoft.Playwright
+  browser (Chromium) you supply, `RenderPdfAsync(path, browser)` opens the file's document (its `package` entry page,
+  or `Entry`), gives it the viewer's `window.jazmin` API (`mode` 'print') answered from the file, and returns the PDF
+  bytes; `RenderImageAsync` returns an image (PNG by default). `Filter` limits the document to those rows (and each
+  other table it fits); `TableFilters` gives another table its own; `PdfDefaults`/`Pdf`, `WaitFor` (`Ready`/`Load`),
+  `TimeoutMs`, `OnReady` and `OnDownload` work as in JavaScript, and page settings follow the same precedence. Only
+  the package's files and its allowed origins are reachable; everything else is refused, in a browser context of its
+  own. The `window.jazmin` source is the one shared file (`js/src/document-api.js`), embedded straight into the
+  package and checked byte-for-byte against it, so a document renders the same in .NET, JavaScript, Python and the
+  viewer. Microsoft.Playwright is a dependency of the new `Jazmin.Playwright` package (you hand it the `IBrowser`), so
+  the core `Jazmin` package gains nothing; launched with `Channel = "chrome"` it drives the system's own browser, so
+  none is downloaded. Held by `dotnet/tests/Jazmin.Playwright.Tests` (the value bridge, the sort, the tables and
+  dispatch, page settings, the byte-for-byte bundled source, and an end-to-end render in a real browser). No change to
+  the file format.
 - **Python: render a document to PDF or an image (`jazmin.render_pdf` / `jazmin.render_image`), and
   `jazmin.check_page_settings` (parity with the JavaScript `renderPdf` / `renderImage` / `checkPageSettings`, issue
   #569).** Given a Playwright browser (Chromium) you supply, `render_pdf(file, browser=...)` opens the file's document
