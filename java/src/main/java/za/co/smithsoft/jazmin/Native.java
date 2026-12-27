@@ -39,6 +39,8 @@ final class Native {
     static final MethodHandle OPEN_PATH = status("jazmin_open_path", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle OPEN_MEMORY = status("jazmin_open_memory", ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle READER_FREE = function("jazmin_reader_free", FunctionDescriptor.ofVoid(ADDRESS));
+    static final MethodHandle READER_CHANGED = status("jazmin_reader_changed", ADDRESS, ADDRESS);
+    static final MethodHandle READER_REFRESH = status("jazmin_reader_refresh", ADDRESS, ADDRESS);
     static final MethodHandle DESCRIBE = status("jazmin_describe", ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle QUERY = status("jazmin_query", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle STREAM_NEXT = status("jazmin_stream_next", ADDRESS, ADDRESS);

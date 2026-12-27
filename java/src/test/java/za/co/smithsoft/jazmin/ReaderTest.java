@@ -4,7 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -23,6 +25,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** What the Java library adds to the C library: its classes, their lifetimes, its exceptions and its own checks. */
 class ReaderTest {
@@ -443,5 +446,33 @@ class ReaderTest {
         }
         assertThrows(IllegalArgumentException.class, () -> Json.write(Double.NaN));
         assertThrows(IllegalArgumentException.class, () -> Json.parse("[".repeat(600) + "]".repeat(600)));
+    }
+
+    @Test
+    void aReaderFollowsItsFileToNewVersions(@TempDir Path folder) throws IOException {
+        Path path = folder.resolve("f.jzm");
+        Files.copy(FIXTURES.resolve("js-plain.jzm"), path);
+        try (JazminReader reader = Jazmin.open(path)) {
+            // Nothing has touched the file since it was opened.
+            assertFalse(reader.changed());
+            assertSame(reader, reader.refresh());
+
+            // A new version, with a new file id, put in the file's place: the same bytes a copy or a restore writes.
+            // Files.write truncates the file in place (it does not unlink it), so the open reader keeps reading on.
+            Files.write(path, Files.readAllBytes(FIXTURES.resolve("js-appended.jzm")));
+            assertTrue(reader.changed());
+            try (JazminReader latest = reader.refresh()) {
+                assertNotSame(reader, latest);
+                assertTrue(latest.count() > 0);
+            }
+            // The old reader still reads its own version, and the check is idempotent.
+            assertTrue(reader.changed());
+        }
+
+        // A reader opened from bytes has no path: both refuse it with a validation error.
+        try (JazminReader bytes = Jazmin.open(Files.readAllBytes(path))) {
+            assertThrows(JazminValidationException.class, bytes::changed);
+            assertThrows(JazminValidationException.class, bytes::refresh);
+        }
     }
 }

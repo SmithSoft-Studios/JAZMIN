@@ -7,15 +7,15 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
-- **A reader can follow a file to its new versions, in the Rust core, Python and C (J-11 parity).** `changed()` tells a
+- **A reader can follow a file to its new versions, in the Rust core, Python, C and Java (J-11 parity).** `changed()` tells a
   reader opened from a path whether its file is no longer the version it opened — an append added a version, or an
   update, compaction or key rotation replaced it — and `refresh()` returns a reader of the new version, or the same
   reader when nothing changed, leaving the old reader reading its own version until it is dropped. The check is cheap
   (the file's id, size, last 44 bytes and header envelope) and does not count an unfinished append as a change; a reader
   opened from bytes has no path and refuses both. JavaScript and .NET already had this; the Rust core
-  (`Reader::changed`, `Reader::refresh`), the Python reader (`reader.changed()`, `reader.refresh()`) and the C library
-  (`jazmin_reader_changed`, `jazmin_reader_refresh`) now follow, and Java, and a reader cache, follow in later changes.
-  No file-format change.
+  (`Reader::changed`, `Reader::refresh`), the Python reader (`reader.changed()`, `reader.refresh()`), the C library
+  (`jazmin_reader_changed`, `jazmin_reader_refresh`) and the Java reader (`JazminReader.changed()`,
+  `JazminReader.refresh()`) now follow; a reader cache follows in a later change. No file-format change.
 - **A reader reports a password file's KDF count (issue #574, decision 3a).** `describe` now carries `kdfIterations`
   for a file encrypted with a password (spec 7.2) — the PBKDF2 rounds it was written with — and leaves it out for any
   other file. JavaScript (`reader.kdfIterations`), .NET (`JazminReader.KdfIterations`) and the Rust core already
