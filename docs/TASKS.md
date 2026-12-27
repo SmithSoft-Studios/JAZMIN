@@ -22,8 +22,8 @@ Rust core, Python, C and Java; then C++/Swift/Go; then the root key.
 1. 🔜 **#573** JSON/XML import in the core → Python, C, Java (+ **#574** vectors). No format change. The one asymmetry:
    all export JSON/XML, none but JS/.NET import them.
 2. 🔜 **#568** key service for **C** (thin today) and **Java** (absent) — Python already has it. Crypto; owner merges.
-3. 🔜 **Reader lifecycle** (`refresh`/`changed`/cache, J-11 parity): core and Python `changed()`/`refresh()` **done**;
-   C and Java, and a reader cache in the core, to come.
+3. 🔜 **Reader lifecycle** (`refresh`/`changed`/cache, J-11 parity): core, Python and C `changed()`/`refresh()`
+   **done**; Java, and a reader cache in the core, to come.
 4. 🔜 **Progress/cancel** on long writes: append progress in Python; progress and cancel in C and Java.
 5. 🔜 **Compaction**: dedicated `compact` in C and Java; regroup-on-compact and the expired-grant count in core/Python
    (H-71).
