@@ -7,6 +7,14 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Conformance suite: writing a file with a key or a password, and writing stored files (issue #574, `write/encrypted`
+  and `write/files`).** New cases prove that a writer encrypts every section with a master key or a password (opened
+  only by the right one, and with no Unicode normalization of a password — its own UTF-8 bytes), writes a password
+  file at the KDF count it is given and refuses a count below the floor (1,000) or above the reference limit
+  (10,000,000), and stores files read back whole, by range (across a block's end, to the end and past it) and with
+  their actions — plain, with a key and with a password. The JavaScript and .NET runners learned the new `write`
+  members (`key`, `password`, `kdfIterations`, `files`) and a check's `open`; both libraries write every case and read
+  back what the other wrote. No change to any library or to the file format.
 - **Conformance suite: every case file is checked against `case.schema.json` on each build, and the schema brought up
   to date (issue #574, groundwork).** `scripts/make-conformance.mjs` — and its `--check`, which `npm test` runs —
   now validates each file under `spec/conformance/cases` against `spec/conformance/case.schema.json` with a JSON

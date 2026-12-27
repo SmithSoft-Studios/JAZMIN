@@ -304,6 +304,23 @@ export function native(column, value) {
 /** The name of the file a `write` case is written to: its id, with each / as --. */
 export const writtenName = (id) => `${id.replaceAll('/', '--')}.jzm`;
 
+/** A stored file's bytes (spec 6.8): its text as UTF-8, its base64, or a unit repeated to `size` bytes. */
+function storedBytes(content) {
+  if ('text' in content) return Buffer.from(content.text, 'utf8');
+  if ('base64' in content) return Buffer.from(content.base64, 'base64');
+  const unit = Buffer.from(content.repeat, 'base64');
+  const out = Buffer.alloc(content.size);
+  for (let i = 0; i < out.length; i++) out[i] = unit[i % unit.length];
+  return out;
+}
+
+/** A stored file as the writer takes it: its path and bytes, with its type, groups, actions and lock as the case gives them. */
+const storedFile = ({ path, type, content, groups, actions, lock }) => ({
+  path, content: storedBytes(content),
+  ...(type === undefined ? {} : { type }), ...(groups === undefined ? {} : { groups }),
+  ...(actions === undefined ? {} : { actions }), ...(lock === undefined ? {} : { lock }),
+});
+
 /**
  * Writes a `write` case (spec/conformance/README.md, "Writing") to `target` with this library: `{}` when it was
  * written, or `{ error: kind }` when the writer refused it. What each `apply` step gave is added to `applied`, and is
@@ -325,6 +342,11 @@ export function writeCase(testCase, target, applied = []) {
   const access = given.access && { ...given.access, grants: given.access.grants.map(grantOf) };
   const options = Object.fromEntries(Object.entries({
     chunkRows: given.chunkRows, codec: given.codec, metadata: resolve(given.metadata), key, access, package: given.edit && settings(given.edit),
+    // A file written with a password, and the KDF count it is written with (spec 7.3): resolved from the fixtures or given.
+    password: given.password === undefined ? undefined : resolve(given.password),
+    kdfIterations: given.kdfIterations === undefined ? undefined : resolve(given.kdfIterations),
+    // Files stored in the document (spec 6.8): each given as text, base64 or a repeated unit, with its type, groups, actions and lock.
+    files: given.files && given.files.map(storedFile),
     // The locks of masked columns (README, "Sequences"); a column's own `mask` goes to the writer as the case gives it.
     locks: given.locks && Object.fromEntries(given.locks.map(({ id, ...lock }) => [id, lock])),
   }).filter(([, v]) => v !== undefined));

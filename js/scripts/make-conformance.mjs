@@ -20,6 +20,7 @@ const nestedFilters = read('nested-filters.json');
 
 const KEY = { $ref: 'fixtures/keys.json#/key' };
 const PASSWORD = { $ref: 'fixtures/keys.json#/password' };
+const KDF = { $ref: 'fixtures/keys.json#/kdfIterations' }; // 1,000: the count the fixtures' password files are written with
 const ACCESS_KEY = { $ref: 'fixtures/keys.json#/bob' };
 // A master key that opens none of these files: made up, and published with the signed fixtures.
 const OTHER_KEY = { $ref: 'fixtures/publisher/expected.json#/secrets/key' };
@@ -1164,11 +1165,91 @@ writeGroup('tables', 'Several tables in one file (spec 6.2), each with its own c
   ]);
 });
 
-writeGroup('refused', 'What a writer must refuse (spec 5.1, 6.1, 6.7): nothing is written.', (add) => {
+writeGroup('refused', 'What a writer must refuse (spec 5.1, 6.1, 6.7, 7.2): nothing is written.', (add) => {
   add('null-where-none-is-allowed', ['5.1'], { columns: [{ name: 'id', type: 'int', nullable: false }], rows: [{ id: '1' }, { id: null }] }, 'refused');
   add('a-column-twice', ['6.1'], { columns: [{ name: 'a', type: 'int' }, { name: 'a', type: 'string' }], rows: [] }, 'refused');
   add('an-order-of-no-column', ['6.7'], { columns: [{ name: 'a', type: 'int' }], rows: [], sortedBy: ['b'] }, 'refused');
   add('natural-on-an-int', ['6.7'], { columns: [{ name: 'a', type: 'int' }], rows: [], sortedBy: [{ column: 'a', natural: true }] }, 'refused');
+  // A password's KDF count below the floor (spec 7.2: at least 1,000) and above what the reference implementations write (10,000,000; decision 4).
+  add('kdf-iterations-below-1000', ['7.2'], { columns: [{ name: 'a', type: 'int' }], rows: [], password: 'a password', kdfIterations: 999 }, 'refused');
+  add('kdf-iterations-above-the-reference-limit', ['7.2'], { columns: [{ name: 'a', type: 'int' }], rows: [], password: 'a password', kdfIterations: 10_000_001 }, 'refused');
+  add('a-key-and-a-password', ['7.2'], { columns: [{ name: 'a', type: 'int' }], rows: [], key: KEY, password: PASSWORD }, 'refused');
+});
+
+// A check of a `write` case, opened as its `open` says (a key, a password, or nothing), with what it must give (`want`).
+const opens = (open, action, want) => ({ ...(open === undefined ? {} : { open }), do: action, ...(want === undefined ? {} : { want }) });
+const KEY_FAILS = (OPENED) => [ // keys and passwords that do not open an encrypted file (each `key`)
+  ...OPENED, opens(undefined, { op: 'describe' }, { error: 'key' }),
+];
+
+// Files stored in a document (spec 6.8): text, three 256 KiB blocks of a repeated unit, the same bytes by another path,
+// an empty file, and an SVG a viewer may not save. The same set is written plain, with a key and with a password.
+const REPEAT_UNIT = Buffer.from([1, 2, 3, 4, 5, 6, 7]).toString('base64'); // a 7-byte unit, not a block's multiple
+const STORED_FILES = [
+  { path: 'index.html', type: 'text/html', content: { text: '<!doctype html><h1>Stored</h1>\n' } },
+  { path: 'docs/za.bin', content: { repeat: REPEAT_UNIT, size: 600_000 } },
+  { path: 'docs/shared.bin', content: { repeat: REPEAT_UNIT, size: 600_000 } }, // the same bytes, stored once
+  { path: 'empty.txt', content: { text: '' } },
+  { path: 'img/logo.svg', type: 'image/svg+xml', content: { text: '<svg xmlns="http://www.w3.org/2000/svg"/>' }, actions: { save: false } },
+];
+const FILE_CHECKS = (open) => [
+  opens(open, { op: 'files' }),
+  ...STORED_FILES.map((f) => opens(open, { op: 'read-file', path: f.path })),
+  opens(open, { op: 'read-file-range', path: 'docs/za.bin', start: 262_136, end: 262_152 }), // across a block's end
+  opens(open, { op: 'read-file-range', path: 'docs/za.bin', start: 599_990, end: 600_000 }), // to the end
+  opens(open, { op: 'read-file-range', path: 'docs/za.bin', start: 599_990, end: 600_050 }), // past the end
+  opens(open, { op: 'actions', path: 'img/logo.svg' }),
+  opens(open, { op: 'actions', path: 'index.html' }),
+];
+
+writeGroup('encrypted', 'A file encrypted with a master key or a password (spec 7.2, 7.3): every section is encrypted, '
+  + 'and it opens only with the right key or password. The nonces and salts are random, so each library reads back what it wrote.', (add) => {
+  const KEY_CHECKS = (OPENED) => KEY_FAILS([...OPENED, opens({ key: OTHER_KEY }, { op: 'describe' }, { error: 'key' }),
+    opens({ password: PASSWORD }, { op: 'describe' }, { error: 'key' }), opens({ key: ACCESS_KEY }, { op: 'describe' }, { error: 'key' })]);
+  add('key-every-type', ['5.1', '7.3', '7.4', '7.5'], { ...DATASET, metadata: DATASET_META, key: KEY }, KEY_CHECKS([
+    opens({ key: KEY }, { op: 'describe' }, { describe: { encrypted: true } }), opens({ key: KEY }, { op: 'rows' }),
+    opens({ key: KEY }, { op: 'count' }), opens({ key: KEY }, { op: 'get', row: 499 }),
+    opens({ key: KEY }, ids({ country: 'ZA', score: { gte: 50 } })), opens({ key: KEY }, { op: 'verify' }, { verify: { checkedBy: 'encryption' } }),
+  ]));
+  add('key-small-chunks-no-compression', ['6.3', '7.3', '7.5'], { ...DATASET, chunkRows: 7, codec: 'none', key: KEY }, KEY_FAILS([
+    opens({ key: KEY }, { op: 'rows' }), opens({ key: KEY }, { op: 'get', row: 250 }), opens({ key: KEY }, { op: 'verify' }, { verify: { checkedBy: 'encryption' } }),
+  ]));
+  add('key-two-tables', ['6.2', '7.3'], { tables: [{ name: 'people', ...DATASET }, { name: 'countries', columns: COUNTRY_COLUMNS, rows: COUNTRY_ROWS, sortedBy: ['country'] }], metadata: DATASET_META, key: KEY }, KEY_FAILS([
+    { open: { key: KEY }, table: 'people', do: { op: 'describe' }, want: { describe: { encrypted: true } } },
+    { open: { key: KEY }, table: 'countries', do: { op: 'rows' } }, { open: { key: KEY }, table: 'people', do: { op: 'count' } },
+    opens({ key: KEY }, { op: 'verify' }, { verify: { checkedBy: 'encryption' } }),
+  ]));
+  add('key-nested', ['5.4', '7.3'], { columns: { $ref: 'fixtures/nested.json#/columns' }, rows: { $ref: 'conformance/rows/nested.json' }, chunkRows: 40, key: KEY }, KEY_FAILS([
+    opens({ key: KEY }, { op: 'rows' }), opens({ key: KEY }, { op: 'get', row: 37 }), opens({ key: KEY }, { op: 'verify' }, { verify: { checkedBy: 'encryption' } }),
+  ]));
+  add('key-no-rows', ['6.1', '7.3'], { columns: DATASET.columns, rows: [], key: KEY }, KEY_FAILS([
+    opens({ key: KEY }, { op: 'describe' }, { describe: { encrypted: true } }), opens({ key: KEY }, { op: 'count' }, { count: 0 }), opens({ key: KEY }, { op: 'verify' }, { verify: { checkedBy: 'encryption' } }),
+  ]));
+  add('password-every-type', ['7.2', '7.3', '7.5'], { ...DATASET, metadata: DATASET_META, password: PASSWORD, kdfIterations: KDF }, KEY_FAILS([
+    opens({ password: PASSWORD }, { op: 'describe' }, { describe: { encrypted: true } }), opens({ password: PASSWORD }, { op: 'rows' }),
+    opens({ password: PASSWORD }, { op: 'count' }), opens({ password: PASSWORD }, { op: 'verify' }, { verify: { checkedBy: 'encryption' } }),
+    opens({ password: 'not the password' }, { op: 'describe' }, { error: 'key' }), opens({ key: KEY }, { op: 'describe' }, { error: 'key' }),
+  ]));
+  // The password's own UTF-8 bytes open it (spec 7.2): the same letters with ä and ö as a letter and a combining mark (U+0308) do not.
+  const SCRIPTS = 'pässwörd Ζ 日本 👋';
+  const COMBINED = 'pa\u0308sswo\u0308rd Ζ 日本 👋';
+  add('password-of-several-scripts', ['7.2'], { columns: COUNTRY_COLUMNS, rows: COUNTRY_ROWS, sortedBy: ['country'], password: SCRIPTS, kdfIterations: KDF }, [
+    opens({ password: SCRIPTS }, { op: 'describe' }, { describe: { encrypted: true } }), opens({ password: SCRIPTS }, { op: 'rows' }),
+    opens({ password: COMBINED }, { op: 'describe' }, { error: 'key' }), opens(undefined, { op: 'describe' }, { error: 'key' }),
+  ]);
+  add('key-with-stored-files', ['6.8', '7.3'], { columns: COUNTRY_COLUMNS, rows: COUNTRY_ROWS, sortedBy: ['country'], key: KEY, files: STORED_FILES }, [
+    ...FILE_CHECKS({ key: KEY }), opens(undefined, { op: 'files' }, { error: 'key' }),
+  ]);
+  add('password-with-stored-files', ['6.8', '7.2', '7.3'], { columns: COUNTRY_COLUMNS, rows: COUNTRY_ROWS, sortedBy: ['country'], password: PASSWORD, kdfIterations: KDF, files: STORED_FILES }, [
+    ...FILE_CHECKS({ password: PASSWORD }), opens(undefined, { op: 'files' }, { error: 'key' }),
+  ]);
+  add('a-plain-file-with-a-key', ['7.5'], { columns: COUNTRY_COLUMNS, rows: COUNTRY_ROWS, sortedBy: ['country'] }, [
+    opens({ key: KEY }, { op: 'describe' }, { error: 'key' }), opens({ password: PASSWORD }, { op: 'describe' }, { error: 'key' }),
+  ]);
+});
+
+writeGroup('files', 'Files stored in a document (spec 6.8): read back by path, by range, and with their actions.', (add) => {
+  add('stored-files', ['6.8'], { columns: COUNTRY_COLUMNS, rows: COUNTRY_ROWS, sortedBy: ['country'], files: STORED_FILES }, FILE_CHECKS(undefined));
 });
 
 // ---- write the files ----
@@ -1481,14 +1562,20 @@ try {
       assert.deepEqual(written, {}, `${id}: refused`);
       return {
         id, spec, write: given,
-        checks: checks.map(({ table, do: action }) => {
-          const expect = run({ file, table, do: action });
-          assert.ok(!expect.error, `${id}: ${JSON.stringify(action)} gives ${expect.error}`);
-          // Rows read back whole that are the rows written: named as they were given.
-          const source = given.tables ? given.tables.find((t) => t.name === table) : given;
-          const plain = action.op === 'rows' && Object.keys(action).length === 1;
-          if (plain && source?.rows?.$ref && JSON.stringify(expect.rows) === JSON.stringify(resolve(source.rows))) expect.rows = source.rows;
-          return { ...(table === undefined ? {} : { table }), do: action, expect };
+        checks: checks.map(({ open, table, do: action, want }) => {
+          const expect = run({ file, open, table, do: action });
+          // A check that says what it must give (`want`): a key or password that opens, or one that does not (`{ error: 'key' }`).
+          if (want?.describe && expect.describe) expect.describe = Object.fromEntries(Object.keys(want.describe).map((name) => [name, expect.describe[name]]));
+          if (want !== undefined) {
+            assert.deepEqual(expect, want, `${id}: ${JSON.stringify(open)} ${JSON.stringify(action)}`);
+          } else {
+            assert.ok(!expect.error, `${id}: ${JSON.stringify(action)} gives ${expect.error}`);
+            // Rows read back whole that are the rows written: named as they were given.
+            const source = given.tables ? given.tables.find((t) => t.name === table) : given;
+            const plainRows = action.op === 'rows' && Object.keys(action).length === 1;
+            if (plainRows && source?.rows?.$ref && JSON.stringify(expect.rows) === JSON.stringify(resolve(source.rows))) expect.rows = source.rows;
+          }
+          return { ...(open ? { open } : {}), ...(table === undefined ? {} : { table }), do: action, expect };
         }),
       };
     });

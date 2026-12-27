@@ -275,7 +275,11 @@
             },
             "chunkRows": { "type": "integer", "minimum": 1 },
             "codec": { "enum": ["deflate", "none"] },
-            "metadata": { "anyOf": [{ "type": "object" }, { "$ref": "#/$defs/reference" }] }
+            "metadata": { "anyOf": [{ "type": "object" }, { "$ref": "#/$defs/reference" }] },
+            "key": { "$ref": "#/$defs/secret" },
+            "password": { "$ref": "#/$defs/secret" },
+            "kdfIterations": { "anyOf": [{ "type": "integer" }, { "$ref": "#/$defs/reference" }] },
+            "files": { "type": "array", "items": { "$ref": "#/$defs/storedFile" } }
           }
         },
         "checks": {
@@ -286,6 +290,7 @@
             "required": ["do", "expect"],
             "additionalProperties": false,
             "properties": {
+              "open": { "$ref": "#/$defs/case/properties/open" },
               "table": { "type": "string" },
               "do": { "$ref": "#/$defs/case/properties/do" },
               "expect": { "$ref": "#/$defs/case/properties/expect" }
@@ -298,6 +303,27 @@
           "additionalProperties": false,
           "properties": { "error": { "$ref": "#/$defs/errorKind" } }
         }
+      }
+    },
+    "storedFile": {
+      "description": "A file stored in the document (spec 6.8), as each library's writer takes one: its bytes as text, base64, or a unit repeated to a size.",
+      "type": "object",
+      "required": ["path", "content"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string" },
+        "type": { "type": "string" },
+        "content": {
+          "oneOf": [
+            { "type": "object", "required": ["text"], "additionalProperties": false, "properties": { "text": { "type": "string" } } },
+            { "type": "object", "required": ["base64"], "additionalProperties": false, "properties": { "base64": { "type": "string" } } },
+            { "type": "object", "required": ["repeat", "size"], "additionalProperties": false,
+              "properties": { "repeat": { "type": "string", "minLength": 1 }, "size": { "type": "integer", "minimum": 0 } } }
+          ]
+        },
+        "groups": { "anyOf": [{ "const": "*" }, { "type": "array", "items": { "type": "string" } }] },
+        "actions": { "type": "object" },
+        "lock": { "type": "string" }
       }
     },
     "changedRows": { "description": "Rows of a change file (spec 7.9): each the key, and the columns it sets.", "type": "array", "items": { "type": "object" } },
