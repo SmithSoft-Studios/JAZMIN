@@ -4106,8 +4106,24 @@ app.MapJazminFiles("/docs/{id}", async context =>
   `DocumentPolicy.Sandbox` the sandbox directive, so you can set them yourself
   without `MapJazminFiles`. (Python: `jazmin.document_policy`; JavaScript:
   `documentPolicy`.)
-- **PDFs from .NET:** not built in. Render them with `renderPdf` from
-  JavaScript (above).
+- **PDFs from .NET:** the `Jazmin.Playwright` package renders a document to
+  PDF or an image in a Playwright browser (Chromium) you supply, as `renderPdf`
+  does in JavaScript — the core `Jazmin` package stays dependency-free:
+
+```csharp
+using Jazmin.Playwright;
+using Microsoft.Playwright;
+
+using var playwright = await Playwright.CreateAsync();
+await using var browser = await playwright.Chromium.LaunchAsync(new() { Channel = "chrome" }); // the system's Chrome
+byte[] pdf = await JazminDocument.RenderPdfAsync("statements/42.jzm", browser, new JazminRenderOptions { Key = key });
+```
+
+  `RenderImageAsync` returns an image. `Filter`/`TableFilters`,
+  `PdfDefaults`/`Pdf`, `WaitFor` (`Ready`/`Load`), `TimeoutMs`, `OnReady` and
+  `OnDownload` work as in JavaScript, with the same page-settings precedence,
+  and `JazminDocument.CheckPageSettings` checks settings from a page. (Python:
+  `jazmin.render_pdf` / `render_image`.)
 
 ### 19.5 Editable documents: changes made in the document
 

@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>12</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <RootNamespace>Jazmin.Playwright</RootNamespace>
+    <PackageId>Jazmin.Playwright</PackageId>
+    <Version>1.8.12</Version>
+    <Description>Renders a JAZMIN file's document to PDF or an image in a Playwright browser you supply, with the same window.jazmin API the viewer gives it — the .NET companion to the JavaScript renderPdf/renderImage.</Description>
+    <Authors>SmithSoft Pty Ltd</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://jazmin.smithsoft.co.za/</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/SmithSoft-Studios/JAZMIN</RepositoryUrl>
+    <PackageTags>jazmin;playwright;pdf;render;document;file-format</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Jazmin\Jazmin.csproj" />
+    <PackageReference Include="Microsoft.Playwright" Version="1.66.1" />
+    <InternalsVisibleTo Include="Jazmin.Playwright.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The window.jazmin source, embedded straight from js/src so it is the one shared file (no copy to drift). -->
+    <EmbeddedResource Include="..\..\..\js\src\document-api.js" LogicalName="Jazmin.Playwright.document-api.js" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="icon.png" Pack="true" PackagePath="\" />
+  </ItemGroup>
+</Project>
