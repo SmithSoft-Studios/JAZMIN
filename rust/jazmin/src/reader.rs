@@ -793,6 +793,25 @@ impl Reader {
         Reader::open_path_with(path, &self.inner.open_options)
     }
 
+    /// Whether two readers share the one open file (the same `Arc<Inner>`): true when [`Reader::refresh`] gave this
+    /// reader back because nothing had changed. For the reader cache.
+    pub(crate) fn same_file(&self, other: &Reader) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Whether a lock has been opened on this reader with [`Reader::unlock`] (spec 6.8.1). A lock stays open in every
+    /// copy of the reader (they share one open file), so the reader cache keeps such a reader for its holder only and
+    /// never hands it to another request.
+    pub(crate) fn locks_opened(&self) -> bool {
+        !self.inner.unlocked.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
+    }
+
+    /// For a key that expires (spec 7.7), the time it expires, in milliseconds since 1970 UTC; `None` for a key that
+    /// does not. The reader cache drops a cached reader whose key has expired and opens the file again.
+    pub(crate) fn access_expires(&self) -> Option<i64> {
+        self.inner.shared.as_ref().and_then(|shared| shared.expires)
+    }
+
     /// The names of the file's tables, in order. A file with one unnamed table gives `[""]`.
     pub fn tables(&self) -> Vec<&str> {
         self.inner.header.tables.iter().map(|t| t.name.as_str()).collect()

@@ -4904,6 +4904,15 @@ List<JazminRow> Invoices(Tenant tenant, string customer)
 // on shutdown: readers.Dispose();
 ```
 
+```rust
+let readers = JazminReaderCache::new(500)?;   // one per process; several threads may share it
+// per request:
+let lease = readers.open(&tenant_file, &OpenOptions::key(&tenant_key))?;
+let rows = lease.reader().table(None)?.rows(&Query::default())?;   // read through lease.reader()
+// the lease is dropped at the end of the request (lease.release() does the same); the reader stays open
+// on shutdown: readers.close();
+```
+
 - **Never a stale version:** each `open()` checks an idle cached reader with
   `changed()`. When its file changed, the reader is replaced by `refresh()`
   and the old one closed.
