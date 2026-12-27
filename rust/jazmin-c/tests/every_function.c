@@ -148,6 +148,20 @@ static void memory(void) {
     jazmin_reader_free(reader);
 }
 
+static void cache(void) {
+    jazmin_reader_cache *readers = NULL;
+    jazmin_reader_lease *lease = NULL;
+    jazmin_error *error = NULL;
+    uint64_t count = 0;
+    CHECK(GOOD(jazmin_reader_cache_new(16, &readers, &error)));
+    CHECK(GOOD(jazmin_reader_cache_open(readers, fixture("js-plain.jzm"), NULL, NULL, NULL, "{\"accessState\": false}", &lease, &error)));
+    const jazmin_reader *reader = jazmin_reader_cache_lease_reader(lease);
+    CHECK(reader != NULL && GOOD(jazmin_count(reader, NULL, NULL, &count, &error)) && count == 500);
+    jazmin_reader_cache_lease_free(lease); /* the reader goes back to the cache */
+    jazmin_reader_cache_clear(readers);
+    jazmin_reader_cache_free(readers);
+}
+
 static void stored_files_and_locks(void) {
     char key[256];
     jazmin_reader *reader;
@@ -607,6 +621,7 @@ int main(int count, char **arguments) {
     CHECK(strlen(jazmin_version()) >= 5);
     rows();
     memory();
+    cache();
     stored_files_and_locks();
     links_and_publisher();
     writing();

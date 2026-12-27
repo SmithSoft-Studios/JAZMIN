@@ -68,6 +68,8 @@ for name, arguments in {
     "jazmin_unlock": [POINTER, TEXT, TEXT, TEXT],
     "jazmin_reader_changed": [POINTER, ctypes.POINTER(ctypes.c_uint8)],
     "jazmin_reader_refresh": [POINTER, ERROR],
+    "jazmin_reader_cache_new": [ctypes.c_size_t, ERROR],
+    "jazmin_reader_cache_open": [POINTER, TEXT, TEXT, TEXT, TEXT, TEXT, ERROR],
     "jazmin_verify": [POINTER, OUT],
     "jazmin_test_verify_publisher": [TEXT, TEXT, TEXT, TEXT, OUT, ctypes.c_size_t, TEXT, ctypes.c_int64, OUT],
     "jazmin_create": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
@@ -95,7 +97,11 @@ for name, arguments in {
     function = getattr(lib, name)
     function.argtypes, function.restype = [*arguments, ERROR], ctypes.c_int32
 lib.jazmin_secrets_new.argtypes, lib.jazmin_secrets_new.restype = [ERROR, ERROR], ctypes.c_int32
-for name in ["jazmin_error_free", "jazmin_reader_free", "jazmin_stream_free", "jazmin_writer_free", "jazmin_secrets_free"]:
+lib.jazmin_reader_cache_lease_reader.argtypes, lib.jazmin_reader_cache_lease_reader.restype = [POINTER], POINTER
+for name in [
+    "jazmin_error_free", "jazmin_reader_free", "jazmin_stream_free", "jazmin_writer_free", "jazmin_secrets_free",
+    "jazmin_reader_cache_lease_free", "jazmin_reader_cache_clear", "jazmin_reader_cache_free",
+]:
     getattr(lib, name).argtypes, getattr(lib, name).restype = [POINTER], None
 lib.jazmin_buffer_free.argtypes, lib.jazmin_buffer_free.restype = [OUT], None
 lib.jazmin_error_message.argtypes, lib.jazmin_error_message.restype = [POINTER], TEXT
@@ -1031,6 +1037,52 @@ def reader_lifecycle():
     return wrong
 
 
+def cache_count(lease):
+    reader = lib.jazmin_reader_cache_lease_reader(lease)
+    rows = ctypes.c_uint64(0)
+    call(lib.jazmin_count, reader, None, None, ctypes.byref(rows))
+    return rows.value
+
+
+def reader_cache():
+    """JazminReaderCache through the C library (J-11): a reader kept open across opens, a change seen on the next
+    open, clear() leaving the cache usable, and a file opened fresh afterwards. Gives the wrong."""
+    wrong = []
+    folder = Path(tempfile.mkdtemp(prefix="jazmin-c-cache-"))
+    try:
+        path = folder / "f.jzm"
+        shutil.copyfile(SPEC / "fixtures" / "js-plain.jzm", path)
+        options = as_json({"accessState": False})
+        cache = ctypes.c_void_p()
+        call(lib.jazmin_reader_cache_new, 10, ctypes.byref(cache))
+        try:
+            for _ in range(2): # opened twice: the second is the cached reader
+                lease = ctypes.c_void_p()
+                call(lib.jazmin_reader_cache_open, cache, text(str(path)), None, None, None, options, ctypes.byref(lease))
+                if cache_count(lease) != 500:
+                    wrong.append("a cached reader read the wrong number of rows")
+                lib.jazmin_reader_cache_lease_free(lease)
+            # A new version in the file's place is seen on the next open.
+            shutil.copyfile(SPEC / "fixtures" / "js-appended.jzm", path)
+            lease = ctypes.c_void_p()
+            call(lib.jazmin_reader_cache_open, cache, text(str(path)), None, None, None, options, ctypes.byref(lease))
+            if cache_count(lease) == 500:
+                wrong.append("the cache did not see the file change on the next open")
+            lib.jazmin_reader_cache_lease_free(lease)
+            # clear() drops the cached readers but leaves the cache usable.
+            lib.jazmin_reader_cache_clear(cache)
+            lease = ctypes.c_void_p()
+            call(lib.jazmin_reader_cache_open, cache, text(str(path)), None, None, None, options, ctypes.byref(lease))
+            if cache_count(lease) == 0:
+                wrong.append("the cache was not usable after clear()")
+            lib.jazmin_reader_cache_lease_free(lease)
+        finally:
+            lib.jazmin_reader_cache_free(cache)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return wrong
+
+
 def new_keys():
     """New keys for copies of the fixtures (spec 11.1, 7.6.6): every file with a key or a password is written again
     under another key and under a password, and every shared file under a new owner key. What each key read before,
@@ -1298,6 +1350,11 @@ def main():
 
     wrong = reader_lifecycle()
     print(f"reader lifecycle: changed()/refresh() over a written file, {len(wrong)} wrong")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
+
+    wrong = reader_cache()
+    print(f"reader cache: a reader kept open across opens, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     sys.exit(1 if failures else 0)

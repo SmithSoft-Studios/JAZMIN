@@ -23,8 +23,8 @@ Rust core, Python, C and Java; then C++/Swift/Go; then the root key.
    all export JSON/XML, none but JS/.NET import them.
 2. 🔜 **#568** key service for **C** (thin today) and **Java** (absent) — Python already has it. Crypto; owner merges.
 3. 🔜 **Reader lifecycle** (`refresh`/`changed`/cache, J-11 parity): core, Python, C and Java `changed()`/`refresh()`
-   **done**; `JazminReaderCache` **done in the Rust core** (design `docs/design/reader-cache-in-the-core.md`); the C,
-   Python and Java bindings of the cache to come.
+   **done**; `JazminReaderCache` **done in the Rust core and C** (design `docs/design/reader-cache-in-the-core.md`);
+   the Python and Java bindings of the cache to come.
 4. 🔜 **Progress/cancel** on long writes: append progress in Python; progress and cancel in C and Java.
 5. 🔜 **Compaction**: dedicated `compact` in C and Java; regroup-on-compact and the expired-grant count in core/Python
    (H-71).

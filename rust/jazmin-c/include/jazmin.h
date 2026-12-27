@@ -34,6 +34,17 @@ typedef struct jazmin_error jazmin_error;
 typedef struct jazmin_reader jazmin_reader;
 
 /*
+ A cache of open readers (the Rust core's `JazminReaderCache`): one file per tenant, kept open across requests.
+ */
+typedef struct jazmin_reader_cache jazmin_reader_cache;
+
+/*
+ A reader leased from a jazmin_reader_cache. Its reader is got with jazmin_reader_cache_lease_reader; freeing it with
+ jazmin_reader_cache_lease_free returns the reader to the cache for the next request.
+ */
+typedef struct jazmin_reader_lease jazmin_reader_lease;
+
+/*
  Keys, passwords and tokens for writing, each under a name: the JSON of a writing function gives the name, never
  the secret.
  */
@@ -199,6 +210,52 @@ jazmin_status jazmin_reader_changed(const struct jazmin_reader *reader, uint8_t 
 jazmin_status jazmin_reader_refresh(const struct jazmin_reader *reader,
                                     struct jazmin_reader **out,
                                     struct jazmin_error **error);
+
+/*
+ Makes a cache of open readers (the Rust core's JazminReaderCache): a server that keeps one file per tenant keeps
+ the readers open across requests instead of opening a file each time. *out is a new cache, freed with
+ jazmin_reader_cache_free. max is the most readers kept open (a common default is 100); 0 is refused.
+ */
+jazmin_status jazmin_reader_cache_new(size_t max, struct jazmin_reader_cache **out, struct jazmin_error **error);
+
+/*
+ Leases a reader of the file at path, opened as jazmin_open_path opens it (key, password, unlock_token and
+ options_json are the same). On a cache hit the reader is checked and refreshed if its file changed; on a miss the
+ file is opened and cached. A key that cannot open the file is refused as jazmin_open_path would. *out is a lease,
+ whose reader is read with jazmin_reader_cache_lease_reader and which is freed with jazmin_reader_cache_lease_free.
+ */
+jazmin_status jazmin_reader_cache_open(const struct jazmin_reader_cache *cache,
+                                       const char *path,
+                                       const char *key,
+                                       const char *password,
+                                       const char *unlock_token,
+                                       const char *options_json,
+                                       struct jazmin_reader_lease **out,
+                                       struct jazmin_error **error);
+
+/*
+ The lease's reader, for the read functions (jazmin_describe, jazmin_query, jazmin_count and the rest). It is valid
+ until the lease is freed; do not free it with jazmin_reader_free. NULL for a NULL lease.
+ */
+const struct jazmin_reader *jazmin_reader_cache_lease_reader(const struct jazmin_reader_lease *lease);
+
+/*
+ Frees a lease and returns its reader to the cache for the next request. A reader whose lock was opened is not
+ kept. Freeing NULL does nothing.
+ */
+void jazmin_reader_cache_lease_free(struct jazmin_reader_lease *lease);
+
+/*
+ Drops every reader the cache holds; one a lease still holds is dropped when its lease is freed. The cache stays
+ usable. Does nothing for a NULL cache.
+ */
+void jazmin_reader_cache_clear(const struct jazmin_reader_cache *cache);
+
+/*
+ Frees a cache and drops the readers it holds; a lease still open goes on working and is freed on its own. Freeing
+ NULL does nothing.
+ */
+void jazmin_reader_cache_free(struct jazmin_reader_cache *cache);
 
 /*
  What the file says, as JSON text. what is one of:
