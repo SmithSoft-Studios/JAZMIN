@@ -1215,6 +1215,28 @@ fn stored_file(given: &Json) -> (StoreFile, Vec<u8>) {
     (file, stored_bytes(given.get("content").expect("a file has content")))
 }
 
+/// A step the writer must refuse leaves the file as it was and nothing of its own beside it (spec 11, 11.2): the bytes
+/// unchanged, no half-written temp file, and a lock file only if a `hold` made it, holding the bytes it was given.
+fn refusal_kept(path: &Path, lock_path: &Path, before: &[u8], held: Option<&str>, label: &str) -> Result<(), Error> {
+    if fs::read(path)? != before {
+        return Err(Error::Validation(format!("{label} changed the file")));
+    }
+    let base = path.file_name().expect("a file name").to_string_lossy().into_owned();
+    let lock_name = format!("{base}.lock");
+    for entry in fs::read_dir(path.parent().expect("a parent"))? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if name != base && name != lock_name && name.starts_with(&base) {
+            return Err(Error::Validation(format!("{label} left {name} beside the file")));
+        }
+    }
+    match held {
+        None if lock_path.exists() => return Err(Error::Validation(format!("{label} left a lock file"))),
+        Some(text) if fs::read_to_string(lock_path)? != text => return Err(Error::Validation(format!("{label} changed the lock file"))),
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Writes a `write` case to `path`, and then does the steps of a `sequences` case; an error is the writer's refusal.
 fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Error> {
     let key = given.get("key").map(|key| resolve(key).as_str().expect("a key").to_owned());
@@ -1267,6 +1289,15 @@ fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Err
         metadata: given.get("metadata").map(resolve),
         ..WriteOptions::default()
     };
+    // The lock file another writer would make beside the file (spec 11.2), and the text a `hold` step put in it.
+    let lock_path = {
+        let mut p = path.as_os_str().to_owned();
+        p.push(".lock");
+        std::path::PathBuf::from(p)
+    };
+    let mut held: Option<String> = None;
+    // A stale lock from an earlier run of the same case (a `hold` with no `release`): clear this runner's own leftover.
+    let _ = fs::remove_file(&lock_path);
     let out = std::io::BufWriter::new(fs::File::create(path)?);
     let tables: Vec<(WriteTable, Vec<Vec<Value>>)> = match given.get("tables").and_then(Json::as_array) {
         Some(tables) => tables.iter().map(table_from).collect(),
@@ -1305,6 +1336,21 @@ fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Err
         let (kind, given) = &members[0];
         let name = |member: &str| given.get(member).and_then(Json::as_str).expect("a name").to_owned();
         match kind.as_str() {
+            // The runner makes `<path>.lock`, failing if it is there, as another writer on another computer would.
+            "hold" => {
+                let text = name("text");
+                let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&lock_path)?;
+                std::io::Write::write_all(&mut file, text.as_bytes())?;
+                held = Some(text);
+            }
+            // The runner takes its own lock file back; it must still be there with the bytes it wrote (no library touched it).
+            "release" => {
+                if fs::read_to_string(&lock_path)? != held.as_deref().unwrap_or("") {
+                    return Err(Error::Validation("the lock file changed before release".into()));
+                }
+                fs::remove_file(&lock_path)?;
+                held = None;
+            }
             // A change file made with a key, from the file as it is now. It is kept until a later step applies it.
             "change" => {
                 let sender = resolve(given.get("key").expect("a change has a key"));
@@ -1318,25 +1364,38 @@ fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Err
             }
             // The owner applies one: what was done, or the refusal, is the step's `expect`, and the steps go on.
             "apply" => {
+                // The owner applies one; a lock another writer holds refuses it too (refused: another-writer). Making the change file only reads.
                 let id = name("change");
                 let (_, change) = change_files.iter().find(|(known, _)| *known == id).expect("a change file made earlier");
-                let got = applied(path, change, key.clone(), given.get("overwrite").is_some());
                 let expect = given.get("expect").expect("an apply step has 'expect'");
-                if !same(expect, &got) {
+                let refused_another = expect.get("refused").and_then(Json::as_str) == Some("another-writer");
+                let before = if refused_another { fs::read(path)? } else { Vec::new() };
+                let got = applied(path, change, key.clone(), given.get("overwrite").is_some());
+                if refused_another {
+                    if got.get("error").is_none() {
+                        return Err(Error::Validation(format!("applying {id} was not refused")));
+                    }
+                    refusal_kept(path, &lock_path, &before, held.as_deref(), &format!("applying {id}"))?;
+                } else if !same(expect, &got) {
                     return Err(Error::Validation(format!("applying {id} gave {got}, not {expect}")));
                 }
             }
             _ => {
+                let before = if given.get("expect").is_some() { fs::read(path)? } else { Vec::new() };
                 let result = step(kind, given, key.clone(), password.clone(), path);
                 match given.get("expect") {
-                    // A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, the steps go on.
+                    // A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, nothing of its own beside
+                    // it, a held lock kept. `refused: another-writer` passes on any error (decision 2); `error` names the kind.
                     Some(expect) => match result {
                         Ok(()) => return Err(Error::Validation(format!("{kind} was not refused, expected {expect}"))),
                         Err(error) => {
-                            let got = Json::Object(vec![("error".into(), Json::String(error.kind().into()))]);
-                            if !same(expect, &got) {
-                                return Err(Error::Validation(format!("{kind} refused with {got}, not {expect}")));
+                            if expect.get("refused").and_then(Json::as_str) != Some("another-writer") {
+                                let got = Json::Object(vec![("error".into(), Json::String(error.kind().into()))]);
+                                if !same(expect, &got) {
+                                    return Err(Error::Validation(format!("{kind} refused with {got}, not {expect}")));
+                                }
                             }
+                            refusal_kept(path, &lock_path, &before, held.as_deref(), kind)?;
                         }
                     },
                     None => result?,
@@ -1399,7 +1458,7 @@ fn the_write_level() {
     if std::env::var_os("JAZMIN_WRITTEN").is_none() {
         let _ = fs::remove_dir_all(&dir);
     }
-    assert!(cases >= 115, "{cases} cases");
+    assert!(cases >= 125, "{cases} cases");
     assert!(
         failures.is_empty(),
         "level write: {} failures in its {cases} cases:\n{}",

@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -499,7 +500,8 @@ class WriteConformanceTest {
             tried = Jazmin.applyChanges(path, change, new ApplyOptions().key(key).overwrite(overwrite).dryRun(true));
             assertTrue(Arrays.equals(before, Files.readAllBytes(path)), "a dry run changed the file");
             done = Jazmin.applyChanges(path, change, new ApplyOptions().key(key).overwrite(overwrite));
-        } catch (JazminException error) {
+        } catch (IOException | JazminException error) {
+            // A lock another writer holds (spec 11.2) surfaces as a file (IO) error, not a JazminException.
             assertTrue(Arrays.equals(before, Files.readAllBytes(path)), "a change file that was refused changed the file");
             return Map.of("error", kindOf(error));
         }
@@ -515,10 +517,32 @@ class WriteConformanceTest {
         return got;
     }
 
+    /**
+     * A refused step leaves the file as it was and nothing of a writer's own beside it (spec 11, 11.2): the bytes
+     * unchanged, no half-written temp file, and a lock file only if a {@code hold} made it, holding the bytes given it.
+     * Returns a reason it did not, or null.
+     */
+    static String refusalKept(Path path, byte[] before, String held, String label) throws IOException {
+        if (!Arrays.equals(before, Files.readAllBytes(path))) return label + " changed the file";
+        String base = path.getFileName().toString();
+        try (Stream<Path> entries = Files.list(path.getParent())) {
+            List<String> stray = entries.map(p -> p.getFileName().toString())
+                .filter(name -> !name.equals(base) && !name.equals(base + ".lock") && name.startsWith(base)).toList();
+            if (!stray.isEmpty()) return label + " left " + stray + " beside the file";
+        }
+        Path lockPath = Path.of(path + ".lock");
+        if (held == null) {
+            if (Files.exists(lockPath)) return label + " left a lock file";
+        } else if (!held.equals(Files.readString(lockPath))) {
+            return label + " changed the lock file";
+        }
+        return null;
+    }
+
     @Test
     void theSequencesLevel() throws IOException {
         List<Map<String, Object>> cases = casesOf("sequences");
-        assertTrue(cases.size() >= 90, cases.size() + " cases");
+        assertTrue(cases.size() >= 98, cases.size() + " cases");
         String kept = System.getenv("JAZMIN_WRITTEN");
         Path folder = folder(kept, "jazmin-java-sequences-");
         List<String> wrong = new ArrayList<>();
@@ -528,6 +552,9 @@ class WriteConformanceTest {
                 Map<String, Object> testCase = cases.get(n);
                 Map<String, Object> write = Json.object(testCase.get("write"));
                 Path path = fileOf(folder, testCase);
+                Path lockPath = Path.of(path + ".lock");
+                Files.deleteIfExists(lockPath); // a stale lock from an earlier run of the same case (a hold with no release)
+                String held = null; // the text a hold step wrote into <path>.lock, as another writer would; null when none
                 String stopped = null;
                 try {
                     writeCase(write, path, n % 2 == 0 ? 1 << 20 : 5);
@@ -536,36 +563,61 @@ class WriteConformanceTest {
                         for (Map.Entry<String, Object> one : Json.object(each).entrySet()) {
                             Map<String, Object> step = Json.object(ConformanceTest.resolve(one.getValue()));
                             switch (one.getKey()) {
+                                case "hold":
+                                    // The runner makes <path>.lock, failing if it is there, as another writer on another computer would.
+                                    Files.writeString(lockPath, (String) step.get("text"), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+                                    held = (String) step.get("text");
+                                    break;
+                                case "release":
+                                    // The runner takes its own lock file back; it must still be there with the bytes it wrote (no library touched it).
+                                    if (!(held == null ? "" : held).equals(Files.readString(lockPath))) {
+                                        if (stopped == null) stopped = "the lock file changed before release";
+                                    } else {
+                                        Files.delete(lockPath);
+                                        held = null;
+                                    }
+                                    break;
                                 case "change":
                                     // Made with a key, from the file as it is now, and kept until a later step applies it.
                                     changeFiles.put((String) step.get("id"), changeFile(step, path));
                                     break;
                                 case "apply": {
+                                    // A lock another writer holds refuses it too (refused: another-writer); making the change file only reads.
+                                    boolean refusedAnother = "another-writer".equals(Json.object(step.get("expect")).get("refused"));
+                                    byte[] before = refusedAnother ? Files.readAllBytes(path) : null;
                                     Map<String, Object> got = apply(step, changeFiles.get(step.get("change")), path, (String) ConformanceTest.resolve(write.get("key")));
-                                    if (stopped == null && !ConformanceTest.same(step.get("expect"), got)) {
+                                    if (refusedAnother) {
+                                        if (stopped == null && !got.containsKey("error")) stopped = "applying " + step.get("change") + " was not refused";
+                                        if (stopped == null) stopped = refusalKept(path, before, held, "applying " + step.get("change"));
+                                    } else if (stopped == null && !ConformanceTest.same(step.get("expect"), got)) {
                                         stopped = "applying " + step.get("change") + " gave " + Json.write(got) + ", not " + Json.write(step.get("expect"));
                                     }
                                     break;
                                 }
                                 case "append":
                                 case "update": {
-                                    // A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, the steps go on.
+                                    // A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, nothing of its own
+                                    // beside it, a held lock kept. refused: another-writer passes on any error (decision 2); else the kind.
                                     Object refuse = step.get("expect");
+                                    byte[] before = refuse == null ? null : Files.readAllBytes(path);
                                     try {
                                         if (one.getKey().equals("append")) {
                                             append(write, step, path);
                                         } else {
                                             update(write, step, path);
                                         }
-                                    } catch (JazminException error) {
+                                    } catch (IOException | JazminException error) {
                                         if (refuse == null) {
                                             throw error;
                                         }
-                                        Map<String, Object> got = new LinkedHashMap<>();
-                                        got.put("error", kindOf(error));
-                                        if (stopped == null && !ConformanceTest.same(refuse, got)) {
-                                            stopped = one.getKey() + " refused with " + Json.write(got) + ", not " + Json.write(refuse);
+                                        if (!"another-writer".equals(Json.object(refuse).get("refused"))) {
+                                            Map<String, Object> got = new LinkedHashMap<>();
+                                            got.put("error", kindOf(error));
+                                            if (stopped == null && !ConformanceTest.same(refuse, got)) {
+                                                stopped = one.getKey() + " refused with " + Json.write(got) + ", not " + Json.write(refuse);
+                                            }
                                         }
+                                        if (stopped == null) stopped = refusalKept(path, before, held, one.getKey());
                                         break;
                                     }
                                     if (refuse != null && stopped == null) {

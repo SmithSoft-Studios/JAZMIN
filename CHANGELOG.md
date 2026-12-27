@@ -7,6 +7,14 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Conformance suite: a writer that finds another at work (issue #574, `sequences/one-writer`).** New `sequences`
+  cases prove that one writer works on a file at a time, kept by a lock file beside it (`<file>.lock`, spec 11.2): with
+  another writer's lock in force, an append, an update or an applied change file is refused, the file is left byte for
+  byte as it was with nothing of a writer's own beside it, and the lock file is kept with the bytes it held (no library
+  touches a lock it did not make); once the lock is gone the same step is done, and readers are never blocked. A step
+  the writer must refuse for another reason leaves no lock behind. All six runners (JavaScript, .NET, the Rust core,
+  Python, C and Java) learned the runner-driven `hold` and `release` steps and a step's `refused: another-writer`
+  expectation (any error passes, with the file and lock checks). No change to any library or to the file format.
 - **Conformance suite: stored files through a shared file's changes (issue #574, `sequences/files` and
   `sequences/files-with-a-key`).** New `sequences` cases prove that stored files (spec 6.8) are carried through the
   owner's updates and appends and are added, replaced and removed by them, with their file groups and locks: each key

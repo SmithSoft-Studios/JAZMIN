@@ -363,11 +363,11 @@
       "properties": { "id": { "type": "string" }, "password": { "$ref": "#/$defs/secret" }, "iterations": { "type": "integer" } }
     },
     "stepExpect": {
-      "description": "A step the writer must refuse (spec 11.1, 11.2): the error, and the file is left as it was.",
-      "type": "object",
-      "required": ["error"],
-      "additionalProperties": false,
-      "properties": { "error": { "$ref": "#/$defs/errorKind" } }
+      "description": "A step the writer must refuse: an error of that kind (spec 11.1), or refused because another writer holds the file's lock (spec 11.2; 'another-writer' passes on any error, decision 2). Either way the file is left as it was, nothing of a writer's own beside it, and a lock a 'hold' made is kept with its bytes.",
+      "oneOf": [
+        { "type": "object", "required": ["error"], "additionalProperties": false, "properties": { "error": { "$ref": "#/$defs/errorKind" } } },
+        { "type": "object", "required": ["refused"], "additionalProperties": false, "properties": { "refused": { "const": "another-writer" } } }
+      ]
     },
     "sequenceCase": {
       "description": "A case of the sequences level: a shared file to write, the owner's steps on it in order, and then the reads and sends that check it, each with a key.",
@@ -474,10 +474,24 @@
                           "updated": { "type": "integer", "minimum": 0 }, "added": { "type": "integer", "minimum": 0 }, "deleted": { "type": "integer", "minimum": 0 },
                           "conflicts": { "type": "integer", "minimum": 0 }, "refused": { "type": "integer", "minimum": 0 }
                         }
-                      }
+                      },
+                      { "type": "object", "required": ["refused"], "additionalProperties": false, "properties": { "refused": { "const": "another-writer" } } }
                     ]
                   }
                 }
+              },
+              "hold": {
+                "description": "The runner makes '<file>.lock' beside the file, failing if it is there, and writes 'text' into it: another writer at work (spec 11.2). Not done by the library.",
+                "type": "object",
+                "required": ["text"],
+                "additionalProperties": false,
+                "properties": { "text": { "type": "string" } }
+              },
+              "release": {
+                "description": "The runner removes '<file>.lock'. It must still be there, holding the bytes 'hold' wrote (no library touched a lock it did not make). Not done by the library.",
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
               }
             }
           }
