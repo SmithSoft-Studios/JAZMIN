@@ -598,7 +598,7 @@ public sealed class ConformanceTests
         // The sequences level is written the same way, and then changed step by step (README, "Sequences").
         var cases = CaseFileNames().Where(f => f.StartsWith("write/", StringComparison.Ordinal) || f.StartsWith("sequences/", StringComparison.Ordinal))
             .SelectMany(f => Load(f)["cases"]!.AsArray().Select(c => c!.AsObject())).ToList();
-        Assert.True(cases.Count >= 85, $"{cases.Count} cases");
+        Assert.True(cases.Count >= 115, $"{cases.Count} cases");
         try
         {
             foreach (var testCase in cases)
@@ -773,10 +773,12 @@ public sealed class ConformanceTests
     {
         // A shared file (README, "Sequences"): its owner key, its grants, and what its document lets keys send back.
         var key = Resolve(given["key"]) is { } text ? JazminKey.Parse((string)text!) : null;
+        // The password a non-shared file was written with: a step opens and rewrites the file with it, keeping its KDF count.
+        var password = given["password"] is { } writePw ? (string?)Resolve(writePw) : null;
         static string[]? Names(JsonNode? list) => list is JsonArray names ? names.Select(n => (string)n!).ToArray() : null; // "*" or left out: all
         static JazminGrant GrantOf(JsonNode g) => new(JazminAccessKey.Parse((string)Resolve(g["key"])!))
         {
-            Rows = Names(g["rows"]), Columns = Names(g["columns"]), Label = (string?)g["label"],
+            Rows = Names(g["rows"]), Columns = Names(g["columns"]), Files = Names(g["files"]), Label = (string?)g["label"],
             Expires = g["expires"] is { } ends ? DateTimeOffset.Parse((string)ends!, CultureInfo.InvariantCulture) : null,
             Edit = g["edit"] is not JsonObject limit ? null : limit.Count == 0 ? JazminEditLimit.None // {}: no limit
                 : new JazminEditLimit { Columns = Names(limit["columns"]), Add = (bool?)limit["add"], Delete = (bool?)limit["delete"] },
@@ -858,16 +860,33 @@ public sealed class ConformanceTests
                 var insert = s!["insert"]?.AsArray().Select(row => (IReadOnlyDictionary<string, object?>)columns.Where(c => row!.AsObject().ContainsKey(c.Name))
                     .ToDictionary(c => c.Name, c => Native(c, row![c.Name]))).ToList() ?? [];
                 var grants = s["grants"]?.AsArray().Select(g => GrantOf(g!)).ToList() ?? [];
-                if (kind == "append") JazminFile.Append(path, new JazminAppend { Key = key, Insert = insert, Grant = grants });
-                else
-                    JazminFile.Update(path, new JazminUpdate
-                    {
-                        Key = key, Insert = insert, Grant = grants,
-                        Delete = s["delete"] is { } filter ? JazminFilter.Parse(filter.ToJsonString()) : null,
-                        Revoke = s["revoke"]?.AsArray().Select(k => JazminAccessKey.Parse((string)Resolve(k)!)).ToList() ?? [],
-                        Package = s.AsObject().ContainsKey("edit") ? Settings(s["edit"]) : null,
-                        Masks = s["masks"]?.AsObject().ToDictionary(m => m.Key, m => MaskFrom(m.Value)), // null takes a mask away
-                    });
+                // Stored files a step adds or replaces (spec 6.8), paths it removes, and locks it adds, changes or removes (6.8.1).
+                var addFiles = s["addFiles"]?.AsArray().Select(FileFrom).ToList() ?? [];
+                var removeFiles = s["removeFiles"]?.AsArray().Select(n => (string)n!).ToList() ?? [];
+                var locks = s["locks"]?.AsArray().ToDictionary(l => (string)l!["id"]!, l => l!["password"] is null && l["iterations"] is null ? null
+                    : (JazminLockOptions?)new JazminLockOptions { Password = (string?)l["password"], Iterations = (int?)l["iterations"] ?? new JazminLockOptions().Iterations });
+                try
+                {
+                    if (kind == "append")
+                        JazminFile.Append(path, new JazminAppend { Key = key, Password = password, Insert = insert, Grant = grants, AddFiles = addFiles, RemoveFiles = removeFiles, Locks = locks });
+                    else
+                        JazminFile.Update(path, new JazminUpdate
+                        {
+                            Key = key, Password = password, Insert = insert, Grant = grants, AddFiles = addFiles, RemoveFiles = removeFiles, Locks = locks,
+                            Delete = s["delete"] is { } filter ? JazminFilter.Parse(filter.ToJsonString()) : null,
+                            Revoke = s["revoke"]?.AsArray().Select(k => JazminAccessKey.Parse((string)Resolve(k)!)).ToList() ?? [],
+                            Package = s.AsObject().ContainsKey("edit") ? Settings(s["edit"]) : null,
+                            Masks = s["masks"]?.AsObject().ToDictionary(m => m.Key, m => MaskFrom(m.Value)), // null takes a mask away
+                        });
+                }
+                catch (JazminException error) when (s["expect"] is not null)
+                {
+                    // A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, and the steps go on.
+                    var got = new JsonObject { ["error"] = ErrorKind(error) };
+                    if (!JsonNode.DeepEquals(got, s["expect"])) throw new Xunit.Sdk.XunitException($"{kind} refused with {got.ToJsonString()}, not {s["expect"]!.ToJsonString()}");
+                    continue;
+                }
+                if (s["expect"] is not null) throw new Xunit.Sdk.XunitException($"{kind} was not refused, expected {s["expect"]!.ToJsonString()}");
             }
             return null;
         }

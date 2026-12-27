@@ -1525,6 +1525,98 @@ sequenceGroup('changes', 'Change files (spec 7.9) made with a key and applied by
   add('no-ward-a-row-moved-to-the-ward-named-null', ['7.6.2', '7.9'], WARDS, [change('c1', BOB, { update: [{ ack: 'A-1', ward: 'null' }] }), apply('c1', { updated: 0, refused: 1 })], [wards]);
 });
 
+sequenceGroup('files', 'Stored files (spec 6.8) in a shared file (spec 7.6), carried through the owner\'s changes (spec 11.1, 11.2). The '
+  + 'hospital\'s acknowledgements are partitioned by ward, with index.html and img/logo.svg for every key, staff/rota.txt and pay/slip.txt '
+  + '(behind the password lock "pay") in the file group "staff", and w1/notes.txt in the partition W1. Bob is granted ward W1 and the files '
+  + 'of staff, sally every ward, erin ward W2. A key lists and reads the files it is granted and no others, and appends and updates keep them.', (add) => {
+  const PAY = { id: 'pay', password: 'open-pay', iterations: 1000 };
+  const UNLOCK = [{ lock: 'pay', password: 'open-pay' }];
+  const file = (path, type, text, extra = {}) => ({ path, type, content: { text }, ...extra });
+  const FILES = [
+    file('index.html', 'text/html', '<!doctype html><h1>Ward board</h1>\n'),
+    file('img/logo.svg', 'image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg"/>', { actions: { save: false } }),
+    file('staff/rota.txt', 'text/plain', 'Mon Bob; Tue Sally\n', { groups: ['staff'] }),
+    file('w1/notes.txt', 'text/plain', 'W1: isolation in bay 3\n', { groups: ['W1'] }),
+    file('pay/slip.txt', 'text/plain', 'net 12345\n', { groups: ['staff'], lock: 'pay' }),
+  ];
+  const DOCTOR = { key: BOB, rows: ['W1'], files: ['staff'], label: 'Doctor' };
+  const MATRON = { key: SALLY, label: 'Matron' }; // every ward (no rows named)
+  const CLERK = { key: ERIN, rows: ['W2'], label: 'Clerk' };
+  const shared = (grants = [DOCTOR, MATRON, CLERK], files = FILES) => ({
+    columns: ACKS.columns, rows: ACKS.rows, key: KEY, locks: [PAY], access: { partitionBy: 'ward', grants }, files,
+  });
+  // What a key lists (`files`), reads (`read-file`, with a lock opened or not), is refused as not granted (`validation`),
+  // and the locks and actions it is told.
+  const sees = (key) => ({ open: { key }, do: { op: 'files' } });
+  const reads = (key, path, unlock) => ({ open: { key, ...(unlock ? { unlock } : {}) }, do: { op: 'read-file', path } });
+  const hidden = (key, path) => ({ open: { key }, do: { op: 'read-file', path }, want: { error: 'validation' } });
+  const locksOf = (key) => ({ open: { key }, do: { op: 'locks' } });
+  const actionsOf = (key, path) => ({ open: { key }, do: { op: 'actions', path } });
+  const AS_WRITTEN = [
+    sees(KEY), sees(BOB), sees(SALLY), sees(ERIN),
+    reads(BOB, 'index.html'), reads(BOB, 'staff/rota.txt'), reads(BOB, 'w1/notes.txt'),
+    reads(SALLY, 'index.html'), reads(SALLY, 'w1/notes.txt'), reads(ERIN, 'index.html'),
+    hidden(ERIN, 'staff/rota.txt'), hidden(ERIN, 'w1/notes.txt'), hidden(SALLY, 'staff/rota.txt'),
+  ];
+  const row = (ward) => ({ update: { insert: [ack('A-4', ward)] } });
+  add('as-written', ['6.8'], shared(), [], AS_WRITTEN);
+  add('carried-by-an-update', ['6.8', '11.1'], shared(), [row('W1')], AS_WRITTEN);
+  add('carried-by-an-append', ['6.8', '11.2'], shared(), [{ append: { insert: [ack('A-4', 'W1')] } }], AS_WRITTEN);
+  add('added-by-an-append', ['6.8', '11.2'], shared(), [{ append: { addFiles: [file('staff/new.txt', 'text/plain', 'new rota\n', { groups: ['staff'] })] } }],
+    [sees(BOB), reads(BOB, 'staff/new.txt'), hidden(ERIN, 'staff/new.txt')]);
+  add('replaced-by-an-append', ['6.8', '11.2'], shared(), [{ append: { addFiles: [file('staff/rota.txt', 'text/plain', 'Mon Sally; Tue Bob (revised)\n', { groups: ['staff'] })] } }],
+    [sees(BOB), reads(BOB, 'staff/rota.txt')]);
+  add('removed-by-an-append', ['6.8', '11.2'], shared(), [{ append: { removeFiles: ['staff/rota.txt'] } }], [sees(BOB), hidden(BOB, 'staff/rota.txt')]);
+  add('added-replaced-and-removed-by-an-update', ['6.8', '11.1'], shared(), [{ update: {
+    addFiles: [file('staff/new.txt', 'text/plain', 'added\n', { groups: ['staff'] }), file('staff/rota.txt', 'text/plain', 'replaced\n', { groups: ['staff'] })], removeFiles: ['w1/notes.txt'],
+  } }], [sees(BOB), reads(BOB, 'staff/new.txt'), reads(BOB, 'staff/rota.txt'), hidden(SALLY, 'w1/notes.txt')]);
+  add('the-first-file-of-a-group', ['6.8', '11.2'], shared([DOCTOR, MATRON, { ...CLERK, files: ['audit'] }]),
+    [{ append: { addFiles: [file('audit/log.txt', 'text/plain', 'admitted A-4\n', { groups: ['audit'] })] } }], [sees(ERIN), reads(ERIN, 'audit/log.txt')]);
+  add('a-partition-group-before-its-rows', ['6.8', '11.2'], shared(), [{ append: { addFiles: [file('w3/notes.txt', 'text/plain', 'W3 opening\n', { groups: ['W3'] })] } }],
+    [hidden(SALLY, 'w3/notes.txt'), reads(KEY, 'w3/notes.txt')]);
+  add('a-partition-group-once-it-has-rows', ['6.8', '11.2'], shared(),
+    [{ append: { addFiles: [file('w3/notes.txt', 'text/plain', 'W3 opening\n', { groups: ['W3'] })] } }, { append: { insert: [ack('A-4', 'W3')] } }], [reads(SALLY, 'w3/notes.txt')]);
+  add('file-groups-widened-by-an-append', ['6.8', '11.2'], shared(), [{ append: { grants: [{ ...CLERK, files: ['staff'] }] } }], [sees(ERIN), reads(ERIN, 'staff/rota.txt')]);
+  add('file-groups-narrowed-in-an-append', ['11.2'], shared(), [{ append: { grants: [{ key: ERIN, rows: ['W2'], files: ['staff'] }, { key: BOB, rows: ['W1'] }], expect: { error: 'validation' } } }],
+    [sees(BOB), reads(BOB, 'staff/rota.txt')]);
+  add('file-groups-narrowed-by-an-update', ['6.8', '11.1'], shared(), [{ update: { grants: [{ key: BOB, rows: ['W1'] }] } }], [sees(BOB), reads(BOB, 'w1/notes.txt'), hidden(BOB, 'staff/rota.txt')]);
+  add('actions-kept', ['6.8', '11.1'], shared(), [row('W1'), { append: { insert: [ack('A-5', 'W2')] } }], [actionsOf(BOB, 'img/logo.svg'), actionsOf(SALLY, 'img/logo.svg'), actionsOf(ERIN, 'img/logo.svg')]);
+  add('a-locked-file-carried-by-an-update', ['6.8.1', '11.1'], shared(), [row('W1')],
+    [locksOf(BOB), { open: { key: BOB }, do: { op: 'read-file', path: 'pay/slip.txt' }, want: { error: 'file-locked' } }, reads(BOB, 'pay/slip.txt', UNLOCK)]);
+  add('a-lock-given-a-new-password', ['6.8.1', '11.1'], shared(), [{ update: { locks: [{ id: 'pay', password: 'new-pay' }] } }], [
+    { open: { key: BOB, unlock: [{ lock: 'pay', password: 'open-pay' }] }, do: { op: 'read-file', path: 'pay/slip.txt' }, want: { error: 'key' } },
+    reads(BOB, 'pay/slip.txt', [{ lock: 'pay', password: 'new-pay' }]),
+  ]);
+  add('a-locked-file-added-by-an-append', ['6.8.1', '11.2'], shared(), [{ append: { addFiles: [file('pay/second.txt', 'text/plain', 'net 67890\n', { groups: ['staff'], lock: 'pay' })] } }],
+    [{ open: { key: BOB }, do: { op: 'read-file', path: 'pay/second.txt' }, want: { error: 'file-locked' } }, reads(BOB, 'pay/second.txt', UNLOCK)]);
+});
+
+sequenceGroup('files-with-a-key', 'Stored files (spec 6.8) in a file that is not shared: written with a master key (spec 7.3), a password (7.2) or '
+  + 'neither, and given files by an append or an update. The first file makes the keyring\'s file-encryption secret, which the key or '
+  + 'password reads; an update that inserts a row keeps the password\'s KDF count, so the password still opens the file (7.2).', (add) => {
+  const file = (path, text) => ({ path, type: 'text/plain', content: { text } });
+  const TINY = { columns: [{ name: 'id', type: 'int', nullable: false }, { name: 'note', type: 'string' }], rows: [{ id: '1', note: 'a' }, { id: '2', note: 'b' }] };
+  const A = file('docs/a.txt', 'first\n');
+  const B = file('docs/b.txt', 'second\n');
+  const read = (open, path) => ({ open, do: { op: 'read-file', path } });
+  add('a-key-file-gets-its-first-file-by-an-append', ['6.8', '7.3', '11.2'], { ...TINY, key: KEY }, [{ append: { addFiles: [A, B] } }],
+    [{ open: { key: KEY }, do: { op: 'files' } }, read({ key: KEY }, 'docs/a.txt'), read({ key: KEY }, 'docs/b.txt'), { do: { op: 'files' }, want: { error: 'key' } }]);
+  add('a-password-file-gets-its-first-file-by-an-append', ['6.8', '7.2', '7.3', '11.2'], { ...TINY, password: PASSWORD, kdfIterations: KDF }, [{ append: { addFiles: [A, B] } }],
+    [{ open: { password: PASSWORD }, do: { op: 'files' } }, read({ password: PASSWORD }, 'docs/a.txt'), read({ password: PASSWORD }, 'docs/b.txt')]);
+  add('a-key-file-files-replaced-and-removed', ['6.8', '11.1'], { ...TINY, key: KEY, files: [A, B] },
+    [{ update: { addFiles: [file('docs/a.txt', 'replaced\n'), file('docs/c.txt', 'third\n')], removeFiles: ['docs/b.txt'] } }],
+    [{ open: { key: KEY }, do: { op: 'files' } }, read({ key: KEY }, 'docs/a.txt'), read({ key: KEY }, 'docs/c.txt'), { open: { key: KEY }, do: { op: 'read-file', path: 'docs/b.txt' }, want: { error: 'validation' } }]);
+  add('a-plain-file-gets-files', ['6.8', '11.1', '11.2'], { ...TINY }, [{ append: { addFiles: [A] } }, { update: { addFiles: [B] } }],
+    [{ do: { op: 'files' } }, read(undefined, 'docs/a.txt'), read(undefined, 'docs/b.txt')]);
+  // Decision 3 is open: no reader gives the KDF count in `describe` yet, so this proves the count is kept another way —
+  // the password still opens the file after the update (a changed count would derive another key and fail).
+  add('a-password-file-updated-keeps-its-iterations', ['7.2', '11.1'], { ...TINY, password: PASSWORD, kdfIterations: KDF }, [{ update: { insert: [{ id: '3', note: 'c' }] } }], [
+    { open: { password: PASSWORD }, do: { op: 'describe' }, want: { describe: { encrypted: true } } },
+    { open: { password: PASSWORD }, do: { op: 'count' }, want: { count: 3 } },
+    { open: { password: 'not the password' }, do: { op: 'describe' }, want: { error: 'key' } },
+  ]);
+});
+
 // A `write` case's checks are what this library reads from the file it wrote; a refused case, the error.
 const writeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-conformance-write-'));
 try {

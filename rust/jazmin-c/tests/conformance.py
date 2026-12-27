@@ -621,6 +621,14 @@ def timed(grant):
     return grant
 
 
+def add_files(writer, step):
+    """Stored files a step adds or replaces (spec 6.8), written through the open writer: each as text, base64 or a unit."""
+    for stored in step.get("addFiles", []):
+        data = stored_bytes(resolve(stored["content"]))
+        file_json = {name: stored[name] for name in ("path", "type", "groups", "actions", "lock") if name in stored}
+        call(lib.jazmin_writer_file, writer, as_json(file_json), data, len(data), None)
+
+
 def append_step(case, step, path):
     """An `append` step of a `sequences` case, by the file's owner: rows inserted, and keys granted access."""
     given_case = case["write"]
@@ -632,9 +640,13 @@ def append_step(case, step, path):
             call(lib.jazmin_secrets_set, secrets, text(f"grant {n}"), text(grant["key"]))
             grant["key"] = f"grant {n}"
             timed(grant)
+    if "removeFiles" in step:
+        options["removeFiles"] = step["removeFiles"]
+    # A non-shared file opens and rewrites with its key or password; the new sections keep the file's keys.
+    key, password = resolve(given_case.get("key")), resolve(given_case.get("password"))
     writer = ctypes.c_void_p()
     try:
-        call(lib.jazmin_append, text(str(path)), text(resolve(given_case["key"])), None, secrets, as_json(options), ctypes.byref(writer))
+        call(lib.jazmin_append, text(str(path)), text(key) if key else None, text(password) if password else None, secrets, as_json(options), ctypes.byref(writer))
     finally:
         lib.jazmin_secrets_free(secrets)
     try:
@@ -642,6 +654,7 @@ def append_step(case, step, path):
         for start in range(0, len(stream), 11):
             piece = stream[start : start + 11]
             call(lib.jazmin_writer_rows, writer, None, b"insert", piece, len(piece))
+        add_files(writer, step)
         done = json.loads(given(lib.jazmin_writer_finish, writer))
         assert done[0]["inserted"] == len(step.get("insert", [])), done
     finally:
@@ -674,9 +687,21 @@ def update_step(case, step, path):
         options["tables"] = {"": table}
     if "edit" in step:
         options["package"] = {"edit": step["edit"]} if step["edit"] else {}
+    if "removeFiles" in step:
+        options["removeFiles"] = step["removeFiles"]
+    # Locks a step adds or changes (spec 6.8.1): each new password goes in as a secret the lock names, keeping its count.
+    if "locks" in step:
+        options["locks"] = []
+        for lock in step["locks"]:
+            if "password" in lock:
+                call(lib.jazmin_secrets_set, secrets, text(f"lock {lock['id']}"), text(lock["password"]))
+                options["locks"].append({**lock, "password": f"lock {lock['id']}"})
+            else:
+                options["locks"].append(lock)
+    key, password = resolve(given_case.get("key")), resolve(given_case.get("password"))
     writer = ctypes.c_void_p()
     try:
-        call(lib.jazmin_update, text(str(path)), text(resolve(given_case["key"])), None, secrets, as_json(options), ctypes.byref(writer))
+        call(lib.jazmin_update, text(str(path)), text(key) if key else None, text(password) if password else None, secrets, as_json(options), ctypes.byref(writer))
     finally:
         lib.jazmin_secrets_free(secrets)
     try:
@@ -684,6 +709,7 @@ def update_step(case, step, path):
         for start in range(0, len(stream), 13):
             piece = stream[start : start + 13]
             call(lib.jazmin_writer_rows, writer, b"", b"insert", piece, len(piece))
+        add_files(writer, step)
         done = json.loads(given(lib.jazmin_writer_finish, writer))
         assert done[0]["inserted"] == len(step.get("insert", [])), done
     finally:
@@ -768,7 +794,21 @@ def sequences_as_written():
                             stopped = f"applying {step['change']} gave {got}, not {step['expect']}"
                             break
                     else:
-                        (append_step if kind == "append" else update_step)(case, step, path)
+                        refuse = step.get("expect")
+                        try:
+                            (append_step if kind == "append" else update_step)(case, step, path)
+                        except Failed as error:
+                            # A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, the steps go on.
+                            if not refuse:
+                                raise
+                            got = {"error": error.kind}
+                            if got != refuse:
+                                stopped = f"{kind} refused with {got}, not {refuse}"
+                                break
+                            continue
+                        if refuse:
+                            stopped = f"{kind} was not refused, expected {refuse}"
+                            break
             except Failed as error:
                 stopped = f"a step is refused with a {error.kind} error: {error}"
             if stopped:

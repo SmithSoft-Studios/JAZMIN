@@ -5,9 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use jazmin::{
-    append, apply_changes, datetime_text, update, verify_publisher_trusting, write_changes, Access, AccessState, Append, ApplyOptions, Changes, Codec, Column,
-    ColumnGroup, EditLimit, EditSettings, Error, FileLock, FileSource, Grant, Granted, Json, Mask, MaskShow, OpenOptions, Package, PublisherIdentity,
-    PublisherOptions, Query, Reader, SortKey, StatusAnswer, StoreFile, Table, TableChanges, Type, Update, Value, WriteOptions, WriteTable, Writer,
+    append, apply_changes, datetime_text, update, verify_publisher_trusting, write_changes, Access, AccessState, AddFile, Append, ApplyOptions, Changes, Codec,
+    Column, ColumnGroup, EditLimit, EditSettings, Error, FileContent, FileLock, FileSource, Grant, Granted, Json, Mask, MaskShow, OpenOptions, Package,
+    PublisherIdentity, PublisherOptions, Query, Reader, SortKey, StatusAnswer, StoreFile, Table, TableChanges, Type, Update, Value, WriteOptions, WriteTable,
+    Writer,
 };
 
 /// The levels of the suite this library passes. `the_levels_this_library_passes` fails if any of their cases fails.
@@ -982,6 +983,8 @@ fn grant_from(given: &Json) -> Grant {
         key: resolve(given.get("key").expect("a grant has a key")).as_str().expect("a key").to_owned(),
         rows: granted("rows").map_or(Granted::All, Granted::Named),
         columns: granted("columns").map_or(Granted::All, Granted::Named),
+        // The file groups the key sees besides everyone's and its partitions'; `None` when not given: no others.
+        files: granted("files").map(Granted::Named),
         label: given.get("label").and_then(Json::as_str).map(str::to_owned),
         expires: given.get("expires").and_then(Json::as_str).map(instant),
         // {}: no limit.
@@ -1081,11 +1084,12 @@ fn applied(path: &Path, change: &[u8], key: Option<String>, overwrite: bool) -> 
 }
 
 /// One step of a `sequences` case, by the file's owner.
-fn step(kind: &str, given: &Json, key: Option<String>, path: &Path) -> Result<(), Error> {
+fn step(kind: &str, given: &Json, key: Option<String>, password: Option<String>, path: &Path) -> Result<(), Error> {
     // The table's columns as the file has them now: a mask may have given it a column of what it shows, or of the
     // values that are not masked. A row leaves those empty, and the writer fills them by the mask's rule.
     let options = OpenOptions {
         key: key.clone(),
+        password: password.clone(),
         access_state: AccessState::Off,
         ..OpenOptions::default()
     };
@@ -1094,15 +1098,52 @@ fn step(kind: &str, given: &Json, key: Option<String>, path: &Path) -> Result<()
     let row = |row: &Json| columns.iter().map(|c| native(c, row.get(&c.name).unwrap_or(&Json::Null))).collect();
     let insert: Vec<Vec<Value>> = rows.map(row).collect();
     let grants: Vec<Grant> = given.get("grants").and_then(Json::as_array).into_iter().flatten().map(grant_from).collect();
+    // Stored files a step adds or replaces (spec 6.8), and the paths it removes.
+    let add_files: Vec<AddFile> = given
+        .get("addFiles")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .map(|f| {
+            let (file, bytes) = stored_file(f);
+            AddFile {
+                file,
+                content: FileContent::Bytes(bytes),
+            }
+        })
+        .collect();
+    let remove_files: Vec<String> = given
+        .get("removeFiles")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .map(str::to_owned)
+        .collect();
     if kind == "append" {
         let changes = Append {
             key,
+            password,
             insert,
             grants,
+            add_files,
+            remove_files,
             ..Append::default()
         };
         return append(path, &changes).map(|_| ());
     }
+    // Locks a step adds or changes (spec 6.8.1): a new password for a lock the file has, keeping its KDF count.
+    let locks: Vec<FileLock> = given
+        .get("locks")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .map(|lock| FileLock {
+            password: lock.get("password").and_then(Json::as_str).map(str::to_owned),
+            iterations: lock.get("iterations").and_then(Json::as_f64).map_or(FileLock::new("").iterations, |n| n as u32),
+            ..FileLock::new(lock.get("id").and_then(Json::as_str).expect("a lock has an id"))
+        })
+        .collect();
     // A mask given or changed; `null` takes it away.
     let masks = members(given.get("masks"));
     let table = TableChanges {
@@ -1122,8 +1163,12 @@ fn step(kind: &str, given: &Json, key: Option<String>, path: &Path) -> Result<()
     };
     let changes = Update {
         key,
+        password,
         tables: vec![(String::new(), table)],
         grants,
+        add_files,
+        remove_files,
+        locks,
         revoke: given
             .get("revoke")
             .map(|keys| names(&Json::Array(keys.as_array().expect("keys").iter().map(resolve).collect())))
@@ -1173,6 +1218,8 @@ fn stored_file(given: &Json) -> (StoreFile, Vec<u8>) {
 /// Writes a `write` case to `path`, and then does the steps of a `sequences` case; an error is the writer's refusal.
 fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Error> {
     let key = given.get("key").map(|key| resolve(key).as_str().expect("a key").to_owned());
+    // The password a non-shared file was written with: a step opens and rewrites the file with it, keeping its KDF count.
+    let password = given.get("password").map(|p| resolve(p).as_str().expect("a password is text").to_owned());
     // The masks of a shared file's columns, and the locks that open them.
     let masked = given.get("columns").map(resolve);
     let masked = masked.as_ref().and_then(Json::as_array).into_iter().flatten();
@@ -1203,7 +1250,7 @@ fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Err
             .collect(),
         package: given.get("edit").map(settings_from),
         // A file encrypted with a password (spec 7.2, 7.3), and the KDF count it is written with, resolved or given.
-        password: given.get("password").map(|p| resolve(p).as_str().expect("a password is text").to_owned()),
+        password: password.clone(),
         kdf_iterations: given
             .get("kdfIterations")
             .map(resolve)
@@ -1279,7 +1326,22 @@ fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Err
                     return Err(Error::Validation(format!("applying {id} gave {got}, not {expect}")));
                 }
             }
-            _ => step(kind, given, key.clone(), path)?,
+            _ => {
+                let result = step(kind, given, key.clone(), password.clone(), path);
+                match given.get("expect") {
+                    // A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, the steps go on.
+                    Some(expect) => match result {
+                        Ok(()) => return Err(Error::Validation(format!("{kind} was not refused, expected {expect}"))),
+                        Err(error) => {
+                            let got = Json::Object(vec![("error".into(), Json::String(error.kind().into()))]);
+                            if !same(expect, &got) {
+                                return Err(Error::Validation(format!("{kind} refused with {got}, not {expect}")));
+                            }
+                        }
+                    },
+                    None => result?,
+                }
+            }
         }
     }
     Ok(())
@@ -1337,7 +1399,7 @@ fn the_write_level() {
     if std::env::var_os("JAZMIN_WRITTEN").is_none() {
         let _ = fs::remove_dir_all(&dir);
     }
-    assert!(cases >= 85, "{cases} cases");
+    assert!(cases >= 115, "{cases} cases");
     assert!(
         failures.is_empty(),
         "level write: {} failures in its {cases} cases:\n{}",

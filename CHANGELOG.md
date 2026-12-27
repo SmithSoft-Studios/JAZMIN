@@ -7,6 +7,17 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Conformance suite: stored files through a shared file's changes (issue #574, `sequences/files` and
+  `sequences/files-with-a-key`).** New `sequences` cases prove that stored files (spec 6.8) are carried through the
+  owner's updates and appends and are added, replaced and removed by them, with their file groups and locks: each key
+  lists and reads the files it is granted and no others; a partition's file group opens for a `*` key only once the
+  partition has rows; a locked file reads only once its lock is opened, and a lock may be given a new password; a key
+  or password file gains its first file this way, which makes the keyring's file-encryption secret, and an update keeps
+  a password file openable with its password (its KDF count is kept); narrowing a key's file groups by an append is
+  refused and leaves the file as it was. All six runners (JavaScript, .NET, the Rust core, Python, C and Java) learned
+  the new step members (`addFiles`, `removeFiles`, `locks`, a grant's `files`, and a step's `expect`); each library
+  makes the files and reads them back, and the core's, C's and Java's are read by JavaScript and .NET too. No change to
+  any library or to the file format.
 - **Conformance suite: writing a file with a key or a password, and writing stored files (issue #574, `write/encrypted`
   and `write/files`).** New cases prove that a writer encrypts every section with a master key or a password (opened
   only by the right one, and with no Unicode normalization of a password — its own UTF-8 bytes), writes a password
