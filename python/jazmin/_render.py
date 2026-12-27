@@ -336,12 +336,12 @@ def _render_document(options: dict, what: str, capture: Callable) -> bytes:
     makes the PDF or image), and return its bytes. The page gets the viewer's window.jazmin API (mode 'print'),
     answered from the file here and limited to `filter`; only the package's files and its allowed origins are
     reachable, and it runs in a context of its own, closed afterwards. Mirrors js/src/server.js renderDocument."""
-    from playwright.sync_api import Error as PlaywrightError  # a caller dependency, imported only when rendering
-    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
-
     browser = options.get("browser")
     if browser is None or not hasattr(browser, "new_page"):
         raise JazminValidationError(f"{what} needs a Playwright browser")
+    # Imported here, after the browser check: a caller with a browser has playwright; a caller with none never needs it.
+    from playwright.sync_api import Error as PlaywrightError
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
     pdf_defaults = options.get("pdf_defaults")
     defaults = {} if pdf_defaults is None else normalize_pdf(pdf_defaults, "pdf_defaults")
     file = options.get("file")
