@@ -281,7 +281,8 @@ or taken from another file does not open. Each file has a new id, a new salt and
 files written with one key share no section key. Without the key nothing of the file is read: not its rows, its
 column names, its metadata or its indexes. A password is turned into the key by PBKDF2-HMAC-SHA256 with the
 file's salt, in `kdf_iterations` rounds: 600,000 when not given, and from 1,000 to 10,000,000 (opening the file
-runs them again). A key and a password together, an empty password, and a key whose text is mistyped (its
+runs them again). `reader.password_iterations()` gives that count for a password file, and `None` for any other.
+A key and a password together, an empty password, and a key whose text is mistyped (its
 checksum shows it) are refused before anything is written. A key that is lost cannot be made again, and the file
 with it is lost; a password is as strong as it is hard to guess.
 

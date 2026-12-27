@@ -81,6 +81,8 @@ function describe(reader) {
     readerFeatures: [...reader.readerFeatures].sort(),
     writerFeatures: [...reader.writerFeatures].sort(),
     encrypted: reader.encrypted,
+    // The PBKDF2 rounds of a password file (spec 7.2); left out for any other file.
+    ...(reader.kdfIterations == null ? {} : { kdfIterations: reader.kdfIterations }),
   };
 }
 

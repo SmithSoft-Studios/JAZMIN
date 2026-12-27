@@ -1608,10 +1608,10 @@ sequenceGroup('files-with-a-key', 'Stored files (spec 6.8) in a file that is not
     [{ open: { key: KEY }, do: { op: 'files' } }, read({ key: KEY }, 'docs/a.txt'), read({ key: KEY }, 'docs/c.txt'), { open: { key: KEY }, do: { op: 'read-file', path: 'docs/b.txt' }, want: { error: 'validation' } }]);
   add('a-plain-file-gets-files', ['6.8', '11.1', '11.2'], { ...TINY }, [{ append: { addFiles: [A] } }, { update: { addFiles: [B] } }],
     [{ do: { op: 'files' } }, read(undefined, 'docs/a.txt'), read(undefined, 'docs/b.txt')]);
-  // Decision 3 is open: no reader gives the KDF count in `describe` yet, so this proves the count is kept another way —
-  // the password still opens the file after the update (a changed count would derive another key and fail).
+  // `describe` reports the KDF count of a password file (spec 7.2): the update keeps the count it was written with, so
+  // the file still opens with its password and `describe` still gives `kdfIterations: 1000` (decision 3a).
   add('a-password-file-updated-keeps-its-iterations', ['7.2', '11.1'], { ...TINY, password: PASSWORD, kdfIterations: KDF }, [{ update: { insert: [{ id: '3', note: 'c' }] } }], [
-    { open: { password: PASSWORD }, do: { op: 'describe' }, want: { describe: { encrypted: true } } },
+    { open: { password: PASSWORD }, do: { op: 'describe' }, want: { describe: { encrypted: true, kdfIterations: 1000 } } },
     { open: { password: PASSWORD }, do: { op: 'count' }, want: { count: 3 } },
     { open: { password: 'not the password' }, do: { op: 'describe' }, want: { error: 'key' } },
   ]);

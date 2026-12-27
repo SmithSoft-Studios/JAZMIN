@@ -83,6 +83,7 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
     reader.columns          # [{'name': 'id', 'type': 'int', 'nullable': False}, ...]
     reader.row_count        # also len(reader)
     reader.metadata         # the file's own metadata, a dict
+    reader.kdf_iterations   # the PBKDF2 rounds of a password file (spec 7.2); None for any other file
 
     for row in reader:                              # every row, as a dict
         ...

@@ -658,6 +658,12 @@ impl Reader {
         Ok(self.shared.file()?.reader.is_encrypted())
     }
 
+    /// The PBKDF2 rounds of a file encrypted with a password (spec 7.2); None for any other file.
+    #[getter]
+    fn kdf_iterations(&self) -> PyResult<Option<u32>> {
+        Ok(self.shared.file()?.reader.password_iterations())
+    }
+
     /// The columns the table is sorted by; empty when it has none. With another text order, the keys before the
     /// first that compares text in another way.
     #[getter]

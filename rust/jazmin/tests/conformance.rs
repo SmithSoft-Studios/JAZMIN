@@ -155,6 +155,10 @@ fn describe(reader: &Reader, table: &Table) -> Json {
         });
         members.insert(5, ("sort".into(), Json::Array(keys.collect())));
     }
+    // The PBKDF2 rounds of a password file (spec 7.2); left out for any other file.
+    if let Some(iterations) = reader.password_iterations() {
+        members.push(("kdfIterations".into(), Json::Number(iterations.to_string())));
+    }
     Json::Object(members)
 }
 

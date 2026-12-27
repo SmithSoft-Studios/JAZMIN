@@ -569,7 +569,8 @@
         "metadata": { "type": "object" },
         "readerFeatures": { "type": "array", "items": { "type": "string" } },
         "writerFeatures": { "type": "array", "items": { "type": "string" } },
-        "encrypted": { "type": "boolean" }
+        "encrypted": { "type": "boolean" },
+        "kdfIterations": { "type": "integer", "minimum": 1 }
       }
     }
   }

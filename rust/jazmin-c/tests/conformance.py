@@ -291,6 +291,8 @@ def describe(reader, name):
         "readerFeatures": sorted(file["readerFeatures"]),
         "writerFeatures": sorted(file["writerFeatures"]),
         "encrypted": file["encrypted"],
+        # The PBKDF2 rounds of a password file (spec 7.2); left out for any other file.
+        **({"kdfIterations": file["kdfIterations"]} if "kdfIterations" in file else {}),
     }
 
 
