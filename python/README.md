@@ -867,6 +867,10 @@ make_server("", 8080, app).serve_forever()               # GET /files/claims/CL-
   and `chunks()`, with no server; `jazmin.document_policy(reader.package)` builds the policy string on its own. The
   policy string is byte-for-byte the JavaScript and .NET libraries'. Python has no document rendering (the viewer
   and `renderPdf` are JavaScript).
+- **A page opened from disk:** `jazmin.portable_script(file, name=...)` writes the `.jzm` as a script a page can load
+  with `JazminBrowser.openScript()`, byte-for-byte the text the JavaScript (`portableScript`) and .NET
+  (`JazminFile.PortableScript`) libraries write. `file` is a path or bytes; the file inside stays encrypted, so the
+  page still needs the key.
 
 ### Publisher signatures
 

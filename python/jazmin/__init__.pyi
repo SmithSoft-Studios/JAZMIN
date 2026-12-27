@@ -855,3 +855,13 @@ def serve_files_asgi(
 ) -> Callable[..., Any]:
     """An ASGI 3 application serving `reader`'s embedded files under `prefix`, each read run off the event loop.
     Requests outside `prefix`, and 404s, go to `fallback` (another ASGI application) when given."""
+
+def portable_script(
+    file: Union[str, "os.PathLike[str]", bytes, bytearray, memoryview],
+    *,
+    name: Optional[str] = None,
+) -> str:
+    """The .jzm as a script for a page opened from disk: it registers the file (as base64) in
+    `globalThis.JazminScripts`, which the browser reader's `JazminBrowser.openScript()` opens. `file` is a path or
+    bytes; anything under 64 bytes or without the `JZM1` magic is refused. `name` names the file (default: the path's
+    file name, or `file.jzm`). The text is byte-for-byte the JavaScript and .NET libraries'."""
