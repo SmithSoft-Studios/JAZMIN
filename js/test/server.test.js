@@ -98,6 +98,66 @@ test('an access key is served only the files it can see', () => {
   }
 });
 
+/** An access-controlled file with an open file and a password-locked file (spec 6.8.1). Locks need such a file: with
+ * one key or password, that key would open every lock. */
+function lockedFile() {
+  const owner = JazminKey.generate();
+  const key = owner.createAccessKey();
+  const target = path.join(temp, `locked-${Date.now()}-${Math.random()}.jzm`);
+  write(target, [{ n: 1 }], {
+    key: owner,
+    access: { grants: [{ key, rows: '*' }] },
+    files: [
+      { path: 'open.txt', content: 'open' },
+      { path: 'secret.html', content: '<!doctype html><p>secret</p>', lock: 'pw' },
+    ],
+    locks: { pw: { password: 'open sesame', iterations: 1000 } },
+    package: { entry: 'open.txt' },
+  });
+  return { reader: open(target, { key: key.toString(), accessState: false }) };
+}
+
+test('a file behind a lock the reader has not unlocked is 403, before any header or byte', () => {
+  const { reader } = lockedFile();
+  try {
+    const handle = createFileHandler(reader);
+    // Locked and not unlocked: 403, with none of the file's headers and nothing of the file.
+    const get = handle('secret.html');
+    assert.equal(get.status, 403);
+    assert.equal(get.headers.etag, undefined);
+    assert.equal(get.headers['content-security-policy'], undefined);
+    assert.equal(get.body.toString(), 'File is locked');
+    // HEAD is the same status, and never the file.
+    assert.equal(handle('secret.html', { method: 'HEAD' }).status, 403);
+    // An open file beside it is served as usual.
+    assert.equal(handle('open.txt').status, 200);
+    // Once the reader unlocks the lock, the same handler serves the file.
+    reader.unlock('pw', { password: 'open sesame' });
+    assert.equal(handle('secret.html').status, 200);
+  } finally {
+    reader.close();
+  }
+});
+
+test('serveFiles answers 403 for a locked file cleanly, without a half-written response', async () => {
+  const { reader } = lockedFile();
+  const files = serveFiles(reader, { prefix: '/files/' });
+  const server = http.createServer((req, res) => files(req, res, () => {
+    res.writeHead(404);
+    res.end('next');
+  }));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const got = await fetch(`${base}/files/secret.html`);
+    assert.equal(got.status, 403);
+    assert.equal(await got.text(), 'File is locked');
+  } finally {
+    server.close();
+    reader.close();
+  }
+});
+
 test('serveFiles serves under a prefix, streams ranges, and passes other requests on', async () => {
   const { reader, big } = filesFile();
   const files = serveFiles(reader, { prefix: '/files/' });

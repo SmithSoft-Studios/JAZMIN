@@ -22,10 +22,12 @@ public sealed class AspNetCoreTests : IAsyncLifetime
     private readonly string _dir = Directory.CreateTempSubdirectory("jazmin-aspnetcore-").FullName;
     private readonly JazminKey _key = JazminKey.Generate();
     private readonly byte[] _big = Enumerable.Range(0, 600_000).Select(i => (byte)((i * 31 + 7) & 255)).ToArray();
+    private readonly JazminKey _lockedOwner = JazminKey.Generate();
     private WebApplication? _app;
     private HttpClient _http = new();
 
     private string FilePath => Path.Combine(_dir, "docs.jzm");
+    private string LockedPath => Path.Combine(_dir, "locked.jzm");
 
     public async Task InitializeAsync()
     {
@@ -41,6 +43,24 @@ public sealed class AspNetCoreTests : IAsyncLifetime
                    Package = new JazminPackage { Entry = "index.html", AllowedOrigins = ["https://fonts.example.com"] },
                }))
             writer.WriteValues([1L]);
+
+        // An access-controlled file (spec 6.8.1): one open file, and one behind a password lock. Served with the
+        // access key below, which lists the locked file but cannot open it until the lock is unlocked.
+        var lockedKey = _lockedOwner.CreateAccessKey();
+        using (var writer = JazminWriter.Create(LockedPath, [new JazminColumn("id", JazminType.Int), new JazminColumn("group", JazminType.String)],
+                   new JazminWriteOptions
+                   {
+                       Key = _lockedOwner,
+                       Access = new JazminAccessOptions { PartitionBy = "group", Grants = [new JazminGrant(lockedKey) { Rows = ["A"] }] },
+                       Files =
+                       [
+                           new JazminFileInput("open.txt", Encoding.UTF8.GetBytes("open")) { Groups = ["A"] },
+                           new JazminFileInput("secret.html", Encoding.UTF8.GetBytes("<!doctype html><p>secret</p>")) { Groups = ["A"], Lock = "pw" },
+                       ],
+                       Locks = new Dictionary<string, JazminLockOptions?> { ["pw"] = new() { Password = "open sesame", Iterations = 1000 } },
+                       Package = new JazminPackage { Entry = "open.txt" },
+                   }))
+            writer.WriteValues([1L, "A"]);
 
         var keys = JsonNode.Parse(File.ReadAllText(Path.Combine(Fuzzing.Fixtures, "keys.json")))!;
         var bob = JazminAccessKey.Parse((string)keys["bob"]!);
@@ -59,6 +79,7 @@ public sealed class AspNetCoreTests : IAsyncLifetime
         }));
         _app.MapJazminFiles("/open/{id}", _ => ValueTask.FromResult<JazminFileSource?>(new JazminFileSource(FilePath, new JazminReadOptions { Key = _key })),
             new JazminFilesOptions { Sandbox = false, Origin = "https://files.example.com" });
+        _app.MapJazminFiles("/locked/{id}", _ => ValueTask.FromResult<JazminFileSource?>(new JazminFileSource(LockedPath, new JazminReadOptions { AccessKey = lockedKey })));
         await _app.StartAsync();
         var address = _app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
         _http = new HttpClient { BaseAddress = new Uri(address) };
@@ -141,6 +162,21 @@ public sealed class AspNetCoreTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, (await Get("/docs/gone/index.html")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await Get("/docs/wrong/index.html")).StatusCode);
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await Get("/docs/own/index.html", method: HttpMethod.Post)).StatusCode);
+    }
+
+    [Fact]
+    public async Task AFileBehindALockTheReaderHasNotUnlocked_Is403_WithNoBody()
+    {
+        // 403 is decided before any header or byte (otherwise OpenFile throws mid-stream); HEAD is the same.
+        var get = await Get("/locked/x/secret.html");
+        Assert.Equal(HttpStatusCode.Forbidden, get.StatusCode);
+        Assert.False(get.Headers.Contains("ETag"));
+        Assert.Empty(await get.Content.ReadAsByteArrayAsync());
+        Assert.Equal(HttpStatusCode.Forbidden, (await Get("/locked/x/secret.html", method: HttpMethod.Head)).StatusCode);
+        // An open file beside it is served as usual.
+        var open = await Get("/locked/x/open.txt");
+        Assert.Equal(HttpStatusCode.OK, open.StatusCode);
+        Assert.Equal("open", await open.Content.ReadAsStringAsync());
     }
 
     [Fact]

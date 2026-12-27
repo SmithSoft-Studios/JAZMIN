@@ -3985,6 +3985,9 @@ http.createServer((req, res) => files(req, res, () => { res.writeHead(404); res.
 - **Caching:** each file's ETag is its SHA-256, so an unchanged file is
   answered with 304.
 - **Only what the key can see:** other files are 404, as if absent.
+- **A file behind a lock** the reader has not unlocked (section 19.6) is 403,
+  decided before any header, so nothing of it is sent. Unlock the reader first
+  (`unlock()`, section 24.2) to serve it.
 - **Pages and SVG are sandboxed:** they get the document's security policy
   (section 24.1) and a sandbox, so a file's page served from your site cannot
   act as your site (read its cookies, call its APIs). To show a document,
@@ -4090,7 +4093,8 @@ app.MapJazminFiles("/docs/{id}", async context =>
 
 - **Each request opens the file with the key** the resolver returns, so it
   is served only what that key can see (404 otherwise). A key that cannot
-  open the file (wrong, expired, revoked) answers 403.
+  open the file (wrong, expired, revoked) answers 403, as does a file behind
+  a lock the reader has not unlocked (decided before any header).
 - **Byte ranges, HEAD and 304s** come from ASP.NET's own file handling,
   over a stream that decodes one 256 KiB block at a time.
 - **Pages and SVG** get the same policy and sandbox as in JavaScript;

@@ -70,6 +70,9 @@ public static partial class JazminEndpointRouteBuilderExtensions
         context.Response.RegisterForDispose(reader);
         var file = reader.Files.FirstOrDefault(f => f.Path == path);
         if (file is null) return Results.NotFound(); // absent, or not visible with this key: the same answer
+        // A file behind a lock this reader has not unlocked (spec 6.8.1): 403 before any header, so nothing of it is
+        // written and no byte sent. The caller can unlock the reader first. OpenFile would otherwise throw mid-stream.
+        if (file.Lock is { Unlocked: false }) return Results.StatusCode(StatusCodes.Status403Forbidden);
 
         var headers = context.Response.Headers;
         headers.XContentTypeOptions = "nosniff";
