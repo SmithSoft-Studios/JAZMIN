@@ -4800,6 +4800,13 @@ if (latest != board)
 }
 ```
 
+```rust
+let mut board = Reader::open_path_with("sales.jzm", &OpenOptions::key(key))?;
+// ... later, before serving a page:
+board = board.refresh()?;                // the new version, or the same reader when nothing changed
+board.changed()?;                        // false: the cheap check on its own
+```
+
 - **What counts as a change:** an append (a new version at the end of the
   same file), or a file that `update()`, `compact()`, `rotateKey()` or
   `rotateOwnerKey()` replaced (a new file id), or a file that is gone. So is
@@ -4823,13 +4830,14 @@ if (latest != board)
   close it. If the new version can't be opened (the key was revoked or has
   expired, the file is damaged), `refresh()` throws what `open()` would and
   the old reader is untouched. A password file that was appended to keeps
-  its salt, so the key already derived from the password is reused rather
-  than derived again.
+  its salt, so JavaScript and .NET reuse the key already derived from the
+  password rather than derive it again; the Rust core derives it again for
+  now.
 - A reader opened from a path keeps the key or password it was given until
-  you close it, to open the next version. A reader opened from bytes or a
-  stream has no path: `changed()` and `refresh()` throw
-  `JazminValidationError` (.NET `JazminValidationException`). `openAsync`
-  readers have their path.
+  it is closed or dropped, to open the next version. A reader opened from
+  bytes or a stream has no path: `changed()` and `refresh()` throw
+  `JazminValidationError` (.NET `JazminValidationException`, Rust
+  `Error::Validation`). `openAsync` readers have their path.
 
 **One file per tenant: `JazminReaderCache`.** A server that keeps each
 customer's data in a file of its own, with a key of its own, would otherwise

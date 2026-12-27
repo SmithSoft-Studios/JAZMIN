@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -69,8 +69,86 @@ fn valid_trailer(t: &[u8], at: u64) -> Option<Trailer> {
     (last == at).then_some(Trailer { header, key_slots, signature })
 }
 
+/// The header section a new reader would use for the file now in `source`, found by the same trailer search as open
+/// (spec 4.2, 11.2): from the end down to `floor` (never below the preamble). `None` when no valid trailer ends at or
+/// above `floor` — the bytes there are an unfinished append. Only the header reference is read; keys are not needed.
+fn find_header_ref(source: &dyn Source, size: u64, flags: u16, floor: u64) -> Result<Option<SectionRef>> {
+    if size < PREAMBLE_SIZE + TRAILER_SIZE {
+        return Ok(None);
+    }
+    let read = |offset: u64, length: u64| -> Result<Vec<u8>> {
+        let mut buf = vec![0u8; length as usize];
+        source.read_at(offset, &mut buf)?;
+        Ok(buf)
+    };
+    let last = read(size - TRAILER_SIZE, TRAILER_SIZE)?;
+    if let Some(trailer) = valid_trailer(&last, size - TRAILER_SIZE) {
+        return Ok(Some(trailer.header));
+    }
+    if flags & FLAG_APPENDED == 0 {
+        return Ok(None);
+    }
+    const BLOCK: u64 = 1 << 20;
+    let low = floor.max(PREAMBLE_SIZE);
+    let mut end = size;
+    while end > low + TRAILER_SIZE {
+        let start = end.saturating_sub(BLOCK).max(low);
+        let block = read(start, end - start)?;
+        let mut i = block.len();
+        while i >= 4 {
+            i -= 1;
+            // `i` is the last byte of a candidate magic.
+            if &block[i - 3..=i] != MAGIC {
+                continue;
+            }
+            let Some(at) = (start + (i as u64 - 3)).checked_sub(40) else { continue };
+            if at < low || at + TRAILER_SIZE > size {
+                continue;
+            }
+            let candidate = read(at, TRAILER_SIZE)?;
+            if let Some(trailer) = valid_trailer(&candidate, at) {
+                return Ok(Some(trailer.header));
+            }
+        }
+        if start == low {
+            break;
+        }
+        end = start + TRAILER_SIZE; // blocks overlap, so a trailer across their edge is seen whole
+    }
+    Ok(None)
+}
+
+/// Opens the file at `path`, waiting briefly for one that is missing: on Windows `update`/`compact` replace a file by
+/// renaming another over it, so it can be absent for a moment. `None` when it stays gone or cannot be opened.
+fn open_waiting(path: &Path) -> Option<File> {
+    for attempt in 0..=10 {
+        match File::open(path) {
+            Ok(file) => return Some(file),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && attempt < 10 => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// What the last `changed()` saw of the file, so the next call searches only the bytes added since (spec 11.2).
+struct Checked {
+    size: u64,
+    tail: [u8; TRAILER_SIZE as usize],
+}
+
 struct Inner {
     source: Box<dyn Source>,
+    /// The path the file was opened from, for `changed()` and `refresh()`; `None` when opened from bytes.
+    path: Option<PathBuf>,
+    /// The options the file was opened with, so `refresh()` opens the new version the same way.
+    open_options: OpenOptions,
+    /// The first bytes of the header section (its envelope): a new version's differs, even at the same place.
+    header_envelope: Vec<u8>,
+    /// The file's size and last 44 bytes as `changed()` last saw them.
+    checked: Mutex<Checked>,
     size: u64,
     flags: u16,
     file_id: [u8; 16],
@@ -481,7 +559,9 @@ impl Reader {
 
     /// Opens the file at `path` with its key or password.
     pub fn open_path_with(path: impl AsRef<Path>, options: &OpenOptions) -> Result<Reader> {
-        Reader::open_with(FileSource::new(File::open(path)?)?, options)
+        let path = path.as_ref();
+        let source = FileSource::new(File::open(path)?)?;
+        Reader::open_at(source, options, options.now.unwrap_or_else(now_ms), Some(path.to_path_buf()))
     }
 
     /// Opens a file with no key from its bytes, wherever they are: [`FileSource`], a `Vec<u8>`, or a [`Source`] of
@@ -493,17 +573,25 @@ impl Reader {
     /// Opens a file from its bytes with its key or password. The wrong one, none for a file that needs one, or one
     /// for a file that has none, is [`Error::Key`] (spec 7.5).
     pub fn open_with(source: impl Source + 'static, options: &OpenOptions) -> Result<Reader> {
-        Reader::open_at(source, options, options.now.unwrap_or_else(now_ms))
+        Reader::open_at(source, options, options.now.unwrap_or_else(now_ms), None)
     }
 
-    /// Opens a file at the time `now`, in milliseconds since 1970: a key that expires is checked against it.
-    fn open_at(source: impl Source + 'static, options: &OpenOptions, now: i64) -> Result<Reader> {
+    /// Opens a file at the time `now`, in milliseconds since 1970: a key that expires is checked against it. `path`
+    /// is the file's path when opened from one (for `changed()` and `refresh()`), or `None` when opened from bytes.
+    fn open_at(source: impl Source + 'static, options: &OpenOptions, now: i64, path: Option<PathBuf>) -> Result<Reader> {
         if options.key.is_some() && options.password.is_some() {
             return Err(Error::Validation("Give a key or a password, not both".into()));
         }
         let size = source.len();
         let mut inner = Inner {
             source: Box::new(source),
+            path,
+            open_options: options.clone(),
+            header_envelope: Vec::new(),
+            checked: Mutex::new(Checked {
+                size,
+                tail: [0; TRAILER_SIZE as usize],
+            }),
             size,
             flags: 0,
             kdf_iterations: 0,
@@ -539,6 +627,10 @@ impl Reader {
         let trailer = locate_trailer(&mut inner)?;
         inner.header_ref = trailer.header;
         inner.file_id.copy_from_slice(&preamble[8..24]);
+        // What changed() compares a later version against: the header's envelope, and the file's size and last bytes.
+        inner.header_envelope = inner.read(inner.header_ref.offset, ENVELOPE_SIZE as u64)?;
+        let tail = inner.read(size - TRAILER_SIZE, TRAILER_SIZE)?;
+        inner.checked.get_mut().unwrap_or_else(PoisonError::into_inner).tail.copy_from_slice(&tail);
         let given = options.key.is_some() || options.password.is_some();
         let mut expires = None;
         let shared_header = if inner.flags & FLAG_ACCESS != 0 {
@@ -618,6 +710,87 @@ impl Reader {
             inner.metadata = Json::parse_unique(&inner.header.metadata).ok_or_else(|| bad("Metadata is not valid JSON, or repeats a name in one object"))?;
         }
         Ok(Reader { inner: Arc::new(inner) })
+    }
+
+    /// The path this reader was opened from, or [`Error::Validation`] for a reader opened from bytes.
+    fn require_path(&self, what: &str) -> Result<&Path> {
+        self.inner
+            .path
+            .as_deref()
+            .ok_or_else(|| Error::Validation(format!("{what} needs a reader opened from a file path, not from bytes")))
+    }
+
+    /// Whether the file at this reader's path is no longer the version it opened (spec 11.2): an append added a
+    /// version, or `update`/`compact`/a key rotation replaced the file (a new file id), or a copy of the file with
+    /// another version was put in its place. Cheap: the file's id, size, last 44 bytes and header envelope are
+    /// compared, and only a file that grew has its trailer looked for; bytes left by an unfinished append are not a
+    /// change, and a file that is gone counts as changed. Only a reader opened from a path answers; a reader opened
+    /// from bytes is [`Error::Validation`].
+    pub fn changed(&self) -> Result<bool> {
+        let path = self.require_path("changed()")?;
+        match open_waiting(path) {
+            Some(file) => self.changed_in(&FileSource::new(file)?),
+            None => Ok(true), // gone, or could not be opened (on Windows after a short wait for a replace)
+        }
+    }
+
+    /// Compares the file now in `source` against the version this reader opened; see [`Reader::changed`].
+    fn changed_in(&self, source: &FileSource) -> Result<bool> {
+        let size = source.len();
+        if size < PREAMBLE_SIZE + TRAILER_SIZE {
+            return Ok(true);
+        }
+        let mut id = [0u8; 16];
+        source.read_at(8, &mut id)?;
+        if id != self.inner.file_id {
+            return Ok(true);
+        }
+        let mut tail = [0u8; TRAILER_SIZE as usize];
+        source.read_at(size - TRAILER_SIZE, &mut tail)?;
+        let mut checked = self.inner.checked.lock().unwrap_or_else(PoisonError::into_inner);
+        if size != checked.size || tail != checked.tail {
+            let mut head = [0u8; 6];
+            source.read_at(0, &mut head)?;
+            let flags = u16_at(&head, 4);
+            // When the old bytes are still there, their last 44 included, only the bytes added since can hold a newer
+            // trailer: the search need not look below them on every call.
+            let grown = size > checked.size && checked.size >= PREAMBLE_SIZE + TRAILER_SIZE && {
+                let mut old = [0u8; TRAILER_SIZE as usize];
+                source.read_at(checked.size - TRAILER_SIZE, &mut old)?;
+                old == checked.tail
+            };
+            let floor = if grown { checked.size } else { 0 };
+            let header = find_header_ref(source, size, flags, floor)?.unwrap_or(self.inner.header_ref);
+            if header.offset != self.inner.header_ref.offset || header.length != self.inner.header_ref.length {
+                return Ok(true);
+            }
+        }
+        // The same file id, size and trailer can still be another version: a copy appended to alike, put in its
+        // place. Its header section differs, and so does the envelope (encrypted: a random nonce; plain: the CRC-32).
+        if self.inner.header_ref.offset + ENVELOPE_SIZE as u64 > size {
+            return Ok(true);
+        }
+        let mut envelope = vec![0u8; ENVELOPE_SIZE];
+        source.read_at(self.inner.header_ref.offset, &mut envelope)?;
+        if envelope != self.inner.header_envelope {
+            return Ok(true);
+        }
+        checked.size = size;
+        checked.tail = tail;
+        Ok(false)
+    }
+
+    /// This reader when the file is unchanged (see [`Reader::changed`]); otherwise a new reader of the new version,
+    /// opened from the same path with the same options. This reader keeps reading its version until it is dropped. A
+    /// refresh that cannot open the new version (a revoked or expired key, a damaged file) fails as
+    /// [`Reader::open_path_with`] would and leaves this reader working. Only a reader opened from a path answers; a
+    /// reader opened from bytes is [`Error::Validation`].
+    pub fn refresh(&self) -> Result<Reader> {
+        let path = self.require_path("refresh()")?;
+        if !self.changed()? {
+            return Ok(self.clone());
+        }
+        Reader::open_path_with(path, &self.inner.open_options)
     }
 
     /// The names of the file's tables, in order. A file with one unnamed table gives `[""]`.
@@ -3357,7 +3530,7 @@ mod tests {
     fn a_key_that_expires_is_checked_against_the_clock() {
         let expires = crate::filter::parse_datetime("2099-01-01T00:00:00.000Z").unwrap();
         for file in ["js-access.jzm", "dotnet-access.jzm"] {
-            let open = |name: &str, now: i64| Reader::open_at(std::fs::read(fixture(file)).unwrap(), &test_key(name), now);
+            let open = |name: &str, now: i64| Reader::open_at(std::fs::read(fixture(file)).unwrap(), &test_key(name), now, None);
             let written = open("erin", expires).unwrap().created();
             assert!(written > 0 && written < expires);
             assert_eq!(open("erin", expires).unwrap().table(None).unwrap().row_count(), 500);
@@ -3383,7 +3556,7 @@ mod tests {
                     unlock_token: Some(token.into()),
                     ..test_key("carol")
                 };
-                Reader::open_at(std::fs::read(fixture(file)).unwrap(), &options, now)
+                Reader::open_at(std::fs::read(fixture(file)).unwrap(), &options, now, None)
             };
             assert_eq!(carol(expires).unwrap().table(None).unwrap().row_count(), 500, "{file}");
             assert!(matches!(carol(expires + 1), Err(Error::AccessExpired(_))), "{file}");
