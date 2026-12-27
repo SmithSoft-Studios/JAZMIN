@@ -7336,10 +7336,50 @@ make_server("", 8080, app).serve_forever()
 - **Your own server, interception or tests:** `jazmin.file_handler(reader)` gives
   `handle(path, *, method="GET", range=None, if_none_match=None)` → an object with `status`, `headers`, `body()` and
   `chunks()`, without a server. `jazmin.document_policy(reader.package)` builds the viewer's security-policy string
-  on its own. Python has no document rendering (the viewer and `renderPdf` are JavaScript, section 19.4).
+  on its own.
 - **A page opened from disk:** `jazmin.portable_script(file, name=...)` writes the `.jzm` as a script a page can
   load (section 24.4), byte-for-byte the text the Node and .NET libraries write. `file` is a path or bytes; the file
   inside stays encrypted, so the page still needs the key.
+
+### 27.14 Rendering a document to PDF or an image
+
+The same rendering the JavaScript library has (section 19.4): a file's document, run in a real browser you supply and
+printed to PDF or captured as an image. The browser is yours to launch — the package depends on none — so install
+[Playwright](https://playwright.dev/python/) (or run your own Chromium) and pass a browser:
+
+```python
+import jazmin
+from playwright.sync_api import sync_playwright
+
+with sync_playwright() as p:
+    browser = p.chromium.launch(channel="chrome")       # your own Chrome/Chromium; nothing is downloaded here
+    pdf = jazmin.render_pdf("report.jzm", browser=browser, key=access_key)
+    with open("report.pdf", "wb") as f:
+        f.write(pdf)
+    png = jazmin.render_image("report.jzm", browser=browser)   # an image of the whole page (PNG by default)
+    browser.close()
+```
+
+- The page gets the viewer's **`window.jazmin` API** (section 24.1) with `jazmin.mode` `'print'`, answered from the
+  file here: `query`, `count`, `rows`, `file`, `download` and the rest give exactly what the viewer gives, from the
+  same shared source, so a document renders the same in Python, JavaScript and the viewer.
+- **`file`** is a path, bytes or an open `Reader`; `key`, `password`, `unlock_token` and `table` open it when it is
+  not already a `Reader`. **`entry`** names the page (the package's `entry` by default).
+- **`filter`** limits the document to those rows (`jazmin.filter`), and each other table it fits; **`table_filters`**
+  (`{table: filter or None}`) gives another table its own. A table the filter doesn't fit, and `table_filters` doesn't
+  name, can't be queried — so a document limited to one client's rows can't read anyone else's in another table.
+- **Only the package's files and its allowed origins** (section 24.1) are reachable; every other request is refused.
+  The document runs in a browser context of its own, closed afterwards.
+- **Waiting:** `render_pdf` resolves when the document calls `jazmin.ready()`; for a page that doesn't, pass
+  `wait_for="load"`. `timeout` (milliseconds, default 30000) bounds both. `on_ready(info)` is given what `ready()`
+  passed; `on_download({"filename", "type", "bytes"})` is called for each `jazmin.download(...)`.
+- **Page settings**, each over the ones before: A4 with backgrounds; `pdf_defaults`; the package's (`package.pdf`);
+  the page's file's (`actions.pdf`); the stored page's; the page's own (`jazmin.setActions({pdf})`); `pdf` (the
+  browser's own PDF options). `render_image` takes `viewport` ({`width`, `height`}; default 1200 x 800) and `image`
+  (the browser's screenshot options: `type`, `quality`, `full_page`, `scale`).
+- **`jazmin.check_page_settings(settings)`** checks page settings as a writer checks `package.pdf` — a clean copy with
+  only the settings a browser takes, or a `JazminValidationError` — for settings from an untrusted place before they
+  reach a browser.
 
 ## 28. Reading from C
 

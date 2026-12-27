@@ -8,15 +8,18 @@
 from __future__ import annotations
 
 import base64
+import importlib.resources
 import json
 import math
 import re
-from datetime import timezone
-from decimal import Decimal
+import time
 from functools import cmp_to_key
 from typing import Any, Callable, Optional
+from urllib.parse import quote, unquote, urlsplit
 
-from ._core import JazminValidationError
+from ._core import JazminValidationError, Reader
+from ._core import open as _open_file
+from ._server import file_handler
 
 # The origin a document has when rendered here: requests to it are answered from the file (.invalid never resolves).
 ORIGIN = "https://jazmin.invalid"
@@ -41,6 +44,7 @@ def encode_value(type: str, v: Any) -> Any:
         return None
     if type == "datetime":
         # JavaScript's Date.toISOString(): UTC, always three-digit milliseconds, a trailing Z.
+        from datetime import timezone  # imported lazily: see tests/test_reader.py Imports
         dt = v.astimezone(timezone.utc)
         return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
     if type == "int":
@@ -293,3 +297,220 @@ def handle_call(text: str, reader: Any, tables: dict, main: dict, on_download: O
         return json.dumps({"result": result})
     except Exception as error:  # noqa: BLE001 — any failure crosses back as {error}, as the JavaScript handler does
         return json.dumps({"error": str(error)})
+
+
+# ---- rendering a document to PDF or an image, in a browser the caller supplies ------------------------------------
+
+def _install_script(boot: dict) -> str:
+    """The init script every new document gets: the shared window.jazmin source (installApi, read as text from the
+    bundled document-api.js), a page-side __jazminReady so the render can wait for jazmin.ready(), and the call to
+    install the API with this boot. __jazminCall is bound separately as a function the page can await."""
+    source = (importlib.resources.files("jazmin") / "document-api.js").read_text(encoding="utf-8")
+    source = source.replace("export function installApi", "function installApi", 1)
+    return (f"{source}\n"
+            "window.__jazminReady = (text) => { window.__jazminReadyInfo = text; };\n"
+            f"installApi({json.dumps(boot)});\n")
+
+
+def _answer(url: str, allowed: set, handle: Callable) -> Any:
+    """What to do with a request the page makes: serve the package's files from the file, let its allowed origins (and
+    data:/blob:) through, refuse everything else. Mirrors the router in js/src/server.js."""
+    parts = urlsplit(url)
+    if f"{parts.scheme}://{parts.netloc}" == ORIGIN:
+        a = handle(parts.path, method="GET")
+        headers = {k: v for k, v in a.headers.items() if k != "content-length"}  # the browser sets its own
+        return {"status": a.status, "headers": headers, "body": a.body() if a.status == 200 else b""}
+    if f"{parts.scheme}://{parts.netloc}" in allowed or parts.scheme in ("data", "blob"):
+        return "continue"
+    return "abort"
+
+
+def _pdf_kwargs(pdf: dict) -> dict:
+    """The page settings as Playwright's page.pdf takes them (its names are snake_case)."""
+    names = {"printBackground": "print_background", "preferCSSPageSize": "prefer_css_page_size"}
+    return {names.get(name, name): value for name, value in pdf.items()}
+
+
+def _render_document(options: dict, what: str, capture: Callable) -> bytes:
+    """Open a file's document in the caller's Playwright browser, hand the loaded page to `capture(tab, pdf)` (which
+    makes the PDF or image), and return its bytes. The page gets the viewer's window.jazmin API (mode 'print'),
+    answered from the file here and limited to `filter`; only the package's files and its allowed origins are
+    reachable, and it runs in a context of its own, closed afterwards. Mirrors js/src/server.js renderDocument."""
+    browser = options.get("browser")
+    if browser is None or not hasattr(browser, "new_page"):
+        raise JazminValidationError(f"{what} needs a Playwright browser")
+    # Imported here, after the browser check: a caller with a browser has playwright; a caller with none never needs it.
+    from playwright.sync_api import Error as PlaywrightError
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+    pdf_defaults = options.get("pdf_defaults")
+    defaults = {} if pdf_defaults is None else normalize_pdf(pdf_defaults, "pdf_defaults")
+    file = options.get("file")
+    own = not isinstance(file, Reader)
+    reader = (_open_file(file, key=options.get("key"), password=options.get("password"),
+                         unlock_token=options.get("unlock_token"), table=options.get("table"))
+              if own else file)
+    opened: list = []  # sub-readers kept alive for the render; never closed on their own (that closes the file)
+    context = None
+    tab = None
+    try:
+        settings = reader.package or {}
+        page_path = options.get("entry") or settings.get("entry")
+        if not page_path:
+            raise JazminValidationError("The file has no document: give entry, or write it with package.entry")
+        # No sandbox: the page has an origin of its own, so its own files load as its own.
+        handle = file_handler(reader, origin=ORIGIN, sandbox=False)
+        if handle(page_path, method="HEAD").status != 200:
+            raise JazminValidationError(f"No page '{page_path}' is visible with this key")
+        allowed = set(settings.get("allowedOrigins") or [])
+        tables = document_tables(reader, options.get("filter"), options.get("table_filters"), opened)
+        main = tables[reader.name]
+        boot = build_boot(reader, tables, main, allowed)
+
+        # A context of its own (nothing shared) when the browser can make one (a Playwright Browser).
+        make_context = getattr(browser, "new_context", None)
+        context = make_context() if make_context else None
+        tab = (context or browser).new_page()
+        viewport = options.get("viewport")
+        if viewport:
+            tab.set_viewport_size(viewport)
+        on_download = options.get("on_download")
+        tab.expose_function("__jazminCall", lambda text: handle_call(text, reader, tables, main, on_download))
+        tab.add_init_script(script=_install_script(boot))
+        tab.route("**/*", lambda route: _route(route, allowed, handle, PlaywrightError))
+
+        timeout = options.get("timeout", 30000)
+        wait_for = options.get("wait_for", "ready")
+        url = f"{ORIGIN}/" + "/".join(quote(seg) for seg in page_path.split("/"))
+        deadline = time.monotonic() + timeout / 1000
+        try:
+            tab.goto(url, wait_until="load", timeout=timeout)
+        except PlaywrightTimeoutError:
+            raise JazminValidationError(f"The document did not load within {timeout} ms")
+        if wait_for == "ready":
+            left = max(1.0, (deadline - time.monotonic()) * 1000)
+            try:
+                tab.wait_for_function("() => window.__jazminReadyInfo !== undefined", timeout=left)
+            except PlaywrightTimeoutError:
+                raise JazminValidationError(
+                    f"The document did not call jazmin.ready() within {timeout} ms "
+                    "(for documents that don't, use waitFor='load')")
+            info = json.loads(tab.evaluate("() => window.__jazminReadyInfo"))
+        else:
+            info = {}
+        on_ready = options.get("on_ready")
+        if on_ready:
+            on_ready(info)
+
+        # The final visible page after navigation, not just the requested entry.
+        shown = unquote(urlsplit(tab.url).path[1:])
+        shown_file = next((f for f in reader.files if f["path"] == shown), None)
+        file_actions = (shown_file.get("actions") or {}) if shown_file else {}
+        shown_page = None
+        if shown_file:
+            shown_page = next((p for p in (settings.get("pages") or []) if p.get("path") == shown), None) or shown_file.get("page")
+        stored_pdf = (normalize_pdf(shown_page["pdf"], f"The stored page '{shown}'.pdf")
+                      if what == "render_pdf" and shown_page and shown_page.get("pdf") is not None else {})
+        from_page = tab.evaluate("() => (window[Symbol.for('jazmin.pagePdf')] ?? null)")
+        pdf: dict = {}
+        pdf.update(defaults)
+        pdf.update(settings.get("pdf") or {})
+        if isinstance(file_actions.get("pdf"), dict):
+            pdf.update(file_actions["pdf"])
+        pdf.update(stored_pdf)
+        if from_page is not None:
+            pdf.update(normalize_pdf(from_page, "The page's jazmin.setActions pdf"))
+        return bytes(capture(tab, pdf))
+    finally:
+        if context is not None:
+            context.close()
+        elif tab is not None:
+            tab.close()
+        if own:
+            reader.close()  # closes the file and every sub-reader in `opened` with it
+        opened.clear()
+
+
+def _route(route: Any, allowed: set, handle: Callable, playwright_error: type) -> None:
+    a = _answer(route.request.url, allowed, handle)
+    try:
+        if a == "continue":
+            route.continue_()
+        elif a == "abort":
+            route.abort("blockedbyclient")
+        else:
+            route.fulfill(status=a["status"], headers=a["headers"], body=a["body"])
+    except playwright_error:
+        pass  # the page navigated or closed before the route was handled; nothing to answer
+
+
+def render_pdf(
+    file: Any,
+    *,
+    browser: Any,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    unlock_token: Optional[str] = None,
+    table: Optional[str] = None,
+    entry: Optional[str] = None,
+    filter: Optional[dict] = None,
+    table_filters: Optional[dict] = None,
+    pdf_defaults: Optional[dict] = None,
+    pdf: Optional[dict] = None,
+    wait_for: str = "ready",
+    timeout: int = 30000,
+    on_ready: Optional[Callable[[dict], Any]] = None,
+    on_download: Optional[Callable[[dict], Any]] = None,
+) -> bytes:
+    """Render a file's document (its package entry page, or `entry`) to PDF in a Playwright browser (Chromium) you
+    supply, as `renderPdf` does in JavaScript, and return the PDF bytes. The page gets the viewer's window.jazmin API
+    (jazmin.mode 'print'), answered from the file here; only the package's files and its allowed origins are
+    reachable, and it runs in a context of its own, closed afterwards. Resolves when the document calls
+    jazmin.ready() (or, with wait_for='load', when it has loaded).
+
+    `file` is a path, bytes or an open Reader; `key`/`password`/`unlock_token`/`table` open it when it is not a
+    Reader. `filter` limits the document to those rows (jazmin.filter), in each other table it fits; `table_filters`
+    ({table: filter or None}) gives another table its own. `pdf_defaults` are page settings for documents that set
+    none; `pdf` is the browser's own PDF options, applied last. Page settings, each over the ones before: A4 with
+    backgrounds; pdf_defaults; the package's; the page's file's; the stored page's; the page's own
+    (jazmin.setActions pdf); `pdf`."""
+    options = dict(file=file, browser=browser, key=key, password=password, unlock_token=unlock_token, table=table,
+                   entry=entry, filter=filter, table_filters=table_filters, pdf_defaults=pdf_defaults,
+                   wait_for=wait_for, timeout=timeout, on_ready=on_ready, on_download=on_download)
+
+    def capture(tab: Any, settled: dict) -> bytes:
+        return tab.pdf(**_pdf_kwargs({"format": "A4", "printBackground": True, **settled, **(pdf or {})}))
+
+    return _render_document(options, "render_pdf", capture)
+
+
+def render_image(
+    file: Any,
+    *,
+    browser: Any,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    unlock_token: Optional[str] = None,
+    table: Optional[str] = None,
+    entry: Optional[str] = None,
+    filter: Optional[dict] = None,
+    table_filters: Optional[dict] = None,
+    viewport: Optional[dict] = None,
+    image: Optional[dict] = None,
+    wait_for: str = "ready",
+    timeout: int = 30000,
+    on_ready: Optional[Callable[[dict], Any]] = None,
+    on_download: Optional[Callable[[dict], Any]] = None,
+) -> bytes:
+    """Render a file's document to an image (PNG by default), as render_pdf renders it to PDF: the whole page, at
+    `viewport` ({'width', 'height'}; default 1200 x 800 CSS pixels). `image` is the browser's screenshot options
+    (type 'png' or 'jpeg', quality, full_page (default True), scale). Other arguments are render_pdf's."""
+    options = dict(file=file, browser=browser, key=key, password=password, unlock_token=unlock_token, table=table,
+                   entry=entry, filter=filter, table_filters=table_filters,
+                   viewport=viewport or {"width": 1200, "height": 800}, wait_for=wait_for, timeout=timeout,
+                   on_ready=on_ready, on_download=on_download)
+
+    def capture(tab: Any, settled: dict) -> bytes:
+        shot = {"type": "png", "fullPage": True, **(image or {})}
+        return tab.screenshot(**{("full_page" if name == "fullPage" else name): value for name, value in shot.items()})
+
+    return _render_document(options, "render_image", capture)

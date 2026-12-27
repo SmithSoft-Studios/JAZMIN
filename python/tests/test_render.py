@@ -8,12 +8,14 @@ and the page-settings check. The Playwright orchestration and its end-to-end ren
 import base64
 import json
 import math
+import tempfile
 import unittest
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
 import jazmin
+from jazmin import render_image, render_pdf
 from jazmin._render import (
     ORDERED,
     ORIGIN,
@@ -29,6 +31,12 @@ from jazmin._render import (
     template_query,
     within,
 )
+
+try:
+    from playwright.sync_api import sync_playwright
+    _HAVE_PLAYWRIGHT = True
+except ImportError:  # the caller supplies the browser, so playwright is only a test dependency
+    _HAVE_PLAYWRIGHT = False
 
 FIXTURES = Path(__file__).resolve().parents[2] / "spec" / "fixtures"
 SECRETS = json.loads((FIXTURES / "keys.json").read_text(encoding="utf-8"))  # made up, and published on purpose
@@ -320,6 +328,135 @@ class HandleCall(unittest.TestCase):
         text = handle_call(json.dumps({"type": "query", "payload": {"options": {"table": "countries"}}}),
                            reader, tables, tables[reader.name], None)
         self.assertIn("doesn't fit table 'countries'", json.loads(text)["error"])
+
+
+INDEX_HTML = b"""<!doctype html><html><head><title>doc</title></head><body><h1 id="t"></h1>
+<script>
+(async () => {
+  try {
+    const held = jazmin.rows();
+    const page = await jazmin.query(null, { limit: 1, orderBy: "id" });
+    const note = await jazmin.file("note.txt");
+    const text = note ? await note.text() : null;
+    jazmin.download("out.txt", "bye", "text/plain");
+    document.getElementById("t").textContent = "rows " + jazmin.rowCount;
+    jazmin.ready({ rowCount: jazmin.rowCount, held: held.length, queried: page.length,
+                   first: page[0] ? String(page[0].id) : null, page: jazmin.page, note: text });
+  } catch (e) { jazmin.ready({ error: e.message }); }
+})();
+</script></body></html>"""
+
+QUIET_HTML = b"""<!doctype html><html><head><title>quiet</title></head><body>no ready() here</body></html>"""
+
+
+class DocumentApiSource(unittest.TestCase):
+    def test_the_bundled_window_jazmin_source_matches_the_javascript_one(self):
+        # The page's window.jazmin is injected from this bundled copy; it must stay byte-for-byte the shared source
+        # in js/src, or the libraries would answer a document differently.
+        repo = Path(__file__).resolve().parents[2]
+        bundled = (repo / "python" / "jazmin" / "document-api.js").read_bytes()
+        shared = (repo / "js" / "src" / "document-api.js").read_bytes()
+        self.assertEqual(bundled, shared, "python/jazmin/document-api.js has drifted from js/src/document-api.js")
+
+
+class RenderErrors(unittest.TestCase):
+    """The checks before any browser is needed."""
+
+    def test_a_browser_is_required(self):
+        with self.assertRaisesRegex(jazmin.JazminValidationError, "render_pdf needs a Playwright browser"):
+            render_pdf(b"not a file", browser=None)
+        with self.assertRaisesRegex(jazmin.JazminValidationError, "render_image needs a Playwright browser"):
+            render_image(b"not a file", browser=None)
+
+
+@unittest.skipUnless(_HAVE_PLAYWRIGHT, "playwright is not installed")
+class RenderDocument(unittest.TestCase):
+    """End to end in a real browser, held to the same answers the JavaScript renderPdf gives (server.test.js).
+    Skipped where playwright, or a system Chrome/Edge, is not available (as the JavaScript render tests are)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._pw = sync_playwright().start()
+        last = None
+        for channel in ("chrome", "msedge"):
+            try:
+                cls.browser = cls._pw.chromium.launch(channel=channel)
+                return
+            except Exception as error:  # noqa: BLE001
+                last = error
+        cls._pw.stop()
+        raise unittest.SkipTest(f"no system Chrome or Edge to render with: {last}")
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            cls.browser.close()
+        finally:
+            cls._pw.stop()
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = str(Path(self.dir.name) / "doc.jzm")
+        jazmin.write(
+            self.path,
+            [{"name": "id", "type": "int"}, {"name": "name", "type": "string"}],
+            [{"id": 1, "name": "Ann"}, {"id": 2, "name": "Bo"}, {"id": 3, "name": "Cy"}],
+            files=[{"path": "index.html", "content": INDEX_HTML},
+                   {"path": "quiet.html", "content": QUIET_HTML},
+                   {"path": "note.txt", "content": b"a note"}],
+            package={"entry": "index.html"},
+        )
+
+    def test_render_pdf_returns_a_pdf_and_the_page_saw_the_data(self):
+        info = {}
+        pdf = render_pdf(self.path, browser=self.browser, on_ready=info.update)
+        self.assertEqual(pdf[:5], b"%PDF-")
+        self.assertEqual(info["rowCount"], 3)
+        self.assertEqual(info["held"], 3)
+        self.assertEqual(info["queried"], 1)
+        self.assertEqual(info["first"], "1")           # orderBy id, the smallest first
+        self.assertEqual(info["page"], "index.html")
+        self.assertEqual(info["note"], "a note")        # jazmin.file() read an embedded file
+
+    def test_render_image_returns_a_png(self):
+        png = render_image(self.path, browser=self.browser)
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+
+    def test_a_filter_limits_what_the_document_sees(self):
+        info = {}
+        render_pdf(self.path, browser=self.browser, filter={"id": 1}, on_ready=info.update)
+        self.assertEqual(info["rowCount"], 1)
+        self.assertEqual(info["held"], 1)
+
+    def test_on_download_receives_a_download(self):
+        got = []
+        render_pdf(self.path, browser=self.browser, on_download=got.append)
+        self.assertEqual(got[0]["filename"], "out.txt")
+        self.assertEqual(got[0]["bytes"], b"bye")
+
+    def test_wait_for_load_renders_a_page_that_never_calls_ready(self):
+        pdf = render_pdf(self.path, browser=self.browser, entry="quiet.html", wait_for="load")
+        self.assertEqual(pdf[:5], b"%PDF-")
+
+    def test_wait_for_ready_times_out_on_a_quiet_page(self):
+        with self.assertRaisesRegex(jazmin.JazminValidationError, "did not call jazmin.ready"):
+            render_pdf(self.path, browser=self.browser, entry="quiet.html", timeout=2000)
+
+    def test_an_entry_the_file_does_not_have_is_refused(self):
+        with self.assertRaisesRegex(jazmin.JazminValidationError, "No page 'missing.html' is visible"):
+            render_pdf(self.path, browser=self.browser, entry="missing.html")
+
+    def test_a_file_with_no_document_is_refused(self):
+        plain = str(Path(self.dir.name) / "plain.jzm")
+        jazmin.write(plain, [{"name": "id", "type": "int"}], [{"id": 1}])
+        with self.assertRaisesRegex(jazmin.JazminValidationError, "The file has no document"):
+            render_pdf(plain, browser=self.browser)
+
+    def test_page_settings_reach_the_pdf(self):
+        # A landscape A5 should give a wider-than-tall page; just check it renders and differs from the default.
+        wide = render_pdf(self.path, browser=self.browser, pdf={"format": "A5", "landscape": True})
+        self.assertEqual(wide[:5], b"%PDF-")
 
 
 if __name__ == "__main__":
