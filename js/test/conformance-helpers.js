@@ -360,6 +360,9 @@ export function writeCase(testCase, target, applied = []) {
     locks: given.locks && Object.fromEntries(given.locks.map(({ id, ...lock }) => [id, lock])),
   }).filter(([, v]) => v !== undefined));
   const rowsOf = (columns, rows) => resolve(rows).map((row) => Object.fromEntries(columns.filter((c) => c.name in row).map((c) => [c.name, native(c, row[c.name])])));
+  // A stale lock from an earlier run of the same case (a `hold` with no `release`, e.g. readers-are-not-blocked): the
+  // runner owns the file, so it clears its own leftover before writing the file afresh.
+  fs.rmSync(`${target}.lock`, { force: true });
   try {
     if (given.tables) {
       const declared = tables.map(({ name, columns, sortedBy }) => ({ name, columns, ...(sortedBy ? { sortedBy } : {}) }));
@@ -370,8 +373,40 @@ export function writeCase(testCase, target, applied = []) {
     }
     // The steps of a `sequences` case, one after another, each by the file's owner.
     const changeFiles = new Map();
+    let held = null; // the UTF-8 a `hold` step wrote into `<target>.lock`, as another writer would; null when none
+    const lockPath = `${target}.lock`;
+    // A step the writer must refuse leaves the file as it was and nothing of its own beside it (spec 11, 11.2): the
+    // bytes unchanged, no half-written `.tmp`, and a lock file only if a `hold` made it, holding the bytes given it.
+    const refusalKept = (before, label) => {
+      assert.ok(before.equals(fs.readFileSync(target)), `${testCase.id}: ${label} changed the file`);
+      const base = path.basename(target);
+      const stray = fs.readdirSync(path.dirname(target)).filter((n) => n !== base && n !== `${base}.lock` && n.startsWith(base));
+      assert.deepEqual(stray, [], `${testCase.id}: ${label} left ${stray.join(', ')} beside the file`);
+      if (held === null) assert.ok(!fs.existsSync(lockPath), `${testCase.id}: ${label} left a lock file`);
+      else assert.equal(fs.readFileSync(lockPath, 'utf8'), held, `${testCase.id}: ${label} changed the lock file`);
+    };
+    // `{ refused: 'another-writer' }`: a `hold` is in force and any error passes (decision 2). `{ error: <kind> }`:
+    // that kind. Either way the file is kept, and a held lock with its bytes.
+    const judgeRefusal = (expect, error, before, label) => {
+      if (expect.refused === 'another-writer') assert.ok(error, `${testCase.id}: ${label} was not refused`);
+      else assert.deepEqual({ error: errorKind(error) }, expect, `${testCase.id}: ${label} refused`);
+      refusalKept(before, label);
+    };
     for (const step of testCase.steps ?? []) {
       const [[kind, s]] = Object.entries(step);
+      if (kind === 'hold') {
+        // The runner itself makes `<target>.lock`, failing if it is there, as another writer on another computer would.
+        fs.writeFileSync(lockPath, s.text, { flag: 'wx' });
+        held = s.text;
+        continue;
+      }
+      if (kind === 'release') {
+        // The runner takes its own lock file back; it must still be there with the bytes it wrote (no library touched it).
+        assert.equal(fs.readFileSync(lockPath, 'utf8'), held, `${testCase.id}: the lock file changed before release`);
+        fs.rmSync(lockPath);
+        held = null;
+        continue;
+      }
       if (kind === 'change') {
         // A change file made with a key, from the file as it is now. It is kept until a later step applies it.
         const reader = open(target, openOptions({ key: s.key }));
@@ -383,7 +418,10 @@ export function writeCase(testCase, target, applied = []) {
         continue;
       }
       if (kind === 'apply') {
-        // The owner applies a change file made earlier: what was done, or the refusal, and the steps go on.
+        // The owner applies a change file made earlier: what was done, or the refusal, and the steps go on. A lock
+        // another writer holds refuses it too (`refused: 'another-writer'`); making the change file only reads.
+        const refusedAnother = s.expect?.refused === 'another-writer';
+        const before = s.expect ? fs.readFileSync(target) : null;
         let got;
         try {
           const r = applyChanges(target, changeFiles.get(s.change), { key, ...(s.overwrite ? { overwrite: true } : {}) });
@@ -392,7 +430,10 @@ export function writeCase(testCase, target, applied = []) {
           got = { error: errorKind(error) };
         }
         applied.push(got);
-        if (s.expect) assert.deepEqual(got, s.expect, `${testCase.id}: applying ${s.change}`);
+        if (refusedAnother) {
+          assert.ok('error' in got, `${testCase.id}: applying ${s.change} was not refused`);
+          refusalKept(before, `applying ${s.change}`);
+        } else if (s.expect) assert.deepEqual(got, s.expect, `${testCase.id}: applying ${s.change}`);
         continue;
       }
       const changes = {
@@ -400,6 +441,7 @@ export function writeCase(testCase, target, applied = []) {
         ...(s.insert ? { insert: rowsOf(tables[0].columns, s.insert) } : {}), ...(s.grants ? { grant: s.grants.map(grantOf) } : {}),
         ...stepFiles(s),
       };
+      const before = s.expect ? fs.readFileSync(target) : null;
       try {
         if (kind === 'append') append(target, changes);
         else {
@@ -413,7 +455,7 @@ export function writeCase(testCase, target, applied = []) {
         // step gives its `expect`, and the file is left as it was (the library changes nothing on a refusal). An
         // error with no `expect` is a fault that stops the case.
         if (!s.expect) throw error;
-        assert.deepEqual({ error: errorKind(error) }, s.expect, `${testCase.id}: ${kind} refused`);
+        judgeRefusal(s.expect, error, before, kind);
         continue;
       }
       if (s.expect) assert.fail(`${testCase.id}: ${kind} was not refused, expected ${JSON.stringify(s.expect)}`);

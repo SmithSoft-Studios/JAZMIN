@@ -453,6 +453,8 @@ def applied(path, change, key, overwrite):
         done = jazmin.apply_changes(path, change, key=key, overwrite=overwrite)
     except jazmin.JazminError as error:
         return {"error": next(kind for cls, kind in KINDS.items() if isinstance(error, cls))}
+    except OSError:
+        return {"error": "io"}  # a lock another writer holds (spec 11.2) surfaces as a file error, not a JazminError
     return {
         "updated": done["updated"], "added": done["added"], "deleted": done["deleted"],
         "conflicts": len(done["conflicts"]), "refused": len(done["refused"]),
@@ -530,6 +532,11 @@ def write_case(given, path, steps=()):
         options["package"] = settings_of(given["edit"])
     if "chunkRows" in given:
         options["chunk_rows"] = given["chunkRows"]
+    # The lock file another writer would make beside the file (spec 11.2). A stale one from an earlier run of the same
+    # case (a hold with no release) is this runner's own leftover, cleared before the file is written afresh.
+    lock_path = path.parent / (path.name + ".lock")
+    if lock_path.exists():
+        lock_path.unlink()
     try:
         if "tables" in given:
             tables = [table_of(table) for table in given["tables"]]
@@ -550,27 +557,65 @@ def write_case(given, path, steps=()):
                     writer.start_table(name)
                 writer.write_rows(rows)
         change_files = {}
+        held = None  # the text a hold step wrote into <path>.lock, as another writer would; None when none
+
+        def refusal_kept(before, label):
+            # The file byte for byte as before, nothing of a writer's own beside it, a held lock kept (spec 11, 11.2).
+            if path.read_bytes() != before:
+                raise AssertionError(f"{label} changed the file")
+            stray = [p.name for p in path.parent.iterdir() if p.name not in (path.name, path.name + ".lock") and p.name.startswith(path.name)]
+            if stray:
+                raise AssertionError(f"{label} left {stray} beside the file")
+            if held is None:
+                if lock_path.exists():
+                    raise AssertionError(f"{label} left a lock file")
+            elif lock_path.read_bytes() != held.encode("utf-8"):
+                raise AssertionError(f"{label} changed the lock file")
+
         for each in steps:
             ((kind, changes),) = each.items()
-            if kind == "change":
+            if kind == "hold":
+                # The runner makes <path>.lock, failing if it is there, as another writer on another computer would.
+                with open(lock_path, "xb") as handle:
+                    handle.write(changes["text"].encode("utf-8"))
+                held = changes["text"]
+            elif kind == "release":
+                # The runner takes its own lock file back; it must still be there with the bytes it wrote (no library touched it).
+                if lock_path.read_bytes() != (held or "").encode("utf-8"):
+                    raise AssertionError("the lock file changed before release")
+                lock_path.unlink()
+                held = None
+            elif kind == "change":
                 # A change file made with a key, from the file as it is now. It is kept until a later step applies it.
                 with jazmin.open(path, key=resolve(changes["key"]), access_state=False) as reader:
                     change_files[changes["id"]] = change_file(reader, changes)
             elif kind == "apply":
-                # The owner applies one: what was done, or the refusal, is the step's expect, and the steps go on.
+                # The owner applies one: what was done, or the refusal, is the step's expect, and the steps go on. A lock
+                # another writer holds refuses it too (refused: another-writer); making the change file only reads.
+                refused_another = changes["expect"].get("refused") == "another-writer"
+                before = path.read_bytes() if refused_another else None
                 got = applied(path, change_files[changes["change"]], key, changes.get("overwrite", False))
-                if got != changes["expect"]:
+                if refused_another:
+                    if "error" not in got:
+                        raise AssertionError(f"applying {changes['change']} was not refused")
+                    refusal_kept(before, f"applying {changes['change']}")
+                elif got != changes["expect"]:
                     raise AssertionError(f"applying {changes['change']} gave {got}, not {changes['expect']}")
             else:
+                before = path.read_bytes() if "expect" in changes else None
                 try:
                     step(kind, changes, tables[0][1]["columns"], key, password, path)
-                except jazmin.JazminError as error:
-                    # A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, the steps go on.
+                except (jazmin.JazminError, OSError) as error:
+                    # A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, nothing of its own beside
+                    # it, a held lock kept. refused: another-writer passes on any error (decision 2; a lock another writer
+                    # holds surfaces as a file error, not a JazminError); error names the kind.
                     if "expect" not in changes:
                         raise
-                    got = {"error": next(k for cls, k in KINDS.items() if isinstance(error, cls))}
-                    if got != changes["expect"]:
-                        raise AssertionError(f"{kind} refused with {got}, not {changes['expect']}")
+                    if changes["expect"].get("refused") != "another-writer":
+                        got = {"error": next(k for cls, k in KINDS.items() if isinstance(error, cls))}
+                        if got != changes["expect"]:
+                            raise AssertionError(f"{kind} refused with {got}, not {changes['expect']}")
+                    refusal_kept(before, kind)
                     continue
                 if "expect" in changes:
                     raise AssertionError(f"{kind} was not refused, expected {changes['expect']}")
@@ -637,7 +682,7 @@ class Conformance(unittest.TestCase):
                 for file in folder.iterdir():
                     file.unlink()
                 folder.rmdir()
-        self.assertGreaterEqual(cases, 115)
+        self.assertGreaterEqual(cases, 125)
         self.assertEqual(failures, [], f"level write: {len(failures)} failures in its {cases} cases:\n" + "\n".join(failures))
         print(f"level write: {cases} cases pass")
 

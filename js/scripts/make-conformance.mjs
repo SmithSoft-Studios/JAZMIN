@@ -1617,6 +1617,50 @@ sequenceGroup('files-with-a-key', 'Stored files (spec 6.8) in a file that is not
   ]);
 });
 
+sequenceGroup('one-writer', 'A writer that finds another at work (spec 11.2): one writer at a time, kept by a lock file "<file>.lock" beside '
+  + 'the file. The runner itself makes the lock file, as another writer on another computer would; then a step is refused, the file left as '
+  + 'it was, nothing of a writer\'s own beside it, and the lock file kept with the bytes it was given; once the runner takes the lock file '
+  + 'back, the same step is done. Readers are never blocked. The hospital file of the "files" group, and for the last case a file not shared.', (add) => {
+  const PAY = { id: 'pay', password: 'open-pay', iterations: 1000 };
+  const file = (path, type, text, extra = {}) => ({ path, type, content: { text }, ...extra });
+  const FILES = [
+    file('index.html', 'text/html', '<!doctype html><h1>Ward board</h1>\n'),
+    file('staff/rota.txt', 'text/plain', 'Mon Bob; Tue Sally\n', { groups: ['staff'] }),
+    file('w1/notes.txt', 'text/plain', 'W1: isolation in bay 3\n', { groups: ['W1'] }),
+  ];
+  const GRANTS = [{ key: BOB, rows: ['W1'], files: ['staff'] }, { key: SALLY }, { key: ERIN, rows: ['W2'] }];
+  const shared = () => ({
+    columns: ACKS.columns, rows: ACKS.rows, key: KEY, locks: [PAY], files: FILES,
+    access: { partitionBy: 'ward', grants: GRANTS }, edit: { key: ['ack'], columns: ['ackNote'] },
+  });
+  // A `hold` step: the runner makes `<file>.lock` with this text, as another writer would. `release`: it takes the lock
+  // file back (it must be there still, holding the bytes `hold` gave it). A step's `refused: another-writer` passes on
+  // any error, the file byte for byte as before and the lock file kept (decision 2).
+  const hold = (text = 'another writer is changing this file\n') => ({ hold: { text } });
+  const release = { release: {} };
+  const insert = { insert: [ack('A-4', 'W1')] };
+  const refused = { refused: 'another-writer' };
+
+  add('an-append-finds-another-writer', ['11.2'], shared(),
+    [hold(), { append: { ...insert, expect: refused } }, release, { append: insert }], [count(KEY, 4)]);
+  add('an-update-finds-another-writer', ['11.1', '11.2'], shared(),
+    [hold(), { update: { ...insert, expect: refused } }, release, { update: insert }], [count(KEY, 4)]);
+  add('applying-a-change-file-finds-another-writer', ['7.9', '11.2'], shared(), [
+    hold(), { change: { id: 'c1', key: BOB, update: [{ ack: 'A-1', ackNote: 'seen' }] } },
+    { apply: { change: 'c1', expect: refused } }, release, { apply: { change: 'c1', want: { updated: 1 } } },
+  ], [as(KEY, { op: 'rows', select: ['ack', 'ackNote'] }), count(KEY, 3)]);
+  add('readers-are-not-blocked', ['11.2'], shared(), [hold()],
+    [as(KEY, { op: 'rows' }), count(BOB, 2), as(SALLY, { op: 'access' }), { open: { key: BOB }, do: { op: 'files' } }]);
+  add('a-refused-append-leaves-no-lock', ['11.2'], shared(),
+    [{ append: { grants: [{ key: SALLY, rows: ['W1'] }], expect: { error: 'validation' } } }, { append: insert }], [count(KEY, 4)]);
+  add('a-refused-update-leaves-no-lock', ['11', '11.2'], shared(),
+    [{ update: { insert: [{ ward: 'W1', result: 'x' }], expect: { error: 'validation' } } }, { update: insert }], [count(KEY, 4)]);
+  add('a-lock-file-with-text-in-it', ['11.2'], shared(),
+    [hold('another writer, on another computer'), { append: { ...insert, expect: refused } }, release], [count(KEY, 3)]);
+  add('a-file-that-is-not-shared', ['11.2'], { columns: ACKS.columns, rows: ACKS.rows, key: KEY },
+    [hold(), { append: { ...insert, expect: refused } }, release, { append: insert }], [count(KEY, 4)]);
+});
+
 // A `write` case's checks are what this library reads from the file it wrote; a refused case, the error.
 const writeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-conformance-write-'));
 try {
@@ -1631,10 +1675,13 @@ try {
         assert.deepEqual(written, {}, `${id}: refused`);
         const done = steps.map((step) => {
           if (!step.apply) return step;
-          const { want, ...rest } = step.apply;
-          const expect = applied.shift();
-          assert.deepEqual(Object.fromEntries(Object.keys(want).map((name) => [name, expect[name]])), want, `${id}: applying ${rest.change} gave ${JSON.stringify(expect)}`);
-          return { apply: { ...rest, expect } };
+          const { want, expect: refusal, ...rest } = step.apply;
+          const got = applied.shift();
+          // A refusal kept verbatim (`refused: another-writer`, a lock another writer holds): the library's error is
+          // discarded and the case's own expect is baked. Otherwise the baked expect is what the library did, checked against `want`.
+          if (refusal !== undefined) return { apply: { ...rest, expect: refusal } };
+          assert.deepEqual(Object.fromEntries(Object.keys(want).map((name) => [name, got[name]])), want, `${id}: applying ${rest.change} gave ${JSON.stringify(got)}`);
+          return { apply: { ...rest, expect: got } };
         });
         return {
           id, spec, write: given, steps: done,

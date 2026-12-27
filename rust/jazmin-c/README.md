@@ -382,12 +382,14 @@ CI builds the library on Linux, Windows and macOS, and on each:
   beside it), and options that hold what looks like a secret (no message repeats a value). Shared files are read
   back with each key: what its grant gives and no more, masks and locks before and after they are opened, an online
   grant with and without its token, a grant that had expired.
-- The suite's `sequences` level (92 cases) runs through the library whole: each shared file is written with its
+- The suite's `sequences` level (100 cases) runs through the library whole: each shared file is written with its
   grants and limits, then changed step by step (appends, updates, change files made with a key and applied by the
   owner, each also as a dry run first), and every check is made, what a key may send back included. Stored files are
   carried through the changes and added, replaced and removed by appends and updates, with their file groups and
-  locks; a file with a key or a password gains its first file this way too. An append that gives an object column a
-  new field is checked there too.
+  locks; a file with a key or a password gains its first file this way too. The runner itself makes a lock file
+  beside a file, as another writer would, and checks that an append, an update or an applied change is then refused
+  with nothing changed and the lock untouched (spec 11.2). An append that gives an object column a new field is checked
+  there too.
 - Appends in `cargo test`: the two streams (insert and upsert) cut every 5 bytes and given in turn; the file's lock
   held and given back; an append given up, or failed at each step, leaves the file the same byte for byte.
 - Updates in `cargo test`: every option, with what the file reads afterwards; values set in every column type, and in

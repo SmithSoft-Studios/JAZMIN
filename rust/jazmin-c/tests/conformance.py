@@ -766,6 +766,23 @@ def grown_columns():
         assert rows == expected, rows
 
 
+def refusal_kept(path, lock_path, before, held, label):
+    """A refused step leaves the file as it was and nothing of a writer's own beside it (spec 11, 11.2): the bytes
+    unchanged, no half-written temp file, and a lock file only if a `hold` made it, holding the bytes it was given.
+    Returns a reason it did not, or None."""
+    if path.read_bytes() != before:
+        return f"{label} changed the file"
+    stray = [p.name for p in path.parent.iterdir() if p.name not in (path.name, path.name + ".lock") and p.name.startswith(path.name)]
+    if stray:
+        return f"{label} left {stray} beside the file"
+    if held is None:
+        if lock_path.exists():
+            return f"{label} left a lock file"
+    elif lock_path.read_bytes() != held.encode("utf-8"):
+        return f"{label} changed the lock file"
+    return None
+
+
 def sequences_as_written():
     """The files the `sequences` cases start from, each written through the library: shared files with their grants,
     limits and edit settings. The steps that follow are made through it too: appends, updates, change files made with a
@@ -782,28 +799,56 @@ def sequences_as_written():
                 continue
             steps = [step for each in case.get("steps", []) for step in each.items()]
             change_files, stopped = {}, None
+            lock_path = Path(str(path) + ".lock")
+            held = None  # the text a hold step wrote into <path>.lock, as another writer would; None when none
             try:
                 for kind, step in steps:
-                    if kind == "change":
+                    if kind == "hold":
+                        # The runner makes <path>.lock, failing if it is there, as another writer on another computer would.
+                        with open(lock_path, "xb") as handle:
+                            handle.write(step["text"].encode("utf-8"))
+                        held = step["text"]
+                    elif kind == "release":
+                        # The runner takes its own lock file back; it must still be there with the bytes it wrote (no library touched it).
+                        if lock_path.read_bytes() != (held or "").encode("utf-8"):
+                            stopped = "the lock file changed before release"
+                            break
+                        lock_path.unlink()
+                        held = None
+                    elif kind == "change":
                         # Made with a key, from the file as it is now, and kept until a later step applies it.
                         with Reader(path, {"key": resolve(step["key"])}, False) as reader:
                             change_files[step["id"]] = change_file(reader, resolve(step))
                     elif kind == "apply":
+                        # A lock another writer holds refuses it too (refused: another-writer); making the change file only reads.
+                        refused_another = step["expect"].get("refused") == "another-writer"
+                        before = path.read_bytes() if refused_another else None
                         got = apply_step(step, change_files[step["change"]], path, resolve(case["write"]["key"]))
-                        if got != step["expect"]:
+                        if refused_another:
+                            stopped = ("error" not in got and f"applying {step['change']} was not refused") \
+                                or refusal_kept(path, lock_path, before, held, f"applying {step['change']}")
+                            if stopped:
+                                break
+                        elif got != step["expect"]:
                             stopped = f"applying {step['change']} gave {got}, not {step['expect']}"
                             break
                     else:
                         refuse = step.get("expect")
+                        before = path.read_bytes() if refuse else None
                         try:
                             (append_step if kind == "append" else update_step)(case, step, path)
                         except Failed as error:
-                            # A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, the steps go on.
+                            # A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, nothing of its own
+                            # beside it, a held lock kept. refused: another-writer passes on any error (decision 2); else the kind.
                             if not refuse:
                                 raise
-                            got = {"error": error.kind}
-                            if got != refuse:
-                                stopped = f"{kind} refused with {got}, not {refuse}"
+                            if refuse.get("refused") != "another-writer":
+                                got = {"error": error.kind}
+                                if got != refuse:
+                                    stopped = f"{kind} refused with {got}, not {refuse}"
+                                    break
+                            stopped = refusal_kept(path, lock_path, before, held, kind)
+                            if stopped:
                                 break
                             continue
                         if refuse:

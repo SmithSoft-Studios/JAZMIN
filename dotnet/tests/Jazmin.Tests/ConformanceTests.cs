@@ -598,7 +598,7 @@ public sealed class ConformanceTests
         // The sequences level is written the same way, and then changed step by step (README, "Sequences").
         var cases = CaseFileNames().Where(f => f.StartsWith("write/", StringComparison.Ordinal) || f.StartsWith("sequences/", StringComparison.Ordinal))
             .SelectMany(f => Load(f)["cases"]!.AsArray().Select(c => c!.AsObject())).ToList();
-        Assert.True(cases.Count >= 115, $"{cases.Count} cases");
+        Assert.True(cases.Count >= 125, $"{cases.Count} cases");
         try
         {
             foreach (var testCase in cases)
@@ -790,8 +790,24 @@ public sealed class ConformanceTests
                 Key = Names(edit["key"])!, Columns = Names(edit["columns"]) ?? [], Add = (bool?)edit["add"] ?? false, Delete = (bool?)edit["delete"] ?? false,
             },
         };
+        var lockPath = path + ".lock";
+        string? held = null; // the text a `hold` step wrote into `<path>.lock`, as another writer would; null when none
+        // A step the writer must refuse leaves the file as it was and nothing of its own beside it (spec 11, 11.2): the
+        // bytes unchanged, no half-written temp file, and a lock file only if a `hold` made it, holding the bytes given it.
+        void RefusalKept(byte[] before, string label)
+        {
+            Assert.True(before.AsSpan().SequenceEqual(File.ReadAllBytes(path)), $"{label} changed the file");
+            var baseName = Path.GetFileName(path);
+            var stray = Directory.GetFiles(Path.GetDirectoryName(path)!).Select(Path.GetFileName)
+                .Where(n => n != baseName && n != baseName + ".lock" && n!.StartsWith(baseName, StringComparison.Ordinal)).ToList();
+            Assert.True(stray.Count == 0, $"{label} left {string.Join(", ", stray)} beside the file");
+            if (held is null) Assert.False(File.Exists(lockPath), $"{label} left a lock file");
+            else Assert.Equal(held, File.ReadAllText(lockPath));
+        }
         try
         {
+            // A stale lock from an earlier run of the same case (a `hold` with no `release`): the runner clears its own leftover.
+            if (File.Exists(lockPath)) File.Delete(lockPath);
             var tables = given["tables"] is JsonArray list ? list.Select(t => TableFrom(t!.AsObject())).ToList() : [TableFrom(given)];
             var options = new JazminWriteOptions
             {
@@ -842,6 +858,21 @@ public sealed class ConformanceTests
             foreach (var step in steps ?? [])
             {
                 var (kind, s) = step!.AsObject().Single();
+                if (kind == "hold")
+                {
+                    // The runner itself makes `<path>.lock`, failing if it is there, as another writer on another computer would.
+                    using (var fs = new FileStream(lockPath, FileMode.CreateNew)) fs.Write(System.Text.Encoding.UTF8.GetBytes((string)s!["text"]!));
+                    held = (string)s!["text"]!;
+                    continue;
+                }
+                if (kind == "release")
+                {
+                    // The runner takes its own lock file back; it must still be there with the bytes it wrote (no library touched it).
+                    Assert.Equal(held, File.ReadAllText(lockPath));
+                    File.Delete(lockPath);
+                    held = null;
+                    continue;
+                }
                 if (kind == "change")
                 {
                     // A change file made with a key, from the file as it is now. It is kept until a later step applies it.
@@ -851,9 +882,18 @@ public sealed class ConformanceTests
                 }
                 if (kind == "apply")
                 {
-                    // The owner applies one: what was done, or the refusal, is the step's expect, and the steps go on.
+                    // The owner applies one: what was done, or the refusal, is the step's expect, and the steps go on. A
+                    // lock another writer holds refuses it too (refused: another-writer); making the change file only reads.
+                    // The counts form of a successful apply also has a `refused` (a number): the another-writer refusal is the string one.
+                    var refusedAnother = s!["expect"]?["refused"] is JsonValue rv && rv.GetValueKind() == JsonValueKind.String;
+                    var before = refusedAnother ? File.ReadAllBytes(path) : null;
                     var got = Applied(path, changeFiles[(string)s!["change"]!], key, (bool?)s["overwrite"] ?? false);
-                    if (!JsonNode.DeepEquals(got, s["expect"])) throw new Xunit.Sdk.XunitException($"applying {s["change"]} gave {got.ToJsonString()}, not {s["expect"]!.ToJsonString()}");
+                    if (refusedAnother)
+                    {
+                        if (got["error"] is null) throw new Xunit.Sdk.XunitException($"applying {s["change"]} was not refused");
+                        RefusalKept(before!, $"applying {s["change"]}");
+                    }
+                    else if (!JsonNode.DeepEquals(got, s["expect"])) throw new Xunit.Sdk.XunitException($"applying {s["change"]} gave {got.ToJsonString()}, not {s["expect"]!.ToJsonString()}");
                     continue;
                 }
                 var columns = tables[0].Table.Columns;
@@ -865,6 +905,7 @@ public sealed class ConformanceTests
                 var removeFiles = s["removeFiles"]?.AsArray().Select(n => (string)n!).ToList() ?? [];
                 var locks = s["locks"]?.AsArray().ToDictionary(l => (string)l!["id"]!, l => l!["password"] is null && l["iterations"] is null ? null
                     : (JazminLockOptions?)new JazminLockOptions { Password = (string?)l["password"], Iterations = (int?)l["iterations"] ?? new JazminLockOptions().Iterations });
+                var beforeStep = s["expect"] is not null ? File.ReadAllBytes(path) : null;
                 try
                 {
                     if (kind == "append")
@@ -881,9 +922,14 @@ public sealed class ConformanceTests
                 }
                 catch (JazminException error) when (s["expect"] is not null)
                 {
-                    // A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, and the steps go on.
-                    var got = new JsonObject { ["error"] = ErrorKind(error) };
-                    if (!JsonNode.DeepEquals(got, s["expect"])) throw new Xunit.Sdk.XunitException($"{kind} refused with {got.ToJsonString()}, not {s["expect"]!.ToJsonString()}");
+                    // A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, nothing of its own beside
+                    // it, a held lock kept. `refused: another-writer` passes on any error (decision 2); `error` names the kind.
+                    if ((string?)s["expect"]!["refused"] != "another-writer")
+                    {
+                        var got = new JsonObject { ["error"] = ErrorKind(error) };
+                        if (!JsonNode.DeepEquals(got, s["expect"])) throw new Xunit.Sdk.XunitException($"{kind} refused with {got.ToJsonString()}, not {s["expect"]!.ToJsonString()}");
+                    }
+                    RefusalKept(beforeStep!, kind);
                     continue;
                 }
                 if (s["expect"] is not null) throw new Xunit.Sdk.XunitException($"{kind} was not refused, expected {s["expect"]!.ToJsonString()}");
