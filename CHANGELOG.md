@@ -67,10 +67,14 @@ numbers: their releases are under "Python package" and "Java library" headings.
   each object's values as the columns say; and `read_json_objects` takes a file as an array of objects, as JSON Lines,
   or as a single object. It is held to the shared `reads` baseline (`rust/jazmin/tests/json.rs`, the 17 vectors). This
   is internal plumbing for now: the Python, C and Java bindings that expose it, and the XML half of #573, are still to
-  come, so no published package changes yet. A 11.7 MiB array of 200,000 rows imports in ~0.35 s (release, median of
-  three); peak heap is ~6.4× the file because the objects are parsed whole before they are written. Streaming the
-  objects a block at a time, to bring peak memory below the file size as the JavaScript and .NET importers already do
-  (`docs/TASKS.md` C-1, C-2), is the recorded follow-up (C-3).
+  come, so no published package changes yet. The objects are read one at a time, a block of input at a time (as the
+  XML reader is), so the peak memory does not grow with the file: `json_columns` and `JsonRows` take any `Read` (a
+  file streams a block at a time; `&[u8]` reads whole bytes a block at a time). Measured on a 12.39 MB array of
+  200,000 rows (release, median of 5): the read path's peak falls from 61.1 MB whole-parsed to 0.19 MB streamed (one
+  64 KiB block and the one object being read), and the import is a touch faster (298 → 250 ms) with no `Vec` of every
+  object to build; read straight from a file the whole peak is 0.19 MB (0.015× the file) against 73.5 MB (5.9×)
+  before. The shipped bindings still pass the bytes whole for now (so the file is held once); a file-path form for
+  them that reads a file without holding it is the recorded follow-up (`docs/TASKS.md` C-3).
 - **Conformance: JSON that is read from a file now has `reads` vectors (spec 10.1).** `spec/conformance/json.json`
   gains a `reads` list beside `bytes`: 17 JSON texts, each read with the columns worked out or with them given, with
   the columns, rows and the rows as CSV (`written`) that every library must give. They hold only what the JavaScript
