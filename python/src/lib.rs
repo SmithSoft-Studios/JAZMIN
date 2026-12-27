@@ -4425,8 +4425,13 @@ fn files_to_change(add: Option<&Bound<'_, PyAny>>, remove: Option<&Bound<'_, PyA
 /// `access`, in place of the key's old grant; a key keeps its limit unless `edit` gives one, and an online key its
 /// unlock token. A grant that opens less than before, or with another token, is refused: the file keeps its secrets, so
 /// narrowing a grant, or revoking a key or a token, takes `update`.
+///
+/// `progress` is called with a dict as the append writes, as `update`'s is: `stage` is `'write'` (rows written) or
+/// `'indexes'` (a table's indexes built), `done` how many so far, `total` the rows expected or None (an append does
+/// not know how many rows are to come). An error it raises stops the append, is raised in its place, and the file is
+/// left as it was. Ctrl+C stops it too.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, columns=None, add_files=None, remove_files=None, grants=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, columns=None, add_files=None, remove_files=None, grants=None, progress=None))]
 #[allow(clippy::too_many_arguments)]
 fn append<'py>(
     py: Python<'py>,
@@ -4447,6 +4452,7 @@ fn append<'py>(
     add_files: Option<&Bound<'py, PyAny>>,
     remove_files: Option<&Bound<'py, PyAny>>,
     grants: Option<&Bound<'py, PyAny>>,
+    progress: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let path: PathBuf = file
         .extract()
@@ -4498,7 +4504,34 @@ fn append<'py>(
         chunk_bytes,
         ..core::Append::default()
     };
-    let done = py.detach(|| opened.apply(&given)).map_err(raise)?;
+    // `progress` follows the append as it does an update; Ctrl+C between two chunks stops it, leaving the file as it was.
+    let progress = progress.filter(|progress| !progress.is_none());
+    if progress.as_ref().is_some_and(|progress| !progress.is_callable()) {
+        return Err(PyTypeError::new_err("progress is a function that takes a dict: stage, done and total"));
+    }
+    let progress = progress.map(|progress| progress.clone().unbind());
+    let stopped = Arc::new(Mutex::new(None));
+    let heard = stopped.clone();
+    let opened = opened.on_progress(move |at| {
+        Python::attach(|py| {
+            py.check_signals()?; // Ctrl+C stops the append between two chunks
+            if let Some(progress) = &progress {
+                let report = PyDict::new(py);
+                report.set_item("stage", at.stage.name())?;
+                report.set_item("done", at.done)?;
+                report.set_item("total", at.total)?;
+                progress.call1(py, (report,))?;
+            }
+            Ok(())
+        })
+        .map_err(|error: PyErr| {
+            *heard.lock().unwrap_or_else(|held| held.into_inner()) = Some(error);
+            core::Error::Validation("The append was stopped".into())
+        })
+    });
+    let done = py.detach(|| opened.apply(&given));
+    let mut stopped = stopped.lock().unwrap_or_else(|held| held.into_inner());
+    let done = done.map_err(|error| stopped.take().unwrap_or_else(|| raise(error)))?;
     let out = PyDict::new(py);
     out.set_item("row_count", done.row_count)?;
     out.set_item("inserted", done.inserted)?;

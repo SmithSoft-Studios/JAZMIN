@@ -7,6 +7,13 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Python: progress on `append`, and the core `Appending::on_progress` behind it (parity, roadmap Tier 1 item 4).**
+  `jazmin.append(..., progress=fn)` now calls `fn` with a dict as the append writes — `stage` (`'write'` as each chunk
+  of rows is written, `'indexes'` as a table's indexes are built), `done`, and `total` (None: an append does not know
+  how many rows are to come) — as `write`, `update` and `compact` already do. An error the callback raises stops the
+  append, is raised in its place, and leaves the file exactly as it was (spec 11.2); Ctrl+C stops it too. The Rust
+  core gains `Appending::on_progress`, which forwards to the writer; the C and Java bindings can use it next. Held by
+  `python/tests/test_append.py` and a core test in `rust/jazmin/src/append.rs`. No change to the file format.
 - **.NET: a public `DocumentPolicy` in the core `Jazmin` package (spec 6.8, issue #569).** `DocumentPolicy.For(package,
   self)` returns the Content-Security-Policy the viewer gives a document — the same text as the JavaScript
   (`documentPolicy`) and Python (`document_policy`) libraries — and `DocumentPolicy.Sandbox` is the sandbox directive.

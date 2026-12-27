@@ -16,7 +16,7 @@ use crate::reader::{OpenOptions, Query, Reader, Table};
 use crate::shape::KeyPart;
 use crate::update::{merged_metadata, named_groups, not_kept};
 use crate::value::{Column, Type, Value};
-use crate::writer::{check, AppendDone, AppendEnd, Codec, Continued, Grant, StoreFile, WriteOptions, WriteTable, Writer};
+use crate::writer::{check, AppendDone, AppendEnd, Codec, Continued, Grant, OnProgress, Progress, StoreFile, WriteOptions, WriteTable, Writer};
 
 /// The preamble's flags (spec 4.1): where they are, and the one an append sets before it writes anything else.
 const FLAGS_OFFSET: u64 = 4;
@@ -149,6 +149,8 @@ pub struct Appending {
     reader: Reader,
     /// The owner key of a shared file: it signs the new version.
     master: Option<crate::crypto::Secret>,
+    /// Called as the append writes, when set: see [`Appending::on_progress`].
+    on_progress: Option<OnProgress>,
     /// `None`: the caller holds it.
     _lock: Option<WriterLock>,
 }
@@ -172,6 +174,7 @@ impl Appending {
             path: path.to_owned(),
             reader,
             master,
+            on_progress: None,
             _lock: lock,
         })
     }
@@ -181,9 +184,28 @@ impl Appending {
         &self.reader
     }
 
+    /// Calls `each` as the append writes: after each chunk of rows ([`Stage::Write`](crate::Stage::Write)) and after
+    /// each index ([`Stage::Indexes`](crate::Stage::Indexes)). An error it gives stops the append and is what
+    /// [`Appending::apply`] gives; the file is left as it was (spec 11.2). Append does not sort, so there is no
+    /// `Stage::Sort`, as there is for [`Updating::on_progress`](crate::Updating::on_progress).
+    ///
+    /// ```no_run
+    /// use jazmin::{Append, Appending};
+    /// let people = Appending::open("people.jzm", None, None)?.on_progress(|progress| {
+    ///     eprintln!("{}: {}", progress.stage.name(), progress.done);
+    ///     Ok(())
+    /// });
+    /// people.apply(&Append::default())?;
+    /// # Ok::<(), jazmin::Error>(())
+    /// ```
+    pub fn on_progress(mut self, each: impl FnMut(Progress) -> Result<()> + Send + 'static) -> Appending {
+        self.on_progress = Some(Box::new(each));
+        self
+    }
+
     /// Appends (the key and password of `append` are not used: the file is open), and gives the lock back.
     pub fn apply(self, append: &Append) -> Result<Appended> {
-        appended(&self.path, &self.reader, self.master.as_ref(), append)
+        appended(&self.path, &self.reader, self.master.as_ref(), append, self.on_progress)
     }
 }
 
@@ -212,7 +234,7 @@ fn opened(path: &Path, key: Option<&str>, password: Option<&str>) -> Result<Read
     Ok(reader)
 }
 
-fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>, append: &Append) -> Result<Appended> {
+fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>, append: &Append, on_progress: Option<OnProgress>) -> Result<Appended> {
     let table = reader.table(append.table.as_deref())?;
     let columns = grown_columns(table.columns(), &append.columns).map_err(|error| match error {
         Error::Validation(message) => Error::Validation(format!("{}: {message}", place(&table))),
@@ -342,6 +364,9 @@ fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>
         write_flags(&mut file, flags | FLAG_APPENDED)?;
         file.seek(SeekFrom::Start(valid_end))?;
         let mut writer = Writer::continuing(BufWriter::new(&mut file), definition, &write, continued)?;
+        if let Some(each) = on_progress {
+            writer.report_to(each, None); // append writes deltas: no row total known ahead
+        }
         if !append.grants.is_empty() {
             writer.regrant(&append.grants)?;
         }
@@ -700,6 +725,63 @@ mod tests {
             assert_eq!((ids.len(), header.deltas.len()), (listed, deltas), "{added:?}");
             assert!(ids.is_sorted(), "{added:?}");
         }
+        fs::remove_file(&path).unwrap();
+    }
+
+    /// `on_progress` follows an append (Stage::Write per chunk, `done` not going backwards), and an error it gives
+    /// stops the append and leaves the file as it was (spec 11.2).
+    #[test]
+    fn on_progress_follows_an_append_and_can_stop_it() {
+        let column = |name: &str| Column {
+            name: name.into(),
+            column_type: Type::Int,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        };
+        let path = std::env::temp_dir().join(format!("jazmin-append-progress-{}.jzm", std::process::id()));
+        let mut writer = Writer::new(Vec::new(), vec![column("id")], &WriteOptions::default()).unwrap();
+        for n in 0..10 {
+            writer.write_row(vec![Value::Int(n)]).unwrap();
+        }
+        fs::write(&path, writer.finish().unwrap()).unwrap();
+        let count = |path: &Path| Reader::open_path_with(path, &crate::OpenOptions::default()).unwrap().table(None).unwrap().row_count();
+
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, u64)>::new()));
+        let heard = seen.clone();
+        let given = Append {
+            insert: (10..200).map(|n| vec![Value::Int(n)]).collect(),
+            chunk_rows: Some(16),
+            ..Append::default()
+        };
+        Appending::open(&path, None, None)
+            .unwrap()
+            .on_progress(move |progress| {
+                heard.lock().unwrap().push((progress.stage.name().to_owned(), progress.done));
+                Ok(())
+            })
+            .apply(&given)
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        let writes: Vec<u64> = seen.iter().filter(|(stage, _)| stage == "write").map(|(_, done)| *done).collect();
+        assert!(!writes.is_empty(), "a write stage was reported: {seen:?}");
+        assert!(writes.windows(2).all(|pair| pair[1] >= pair[0]), "done does not go back: {writes:?}");
+        assert_eq!(count(&path), 200);
+
+        // An error from the callback stops the append; the file keeps its 200 rows.
+        let more = Append {
+            insert: (200..400).map(|n| vec![Value::Int(n)]).collect(),
+            chunk_rows: Some(16),
+            ..Append::default()
+        };
+        let stopped = Appending::open(&path, None, None)
+            .unwrap()
+            .on_progress(|_| Err(Error::Validation("stop".into())))
+            .apply(&more);
+        assert!(stopped.is_err());
+        assert_eq!(count(&path), 200);
         fs::remove_file(&path).unwrap();
     }
 

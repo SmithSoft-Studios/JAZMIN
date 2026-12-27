@@ -7202,6 +7202,10 @@ done = jazmin.append("people.jzm",
 - A file with a key or a password needs it; the new rows are encrypted with the file's own keys. `<file>.lock`
   is held while it works, and by `jazmin.update` too (after version 0.5.0): a second writer gets an `OSError`. If
   anything fails, the file is as it was.
+- `progress=` takes a function told how far the append is, as `jazmin.update` and `jazmin.write` do: called with
+  `{"stage": "write", "done": 5000, "total": None}` as each chunk of rows is written (`"indexes"` as a table's
+  indexes are built); `total` is None, since an append does not know how many rows are to come. An exception it
+  raises stops the append and comes out of the call, leaving the file as it was; Ctrl+C stops it too.
 - A file shared with access keys (section 15) takes appends from its owner key: the new rows go to their
   partitions, each access key sees what its grant opens of them, and every grant, with its limits, stays as it
   was. An access key is refused with `JazminKeyError`.
