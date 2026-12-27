@@ -318,6 +318,10 @@ class ConformanceTest {
         out.put("readerFeatures", file.readerFeatures().stream().sorted().toList());
         out.put("writerFeatures", file.writerFeatures().stream().sorted().toList());
         out.put("encrypted", file.encrypted());
+        // The PBKDF2 rounds of a password file (spec 7.2); left out for any other file.
+        if (file.kdfIterations() != null) {
+            out.put("kdfIterations", file.kdfIterations());
+        }
         return out;
     }
 

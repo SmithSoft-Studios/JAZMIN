@@ -481,6 +481,9 @@ public sealed class ConformanceTests
         // The whole order, only when a key compares text another way (spec 6.7).
         if (reader.Sort is { } sort)
             described.Insert(5, "sort", new JsonArray(sort.Select(k => (JsonNode?)new JsonObject { ["column"] = k.Column, ["nocase"] = k.NoCase, ["natural"] = k.Natural }).ToArray()));
+        // The PBKDF2 rounds of a password file (spec 7.2); left out for any other file.
+        if (reader.KdfIterations is { } iterations)
+            described["kdfIterations"] = iterations;
         return described;
     }
 

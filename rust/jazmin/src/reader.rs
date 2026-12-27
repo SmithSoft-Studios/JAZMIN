@@ -664,7 +664,7 @@ impl Reader {
     }
 
     /// The PBKDF2 rounds of a file encrypted with a password (spec 7.2); `None` for any other file.
-    pub(crate) fn password_iterations(&self) -> Option<u32> {
+    pub fn password_iterations(&self) -> Option<u32> {
         (self.inner.kdf_iterations > 0).then_some(self.inner.kdf_iterations)
     }
 

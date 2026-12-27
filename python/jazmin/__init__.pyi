@@ -95,6 +95,9 @@ class Reader:
     @property
     def encrypted(self) -> bool: ...
     @property
+    def kdf_iterations(self) -> Optional[int]:
+        """The PBKDF2 rounds of a file encrypted with a password (spec 7.2); `None` for any other file."""
+    @property
     def sorted_by(self) -> list[str]: ...
     @property
     def sort(self) -> list[dict[str, Any]]:

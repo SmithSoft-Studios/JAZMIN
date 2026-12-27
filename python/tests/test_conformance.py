@@ -124,6 +124,8 @@ def describe(reader):
         "readerFeatures": sorted(reader.reader_features),
         "writerFeatures": sorted(reader.writer_features),
         "encrypted": reader.encrypted,
+        # The PBKDF2 rounds of a password file (spec 7.2); left out for any other file.
+        **({"kdfIterations": reader.kdf_iterations} if reader.kdf_iterations is not None else {}),
     }
 
 

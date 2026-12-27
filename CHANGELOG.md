@@ -7,6 +7,12 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **A reader reports a password file's KDF count (issue #574, decision 3a).** `describe` now carries `kdfIterations`
+  for a file encrypted with a password (spec 7.2) — the PBKDF2 rounds it was written with — and leaves it out for any
+  other file. JavaScript (`reader.kdfIterations`), .NET (`JazminReader.KdfIterations`) and the Rust core already
+  exposed the count; this adds it to the Python reader (`reader.kdf_iterations`), the C library's `jazmin_describe`
+  JSON, and the Java reader (`FileDescription.kdfIterations()`), so all six surfaces agree. A conformance case now
+  proves an update keeps the count. No file-format change (the count is already stored).
 - **Conformance suite: a writer that finds another at work (issue #574, `sequences/one-writer`).** New `sequences`
   cases prove that one writer works on a file at a time, kept by a lock file beside it (`<file>.lock`, spec 11.2): with
   another writer's lock in force, an append, an update or an applied change file is refused, the file is left byte for

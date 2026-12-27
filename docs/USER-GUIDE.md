@@ -465,6 +465,8 @@ const reader = open('customers.jzm', { key: key.export() });   // reads only the
 reader.columns;     // [{ name: 'id', type: 'int', nullable: false, description: 'Customer number' }, ...]
 reader.metadata;    // { source: 'crm', exportedBy: 'nightly-job' }
 reader.rowCount;    // 3
+reader.kdfIterations;  // the PBKDF2 rounds of a password-protected file; undefined for any other file
+// (Python: reader.kdf_iterations; .NET: reader.KdfIterations; Java: reader.describe().kdfIterations(); C: "kdfIterations" in jazmin_describe)
 
 for (const row of reader.find({ country: 'ZA', name: { icontains: 'ndlovu' } })) {
   console.log(row);  // { id: 3, name: 'Thabo Ndlovu', country: 'ZA', balance: '0.00', joined: 2025-06-07T00:00:00.000Z }

@@ -184,7 +184,7 @@ void jazmin_reader_free(struct jazmin_reader *reader);
  What the file says, as JSON text. what is one of:
 
  "file": {"tables": [{"name", "columns", "rowCount", "sortedBy", "sort", "indexes"}], "metadata", "links",
- "encrypted", "readerFeatures", "writerFeatures", "created", "writtenAt"}, with what this key can see. A file's only
+ "encrypted", "kdfIterations" (a password file only), "readerFeatures", "writerFeatures", "created", "writtenAt"}, with what this key can see. A file's only
  table may have no name: its name is then "". "writtenAt" is when the file was last appended to or, if it never was,
  when it was created; an update writes the file again, and so gives it a new "created".
 
