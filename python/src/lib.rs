@@ -17,9 +17,9 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, 
 
 use ::jazmin as core;
 use core::{
-    Access, AccessState, AddFile, Codec, Column, ColumnGroup, Cursor, EditLimit, EditSettings, FileContent, FileLock, Grant, Granted, Index, Json, Mask,
-    MaskSettings, MaskShow, MaskedView, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reveal, RevealMasked, SaveShape, ShapeOptions,
-    StoreFile, Table, Type, Value, WriteOptions, WriteTable,
+    Access, AccessState, AddFile, Codec, Column, ColumnGroup, Cursor, EditLimit, EditSettings, FileContent, FileLock, Grant, Granted, Index, JazminReaderCache,
+    Json, Mask, MaskSettings, MaskShow, MaskedView, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reveal, RevealMasked, SaveShape,
+    ShapeOptions, StoreFile, Table, Type, Value, WriteOptions, WriteTable,
 };
 
 pyo3::create_exception!(
@@ -1304,19 +1304,132 @@ impl Reader {
 /// file, so that a clock set back is noticed: `access_state` is the folder for it (by default one of the user's
 /// own, shared with the JavaScript and .NET libraries), or `False` to keep none. Use the reader in a `with`
 /// block, or call its `close()`.
-#[pyfunction]
-#[pyo3(signature = (file, *, key=None, password=None, table=None, unlock_token=None, now=None, access_state=None))]
-#[allow(clippy::too_many_arguments)]
-fn open(
-    py: Python<'_>,
-    file: &Bound<'_, PyAny>,
+/// A cache of open readers (the Rust core's `JazminReaderCache`): a server that keeps one file per tenant keeps the
+/// readers open across requests instead of opening a file each time. One per process; `open()` leases a reader.
+#[pyclass(module = "jazmin")]
+struct ReaderCache {
+    cache: JazminReaderCache,
+}
+
+#[pymethods]
+impl ReaderCache {
+    /// A cache keeping at most `max` readers open (the least recently used dropped first); `max` below 1 is refused.
+    #[new]
+    #[pyo3(signature = (max=100))]
+    fn new(max: usize) -> PyResult<ReaderCache> {
+        Ok(ReaderCache {
+            cache: JazminReaderCache::new(max).map_err(raise)?,
+        })
+    }
+
+    /// Leases a reader of the file at `path`, opened as `open` opens it (the same `key`, `password`, `table`,
+    /// `unlock_token`, `now` and `access_state`). On a cache hit the reader is checked and refreshed if its file
+    /// changed; on a miss the file is opened and cached. A key that cannot open the file raises what `open` would.
+    /// The lease is a context manager: `with cache.open(path, key=...) as reader:` reads through `reader` and returns
+    /// the reader to the cache at the end of the block. The cache opens files by path, not from bytes.
+    #[pyo3(signature = (path, *, key=None, password=None, table=None, unlock_token=None, now=None, access_state=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn open(
+        &self,
+        py: Python<'_>,
+        path: PathBuf,
+        key: Option<String>,
+        password: Option<String>,
+        table: Option<&str>,
+        unlock_token: Option<String>,
+        now: Option<&Bound<'_, PyAny>>,
+        access_state: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<ReaderLease> {
+        let options = open_options(key, password, unlock_token, now, access_state)?;
+        let lease = py.detach(|| self.cache.open(&path, &options)).map_err(raise)?;
+        // A handle over a clone of the leased reader, so every Reader method works; it shares the one open file with
+        // the lease, so an unlock through it is seen when the lease is released (the entry is then not kept).
+        let file = Arc::new(File {
+            reader: lease.reader().clone(),
+            tables: Mutex::new(HashMap::new()),
+        });
+        let name = match table {
+            Some(name) => name.to_owned(),
+            None => file.reader.tables().first().map(|n| (*n).to_owned()).unwrap_or_default(),
+        };
+        file.table(&name)?;
+        let reader = Py::new(
+            py,
+            Reader {
+                shared: Shared(Arc::new(Mutex::new(Some(file)))),
+                table: name,
+            },
+        )?;
+        Ok(ReaderLease { lease: Some(lease), reader })
+    }
+
+    /// Drops every reader the cache holds; one a lease still holds is dropped when its lease is released. The cache
+    /// stays usable.
+    fn clear(&self) {
+        self.cache.clear();
+    }
+
+    /// Drops every reader and refuses later `open()`s. A lease still open goes on working and is released on its own.
+    fn close(&self) {
+        self.cache.close();
+    }
+
+    /// The most readers the cache keeps open.
+    #[getter]
+    fn max(&self) -> usize {
+        self.cache.max()
+    }
+
+    /// The number of readers the cache holds now.
+    fn __len__(&self) -> usize {
+        self.cache.len()
+    }
+}
+
+/// A reader leased from a `ReaderCache`, used as a context manager (`with cache.open(...) as reader:`). Leaving the
+/// block, or calling `release()`, returns the reader to the cache for the next request.
+#[pyclass(module = "jazmin")]
+struct ReaderLease {
+    /// The core lease; taken (and so released) on `release()` or `__exit__`, and dropped with this object otherwise.
+    lease: Option<core::Lease>,
+    reader: Py<Reader>,
+}
+
+#[pymethods]
+impl ReaderLease {
+    /// The leased reader, for the read methods. Valid until the lease is released; do not use it afterwards.
+    #[getter]
+    fn reader(&self, py: Python<'_>) -> Py<Reader> {
+        self.reader.clone_ref(py)
+    }
+
+    /// Returns the reader to the cache for the next request. Called again, or after `__exit__`, does nothing.
+    fn release(&mut self, py: Python<'_>) {
+        if let Some(lease) = self.lease.take() {
+            py.detach(|| drop(lease));
+        }
+    }
+
+    fn __enter__(&self, py: Python<'_>) -> Py<Reader> {
+        self.reader.clone_ref(py)
+    }
+
+    #[pyo3(signature = (*_args))]
+    fn __exit__(&mut self, py: Python<'_>, _args: &Bound<'_, PyTuple>) -> bool {
+        self.release(py);
+        false
+    }
+}
+
+/// The open options for `open` and `ReaderCache.open`: `access_state` is a folder, `False` (keep no record) or the
+/// default; `now` is a moment or `None`.
+fn open_options(
     key: Option<String>,
     password: Option<String>,
-    table: Option<&str>,
     unlock_token: Option<String>,
     now: Option<&Bound<'_, PyAny>>,
     access_state: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Reader> {
+) -> PyResult<OpenOptions> {
     let access_state = match access_state {
         Some(state) if !state.is_none() => match state.cast::<PyBool>() {
             Ok(keep) if !keep.is_true() => AccessState::Off,
@@ -1337,13 +1450,29 @@ fn open(
         Some(now) if !now.is_none() => Some(moment_of(now, "now")?),
         _ => None,
     };
-    let options = OpenOptions {
+    Ok(OpenOptions {
         key,
         password,
         unlock_token,
         now,
         access_state,
-    };
+    })
+}
+
+#[pyfunction]
+#[pyo3(signature = (file, *, key=None, password=None, table=None, unlock_token=None, now=None, access_state=None))]
+#[allow(clippy::too_many_arguments)]
+fn open(
+    py: Python<'_>,
+    file: &Bound<'_, PyAny>,
+    key: Option<String>,
+    password: Option<String>,
+    table: Option<&str>,
+    unlock_token: Option<String>,
+    now: Option<&Bound<'_, PyAny>>,
+    access_state: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Reader> {
+    let options = open_options(key, password, unlock_token, now, access_state)?;
     // The file's id (spec 5.1), for the error an online key gets: from the bytes given, or read from the path.
     let id_in = |bytes: &[u8]| bytes.get(8..24).map(|id| id.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
     let (reader, file_id) = if let Ok(bytes) = file.cast::<PyBytes>() {
@@ -5135,6 +5264,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("JazminAccessExpiredError", py.get_type::<JazminAccessExpiredError>())?;
     m.add("JazminFileLockedError", py.get_type::<JazminFileLockedError>())?;
     m.add_class::<Reader>()?;
+    m.add_class::<ReaderCache>()?;
+    m.add_class::<ReaderLease>()?;
     m.add_class::<Rows>()?;
     m.add_class::<Writer>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
