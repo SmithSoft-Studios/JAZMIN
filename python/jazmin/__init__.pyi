@@ -866,3 +866,57 @@ def portable_script(
     `globalThis.JazminScripts`, which the browser reader's `JazminBrowser.openScript()` opens. `file` is a path or
     bytes; anything under 64 bytes or without the `JZM1` magic is refused. `name` names the file (default: the path's
     file name, or `file.jzm`). The text is byte-for-byte the JavaScript and .NET libraries'."""
+
+def render_pdf(
+    file: Union[str, "os.PathLike[str]", bytes, bytearray, Reader],
+    *,
+    browser: Any,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    unlock_token: Optional[str] = None,
+    table: Optional[str] = None,
+    entry: Optional[str] = None,
+    filter: Optional[dict[str, Any]] = None,
+    table_filters: Optional[dict[str, Any]] = None,
+    pdf_defaults: Optional[dict[str, Any]] = None,
+    pdf: Optional[dict[str, Any]] = None,
+    wait_for: str = "ready",
+    timeout: int = 30000,
+    on_ready: Optional[Callable[[dict[str, Any]], Any]] = None,
+    on_download: Optional[Callable[[dict[str, Any]], Any]] = None,
+) -> bytes:
+    """Renders a file's document (its package entry page, or `entry`) to PDF in a Playwright browser (Chromium) you
+    supply, as JavaScript's `renderPdf` does, and returns the PDF bytes. The page gets the viewer's `window.jazmin`
+    API (`jazmin.mode` 'print'), answered from the file; only the package's files and its allowed origins are
+    reachable. Resolves when the document calls `jazmin.ready()`, or with `wait_for='load'` when it has loaded.
+    `file` is a path, bytes or an open `Reader`. `filter` limits the document to those rows; `table_filters`
+    ({table: filter or None}) gives another table its own. Page settings, each over the ones before: A4 with
+    backgrounds; `pdf_defaults`; the package's; the page's file's; the stored page's; the page's own; `pdf`."""
+
+def render_image(
+    file: Union[str, "os.PathLike[str]", bytes, bytearray, Reader],
+    *,
+    browser: Any,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    unlock_token: Optional[str] = None,
+    table: Optional[str] = None,
+    entry: Optional[str] = None,
+    filter: Optional[dict[str, Any]] = None,
+    table_filters: Optional[dict[str, Any]] = None,
+    viewport: Optional[dict[str, int]] = None,
+    image: Optional[dict[str, Any]] = None,
+    wait_for: str = "ready",
+    timeout: int = 30000,
+    on_ready: Optional[Callable[[dict[str, Any]], Any]] = None,
+    on_download: Optional[Callable[[dict[str, Any]], Any]] = None,
+) -> bytes:
+    """Renders a file's document to an image (PNG by default), as `render_pdf` renders it to PDF: the whole page at
+    `viewport` ({'width', 'height'}; default 1200 x 800). `image` is the browser's screenshot options (`type`,
+    `quality`, `full_page`, `scale`). Other arguments are `render_pdf`'s."""
+
+def check_page_settings(settings: Any) -> dict[str, Any]:
+    """Checks page settings as a writer checks `package.pdf` (`format`, `landscape`, `margin`, `scale`,
+    `print_background`, `prefer_css_page_size`): a clean copy with only the settings a browser takes, or a
+    `JazminValidationError`. For settings from an untrusted place (a page's `jazmin.savePdf`) before they reach a
+    browser. The same check as JavaScript's `checkPageSettings`."""

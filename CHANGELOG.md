@@ -7,6 +7,19 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Python: render a document to PDF or an image (`jazmin.render_pdf` / `jazmin.render_image`), and
+  `jazmin.check_page_settings` (parity with the JavaScript `renderPdf` / `renderImage` / `checkPageSettings`, issue
+  #569).** Given a Playwright browser (Chromium) you supply, `render_pdf(file, browser=...)` opens the file's document
+  (its `package` entry page, or `entry=`), gives it the viewer's `window.jazmin` API (`mode` 'print') answered from
+  the file, and returns the PDF bytes; `render_image` returns an image (PNG by default). `filter=` limits the document
+  to those rows (and each other table it fits); `table_filters=` gives another table its own; `pdf_defaults=`/`pdf=`,
+  `wait_for=` ('ready'/'load'), `timeout=`, `on_ready=` and `on_download=` work as in JavaScript, and page settings
+  follow the same precedence. Only the package's files and its allowed origins are reachable; everything else is
+  refused. The `window.jazmin` source is the one shared file (`js/src/document-api.js`), bundled and checked
+  byte-for-byte against it, so a document renders the same in Python, JavaScript and the viewer. Playwright is a test
+  dependency only — the caller supplies the browser, so the package gains no runtime dependency. Held by
+  `python/tests/test_render.py` (the value bridge, the sort, the tables and dispatch, and an end-to-end render in a
+  real browser). No change to the file format.
 - **Python: progress on `append`, and the core `Appending::on_progress` behind it (parity, roadmap Tier 1 item 4).**
   `jazmin.append(..., progress=fn)` now calls `fn` with a dict as the append writes — `stage` (`'write'` as each chunk
   of rows is written, `'indexes'` as a table's indexes are built), `done`, and `total` (None: an append does not know
