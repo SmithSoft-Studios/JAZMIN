@@ -56,6 +56,7 @@ mod owner;
 mod proto;
 mod publisher;
 mod reader;
+mod reader_cache;
 mod replace;
 mod section;
 mod shape;
@@ -95,6 +96,7 @@ pub use publisher::{
     StoredStatus,
 };
 pub use reader::{ArrowCursor, CheckedBy, Cursor, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
+pub use reader_cache::{JazminReaderCache, Lease};
 pub use replace::Beside;
 pub use shape::ShapeOptions;
 pub use source::{FileSource, Source};
