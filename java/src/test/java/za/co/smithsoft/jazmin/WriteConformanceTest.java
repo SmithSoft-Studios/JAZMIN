@@ -6,11 +6,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -150,7 +152,7 @@ class WriteConformanceTest {
     /** A case's "write" as the options of the library. */
     static CreateOptions options(Map<String, Object> write) throws IOException {
         for (String member : write.keySet()) {
-            assertTrue(List.of("columns", "rows", "sortedBy", "tables", "metadata", "chunkRows", "codec", "key", "access", "edit", "locks").contains(member), member);
+            assertTrue(List.of("columns", "rows", "sortedBy", "tables", "metadata", "chunkRows", "codec", "key", "password", "kdfIterations", "files", "access", "edit", "locks").contains(member), member);
         }
         CreateOptions options = new CreateOptions();
         List<Map<String, Object>> tables = tables(write);
@@ -189,6 +191,13 @@ class WriteConformanceTest {
         if (write.containsKey("key")) {
             options.key((String) ConformanceTest.resolve(write.get("key")));
         }
+        // A file encrypted with a password (spec 7.2, 7.3), and the KDF count it is written with, resolved or given.
+        if (write.containsKey("password")) {
+            options.password((String) ConformanceTest.resolve(write.get("password")));
+        }
+        if (write.containsKey("kdfIterations")) {
+            options.kdfIterations((int) Json.whole(ConformanceTest.resolve(write.get("kdfIterations"))));
+        }
         if (write.containsKey("access")) {
             // A shared file (README, "Sequences"): its owner key, its grants, and what its document lets keys send back.
             Map<String, Object> access = Json.object(ConformanceTest.resolve(write.get("access")));
@@ -226,6 +235,48 @@ class WriteConformanceTest {
         }
     }
 
+    /** A stored file's bytes (spec 6.8): its text as UTF-8, its base64, or a unit repeated to a size. */
+    static byte[] storedBytes(Map<String, Object> content) {
+        if (content.containsKey("text")) {
+            return ((String) content.get("text")).getBytes(StandardCharsets.UTF_8);
+        }
+        if (content.containsKey("base64")) {
+            return Base64.getDecoder().decode((String) content.get("base64"));
+        }
+        byte[] unit = Base64.getDecoder().decode((String) content.get("repeat"));
+        byte[] bytes = new byte[(int) Json.whole(content.get("size"))];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = unit[i % unit.length];
+        }
+        return bytes;
+    }
+
+    /** A stored file as the writer takes it (spec 6.8): its path, with its type, groups, actions and lock. */
+    static FileSpec fileSpec(Map<String, Object> stored) {
+        FileSpec spec = FileSpec.path((String) stored.get("path"));
+        if (stored.containsKey("type")) {
+            spec.type((String) stored.get("type"));
+        }
+        if (stored.get("groups") instanceof List<?>) {
+            spec.groups(Json.texts(stored.get("groups")).toArray(new String[0]));
+        } else if ("*".equals(stored.get("groups"))) {
+            spec.allGroups();
+        }
+        if (stored.get("actions") instanceof Map<?, ?>) {
+            Map<String, Boolean> actions = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> action : Json.object(stored.get("actions")).entrySet()) {
+                if (action.getValue() instanceof Boolean allowed) {
+                    actions.put(action.getKey(), allowed);
+                }
+            }
+            spec.actions(actions);
+        }
+        if (stored.containsKey("lock")) {
+            spec.lock((String) stored.get("lock"));
+        }
+        return spec;
+    }
+
     /** Writes a case's file through the library. An exception when it is refused. */
     static void writeCase(Map<String, Object> write, Path path, int cut) throws IOException {
         List<Map<String, Object>> tables = tables(write);
@@ -233,6 +284,11 @@ class WriteConformanceTest {
             assertFalse(Files.exists(path), "nothing is at the path before the file is finished");
             for (Map<String, Object> table : tables) {
                 give(writer, (String) table.get("name"), ArrowData.stream(Json.list(table.get("columns")), Json.list(table.get("rows"))), cut);
+            }
+            // Files stored in the document (spec 6.8): each given as text, base64 or a repeated unit.
+            for (Object each : Json.list(write.get("files"))) {
+                Map<String, Object> stored = Json.object(each);
+                writer.file(fileSpec(stored), storedBytes(Json.object(ConformanceTest.resolve(stored.get("content")))));
             }
             Written done = writer.finish();
             assertEquals(tables.stream().map(table -> (long) Json.list(table.get("rows")).size()).toList(),
@@ -283,7 +339,7 @@ class WriteConformanceTest {
     @Test
     void theWriteLevel() throws IOException {
         List<Map<String, Object>> cases = casesOf("write");
-        assertTrue(cases.size() >= 15, cases.size() + " cases");
+        assertTrue(cases.size() >= 25, cases.size() + " cases");
         String kept = System.getenv("JAZMIN_WRITTEN");
         Path folder = folder(kept, "jazmin-java-write-");
         List<String> wrong = new ArrayList<>();

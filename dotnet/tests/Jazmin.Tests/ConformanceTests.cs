@@ -712,6 +712,37 @@ public sealed class ConformanceTests
         return (table, rows);
     }
 
+    /// <summary>A stored file's bytes (spec 6.8): its text as UTF-8, its base64, or a unit repeated to a size.</summary>
+    private static byte[] StoredBytes(JsonObject content)
+    {
+        if (content["text"] is { } t) return System.Text.Encoding.UTF8.GetBytes((string)t!);
+        if (content["base64"] is { } b) return Convert.FromBase64String((string)b!);
+        var unit = Convert.FromBase64String((string)content["repeat"]!);
+        var bytes = new byte[(int)content["size"]!];
+        for (var i = 0; i < bytes.Length; i++) bytes[i] = unit[i % unit.Length];
+        return bytes;
+    }
+
+    /// <summary>A file's actions as a case gives them (each a boolean member); null when it gives none.</summary>
+    private static JazminFileActions? ActionsFrom(JsonNode? given) => given is not JsonObject a ? null : new JazminFileActions
+    {
+        Open = (bool?)a["open"], Save = (bool?)a["save"], Print = (bool?)a["print"],
+        Pdf = (bool?)a["pdf"], Image = (bool?)a["image"], List = (bool?)a["list"],
+    };
+
+    /// <summary>A stored file as the writer takes it: its path and bytes, with its type, groups, actions and lock as the case gives them.</summary>
+    private static JazminFileInput FileFrom(JsonNode? given)
+    {
+        var f = given!.AsObject();
+        return new JazminFileInput((string)f["path"]!, StoredBytes(f["content"]!.AsObject()))
+        {
+            Type = (string?)f["type"],
+            Groups = f["groups"] is JsonArray groups ? groups.Select(g => (string)g!).ToList() : null,
+            Actions = ActionsFrom(f["actions"]),
+            Lock = (string?)f["lock"],
+        };
+    }
+
     /// <summary>The change file that the reader's key makes of the rows <paramref name="given"/> updates, adds and deletes (spec 7.9).</summary>
     private static byte[] ChangeFile(JazminReader reader, JsonNode given)
     {
@@ -766,6 +797,11 @@ public sealed class ConformanceTests
                 Codec = (string?)given["codec"] == "none" ? JazminCodec.None : JazminCodec.Deflate,
                 Metadata = Resolve(given["metadata"])?.DeepClone().AsObject(),
                 Key = key,
+                // A file encrypted with a password (spec 7.2, 7.3), and the KDF count it is written with, resolved from the fixtures or given.
+                Password = given["password"] is { } pw ? (string?)Resolve(pw) : null,
+                KdfIterations = given["kdfIterations"] is { } kdf ? (int)Resolve(kdf)! : new JazminWriteOptions().KdfIterations,
+                // Files stored in the document (spec 6.8): each given as text, base64 or a repeated unit, with its type, groups, actions and lock.
+                Files = given["files"] is JsonArray storedFiles ? storedFiles.Select(FileFrom).ToList() : null,
                 Access = given["access"] is { } access ? new JazminAccessOptions
                 {
                     PartitionBy = (string?)access["partitionBy"], Grants = access["grants"]!.AsArray().Select(g => GrantOf(g!)).ToList(),

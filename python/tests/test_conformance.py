@@ -477,6 +477,16 @@ def step(kind, given, columns, key, path):
     jazmin.update(path, delete=given.get("delete"), **changes)
 
 
+def stored_bytes(content):
+    """A stored file's bytes (spec 6.8): its text as UTF-8, its base64, or a unit repeated to a size."""
+    if "text" in content:
+        return content["text"].encode("utf-8")
+    if "base64" in content:
+        return base64.b64decode(content["base64"])
+    unit, size = base64.b64decode(content["repeat"]), content["size"]
+    return (unit * (size // len(unit) + 1))[:size]
+
+
 def write_case(given, path, steps=()):
     """Writes a write case to path, and then does the steps of a sequences case: None when it was written, else the
     kind of error that refused it."""
@@ -484,6 +494,11 @@ def write_case(given, path, steps=()):
     key = resolve(given.get("key"))
     if key:
         options["key"] = key
+    # A file encrypted with a password (spec 7.2, 7.3), and the KDF count it is written with, resolved or given.
+    if "password" in given:
+        options["password"] = resolve(given["password"])
+    if "kdfIterations" in given:
+        options["kdf_iterations"] = resolve(given["kdfIterations"])
     if "access" in given:
         options["access"] = {"partition_by": given["access"].get("partitionBy"), "grants": [grant_of(g) for g in given["access"]["grants"]]}
         if "columnGroups" in given["access"]:
@@ -503,6 +518,12 @@ def write_case(given, path, steps=()):
             tables = [(name, table, rows)]
             writer = jazmin.Writer(path, table["columns"], indexes=table["indexes"], sorted_by=table["sorted_by"], **options)
         with writer:
+            # Files stored in the document (spec 6.8): each given as text, base64 or a repeated unit.
+            for stored in given.get("files", []):
+                writer.add_file(
+                    stored["path"], stored_bytes(stored["content"]),
+                    type=stored.get("type"), groups=stored.get("groups"), actions=stored.get("actions"), lock=stored.get("lock"),
+                )
             for n, (name, _, rows) in enumerate(tables):
                 if n:
                     writer.start_table(name)
@@ -584,7 +605,7 @@ class Conformance(unittest.TestCase):
                 for file in folder.iterdir():
                     file.unlink()
                 folder.rmdir()
-        self.assertGreaterEqual(cases, 68)
+        self.assertGreaterEqual(cases, 95)
         self.assertEqual(failures, [], f"level write: {len(failures)} failures in its {cases} cases:\n" + "\n".join(failures))
         print(f"level write: {cases} cases pass")
 

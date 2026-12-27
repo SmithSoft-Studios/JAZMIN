@@ -72,7 +72,7 @@ runs against the same files. This package runs it through its Python API (`tests
 | `shared`: files shared with access keys, by their owner key and by access keys | 160 | **passes all** |
 | `files`: embedded files, package settings and saved shapes, files behind locks | 227 | **passes all** |
 | `signed`: publisher signatures (spec 6.9) | 83 | **passes all** |
-| `write`: files with no key written from each case's rows and options, and read back | 15 | **passes all** |
+| `write`: files written from each case's rows and options — with no key, with a key or a password, and with stored files — and read back | 29 | **passes all** |
 
 ## Use
 

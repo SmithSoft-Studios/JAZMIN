@@ -371,9 +371,9 @@ CI builds the library on Linux, Windows and macOS, and on each:
 
 - [tests/conformance.py](tests/conformance.py) runs every reading level of the
   [conformance suite](../../spec/conformance/README.md) through the built library (733 cases), and its `write` level
-  (15 cases): pyarrow reads the rows, and makes those to write, which are given in pieces cut at every byte in some
-  cases. On Linux the JavaScript and .NET libraries then read the files it wrote (CI job "Core writes, JavaScript and
-  .NET read").
+  (29 cases, files written with no key, with a key or a password, and with stored files): pyarrow reads the rows, and
+  makes those to write, which are given in pieces cut at every byte in some cases. On Linux the JavaScript and .NET
+  libraries then read the files it wrote (CI job "Core writes, JavaScript and .NET read").
 - [tests/every_function.c](tests/every_function.c) calls every function, compiled as C11 and as C++17 with warnings as
   errors. On Linux it also runs under valgrind, a writer that is given up half-way included.
 - `cargo test --package jazmin-c` gives each function what it must refuse (NULL, text that is not UTF-8, options that
