@@ -26,7 +26,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use jazmin::{ArrowCursor, CsvCursor, Error, Json, Reader, Table};
+use jazmin::{ArrowCursor, CsvCursor, Error, JazminReaderCache, Json, Lease, Reader, Table};
 
 /// What a function gives: JAZMIN_OK, or the kind of error.
 pub type jazmin_status = i32;
@@ -60,6 +60,21 @@ pub struct jazmin_reader {
     reader: Reader,
     /// The tables asked for so far, by name: a table keeps what it read of itself.
     tables: Mutex<HashMap<String, Arc<Table>>>,
+}
+
+/// A cache of open readers (the Rust core's `JazminReaderCache`): one file per tenant, kept open across requests.
+pub struct jazmin_reader_cache {
+    cache: JazminReaderCache,
+}
+
+/// A reader leased from a jazmin_reader_cache. Its reader is got with jazmin_reader_cache_lease_reader; freeing it with
+/// jazmin_reader_cache_lease_free returns the reader to the cache for the next request.
+pub struct jazmin_reader_lease {
+    /// A handle over the leased reader, for the read functions. Dropped before `lease`, which then releases.
+    reader: jazmin_reader,
+    /// Held for its lifetime only: dropping it (when the lease is freed) returns the reader to the cache.
+    #[allow(dead_code)]
+    lease: Lease,
 }
 
 /// The rows of a query, as an Arrow IPC stream or as CSV text.
@@ -116,6 +131,8 @@ const _: () = {
     const fn shared<T: Send + Sync>() {}
     const fn sent<T: Send>() {}
     shared::<jazmin_reader>();
+    shared::<jazmin_reader_cache>();
+    sent::<jazmin_reader_lease>();
     sent::<jazmin_stream>();
     sent::<jazmin_secrets>();
     sent::<jazmin_writer>();
@@ -231,10 +248,14 @@ fn buffer(mut bytes: Vec<u8>) -> jazmin_buffer {
 
 impl jazmin_reader {
     fn new(reader: Reader) -> *mut jazmin_reader {
-        Box::into_raw(Box::new(jazmin_reader {
+        Box::into_raw(Box::new(jazmin_reader::of(reader)))
+    }
+
+    fn of(reader: Reader) -> jazmin_reader {
+        jazmin_reader {
             reader,
             tables: Mutex::default(),
-        }))
+        }
     }
 
     /// A table by name, or the first. It is kept for the next call, until a lock is opened.
@@ -403,6 +424,95 @@ pub unsafe extern "C" fn jazmin_reader_refresh(reader: *const jazmin_reader, out
             }
             Ok(())
         })
+    }
+}
+
+/// Makes a cache of open readers (the Rust core's JazminReaderCache): a server that keeps one file per tenant keeps
+/// the readers open across requests instead of opening a file each time. *out is a new cache, freed with
+/// jazmin_reader_cache_free. max is the most readers kept open (a common default is 100); 0 is refused.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_cache_new(max: usize, out: *mut *mut jazmin_reader_cache, error: *mut *mut jazmin_error) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, std::ptr::null_mut())?;
+            give(Box::into_raw(Box::new(jazmin_reader_cache {
+                cache: JazminReaderCache::new(max)?,
+            })));
+            Ok(())
+        })
+    }
+}
+
+/// Leases a reader of the file at path, opened as jazmin_open_path opens it (key, password, unlock_token and
+/// options_json are the same). On a cache hit the reader is checked and refreshed if its file changed; on a miss the
+/// file is opened and cached. A key that cannot open the file is refused as jazmin_open_path would. *out is a lease,
+/// whose reader is read with jazmin_reader_cache_lease_reader and which is freed with jazmin_reader_cache_lease_free.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_cache_open(
+    cache: *const jazmin_reader_cache,
+    path: *const c_char,
+    key: *const c_char,
+    password: *const c_char,
+    unlock_token: *const c_char,
+    options_json: *const c_char,
+    out: *mut *mut jazmin_reader_lease,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, std::ptr::null_mut())?;
+            let cache = cache.as_ref().ok_or_else(|| invalid("cache is NULL"))?;
+            let path = text("path", path)?;
+            let options = request::open_options(
+                text_or_none("key", key)?,
+                text_or_none("password", password)?,
+                text_or_none("unlock_token", unlock_token)?,
+                text_or_none("options_json", options_json)?,
+            )?;
+            let lease = cache.cache.open(path, &options)?;
+            let reader = jazmin_reader::of(lease.reader().clone());
+            give(Box::into_raw(Box::new(jazmin_reader_lease { reader, lease })));
+            Ok(())
+        })
+    }
+}
+
+/// The lease's reader, for the read functions (jazmin_describe, jazmin_query, jazmin_count and the rest). It is valid
+/// until the lease is freed; do not free it with jazmin_reader_free. NULL for a NULL lease.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_cache_lease_reader(lease: *const jazmin_reader_lease) -> *const jazmin_reader {
+    match unsafe { lease.as_ref() } {
+        Some(lease) => &lease.reader,
+        None => std::ptr::null(),
+    }
+}
+
+/// Frees a lease and returns its reader to the cache for the next request. A reader whose lock was opened is not
+/// kept. Freeing NULL does nothing.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_cache_lease_free(lease: *mut jazmin_reader_lease) {
+    if !lease.is_null() {
+        // SAFETY: a lease the library gave, made by Box::into_raw, and not freed before.
+        drop(unsafe { Box::from_raw(lease) });
+    }
+}
+
+/// Drops every reader the cache holds; one a lease still holds is dropped when its lease is freed. The cache stays
+/// usable. Does nothing for a NULL cache.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_cache_clear(cache: *const jazmin_reader_cache) {
+    if let Some(cache) = unsafe { cache.as_ref() } {
+        cache.cache.clear();
+    }
+}
+
+/// Frees a cache and drops the readers it holds; a lease still open goes on working and is freed on its own. Freeing
+/// NULL does nothing.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_cache_free(cache: *mut jazmin_reader_cache) {
+    if !cache.is_null() {
+        // SAFETY: a cache the library gave, made by Box::into_raw, and not freed before.
+        drop(unsafe { Box::from_raw(cache) });
     }
 }
 

@@ -4913,6 +4913,19 @@ let rows = lease.reader().table(None)?.rows(&Query::default())?;   // read throu
 // on shutdown: readers.close();
 ```
 
+```c
+/* C: a cache, a lease per request, and the lease's reader for the read functions. */
+jazmin_reader_cache *readers = NULL;
+jazmin_reader_cache_new(100, &readers, &error);   /* one per process */
+/* per request: */
+jazmin_reader_lease *lease = NULL;
+jazmin_reader_cache_open(readers, path, key, NULL, NULL, NULL, &lease, &error);
+const jazmin_reader *reader = jazmin_reader_cache_lease_reader(lease);
+/* ... use reader with jazmin_count, jazmin_query, ... ; do not free it ... */
+jazmin_reader_cache_lease_free(lease);            /* the reader stays open for the next request */
+/* on shutdown: jazmin_reader_cache_free(readers); */
+```
+
 - **Never a stale version:** each `open()` checks an idle cached reader with
   `changed()`. When its file changed, the reader is replaced by `refresh()`
   and the old one closed.
