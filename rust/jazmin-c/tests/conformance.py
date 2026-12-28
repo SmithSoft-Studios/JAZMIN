@@ -55,6 +55,8 @@ class Failed(Exception):
 lib = ctypes.CDLL(str(Path(sys.argv[1]).resolve()))
 TEXT, POINTER, U64 = ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint64
 OUT, ERROR = ctypes.POINTER(Buffer), ctypes.POINTER(ctypes.c_void_p)
+# jazmin_progress: int (*)(void *ctx, const char *stage, uint64_t done, const uint64_t *total). Non-zero stops the write.
+PROGRESS = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint64))
 for name, arguments in {
     "jazmin_open_path": [TEXT, TEXT, TEXT, TEXT, TEXT, ERROR],
     "jazmin_open_memory": [TEXT, ctypes.c_size_t, TEXT, TEXT, TEXT, TEXT, ERROR],
@@ -84,6 +86,7 @@ for name, arguments in {
     "jazmin_update": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
     "jazmin_compact": [TEXT, TEXT, TEXT, TEXT, OUT],
     "jazmin_writer_rows": [POINTER, TEXT, TEXT, TEXT, ctypes.c_size_t],
+    "jazmin_writer_on_progress": [POINTER, PROGRESS, POINTER],
     "jazmin_writer_finish": [POINTER, OUT],
     "jazmin_arrow_columns": [TEXT, ctypes.c_size_t, OUT],
     "jazmin_writer_file": [POINTER, TEXT, TEXT, ctypes.c_size_t, TEXT],
@@ -1231,6 +1234,102 @@ def compact():
     return wrong
 
 
+def progress():
+    """jazmin_writer_on_progress (roadmap item 4): a long write reports {stage, done, total}, and a callback that
+    returns non-zero stops it, leaving nothing of a new file and a file being appended to as it was. Gives failures."""
+    wrong = []
+    columns = [{"name": "id", "type": "int"}, {"name": "name", "type": "string"}]
+    rows = [{"id": i, "name": f"p{i}"} for i in range(2000)]
+    stream = arrow_stream(columns, rows, batch=250)
+    held = []  # the ctypes callbacks must outlive the calls that use them
+
+    def recorder(seen):
+        def record(_ctx, stage, done, total):
+            seen.append((stage.decode("ascii"), done, total[0] if total else None))
+            return 0
+        callback = PROGRESS(record)
+        held.append(callback)
+        return callback
+
+    def stopper():
+        def stop(_ctx, _stage, _done, _total):
+            return 1
+        callback = PROGRESS(stop)
+        held.append(callback)
+        return callback
+
+    folder = Path(tempfile.mkdtemp(prefix="jazmin-c-progress-"))
+    try:
+        # A new file reports its write: increasing `done`, a known stage, and no total (a writer does not know how many
+        # rows are to come, spec/USER-GUIDE §16).
+        seen = []
+        made = folder / "reported.jzm"
+        writer = ctypes.c_void_p()
+        call(lib.jazmin_create, text(str(made)), None, None, None, as_json({"columns": columns, "chunkRows": 250}), ctypes.byref(writer))
+        try:
+            call(lib.jazmin_writer_on_progress, writer, recorder(seen), None)
+            call(lib.jazmin_writer_rows, writer, None, b"insert", stream, len(stream))
+            done = json.loads(given(lib.jazmin_writer_finish, writer))
+        finally:
+            lib.jazmin_writer_free(writer)
+        if done[0]["rowCount"] != 2000:
+            wrong.append(f"progress: a reported write made {done[0]['rowCount']} rows, not 2000")
+        if not seen:
+            wrong.append("progress: a long write reported nothing")
+        if any(stage not in ("sort", "write", "indexes") for stage, _, _ in seen):
+            wrong.append(f"progress: an unknown stage was reported: {seen}")
+        writes = [at for stage, at, _ in seen if stage == "write"]
+        if not writes:
+            wrong.append(f"progress: no 'write' stage was reported: {seen}")
+        elif writes != sorted(writes) or writes[-1] != 2000:
+            wrong.append(f"progress: 'write' done was {writes}, not rising to 2000")
+        if any(total is not None for _, _, total in seen):
+            wrong.append(f"progress: a new file reported a total, which it does not know: {seen}")
+
+        # A callback that returns non-zero stops a new file: the call is a validation error and nothing is at the path.
+        stopped = folder / "stopped.jzm"
+        writer = ctypes.c_void_p()
+        call(lib.jazmin_create, text(str(stopped)), None, None, None, as_json({"columns": columns, "chunkRows": 250}), ctypes.byref(writer))
+        why = None
+        try:
+            call(lib.jazmin_writer_on_progress, writer, stopper(), None)
+            try:
+                call(lib.jazmin_writer_rows, writer, None, b"insert", stream, len(stream))
+                given(lib.jazmin_writer_finish, writer)
+            except Failed as error:
+                why = error.kind
+        finally:
+            lib.jazmin_writer_free(writer)
+        if why != "validation":
+            wrong.append(f"progress: a stopped new file gave {why}, not a validation error")
+        if stopped.exists():
+            wrong.append("progress: a stopped new file was left at its path")
+
+        # A stopped append leaves the file as it was, byte for byte (spec 11.2).
+        if not wrong:
+            before = made.read_bytes()
+            more = arrow_stream(columns, [{"id": i, "name": f"q{i}"} for i in range(2000, 2500)], batch=100)
+            writer = ctypes.c_void_p()
+            call(lib.jazmin_append, text(str(made)), None, None, None, as_json({"chunkRows": 100}), ctypes.byref(writer))
+            why = None
+            try:
+                call(lib.jazmin_writer_on_progress, writer, stopper(), None)
+                call(lib.jazmin_writer_rows, writer, None, b"insert", more, len(more))
+                try:
+                    given(lib.jazmin_writer_finish, writer)
+                except Failed as error:
+                    why = error.kind
+            finally:
+                lib.jazmin_writer_free(writer)
+            if why != "validation":
+                wrong.append(f"progress: a stopped append gave {why}, not a validation error")
+            if made.read_bytes() != before:
+                wrong.append("progress: a stopped append changed the file")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return wrong
+
+
 def new_keys():
     """New keys for copies of the fixtures (spec 11.1, 7.6.6): every file with a key or a password is written again
     under another key and under a password, and every shared file under a new owner key. What each key read before,
@@ -1513,6 +1612,11 @@ def main():
 
     wrong = compact()
     print(f"compact: a file written again in full, with its sizes, {len(wrong)} wrong")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
+
+    wrong = progress()
+    print(f"progress: a long write reports its steps and a callback stops it, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     sys.exit(1 if failures else 0)

@@ -7,6 +7,19 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Progress and cancel on long writes in C and Java (roadmap Tier-1 item 4).** The C library and the Java binding were
+  the last two surfaces without the progress/cancel the Rust core, JavaScript, .NET and Python already had. C adds one
+  function and one callback type: `jazmin_writer_on_progress(writer, callback, ctx, error)` sets a
+  `jazmin_progress` — `int (*)(void *ctx, const char *stage, uint64_t done, const uint64_t *total)` — on a
+  create/append/update writer handle, called as the write goes (`stage` is "sort", "write" or "indexes"; `total` is
+  NULL when the rows to come are not known, as for a new file and an append); returning non-zero stops the write, which
+  gives `JAZMIN_VALIDATION` and leaves a new file absent and an appended/updated file as it was. Java adds
+  `JazminWriter.onProgress(ProgressListener)` with a `Progress(String stage, long done, OptionalLong total)` record
+  (the upcall is this binding's first); throwing from the listener stops the write and the exception comes back out of
+  the writing call, matching Python's raising callback (and JavaScript's `AbortSignal` / .NET's `CancellationToken`).
+  **Deferred (narrow):** C's one-shot `jazmin_compact` (#619) takes a path, not a writer handle, so it reports no
+  progress yet (docs/TASKS.md item 4). Additive C ABI (a new typedef and a new function; no existing signature
+  changed) and new Java methods only — no file-format change.
 - **`shapeSchema` in the Rust core and Python (roadmap Tier-2 item).** A shape can now describe its JSON output as a
   standard JSON Schema (draft 2020-12) in the core (`Table::shape_schema`, `Reader::saved_shape_schema`) and Python
   (`reader.shape_schema(shape)`), as JavaScript's `shapeSchema(reader, shape)` and .NET's `shape.ToJsonSchema(reader)`

@@ -126,6 +126,13 @@ jazmin_writer_free(writer);
 - **Memory:** about one chunk of rows, whatever the size of the file.
 - **Keys:** `jazmin_generate("key", NULL, &out, &error)` makes a new file key. The key or the password is a parameter
   of `jazmin_create`, never part of the JSON.
+- **Progress and stopping:** `jazmin_writer_on_progress(writer, callback, ctx, &error)` sets a
+  `jazmin_progress` — `int (*)(void *ctx, const char *stage, uint64_t done, const uint64_t *total)` — on the writer
+  handle (from `jazmin_create`, `jazmin_append` or `jazmin_update`). It is called as the write goes: `stage` is
+  `"sort"`, `"write"` or `"indexes"`, and `total` is `NULL` when the rows to come are not known (a new file, an append).
+  Set it before the first rows. Return non-zero to stop: the writing call gives `JAZMIN_VALIDATION`, a new file is not
+  left at its path, and an appended or updated file is as it was. (The one-shot `jazmin_compact` takes a path, not a
+  handle, so it reports no progress.)
 
 ## Add to a file
 

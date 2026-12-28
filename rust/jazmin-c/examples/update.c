@@ -20,6 +20,19 @@ static void check(jazmin_status status, jazmin_error **error) {
     }
 }
 
+/* Printed as the rewrite goes: the stage ("sort", "write" or "indexes"), how far it is, and the rows to reach when
+ * that is known (an update knows them, unless it adds tables). Returning non-zero would stop the update and leave the
+ * file as it was; returning 0 goes on. */
+static int32_t report(void *ctx, const char *stage, uint64_t done, const uint64_t *total) {
+    (void)ctx;
+    if (total != NULL) {
+        fprintf(stderr, "  %s: %llu of %llu\n", stage, (unsigned long long)done, (unsigned long long)*total);
+    } else {
+        fprintf(stderr, "  %s: %llu\n", stage, (unsigned long long)done);
+    }
+    return 0;
+}
+
 int main(int count, char **arguments) {
     jazmin_writer *writer;
     jazmin_buffer done;
@@ -32,6 +45,8 @@ int main(int count, char **arguments) {
     /* The file is locked from here until the update is finished, or the writer freed: no other program changes it
      * meanwhile. Rows to add would be given here with jazmin_writer_rows, as examples/append.c gives them. */
     check(jazmin_update(arguments[1], getenv("JAZMIN_KEY"), NULL, NULL, count > 2 ? arguments[2] : NULL, &writer, &error), &error);
+    /* How far the rewrite is, and a way to stop it, printed to stderr: set before finish, which does the writing. */
+    check(jazmin_writer_on_progress(writer, report, NULL, &error), &error);
     /* The new version is written beside the file and put in its place: the file is whole at every moment. */
     check(jazmin_writer_finish(writer, &done, &error), &error);
     printf("%s\n", (const char *)done.data);
