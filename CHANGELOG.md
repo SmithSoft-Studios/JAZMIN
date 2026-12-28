@@ -7,6 +7,17 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **`shapeSchema` in the Rust core and Python (roadmap Tier-2 item).** A shape can now describe its JSON output as a
+  standard JSON Schema (draft 2020-12) in the core (`Table::shape_schema`, `Reader::saved_shape_schema`) and Python
+  (`reader.shape_schema(shape)`), as JavaScript's `shapeSchema(reader, shape)` and .NET's `shape.ToJsonSchema(reader)`
+  already do. It reads no row: the shape (or the name of a saved shape) is checked against the columns the key sees,
+  then its output is described — objects list every member as required and allow no others; a column's value has its
+  JSON type, plus null when the column is nullable, when it is a float (a non-finite value is null), or when it is read
+  from a set that may be empty (the root); aggregates, `$value`, `$meta` and links (`$from`) are described too. The
+  output matches the JavaScript and .NET references for every tested case. C and Java follow in a later change. No
+  file-format change (read-only). (A found parity gap: for a column whose own type is `list` or `object`, JavaScript
+  describes it in full while .NET gives `{}`; the core and Python follow JavaScript, and the divergence is recorded as
+  H-117 in docs/TASKS.md for the owner to settle.)
 - **Compaction ergonomics in the Rust core and Python (roadmap Tier-1 item 5, H-71 parity).** `compact` (and `update`)
   now take a `regroup` option in the Rust core (`Update::regroup`) and Python (`jazmin.compact(..., regroup=True)`,
   `jazmin.update(..., regroup=True)`): in a file shared with access keys, partitioned and with no sort order (or one

@@ -1161,6 +1161,15 @@ impl Reader {
         self.table(saved.table.as_deref())?.shape_xml(&saved.shape, options, root)
     }
 
+    /// A JSON Schema (draft 2020-12) describing the JSON a saved export shape gives, by its name: see
+    /// [`Reader::saved_shape_json`] and [`Table::shape_schema`]. A name that is not in [`Reader::shapes`] is
+    /// [`Error::Validation`].
+    pub fn saved_shape_schema(&self, name: &str) -> Result<Json> {
+        let saved = self.shapes()?.iter().find(|shape| shape.name == name);
+        let saved = saved.ok_or_else(|| Error::Validation(format!("No saved shape '{name}' is visible with this key")))?;
+        self.table(saved.table.as_deref())?.shape_schema(&saved.shape)
+    }
+
     /// The file's package settings (spec 6.8), a JSON object as the file holds it: what a viewer shows and how
     /// (`entry`, `title`, `pages`, page settings for PDFs and more). `None` for a file with none. They are in the
     /// header, so every key reads them. A file whose grants limit what keys send back keeps its edit settings as
@@ -3392,6 +3401,24 @@ impl Table {
         let mut out = Vec::new();
         self.write_shape_xml(shape, options, root, &mut out)?;
         String::from_utf8(out).map_err(|_| Error::Format("The shape's output is not UTF-8".into()))
+    }
+
+    /// A JSON Schema (draft 2020-12), as a [`Json`] object, describing the JSON an export shape gives for this table
+    /// (spec 5.4, 10.4). No row is read: the shape is checked as [`Table::write_shape_json`] checks it (a mistake is
+    /// [`Error::Validation`] that names its place), then its output is described. Objects list every member as
+    /// required and allow no others; a column's value has the column's JSON type, plus null when the column is
+    /// nullable, when it is a float (a value that is not finite is null), or when it is read from a set that may be
+    /// empty (the root). A link (`$from`) is described from the linked table, read with the same key.
+    pub fn shape_schema(&self, shape: &Json) -> Result<Json> {
+        // Every table of the file, opened with the same key, for a shape with links: see `write_shape`.
+        let mut tables: Vec<(String, Table)> = Vec::new();
+        if crate::shape::has_link(shape) {
+            for (index, table) in self.inner.header.tables.iter().enumerate() {
+                tables.push((table.name.clone(), Table::open(Arc::clone(&self.inner), index)?));
+            }
+        }
+        let columns_of = |name: &str| tables.iter().find(|(table, _)| table == name).map(|(_, table)| table.columns());
+        crate::shape::schema(&self.columns, shape, &columns_of)
     }
 
     fn write_shape(&self, shape: &Json, options: &ShapeOptions, root: Option<&str>, out: &mut dyn std::io::Write) -> Result<()> {

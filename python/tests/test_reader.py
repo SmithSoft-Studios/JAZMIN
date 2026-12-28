@@ -308,6 +308,71 @@ class Opening(unittest.TestCase):
             with self.assertRaisesRegex(jazmin.JazminValidationError, "No saved shape 'Balances' is visible with this key"):
                 bob.to_json("Balances")
 
+    def test_a_shape_describes_its_json_schema(self):
+        # Spec 5.4, 10.4. The schema is the one the JavaScript library gives (js/test/shape.test.js).
+        columns = [
+            {"name": "client", "type": "string"},
+            {"name": "clientName", "type": "string"},
+            {"name": "date", "type": "datetime"},
+            {"name": "amount", "type": "float"},
+            {"name": "fee", "type": "decimal"},
+            {"name": "units", "type": "int"},
+        ]
+        rows = [{"client": "C1", "clientName": "ABC Corp", "date": datetime(2025, 3, 4, tzinfo=timezone.utc), "amount": 250.5, "fee": Decimal("1.25"), "units": 9}]
+        statement = {
+            "statement": {"$meta": "title"},
+            "clients": {
+                "$rows": {
+                    "id": "client", "name": "clientName", "balance": {"$sum": "amount"}, "fees": {"$sum": "fee"},
+                    "transactions": {"$rows": {"date": "date", "amount": "amount"}, "$sort": ["date"]},
+                },
+                "$groupBy": "client",
+            },
+            "total": {"$sum": "amount"}, "count": {"$count": True}, "units": {"$sum": "units"},
+            "latest": {"$max": "date"}, "firstName": "clientName", "label": {"$value": "v1"}, "version": 2,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "statements.jzm")
+            jazmin.write(path, columns, rows, metadata={"title": "March statements"})
+            with jazmin.open(path) as reader:
+                schema = reader.shape_schema(statement)
+                self.assertEqual(schema["$schema"], "https://json-schema.org/draft/2020-12/schema")
+                self.assertEqual(schema["additionalProperties"], False)
+                self.assertEqual(list(schema["required"]), list(statement.keys()))  # every member, in order
+                client = schema["properties"]["clients"]["items"]
+                self.assertEqual(client["properties"]["id"], {"type": ["string", "null"]})
+                self.assertEqual(client["properties"]["balance"], {"type": ["number", "null"]})
+                self.assertEqual(client["properties"]["transactions"]["items"]["properties"]["date"], {"type": ["string", "null"], "format": "date-time"})
+                self.assertEqual(schema["properties"]["count"], {"type": "integer", "minimum": 0})
+                self.assertEqual(schema["properties"]["units"], {"type": ["integer", "null"]})
+                self.assertEqual(schema["properties"]["latest"], {"type": ["string", "null"], "format": "date-time"})
+                self.assertEqual(schema["properties"]["firstName"], {"type": ["string", "null"]})
+                self.assertEqual(schema["properties"]["label"], {"const": "v1"})
+                self.assertEqual(schema["properties"]["version"], {"const": 2})
+                self.assertEqual(schema["properties"]["statement"], {})  # $meta allows any JSON
+                # The keys keep their order, so the dict serializes exactly as the reference does.
+                self.assertEqual(json.dumps(schema["properties"]["count"]), '{"type": "integer", "minimum": 0}')
+        # A column that is not nullable keeps its type inside a list; the root set may be empty, so there it is null.
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "ids.jzm")
+            jazmin.write(path, [{"name": "id", "type": "int", "nullable": False}], [{"id": 1}])
+            with jazmin.open(path) as reader:
+                self.assertEqual(
+                    reader.shape_schema({"ids": {"$rows": "id"}, "first": "id"})["properties"],
+                    {"ids": {"type": "array", "items": {"type": "integer"}}, "first": {"type": ["integer", "null"]}},
+                )
+        # A saved shape by name, and a link, are described as to_json runs them.
+        with jazmin.open(FIXTURES / "js-shapes-key.jzm", key=SECRETS["key"]) as reader:
+            self.assertEqual(reader.shape_schema("Countries")["$schema"], "https://json-schema.org/draft/2020-12/schema")
+            linked = {"$rows": {"id": "id", "country": {"$from": "countries", "$on": {"country": "country"}, "$one": {"people": "people"}}}}
+            schema = reader.shape_schema(linked)
+            self.assertEqual(schema["type"], "array")
+            self.assertEqual(schema["items"]["properties"]["country"]["type"], ["object", "null"])  # a $one link
+            with self.assertRaisesRegex(jazmin.JazminValidationError, "No saved shape 'Nothing'"):
+                reader.shape_schema("Nothing")
+            with self.assertRaises(TypeError):
+                reader.shape_schema(["id"])
+
     def test_an_export_shape_gives_xml(self):
         # Spec 10.3, 10.4. The text is what the JavaScript library gives for the same shape and file.
         shape = {"people": {"$rows": {"id": "id", "name": "name", "score": "score"}, "$filter": {"id": {"in": [0, 1]}}, "$xmlItem": "person"}, "first name": "name", "n": {"$count": True}}

@@ -1669,6 +1669,49 @@ fn a_shape_links_to_another_table() {
     );
 }
 
+/// Spec 5.4, 10.4: a shape describes its JSON output as a JSON Schema (draft 2020-12), without reading a row. The
+/// schema matches the one the JavaScript and .NET libraries give (`shapeSchema`, `ToJsonSchema`).
+#[test]
+fn a_shape_describes_its_json_schema() {
+    let reader = Reader::open_path(fixture("js-plain.jzm")).unwrap();
+    let table = reader.table(None).unwrap();
+    let shape =
+        Json::parse(r#"{"rows":{"$rows":{"id":"id","name":"name","extra":"extra"}},"n":{"$count":true},"best":{"$max":"score"},"label":{"$value":"v1"}}"#)
+            .unwrap();
+    let schema = table.shape_schema(&shape).unwrap();
+    assert_eq!(
+        schema.get("$schema").and_then(Json::as_str),
+        Some("https://json-schema.org/draft/2020-12/schema")
+    );
+    assert_eq!(schema.get("additionalProperties"), Some(&Json::Bool(false)));
+    let properties = schema.get("properties").unwrap();
+    assert_eq!(properties.get("n").unwrap().to_string(), r#"{"type":"integer","minimum":0}"#);
+    assert_eq!(properties.get("best").unwrap().to_string(), r#"{"type":["number","null"]}"#); // $max of a float
+    assert_eq!(properties.get("label").unwrap().to_string(), r#"{"const":"v1"}"#);
+    let item = properties.get("rows").unwrap().get("items").unwrap();
+    assert_eq!(item.get("additionalProperties"), Some(&Json::Bool(false)));
+    assert_eq!(item.get("properties").unwrap().get("extra").unwrap().to_string(), "{}"); // a json column allows any value
+
+    // A link: a `$one` is a nullable object described from the linked table; a saved shape is described by name.
+    let reader = Reader::open_path_with(fixture("js-shapes-key.jzm"), &OpenOptions::key(test_secret("key"))).unwrap();
+    let people = reader.table(None).unwrap();
+    let linked = Json::parse(r#"{"$rows":{"id":"id","country":{"$from":"countries","$on":{"country":"country"},"$one":{"people":"people"}}}}"#).unwrap();
+    let schema = people.shape_schema(&linked).unwrap();
+    assert_eq!(schema.get("type").and_then(Json::as_str), Some("array"));
+    let country = schema.get("items").unwrap().get("properties").unwrap().get("country").unwrap();
+    assert_eq!(country.get("type").unwrap().to_string(), r#"["object","null"]"#);
+    assert!(
+        country.get("properties").unwrap().get("people").is_some(),
+        "the linked table's member is described"
+    );
+    let saved = reader.saved_shape_schema("Countries").unwrap();
+    assert_eq!(
+        saved.get("$schema").and_then(Json::as_str),
+        Some("https://json-schema.org/draft/2020-12/schema")
+    );
+    assert!(matches!(reader.saved_shape_schema("Nothing"), Err(Error::Validation(message)) if message == "No saved shape 'Nothing' is visible with this key"));
+}
+
 /// Spec 10.3, 10.4. The text is the JavaScript library's for the same shape and file, character for character.
 #[test]
 fn a_shape_gives_the_xml_the_javascript_library_gives() {

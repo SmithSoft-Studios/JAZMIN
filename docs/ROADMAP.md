@@ -39,7 +39,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | Import JSON / XML | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Export CSV / JSON / XML | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Export shapes (+ table links) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **shapeSchema (JSON Schema of a shape)** | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| **shapeSchema (JSON Schema of a shape)** | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ |
 | Update (full editing surface) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Append (insert/upsert/delete/grow/files/grant) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Progress / cancel on long writes** | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ |
@@ -88,7 +88,8 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 
 ### Tier 2 — smaller parity gaps
 
-6. **`shapeSchema`** in Python, C, Java. 7. **Streaming a single embedded file** (file-like / chunked): Python, C,
+6. **`shapeSchema`** in the core and Python — done (`Table::shape_schema`/`Reader::saved_shape_schema`,
+   `Reader.shape_schema`). C and Java remain. 7. **Streaming a single embedded file** (file-like / chunked): Python, C,
    Java. 8. **A quick verify** mode on an open reader: Python, C, Java. 9. **Java ergonomics:** `open(InputStream)`,
    a random-access Arrow cursor, and `char[]` (wipeable) passwords and keys.
 
