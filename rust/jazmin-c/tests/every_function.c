@@ -125,6 +125,8 @@ static void rows(void) {
     CHECK(GOOD(jazmin_export(reader, NULL, "{\"$rows\": {\"id\": \"id\"}, \"$limit\": 2}", "{\"format\": \"xml\", \"root\": \"people\"}", &buffer, &error)) &&
           holds(&buffer, "</people>"));
     CHECK(GOOD(jazmin_verify(reader, &buffer, &error)) && holds(&buffer, "\"checkedBy\":\"checksum\""));
+    /* The quick whole-file check gives the same shape without decompressing the sections. */
+    CHECK(GOOD(jazmin_verify_quick(reader, &buffer, &error)) && holds(&buffer, "\"checkedBy\":\"checksum\""));
 
     /* The file has not changed since it was opened, so refresh() gives no new reader. */
     uint8_t changed_flag = 1;

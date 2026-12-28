@@ -82,6 +82,7 @@ for name, arguments in {
     "jazmin_list_file_unlock_tokens": [TEXT, TEXT, POINTER, OUT],
     "jazmin_issue_file_unlock_token": [TEXT, TEXT, TEXT, OUT],
     "jazmin_verify": [POINTER, OUT],
+    "jazmin_verify_quick": [POINTER, OUT],
     "jazmin_test_verify_publisher": [TEXT, TEXT, TEXT, TEXT, OUT, ctypes.c_size_t, TEXT, ctypes.c_int64, OUT],
     "jazmin_create": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
     "jazmin_append": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
@@ -1599,6 +1600,22 @@ def shape_schema():
     return wrong
 
 
+def verify_quick():
+    """jazmin_verify_quick (#626, roadmap item 8): a quick whole-file check that reads each section's CRC-32, envelope
+    and codec without decompressing it. On a clean file it must give the very same Verified as jazmin_verify (same
+    shape and bytes), for a plain file and for a compressed one. Gives the wrong."""
+    wrong = []
+    for file in ("js-plain.jzm", "js-brotli.jzm"):
+        with Reader(SPEC / "fixtures" / file, {}, from_memory=False) as reader:
+            full = json.loads(given(lib.jazmin_verify, reader.handle))
+            quick = json.loads(given(lib.jazmin_verify_quick, reader.handle))
+        if set(quick) != {"checkedBy", "sections", "bytes", "unusedBytes", "publisherBytes"}:
+            wrong.append(f"verify quick [{file}]: the result shape is {sorted(quick)}")
+        if quick != full:
+            wrong.append(f"verify quick [{file}]: {short(quick)} differs from the full check {short(full)}")
+    return wrong
+
+
 def main():
     known = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
     assert known == sorted([*LEVELS, "write", "sequences"]), f"a level this does not know: {known}"
@@ -1676,6 +1693,11 @@ def main():
 
     wrong = shape_schema()
     print(f"shape schema: the JSON Schema of a shape and of a saved shape, {len(wrong)} wrong")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
+
+    wrong = verify_quick()
+    print(f"verify quick: a quick whole-file check agrees with the full check, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     sys.exit(1 if failures else 0)

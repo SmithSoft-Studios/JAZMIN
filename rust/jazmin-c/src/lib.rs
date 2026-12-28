@@ -897,6 +897,21 @@ pub unsafe extern "C" fn jazmin_verify(reader: *const jazmin_reader, out: *mut j
     }
 }
 
+/// Like jazmin_verify, but a quick whole-file check: each section's CRC-32, envelope and codec without decompressing it.
+/// The same JSON shape as jazmin_verify. A plain file is checked this way; an encrypted or signed file is checked the
+/// same way either way.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_verify_quick(reader: *const jazmin_reader, out: *mut jazmin_buffer, error: *mut *mut jazmin_error) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let verified = open(reader)?.reader.verify_quick()?;
+            give(buffer(describe::verified(&verified).to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
 /// Checks the links between the file's tables against the rows this key sees. Gives JSON text: [{"name", "from", "to",
 /// "rows", "empty", "missing", "examples", "duplicateTargets", "duplicateExamples", "method"}], with at most limit
 /// examples of each kind.

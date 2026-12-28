@@ -448,6 +448,15 @@ jazmin_status jazmin_unlock(const struct jazmin_reader *reader,
 jazmin_status jazmin_verify(const struct jazmin_reader *reader, struct jazmin_buffer *out, struct jazmin_error **error);
 
 /*
+ Like jazmin_verify, but a quick whole-file check: each section's CRC-32, envelope and codec without decompressing it.
+ The same JSON shape as jazmin_verify. A plain file is checked this way; an encrypted or signed file is checked the
+ same way either way.
+ */
+jazmin_status jazmin_verify_quick(const struct jazmin_reader *reader,
+                                  struct jazmin_buffer *out,
+                                  struct jazmin_error **error);
+
+/*
  Checks the links between the file's tables against the rows this key sees. Gives JSON text: [{"name", "from", "to",
  "rows", "empty", "missing", "examples", "duplicateTargets", "duplicateExamples", "method"}], with at most limit
  examples of each kind.
