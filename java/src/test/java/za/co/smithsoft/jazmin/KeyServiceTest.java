@@ -58,8 +58,8 @@ class KeyServiceTest {
         String bob = (String) keys().get("bob");
         assertEquals("b0c526483f3bd767", Jazmin.accessKeyId(bob));
         assertEquals(Jazmin.accessKeyId(bob), Jazmin.accessKeyId(bob));
-        // A key that is not an access key is refused, and no message repeats the input.
-        JazminValidationException refused = assertThrows(JazminValidationException.class, () -> Jazmin.accessKeyId("jzk1-not-an-access-key"));
+        // A key that is not an access key is refused (a key error), and no message repeats the input.
+        JazminException refused = assertThrows(JazminException.class, () -> Jazmin.accessKeyId("jzk1-not-an-access-key"));
         assertFalse(refused.getMessage().contains("jzk1-not-an-access-key"), refused.getMessage());
         assertThrows(NullPointerException.class, () -> Jazmin.accessKeyId(null));
     }
