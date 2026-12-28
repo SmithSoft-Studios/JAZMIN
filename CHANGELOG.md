@@ -17,6 +17,16 @@ numbers: their releases are under "Python package" and "Java library" headings.
   per-group actions, surfaced when they differ) and `page`. This is parity, not a format change: no new format member
   and no spec text — the bytes the core writes go through the same per-group directory encoding it already round-trips,
   so files stay byte-compatible with the other libraries. The Python, C and Java bindings follow (docs/TASKS.md).
+- **C library: a stored file's per-group actions and page through the existing JSON (spec 6.8).** `jazmin_writer_file`
+  now reads two more keys in its `file_json`, for a shared (access-controlled) file: `groupActions`, each file group's
+  actions by name (`{"ZA": {"print": false}}`, the same shape as `actions`, with `pdf` either a flag or page settings)
+  in place of the file's `actions` for that group, and `page`, that the file is a page of the document
+  (`{title, online, table, pdf, actions, order}`). Both are refused with `JAZMIN_VALIDATION` on a file that is not
+  shared. `jazmin_describe`'s `"files"` entries now also carry `groups` (the owner and single-key files), `groupActions`
+  (the owner's per-group actions, when they differ) and `page`, each left out when the reader has none, like `lock`.
+  This is parity with the format-1.7 fields the JavaScript and .NET libraries already write: no new exported C function,
+  no ABI change and no format change — the C library reads and writes exactly the per-group directory bytes the core
+  already round-trips, so the cross-library fixtures interoperate.
 - **Java ergonomics: `open(InputStream)` and wipeable `char[]` secrets (roadmap Tier-2 item 9).** The Java binding
   adds `Jazmin.open(InputStream)` and `Jazmin.open(InputStream, OpenOptions)`, which read the stream fully into memory
   and open it as `open(byte[], options)` does (the stream is read to its end but not closed); prefer `open(Path, ...)`

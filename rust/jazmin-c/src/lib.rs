@@ -574,7 +574,10 @@ pub unsafe extern "C" fn jazmin_reader_cache_free(cache: *mut jazmin_reader_cach
 /// table may have no name: its name is then "". "writtenAt" is when the file was last appended to or, if it never was,
 /// when it was created; an update writes the file again, and so gives it a new "created".
 ///
-/// "files": the stored files, [{"path", "type", "size", "sha256", "lock", "actions"}].
+/// "files": the stored files, [{"path", "type", "size", "sha256", "lock", "actions", "groups", "groupActions",
+/// "page"}]. "groups" is the file's file groups (the owner and single-key files only; "*" for everyone);
+/// "groupActions" is each group's actions by name, for the owner of a shared file when they differ; "page" is the
+/// file's page in the document (shared files, format 1.7). Each is left out when there is nothing to say, like "lock".
 ///
 /// "locks": [{"id", "kind", "unlocked", "keyService"}].
 ///
@@ -1835,10 +1838,13 @@ pub unsafe extern "C" fn jazmin_writer_xml(
     }
 }
 
-/// Stores a file in the file. file_json: {"path", "type", "groups", "actions", "pdf", "lock"}: its path in the file, and
-/// when wanted its media type, the file groups that see it ("*" or a list), what viewers may do with it ({"save":
-/// false}), the page settings for its PDFs, and the id of the lock (one of the options' "locks") that must be opened
-/// before it is read.
+/// Stores a file in the file. file_json: {"path", "type", "groups", "actions", "pdf", "lock", "groupActions", "page"}:
+/// its path in the file, and when wanted its media type, the file groups that see it ("*" or a list), what viewers may
+/// do with it ({"save": false}), the page settings for its PDFs, and the id of the lock (one of the options' "locks")
+/// that must be opened before it is read. A shared (access-controlled) file may also give "groupActions", each file
+/// group's actions by name in place of "actions" for that group ({"ZA": {"print": false}}), and "page", that the file
+/// is a page of the document ({"title", "online", "table", "pdf", "actions", "order"}); both are refused on a file
+/// that is not shared (format 1.7, spec 6.8).
 ///
 /// Its bytes are data and len; or, when from_path is not NULL, those of that file on disk, which is read a block at a
 /// time (data is then NULL and len 0). It may be called at any time before jazmin_writer_finish, between rows too.
