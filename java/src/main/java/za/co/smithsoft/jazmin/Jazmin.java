@@ -535,4 +535,262 @@ public final class Jazmin {
             return PublisherResult.from(Json.parse(Native.takenText(out)));
         }
     }
+
+    // The owner-side key service (#568) and the dedicated compaction (spec 11.1). A key or a token is never put in
+    // JSON: the list functions hand their tokens back through a set of secrets the C library fills.
+
+    /**
+     * What a file says of itself with no key (spec 5.1): its id and what it uses, read from the first 64 bytes. A key
+     * service can see what a file is before it is asked for anything; nothing it gives is a secret.
+     *
+     * @throws JazminFormatException when it is not a JAZMIN file, or its first bytes are damaged
+     * @throws IOException when the file cannot be read from storage
+     */
+    public static FileInfo inspect(Path path) throws IOException {
+        java.util.Objects.requireNonNull(path, "path");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment out = Native.bufferPlace(arena);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.KeyService.INSPECT.invokeExact(Native.text(arena, path.toString()), out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            }
+            Native.check(status, error);
+            return FileInfo.from(Native.takenText(out));
+        }
+    }
+
+    /**
+     * The id of an access key ("jza1-..."), 16 hexadecimal digits: what names the key to a key service, where the key
+     * itself is not given. An id is not a secret, and is derived from the key alone, so it is stable.
+     *
+     * @throws JazminValidationException when it is not an access key
+     */
+    public static String accessKeyId(String accessKey) {
+        java.util.Objects.requireNonNull(accessKey, "accessKey");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment key = Native.secret(arena, accessKey);
+            MemorySegment out = Native.bufferPlace(arena);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.KeyService.ACCESS_KEY_ID.invokeExact(key, out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            } finally {
+                Native.wipe(key);
+            }
+            Native.check(status, error);
+            return Native.takenText(out);
+        } catch (IOException failed) {
+            throw new JazminException(failed.getMessage());
+        }
+    }
+
+    /** The unlock token of an online grant, checked against the clock. See {@link #issueUnlockToken(Path, String, String, java.time.Instant)}. */
+    public static String issueUnlockToken(Path path, String ownerKey, String accessKey) throws IOException {
+        return issueUnlockToken(path, ownerKey, accessKey, null);
+    }
+
+    /**
+     * The unlock token ("jzu1-...") of an online grant (spec 7.7), for a key service to hand to the person who holds
+     * the key, after its own checks. The owner key is required. The grant is found by its access key or the key's id
+     * ({@link #accessKeyId}).
+     *
+     * @param now the time the grant's expiry is checked against, or null for the clock
+     * @throws JazminValidationException when the key is offline, or has no grant in this file
+     * @throws JazminAccessExpiredException when the grant's time has passed
+     */
+    public static String issueUnlockToken(Path path, String ownerKey, String accessKey, java.time.Instant now) throws IOException {
+        java.util.Objects.requireNonNull(path, "path");
+        java.util.Objects.requireNonNull(ownerKey, "ownerKey");
+        java.util.Objects.requireNonNull(accessKey, "accessKey");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment owner = Native.secret(arena, ownerKey);
+            MemorySegment access = Native.secret(arena, accessKey);
+            String options = now == null ? null : Json.write(java.util.Map.of("now", now.toEpochMilli()));
+            MemorySegment out = Native.bufferPlace(arena);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.KeyService.ISSUE_UNLOCK_TOKEN.invokeExact(Native.text(arena, path.toString()), owner, access,
+                        Native.text(arena, options), out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            } finally {
+                Native.wipe(owner, access);
+            }
+            Native.check(status, error);
+            return Native.takenText(out);
+        }
+    }
+
+    /**
+     * The unlock tokens of a file's online grants (spec 7.7), in the file's order, for a key service that stores them
+     * instead of the owner key. Each entry carries the token itself. The owner key is required.
+     */
+    public static java.util.List<UnlockTokenInfo> listUnlockTokens(Path path, String ownerKey) throws IOException {
+        java.util.Objects.requireNonNull(path, "path");
+        java.util.Objects.requireNonNull(ownerKey, "ownerKey");
+        try (Arena arena = Arena.ofConfined()) {
+            // The C library puts the tokens in this set, named in its answer: no token is in the JSON.
+            MemorySegment made = SecretSet.empty(arena);
+            try {
+                MemorySegment owner = Native.secret(arena, ownerKey);
+                MemorySegment out = Native.bufferPlace(arena);
+                MemorySegment error = Native.errorPlace(arena);
+                int status;
+                try {
+                    status = (int) Native.KeyService.LIST_UNLOCK_TOKENS.invokeExact(Native.text(arena, path.toString()), owner, made, out, error);
+                } catch (Throwable failed) {
+                    throw Native.unexpected(failed);
+                } finally {
+                    Native.wipe(owner);
+                }
+                Native.check(status, error);
+                java.util.List<UnlockTokenInfo> tokens = new java.util.ArrayList<>();
+                for (Object entry : Json.list(Json.parse(Native.takenText(out)))) {
+                    java.util.Map<String, Object> m = Json.object(entry);
+                    tokens.add(new UnlockTokenInfo((String) m.get("keyId"), (String) m.get("label"), FileAccess.time(m.get("expires")),
+                            SecretSet.made(arena, made, m.get("token"))));
+                }
+                return java.util.Collections.unmodifiableList(tokens);
+            } finally {
+                SecretSet.free(made);
+            }
+        }
+    }
+
+    /**
+     * The access key a shared file grants, found in its grant list by the key or the key's id ({@link #accessKeyId}):
+     * for example to see whose grant sent a change file back (spec 7.8). The owner key is required.
+     *
+     * @throws JazminValidationException when the file is not shared, or no grant has that key
+     */
+    public static String accessKeyOf(Path path, String ownerKey, String accessKey) throws IOException {
+        java.util.Objects.requireNonNull(path, "path");
+        java.util.Objects.requireNonNull(ownerKey, "ownerKey");
+        java.util.Objects.requireNonNull(accessKey, "accessKey");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment owner = Native.secret(arena, ownerKey);
+            MemorySegment access = Native.secret(arena, accessKey);
+            MemorySegment out = Native.bufferPlace(arena);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.KeyService.ACCESS_KEY_OF.invokeExact(Native.text(arena, path.toString()), owner, access, out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            } finally {
+                Native.wipe(owner, access);
+            }
+            Native.check(status, error);
+            return Native.takenText(out);
+        }
+    }
+
+    /**
+     * The unlock tokens of a file's online locks (spec 6.8.1), by lock id, for a key service that stores them instead
+     * of the owner key. A password lock has none, so it is not listed. Each entry carries the token itself. The owner
+     * key is required.
+     */
+    public static java.util.List<FileUnlockTokenInfo> listFileUnlockTokens(Path path, String ownerKey) throws IOException {
+        java.util.Objects.requireNonNull(path, "path");
+        java.util.Objects.requireNonNull(ownerKey, "ownerKey");
+        try (Arena arena = Arena.ofConfined()) {
+            // The C library puts the tokens in this set, named in its answer: no token is in the JSON.
+            MemorySegment made = SecretSet.empty(arena);
+            try {
+                MemorySegment owner = Native.secret(arena, ownerKey);
+                MemorySegment out = Native.bufferPlace(arena);
+                MemorySegment error = Native.errorPlace(arena);
+                int status;
+                try {
+                    status = (int) Native.KeyService.LIST_FILE_UNLOCK_TOKENS.invokeExact(Native.text(arena, path.toString()), owner, made, out, error);
+                } catch (Throwable failed) {
+                    throw Native.unexpected(failed);
+                } finally {
+                    Native.wipe(owner);
+                }
+                Native.check(status, error);
+                java.util.List<FileUnlockTokenInfo> tokens = new java.util.ArrayList<>();
+                for (Object entry : Json.list(Json.parse(Native.takenText(out)))) {
+                    java.util.Map<String, Object> m = Json.object(entry);
+                    tokens.add(new FileUnlockTokenInfo((String) m.get("lockId"), (String) m.get("kind"), (String) m.get("keyService"),
+                            SecretSet.made(arena, made, m.get("token"))));
+                }
+                return java.util.Collections.unmodifiableList(tokens);
+            } finally {
+                SecretSet.free(made);
+            }
+        }
+    }
+
+    /**
+     * The unlock token ("jzf1-...") of one online lock (spec 6.8.1), which a key service hands to a person who passed
+     * its checks; {@link JazminReader#unlock} opens the lock with it. The owner key is required. The token stays the
+     * same across updates and appends.
+     *
+     * @throws JazminValidationException when the lock is a password lock, or is not in the file
+     */
+    public static String issueFileUnlockToken(Path path, String ownerKey, String lockId) throws IOException {
+        java.util.Objects.requireNonNull(path, "path");
+        java.util.Objects.requireNonNull(ownerKey, "ownerKey");
+        java.util.Objects.requireNonNull(lockId, "lockId");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment owner = Native.secret(arena, ownerKey);
+            MemorySegment out = Native.bufferPlace(arena);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.KeyService.ISSUE_FILE_UNLOCK_TOKEN.invokeExact(Native.text(arena, path.toString()), owner,
+                        Native.text(arena, lockId), out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            } finally {
+                Native.wipe(owner);
+            }
+            Native.check(status, error);
+            return Native.takenText(out);
+        }
+    }
+
+    /** Writes a file at a path again in full, with no options. See {@link #compact(Path, CompactOptions)}. */
+    public static CompactResult compact(Path path) throws IOException {
+        return compact(path, null);
+    }
+
+    /**
+     * Writes the file at a path again in full (spec 11.1): the rows that appends deleted or replaced are left out, the
+     * versions before the last are gone, and each index is one piece again. It is an update with no changes, with the
+     * size of the file before and after, read while the file's lock is held. A file shared with access keys is written
+     * again with fresh secrets, and a grant whose time has passed is left out.
+     *
+     * @throws JazminKeyException when the key or password does not open the file
+     * @throws JazminFileLockedException when another writer holds the file's lock
+     * @throws JazminValidationException when the options ask for a change a compaction does not make
+     */
+    public static CompactResult compact(Path path, CompactOptions given) throws IOException {
+        java.util.Objects.requireNonNull(path, "path");
+        CompactOptions options = given == null ? new CompactOptions() : given;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment key = Native.secret(arena, options.key);
+            MemorySegment password = Native.secret(arena, options.password);
+            MemorySegment out = Native.bufferPlace(arena);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.KeyService.COMPACT.invokeExact(Native.text(arena, path.toString()), key, password,
+                        Native.text(arena, options.json()), out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            } finally {
+                Native.wipe(key, password);
+            }
+            Native.check(status, error);
+            return CompactResult.from(Native.takenText(out));
+        }
+    }
 }

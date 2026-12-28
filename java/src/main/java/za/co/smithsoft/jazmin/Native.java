@@ -128,6 +128,25 @@ final class Native {
         }
     }
 
+    /**
+     * The owner-side key service (#568) and the dedicated compaction (#5), looked up when first asked for: a C library
+     * built before it had them (one named with jazmin.library) still loads, and does all else. None of these writes a
+     * key or a token into JSON: the two list functions hand their tokens back through a {@link SecretSet}.
+     */
+    static final class KeyService {
+        static final MethodHandle INSPECT = status("jazmin_inspect", ADDRESS, ADDRESS);
+        static final MethodHandle ACCESS_KEY_ID = status("jazmin_access_key_id", ADDRESS, ADDRESS);
+        static final MethodHandle ISSUE_UNLOCK_TOKEN = status("jazmin_issue_unlock_token", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle LIST_UNLOCK_TOKENS = status("jazmin_list_unlock_tokens", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle ACCESS_KEY_OF = status("jazmin_access_key_of", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle LIST_FILE_UNLOCK_TOKENS = status("jazmin_list_file_unlock_tokens", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle ISSUE_FILE_UNLOCK_TOKEN = status("jazmin_issue_file_unlock_token", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle COMPACT = status("jazmin_compact", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+
+        private KeyService() {
+        }
+    }
+
     private Native() {
     }
 
