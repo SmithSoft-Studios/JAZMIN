@@ -195,7 +195,7 @@ pub(crate) fn updated_json(done: Vec<(String, jazmin::Updated)>) -> Json {
 /// sizes, and whether to make each index one piece), with the key or password that opens the file. A compaction makes
 /// no row or share changes, so those options (which an update takes) are not accepted here.
 pub(crate) fn compact_options(key: Option<&str>, password: Option<&str>, text: Option<&str>) -> Result<Update, Error> {
-    const KNOWN: [&str; 5] = ["codec", "level", "chunkRows", "chunkBytes", "compactIndexes"];
+    const KNOWN: [&str; 6] = ["codec", "level", "chunkRows", "chunkBytes", "compactIndexes", "regroup"];
     let mut out = Update {
         key: key.map(str::to_owned),
         password: password.map(str::to_owned),
@@ -205,6 +205,8 @@ pub(crate) fn compact_options(key: Option<&str>, password: Option<&str>, text: O
         for (member, value) in object(NAME, json(NAME, text)?, &KNOWN)? {
             match member.as_str() {
                 "compactIndexes" => out.compact_indexes = Some(flag(NAME, "compactIndexes", &value)?),
+                // Stores each partition's rows together (a file shared with access keys), as the core's regroup does.
+                "regroup" => out.regroup = flag(NAME, "regroup", &value)?,
                 _ => written(
                     NAME,
                     &member,

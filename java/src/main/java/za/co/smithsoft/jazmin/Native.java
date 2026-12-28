@@ -55,6 +55,8 @@ final class Native {
     static final MethodHandle COUNT = status("jazmin_count", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle GET_ROW = status("jazmin_get_row", ADDRESS, ADDRESS, JAVA_LONG, ADDRESS);
     static final MethodHandle EXPORT = status("jazmin_export", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+    static final MethodHandle SHAPE_SCHEMA = status("jazmin_shape_schema", ADDRESS, ADDRESS, ADDRESS);
+    static final MethodHandle SAVED_SHAPE_SCHEMA = status("jazmin_saved_shape_schema", ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle READ_FILE = status("jazmin_read_file", ADDRESS, ADDRESS, JAVA_LONG, JAVA_LONG, ADDRESS);
     static final MethodHandle UNLOCK = status("jazmin_unlock", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle VERIFY = status("jazmin_verify", ADDRESS, ADDRESS);
@@ -125,6 +127,25 @@ final class Native {
         static final MethodHandle SECRETS_GET = status("jazmin_secrets_get", ADDRESS, ADDRESS, ADDRESS);
 
         private Keys() {
+        }
+    }
+
+    /**
+     * The owner-side key service (#568) and the dedicated compaction (#5), looked up when first asked for: a C library
+     * built before it had them (one named with jazmin.library) still loads, and does all else. None of these writes a
+     * key or a token into JSON: the two list functions hand their tokens back through a {@link SecretSet}.
+     */
+    static final class KeyService {
+        static final MethodHandle INSPECT = status("jazmin_inspect", ADDRESS, ADDRESS);
+        static final MethodHandle ACCESS_KEY_ID = status("jazmin_access_key_id", ADDRESS, ADDRESS);
+        static final MethodHandle ISSUE_UNLOCK_TOKEN = status("jazmin_issue_unlock_token", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle LIST_UNLOCK_TOKENS = status("jazmin_list_unlock_tokens", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle ACCESS_KEY_OF = status("jazmin_access_key_of", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle LIST_FILE_UNLOCK_TOKENS = status("jazmin_list_file_unlock_tokens", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle ISSUE_FILE_UNLOCK_TOKEN = status("jazmin_issue_file_unlock_token", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle COMPACT = status("jazmin_compact", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+
+        private KeyService() {
         }
     }
 

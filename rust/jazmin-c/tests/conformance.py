@@ -66,6 +66,8 @@ for name, arguments in {
     "jazmin_count": [POINTER, TEXT, TEXT, ctypes.POINTER(U64)],
     "jazmin_get_row": [POINTER, TEXT, U64, OUT],
     "jazmin_export": [POINTER, TEXT, TEXT, TEXT, OUT],
+    "jazmin_shape_schema": [POINTER, TEXT, OUT],
+    "jazmin_saved_shape_schema": [POINTER, TEXT, OUT],
     "jazmin_read_file": [POINTER, TEXT, U64, U64, OUT],
     "jazmin_unlock": [POINTER, TEXT, TEXT, TEXT],
     "jazmin_reader_changed": [POINTER, ctypes.POINTER(ctypes.c_uint8)],
@@ -1545,6 +1547,58 @@ def xml_vectors():
     return run, wrong
 
 
+def shape_schema():
+    """jazmin_shape_schema and jazmin_saved_shape_schema (#623): the JSON Schema (draft 2020-12) of a shape and of a
+    saved shape, which must equal what the core (and so the JavaScript and .NET libraries) give. Uses the shared
+    js-shapes-key.jzm fixture, opened with the owner key from keys.json (published on purpose). Gives the wrong."""
+    wrong = []
+    draft = "https://json-schema.org/draft/2020-12/schema"
+    owner = read_json(SPEC / "fixtures" / "keys.json")["key"]
+    with Reader(SPEC / "fixtures" / "js-shapes-key.jzm", {"key": owner}, from_memory=False) as reader:
+        def schema_of(shape):
+            return json.loads(given(lib.jazmin_shape_schema, reader.handle, as_json(shape)))
+
+        def saved(name):
+            return json.loads(given(lib.jazmin_saved_shape_schema, reader.handle, text(name)))
+
+        first = reader.table(None)["name"]
+        # A shape with a $one link over the first table: an array whose items hold a nullable object for the link
+        # (the same shape the JavaScript and Python tests describe).
+        linked = {"$rows": {"id": "id", "country": {"$from": "countries", "$on": {"country": "country"}, "$one": {"people": "people"}}}}
+        schema = schema_of(linked)
+        if schema.get("$schema") != draft:
+            wrong.append(f"shape schema: $schema is {schema.get('$schema')!r}, not the draft 2020-12 URL")
+        if schema.get("type") != "array":
+            wrong.append(f"shape schema: a $rows shape is {schema.get('type')!r}, not an array")
+        else:
+            country = schema["items"]["properties"]["country"]
+            if country.get("type") != ["object", "null"]:  # a $one link is the linked object, or null
+                wrong.append(f"shape schema: a $one link is {country.get('type')!r}, not [object, null]")
+        # Every saved shape by name equals the same shape given directly (when it reads the first table, as the
+        # direct call does), and carries the draft $schema — as JavaScript's shapeSchema(r, name) does.
+        for s in reader.describe("shapes"):
+            by_name = saved(s["name"])
+            if by_name.get("$schema") != draft:
+                wrong.append(f"shape schema: saved '{s['name']}' has no draft $schema")
+            if s.get("table") in (None, first) and by_name != schema_of(s["shape"]):
+                wrong.append(f"shape schema: saved '{s['name']}' differs from its shape given directly")
+        # A saved shape that is not there is a validation error that names it.
+        try:
+            given(lib.jazmin_saved_shape_schema, reader.handle, text("Nope"))
+            wrong.append("shape schema: a missing saved shape was not refused")
+        except Failed as error:
+            if error.kind != "validation" or "Nope" not in str(error):
+                wrong.append(f"shape schema: a missing saved shape gave {error.kind}: {error}")
+        # A shape that is not an object is refused, as the core checks it.
+        try:
+            given(lib.jazmin_shape_schema, reader.handle, as_json(["id"]))
+            wrong.append("shape schema: a non-object shape was not refused")
+        except Failed as error:
+            if error.kind != "validation":
+                wrong.append(f"shape schema: a non-object shape gave a {error.kind} error")
+    return wrong
+
+
 def main():
     known = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
     assert known == sorted([*LEVELS, "write", "sequences"]), f"a level this does not know: {known}"
@@ -1617,6 +1671,11 @@ def main():
 
     wrong = progress()
     print(f"progress: a long write reports its steps and a callback stops it, {len(wrong)} wrong")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
+
+    wrong = shape_schema()
+    print(f"shape schema: the JSON Schema of a shape and of a saved shape, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     sys.exit(1 if failures else 0)
