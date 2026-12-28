@@ -591,6 +591,7 @@ class _Compacted(TypedDict):
     row_count: int
     bytes_before: int
     bytes_after: int
+    expired_grants_removed: int
 
 def compact(
     file: Union[str, "os.PathLike[str]"],
@@ -601,9 +602,11 @@ def compact(
     **options: Any,
 ) -> _Compacted:
     """Writes the file again in full (an `update` with no changes): what appends left behind is gone. Gives the
-    rows of its table afterwards and the file's size before and after. The other keywords are `update`'s for how
-    the file is written: `codec`, `level`, `chunk_rows`, `chunk_bytes`, `indexes`, `sorted_by`,
-    `compact_indexes`."""
+    rows of its table afterwards, the file's size before and after, and `expired_grants_removed` (how many grants
+    were dropped because their time had passed; 0 in a file that is not shared with access keys). The other
+    keywords are `update`'s for how the file is written: `codec`, `level`, `chunk_rows`, `chunk_bytes`, `indexes`,
+    `sorted_by`, `compact_indexes`, and `regroup` (True stores each partition's rows together, as `write`'s
+    `regroup`, merging the many small chunks that appends from many keys leave behind)."""
 
 def from_csv(
     csv: Union[str, bytes, bytearray, memoryview],
@@ -736,6 +739,7 @@ def update(
     locks: Optional[Iterable[dict[str, Any]]] = None,
     remove_locks: Optional[Iterable[str]] = None,
     compact_indexes: Optional[bool] = None,
+    regroup: bool = False,
     progress: Optional[Callable[[dict[str, Any]], object]] = None,
 ) -> _UpdateResult:
     """Changes the rows and metadata of a file and writes it again in its place (spec 11.1), and gives what was
@@ -778,7 +782,9 @@ def update(
     removed. `links` are the links between the tables, as `write` takes them, in place of the file's (`[]` for none).
 
     `compact_indexes` is True or False to write the sorted indexes compact or not, as `write` takes it; without it they
-    stay as the file has them.
+    stay as the file has them. `regroup=True` stores each partition's rows together, as `write`'s `regroup`: a file
+    shared with access keys, partitioned, with no sort order or one that starts with the partition column; it merges the
+    many small chunks that appends from different keys leave behind.
 
     `progress` is called with a dict as the update goes: `stage` is `'sort'` (rows put in a new order), `'write'` (rows
     written, after each chunk) or `'indexes'` (a table's indexes built), with `done` and `total`. The total is the rows

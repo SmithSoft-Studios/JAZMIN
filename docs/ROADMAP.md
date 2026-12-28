@@ -49,7 +49,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | Incremental grant + revoke + access() list | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Key service (issue/list tokens, accessKeyOf, …)** | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
 | Rotation (rotateKey / rotateOwnerKey) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Compact (dedicated + regroup + after-append)** | ✅ | ✅ | 🔶 | 🔶 | 🔶 | 🔶 |
+| **Compact (dedicated + regroup + after-append)** | ✅ | ✅ | ✅ | ✅ | 🔶 | 🔶 |
 | Masks (read / merged view / reveal) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Embedded files (add/read/range/pkg/locks/tokens) | ✅ | ✅ | ✅ | 🔶 | 🔶 | 🔶 |
 | Whole-file verify (full) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -82,8 +82,9 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
    `write`, `update`, `compact`, `append`) report `{stage, done, total}` and stop when the callback raises, leaving
    the file as it was with no temporary file left behind. Still to do: add progress and cancel to **C** and **Java**.
    No format change.
-5. **Compaction ergonomics:** a dedicated `compact` in C and Java; regroup-on-compact and the expired-grant count in
-   the core and Python (H-71). No format change.
+5. **Compaction ergonomics:** a dedicated `compact` in C and Java (still open); regroup-on-compact and the expired-grant
+   count in the core and Python — done (H-71): `Update::regroup`/`regroup=True` and
+   `Compacted::expired_grants_removed`/`compact`'s `expired_grants_removed`. No format change.
 
 ### Tier 2 — smaller parity gaps
 

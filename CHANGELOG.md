@@ -7,6 +7,17 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Compaction ergonomics in the Rust core and Python (roadmap Tier-1 item 5, H-71 parity).** `compact` (and `update`)
+  now take a `regroup` option in the Rust core (`Update::regroup`) and Python (`jazmin.compact(..., regroup=True)`,
+  `jazmin.update(..., regroup=True)`): in a file shared with access keys, partitioned and with no sort order (or one
+  that starts with the partition column), it stores each partition's rows together, merging the many small chunks that
+  appends from different keys leave behind — exactly as `write({ regroup: true })` and JavaScript's/.NET's
+  `compact({ regroup: true })` do, reusing the writer's existing hold machinery. And the Rust core's compaction result
+  (`Compacted::expired_grants_removed`) and Python's `jazmin.compact` result (`expired_grants_removed`) now report how
+  many grants were dropped because their time had passed (spec 7.7), 0 in a file that is not shared — matching
+  JavaScript's and .NET's `expiredGrantsRemoved`/`ExpiredGrantsRemoved` on their compact result, and the core's
+  existing `Appended::expired_grants_removed` for an append. No file-format change (regroup only reorders rows
+  physically; the count is only reporting).
 - **C: the owner-side key service (#568).** The C library can now run a key service for a shared file, which only
   JavaScript, .NET, the Rust core and Python could before: `jazmin_inspect` (what a file says of itself with no key —
   JSON `{"fileId", "version", "encrypted", "passwordProtected", "accessControlled", "appended"}` from the first 64

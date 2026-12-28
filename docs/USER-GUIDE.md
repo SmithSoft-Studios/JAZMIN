@@ -3400,6 +3400,25 @@ rows need. `reader.advise()` suggests it when partitions are spread out
 (section 25.1). A new file can be written that way from the start, with
 `write()`'s `regroup: true` (section 15.5).
 
+The Rust core and Python take the same option, and all four libraries report
+how many grants were dropped because their time had passed (spec 7.7):
+
+```python
+# Python: the result also has expired_grants_removed (0 in a file that is not shared)
+done = jazmin.compact("visits.jzm", key=owner, regroup=True)
+print(done["row_count"], done["bytes_before"], done["bytes_after"], done["expired_grants_removed"])
+```
+
+```rust
+// Rust core: compact() is update() with no changes; Update::regroup groups each partition's rows
+use jazmin::{compact, Update};
+let done = compact("visits.jzm", &Update { key: Some(owner.into()), regroup: true, ..Update::default() })?;
+// done.bytes_before, done.bytes_after, done.expired_grants_removed (0 in a file that is not shared)
+```
+
+JavaScript's `expiredGrantsRemoved` and .NET's `ExpiredGrantsRemoved` on the
+compact result say the same.
+
 A simulated year of syncs, with 50 people, 3 syncs a day for 250 days, and
 4 rows per sync (150,000 rows, 37,500 appends):
 

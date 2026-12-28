@@ -3951,7 +3951,9 @@ fn links_of(links: &Bound<'_, PyAny>) -> PyResult<Option<Vec<core::Link>>> {
 /// `links` are the links between the tables, as `write` takes them, in place of the file's (`[]` for none).
 ///
 /// `compact_indexes` is True or False to write the sorted indexes compact or not, as `write` takes it; without it they
-/// stay as the file has them.
+/// stay as the file has them. `regroup=True` stores each partition's rows together, as `write`'s `regroup`: a file
+/// shared with access keys, partitioned, with no sort order or one that starts with the partition column; it merges
+/// the many small chunks that appends from different keys leave behind.
 ///
 /// `progress` is called with a dict as the update goes: `stage` is `'sort'` (rows put in a new order), `'write'` (rows
 /// written, after each chunk) or `'indexes'` (a table's indexes built), with `done` and `total`. The total is the rows
@@ -3967,7 +3969,7 @@ fn links_of(links: &Bound<'_, PyAny>) -> PyResult<Option<Vec<core::Link>>> {
 /// a column takes it in `write`, by the column's name, or None for no mask. Every key that had the column gets it masked,
 /// or reads it again. Filters, `set` and `key_columns` name the column itself, and find its values in every row.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, masks=None, add_tables=None, remove_tables=None, rename_tables=None, links=None, locks=None, remove_locks=None, compact_indexes=None, progress=None, _sizes=false))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, masks=None, add_tables=None, remove_tables=None, rename_tables=None, links=None, locks=None, remove_locks=None, compact_indexes=None, regroup=false, progress=None, _sizes=false))]
 #[allow(clippy::too_many_arguments)]
 fn update<'py>(
     py: Python<'py>,
@@ -4004,6 +4006,7 @@ fn update<'py>(
     locks: Option<&Bound<'py, PyAny>>,
     remove_locks: Option<&Bound<'py, PyAny>>,
     compact_indexes: Option<bool>,
+    regroup: bool,
     progress: Option<Bound<'py, PyAny>>,
     _sizes: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
@@ -4139,6 +4142,7 @@ fn update<'py>(
         chunk_rows,
         chunk_bytes,
         compact_indexes,
+        regroup,
         ..core::Update::default()
     };
     let progress = progress.filter(|progress| !progress.is_none());
@@ -4174,11 +4178,12 @@ fn update<'py>(
                 core::Error::Validation("The rows of a table could not be read".into())
             })
         };
-        // `jazmin.compact` asks for the file's size before and after, read while the file is held.
+        // `jazmin.compact` asks for the file's size before and after, and the grants it dropped for expiry, read while
+        // the file is held.
         match _sizes {
             true => opened
                 .compact_with(&update, rows)
-                .map(|done| (done.tables, Some((done.bytes_before, done.bytes_after)))),
+                .map(|done| (done.tables, Some((done.bytes_before, done.bytes_after, done.expired_grants_removed)))),
             false => opened.apply_with(&update, rows).map(|tables| (tables, None)),
         }
     });
@@ -4201,9 +4206,10 @@ fn update<'py>(
         }
         out.set_item("tables", by_name)?;
     }
-    if let Some((before, after)) = sizes {
+    if let Some((before, after, expired_grants_removed)) = sizes {
         out.set_item("bytes_before", before)?;
         out.set_item("bytes_after", after)?;
+        out.set_item("expired_grants_removed", expired_grants_removed)?;
     }
     Ok(out)
 }
