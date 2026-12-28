@@ -64,8 +64,8 @@ public final class FileSpec {
     }
 
     /**
-     * Shared files: actions for some of the file's groups, instead of {@link #actions} for those groups (spec 6.8).
-     * Each entry maps a group name (one of {@link #groups}) to its own actions, the same shape as {@code actions}
+     * Shared files: actions for some of the file's groups, instead of {@code actions} for those groups (spec 6.8).
+     * Each entry maps a group name (one of {@code groups}) to its own actions, the same shape as {@code actions}
      * with {@code pdf} inside (a boolean or page settings): {@code Map.of("staff", Map.of("save", false), "board",
      * Map.of("print", true))}. A key that sees the file through several groups may do what any of them allows.
      */

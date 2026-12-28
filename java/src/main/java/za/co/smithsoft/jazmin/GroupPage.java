@@ -6,7 +6,7 @@ import java.util.Objects;
 
 /**
  * A page of the document that only a shared file's groups' keys know of (spec 6.8): a tab viewers show after the
- * document's own pages, by {@link #order}. The page is the stored file it is set on with {@link FileSpec#page}.
+ * document's own pages, by {@code order}. The page is the stored file it is set on with {@code FileSpec.page}.
  *
  * <pre>{@code
  * writer.file(FileSpec.path("report.html").type("text/html").groups("staff")
