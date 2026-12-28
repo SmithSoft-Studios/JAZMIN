@@ -5,6 +5,9 @@ import java.io.InputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.ref.Cleaner;
 import java.nio.file.Path;
 import java.util.Objects;
@@ -25,6 +28,8 @@ import java.util.Objects;
  * <p>A writer that is closed without {@link #finish} is given up: a new file is not there, and a file that was being
  * changed is as it was. One writer is for one thread at a time. After an exception from {@link #rows},
  * {@link #csv} or {@link #json} the writer takes nothing more: close it.
+ *
+ * <p>A long write can report its progress and be stopped: see {@link #onProgress}.
  */
 public final class JazminWriter implements AutoCloseable {
     /** How much of a stream, or of text, is given to the C library at a time. */
@@ -32,10 +37,91 @@ public final class JazminWriter implements AutoCloseable {
 
     private final Handle handle;
     private final Cleaner.Cleanable cleanable;
+    /** Set by {@link #onProgress}; holds the upcall stub and any exception its listener threw. */
+    private Progressing progressing;
 
     JazminWriter(MemorySegment writer) {
         this.handle = new Handle(writer, Native.WRITER_FREE);
         this.cleanable = handle.freedWith(this);
+    }
+
+    /**
+     * Reports how far a long write has got to {@code listener}, and lets it stop the write by throwing (see
+     * {@link ProgressListener}). Set it after {@link Jazmin#create} (before the first rows, so the whole write is
+     * reported), {@link Jazmin#append} or {@link Jazmin#update}, and before {@link #finish}. Setting it again replaces
+     * it.
+     */
+    public synchronized JazminWriter onProgress(ProgressListener listener) throws IOException {
+        Objects.requireNonNull(listener, "listener");
+        MemorySegment writer = open();
+        Progressing next = new Progressing(listener);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.WRITER_ON_PROGRESS.invokeExact(writer, next.stub, MemorySegment.NULL, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            }
+            Native.check(status, error);
+        }
+        this.progressing = next;
+        return this;
+    }
+
+    /**
+     * Checks a write call's status, but first re-throws what the progress listener threw, when it did: the write was
+     * stopped by it, so the listener's own exception comes out, not the validation error the stop became in C.
+     */
+    private void checked(int status, MemorySegment error) throws IOException {
+        Progressing p = progressing;
+        if (p != null && p.thrown != null) {
+            Throwable thrown = p.thrown;
+            p.thrown = null;
+            if (thrown instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (thrown instanceof Error fault) {
+                throw fault;
+            }
+            throw new JazminException("The progress listener failed", thrown);
+        }
+        Native.check(status, error);
+    }
+
+    /** A progress listener and its C function pointer, with the exception the listener threw to stop the write. */
+    private static final class Progressing {
+        private static final MethodHandle INVOKE;
+
+        static {
+            try {
+                INVOKE = MethodHandles.lookup().findVirtual(Progressing.class, "invoke",
+                        MethodType.methodType(int.class, MemorySegment.class, MemorySegment.class, long.class, MemorySegment.class));
+            } catch (ReflectiveOperationException error) {
+                throw new ExceptionInInitializerError(error);
+            }
+        }
+
+        private final ProgressListener listener;
+        final MemorySegment stub;
+        Throwable thrown;
+
+        Progressing(ProgressListener listener) {
+            this.listener = listener;
+            this.stub = Native.upcall(INVOKE.bindTo(this));
+        }
+
+        /** Called from C for each step: a thrown exception is kept and turned into a non-zero return, which stops the write. */
+        @SuppressWarnings("unused") // called through INVOKE
+        int invoke(MemorySegment ctx, MemorySegment stage, long done, MemorySegment total) {
+            try {
+                listener.onProgress(new Progress(Native.stringAt(stage), done, Native.longAt(total)));
+                return 0;
+            } catch (Throwable error) {
+                thrown = error;
+                return 1;
+            }
+        }
     }
 
     private MemorySegment open() {
@@ -325,7 +411,7 @@ public final class JazminWriter implements AutoCloseable {
             } catch (Throwable failed) {
                 throw Native.unexpected(failed);
             }
-            Native.check(status, error);
+            checked(status, error);
         }
         return this;
     }
@@ -360,7 +446,7 @@ public final class JazminWriter implements AutoCloseable {
             } catch (Throwable failed) {
                 throw Native.unexpected(failed);
             }
-            Native.check(status, error);
+            checked(status, error);
         }
         return this;
     }
@@ -395,7 +481,7 @@ public final class JazminWriter implements AutoCloseable {
             } catch (Throwable failed) {
                 throw Native.unexpected(failed);
             }
-            Native.check(status, error);
+            checked(status, error);
         }
         return this;
     }
@@ -426,7 +512,7 @@ public final class JazminWriter implements AutoCloseable {
             } catch (Throwable failed) {
                 throw Native.unexpected(failed);
             }
-            Native.check(status, error);
+            checked(status, error);
         }
         return this;
     }
@@ -445,7 +531,7 @@ public final class JazminWriter implements AutoCloseable {
             } catch (Throwable failed) {
                 throw Native.unexpected(failed);
             }
-            Native.check(status, error);
+            checked(status, error);
         }
         return this;
     }
@@ -464,7 +550,7 @@ public final class JazminWriter implements AutoCloseable {
             } catch (Throwable failed) {
                 throw Native.unexpected(failed);
             }
-            Native.check(status, error);
+            checked(status, error);
         }
         return this;
     }
@@ -484,7 +570,7 @@ public final class JazminWriter implements AutoCloseable {
             } catch (Throwable failed) {
                 throw Native.unexpected(failed);
             }
-            Native.check(status, error);
+            checked(status, error);
             return Written.from(Native.takenText(out));
         }
     }

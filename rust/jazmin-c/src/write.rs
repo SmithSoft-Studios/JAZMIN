@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use jazmin::{arrow_piece, ArrowPiece, ArrowSchema, Column, CsvPieces, CsvRows, Error, Json, JsonRows, Value, Writer, XmlRows};
 
 use crate::create::Create;
-use crate::invalid;
+use crate::{invalid, ProgressCb};
 
 /// Where the XML or JSON of a table's rows is read from: the caller's bytes, or a file on disk, which is streamed a
 /// block at a time so that a file of any size is never held. Either is a `Read` for the core's streaming reader.
@@ -209,6 +209,16 @@ impl NewFile {
             // removed when it is dropped).
             Err(error) => Err(error),
         }
+    }
+
+    /// Sets a progress callback on the core writer, before any rows are written, so the whole write is reported. None
+    /// leaves the writer as it is (the core has no way to unset one).
+    pub fn on_progress(&mut self, progress: Option<ProgressCb>) -> Result<(), Error> {
+        let writer = self.open()?;
+        if let Some(progress) = progress {
+            writer.on_progress(progress.into_fn());
+        }
+        Ok(())
     }
 
     /// The writer, while the file can still be written to.

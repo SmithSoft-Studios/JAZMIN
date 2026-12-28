@@ -105,7 +105,8 @@ viewer.
   counted, exported as JSON and read as an Arrow stream; an encrypted file with stored files; who published a file;
   masked columns as stored and each as one column (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
 - **Java (writing):** [`java/examples/Write.java`](../java/examples/Write.java): a shared file written from the rows
-  of another, appended to, updated, changed by a change file that a key sends and the owner applies, and asked who it is shared with; its last
+  of another, appended to, updated (its step 3 reports the rewrite's progress through `JazminWriter.onProgress`, which
+  also stops the write when its listener throws, USER-GUIDE 16), changed by a change file that a key sends and the owner applies, and asked who it is shared with; its last
   step but one writes the owner's rows as CSV text and makes a new file from that text, and its last gives the file a new
   owner key and Bob a new access key (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
 - **C (new keys):** [`rust/jazmin-c/examples/rotate.c`](../rust/jazmin-c/examples/rotate.c): a shared file under a new
@@ -156,8 +157,10 @@ viewer.
   in the file. The keys are given as named secrets, never in the options.
 - **C (appending):** [`rust/jazmin-c/examples/append.c`](../rust/jazmin-c/examples/append.c): the rows of an Arrow
   stream added to a file without writing it again; with a key column they are upserted.
-- **C (updating):** [`rust/jazmin-c/examples/update.c`](../rust/jazmin-c/examples/update.c): a file written again
-  with the changes its options give (rows deleted or set, tables renamed, and so on), or as it is.
+- **C (updating, progress):** [`rust/jazmin-c/examples/update.c`](../rust/jazmin-c/examples/update.c): a file written
+  again with the changes its options give (rows deleted or set, tables renamed, and so on), or as it is, with each step
+  of the rewrite printed to stderr through `jazmin_writer_on_progress` (stage, how far, the total when known; returning
+  non-zero would stop it and leave the file as it was) (USER-GUIDE 16).
 - **C (change files):** [`rust/jazmin-c/examples/changes.c`](../rust/jazmin-c/examples/changes.c): a change file made
   with a key, of rows to update, add and delete, and applied by the file's owner.
 - **C (CSV):** [`rust/jazmin-c/examples/csv.c`](../rust/jazmin-c/examples/csv.c): a JAZMIN file from a CSV file, and

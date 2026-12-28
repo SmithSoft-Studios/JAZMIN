@@ -26,7 +26,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use jazmin::{datetime_text, ArrowCursor, CsvCursor, Error, JazminReaderCache, Json, Lease, Reader, Table};
+use jazmin::{datetime_text, ArrowCursor, CsvCursor, Error, JazminReaderCache, Json, Lease, Progress, Reader, Stage, Table};
 
 /// What a function gives: JAZMIN_OK, or the kind of error.
 pub type jazmin_status = i32;
@@ -103,6 +103,51 @@ enum Target {
     New(Box<write::NewFile>),
     Append(Box<appending::Appender>),
     Update(Box<updating::Updater>),
+}
+
+/// Called as a long write goes (jazmin_writer_on_progress): `stage` is "sort", "write" or "indexes"; `done` is the rows
+/// done, or the table's indexes done; `total` points to the rows, or the table's indexes, that the stage will reach, or
+/// is NULL when that is not known (a new file, and an append, do not know how many rows are to come). Returning non-zero
+/// stops the write, which leaves nothing of a new file and the file being appended to or updated as it was; returning 0
+/// goes on. The pointers are the library's and last only for the call: copy what is to be kept.
+#[allow(non_camel_case_types)]
+pub type jazmin_progress = Option<unsafe extern "C" fn(ctx: *mut c_void, stage: *const c_char, done: u64, total: *const u64) -> i32>;
+
+/// A C progress callback and its context, as the core's `on_progress` wants it: a closure that calls the callback and
+/// turns a non-zero return into the error that stops the write (as the core's own callbacks do with `Err`).
+#[derive(Clone, Copy)]
+pub(crate) struct ProgressCb {
+    callback: unsafe extern "C" fn(ctx: *mut c_void, stage: *const c_char, done: u64, total: *const u64) -> i32,
+    ctx: *mut c_void,
+}
+
+// A writer, and so the callback set on it, is used by one thread at a time (see the `sent` check above): the core calls
+// it on the thread that drives the write, never from another.
+unsafe impl Send for ProgressCb {}
+
+impl ProgressCb {
+    /// Reports one step to the C callback; a non-zero return is the error that stops the write.
+    fn report(&self, progress: Progress) -> Result<(), Error> {
+        let stage: &CStr = match progress.stage {
+            Stage::Sort => c"sort",
+            Stage::Write => c"write",
+            Stage::Indexes => c"indexes",
+        };
+        let total = progress.total;
+        let total_ptr = total.as_ref().map_or(std::ptr::null(), |total| total as *const u64);
+        // SAFETY: the callback is the one the caller gave for this writer; the pointers last for the call.
+        let stop = unsafe { (self.callback)(self.ctx, stage.as_ptr(), progress.done, total_ptr) };
+        if stop != 0 {
+            Err(Error::Validation("The write was stopped by its progress callback".to_owned()))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The closure the core's `on_progress` takes.
+    pub(crate) fn into_fn(self) -> impl FnMut(Progress) -> Result<(), Error> + Send + 'static {
+        move |progress| self.report(progress)
+    }
 }
 
 /// What went wrong.
@@ -1460,6 +1505,32 @@ pub unsafe extern "C" fn jazmin_update(
             give(Box::into_raw(Box::new(jazmin_writer {
                 to: Target::Update(Box::new(update)),
             })));
+            Ok(())
+        })
+    }
+}
+
+/// Sets a progress callback on a writer, for a long write: see jazmin_progress for what it hears and how it stops the
+/// write. Set it after jazmin_create (before the first rows, so the whole write is reported), jazmin_append or
+/// jazmin_update, and before jazmin_writer_finish. callback may be NULL to report nothing (for an append or an update;
+/// a new file keeps the callback it was last given). ctx is passed back to the callback unchanged, or may be NULL. A
+/// write stopped by the callback gives JAZMIN_VALIDATION from the call that was writing, and leaves the file as it was.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_writer_on_progress(
+    writer: *mut jazmin_writer,
+    callback: jazmin_progress,
+    ctx: *mut c_void,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let writer = writer.as_mut().ok_or_else(|| invalid("writer is NULL"))?;
+            let progress = callback.map(|callback| ProgressCb { callback, ctx });
+            match &mut writer.to {
+                Target::New(file) => file.on_progress(progress)?,
+                Target::Append(append) => append.on_progress(progress),
+                Target::Update(update) => update.on_progress(progress),
+            }
             Ok(())
         })
     }

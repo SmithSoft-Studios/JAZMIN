@@ -6,10 +6,10 @@
 use jazmin::{AddFile, Append, Appending, Codec, Column, Error, FileContent, Json, StoreFile};
 
 use crate::create;
-use crate::invalid;
 use crate::request::{json, object, string, whole, wrong};
 use crate::shared::{self, Secrets};
 use crate::write::{Piece, RowsIn};
+use crate::{invalid, ProgressCb};
 
 const NAME: &str = "options_json";
 const KNOWN: [&str; 11] = [
@@ -37,6 +37,8 @@ pub struct Appender {
     columns: Vec<Column>,
     insert: RowsIn,
     upsert: RowsIn,
+    /// Set by jazmin_writer_on_progress; given to the core when the append is applied.
+    progress: Option<ProgressCb>,
     finished: bool,
 }
 
@@ -124,8 +126,14 @@ impl Appender {
             columns,
             insert: RowsIn::default(),
             upsert: RowsIn::default(),
+            progress: None,
             finished: false,
         })
+    }
+
+    /// Sets, or clears, the progress callback the append is applied with.
+    pub fn on_progress(&mut self, progress: Option<ProgressCb>) {
+        self.progress = progress;
     }
 
     /// Refuses when the append is done, or has failed.
@@ -184,6 +192,10 @@ impl Appender {
         }
         let Some(file) = self.file.take() else {
             return Err(invalid("The writer takes nothing more"));
+        };
+        let file = match self.progress.take() {
+            Some(progress) => file.on_progress(progress.into_fn()),
+            None => file,
         };
         let done = file.apply(&self.append);
         // The rows are of no more use, whatever came of it.

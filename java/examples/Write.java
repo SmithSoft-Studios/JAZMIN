@@ -70,8 +70,10 @@ public final class Write {
         TableChange change = new TableChange().delete(Filter.json("{\"id\": {\"lt\": 50}}")).set(Map.of("active", false))
                 .where(Filter.json("{\"country\": \"BW\"}")).index("name", "sorted");
         try (JazminWriter writer = Jazmin.update(path, new UpdateOptions().key(ownerKey).table("", change))) {
+            // How far the rewrite is, printed to stderr; throwing from here would stop it and leave the file as it was.
+            writer.onProgress(at -> System.err.println("   " + at.stage() + ": " + at.done() + (at.total().isPresent() ? " of " + at.total().getAsLong() : "")));
             Written.TableWritten done = writer.finish().table("");
-            System.out.println("3. Updated: " + done.deleted() + " rows deleted, " + done.rowCount() + " left");
+            System.out.println("3. Updated: " + done.deleted() + " rows deleted, " + done.rowCount() + " left (progress on stderr)");
         }
 
         // 4. Bob opens it with his key, sees his rows only, and sends back a change.

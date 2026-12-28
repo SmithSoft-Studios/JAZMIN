@@ -6,11 +6,11 @@ use jazmin::{AddFile, Column, Error, FileContent, Json, Link, SortKey, StoreFile
 
 use crate::appending::written;
 use crate::create;
-use crate::invalid;
 use crate::request::{flag, json, object, string, wrong};
 use crate::shared::{self, items, named, names, Secrets};
 use crate::values;
 use crate::write::{Piece, RowsIn};
+use crate::{invalid, ProgressCb};
 
 const NAME: &str = "options_json";
 const KNOWN: [&str; 19] = [
@@ -57,6 +57,8 @@ pub struct Updater {
     tables: Vec<Rows>,
     /// The rows of the tables that are added, in the order of `Update::add_tables`.
     added: Vec<Vec<Vec<Value>>>,
+    /// Set by jazmin_writer_on_progress; given to the core when the update is applied.
+    progress: Option<ProgressCb>,
     finished: bool,
 }
 
@@ -261,8 +263,14 @@ impl Updater {
             update,
             tables,
             added,
+            progress: None,
             finished: false,
         })
+    }
+
+    /// Sets, or clears, the progress callback the update is applied with.
+    pub fn on_progress(&mut self, progress: Option<ProgressCb>) {
+        self.progress = progress;
     }
 
     /// Refuses when the update is done, or has failed.
@@ -355,6 +363,10 @@ impl Updater {
         }
         let Some(file) = self.file.take() else {
             return Err(invalid("The writer takes nothing more"));
+        };
+        let file = match self.progress.take() {
+            Some(progress) => file.on_progress(progress.into_fn()),
+            None => file,
         };
         let mut added = std::mem::take(&mut self.added);
         let done = file.apply_with(&self.update, &mut |table, add| added[table].drain(..).try_for_each(&mut *add));

@@ -12,6 +12,7 @@ import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.OptionalLong;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
@@ -68,6 +69,7 @@ final class Native {
     static final MethodHandle APPEND = status("jazmin_append", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle UPDATE = status("jazmin_update", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle WRITER_ROWS = status("jazmin_writer_rows", ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG);
+    static final MethodHandle WRITER_ON_PROGRESS = status("jazmin_writer_on_progress", ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle WRITER_FILE = status("jazmin_writer_file", ADDRESS, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS);
     static final MethodHandle WRITER_FINISH = status("jazmin_writer_finish", ADDRESS, ADDRESS);
     static final MethodHandle WRITER_FREE = function("jazmin_writer_free", FunctionDescriptor.ofVoid(ADDRESS));
@@ -145,6 +147,17 @@ final class Native {
     /** A function of the loaded library that this class does not name: for the tests. */
     static MethodHandle other(String name, FunctionDescriptor descriptor) {
         return function(name, descriptor);
+    }
+
+    /** jazmin_progress: int (*)(void *ctx, const char *stage, uint64_t done, const uint64_t *total). */
+    static final FunctionDescriptor PROGRESS = FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS);
+
+    /**
+     * A C function pointer for a Java method, held by an automatic arena: it stays valid while the returned segment is
+     * reachable (the whole write, as the writer holds it) and is freed when it is not.
+     */
+    static MemorySegment upcall(MethodHandle target) {
+        return LINKER.upcallStub(target, PROGRESS, Arena.ofAuto());
     }
 
     private static SymbolLookup load() {
@@ -290,6 +303,16 @@ final class Native {
 
     static String takenText(MemorySegment buffer) {
         return new String(taken(buffer), StandardCharsets.UTF_8);
+    }
+
+    /** A zero-ended UTF-8 string the library points to (its own; read in the call). */
+    static String stringAt(MemorySegment pointer) {
+        return pointer.reinterpret(Long.MAX_VALUE).getString(0, StandardCharsets.UTF_8);
+    }
+
+    /** The uint64 a pointer gives, or empty for NULL. */
+    static OptionalLong longAt(MemorySegment pointer) {
+        return pointer.equals(MemorySegment.NULL) ? OptionalLong.empty() : OptionalLong.of(pointer.reinterpret(Long.BYTES).get(JAVA_LONG, 0));
     }
 
     /** What a call through a method handle threw, which the C library never does: a fault of this library. */

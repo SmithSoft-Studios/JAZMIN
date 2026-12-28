@@ -28,8 +28,13 @@ Rust core, Python, C and Java; then C++/Swift/Go; then the root key.
    **done across all six surfaces** (Rust core, JS, .NET, Python, C, Java; design
    `docs/design/reader-cache-in-the-core.md`). (H-116, re-deriving a password key on `refresh` rather than reusing it,
    stays a deferred follow-up under "Keeping the libraries in step".)
-4. 🔜 **Progress/cancel** on long writes: ✅ core and Python (`write`/`update`/`compact`/`append` report
-   `{stage, done, total}` and stop when the callback raises, leaving the file as it was); still to do in C and Java.
+4. ✅ **Progress/cancel** on long writes: core, Python, C and Java. Core and Python (`write`/`update`/`compact`/`append`
+   report `{stage, done, total}` and stop when the callback raises, leaving the file as it was); C
+   (`jazmin_writer_on_progress`, a `jazmin_progress` callback on the create/append/update writer handle, non-zero to
+   stop) and Java (`JazminWriter.onProgress` taking a `ProgressListener` of `Progress(stage, done, total)`, throwing to
+   stop). **Deferred (narrow):** C's one-shot `jazmin_compact` (#619) takes a path, not a writer handle, so it carries
+   no callback and reports no progress; add compact-progress to C when a handle-based compaction exists (it would reuse
+   the core's `Updating::on_progress` path), together with item 5's dedicated Java `compact`.
 5. 🔶 **Compaction**: **C `jazmin_compact` done** (#619, the file-wide write options); **regroup-on-compact and the
    expired-grant count in core/Python done** (H-71: `Update::regroup` / `regroup=True`, and
    `Compacted::expired_grants_removed` / `compact`'s `expired_grants_removed`). Still open: a dedicated `compact` in
