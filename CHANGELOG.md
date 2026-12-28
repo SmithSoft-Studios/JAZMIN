@@ -7,6 +7,22 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Java: the owner-side key service and a dedicated compaction (roadmap Tier-1 items #568 and 5; the last of #568).**
+  The Java library now runs a key service for a shared file, matching JavaScript, .NET, the Rust core, Python and C:
+  `Jazmin.inspect` (what a file says of itself with no key — a `FileInfo` of `fileId`, `version`, `encrypted`,
+  `passwordProtected`, `accessControlled`, `appended`, read from the first 64 bytes), `Jazmin.accessKeyId` (an access
+  key's id, 16 hexadecimal digits — not a secret), `Jazmin.issueUnlockToken` and `Jazmin.listUnlockTokens` (the unlock
+  tokens of a file's online keys, `jzu1-...`, as `UnlockTokenInfo`), `Jazmin.accessKeyOf` (the access key a file
+  grants, by the key's id), and `Jazmin.issueFileUnlockToken` and `Jazmin.listFileUnlockTokens` (the unlock tokens of
+  online locks, `jzf1-...`, as `FileUnlockTokenInfo`). A dedicated `Jazmin.compact` (with `CompactOptions` and a
+  `CompactResult`) writes a file again in full, with the size before and after. The method names and result shapes
+  mirror the reference libraries. A key or token is never put in JSON: the list methods take each token back through a
+  `jazmin_secrets` set and hand the caller the token itself. No file-format change and no new cryptographic dependency
+  (the C library's owner-side functions, `jazmin_inspect`/`jazmin_access_key_id`/`jazmin_issue_unlock_token`/
+  `jazmin_list_unlock_tokens`/`jazmin_access_key_of`/`jazmin_issue_file_unlock_token`/`jazmin_list_file_unlock_tokens`/
+  `jazmin_compact`, are reused through Panama). As a companion change, the C `jazmin_compact` now accepts `regroup` in
+  its options (wired to the core's `Update::regroup`), so the Java `CompactOptions.regroup` works end to end; the C
+  library already had the other file-wide write options. No format change (regroup only reorders rows physically).
 - **Compaction ergonomics in the Rust core and Python (roadmap Tier-1 item 5, H-71 parity).** `compact` (and `update`)
   now take a `regroup` option in the Rust core (`Update::regroup`) and Python (`jazmin.compact(..., regroup=True)`,
   `jazmin.update(..., regroup=True)`): in a file shared with access keys, partitioned and with no sort order (or one

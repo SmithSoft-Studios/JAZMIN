@@ -47,9 +47,9 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | Change files (+limits, read-back, dry run) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Shared write (grants/expiry/online/masks/files/shapes) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Incremental grant + revoke + access() list | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Key service (issue/list tokens, accessKeyOf, …)** | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
+| **Key service (issue/list tokens, accessKeyOf, …)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Rotation (rotateKey / rotateOwnerKey) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Compact (dedicated + regroup + after-append)** | ✅ | ✅ | ✅ | ✅ | 🔶 | 🔶 |
+| **Compact (dedicated + regroup + after-append)** | ✅ | ✅ | ✅ | ✅ | 🔶 | ✅ |
 | Masks (read / merged view / reveal) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Embedded files (add/read/range/pkg/locks/tokens) | ✅ | ✅ | ✅ | 🔶 | 🔶 | 🔶 |
 | Whole-file verify (full) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -71,9 +71,10 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 
 1. **✅ Done — JSON / XML import in the core (#573)** → Python, C, Java, with the **#574** conformance levels. No
    format change. All six surfaces now import JSON/XML as well as export them, streamed below file size (PRs #582–591).
-2. **Key service for C and Java (#568).** Python already has all seven calls; C is thin (only static
-   `jazmin_generate`), Java has none. Crypto / key-handling — the owner reviews and merges. Without it, C and Java
-   cannot operate the online-unlock side of sharing.
+2. **✅ Done — Key service for C and Java (#568).** All six surfaces now run the owner-side key service: `inspect`,
+   `accessKeyId`, `issueUnlockToken` / `listUnlockTokens`, `accessKeyOf`, `issueFileUnlockToken` /
+   `listFileUnlockTokens`. C landed first (PRs #618–#619), then Java (`Jazmin.inspect`/`accessKeyId`/… over the C ABI
+   through Panama). Crypto / key-handling — the owner reviews and merges. No format change.
 3. **✅ Done — Reader lifecycle (J-11 parity):** `refresh()` / `changed()` and a reader cache in the core → Python, C,
    Java (and a `JazminReaderCache` on all six). No format change. (Follow-up H-116 — re-deriving a password key on
    `refresh` rather than reusing it — stays deferred.)
@@ -82,9 +83,10 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
    `write`, `update`, `compact`, `append`) report `{stage, done, total}` and stop when the callback raises, leaving
    the file as it was with no temporary file left behind. Still to do: add progress and cancel to **C** and **Java**.
    No format change.
-5. **Compaction ergonomics:** a dedicated `compact` in C and Java (still open); regroup-on-compact and the expired-grant
-   count in the core and Python — done (H-71): `Update::regroup`/`regroup=True` and
-   `Compacted::expired_grants_removed`/`compact`'s `expired_grants_removed`. No format change.
+5. **Compaction ergonomics:** a dedicated `compact` in C (`jazmin_compact`, PR #619) and Java (`Jazmin.compact`) —
+   done; regroup-on-compact and the expired-grant count in the core and Python — done (H-71):
+   `Update::regroup`/`regroup=True` and `Compacted::expired_grants_removed`/`compact`'s `expired_grants_removed`. No
+   format change.
 
 ### Tier 2 — smaller parity gaps
 

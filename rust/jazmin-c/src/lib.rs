@@ -1713,9 +1713,11 @@ pub unsafe extern "C" fn jazmin_writer_finish(writer: *mut jazmin_writer, out: *
 /// size of the file before and after, read while the file's lock is held so that they are of the version read and the
 /// version written. key or password is what opens the file (both NULL for a file with neither; a shared file takes its
 /// owner key as key). options_json is NULL or the file-wide options to write with: {"codec", "level", "chunkRows",
-/// "chunkBytes", "compactIndexes"}. out is JSON {"tables": [...], "bytesBefore", "bytesAfter"}, where tables is as
-/// jazmin_writer_finish gives it for an update. Freed with jazmin_buffer_free. One writer at a time: another at work is
-/// JAZMIN_FILE_LOCKED.
+/// "chunkBytes", "compactIndexes", "regroup"}. "regroup": true stores each partition's rows together (a file shared
+/// with access keys, with no sort order or sorted by its partition column first), merging the many small chunks that
+/// appends from different keys leave behind. out is JSON {"tables": [...], "bytesBefore", "bytesAfter"}, where tables is
+/// as jazmin_writer_finish gives it for an update. Freed with jazmin_buffer_free. One writer at a time: another at work
+/// is JAZMIN_FILE_LOCKED.
 #[no_mangle]
 pub unsafe extern "C" fn jazmin_compact(
     path: *const c_char,
