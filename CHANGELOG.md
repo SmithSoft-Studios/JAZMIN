@@ -7,6 +7,16 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Python package: a stored file's per-group actions and page in the public API (spec 6.8).** The Python binding
+  now carries the format-1.7 per-file enrichment the JavaScript and .NET libraries already write and the Rust core
+  round-trips. `jazmin.write(..., files=[...])`, `Writer.add_file` and `append(..., add_files=[...])` accept a file's
+  `group_actions` (a dict of each file group's actions by its name, in place of `actions` for that group, the same
+  shape as `actions`) and `page` (a dict `{title, online, table, pdf, actions, order}`: the file is a page of the
+  document only its groups' keys know of); both need a shared (access-controlled) file and are refused otherwise. On
+  the read side `reader.files` now also carries `groups` (the file's groups, for the owner and for files that are not
+  shared), `group_actions` (the owner's per-group actions, when they differ) and `page`, each left out when not set.
+  Parity, not a format change: the bytes go through the per-group directory encoding the core already writes, so files
+  stay byte-compatible with the other libraries (held against `rust-files-enriched.jzm` and `js-files-enriched.jzm`).
 - **Rust core: a stored file's per-group actions and page in the public author/read API (spec 6.8).** The core's
   public API now carries the format-1.7 per-file enrichment that the JavaScript and .NET libraries already write and
   the core already round-trips. `StoreFile` gains `group_actions` (a `Vec<(String, GroupFileActions)>`: a file group's
@@ -17,6 +27,16 @@ numbers: their releases are under "Python package" and "Java library" headings.
   per-group actions, surfaced when they differ) and `page`. This is parity, not a format change: no new format member
   and no spec text — the bytes the core writes go through the same per-group directory encoding it already round-trips,
   so files stay byte-compatible with the other libraries. The Python, C and Java bindings follow (docs/TASKS.md).
+- **C library: a stored file's per-group actions and page through the existing JSON (spec 6.8).** `jazmin_writer_file`
+  now reads two more keys in its `file_json`, for a shared (access-controlled) file: `groupActions`, each file group's
+  actions by name (`{"ZA": {"print": false}}`, the same shape as `actions`, with `pdf` either a flag or page settings)
+  in place of the file's `actions` for that group, and `page`, that the file is a page of the document
+  (`{title, online, table, pdf, actions, order}`). Both are refused with `JAZMIN_VALIDATION` on a file that is not
+  shared. `jazmin_describe`'s `"files"` entries now also carry `groups` (the owner and single-key files), `groupActions`
+  (the owner's per-group actions, when they differ) and `page`, each left out when the reader has none, like `lock`.
+  This is parity with the format-1.7 fields the JavaScript and .NET libraries already write: no new exported C function,
+  no ABI change and no format change — the C library reads and writes exactly the per-group directory bytes the core
+  already round-trips, so the cross-library fixtures interoperate.
 - **Java: a stored file's per-group actions and page (spec 6.8, format 1.7).** The Java binding reaches parity with
   JavaScript and .NET on the per-file enrichment. `FileSpec` gains `groupActions` (a map of a file group's name to its
   own actions, the same shape as the file's `actions` with `pdf` inside, in place of the file's actions for that group)

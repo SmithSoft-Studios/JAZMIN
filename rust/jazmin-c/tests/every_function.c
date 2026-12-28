@@ -708,6 +708,95 @@ static void csv(void) {
     remove(text);
 }
 
+/* Per-file embedded-file enrichment (spec 6.8, format 1.7): a shared file's per-group actions and a page, authored
+ * through jazmin_writer_file and read back through jazmin_describe; the cross-library fixtures read (interop); and the
+ * refusal of enrichment on a file that is not shared. The several things to find in one describe are checked on the
+ * live buffer and freed once, as holds() would free it. */
+static void enriched_files(void) {
+    const char *out = "enriched-by-every-function.jzm";
+    const char *options =
+        "{\"columns\": [{\"name\": \"id\", \"type\": \"int\", \"nullable\": false},"
+        " {\"name\": \"country\", \"type\": \"string\", \"nullable\": false}],"
+        " \"access\": {\"partitionBy\": \"country\","
+        " \"grants\": [{\"key\": \"bob\", \"rows\": [\"ZA\"], \"files\": [\"template\"]}]},"
+        " \"package\": {\"entry\": \"index.html\", \"title\": \"Enriched\"}}";
+    const char *report =
+        "{\"path\": \"report.html\", \"groups\": [\"ZA\", \"template\"],"
+        " \"groupActions\": {\"ZA\": {\"print\": false, \"pdf\": false}, \"template\": {\"print\": true}},"
+        " \"page\": {\"title\": \"Report\", \"order\": 2}}";
+    const char *rows = "[{\"id\":1,\"country\":\"ZA\"},{\"id\":2,\"country\":\"BW\"},{\"id\":3,\"country\":\"NA\"}]";
+    const char *fixtures[2];
+    char key[256], access[256];
+    jazmin_secrets *secrets = NULL;
+    jazmin_writer *writer = NULL;
+    jazmin_reader *reader = NULL;
+    jazmin_buffer buffer = {NULL, 0, NULL};
+    jazmin_error *error = NULL;
+    const char *text;
+    int i;
+
+    key_of("key", key, sizeof key);
+    access[0] = 0;
+    if (GOOD(jazmin_generate("accessKey", key, &buffer, &error)) && buffer.len < sizeof access) {
+        snprintf(access, sizeof access, "%s", (const char *)buffer.data);
+    }
+    jazmin_buffer_free(&buffer);
+
+    /* (a) Author a shared file with per-group actions and a page; the owner reads all three members back. */
+    CHECK(GOOD(jazmin_secrets_new(&secrets, &error)));
+    CHECK(GOOD(jazmin_secrets_set(secrets, "bob", access, &error)));
+    CHECK(GOOD(jazmin_create(out, key, NULL, secrets, options, &writer, &error)));
+    jazmin_secrets_free(secrets);
+    CHECK(GOOD(jazmin_writer_file(writer, "{\"path\": \"index.html\"}", (const uint8_t *)"<h1>Enriched</h1>", 17, NULL, &error)));
+    CHECK(GOOD(jazmin_writer_file(writer, report, (const uint8_t *)"<h1>Report</h1>", 15, NULL, &error)));
+    CHECK(GOOD(jazmin_writer_json(writer, NULL, "insert", NULL, (const uint8_t *)rows, strlen(rows), &error)));
+    CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)));
+    jazmin_buffer_free(&buffer);
+    jazmin_writer_free(writer);
+
+    reader = NULL;
+    CHECK(GOOD(jazmin_open_path(out, key, NULL, NULL, "{\"accessState\": false}", &reader, &error)));
+    if (GOOD(jazmin_describe(reader, "files", &buffer, &error))) {
+        text = buffer.data == NULL ? "" : (const char *)buffer.data;
+        CHECK(strstr(text, "\"path\":\"report.html\"") != NULL);
+        CHECK(strstr(text, "\"groups\":[\"ZA\",\"template\"]") != NULL);
+        /* The per-group actions differ, so the owner reads each group's actions (order-independent). */
+        CHECK(strstr(text, "\"groupActions\":{") != NULL);
+        CHECK(strstr(text, "\"ZA\":{\"print\":false,\"pdf\":false}") != NULL);
+        CHECK(strstr(text, "\"template\":{\"print\":true}") != NULL);
+        CHECK(strstr(text, "\"page\":{\"title\":\"Report\",\"order\":2}") != NULL);
+        /* A file with no enrichment reports its groups ("*" for everyone) but no page. */
+        CHECK(strstr(text, "\"path\":\"index.html\"") != NULL);
+        jazmin_buffer_free(&buffer);
+    }
+    jazmin_reader_free(reader);
+    remove(out);
+
+    /* (b) The cross-library fixtures carry the same enrichment: read them with the owner key (interop). */
+    fixtures[0] = "rust-files-enriched.jzm";
+    fixtures[1] = "js-files-enriched.jzm";
+    for (i = 0; i < 2; i++) {
+        reader = open_file(fixtures[i], key);
+        if (GOOD(jazmin_describe(reader, "files", &buffer, &error))) {
+            text = buffer.data == NULL ? "" : (const char *)buffer.data;
+            CHECK(strstr(text, "\"groups\":[\"ZA\",\"template\"]") != NULL);
+            CHECK(strstr(text, "\"ZA\":{\"print\":false,\"pdf\":false}") != NULL);
+            CHECK(strstr(text, "\"template\":{\"print\":true}") != NULL);
+            CHECK(strstr(text, "\"page\":{\"title\":\"Report\",\"order\":2}") != NULL);
+            jazmin_buffer_free(&buffer);
+        }
+        jazmin_reader_free(reader);
+    }
+
+    /* (c) group_actions and a page need an access-controlled file: a file that is not shared refuses each. */
+    writer = NULL;
+    CHECK(GOOD(jazmin_create(out, NULL, NULL, NULL, "{\"columns\": [{\"name\": \"id\", \"type\": \"int\"}]}", &writer, &error)));
+    CHECK(jazmin_writer_file(writer, "{\"path\": \"a.html\", \"groupActions\": {\"ZA\": {\"print\": false}}}", (const uint8_t *)"<p/>", 4, NULL, NULL) == JAZMIN_VALIDATION);
+    CHECK(jazmin_writer_file(writer, "{\"path\": \"b.html\", \"page\": {\"title\": \"Report\"}}", (const uint8_t *)"<p/>", 4, NULL, NULL) == JAZMIN_VALIDATION);
+    jazmin_writer_free(writer);
+    remove(out);
+}
+
 static void errors(void) {
     jazmin_reader *reader = NULL;
     jazmin_buffer buffer = {NULL, 0, NULL};
@@ -739,6 +828,7 @@ int main(int count, char **arguments) {
     writing();
     csv();
     new_keys();
+    enriched_files();
     errors();
     printf(failures == 0 ? "every function works, version %s\n" : "there are failures, version %s\n", jazmin_version());
     return failures == 0 ? 0 : 1;

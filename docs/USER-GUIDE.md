@@ -7300,7 +7300,11 @@ Writing rows:
   gives them back with: `entry`, `title`, `allowedOrigins`, `allowWasm`, `online`, `pdf`, `pages`, `files`, `keyService`,
   `edit` (what the document may change, section 19.5) and `masks` (how masked values show), as section 19 describes them, for example `package={"title": "Report", "pages": [{"path": "index.html",
   "title": "Summary"}], "pdf": {"format": "A4", "landscape": True}}`. The same bytes under several paths are
-  stored once. In any file, shared ones too, where `groups=` says which keys see a file. Change files
+  stored once. In any file, shared ones too, where `groups=` says which keys see a file. In a shared file a stored
+  file also takes `group_actions={"hr": {"save": True}, "staff": {"save": False}}` (some groups' own actions, in place
+  of `actions` for those groups) and `page={"title": "Report", "order": 2}` (the file is a page of the document only
+  its groups' keys know of, as `GroupPage` in section 19.3); the owner reads `groups`, `group_actions` (when the
+  groups' actions differ) and `page` back on `reader.files[i]`. Change files
   are not written or applied yet: use the JavaScript or .NET library for those. Measured, a file of 300 MB
   of random bytes, five runs: from disk in 4.7 to 6.1 s with 12.6 to 13.3 MB of memory; from `bytes` in 5.0 to
   6.2 s, with the 300 MB you hold.
@@ -7694,6 +7698,22 @@ jazmin_file_free(file);   /* at its end or before */
   read: a file that does not match it is `JAZMIN_FORMAT` on the final step. A path this key does not see, or a file
   behind a lock that is not open, fails at `jazmin_open_file`, before any block. One file stream is for one thread at
   a time, and goes on working after its reader is freed.
+
+**Per-group actions and a page** (1.7, section 19.3), on a shared (access-controlled) file. `jazmin_writer_file`'s
+`file_json` takes two more keys beside `path`, `type`, `groups`, `actions`, `pdf` and `lock`: `groupActions`, each
+file group's actions by name in place of the file's `actions` for that group (the same shape as `actions`, with `pdf`
+a flag or page settings), and `page`, that the file is a page of the document (`{title, online, table, pdf, actions,
+order}`). Both are refused with `JAZMIN_VALIDATION` on a file that is not shared.
+
+```c
+jazmin_writer_file(writer, "{\"path\": \"payslips.pdf\", \"groups\": [\"hr\", \"staff\"],"
+    " \"groupActions\": {\"hr\": {\"save\": true}, \"staff\": {\"save\": false}},"
+    " \"page\": {\"title\": \"Payslips\", \"order\": 1}}", bytes, len, NULL, &error);
+```
+
+`jazmin_describe(reader, "files", ...)` then gives each file, beside `path`/`type`/`size`/`sha256`/`lock`/`actions`,
+its `groups` (the owner and single-key files), `groupActions` (the owner's per-group actions, when they differ) and
+`page`, each left out when the reader has none, like `lock`.
 
 **CSV**, for a program with no Arrow library, and for CSV files of any size (the rules are those of section 11):
 

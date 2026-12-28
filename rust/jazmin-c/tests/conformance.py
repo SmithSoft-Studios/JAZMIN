@@ -1672,6 +1672,88 @@ def open_file():
     return wrong
 
 
+def enriched_files():
+    """Per-file embedded-file enrichment (spec 6.8, format 1.7, roadmap "Embedded files"): a shared file's per-group
+    actions and a page, authored through jazmin_writer_file and read back through jazmin_describe; the cross-library
+    fixtures read (interop); and the refusal of enrichment on a file that is not shared. Gives the wrong."""
+    wrong = []
+    keys = read_json(SPEC / "fixtures" / "keys.json")
+    columns = [{"name": "id", "type": "int", "nullable": False}, {"name": "country", "type": "string", "nullable": False}]
+    # The enrichment every library writes and the others read: report.html is seen through two groups whose actions
+    # differ, and is a page. The owner reads all three members back.
+    group_actions = {"ZA": {"print": False, "pdf": False}, "template": {"print": True}}
+    page = {"title": "Report", "order": 2}
+
+    # (a) Author a shared file through the library, then read the enrichment back with the owner key.
+    with tempfile.TemporaryDirectory(prefix="jazmin-c-enriched-") as folder:
+        path = Path(folder) / "enriched.jzm"
+        options = {
+            "columns": columns,
+            "access": {"partitionBy": "country", "grants": [{"key": "bob", "rows": ["ZA"], "files": ["template"]}]},
+            "package": {"entry": "index.html", "title": "Enriched"},
+        }
+        secrets = ctypes.c_void_p()
+        call(lib.jazmin_secrets_new, ctypes.byref(secrets))
+        call(lib.jazmin_secrets_set, secrets, text("bob"), text(keys["bob"]))
+        writer = ctypes.c_void_p()
+        try:
+            call(lib.jazmin_create, text(str(path)), text(keys["key"]), None, secrets, as_json(options), ctypes.byref(writer))
+        finally:
+            lib.jazmin_secrets_free(secrets)
+        try:
+            call(lib.jazmin_writer_file, writer, as_json({"path": "index.html"}), b"<h1>Enriched</h1>", 17, None)
+            report = {"path": "report.html", "groups": ["ZA", "template"], "groupActions": group_actions, "page": page}
+            call(lib.jazmin_writer_file, writer, as_json(report), b"<h1>Report</h1>", 15, None)
+            stream = arrow_stream(columns, [{"id": i, "country": ["ZA", "BW", "NA"][i % 3]} for i in range(30)])
+            call(lib.jazmin_writer_rows, writer, None, b"insert", stream, len(stream))
+            given(lib.jazmin_writer_finish, writer)
+        finally:
+            lib.jazmin_writer_free(writer)
+        with Reader(path, {"key": keys["key"]}, from_memory=False) as reader:
+            files = {f["path"]: f for f in reader.describe("files")}
+            report = files.get("report.html", {})
+            if report.get("groups") != ["ZA", "template"]:
+                wrong.append(f"enriched author: groups {report.get('groups')}")
+            if report.get("groupActions") != group_actions:
+                wrong.append(f"enriched author: groupActions {report.get('groupActions')}")
+            if report.get("page") != page:
+                wrong.append(f"enriched author: page {report.get('page')}")
+            # A file with no enrichment reports neither groupActions nor page (describe is unchanged for it).
+            index = files.get("index.html", {})
+            if "groupActions" in index or "page" in index:
+                wrong.append(f"enriched author: index.html carries enrichment {short(index)}")
+            if index.get("groups") != ["*"]:
+                wrong.append(f"enriched author: index.html groups {index.get('groups')}")
+
+    # (b) The cross-library fixtures each carry the same enrichment: read them with the owner key (interop proof).
+    for fixture in ("rust-files-enriched.jzm", "js-files-enriched.jzm"):
+        with Reader(SPEC / "fixtures" / fixture, {"key": keys["key"]}, from_memory=False) as reader:
+            report = next((f for f in reader.describe("files") if f["path"] == "report.html"), {})
+            if report.get("groups") != ["ZA", "template"]:
+                wrong.append(f"enriched [{fixture}]: groups {report.get('groups')}")
+            if report.get("groupActions") != group_actions:
+                wrong.append(f"enriched [{fixture}]: groupActions {report.get('groupActions')}")
+            if report.get("page") != page:
+                wrong.append(f"enriched [{fixture}]: page {report.get('page')}")
+
+    # (c) group_actions and a page need an access-controlled file: a file that is not shared refuses them.
+    with tempfile.TemporaryDirectory(prefix="jazmin-c-enriched-no-") as folder:
+        path = Path(folder) / "plain.jzm"
+        writer = ctypes.c_void_p()
+        call(lib.jazmin_create, text(str(path)), None, None, None, as_json({"columns": columns[:1]}), ctypes.byref(writer))
+        try:
+            for bad in ({"path": "a.html", "groupActions": {"ZA": {"print": False}}}, {"path": "b.html", "page": page}):
+                try:
+                    call(lib.jazmin_writer_file, writer, as_json(bad), b"<p/>", 4, None)
+                    wrong.append(f"enriched non-shared: {sorted(k for k in bad if k != 'path')} was not refused")
+                except Failed as error:
+                    if error.kind != "validation":
+                        wrong.append(f"enriched non-shared: {sorted(k for k in bad if k != 'path')} gave a {error.kind} error")
+        finally:
+            lib.jazmin_writer_free(writer)
+    return wrong
+
+
 def main():
     known = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
     assert known == sorted([*LEVELS, "write", "sequences"]), f"a level this does not know: {known}"
@@ -1759,6 +1841,11 @@ def main():
 
     wrong = open_file()
     print(f"open file: a stored file streamed block by block joins back to jazmin_read_file, {len(wrong)} wrong")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
+
+    wrong = enriched_files()
+    print(f"enriched files: per-group actions and a page authored and read back, and the fixtures read, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     sys.exit(1 if failures else 0)
