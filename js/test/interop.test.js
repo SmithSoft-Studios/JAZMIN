@@ -28,7 +28,7 @@ function optionsFor(file) {
 }
 
 // The shared dataset's files (nested and edit fixtures have tables of their own, checked below).
-const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jzm') && !f.endsWith('-access.jzm') && !f.includes('-nested') && !f.includes('-decimals') && !f.includes('-edit-') && !f.includes('-update-'));
+const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jzm') && !f.endsWith('-access.jzm') && !f.includes('-enriched') && !f.includes('-nested') && !f.includes('-decimals') && !f.includes('-edit-') && !f.includes('-update-'));
 // The files with masked columns give other columns to each key: the conformance suite reads them (shared/masks).
 const accessFiles = fs.readdirSync(dir).filter((f) => f.endsWith('-access.jzm') && !f.includes('-masks-'));
 /** Dataset rows a fixture should contain: appended fixtures have rows with id < 10 deleted; regrouped ones are reordered. */
@@ -1310,6 +1310,36 @@ for (const writer of ['js', 'dotnet', 'rust']) {
       assert.equal(reader.chunkCount, [...perCountry.values()].reduce((n, k) => n + Math.ceil(k / 64), 0));
     } finally {
       reader.close();
+    }
+  });
+}
+
+// A file's per-group actions and a page (spec 6.8): written by the Rust core (rust-files-enriched.jzm) and by JS
+// (js-files-enriched.jzm, from make-fixtures), each read by the other. The owner reads the groups, the per-group
+// actions (which differ, so they are surfaced) and the page; a key that sees the file through several groups reads
+// what any of them allows and the page, but not the owner's view.
+for (const writer of ['rust', 'js']) {
+  test(`interop: ${writer}-files-enriched.jzm surfaces group_actions, groups and page`, () => {
+    const file = path.join(dir, `${writer}-files-enriched.jzm`);
+    const owner = open(file, { key: keys.key });
+    try {
+      const report = owner.files.find((f) => f.path === 'report.html');
+      assert.deepEqual(report.groups, ['ZA', 'template']);
+      assert.deepEqual(report.groupActions, { ZA: { print: false, pdf: false }, template: { print: true } });
+      assert.deepEqual(report.page, { title: 'Report', order: 2 });
+      assert.deepEqual(report.actions, { print: true }); // through both groups: what either allows
+    } finally {
+      owner.close();
+    }
+    const bob = open(file, { key: keys.bob });
+    try {
+      const report = bob.files.find((f) => f.path === 'report.html');
+      assert.deepEqual(report.actions, { print: true });
+      assert.deepEqual(report.page, { title: 'Report', order: 2 });
+      assert.equal(report.groupActions, undefined); // only the owner sees each group's actions
+      assert.equal(report.groups, undefined); // an access key is not told the groups
+    } finally {
+      bob.close();
     }
   });
 }

@@ -152,6 +152,16 @@ pub struct StoreFile {
     /// The page settings for PDFs made of this file. They are stored as its `pdf` action, which is then allowed:
     /// `actions` must not name `pdf` as well.
     pub pdf: Option<PdfSettings>,
+    /// Shared files (access-controlled) only: actions for some of the file's groups, in place of `actions` for
+    /// those groups (spec 6.8). Each entry is a group name (one of `groups`) with that group's actions in the same
+    /// shape as the pair (`actions`, `pdf`). A key that sees the file through several groups may do what any of
+    /// them allows; the owner reads each group's actions back. A group not named here keeps the file's `actions`.
+    /// Empty: none. Giving this (or `page`) for a file that is not shared is refused.
+    pub group_actions: Vec<(String, GroupFileActions)>,
+    /// Shared files (access-controlled) only: the file is a page of the document that only its groups' keys know
+    /// of (spec 6.8), shown as a tab after [`Package::pages`], by [`GroupPage::order`]. The page is the file
+    /// itself. A page every key may know of goes in [`Package::pages`] instead. `None`: the file is not a page.
+    pub page: Option<GroupPage>,
     /// The id of the lock (one of [`WriteOptions::locks`]) that must be opened before the file is read (spec
     /// 6.8.1). `None`: none. The same bytes under another lock, or none, are stored again.
     pub lock: Option<String>,
@@ -535,6 +545,38 @@ pub struct Page {
     pub pdf: Option<PdfSettings>,
     /// What viewers may do with the page: `print`, `pdf` and `image`, each allowed or not.
     pub actions: Vec<(String, bool)>,
+}
+
+/// A file group's actions for a stored file (spec 6.8), for [`StoreFile::group_actions`]: the same shape as
+/// [`StoreFile::actions`] and [`StoreFile::pdf`] together. The flags (`open`, `save`, `print`, `image`, `list`) are
+/// each allowed or not, and `pdf` is given as page settings, which must not also be named in `actions`. Empty
+/// allows everything for the group.
+#[derive(Clone, Debug, Default)]
+pub struct GroupFileActions {
+    /// The flags the group's actions name, each allowed or not: `open`, `save`, `print`, `image`, `list`. One that
+    /// is not named is allowed. `pdf` may be named here (allowed or not) or given as `pdf` below, not both.
+    pub actions: Vec<(String, bool)>,
+    /// The page settings for PDFs made of this file for the group, stored as its `pdf` action (then allowed).
+    pub pdf: Option<PdfSettings>,
+}
+
+/// A page of the document in a file group's directory (spec 6.8), for [`StoreFile::page`]: a tab viewers show after
+/// [`Package::pages`], by [`GroupPage::order`] (those without one last, then by path). It mirrors [`Page`] but has
+/// no `path` of its own — the page is the file [`StoreFile::page`] is set on.
+#[derive(Clone, Debug, Default)]
+pub struct GroupPage {
+    /// The text of its tab. It must not be empty.
+    pub title: String,
+    /// Whether the page needs the network: only in a document with `allowed_origins`.
+    pub online: Option<Online>,
+    /// The table the page is about: one of the file's tables.
+    pub table: Option<String>,
+    /// Page settings for PDFs of this page, in place of the document's.
+    pub pdf: Option<PdfSettings>,
+    /// What viewers may do with the page: `print`, `pdf` and `image`, each allowed or not.
+    pub actions: Vec<(String, bool)>,
+    /// Its place among the tabs, after the document's pages. `None`: last (then ordered by path).
+    pub order: Option<u32>,
 }
 
 /// The settings of the document that a file's embedded files make (spec 6.8), which viewers read.
@@ -1032,6 +1074,12 @@ struct FileEntry {
     groups: Vec<String>,
     /// As they are stored: each `true` or `false`, and `pdf` may be page settings.
     actions: Vec<(String, Json)>,
+    /// A freshly-authored file's per-group actions (spec 6.8): each a group name (one of `groups`) with its actions
+    /// as they are stored, in place of `actions` for that group's directory. Empty: none. Only in shared files.
+    authored_group_actions: Vec<(String, Vec<(String, Json)>)>,
+    /// A freshly-authored file's page (spec 6.8): the file is a page of the document, shown in every group's
+    /// directory. `None`: not a page. Only in shared files; turned into `in_groups` at finish, when it is checked.
+    authored_page: Option<GroupPage>,
     /// What each group's directory says of it, in a shared file written again: `actions` is then not used.
     in_groups: Vec<crate::files::InGroup>,
     /// Its content's place in [`Stored::contents`].
@@ -1085,6 +1133,72 @@ struct AppendedFiles {
     new_keyring: bool,
 }
 
+/// A file's (or a group's) actions as they are stored (spec 6.8): each flag `true` or `false` in the order given,
+/// then `pdf` as page settings when it is given apart. `where_actions` names the field in errors. Refuses an unknown
+/// action, one named twice, and `pdf` given both as a flag and as page settings.
+fn actions_json(actions: &[(String, bool)], pdf: &Option<PdfSettings>, where_actions: &str) -> Result<Vec<(String, Json)>> {
+    for (n, (name, _)) in actions.iter().enumerate() {
+        if !FILE_ACTIONS.contains(&name.as_str()) {
+            return Err(invalid(format!(
+                "{where_actions}: unknown action '{name}' (open, save, print, pdf, image, list)"
+            )));
+        }
+        if actions[..n].iter().any(|(other, _)| other == name) {
+            return Err(invalid(format!("{where_actions}: '{name}' is there twice")));
+        }
+    }
+    let mut out: Vec<(String, Json)> = actions.iter().map(|(name, allowed)| (name.clone(), Json::Bool(*allowed))).collect();
+    if let Some(pdf) = pdf {
+        if out.iter().any(|(name, _)| name == "pdf") {
+            return Err(invalid(format!(
+                "{where_actions}: pdf is given as allowed or not, or as page settings (pdf), not both"
+            )));
+        }
+        out.push(("pdf".to_owned(), pdf_json(pdf, &format!("{where_actions}.pdf"))?));
+    }
+    Ok(out)
+}
+
+/// A freshly-authored page's structural checks (spec 6.8), and the page as it is stored, in the member order the
+/// other libraries write: `title`, `online`, `table`, `pdf`, `actions` (`print`, `pdf`, `image`), `order`. The
+/// checks that need the whole file (the table exists, `online` needs origins, not also a package page) are at finish.
+fn group_page_json(page: &GroupPage, path: &str) -> Result<Json> {
+    let where_page = format!("File '{path}': page");
+    if page.title.is_empty() {
+        return Err(invalid(format!("{where_page}.title is required")));
+    }
+    let mut out = vec![("title".to_owned(), text_json(&page.title))];
+    if let Some(online) = page.online {
+        out.push(("online".to_owned(), online_json(online)));
+    }
+    if let Some(table) = &page.table {
+        if table.is_empty() {
+            return Err(invalid(format!("{where_page}.table must be a table name")));
+        }
+        out.push(("table".to_owned(), text_json(table)));
+    }
+    if let Some(pdf) = &page.pdf {
+        out.push(("pdf".to_owned(), pdf_json(pdf, &format!("{where_page}.pdf"))?));
+    }
+    if !page.actions.is_empty() {
+        let mut actions = Vec::new();
+        for (name, allowed) in &page.actions {
+            if !["print", "pdf", "image"].contains(&name.as_str()) {
+                return Err(invalid(format!("{where_page}.actions: unknown action '{name}' (print, pdf, image)")));
+            }
+            if actions.iter().any(|(other, _)| other == name) {
+                return Err(invalid(format!("{where_page}.actions: '{name}' is there twice")));
+            }
+            actions.push((name.clone(), Json::Bool(*allowed)));
+        }
+        out.push(("actions".to_owned(), Json::Object(actions)));
+    }
+    if let Some(order) = page.order {
+        out.push(("order".to_owned(), Json::Number(order.to_string())));
+    }
+    Ok(Json::Object(out))
+}
+
 /// Checks what was said of a file to store (spec 6.8), and gives it in its standard form.
 fn file_entry(file: &StoreFile) -> Result<FileEntry> {
     let path = &file.path;
@@ -1116,30 +1230,35 @@ fn file_entry(file: &StoreFile) -> Result<FileEntry> {
         groups = vec!["*".to_owned()];
     }
     groups.sort_by(|a, b| crate::files::text_order(a, b));
-    for (n, (name, _)) in file.actions.iter().enumerate() {
-        if !FILE_ACTIONS.contains(&name.as_str()) {
+    let actions = actions_json(&file.actions, &file.pdf, &format!("File '{path}': actions"))?;
+    // Per-group actions (spec 6.8): each group must be one the file is in; its actions are stored in place of the
+    // file's for that group's directory. Whether the file may have them (it must be shared) is checked at add time.
+    let mut authored_group_actions = Vec::with_capacity(file.group_actions.len());
+    for (group, group_actions) in &file.group_actions {
+        if !groups.contains(group) {
             return Err(invalid(format!(
-                "File '{path}': actions: unknown action '{name}' (open, save, print, pdf, image, list)"
+                "File '{path}': group_actions: '{group}' is not one of the file's groups ({})",
+                groups.join(", ")
             )));
         }
-        if file.actions[..n].iter().any(|(other, _)| other == name) {
-            return Err(invalid(format!("File '{path}': actions: '{name}' is there twice")));
+        if authored_group_actions.iter().any(|(other, _)| other == group) {
+            return Err(invalid(format!("File '{path}': group_actions: '{group}' is there twice")));
         }
+        let stored = actions_json(&group_actions.actions, &group_actions.pdf, &format!("File '{path}': group_actions['{group}']"))?;
+        authored_group_actions.push((group.clone(), stored));
     }
-    let mut actions: Vec<(String, Json)> = file.actions.iter().map(|(name, allowed)| (name.clone(), Json::Bool(*allowed))).collect();
-    if let Some(pdf) = &file.pdf {
-        if actions.iter().any(|(name, _)| name == "pdf") {
-            return Err(invalid(format!(
-                "File '{path}': actions: pdf is given as allowed or not, or as page settings (pdf), not both"
-            )));
-        }
-        actions.push(("pdf".to_owned(), pdf_json(pdf, &format!("File '{path}': actions.pdf"))?));
+    // The page's own shape is checked here; the rest (an access-controlled file, its table, online origins, that it
+    // is not also a package page) is checked at finish, where the tables and the document's settings are known.
+    if let Some(page) = &file.page {
+        group_page_json(page, path)?;
     }
     Ok(FileEntry {
         path: path.clone(),
         media_type,
         groups,
         actions,
+        authored_group_actions,
+        authored_page: file.page.clone(),
         in_groups: Vec::new(),
         content: 0,
     })
@@ -3156,6 +3275,8 @@ impl<W: Write> Writer<W> {
                 media_type: file.media_type,
                 groups,
                 actions: file.groups.first().map_or_else(Vec::new, |known| known.actions.clone()),
+                authored_group_actions: Vec::new(),
+                authored_page: None,
                 in_groups: if self.shared.is_some() { file.groups } else { Vec::new() },
                 content,
             });
@@ -3230,6 +3351,8 @@ impl<W: Write> Writer<W> {
                 media_type: file.media_type.clone(),
                 groups,
                 actions: file.groups.first().map_or_else(Vec::new, |known| known.actions.clone()),
+                authored_group_actions: Vec::new(),
+                authored_page: None,
                 in_groups: if self.shared.is_some() { file.groups.clone() } else { Vec::new() },
                 content: places[file.path.as_str()],
             });
@@ -3796,6 +3919,22 @@ impl<W: Write> Writer<W> {
             return Err(invalid("Writing failed earlier: nothing more can be written"));
         }
         let mut entry = file_entry(file)?;
+        // Per-group actions and a page belong to a shared (access-controlled) file: only its keys see files by group
+        // (spec 6.8). A file that is not shared refuses them, as the other libraries do.
+        if self.shared.is_none() {
+            if !entry.authored_group_actions.is_empty() {
+                return Err(invalid(format!(
+                    "File '{}': group_actions need an access-controlled file (only its keys see files by group)",
+                    entry.path
+                )));
+            }
+            if entry.authored_page.is_some() {
+                return Err(invalid(format!(
+                    "File '{}': page needs an access-controlled file (use package.pages)",
+                    entry.path
+                )));
+            }
+        }
         if let Some(lock) = &file.lock {
             let locks = self.shared.as_ref().map_or(&[][..], |shared| &shared.locks);
             if !locks.iter().any(|known| known.id == *lock) {
@@ -3879,6 +4018,72 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
+    /// Turns a freshly-authored file's per-group actions and page (spec 6.8) into the per-group directory entries
+    /// (`in_groups`) that [`Writer::directory_text`] writes, so the bytes are what the round-trip path produces.
+    /// Runs at finish, where the tables and the document's settings are known: a page's table must be one of them,
+    /// `online` needs allowed origins, and the page must not also be a package page. A file with neither is left as
+    /// it is, so its bytes do not change. Only shared files reach here with authored fields (checked at add time).
+    fn enrich_authored_files(&mut self) -> Result<()> {
+        if self
+            .stored
+            .entries
+            .iter()
+            .all(|e| e.authored_group_actions.is_empty() && e.authored_page.is_none())
+        {
+            return Ok(());
+        }
+        let tables: Vec<String> = self.tables.iter().map(|table| table.name.clone()).collect();
+        // An append keeps the document's settings and may not have the tables here: skip the table check then, as the
+        // other libraries do for a partial write.
+        let know_tables = !tables.is_empty();
+        let package = self.options.package.clone();
+        let has_origins = package.as_ref().is_some_and(|package| !package.allowed_origins.is_empty());
+        let package_pages: Vec<&str> = package
+            .as_ref()
+            .map_or_else(Vec::new, |package| package.pages.iter().map(|page| page.path.as_str()).collect());
+        for entry in &mut self.stored.entries {
+            if entry.authored_group_actions.is_empty() && entry.authored_page.is_none() {
+                continue;
+            }
+            let page = match &entry.authored_page {
+                None => None,
+                Some(page) => {
+                    if package_pages.contains(&entry.path.as_str()) {
+                        return Err(invalid(format!("File '{}': its page is also in package.pages", entry.path)));
+                    }
+                    if page.online.is_some() && !has_origins {
+                        return Err(invalid(format!("File '{}': page.online needs allowedOrigins", entry.path)));
+                    }
+                    if let Some(table) = &page.table {
+                        if know_tables && !tables.contains(table) {
+                            return Err(invalid(format!("File '{}': page.table '{table}' is not a table of the file", entry.path)));
+                        }
+                    }
+                    Some(group_page_json(page, &entry.path)?)
+                }
+            };
+            // A directory entry for every group the file is in: the group's own actions, else the file's (so a group
+            // with no override writes the same bytes), and the page, written once in every group's directory.
+            entry.in_groups = entry
+                .groups
+                .iter()
+                .map(|group| {
+                    let actions = entry
+                        .authored_group_actions
+                        .iter()
+                        .find(|(name, _)| name == group)
+                        .map_or_else(|| entry.actions.clone(), |(_, actions)| actions.clone());
+                    crate::files::InGroup {
+                        group: group.clone(),
+                        actions,
+                        page: page.clone(),
+                    }
+                })
+                .collect();
+        }
+        Ok(())
+    }
+
     /// The header's member for the embedded files (spec 6.8): the directory, written here, of every path and
     /// content, the next content id, and the document's settings. `None` for a file with neither.
     fn files_member(&mut self) -> Result<Option<Message>> {
@@ -3886,6 +4091,7 @@ impl<W: Write> Writer<W> {
         if self.stored.entries.is_empty() && package.is_none() && self.settings.is_none() && self.shapes.is_empty() && self.files.is_none() {
             return Ok(None);
         }
+        self.enrich_authored_files()?;
         // In an append the sections of the directories have its number in their ids (spec 4.4).
         let suffix = self.files.as_ref().map_or_else(String::new, |files| format!("/{}", files.segment));
         let mut settings = String::new();
@@ -6100,6 +6306,112 @@ mod tests {
         assert_eq!(directory.get("fileGroups").unwrap().to_string(), r#"["*","a","b"]"#);
         let grant = &directory.get("grants").and_then(Json::as_array).unwrap()[0];
         assert_eq!(grant.get("files").unwrap().to_string(), r#"["a"]"#);
+    }
+
+    /// A shared writer with one file in the group `group`, for the directory-text tests below.
+    fn one_file_writer(file: StoreFile) -> Writer<Vec<u8>> {
+        let owner = crate::generate_key().unwrap();
+        let holder = crate::generate_access_key(&owner).unwrap();
+        let options = WriteOptions {
+            key: Some(owner),
+            access: Some(Access {
+                masks: Vec::new(),
+                grants: vec![Grant {
+                    key: holder,
+                    files: Some(Granted::All),
+                    ..Grant::default()
+                }],
+                ..Access::default()
+            }),
+            ..WriteOptions::default()
+        };
+        let id = Column {
+            name: "id".into(),
+            column_type: Type::Int,
+            nullable: false,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        };
+        let mut writer = Writer::new(Vec::new(), vec![id], &options).unwrap();
+        writer.add_file(&file, b"x").unwrap();
+        writer.enrich_authored_files().unwrap();
+        writer
+    }
+
+    /// The one file entry a group's directory lists, as its JSON text (the directory is deterministic: no file id,
+    /// no time).
+    fn file_entry_text(writer: &Writer<Vec<u8>>, group: &str) -> String {
+        let directory = Json::parse(&writer.directory_text(Some(group), &[])).unwrap();
+        directory.get("files").and_then(Json::as_array).unwrap()[0].to_string()
+    }
+
+    /// Back-compat: a file with no group_actions and no page writes exactly the directory entry it wrote before this
+    /// change — the file's own actions, no page. Byte-for-byte, so a regression here would change what is stored.
+    #[test]
+    fn a_file_without_enrichment_writes_the_same_directory_entry() {
+        let file = StoreFile {
+            path: "a.txt".into(),
+            groups: vec!["a".into()],
+            actions: vec![("save".into(), false)],
+            ..StoreFile::default()
+        };
+        let writer = one_file_writer(file);
+        assert_eq!(
+            file_entry_text(&writer, "a"),
+            r#"{"path":"a.txt","type":"text/plain","content":0,"actions":{"save":false}}"#
+        );
+    }
+
+    /// A freshly-authored file's per-group actions and page (spec 6.8) are written in each group's directory through
+    /// the same encoding the round-trip path uses: the group's own actions (the file's where it has no override),
+    /// and the page, byte-for-byte, in every group's directory.
+    #[test]
+    fn authored_group_actions_and_page_are_written_per_group() {
+        let file = StoreFile {
+            path: "r.txt".into(),
+            groups: vec!["a".into(), "b".into(), "c".into()],
+            actions: vec![("open".into(), false)],
+            group_actions: vec![
+                (
+                    "a".into(),
+                    GroupFileActions {
+                        actions: vec![("print".into(), false), ("pdf".into(), false)],
+                        pdf: None,
+                    },
+                ),
+                (
+                    "b".into(),
+                    GroupFileActions {
+                        actions: vec![("print".into(), true)],
+                        pdf: None,
+                    },
+                ),
+            ],
+            page: Some(GroupPage {
+                title: "R".into(),
+                order: Some(1),
+                ..GroupPage::default()
+            }),
+            ..StoreFile::default()
+        };
+        let writer = one_file_writer(file);
+        // Group a: its own actions, and the page.
+        assert_eq!(
+            file_entry_text(&writer, "a"),
+            r#"{"path":"r.txt","type":"text/plain","content":0,"actions":{"print":false,"pdf":false},"page":{"title":"R","order":1}}"#
+        );
+        // Group b: its own actions, and the same page.
+        assert_eq!(
+            file_entry_text(&writer, "b"),
+            r#"{"path":"r.txt","type":"text/plain","content":0,"actions":{"print":true},"page":{"title":"R","order":1}}"#
+        );
+        // Group c has no override: the file's own actions, and the same page.
+        assert_eq!(
+            file_entry_text(&writer, "c"),
+            r#"{"path":"r.txt","type":"text/plain","content":0,"actions":{"open":false},"page":{"title":"R","order":1}}"#
+        );
     }
 
     #[test]

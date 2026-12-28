@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 
 use jazmin::{
-    Access, AccessState, CheckedBy, Codec, Column, ColumnGroup, EditSettings, Error, FileLock, Grant, Granted, Index, Json, Mask, MaskSettings, MaskShow,
-    Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reader, Reveal, SaveShape, SavedShape, ShapeOptions, StoreFile, Type, Value,
-    WriteOptions, WriteTable, Writer,
+    Access, AccessState, CheckedBy, Codec, Column, ColumnGroup, EditSettings, Error, FileLock, Grant, Granted, GroupFileActions, GroupPage, Index, Json, Mask,
+    MaskSettings, MaskShow, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reader, Reveal, SaveShape, SavedShape, ShapeOptions, StoreFile,
+    Type, Value, WriteOptions, WriteTable, Writer,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -5924,4 +5924,220 @@ fn a_writer_reports_each_chunk_and_index_and_can_be_stopped() {
         .map(|id| writer.write_row(vec![Value::Int(id), Value::String(format!("n{id}"))]))
         .find(Result::is_err);
     assert_eq!(stopped.unwrap().unwrap_err().to_string(), "enough");
+}
+
+// ---- Per-file enrichment on embedded files (spec 6.8): group_actions and page, surfaced in the public API ----
+
+/// Builds a shared file whose `report.html` is seen through two file groups (ZA and the file group `template`)
+/// with per-group actions that differ, and which is a page of the document. Bob is granted ZA and `template`, so
+/// he sees the file through both; Sally is granted neither. The owner key opens every group.
+fn enriched_shared_file() -> Vec<u8> {
+    let mut grants = fixture_grants();
+    grants[0].files = Some(named(&["template"])); // Bob also sees the 'template' file group
+    let options = WriteOptions {
+        chunk_rows: 64,
+        key: Some(test_secret("key")),
+        package: Some(Package {
+            entry: Some("index.html".into()),
+            title: Some("Enriched".into()),
+            ..Package::default()
+        }),
+        access: Some(Access {
+            masks: Vec::new(),
+            partition_by: Some("country".into()),
+            column_groups: Vec::new(),
+            grants,
+        }),
+        ..WriteOptions::default()
+    };
+    let columns = vec![column("id", Type::Int, false), column("country", Type::String, false)];
+    let mut out = Vec::new();
+    let mut writer = Writer::new(&mut out, columns, &options).unwrap();
+    writer.add_file(&stored("index.html"), b"<h1>Enriched</h1>").unwrap();
+    let report = StoreFile {
+        group_actions: vec![
+            (
+                "ZA".into(),
+                GroupFileActions {
+                    actions: vec![("print".into(), false), ("pdf".into(), false)],
+                    pdf: None,
+                },
+            ),
+            (
+                "template".into(),
+                GroupFileActions {
+                    actions: vec![("print".into(), true)],
+                    pdf: None,
+                },
+            ),
+        ],
+        page: Some(GroupPage {
+            title: "Report".into(),
+            order: Some(2),
+            ..GroupPage::default()
+        }),
+        ..in_groups("report.html", &["ZA", "template"])
+    };
+    writer.add_file(&report, b"<h1>Report</h1>").unwrap();
+    for i in 0..30 {
+        writer.write_row(vec![Value::Int(i), text(["ZA", "BW", "NA"][(i % 3) as usize])]).unwrap();
+    }
+    writer.finish().unwrap();
+    out
+}
+
+/// The owner surfaces a shared file's groups, its per-group actions (when they differ), and its page (spec 6.8).
+#[test]
+fn the_owner_surfaces_group_actions_groups_and_page() {
+    let bytes = enriched_shared_file();
+    let owner = opened(&bytes, OpenOptions::key(test_secret("key"))).unwrap();
+    let files = owner.files().unwrap();
+    let report = files.iter().find(|f| f.path == "report.html").expect("the owner sees report.html");
+    assert_eq!(report.groups.as_deref(), Some(&["ZA".to_owned(), "template".to_owned()][..]));
+    let group_actions = report.group_actions.as_ref().expect("the owner sees each group's actions when they differ");
+    assert_eq!(group_actions.get("ZA").unwrap().to_string(), r#"{"print":false,"pdf":false}"#);
+    assert_eq!(group_actions.get("template").unwrap().to_string(), r#"{"print":true}"#);
+    assert_eq!(report.page.as_ref().unwrap().to_string(), r#"{"title":"Report","order":2}"#);
+    // Seen through both groups the owner may do what either allows: print (true in template) and pdf (allowed, left out by one).
+    assert_eq!(report.actions.to_string(), r#"{"print":true}"#);
+}
+
+/// A key that sees the file through several groups gets the union of their actions, the page, but no groups or
+/// group_actions (those are the owner's); a key that sees neither group does not see the file at all (spec 6.8).
+#[test]
+fn a_multi_group_key_gets_the_union_and_a_single_group_key_does_not_see_it() {
+    let bytes = enriched_shared_file();
+    let bob = opened(&bytes, OpenOptions::key(test_secret("bob"))).unwrap();
+    let files = bob.files().unwrap();
+    let report = files
+        .iter()
+        .find(|f| f.path == "report.html")
+        .expect("Bob sees report.html through ZA and template");
+    assert_eq!(report.actions.to_string(), r#"{"print":true}"#);
+    assert!(report.group_actions.is_none(), "only the owner sees group_actions");
+    assert!(report.groups.is_none(), "an access key is not told the groups");
+    assert!(report.page.is_some(), "the page is surfaced to a key that sees the file");
+    // Sally is granted BW and NA, neither ZA nor template: the file is, to her, not there.
+    let sally = opened(&bytes, OpenOptions::key(test_secret("sally"))).unwrap();
+    assert!(sally.files().unwrap().iter().all(|f| f.path != "report.html"));
+}
+
+/// A file that is not shared (a file with a key): every library surfaces its groups (spec 6.8).
+#[test]
+fn a_single_key_file_surfaces_its_groups() {
+    let reader = opened(&std::fs::read(fixture("js-files-key.jzm")).unwrap(), OpenOptions::key(test_secret("key"))).unwrap();
+    let files = reader.files().unwrap();
+    let by = |path: &str| files.iter().find(|f| f.path == path).unwrap();
+    assert_eq!(by("docs/za.bin").groups.as_deref(), Some(&["ZA".to_owned()][..]));
+    assert_eq!(by("docs/shared.bin").groups.as_deref(), Some(&["BW".to_owned(), "NA".to_owned()][..]));
+    assert_eq!(by("index.html").groups.as_deref(), Some(&["*".to_owned()][..]));
+    // A file that is not shared is not told group_actions or a page.
+    assert!(by("index.html").group_actions.is_none());
+    assert!(by("index.html").page.is_none());
+}
+
+/// group_actions and a page need an access-controlled file: a file that is not shared refuses them (spec 6.8).
+#[test]
+fn group_actions_and_page_need_an_access_controlled_file() {
+    let mut out = Vec::new();
+    let mut writer = Writer::new(&mut out, vec![column("id", Type::Int, false)], &WriteOptions::default()).unwrap();
+    let with_groups = StoreFile {
+        group_actions: vec![(
+            "*".into(),
+            GroupFileActions {
+                actions: vec![("print".into(), false)],
+                pdf: None,
+            },
+        )],
+        ..stored("a.txt")
+    };
+    let error = error_of(writer.add_file(&with_groups, b"x"), "group_actions without access");
+    assert!(matches!(&error, Error::Validation(why) if why.contains("access-controlled")), "{error}");
+}
+
+/// Back-compat, whole-file: a shared file written WITHOUT group_actions or a page reads back exactly as before —
+/// no groups surfaced by an access key, no page, no group_actions, and the file's own actions unchanged. (The
+/// exact bytes of a file are never reproducible: a file's id and its creation time are not fixed. The directory,
+/// the only thing this change touches, is pinned byte-for-byte in the core's own unit tests.)
+#[test]
+fn a_shared_file_without_enrichment_reads_back_unchanged() {
+    let mut grants = fixture_grants();
+    grants[0].files = Some(named(&["template"]));
+    let options = WriteOptions {
+        chunk_rows: 64,
+        key: Some(test_secret("key")),
+        access: Some(Access {
+            masks: Vec::new(),
+            partition_by: Some("country".into()),
+            column_groups: Vec::new(),
+            grants,
+        }),
+        ..WriteOptions::default()
+    };
+    let columns = vec![column("id", Type::Int, false), column("country", Type::String, false)];
+    let mut out = Vec::new();
+    let mut writer = Writer::new(&mut out, columns, &options).unwrap();
+    let plain = StoreFile {
+        actions: vec![("save".into(), false)],
+        ..in_groups("logo.svg", &["template"])
+    };
+    writer.add_file(&plain, b"<svg/>").unwrap();
+    for i in 0..3 {
+        writer.write_row(vec![Value::Int(i), text(["ZA", "BW", "NA"][i as usize])]).unwrap();
+    }
+    writer.finish().unwrap();
+    // The owner: groups surfaced (as always for the owner), but no page and no group_actions.
+    let owner = opened(&out, OpenOptions::key(test_secret("key"))).unwrap();
+    let file = owner.files().unwrap().into_iter().find(|f| f.path == "logo.svg").unwrap();
+    assert_eq!(file.groups.as_deref(), Some(&["template".to_owned()][..]));
+    assert_eq!(file.actions.to_string(), r#"{"save":false}"#);
+    assert!(file.group_actions.is_none());
+    assert!(file.page.is_none());
+    // Bob (an access key granted template): the file's own actions, and nothing about groups or pages.
+    let bob = opened(&out, OpenOptions::key(test_secret("bob"))).unwrap();
+    let file = bob.files().unwrap().into_iter().find(|f| f.path == "logo.svg").unwrap();
+    assert_eq!(file.actions.to_string(), r#"{"save":false}"#);
+    assert!(file.groups.is_none() && file.group_actions.is_none() && file.page.is_none());
+}
+
+/// Asserts the owner's view of `report.html` in the enriched fixture (spec 6.8): its groups, the per-group actions
+/// (which differ, so they are surfaced), and its page. Shared by the core's own read and the interop fixture.
+fn assert_enriched_owner(reader: &Reader) {
+    let files = reader.files().unwrap();
+    let report = files.iter().find(|f| f.path == "report.html").expect("the owner sees report.html");
+    assert_eq!(report.groups.as_deref(), Some(&["ZA".to_owned(), "template".to_owned()][..]));
+    let group_actions = report.group_actions.as_ref().expect("the owner sees each group's actions when they differ");
+    assert_eq!(group_actions.get("ZA").unwrap().to_string(), r#"{"print":false,"pdf":false}"#);
+    assert_eq!(group_actions.get("template").unwrap().to_string(), r#"{"print":true}"#);
+    assert_eq!(report.page.as_ref().unwrap().to_string(), r#"{"title":"Report","order":2}"#);
+    assert_eq!(report.actions.to_string(), r#"{"print":true}"#);
+}
+
+/// `spec/fixtures/rust-files-enriched.jzm`: a shared file the CORE writes with a file's per-group actions and a
+/// page (spec 6.8), which `js/` and `dotnet/` read in their own tests. Written again with `JAZMIN_WRITE_FIXTURES=1`
+/// (its bytes change each time: a file's id and its content keys are random). The values are deterministic.
+#[test]
+fn the_enriched_fixture_the_other_libraries_read() {
+    if std::env::var_os("JAZMIN_WRITE_FIXTURES").is_some() {
+        std::fs::write(fixture("rust-files-enriched.jzm"), enriched_shared_file()).unwrap();
+    }
+    let bytes = std::fs::read(fixture("rust-files-enriched.jzm")).unwrap();
+    assert_enriched_owner(&opened(&bytes, OpenOptions::key(test_secret("key"))).unwrap());
+    // Bob sees report.html through ZA and template: what any group allows, and the page, but not the owner's view.
+    let bob = opened(&bytes, OpenOptions::key(test_secret("bob"))).unwrap();
+    let report = bob.files().unwrap().into_iter().find(|f| f.path == "report.html").unwrap();
+    assert_eq!(report.actions.to_string(), r#"{"print":true}"#);
+    assert!(report.group_actions.is_none() && report.groups.is_none() && report.page.is_some());
+}
+
+/// Interop the other way (spec 6.8): a fixture the JavaScript library wrote with a file's per-group actions and a
+/// page, read by the CORE, surfaces the same groups, group_actions and page the reference reports.
+#[test]
+fn the_core_reads_the_reference_written_enriched_fixture() {
+    let bytes = std::fs::read(fixture("js-files-enriched.jzm")).unwrap();
+    assert_enriched_owner(&opened(&bytes, OpenOptions::key(test_secret("key"))).unwrap());
+    let bob = opened(&bytes, OpenOptions::key(test_secret("bob"))).unwrap();
+    let report = bob.files().unwrap().into_iter().find(|f| f.path == "report.html").unwrap();
+    assert_eq!(report.actions.to_string(), r#"{"print":true}"#);
+    assert!(report.page.is_some());
 }

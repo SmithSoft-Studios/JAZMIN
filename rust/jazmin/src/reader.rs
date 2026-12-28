@@ -313,17 +313,45 @@ impl Inner {
         }
         let mut index = FileIndex::default();
         if let Some(files) = &self.header.files {
+            // A shared file is access-controlled: its files have a page only there, and its owner names the groups.
+            let access = self.shared.is_some();
+            let owner_names = self.file_group_names()?;
             for (group, r) in &files.directories {
                 // A file group this key was not given stays closed: its files are, to this key, not there.
                 if self.access_keys().is_some_and(|keys| !keys.has_file_group(group)) {
                     continue;
                 }
                 let id = self.directory_id(group);
-                index.add(files::decode_directory(&self.section(*r, &id, Scope::Files(group))?)?);
+                let name = owner_names.as_ref().and_then(|names| names.get(group.as_str()).map(String::as_str));
+                index.add(files::decode_directory(&self.section(*r, &id, Scope::Files(group))?)?, name, access);
             }
             index.check()?;
         }
         Ok(self.files.get_or_init(|| index))
+    }
+
+    /// For the owner of a shared file: a map from each file group's directory id to its real name (spec 6.8), from
+    /// the owner directory's `fileGroups`. The owner alone knows the names behind the opaque ids, so it alone
+    /// surfaces a file's groups and each group's actions. `None` for any other key and for a file that is not shared.
+    fn file_group_names(&self) -> Result<Option<std::collections::HashMap<String, String>>> {
+        let owner = self.access_keys().is_some_and(AccessKeys::is_owner);
+        let Some(r) = self.header.access.as_ref().and_then(|access| access.owner_directory).filter(|_| owner) else {
+            return Ok(None);
+        };
+        let text = self.section(r, "owner", Scope::Owner)?;
+        let directory = std::str::from_utf8(&text)
+            .ok()
+            .and_then(Json::parse_unique)
+            .ok_or_else(|| bad("The owner directory is not valid JSON, or repeats a name in one object"))?;
+        let keys = self.access_keys().expect("the owner has access keys");
+        let mut names = std::collections::HashMap::new();
+        for name in directory.get("fileGroups").and_then(Json::as_array).unwrap_or_default() {
+            let name = name.as_str().ok_or_else(|| bad("The owner directory's file groups are malformed"))?;
+            if let Some(id) = keys.partition_id(name) {
+                names.insert(keys::base64_text(&id), name.to_owned());
+            }
+        }
+        Ok(Some(names))
     }
 
     /// The owner directory's partitions and grants (spec 7.6.5), for the owner key: each grant with its key's id in

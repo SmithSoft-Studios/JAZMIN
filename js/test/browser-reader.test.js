@@ -41,7 +41,9 @@ function nodeOptions(name, keyName) {
   return {};
 }
 
-const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jzm') && !f.includes('brotli'));
+// -enriched fixtures are access-controlled but do not use the -access suffix (they carry a file's per-group actions
+// and page, spec 6.8); they have dedicated coverage in interop.test.js, so the generic no-key loop skips them.
+const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jzm') && !f.includes('brotli') && !f.includes('-enriched'));
 for (const name of files) {
   // A master key is refused for shared files in browsers (see below): those are read with access keys.
   const keyNames = !name.endsWith('-access.jzm') ? [null] : name.includes('many-partitions') ? ['bob', 'sally'] : ['bob', 'sally', 'carol', 'erin'];

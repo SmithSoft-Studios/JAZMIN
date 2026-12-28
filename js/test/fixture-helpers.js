@@ -189,6 +189,24 @@ export function fixtureFiles() {
 export const FIXTURE_PACKAGE = { entry: 'index.html', title: 'Interop' };
 
 /**
+ * Embedded files of the *-files-enriched.jzm fixtures (spec 6.8): report.html is seen through two file groups (ZA
+ * and the file group 'template', both granted to Bob in filesAccessFixture) with per-group actions that differ, and
+ * is a page of the document. The owner reads back the groups, the per-group actions and the page; each library writes
+ * one and the others read it. Mirrored in the .NET and Rust interop tests.
+ */
+export function enrichedFiles() {
+  return [
+    { path: 'index.html', content: '<h1>JAZMIN enriched</h1>' },
+    {
+      path: 'report.html', content: '<h1>Report</h1>', groups: ['ZA', 'template'],
+      groupActions: { ZA: { print: false, pdf: false }, template: { print: true } },
+      page: { title: 'Report', order: 2 },
+    },
+  ];
+}
+export const ENRICHED_PACKAGE = { entry: 'index.html', title: 'Enriched' };
+
+/**
  * The *-document-key.jzm fixtures: a document whose files say what viewers may do with them (actions), and page
  * settings for its PDFs (spec 6.8, format 1.4). Mirrored in the .NET InteropTests.
  */

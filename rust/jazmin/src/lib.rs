@@ -106,7 +106,7 @@ pub use update::{
 };
 pub use value::{datetime_from_text, datetime_text, Column, Type, Value};
 pub use writer::{
-    Access, Codec, ColumnGroup, EditLimit, EditSettings, FileLock, Grant, Granted, MaskSettings, Online, Package, Page, PdfMargin, PdfSettings, Progress,
-    Reveal, SaveShape, Stage, StoreFile, WriteOptions, WriteTable, Writer,
+    Access, Codec, ColumnGroup, EditLimit, EditSettings, FileLock, Grant, Granted, GroupFileActions, GroupPage, MaskSettings, Online, Package, Page, PdfMargin,
+    PdfSettings, Progress, Reveal, SaveShape, Stage, StoreFile, WriteOptions, WriteTable, Writer,
 };
 pub use xml_in::{xml_columns, XmlRows};

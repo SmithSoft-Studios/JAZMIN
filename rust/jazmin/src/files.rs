@@ -22,8 +22,17 @@ pub struct EmbeddedFile {
     /// What viewers may do with the file (spec 6.8), a JSON object: `open`, `save`, `print`, `image` and `list`,
     /// each `true` or `false`, and `pdf`, `true`, `false` or the page settings for its PDFs. An action that is
     /// not there is allowed, so an empty object allows everything. These steer viewers: they do not stop a key
-    /// that sees the file from reading it.
+    /// that sees the file from reading it. A file seen through several groups may do what any of them allows.
     pub actions: Json,
+    /// The groups that may see the file (spec 6.8): `Some` for the owner of a shared file and for files that are
+    /// not shared, with `*` for everyone; `None` for a file seen through an access key, which is not told them.
+    pub groups: Option<Vec<String>>,
+    /// The owner of a shared file only: each group's actions as a JSON object (group name to its actions object),
+    /// when the groups' actions differ (spec 6.8). `None` when they are the same, or for any key but the owner.
+    pub group_actions: Option<Json>,
+    /// A page of the document that only the file's groups' keys know of (spec 6.8), as the group's directory has
+    /// it, a JSON object. `None` for a file that is not a page, and for a file that is not shared.
+    pub page: Option<Json>,
     /// The id of the lock the file is behind (spec 6.8.1), in an access-controlled file: its bytes are read once
     /// `Reader::unlock` has opened that lock. `None` for a file with no lock.
     pub lock: Option<String>,
@@ -172,6 +181,15 @@ pub(crate) struct Entry {
     pub content: u64,
     /// What viewers may do with the file: see [`read_actions`]. Empty: everything.
     pub actions: Vec<(String, Json)>,
+    /// The groups the entry names, in a file that is not shared (spec 6.8); `None` when it names none (a shared
+    /// file's per-group directory, whose group is known only to the owner, from the owner directory).
+    pub groups: Option<Vec<String>>,
+    /// The page of the document this directory says the file is (spec 6.8), as the directory has it; `None` for a
+    /// file that is not a page.
+    pub page: Option<Json>,
+    /// The owner's view of each group's actions (spec 6.8): for every file group this key is the owner of and
+    /// opened, the group's name with its actions as stored. Built in [`FileIndex::add`], empty for any other key.
+    pub group_actions: Vec<(String, Vec<(String, Json)>)>,
 }
 
 /// One file directory, checked.
@@ -247,10 +265,19 @@ pub(crate) fn decode_directory(raw: &[u8]) -> Result<Directory> {
         {
             return Err(malformed());
         }
+        // The groups the entry names (a file that is not shared); a shared file's per-group directory names none.
+        let groups = f
+            .get("groups")
+            .and_then(Json::as_array)
+            .map(|names| names.iter().filter_map(Json::as_str).map(str::to_owned).collect());
         let entry = Entry {
             media_type: media_type.to_owned(),
             content,
             actions: read_actions(f.get("actions")),
+            groups,
+            // The page is surfaced as the directory stores it (a JSON object); any other JSON value is ignored.
+            page: f.get("page").filter(|page| page.as_object().is_some()).cloned(),
+            group_actions: Vec::new(),
         };
         files.push((path.to_owned(), entry));
     }
@@ -398,7 +425,11 @@ pub(crate) struct FileIndex {
 }
 
 impl FileIndex {
-    pub(crate) fn add(&mut self, directory: Directory) {
+    /// Adds a directory the key opened. `group` is the file group's real name when the key is the owner (from the
+    /// owner directory), so the owner surfaces each file's groups and each group's actions; `None` for any other
+    /// key, and for a file that is not shared (whose entries name their own groups). `access`: the file is
+    /// access-controlled, so a file's page (spec 6.8), which only such a file has, is surfaced.
+    pub(crate) fn add(&mut self, directory: Directory, group: Option<&str>, access: bool) {
         for content in directory.contents {
             self.contents.insert(content.id, content);
         }
@@ -417,15 +448,41 @@ impl FileIndex {
                 }
             }
         }
-        for (path, entry) in directory.files {
+        for (path, mut entry) in directory.files {
+            // A page belongs to an access-controlled file: anything a damaged plain file carries is left out.
+            if !access {
+                entry.page = None;
+            }
+            // The groups the file is in: those its entry names (a file that is not shared), else, for the owner,
+            // the directory's own group. An access key is told neither.
+            let groups = entry.groups.take().or_else(|| group.map(|name| vec![name.to_owned()]));
+            // The owner keeps each group's actions, keyed by the directory's group name (spec 6.8).
+            let own = group.map(|name| (name.to_owned(), entry.actions.clone()));
             match self.entries.entry(path) {
                 std::collections::btree_map::Entry::Vacant(place) => {
+                    entry.groups = groups;
+                    entry.group_actions = own.into_iter().collect();
                     place.insert(entry);
                 }
-                // Seen through several file groups: each directory has the file's actions for its group.
+                // Seen through several file groups: an action is allowed when any of them allows it; the groups and
+                // each group's actions build up, and the page (the same in each directory) is taken once.
                 std::collections::btree_map::Entry::Occupied(mut known) => {
-                    let merged = merge_actions(&known.get().actions, &entry.actions);
-                    known.get_mut().actions = merged;
+                    let known = known.get_mut();
+                    known.actions = merge_actions(&known.actions, &entry.actions);
+                    if let (Some(into), Some(more)) = (known.groups.as_mut(), &groups) {
+                        for name in more {
+                            if !into.contains(name) {
+                                into.push(name.clone());
+                            }
+                        }
+                        into.sort_by(|a, b| text_order(a, b));
+                    }
+                    if let Some(own) = own {
+                        known.group_actions.push(own);
+                    }
+                    if known.page.is_none() {
+                        known.page = entry.page;
+                    }
                 }
             }
         }
@@ -442,12 +499,37 @@ impl FileIndex {
     pub(crate) fn list(&self) -> Vec<EmbeddedFile> {
         let file = |(path, entry): (&String, &Entry)| {
             let content = &self.contents[&entry.content];
+            // The groups a file lists everyone among are given as everyone (spec 6.8).
+            let groups = entry.groups.clone().map(|groups| match groups.iter().any(|name| name == "*") {
+                true => vec!["*".to_owned()],
+                false => groups,
+            });
+            // The owner sees each group's actions only when they differ (what any of them allows is in `actions`).
+            let differ = entry
+                .group_actions
+                .iter()
+                .map(|(_, actions)| Json::Object(actions.clone()).to_string())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                > 1;
+            let group_actions = differ.then(|| {
+                Json::Object(
+                    entry
+                        .group_actions
+                        .iter()
+                        .map(|(name, actions)| (name.clone(), Json::Object(actions.clone())))
+                        .collect(),
+                )
+            });
             EmbeddedFile {
                 path: path.clone(),
                 media_type: entry.media_type.clone(),
                 size: content.size,
                 sha256: content.sha256.clone(),
                 actions: Json::Object(entry.actions.clone()),
+                groups,
+                group_actions,
+                page: entry.page.clone(),
                 lock: content.lock.clone(),
             }
         };
@@ -502,7 +584,7 @@ mod tests {
         assert_eq!(content.blocks[0].digest, None);
         assert_eq!(content.blocks[1].digest, Some([0; 32]));
         let mut index = FileIndex::default();
-        index.add(directory);
+        index.add(directory, None, false);
         index.check().unwrap();
         assert_eq!(index.list()[0].size, 5);
 
@@ -522,7 +604,11 @@ mod tests {
         }
         // A path whose content no directory holds.
         let mut index = FileIndex::default();
-        index.add(decode_directory(ONE.replace(r#""content":0"#, r#""content":1"#).as_bytes()).unwrap());
+        index.add(
+            decode_directory(ONE.replace(r#""content":0"#, r#""content":1"#).as_bytes()).unwrap(),
+            None,
+            false,
+        );
         assert!(index.check().is_err());
     }
 
@@ -597,13 +683,13 @@ mod tests {
             decode_directory(text.as_bytes()).unwrap()
         };
         let mut index = FileIndex::default();
-        index.add(directory(r#"{"open":false,"save":false,"print":false}"#));
-        index.add(directory(r#"{"open":false,"save":true}"#));
+        index.add(directory(r#"{"open":false,"save":false,"print":false}"#), None, false);
+        index.add(directory(r#"{"open":false,"save":true}"#), None, false);
         let files = index.list();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].actions, Json::parse(r#"{"open":false,"save":true}"#).unwrap());
         // A third group that says nothing of the file's actions allows everything.
-        index.add(directory("{}"));
+        index.add(directory("{}"), None, false);
         assert_eq!(index.list()[0].actions, Json::Object(Vec::new()));
     }
 

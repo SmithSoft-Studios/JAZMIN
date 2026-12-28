@@ -773,6 +773,36 @@ public class InteropTests
         Assert.All(reader.Files, f => Assert.Null(f.Actions));
     }
 
+    /// <summary>
+    /// A file's per-group actions and a page (spec 6.8), written by the Rust core (rust-files-enriched.jzm) and by
+    /// JavaScript (js-files-enriched.jzm): the owner reads the groups, the per-group actions (which differ, so they
+    /// are surfaced) and the page; a key that sees the file through several groups reads what any of them allows and
+    /// the page, but not the owner's view.
+    /// </summary>
+    [Theory]
+    [InlineData("rust-files-enriched.jzm")]
+    [InlineData("js-files-enriched.jzm")]
+    public void ReadsEnrichedEmbeddedFiles(string file)
+    {
+        var path = Path.Combine(Dir, file);
+        using (var owner = JazminReader.Open(path, new JazminReadOptions { Key = JazminKey.Parse((string)Keys["key"]!) }))
+        {
+            var report = owner.Files.Single(f => f.Path == "report.html");
+            Assert.Equal(new[] { "ZA", "template" }, report.Groups);
+            Assert.NotNull(report.GroupActions);
+            Assert.Equal(new JazminFileActions { Print = false, Pdf = false }, report.GroupActions!["ZA"]);
+            Assert.Equal(new JazminFileActions { Print = true }, report.GroupActions!["template"]);
+            Assert.Equal(new JazminPage { Title = "Report", Order = 2 }, report.Page);
+            Assert.Equal(new JazminFileActions { Print = true }, report.Actions); // through both groups: what either allows
+        }
+        using var bob = JazminReader.Open(path, new JazminReadOptions { AccessKey = JazminAccessKey.Parse((string)Keys["bob"]!), CheckClockRollback = false });
+        var bobReport = bob.Files.Single(f => f.Path == "report.html");
+        Assert.Equal(new JazminFileActions { Print = true }, bobReport.Actions);
+        Assert.Equal(new JazminPage { Title = "Report", Order = 2 }, bobReport.Page);
+        Assert.Null(bobReport.GroupActions); // only the owner sees each group's actions
+        Assert.Null(bobReport.Groups); // an access key is not told the groups
+    }
+
     /// <summary>Embedded files written by the browser writer (js/browser): the same files, and no package settings.</summary>
     [Fact]
     public void ReadsEmbeddedFilesWrittenInTheBrowser()
