@@ -3217,8 +3217,11 @@ jazmin.update("orders.jzm", key=key, sorted_by=["customer", "date"],
               progress=lambda at: print(at["stage"], at["done"], "of", at["total"]))
 ```
 
-In the Rust core it is `Updating::on_progress`. There and in Python `total` is unknown (`None`) when the update adds
-tables.
+In the Rust core it is `Updating::on_progress` (and `Writer::on_progress` for a direct write). There and in Python
+`total` is unknown (`None`) when the update adds tables. The core and Python also report progress from `append`
+(`Appending::on_progress`, and `progress=` on `jazmin.append`): `write` per chunk and `indexes` per index, with
+`total` always `None` since an append does not know how many rows are to come, and no `sort` stage as an append does
+not sort. There too a callback that raises stops the work and leaves the file as it was.
 
 In JavaScript a rewrite holds its thread until it finishes, so stop it from `onProgress`, or from another thread that
 sets a flag `onProgress` reads (as JAZMIN Scout does). In .NET, cancel the token from any thread. A .NET writer

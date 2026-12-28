@@ -28,7 +28,8 @@ Rust core, Python, C and Java; then C++/Swift/Go; then the root key.
    **done across all six surfaces** (Rust core, JS, .NET, Python, C, Java; design
    `docs/design/reader-cache-in-the-core.md`). (H-116, re-deriving a password key on `refresh` rather than reusing it,
    stays a deferred follow-up under "Keeping the libraries in step".)
-4. 🔜 **Progress/cancel** on long writes: append progress in Python; progress and cancel in C and Java.
+4. 🔜 **Progress/cancel** on long writes: ✅ core and Python (`write`/`update`/`compact`/`append` report
+   `{stage, done, total}` and stop when the callback raises, leaving the file as it was); still to do in C and Java.
 5. 🔶 **Compaction**: **C `jazmin_compact` done** (#619, the file-wide write options); **regroup-on-compact and the
    expired-grant count in core/Python done** (H-71: `Update::regroup` / `regroup=True`, and
    `Compacted::expired_grants_removed` / `compact`'s `expired_grants_removed`). Still open: a dedicated `compact` in

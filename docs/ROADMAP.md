@@ -42,7 +42,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | **shapeSchema (JSON Schema of a shape)** | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Update (full editing surface) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Append (insert/upsert/delete/grow/files/grant) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Progress / cancel on long writes** | ✅ | ✅ | 🔶 | 🔶 | ❌ | ❌ |
+| **Progress / cancel on long writes** | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ |
 | **Transactions / group-commit** | ✅ | ✅ | ❌ | ❌ | 🔶 | 🔶 |
 | Change files (+limits, read-back, dry run) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Shared write (grants/expiry/online/masks/files/shapes) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -77,8 +77,11 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 3. **✅ Done — Reader lifecycle (J-11 parity):** `refresh()` / `changed()` and a reader cache in the core → Python, C,
    Java (and a `JazminReaderCache` on all six). No format change. (Follow-up H-116 — re-deriving a password key on
    `refresh` rather than reusing it — stays deferred.)
-4. **Progress and cancel on long writes** (update, append, rotate): add append progress in Python; add progress and
-   cancel to C and Java. No format change.
+4. **✅ Done in core + Python — Progress and cancel on long writes** (`write`, `update`, `compact`, `append`): the
+   Rust core (`Updating::on_progress`, `Writer::on_progress`, `Appending::on_progress`) and Python (`progress=` on
+   `write`, `update`, `compact`, `append`) report `{stage, done, total}` and stop when the callback raises, leaving
+   the file as it was with no temporary file left behind. Still to do: add progress and cancel to **C** and **Java**.
+   No format change.
 5. **Compaction ergonomics:** a dedicated `compact` in C and Java (still open); regroup-on-compact and the expired-grant
    count in the core and Python — done (H-71): `Update::regroup`/`regroup=True` and
    `Compacted::expired_grants_removed`/`compact`'s `expired_grants_removed`. No format change.
