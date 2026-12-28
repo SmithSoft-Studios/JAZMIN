@@ -46,6 +46,9 @@ with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
 
     print("6. Check the whole file before you trust it")
     print("  ", reader.verify())
+    # quick=True checks a plain file's sections by their CRC-32 and envelope without decompressing them: faster, and
+    # it gives the same result on a good file. A file with a key or password is checked in full either way.
+    print("   quick:", reader.verify(quick=True))
 
 print("7. A file with a key, and a file with a password")
 with jazmin.open(FIXTURES / "js-key.jzm", key=SECRETS["key"]) as reader:

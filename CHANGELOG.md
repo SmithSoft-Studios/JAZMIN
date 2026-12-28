@@ -7,6 +7,15 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **A quick whole-file check in the Rust core and Python (roadmap Tier-2 item 8).** The core adds `Reader::verify_quick`
+  and Python a `quick` option on `reader.verify` (`verify(quick=True)`), matching JavaScript's `verify({ quick })` and
+  .NET's `Verify(quick: true)`. On a plain file it checks each section's CRC-32 and envelope without decompressing it,
+  several times faster; a changed decompressed length in a compressed section's envelope is not covered by its CRC-32,
+  so it is left to the query that reads the section (the one thing the full check catches that the quick one does not).
+  A file with a key or a password, and a shared file, are checked the same either way (their authentication tag or
+  signature covers the envelope, so there is nothing to skip). The result is identical in shape to the full check
+  (`checked_by`, `sections`, `bytes`, `unused_bytes`, `publisher_bytes`). The existing `verify()` / `verify` is
+  unchanged. C and Java follow in a later change. No file-format change (read-only diagnostic).
 - **Progress and cancel on long writes in C and Java (roadmap Tier-1 item 4).** The C library and the Java binding were
   the last two surfaces without the progress/cancel the Rust core, JavaScript, .NET and Python already had. C adds one
   function and one callback type: `jazmin_writer_on_progress(writer, callback, ctx, error)` sets a

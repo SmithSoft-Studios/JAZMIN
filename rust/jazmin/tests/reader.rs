@@ -56,6 +56,41 @@ fn the_whole_file_check_counts_every_byte() {
 }
 
 #[test]
+fn the_quick_whole_file_check_matches_the_full_one() {
+    // A plain file: the quick check gives the same result as the full one, section for section and byte for byte.
+    for name in ["js-plain.jzm", "dotnet-plain.jzm", "browser-plain.jzm", "rust-plain.jzm", "js-appended.jzm"] {
+        let reader = Reader::open(bytes(name)).unwrap();
+        let full = reader.verify().unwrap();
+        let quick = reader.verify_quick().unwrap();
+        assert_eq!(quick, full, "{name}");
+        assert_eq!(quick.checked_by, CheckedBy::Checksum, "{name}");
+    }
+    // A file with a key is checked the same either way: the tag covers the envelope, so the quick check decrypts too.
+    for name in ["js-key.jzm", "dotnet-key.jzm"] {
+        let reader = Reader::open_with(bytes(name), &with_key(test_secret("key"))).unwrap();
+        assert_eq!(reader.verify_quick().unwrap(), reader.verify().unwrap(), "{name}");
+    }
+    // Damage where the rows are: the quick check catches a changed payload (its CRC-32) as the full check does, and
+    // it checks a subset of what the full check does, so it never fails on a file the full check passes.
+    let whole = bytes("js-plain.jzm");
+    let mut caught = 0;
+    for at in (64..whole.len() - 44).step_by(499) {
+        let mut damaged = whole.clone();
+        damaged[at] ^= 0x55;
+        let Ok(reader) = Reader::open(damaged) else { continue };
+        let full = reader.verify();
+        let quick = reader.verify_quick();
+        if quick.is_err() {
+            assert!(full.is_err(), "{at}: the quick check failed where the full check passed");
+        }
+        if matches!(full, Err(Error::Format(_))) && matches!(quick, Err(Error::Format(_))) {
+            caught += 1;
+        }
+    }
+    assert!(caught > 3, "{caught} damaged files caught by both checks");
+}
+
+#[test]
 fn requests_that_are_wrong_are_validation_errors() {
     let reader = Reader::open_path(fixture("js-plain.jzm")).unwrap();
     let table = reader.table(None).unwrap();

@@ -53,7 +53,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | Masks (read / merged view / reveal) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Embedded files (add/read/range/pkg/locks/tokens) | ✅ | ✅ | ✅ | 🔶 | 🔶 | 🔶 |
 | Whole-file verify (full) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| &nbsp;&nbsp;↳ quick verify variant | ✅ | ✅ | 🔶 | 🔶 | 🔶 | 🔶 |
+| &nbsp;&nbsp;↳ quick verify variant | ✅ | ✅ | ✅ | ✅ | 🔶 | 🔶 |
 | Publisher verify | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Saved shapes (write / list / use by name) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Arrow interop | — | 🔶 | ✅ | ✅ | ✅ | 🔶 |
@@ -94,7 +94,8 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 6. **`shapeSchema`** in the core and Python — done (`Table::shape_schema`/`Reader::saved_shape_schema`,
    `Reader.shape_schema`). C and Java remain.
 7. **Streaming a single embedded file** (file-like / chunked): Python, C, Java.
-8. **A quick verify** mode on an open reader: Python, C, Java.
+8. **A quick verify** mode on an open reader — done in the core (`Reader::verify_quick`) and Python (`verify(quick=True)`):
+   each section's CRC-32 and envelope without decompressing it, a plain file only. C and Java remain.
 9. **Java ergonomics:** `open(InputStream)`, a random-access Arrow cursor, and `char[]` (wipeable) passwords and keys.
 
 ### Tier 3 — host-specific helpers (the Scout "reports" item)

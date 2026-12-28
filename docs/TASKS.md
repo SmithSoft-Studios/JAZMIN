@@ -41,7 +41,8 @@ Rust core, Python, C and Java; then C++/Swift/Go; then the root key.
    Java, and `regroup` in C and Java (the core now has it).
 
 **Phase 2 — smaller parity + reports:** `shapeSchema` **(core and Python done**: `Table::shape_schema` /
-`Reader.shape_schema`; C and Java remain), streamed single-file embeds, a quick-verify mode, Java ergonomics
+`Reader.shape_schema`; C and Java remain), streamed single-file embeds, a quick-verify mode **(core and Python done**:
+`Reader::verify_quick` / `verify(quick=True)`; C and Java remain), Java ergonomics
 (`open(InputStream)`, Arrow cursor, `char[]` secrets); and **#569** page/report/PDF helpers for Python/.NET.
 
 **Phase 3 — more languages on a complete C interface:** **#570** Go → **#572** C++ → **#571** Swift (design-first).

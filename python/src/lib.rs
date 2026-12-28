@@ -1166,9 +1166,14 @@ impl Reader {
     /// Gives a dict: `checked_by` (`checksum`; `encryption` for a file with a key; `signature` for a shared file,
     /// which only its owner key can check), `sections`, `bytes`,
     /// `unused_bytes` and `publisher_bytes`.
-    fn verify<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    ///
+    /// `quick` (a plain file only; a file with a key or password, and a shared file, are checked the same either
+    /// way): each section's CRC-32 and envelope, without decompressing it, several times faster. A changed
+    /// decompressed length in a compressed section's envelope is then left to the query that reads the section.
+    #[pyo3(signature = (*, quick=false))]
+    fn verify<'py>(&self, py: Python<'py>, quick: bool) -> PyResult<Bound<'py, PyDict>> {
         let file = self.shared.file()?;
-        let verified = py.detach(|| file.reader.verify()).map_err(raise)?;
+        let verified = py.detach(|| if quick { file.reader.verify_quick() } else { file.reader.verify() }).map_err(raise)?;
         let out = PyDict::new(py);
         out.set_item("checked_by", verified.checked_by.name())?;
         out.set_item("sections", verified.sections)?;
