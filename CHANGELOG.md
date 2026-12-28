@@ -37,6 +37,17 @@ numbers: their releases are under "Python package" and "Java library" headings.
   This is parity with the format-1.7 fields the JavaScript and .NET libraries already write: no new exported C function,
   no ABI change and no format change — the C library reads and writes exactly the per-group directory bytes the core
   already round-trips, so the cross-library fixtures interoperate.
+- **Java: a stored file's per-group actions and page (spec 6.8, format 1.7).** The Java binding reaches parity with
+  JavaScript and .NET on the per-file enrichment. `FileSpec` gains `groupActions` (a map of a file group's name to its
+  own actions, the same shape as the file's `actions` with `pdf` inside, in place of the file's actions for that group)
+  and `page(GroupPage)` (the file is a page of the document only its
+  groups' keys know of). A new `GroupPage` class carries a page's `title`, `online`, `table`, `pdf`, `actions` and
+  `order`. On the read side, `StoredFile` gains `groups()` (the groups that may see the file, for the owner and for
+  files that are not shared; null for an access key, which is not told them), `groupActions()` (the owner's per-group
+  actions, surfaced only when they differ) and `page()`. Parity, not a format change: the Java options serialize to
+  the same JSON the other libraries write, and the fields are read from `jazmin_describe`; no new format member, no
+  crypto change. Both setters need a shared (access-controlled) file and are refused otherwise. Additive API: existing
+  `FileSpec` and `StoredFile` uses are unchanged, and `files()` on a file without enrichment behaves as before.
 - **Java ergonomics: `open(InputStream)` and wipeable `char[]` secrets (roadmap Tier-2 item 9).** The Java binding
   adds `Jazmin.open(InputStream)` and `Jazmin.open(InputStream, OpenOptions)`, which read the stream fully into memory
   and open it as `open(byte[], options)` does (the stream is read to its end but not closed); prefer `open(Path, ...)`

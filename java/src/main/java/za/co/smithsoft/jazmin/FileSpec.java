@@ -19,6 +19,8 @@ public final class FileSpec {
     private boolean allGroups;
     private Map<String, Boolean> actions;
     private Map<String, Object> pdf;
+    private Map<String, ? extends Map<String, ?>> groupActions;
+    private GroupPage page;
     private String lock;
 
     private FileSpec(String path) {
@@ -61,6 +63,23 @@ public final class FileSpec {
         return this;
     }
 
+    /**
+     * Shared files: actions for some of the file's groups, instead of {@code actions} for those groups (spec 6.8).
+     * Each entry maps a group name (one of {@code groups}) to its own actions, the same shape as {@code actions}
+     * with {@code pdf} inside (a boolean or page settings): {@code Map.of("staff", Map.of("save", false), "board",
+     * Map.of("print", true))}. A key that sees the file through several groups may do what any of them allows.
+     */
+    public FileSpec groupActions(Map<String, ? extends Map<String, ?>> groupActions) {
+        this.groupActions = groupActions;
+        return this;
+    }
+
+    /** Shared files: the file is a page of the document that only its groups' keys know of (spec 6.8). */
+    public FileSpec page(GroupPage page) {
+        this.page = page;
+        return this;
+    }
+
     /** The id of the lock that must be opened before it is read. */
     public FileSpec lock(String id) {
         this.lock = id;
@@ -84,8 +103,14 @@ public final class FileSpec {
         if (pdf != null) {
             members.put("pdf", pdf);
         }
+        if (groupActions != null) {
+            members.put("groupActions", groupActions);
+        }
         if (lock != null) {
             members.put("lock", lock);
+        }
+        if (page != null) {
+            members.put("page", page.members());
         }
         return Json.write(members);
     }
