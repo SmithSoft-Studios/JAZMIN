@@ -454,6 +454,57 @@ pub struct Reader {
     inner: Arc<Inner>,
 }
 
+/// A single embedded file streamed block by block (see [`Reader::open_file`]). It is an iterator whose items are
+/// the file's blocks, in order; each [`Iterator::next`] decodes and returns the next block's bytes, so peak memory
+/// is about one block rather than the whole file. The running SHA-256 is checked once the last block has been
+/// yielded: if it does not match, the final item is [`Err`] and iteration then ends.
+pub struct FileBlocks {
+    reader: Reader,
+    path: String,
+    /// The SHA-256 the directory gives (lower-case hex), checked after the last block.
+    sha256: String,
+    blocks: usize,
+    block: usize,
+    hash: crypto::Sha256,
+    /// Set once the stream has ended or failed, so nothing is yielded after that.
+    done: bool,
+}
+
+impl Iterator for FileBlocks {
+    type Item = Result<Vec<u8>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        if self.block >= self.blocks {
+            self.done = true;
+            let digest = std::mem::replace(&mut self.hash, crypto::Sha256::new()).finish();
+            if files::hex(&digest) != self.sha256 {
+                return Some(Err(bad(format!("File '{}' does not match its SHA-256", self.path))));
+            }
+            return None;
+        }
+        // The content and its key are looked up again for each block (a cheap directory lookup); the bytes of only
+        // the one block are held, and decoded by the same code read_file uses.
+        let bytes = match self.reader.inner.file_content(&self.path) {
+            Ok((content, key)) => self.reader.inner.file_block(content, key.as_deref(), self.block).map(files::Block::into_bytes),
+            Err(e) => Err(e),
+        };
+        match bytes {
+            Ok(bytes) => {
+                self.hash.update(&bytes);
+                self.block += 1;
+                Some(Ok(bytes))
+            }
+            Err(e) => {
+                self.done = true;
+                Some(Err(e))
+            }
+        }
+    }
+}
+
 /// How [`Reader::verify`] checked the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckedBy {
@@ -1224,6 +1275,26 @@ impl Reader {
             b += 1;
         }
         Ok(bytes)
+    }
+
+    /// Streams a single embedded file block by block, holding only about one block in memory at a time rather than
+    /// the whole file (which [`Reader::read_file`] does). The returned [`FileBlocks`] is an iterator that yields
+    /// each block's bytes in order, decoded the same way as [`Reader::read_file`]; after the last block the running
+    /// SHA-256 is checked, and a file that does not match it ends the stream with [`Error::Format`]. A path the key
+    /// does not see, or a file behind a closed lock, fails here, before any block is read. This mirrors the
+    /// reference libraries' `openFile`.
+    pub fn open_file(&self, path: &str) -> Result<FileBlocks> {
+        // Resolving the content now reports a missing path or a closed lock up front, as read_file does.
+        let (content, _) = self.inner.file_content(path)?;
+        Ok(FileBlocks {
+            reader: self.clone(),
+            path: path.to_owned(),
+            sha256: content.sha256.clone(),
+            blocks: content.blocks.len(),
+            block: 0,
+            hash: crypto::Sha256::new(),
+            done: false,
+        })
     }
 
     /// When the file was written, in milliseconds since 1970-01-01T00:00Z.
@@ -3576,6 +3647,49 @@ mod tests {
 
     fn fixture(name: &str) -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)
+    }
+
+    /// `open_file` streams a stored file that spans several blocks: the blocks join back to exactly what
+    /// `read_file` returns, there is more than one of them, and none is larger than one block.
+    #[test]
+    fn open_file_streams_a_stored_file_block_by_block() {
+        // The core writes files in 256 KiB blocks; several blocks and a short last one.
+        const BLOCK: usize = 256 * 1024;
+        let column = Column {
+            name: "id".into(),
+            column_type: Type::Int,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        };
+        let mut writer = crate::Writer::new(Vec::new(), vec![column], &crate::WriteOptions::default()).unwrap();
+        let bytes: Vec<u8> = (0..(3 * BLOCK + 7) as u32).map(|n| n.wrapping_mul(2_654_435_761) as u8).collect();
+        let file = crate::StoreFile {
+            path: "big.bin".into(),
+            ..crate::StoreFile::default()
+        };
+        writer.add_file(&file, &bytes).unwrap();
+        let reader = Reader::open(writer.finish().unwrap()).unwrap();
+
+        assert_eq!(reader.read_file("big.bin").unwrap(), bytes);
+
+        let mut streamed = Vec::new();
+        let mut chunks = 0usize;
+        let mut largest = 0usize;
+        for block in reader.open_file("big.bin").unwrap() {
+            let block = block.unwrap();
+            largest = largest.max(block.len());
+            chunks += 1;
+            streamed.extend_from_slice(&block);
+        }
+        assert_eq!(streamed, bytes, "the stream joins back to the whole file");
+        assert_eq!(chunks, 4, "three full blocks and a short last one");
+        assert!(largest <= BLOCK, "no block is larger than one block");
+
+        // A path the key does not see fails up front, as read_file does.
+        assert!(matches!(reader.open_file("missing.bin"), Err(Error::Validation(_))));
     }
 
     /// A test key from `spec/fixtures/keys.json`: made up, and published on purpose.

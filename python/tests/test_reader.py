@@ -136,6 +136,23 @@ class Opening(unittest.TestCase):
         with jazmin.open(FIXTURES / "js-plain.jzm") as plain:
             self.assertEqual(plain.files, [])
 
+    def test_open_file_streams_an_embedded_file_block_by_block(self):
+        # docs/za.bin is 600,000 bytes in three 256 KiB blocks: open_file yields it a block at a time.
+        pattern = bytes((i * 31 + 7) & 255 for i in range(600_000))
+        with jazmin.open(FIXTURES / "js-files-key.jzm", key=SECRETS["key"]) as reader:
+            chunks = list(reader.open_file("docs/za.bin"))
+            self.assertTrue(all(isinstance(c, bytes) for c in chunks))
+            self.assertGreater(len(chunks), 1)  # more than one block
+            self.assertTrue(all(len(c) <= 256 * 1024 for c in chunks))  # no block larger than one block
+            self.assertEqual(b"".join(chunks), reader.read_file("docs/za.bin"))
+            self.assertEqual(b"".join(chunks), pattern)
+            # A short and an empty file are one block and no block.
+            self.assertEqual(b"".join(reader.open_file("index.html")), b"<h1>JAZMIN interop</h1>")
+            self.assertEqual(list(reader.open_file("empty.txt")), [])
+            # A path this key does not see raises up front, before any block, as read_file does.
+            with self.assertRaises(jazmin.JazminValidationError):
+                reader.open_file("docs/none.bin")
+
     def test_a_shared_file_gives_each_key_what_it_was_granted(self):
         # Spec 7.6: Bob's key has the rows of country ZA, without the columns balance and blob; Sally's has BW and NA,
         # with every column; the owner key has everything; Carol's is an online key.

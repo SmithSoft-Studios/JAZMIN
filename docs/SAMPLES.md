@@ -138,6 +138,9 @@ viewer.
 - **Python (a quick whole-file check):** step 6 of the same quickstart: `reader.verify(quick=True)`, a plain file's
   sections by their CRC-32 and envelope without decompressing them, giving the same result as `reader.verify()` on a
   good file (17.6).
+- **Python (streaming an embedded file):** step 11 of the same quickstart: `reader.open_file("docs/za.bin")`, a
+  multi-block stored file read block by block (about one block in memory at a time), the blocks joining back to
+  `reader.read_file(path)` (19). Mirrors JavaScript's `openFile` and .NET's `OpenFile`.
 - **Python (CSV):** step 21 of the same quickstart: a file to CSV text and to a CSV file (`reader.to_csv`), back
   with the file's own columns (`jazmin.import_csv_file`), and CSV text with the columns worked out from the data
   (`jazmin.from_csv`).
@@ -147,7 +150,9 @@ viewer.
   range (206), and a file the key cannot see falling through to the fallback (404).
 - **Python (reading):** [`python/examples/quickstart.py`](../python/examples/quickstart.py): opening, rows, filters,
   a key and a password, several tables, nested values, a file shared with access keys (an online key with its unlock token; rows given mixed, regrouped), embedded files and files behind locks, masked columns, an export shape run to JSON and to XML and described as a JSON Schema (`reader.shape_schema`), pandas, Arrow; and writing a file (step 16: lists and objects, several tables with a link between them, indexes and a sort order, an order of text that ignores case and reads numbers, a file with a key, a file shared with an access key, a stored file behind a lock and a masked column, both kept by an update, and the lock's password changed, a file that stores a page and an image, and a pandas DataFrame written as it is); updating a file in its place (step 17: indexes changed and made compact, progress reported, rows inserted, upserted and set, the metadata merged); and appending to it (step 18: a row added and one deleted, a row appended by its owner to the shared file, a stored file added and one removed, a new key granted, a shared file updated with one key granted and one revoked, a table's indexes and its sort order changed by an update, tables added and renamed by one, and so a document's stored files, settings and saved shapes); and changing a document's rows through a change file (step 19: made, then applied; and sent with an access key to a shared document, applied by its owner; and a key whose grant limits it to one column); and who published a file (step 20: its publisher signature checked).
-- **Rust (the core, reading):** [`rust/jazmin/examples/read_all.rs`](../rust/jazmin/examples/read_all.rs); an export
+- **Rust (the core, reading):** [`rust/jazmin/examples/read_all.rs`](../rust/jazmin/examples/read_all.rs) (reading each
+  embedded file whole, a byte range with `JAZMIN_FILE_RANGE=start-end`, or block by block with `JAZMIN_FILE_STREAM=1`,
+  which uses `Reader::open_file`); an export
   shape run to JSON or XML, or (`JAZMIN_SCHEMA=1`) described as a JSON Schema:
 [`rust/jazmin/examples/shape_json.rs`](../rust/jazmin/examples/shape_json.rs). Writing a
   file of rows (with `indexed`, indexes and a sort order; with a key or a password in the environment, encrypted;

@@ -52,6 +52,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | **Compact (dedicated + regroup + after-append)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Masks (read / merged view / reveal) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Embedded files (add/read/range/pkg/locks/tokens) | ✅ | ✅ | ✅ | 🔶 | 🔶 | 🔶 |
+| &nbsp;&nbsp;↳ streamed single-file embed (block by block) | ✅ | ✅ | ✅ | ✅ | 🔶 | 🔶 |
 | Whole-file verify (full) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | &nbsp;&nbsp;↳ quick verify variant | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Publisher verify | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -96,7 +97,9 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 6. **`shapeSchema`** — done on every surface: the core and Python (`Table::shape_schema`/`Reader::saved_shape_schema`,
    `Reader.shape_schema`), and now C (`jazmin_shape_schema`/`jazmin_saved_shape_schema`) and Java
    (`JazminReader.shapeSchema`/`savedShapeSchema`).
-7. **Streaming a single embedded file** (file-like / chunked): Python, C, Java.
+7. **Streaming a single embedded file** (file-like / chunked) — done in the core (`Reader::open_file`, a `FileBlocks`
+   iterator of blocks) and Python (`reader.open_file`, an iterator of `bytes`), mirroring JavaScript's `openFile` and
+   .NET's `OpenFile`; peak memory is about one block rather than the whole file. C and Java remain.
 8. **A quick verify** mode on an open reader — **done on every surface**: the core (`Reader::verify_quick`), Python
    (`verify(quick=True)`), C (`jazmin_verify_quick`) and Java (`verify(boolean quick)`), beside JavaScript's
    `verify({ quick })` and .NET's `Verify(quick: true)`. Each section's CRC-32 and envelope without decompressing it, a

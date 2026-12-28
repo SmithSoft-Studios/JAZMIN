@@ -49,16 +49,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let read = started.elapsed();
     // Embedded files (spec 6.8), when the file has any: each one whole. `JAZMIN_FILE_RANGE=start-end` reads that
-    // part of each instead, which takes only the blocks that hold it.
+    // part of each instead, which takes only the blocks that hold it; `JAZMIN_FILE_STREAM=1` streams each one block
+    // by block with `open_file`, holding about one block in memory at a time rather than the whole file.
     let range = std::env::var("JAZMIN_FILE_RANGE").ok().and_then(|text| {
         let (start, end) = text.split_once('-')?;
         Some((start.parse::<u64>().ok()?, end.parse::<u64>().ok()?))
     });
+    let stream = std::env::var("JAZMIN_FILE_STREAM").is_ok_and(|text| text != "0" && !text.is_empty());
     let files = reader.files()?;
     let mut file_bytes = 0u64;
     for file in &files {
         file_bytes += match range {
             Some((start, end)) => reader.read_file_range(&file.path, start.min(file.size), Some(end))?.len() as u64,
+            None if stream => {
+                let mut read = 0u64;
+                for block in reader.open_file(&file.path)? {
+                    read += block?.len() as u64;
+                }
+                read
+            }
             None => reader.read_file(&file.path)?.len() as u64,
         };
     }
