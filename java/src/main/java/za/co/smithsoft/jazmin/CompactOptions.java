@@ -11,8 +11,8 @@ import java.util.Map;
  * as {@link #key}.
  */
 public final class CompactOptions {
-    String key;
-    String password;
+    Secret key = Secret.NONE;
+    Secret password = Secret.NONE;
     private String codec;
     private Integer level;
     private Long chunkRows;
@@ -25,13 +25,28 @@ public final class CompactOptions {
 
     /** The file's key ("jzk1-..."); a file shared with access keys takes its owner key. */
     public CompactOptions key(String key) {
-        this.key = key;
+        this.key = Secret.of(key);
+        return this;
+    }
+
+    /**
+     * The file's key as a {@code char[]}, which can be wiped. The array is consumed: its contents are zeroed once the
+     * compaction is attempted (whether it succeeds or fails), so do not reuse it or these options afterwards.
+     */
+    public CompactOptions key(char[] key) {
+        this.key = Secret.of(key);
         return this;
     }
 
     /** The file's password, in place of a key. */
     public CompactOptions password(String password) {
-        this.password = password;
+        this.password = Secret.of(password);
+        return this;
+    }
+
+    /** The file's password as a {@code char[]}, which can be wiped. The array is consumed and zeroed once the compaction is attempted (see {@link #key(char[])}). */
+    public CompactOptions password(char[] password) {
+        this.password = Secret.of(password);
         return this;
     }
 
@@ -102,6 +117,6 @@ public final class CompactOptions {
     /** Says which secrets were given, and never what they are. */
     @Override
     public String toString() {
-        return "CompactOptions[key=" + (key == null ? "none" : "given") + ", password=" + (password == null ? "none" : "given") + "]";
+        return "CompactOptions[key=" + key + ", password=" + password + "]";
     }
 }

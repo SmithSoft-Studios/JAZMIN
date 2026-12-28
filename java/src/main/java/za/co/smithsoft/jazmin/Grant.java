@@ -17,7 +17,7 @@ import java.util.Objects;
  * }</pre>
  */
 public final class Grant {
-    private final String key;
+    private final Secret key;
     private List<String> rows;
     private List<String> columns;
     private boolean allRows;
@@ -26,19 +26,27 @@ public final class Grant {
     private boolean allFiles;
     private String label;
     private Instant expires;
-    private String unlockToken;
+    private Secret unlockToken = Secret.NONE;
     private List<String> editColumns;
     private Boolean editAdd;
     private Boolean editDelete;
     private boolean edit;
 
-    private Grant(String key) {
-        this.key = Objects.requireNonNull(key, "key");
+    private Grant(Secret key) {
+        this.key = key;
     }
 
     /** A grant for this access key ("jza1-..."). */
     public static Grant key(String accessKey) {
-        return new Grant(accessKey);
+        return new Grant(Secret.of(Objects.requireNonNull(accessKey, "key")));
+    }
+
+    /**
+     * A grant for this access key given as a {@code char[]}, which can be wiped. The array is consumed: it is zeroed
+     * once the write that carries the grant is attempted, so do not reuse it afterwards.
+     */
+    public static Grant key(char[] accessKey) {
+        return new Grant(Secret.of(Objects.requireNonNull(accessKey, "key")));
     }
 
     /** The partitions whose rows the key opens, by name. */
@@ -97,7 +105,13 @@ public final class Grant {
 
     /** Makes the key an online key: it opens the file only with this unlock token ("jzu1-..."). */
     public Grant unlockToken(String unlockToken) {
-        this.unlockToken = unlockToken;
+        this.unlockToken = Secret.of(unlockToken);
+        return this;
+    }
+
+    /** As {@link #unlockToken(String)}, with the token given as a {@code char[]} that can be wiped and is consumed (see {@link #key(char[])}). */
+    public Grant unlockToken(char[] unlockToken) {
+        this.unlockToken = Secret.of(unlockToken);
         return this;
     }
 
@@ -159,7 +173,7 @@ public final class Grant {
         if (expires != null) {
             members.put("expires", expires.toEpochMilli());
         }
-        if (unlockToken != null) {
+        if (unlockToken.given()) {
             members.put("unlockToken", secrets.name(unlockToken));
         }
         if (edit) {
@@ -190,6 +204,6 @@ public final class Grant {
     @Override
     public String toString() {
         return "Grant[label=" + label + ", rows=" + (allRows ? "all" : rows) + ", columns=" + (allColumns ? "all" : columns) + ", expires=" + expires
-                + ", online=" + (unlockToken != null) + "]";
+                + ", online=" + unlockToken.given() + "]";
     }
 }

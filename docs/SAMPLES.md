@@ -107,8 +107,9 @@ viewer.
   Arrow stream; the whole file checked and a plain file checked quickly (`reader.verify(true)`, USER-GUIDE 17.6); an
   encrypted file with stored files, a stored file read whole (`readFile`) and a multi-block one streamed block by
   block (`reader.openFile("docs/za.bin")`, a `java.io.InputStream`, about one block in memory at a time, the blocks
-  joining back to `readFile`, USER-GUIDE 19); who published a file; masked columns as stored and each as one column
-  (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
+  joining back to `readFile`, USER-GUIDE 19); a file opened from an `InputStream` with a wipeable `char[]` key
+  (`Jazmin.open(stream, OpenOptions.key(char[]))`, the array zeroed once it is opened, USER-GUIDE 29); who published a
+  file; masked columns as stored and each as one column (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
 - **Java (writing):** [`java/examples/Write.java`](../java/examples/Write.java): a shared file written from the rows
   of another, appended to, updated (its step 3 reports the rewrite's progress through `JazminWriter.onProgress`, which
   also stops the write when its listener throws, USER-GUIDE 16), changed by a change file that a key sends and the owner applies, and asked who it is shared with; its last

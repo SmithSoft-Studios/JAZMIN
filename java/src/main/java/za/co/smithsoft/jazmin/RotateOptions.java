@@ -5,10 +5,10 @@ package za.co.smithsoft.jazmin;
  * One of {@link #newKey} and {@link #newPassword}.
  */
 public final class RotateOptions {
-    String key;
-    String password;
-    String newKey;
-    String newPassword;
+    Secret key = Secret.NONE;
+    Secret password = Secret.NONE;
+    Secret newKey = Secret.NONE;
+    Secret newPassword = Secret.NONE;
     private Integer kdfIterations;
 
     public RotateOptions() {
@@ -16,25 +16,53 @@ public final class RotateOptions {
 
     /** The key that opens the file now. */
     public RotateOptions key(String key) {
-        this.key = key;
+        this.key = Secret.of(key);
+        return this;
+    }
+
+    /**
+     * The key that opens the file now, as a {@code char[]} that can be wiped. Every {@code char[]} given to these
+     * options is consumed: it is zeroed once the rotation is attempted (whether it succeeds or fails), so do not reuse
+     * it or these options afterwards.
+     */
+    public RotateOptions key(char[] key) {
+        this.key = Secret.of(key);
         return this;
     }
 
     /** The password that opens the file now. */
     public RotateOptions password(String password) {
-        this.password = password;
+        this.password = Secret.of(password);
+        return this;
+    }
+
+    /** The password that opens the file now, as a {@code char[]} that can be wiped and is consumed (see {@link #key(char[])}). */
+    public RotateOptions password(char[] password) {
+        this.password = Secret.of(password);
         return this;
     }
 
     /** The key that will open the file ("jzk1-...", from {@link Jazmin#newKey}). */
     public RotateOptions newKey(String newKey) {
-        this.newKey = newKey;
+        this.newKey = Secret.of(newKey);
+        return this;
+    }
+
+    /** The key that will open the file, as a {@code char[]} that can be wiped and is consumed (see {@link #key(char[])}). */
+    public RotateOptions newKey(char[] newKey) {
+        this.newKey = Secret.of(newKey);
         return this;
     }
 
     /** The password that will open the file. */
     public RotateOptions newPassword(String newPassword) {
-        this.newPassword = newPassword;
+        this.newPassword = Secret.of(newPassword);
+        return this;
+    }
+
+    /** The password that will open the file, as a {@code char[]} that can be wiped and is consumed (see {@link #key(char[])}). */
+    public RotateOptions newPassword(char[] newPassword) {
+        this.newPassword = Secret.of(newPassword);
         return this;
     }
 
@@ -51,11 +79,7 @@ public final class RotateOptions {
     /** Says which secrets were given, and never what they are. */
     @Override
     public String toString() {
-        return "RotateOptions[key=" + given(key) + ", password=" + given(password) + ", newKey=" + given(newKey) + ", newPassword=" + given(newPassword)
+        return "RotateOptions[key=" + key + ", password=" + password + ", newKey=" + newKey + ", newPassword=" + newPassword
                 + (kdfIterations == null ? "" : ", kdfIterations=" + kdfIterations) + "]";
-    }
-
-    private static String given(String secret) {
-        return secret == null ? "none" : "given";
     }
 }

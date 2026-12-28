@@ -426,15 +426,19 @@ public final class JazminReader implements AutoCloseable {
     public byte[] writeChanges(Changes changes, OpenOptions openedWith) throws IOException {
         java.util.Objects.requireNonNull(changes, "changes");
         String json = changes.json();
+        Secret keySecret = openedWith == null ? Secret.NONE : openedWith.key;
+        Secret passwordSecret = openedWith == null ? Secret.NONE : openedWith.password;
         return call((arena, reader, error) -> {
-            MemorySegment key = Native.secret(arena, openedWith == null ? null : openedWith.key);
-            MemorySegment password = Native.secret(arena, openedWith == null ? null : openedWith.password);
+            MemorySegment key = keySecret.toNative(arena);
+            MemorySegment password = passwordSecret.toNative(arena);
             MemorySegment out = Native.bufferPlace(arena);
             int status;
             try {
                 status = (int) Native.WRITE_CHANGES.invokeExact(reader, Native.text(arena, json), key, password, out, error);
             } finally {
                 Native.wipe(key, password);
+                keySecret.wipe();
+                passwordSecret.wipe();
             }
             Native.check(status, error);
             return Native.taken(out);

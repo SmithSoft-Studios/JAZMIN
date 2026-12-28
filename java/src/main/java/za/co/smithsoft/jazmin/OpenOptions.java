@@ -16,9 +16,9 @@ import java.util.Map;
  * }</pre>
  */
 public final class OpenOptions {
-    String key;
-    String password;
-    String unlockToken;
+    Secret key = Secret.NONE;
+    Secret password = Secret.NONE;
+    Secret unlockToken = Secret.NONE;
     Instant now;
     Path accessState;
     boolean noAccessState;
@@ -31,24 +31,56 @@ public final class OpenOptions {
         return new OpenOptions().withKey(key);
     }
 
+    /** Options with the file's key or an access key as a {@code char[]}, which is zeroed once the file is opened (see {@link #withKey(char[])}). */
+    public static OpenOptions key(char[] key) {
+        return new OpenOptions().withKey(key);
+    }
+
     /** Options with the password the file was written with. */
     public static OpenOptions password(String password) {
         return new OpenOptions().withPassword(password);
     }
 
+    /** Options with the password as a {@code char[]}, which is zeroed once the file is opened (see {@link #withPassword(char[])}). */
+    public static OpenOptions password(char[] password) {
+        return new OpenOptions().withPassword(password);
+    }
+
     public OpenOptions withKey(String key) {
-        this.key = key;
+        this.key = Secret.of(key);
+        return this;
+    }
+
+    /**
+     * The file's key or an access key as a {@code char[]}, which can be wiped. The array is consumed: its contents are
+     * zeroed once the file is opened (whether the open succeeds or fails), so do not reuse it or these options for a
+     * second open.
+     */
+    public OpenOptions withKey(char[] key) {
+        this.key = Secret.of(key);
         return this;
     }
 
     public OpenOptions withPassword(String password) {
-        this.password = password;
+        this.password = Secret.of(password);
+        return this;
+    }
+
+    /** The password as a {@code char[]}, which can be wiped. The array is consumed and zeroed once the file is opened (see {@link #withKey(char[])}). */
+    public OpenOptions withPassword(char[] password) {
+        this.password = Secret.of(password);
         return this;
     }
 
     /** The unlock token ("jzu1-...") an online key needs, from the owner's key service. */
     public OpenOptions unlockToken(String unlockToken) {
-        this.unlockToken = unlockToken;
+        this.unlockToken = Secret.of(unlockToken);
+        return this;
+    }
+
+    /** The unlock token as a {@code char[]}, which can be wiped. The array is consumed and zeroed once the file is opened (see {@link #withKey(char[])}). */
+    public OpenOptions unlockToken(char[] unlockToken) {
+        this.unlockToken = Secret.of(unlockToken);
         return this;
     }
 
@@ -89,8 +121,7 @@ public final class OpenOptions {
     /** Says which secrets were given, and never what they are. */
     @Override
     public String toString() {
-        return "OpenOptions[key=" + (key == null ? "none" : "given") + ", password=" + (password == null ? "none" : "given")
-                + ", unlockToken=" + (unlockToken == null ? "none" : "given") + ", now=" + now
+        return "OpenOptions[key=" + key + ", password=" + password + ", unlockToken=" + unlockToken + ", now=" + now
                 + ", accessState=" + (noAccessState ? "none" : accessState) + "]";
     }
 }

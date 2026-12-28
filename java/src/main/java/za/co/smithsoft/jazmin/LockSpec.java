@@ -16,8 +16,8 @@ import java.util.Objects;
  */
 public final class LockSpec {
     private final String id;
-    private String password;
-    private String unlockToken;
+    private Secret password = Secret.NONE;
+    private Secret unlockToken = Secret.NONE;
     private boolean online;
     private Integer iterations;
     private String keyService;
@@ -31,13 +31,28 @@ public final class LockSpec {
     }
 
     public LockSpec password(String password) {
-        this.password = password;
+        this.password = Secret.of(password);
+        return this;
+    }
+
+    /**
+     * The lock's password as a {@code char[]}, which can be wiped. The array is consumed: it is zeroed once the write
+     * that carries the lock is attempted, so do not reuse it afterwards.
+     */
+    public LockSpec password(char[] password) {
+        this.password = Secret.of(password);
         return this;
     }
 
     /** The unlock token ("jzf1-...") the lock is opened with: the owner's key service gives it out. */
     public LockSpec unlockToken(String unlockToken) {
-        this.unlockToken = unlockToken;
+        this.unlockToken = Secret.of(unlockToken);
+        return this;
+    }
+
+    /** As {@link #unlockToken(String)}, with the token as a {@code char[]} that can be wiped and is consumed (see {@link #password(char[])}). */
+    public LockSpec unlockToken(char[] unlockToken) {
+        this.unlockToken = Secret.of(unlockToken);
         return this;
     }
 
@@ -62,10 +77,10 @@ public final class LockSpec {
     Map<String, Object> members(SecretSet secrets) {
         Map<String, Object> members = new LinkedHashMap<>();
         members.put("id", id);
-        if (password != null) {
+        if (password.given()) {
             members.put("password", secrets.name(password));
         }
-        if (unlockToken != null) {
+        if (unlockToken.given()) {
             members.put("unlockToken", secrets.name(unlockToken));
         }
         if (online) {
@@ -91,6 +106,6 @@ public final class LockSpec {
     /** Says the lock's id, and never its password or its token. */
     @Override
     public String toString() {
-        return "LockSpec[id=" + id + ", password=" + (password == null ? "none" : "given") + ", unlockToken=" + (unlockToken == null ? "none" : "given") + "]";
+        return "LockSpec[id=" + id + ", password=" + password + ", unlockToken=" + unlockToken + "]";
     }
 }

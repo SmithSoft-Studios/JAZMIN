@@ -8,8 +8,8 @@ import java.util.Map;
  * file, and what the reader holds about withdrawn certificates.
  */
 public final class PublisherOptions {
-    String key;
-    String password;
+    Secret key = Secret.NONE;
+    Secret password = Secret.NONE;
     private String revocationList;
     private String statusAnswer;
     private String statusNonce;
@@ -18,12 +18,27 @@ public final class PublisherOptions {
     }
 
     public PublisherOptions key(String key) {
-        this.key = key;
+        this.key = Secret.of(key);
+        return this;
+    }
+
+    /**
+     * The key as a {@code char[]}, which can be wiped. The array is consumed: its contents are zeroed once the check
+     * is done (whether it succeeds or fails), so do not reuse it or these options afterwards.
+     */
+    public PublisherOptions key(char[] key) {
+        this.key = Secret.of(key);
         return this;
     }
 
     public PublisherOptions password(String password) {
-        this.password = password;
+        this.password = Secret.of(password);
+        return this;
+    }
+
+    /** The password as a {@code char[]}, which can be wiped. The array is consumed and zeroed once the check is done (see {@link #key(char[])}). */
+    public PublisherOptions password(char[] password) {
+        this.password = Secret.of(password);
         return this;
     }
 
@@ -56,6 +71,6 @@ public final class PublisherOptions {
 
     @Override
     public String toString() {
-        return "PublisherOptions[key=" + (key == null ? "none" : "given") + ", password=" + (password == null ? "none" : "given") + "]";
+        return "PublisherOptions[key=" + key + ", password=" + password + "]";
     }
 }
