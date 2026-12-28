@@ -452,6 +452,83 @@ jazmin_status jazmin_generate(const char *what,
                               struct jazmin_error **error);
 
 /*
+ What a file says of itself with no key (spec 5.1): its id and what it uses. Reads the first 64 bytes and needs no
+ key, so a key service can see what a file is before it is asked for anything. out is JSON:
+ {"fileId", "version", "encrypted", "passwordProtected", "accessControlled", "appended"}, where fileId is 32
+ hexadecimal digits. Freed with jazmin_buffer_free. Safe from any thread.
+ */
+jazmin_status jazmin_inspect(const char *path, struct jazmin_buffer *out, struct jazmin_error **error);
+
+/*
+ The id of an access key (jza1-...), as 16 hexadecimal digits: what names the key in a request to a key service,
+ where the key itself is not given. An id is not a secret. access_key is the key. out is the id as text, freed with
+ jazmin_buffer_free. Safe from any thread.
+ */
+jazmin_status jazmin_access_key_id(const char *access_key, struct jazmin_buffer *out, struct jazmin_error **error);
+
+/*
+ The unlock token of an online key, for a key service to hand to the person who holds the key (spec 7.7), when the
+ file grants the key and the grant's time has not passed. owner_key is the file's key; access_key is the key
+ (jza1-...) or its id. options_json is NULL or {"now": <milliseconds since 1970>}, the time to check the grant's
+ expiry at. out is the token as text (jzu1-...) and nothing else, freed with jazmin_buffer_free. An offline key, or
+ one with no grant here, is JAZMIN_VALIDATION; a grant whose time has passed is JAZMIN_ACCESS_EXPIRED.
+ */
+jazmin_status jazmin_issue_unlock_token(const char *path,
+                                        const char *owner_key,
+                                        const char *access_key,
+                                        const char *options_json,
+                                        struct jazmin_buffer *out,
+                                        struct jazmin_error **error);
+
+/*
+ The unlock tokens of a file's online keys, for a key service to store (spec 7.7), in the file's order of grants.
+ owner_key is the file's key. The tokens (secrets) are put in `made` under the names "unlockToken.0",
+ "unlockToken.1", ... (get each with jazmin_secrets_get); out is JSON [{"keyId", "label", "expires", "token"},
+ ...], where "token" is the name in `made` and "expires" is a datetime as jazmin_describe gives, or null. Freed
+ with jazmin_buffer_free. Safe from any thread.
+ */
+jazmin_status jazmin_list_unlock_tokens(const char *path,
+                                        const char *owner_key,
+                                        struct jazmin_secrets *made,
+                                        struct jazmin_buffer *out,
+                                        struct jazmin_error **error);
+
+/*
+ The access key a shared file grants, found by the key's id (or the key itself) among the owner directory's grants
+ (spec 7.8): for example to see whose grant sent a change file back. owner_key is the file's key; access_key is the
+ key (jza1-...) or its id. out is the access key as text (jza1-...) and nothing else, freed with jazmin_buffer_free.
+ */
+jazmin_status jazmin_access_key_of(const char *path,
+                                   const char *owner_key,
+                                   const char *access_key,
+                                   struct jazmin_buffer *out,
+                                   struct jazmin_error **error);
+
+/*
+ The unlock tokens of the online locks on a file's stored files (spec 6.8.1), for a key service to store, by lock
+ id. owner_key is the file's key. The tokens (secrets) are put in `made` under the names "fileUnlockToken.0",
+ "fileUnlockToken.1", ... (get each with jazmin_secrets_get); out is JSON [{"lockId", "kind", "keyService",
+ "token"}, ...], where "kind" is "online" or "both", "keyService" is the address the lock names or null, and
+ "token" is the name in `made`. A password lock has none. Freed with jazmin_buffer_free. Safe from any thread.
+ */
+jazmin_status jazmin_list_file_unlock_tokens(const char *path,
+                                             const char *owner_key,
+                                             struct jazmin_secrets *made,
+                                             struct jazmin_buffer *out,
+                                             struct jazmin_error **error);
+
+/*
+ The unlock token (jzf1-...) of one online lock, which a key service hands to a person who passed its checks;
+ jazmin_unlock opens the lock with it. owner_key is the file's key. out is the token as text and nothing else,
+ freed with jazmin_buffer_free. A password lock, or a lock that is not there, is JAZMIN_VALIDATION.
+ */
+jazmin_status jazmin_issue_file_unlock_token(const char *path,
+                                             const char *owner_key,
+                                             const char *lock_id,
+                                             struct jazmin_buffer *out,
+                                             struct jazmin_error **error);
+
+/*
  An empty set of secrets. One set is for one thread at a time.
  */
 jazmin_status jazmin_secrets_new(struct jazmin_secrets **out, struct jazmin_error **error);

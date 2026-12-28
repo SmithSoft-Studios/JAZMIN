@@ -148,6 +148,46 @@ static void memory(void) {
     jazmin_reader_free(reader);
 }
 
+/* The owner-side key service: inspect, key ids, and the unlock tokens of a file's online keys and locks. */
+static void owner_side(void) {
+    char owner[256];
+    key_of("key", owner, sizeof owner);
+    jazmin_error *error = NULL;
+    jazmin_buffer info;
+    CHECK(GOOD(jazmin_inspect(fixture("js-plain.jzm"), &info, &error)) && info.len > 0);
+    jazmin_buffer_free(&info);
+
+    jazmin_buffer id;
+    const char *bob = "jza1-WBqAjJn-XZIHbsq2p7LwpjfRqOdCaHQk3xo3rCNEEh90TCWaGwd2phoAYcM";
+    CHECK(GOOD(jazmin_access_key_id(bob, &id, &error)) && id.len == 16);
+    jazmin_buffer_free(&id);
+
+    /* Online keys and locks on the shared fixtures, with the owner key. The tokens go into a secrets set. */
+    jazmin_secrets *made = NULL;
+    CHECK(GOOD(jazmin_secrets_new(&made, &error)));
+    jazmin_buffer keys;
+    CHECK(GOOD(jazmin_list_unlock_tokens(fixture("js-access.jzm"), owner, made, &keys, &error)) && keys.len > 0);
+    jazmin_buffer_free(&keys);
+    jazmin_buffer token;
+    const char *carol = "7885e28aafacc91a";
+    CHECK(GOOD(jazmin_issue_unlock_token(fixture("js-access.jzm"), owner, carol, NULL, &token, &error)) && token.len > 0);
+    jazmin_buffer_free(&token);
+    jazmin_buffer akey;
+    CHECK(GOOD(jazmin_access_key_of(fixture("js-access.jzm"), owner, carol, &akey, &error)) && akey.len > 0);
+    jazmin_buffer_free(&akey);
+    jazmin_secrets_free(made);
+
+    jazmin_secrets *locks = NULL;
+    CHECK(GOOD(jazmin_secrets_new(&locks, &error)));
+    jazmin_buffer lock_list;
+    CHECK(GOOD(jazmin_list_file_unlock_tokens(fixture("js-locks-access.jzm"), owner, locks, &lock_list, &error)) && lock_list.len > 0);
+    jazmin_buffer_free(&lock_list);
+    jazmin_buffer lock_token;
+    CHECK(GOOD(jazmin_issue_file_unlock_token(fixture("js-locks-access.jzm"), owner, "payroll", &lock_token, &error)) && lock_token.len > 0);
+    jazmin_buffer_free(&lock_token);
+    jazmin_secrets_free(locks);
+}
+
 static void cache(void) {
     jazmin_reader_cache *readers = NULL;
     jazmin_reader_lease *lease = NULL;
@@ -622,6 +662,7 @@ int main(int count, char **arguments) {
     rows();
     memory();
     cache();
+    owner_side();
     stored_files_and_locks();
     links_and_publisher();
     writing();

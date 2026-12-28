@@ -7,6 +7,17 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **C: the owner-side key service (#568).** The C library can now run a key service for a shared file, which only
+  JavaScript, .NET, the Rust core and Python could before: `jazmin_inspect` (what a file says of itself with no key —
+  JSON `{"fileId", "version", "encrypted", "passwordProtected", "accessControlled", "appended"}` from the first 64
+  bytes), `jazmin_access_key_id` (an access key's id, 16 hexadecimal digits — not a secret), `jazmin_issue_unlock_token`
+  and `jazmin_list_unlock_tokens` (the unlock tokens of a file's online keys, `jzu1-...`), `jazmin_access_key_of` (the
+  access key a file grants, by the key's id), and `jazmin_issue_file_unlock_token` and `jazmin_list_file_unlock_tokens`
+  (the unlock tokens of online locks, `jzf1-...`). A token or key is never put in JSON: the single functions return it
+  in the out buffer, and the list functions put each in a caller-owned `jazmin_secrets` set and name it in their JSON
+  (`"token": "unlockToken.0"`), to be read back with `jazmin_secrets_get`. All need no reader and are safe from any
+  thread. The Java methods on these, and a dedicated `jazmin_compact`, follow in later changes. No file-format change
+  and no new cryptographic dependency (the core's owner-side functions are reused).
 - **A reader can follow a file to its new versions, in the Rust core, Python, C and Java (J-11 parity).** `changed()` tells a
   reader opened from a path whether its file is no longer the version it opened — an append added a version, or an
   update, compaction or key rotation replaced it — and `refresh()` returns a reader of the new version, or the same
