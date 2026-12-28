@@ -1514,6 +1514,43 @@ pub unsafe extern "C" fn jazmin_writer_finish(writer: *mut jazmin_writer, out: *
     }
 }
 
+/// Writes the file at path again in full (spec 11.1): the rows that appends deleted or replaced are left out, the
+/// versions before the last are gone, and each index is one piece again. It is an update with no changes, with the
+/// size of the file before and after, read while the file's lock is held so that they are of the version read and the
+/// version written. key or password is what opens the file (both NULL for a file with neither; a shared file takes its
+/// owner key as key). options_json is NULL or the file-wide options to write with: {"codec", "level", "chunkRows",
+/// "chunkBytes", "compactIndexes"}. out is JSON {"tables": [...], "bytesBefore", "bytesAfter"}, where tables is as
+/// jazmin_writer_finish gives it for an update. Freed with jazmin_buffer_free. One writer at a time: another at work is
+/// JAZMIN_FILE_LOCKED.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_compact(
+    path: *const c_char,
+    key: *const c_char,
+    password: *const c_char,
+    options_json: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let update = updating::compact_options(
+                text_or_none("key", key)?,
+                text_or_none("password", password)?,
+                text_or_none("options_json", options_json)?,
+            )?;
+            let done = jazmin::compact(text("path", path)?, &update)?;
+            let json = Json::Object(vec![
+                ("tables".to_owned(), updating::updated_json(done.tables)),
+                ("bytesBefore".to_owned(), Json::Number(done.bytes_before.to_string())),
+                ("bytesAfter".to_owned(), Json::Number(done.bytes_after.to_string())),
+            ]);
+            give(buffer(json.to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
 /// Frees a writer. One that was not finished is given up: nothing is left of what it wrote, a file that was at its
 /// path is as it was, and the lock of a file that was being appended to or updated is given back.
 #[no_mangle]

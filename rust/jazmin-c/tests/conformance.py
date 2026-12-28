@@ -75,6 +75,7 @@ for name, arguments in {
     "jazmin_create": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
     "jazmin_append": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
     "jazmin_update": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
+    "jazmin_compact": [TEXT, TEXT, TEXT, TEXT, OUT],
     "jazmin_writer_rows": [POINTER, TEXT, TEXT, TEXT, ctypes.c_size_t],
     "jazmin_writer_finish": [POINTER, OUT],
     "jazmin_arrow_columns": [TEXT, ctypes.c_size_t, OUT],
@@ -1083,6 +1084,58 @@ def reader_cache():
     return wrong
 
 
+def rows_of(path, **options):
+    """The number of rows of the (single, unnamed) table of a plain or password file at path."""
+    reader = ctypes.c_void_p()
+    call(lib.jazmin_open_path, text(str(path)), options.get("key"), options.get("password"), None,
+         as_json({"accessState": False}), ctypes.byref(reader))
+    try:
+        count = U64(0)
+        call(lib.jazmin_count, reader, None, None, ctypes.byref(count))
+        return count.value
+    finally:
+        lib.jazmin_reader_free(reader)
+
+
+def compact():
+    """jazmin_compact (spec 11.1): a copy of a fixture written again in full, with the size before and after, and what
+    it did to each table, and still readable afterwards. A plain file, and a password file with a write option. Gives
+    the wrong."""
+    wrong = []
+    keys = read_json(SPEC / "fixtures" / "keys.json")
+    folder = Path(tempfile.mkdtemp(prefix="jazmin-c-compact-"))
+    try:
+        # A plain file: no key, no options. The size is read while the lock is held.
+        plain = folder / "plain.jzm"
+        shutil.copyfile(SPEC / "fixtures" / "js-plain.jzm", plain)
+        before = plain.stat().st_size
+        done = json.loads(given(lib.jazmin_compact, text(str(plain)), None, None, None))
+        if [t["table"] for t in done["tables"]] != [""] or done["tables"][0]["rowCount"] != 500:
+            wrong.append(f"compact: a plain file's tables were {done['tables']}, not one table of 500 rows")
+        if done["bytesBefore"] != before or done["bytesAfter"] != plain.stat().st_size:
+            wrong.append(f"compact: sizes {done['bytesBefore']}/{done['bytesAfter']} not {before}/{plain.stat().st_size}")
+        if rows_of(plain) != 500:
+            wrong.append("compact: a plain file did not read 500 rows afterwards")
+        # A password file, with a write option: opened by its password and read back by it.
+        secret = folder / "pw.jzm"
+        shutil.copyfile(SPEC / "fixtures" / "js-password.jzm", secret)
+        done = json.loads(given(lib.jazmin_compact, text(str(secret)), None, text(keys["password"]),
+                                as_json({"compactIndexes": True})))
+        if done["tables"][0]["rowCount"] != 500 or done["bytesAfter"] <= 0:
+            wrong.append(f"compact: a password file gave {done['tables']} / {done['bytesAfter']}")
+        if rows_of(secret, password=text(keys["password"])) != 500:
+            wrong.append("compact: a password file did not read 500 rows afterwards")
+        # An option that an update takes but a compaction does not is refused before the lock.
+        try:
+            given(lib.jazmin_compact, text(str(plain)), None, None, as_json({"removeTables": ["x"]}))
+            wrong.append("compact: a row/share option was not refused")
+        except Failed:
+            pass
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return wrong
+
+
 def new_keys():
     """New keys for copies of the fixtures (spec 11.1, 7.6.6): every file with a key or a password is written again
     under another key and under a password, and every shared file under a new owner key. What each key read before,
@@ -1355,6 +1408,11 @@ def main():
 
     wrong = reader_cache()
     print(f"reader cache: a reader kept open across opens, {len(wrong)} wrong")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
+
+    wrong = compact()
+    print(f"compact: a file written again in full, with its sizes, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     sys.exit(1 if failures else 0)

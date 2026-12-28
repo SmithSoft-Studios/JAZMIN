@@ -789,6 +789,23 @@ jazmin_status jazmin_writer_finish(struct jazmin_writer *writer,
                                    struct jazmin_error **error);
 
 /*
+ Writes the file at path again in full (spec 11.1): the rows that appends deleted or replaced are left out, the
+ versions before the last are gone, and each index is one piece again. It is an update with no changes, with the
+ size of the file before and after, read while the file's lock is held so that they are of the version read and the
+ version written. key or password is what opens the file (both NULL for a file with neither; a shared file takes its
+ owner key as key). options_json is NULL or the file-wide options to write with: {"codec", "level", "chunkRows",
+ "chunkBytes", "compactIndexes"}. out is JSON {"tables": [...], "bytesBefore", "bytesAfter"}, where tables is as
+ jazmin_writer_finish gives it for an update. Freed with jazmin_buffer_free. One writer at a time: another at work is
+ JAZMIN_FILE_LOCKED.
+ */
+jazmin_status jazmin_compact(const char *path,
+                             const char *key,
+                             const char *password,
+                             const char *options_json,
+                             struct jazmin_buffer *out,
+                             struct jazmin_error **error);
+
+/*
  Frees a writer. One that was not finished is given up: nothing is left of what it wrote, a file that was at its
  path is as it was, and the lock of a file that was being appended to or updated is given back.
  */

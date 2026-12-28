@@ -29,6 +29,15 @@ numbers: their releases are under "Python package" and "Java library" headings.
   `max` and `len()`. Java adds `JazminReaderCache` (`AutoCloseable`) whose `open` returns a `JazminReaderLease`
   (`AutoCloseable`, `reader()`/`release()`), plus `clear()`. The Rust core, JavaScript and .NET already had it; now all
   six agree. No file-format change and no new cryptographic dependency (the core's existing HMAC-SHA256 is reused).
+- **C: a dedicated `jazmin_compact` (#568).** The C library can now rewrite a file in full (spec 11.1) in one call,
+  which before took a whole no-change update through the writer: `jazmin_compact(path, key, password, options_json,
+  out, error)` leaves out the rows that appends deleted or replaced, drops the versions before the last, makes each
+  index one piece again, and gives JSON `{"tables": [...], "bytesBefore", "bytesAfter"}` — the two sizes read while the
+  file's lock is held, so they are of the version read and the version written, and `tables` as `jazmin_writer_finish`
+  gives it. `options_json` is NULL or the file-wide options to write with (`codec`, `level`, `chunkRows`, `chunkBytes`,
+  `compactIndexes`); the row and share options an update takes are refused. A shared file compacts with its owner key,
+  as JavaScript and .NET already allowed. JavaScript, .NET and the Rust core already had `compact`. No file-format
+  change. (Regroup-on-compact and the dedicated `compact` in Java are still to come.)
 - **A reader reports a password file's KDF count (issue #574, decision 3a).** `describe` now carries `kdfIterations`
   for a file encrypted with a password (spec 7.2) — the PBKDF2 rounds it was written with — and leaves it out for any
   other file. JavaScript (`reader.kdfIterations`), .NET (`JazminReader.KdfIterations`) and the Rust core already
