@@ -49,7 +49,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | Incremental grant + revoke + access() list | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Key service (issue/list tokens, accessKeyOf, …)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Rotation (rotateKey / rotateOwnerKey) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Compact (dedicated + regroup + after-append)** | ✅ | ✅ | ✅ | ✅ | 🔶 | ✅ |
+| **Compact (dedicated + regroup + after-append)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Masks (read / merged view / reveal) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Embedded files (add/read/range/pkg/locks/tokens) | ✅ | ✅ | ✅ | 🔶 | 🔶 | 🔶 |
 | Whole-file verify (full) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |

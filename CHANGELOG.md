@@ -75,7 +75,7 @@ numbers: their releases are under "Python package" and "Java library" headings.
   gives it. `options_json` is NULL or the file-wide options to write with (`codec`, `level`, `chunkRows`, `chunkBytes`,
   `compactIndexes`); the row and share options an update takes are refused. A shared file compacts with its owner key,
   as JavaScript and .NET already allowed. JavaScript, .NET and the Rust core already had `compact`. No file-format
-  change. (Regroup-on-compact and the dedicated `compact` in Java are still to come.)
+  change. (`regroup` and the dedicated `compact` in Java are added above.)
 - **A reader reports a password file's KDF count (issue #574, decision 3a).** `describe` now carries `kdfIterations`
   for a file encrypted with a password (spec 7.2) — the PBKDF2 rounds it was written with — and leaves it out for any
   other file. JavaScript (`reader.kdfIterations`), .NET (`JazminReader.KdfIterations`) and the Rust core already
