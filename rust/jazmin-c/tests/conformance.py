@@ -70,11 +70,19 @@ for name, arguments in {
     "jazmin_reader_refresh": [POINTER, ERROR],
     "jazmin_reader_cache_new": [ctypes.c_size_t, ERROR],
     "jazmin_reader_cache_open": [POINTER, TEXT, TEXT, TEXT, TEXT, TEXT, ERROR],
+    "jazmin_inspect": [TEXT, OUT],
+    "jazmin_access_key_id": [TEXT, OUT],
+    "jazmin_issue_unlock_token": [TEXT, TEXT, TEXT, TEXT, OUT],
+    "jazmin_list_unlock_tokens": [TEXT, TEXT, POINTER, OUT],
+    "jazmin_access_key_of": [TEXT, TEXT, TEXT, OUT],
+    "jazmin_list_file_unlock_tokens": [TEXT, TEXT, POINTER, OUT],
+    "jazmin_issue_file_unlock_token": [TEXT, TEXT, TEXT, OUT],
     "jazmin_verify": [POINTER, OUT],
     "jazmin_test_verify_publisher": [TEXT, TEXT, TEXT, TEXT, OUT, ctypes.c_size_t, TEXT, ctypes.c_int64, OUT],
     "jazmin_create": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
     "jazmin_append": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
     "jazmin_update": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
+    "jazmin_compact": [TEXT, TEXT, TEXT, TEXT, OUT],
     "jazmin_writer_rows": [POINTER, TEXT, TEXT, TEXT, ctypes.c_size_t],
     "jazmin_writer_finish": [POINTER, OUT],
     "jazmin_arrow_columns": [TEXT, ctypes.c_size_t, OUT],
@@ -1044,6 +1052,94 @@ def cache_count(lease):
     return rows.value
 
 
+def owner_service():
+    """The owner-side key service through the C library (#568): what a file says of itself with no key
+    (jazmin_inspect), a key's id (jazmin_access_key_id), and, with the owner key, the unlock tokens of online keys
+    and locks (list/issue) and an access key by its id (access_key_of). Uses the shared fixtures, whose owner key is
+    keys.json#/key; keys.json is published on purpose. Gives the wrong."""
+    wrong = []
+    hexd = set("0123456789abcdef")
+    fixtures = SPEC / "fixtures"
+    owner = read_json(fixtures / "keys.json")["key"]
+
+    def inspect(name):
+        return json.loads(given(lib.jazmin_inspect, text(str(fixtures / name))))
+
+    plain = inspect("js-plain.jzm")
+    if len(plain["fileId"]) != 32 or any(c not in hexd for c in plain["fileId"]):
+        wrong.append(f"js-plain fileId is not 32 hex digits: {plain['fileId']!r}")
+    if plain["version"] != "1.0":
+        wrong.append(f"js-plain version is {plain['version']!r}")
+    if plain["encrypted"] or plain["passwordProtected"] or plain["accessControlled"] or plain["appended"]:
+        wrong.append("js-plain should be a plain file (nothing set)")
+    password = inspect("js-password.jzm")
+    if not (password["encrypted"] and password["passwordProtected"]) or password["accessControlled"]:
+        wrong.append("js-password should be encrypted and password-protected, not access-controlled")
+    access = inspect("js-access.jzm")
+    if not (access["encrypted"] and access["accessControlled"]) or access["passwordProtected"]:
+        wrong.append("js-access should be encrypted and access-controlled, not password-protected")
+
+    # An access key's id is 16 hex digits, derived from the key alone and stable.
+    bob = "jza1-WBqAjJn-XZIHbsq2p7LwpjfRqOdCaHQk3xo3rCNEEh90TCWaGwd2phoAYcM"
+    if given(lib.jazmin_access_key_id, text(bob)).decode("utf-8") != "b0c526483f3bd767":
+        wrong.append("bob's access key id is not the expected 16 hex digits")
+    try:
+        given(lib.jazmin_access_key_id, text("jzk1-not-an-access-key"))
+        wrong.append("jazmin_access_key_id took a non-access key")
+    except Failed:
+        pass
+
+    # Online keys: js-access.jzm grants Carol an online key (id 7885e28aafacc91a, label "Carol", expires 2099).
+    shared = str(fixtures / "js-access.jzm")
+    carol = "7885e28aafacc91a"
+    made = ctypes.c_void_p()
+    call(lib.jazmin_secrets_new, ctypes.byref(made))
+    try:
+        listed = json.loads(given(lib.jazmin_list_unlock_tokens, text(shared), text(owner), made))
+        entry = next((e for e in listed if e["keyId"] == carol), None)
+        if entry is None:
+            wrong.append("list_unlock_tokens did not list Carol's online key")
+        else:
+            if entry["label"] != "Carol" or not entry["expires"].startswith("2099-01-01"):
+                wrong.append(f"Carol's token entry is wrong: {entry}")
+            in_made = given(lib.jazmin_secrets_get, made, text(entry["token"])).decode("utf-8")
+            issued = given(lib.jazmin_issue_unlock_token, text(shared), text(owner), text(carol), None).decode("utf-8")
+            if not (in_made.startswith("jzu1-") and in_made == issued):
+                wrong.append("the listed token, the one in `made`, and issue_unlock_token do not agree")
+        # access_key_of gives Carol's key back; its id round-trips to Carol's id.
+        carol_key = given(lib.jazmin_access_key_of, text(shared), text(owner), text(carol)).decode("utf-8")
+        if not carol_key.startswith("jza1-") or given(lib.jazmin_access_key_id, text(carol_key)).decode("utf-8") != carol:
+            wrong.append("access_key_of did not give a key whose id is Carol's")
+    finally:
+        lib.jazmin_secrets_free(made)
+
+    # Online locks: js-locks-access.jzm has board (both) and payroll (online); contracts is a password lock.
+    locked = str(fixtures / "js-locks-access.jzm")
+    made = ctypes.c_void_p()
+    call(lib.jazmin_secrets_new, ctypes.byref(made))
+    try:
+        locks = {e["lockId"]: e for e in json.loads(given(lib.jazmin_list_file_unlock_tokens, text(locked), text(owner), made))}
+        if set(locks) != {"board", "payroll"}:
+            wrong.append(f"list_file_unlock_tokens listed {sorted(locks)}, not board and payroll")
+        else:
+            if locks["payroll"]["kind"] != "online" or locks["payroll"]["keyService"] != "https://pay.example/unlock":
+                wrong.append(f"payroll lock entry is wrong: {locks['payroll']}")
+            if locks["board"]["kind"] != "both":
+                wrong.append(f"board lock kind is {locks['board']['kind']!r}, not both")
+            in_made = given(lib.jazmin_secrets_get, made, text(locks["payroll"]["token"])).decode("utf-8")
+            issued = given(lib.jazmin_issue_file_unlock_token, text(locked), text(owner), text("payroll")).decode("utf-8")
+            if not (in_made.startswith("jzf1-") and in_made == issued):
+                wrong.append("the listed file-lock token, the one in `made`, and issue_file_unlock_token do not agree")
+        try:
+            given(lib.jazmin_issue_file_unlock_token, text(locked), text(owner), text("contracts"))
+            wrong.append("issue_file_unlock_token gave a token for a password lock (contracts)")
+        except Failed:
+            pass
+    finally:
+        lib.jazmin_secrets_free(made)
+    return wrong
+
+
 def reader_cache():
     """JazminReaderCache through the C library (J-11): a reader kept open across opens, a change seen on the next
     open, clear() leaving the cache usable, and a file opened fresh afterwards. Gives the wrong."""
@@ -1078,6 +1174,58 @@ def reader_cache():
             lib.jazmin_reader_cache_lease_free(lease)
         finally:
             lib.jazmin_reader_cache_free(cache)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return wrong
+
+
+def rows_of(path, **options):
+    """The number of rows of the (single, unnamed) table of a plain or password file at path."""
+    reader = ctypes.c_void_p()
+    call(lib.jazmin_open_path, text(str(path)), options.get("key"), options.get("password"), None,
+         as_json({"accessState": False}), ctypes.byref(reader))
+    try:
+        count = U64(0)
+        call(lib.jazmin_count, reader, None, None, ctypes.byref(count))
+        return count.value
+    finally:
+        lib.jazmin_reader_free(reader)
+
+
+def compact():
+    """jazmin_compact (spec 11.1): a copy of a fixture written again in full, with the size before and after, and what
+    it did to each table, and still readable afterwards. A plain file, and a password file with a write option. Gives
+    the wrong."""
+    wrong = []
+    keys = read_json(SPEC / "fixtures" / "keys.json")
+    folder = Path(tempfile.mkdtemp(prefix="jazmin-c-compact-"))
+    try:
+        # A plain file: no key, no options. The size is read while the lock is held.
+        plain = folder / "plain.jzm"
+        shutil.copyfile(SPEC / "fixtures" / "js-plain.jzm", plain)
+        before = plain.stat().st_size
+        done = json.loads(given(lib.jazmin_compact, text(str(plain)), None, None, None))
+        if [t["table"] for t in done["tables"]] != [""] or done["tables"][0]["rowCount"] != 500:
+            wrong.append(f"compact: a plain file's tables were {done['tables']}, not one table of 500 rows")
+        if done["bytesBefore"] != before or done["bytesAfter"] != plain.stat().st_size:
+            wrong.append(f"compact: sizes {done['bytesBefore']}/{done['bytesAfter']} not {before}/{plain.stat().st_size}")
+        if rows_of(plain) != 500:
+            wrong.append("compact: a plain file did not read 500 rows afterwards")
+        # A password file, with a write option: opened by its password and read back by it.
+        secret = folder / "pw.jzm"
+        shutil.copyfile(SPEC / "fixtures" / "js-password.jzm", secret)
+        done = json.loads(given(lib.jazmin_compact, text(str(secret)), None, text(keys["password"]),
+                                as_json({"compactIndexes": True})))
+        if done["tables"][0]["rowCount"] != 500 or done["bytesAfter"] <= 0:
+            wrong.append(f"compact: a password file gave {done['tables']} / {done['bytesAfter']}")
+        if rows_of(secret, password=text(keys["password"])) != 500:
+            wrong.append("compact: a password file did not read 500 rows afterwards")
+        # An option that an update takes but a compaction does not is refused before the lock.
+        try:
+            given(lib.jazmin_compact, text(str(plain)), None, None, as_json({"removeTables": ["x"]}))
+            wrong.append("compact: a row/share option was not refused")
+        except Failed:
+            pass
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     return wrong
@@ -1355,6 +1503,16 @@ def main():
 
     wrong = reader_cache()
     print(f"reader cache: a reader kept open across opens, {len(wrong)} wrong")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
+
+    wrong = owner_service()
+    print(f"owner key service: inspect, key ids, unlock tokens of keys and locks, {len(wrong)} wrong")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
+
+    wrong = compact()
+    print(f"compact: a file written again in full, with its sizes, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     sys.exit(1 if failures else 0)
