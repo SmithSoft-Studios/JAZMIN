@@ -481,6 +481,9 @@ public sealed class ConformanceTests
         // The whole order, only when a key compares text another way (spec 6.7).
         if (reader.Sort is { } sort)
             described.Insert(5, "sort", new JsonArray(sort.Select(k => (JsonNode?)new JsonObject { ["column"] = k.Column, ["nocase"] = k.NoCase, ["natural"] = k.Natural }).ToArray()));
+        // The PBKDF2 rounds of a password file (spec 7.2); left out for any other file.
+        if (reader.KdfIterations is { } iterations)
+            described["kdfIterations"] = iterations;
         return described;
     }
 
@@ -598,7 +601,7 @@ public sealed class ConformanceTests
         // The sequences level is written the same way, and then changed step by step (README, "Sequences").
         var cases = CaseFileNames().Where(f => f.StartsWith("write/", StringComparison.Ordinal) || f.StartsWith("sequences/", StringComparison.Ordinal))
             .SelectMany(f => Load(f)["cases"]!.AsArray().Select(c => c!.AsObject())).ToList();
-        Assert.True(cases.Count >= 85, $"{cases.Count} cases");
+        Assert.True(cases.Count >= 125, $"{cases.Count} cases");
         try
         {
             foreach (var testCase in cases)
@@ -712,6 +715,37 @@ public sealed class ConformanceTests
         return (table, rows);
     }
 
+    /// <summary>A stored file's bytes (spec 6.8): its text as UTF-8, its base64, or a unit repeated to a size.</summary>
+    private static byte[] StoredBytes(JsonObject content)
+    {
+        if (content["text"] is { } t) return System.Text.Encoding.UTF8.GetBytes((string)t!);
+        if (content["base64"] is { } b) return Convert.FromBase64String((string)b!);
+        var unit = Convert.FromBase64String((string)content["repeat"]!);
+        var bytes = new byte[(int)content["size"]!];
+        for (var i = 0; i < bytes.Length; i++) bytes[i] = unit[i % unit.Length];
+        return bytes;
+    }
+
+    /// <summary>A file's actions as a case gives them (each a boolean member); null when it gives none.</summary>
+    private static JazminFileActions? ActionsFrom(JsonNode? given) => given is not JsonObject a ? null : new JazminFileActions
+    {
+        Open = (bool?)a["open"], Save = (bool?)a["save"], Print = (bool?)a["print"],
+        Pdf = (bool?)a["pdf"], Image = (bool?)a["image"], List = (bool?)a["list"],
+    };
+
+    /// <summary>A stored file as the writer takes it: its path and bytes, with its type, groups, actions and lock as the case gives them.</summary>
+    private static JazminFileInput FileFrom(JsonNode? given)
+    {
+        var f = given!.AsObject();
+        return new JazminFileInput((string)f["path"]!, StoredBytes(f["content"]!.AsObject()))
+        {
+            Type = (string?)f["type"],
+            Groups = f["groups"] is JsonArray groups ? groups.Select(g => (string)g!).ToList() : null,
+            Actions = ActionsFrom(f["actions"]),
+            Lock = (string?)f["lock"],
+        };
+    }
+
     /// <summary>The change file that the reader's key makes of the rows <paramref name="given"/> updates, adds and deletes (spec 7.9).</summary>
     private static byte[] ChangeFile(JazminReader reader, JsonNode given)
     {
@@ -742,10 +776,12 @@ public sealed class ConformanceTests
     {
         // A shared file (README, "Sequences"): its owner key, its grants, and what its document lets keys send back.
         var key = Resolve(given["key"]) is { } text ? JazminKey.Parse((string)text!) : null;
+        // The password a non-shared file was written with: a step opens and rewrites the file with it, keeping its KDF count.
+        var password = given["password"] is { } writePw ? (string?)Resolve(writePw) : null;
         static string[]? Names(JsonNode? list) => list is JsonArray names ? names.Select(n => (string)n!).ToArray() : null; // "*" or left out: all
         static JazminGrant GrantOf(JsonNode g) => new(JazminAccessKey.Parse((string)Resolve(g["key"])!))
         {
-            Rows = Names(g["rows"]), Columns = Names(g["columns"]), Label = (string?)g["label"],
+            Rows = Names(g["rows"]), Columns = Names(g["columns"]), Files = Names(g["files"]), Label = (string?)g["label"],
             Expires = g["expires"] is { } ends ? DateTimeOffset.Parse((string)ends!, CultureInfo.InvariantCulture) : null,
             Edit = g["edit"] is not JsonObject limit ? null : limit.Count == 0 ? JazminEditLimit.None // {}: no limit
                 : new JazminEditLimit { Columns = Names(limit["columns"]), Add = (bool?)limit["add"], Delete = (bool?)limit["delete"] },
@@ -757,8 +793,24 @@ public sealed class ConformanceTests
                 Key = Names(edit["key"])!, Columns = Names(edit["columns"]) ?? [], Add = (bool?)edit["add"] ?? false, Delete = (bool?)edit["delete"] ?? false,
             },
         };
+        var lockPath = path + ".lock";
+        string? held = null; // the text a `hold` step wrote into `<path>.lock`, as another writer would; null when none
+        // A step the writer must refuse leaves the file as it was and nothing of its own beside it (spec 11, 11.2): the
+        // bytes unchanged, no half-written temp file, and a lock file only if a `hold` made it, holding the bytes given it.
+        void RefusalKept(byte[] before, string label)
+        {
+            Assert.True(before.AsSpan().SequenceEqual(File.ReadAllBytes(path)), $"{label} changed the file");
+            var baseName = Path.GetFileName(path);
+            var stray = Directory.GetFiles(Path.GetDirectoryName(path)!).Select(Path.GetFileName)
+                .Where(n => n != baseName && n != baseName + ".lock" && n!.StartsWith(baseName, StringComparison.Ordinal)).ToList();
+            Assert.True(stray.Count == 0, $"{label} left {string.Join(", ", stray)} beside the file");
+            if (held is null) Assert.False(File.Exists(lockPath), $"{label} left a lock file");
+            else Assert.Equal(held, File.ReadAllText(lockPath));
+        }
         try
         {
+            // A stale lock from an earlier run of the same case (a `hold` with no `release`): the runner clears its own leftover.
+            if (File.Exists(lockPath)) File.Delete(lockPath);
             var tables = given["tables"] is JsonArray list ? list.Select(t => TableFrom(t!.AsObject())).ToList() : [TableFrom(given)];
             var options = new JazminWriteOptions
             {
@@ -766,6 +818,11 @@ public sealed class ConformanceTests
                 Codec = (string?)given["codec"] == "none" ? JazminCodec.None : JazminCodec.Deflate,
                 Metadata = Resolve(given["metadata"])?.DeepClone().AsObject(),
                 Key = key,
+                // A file encrypted with a password (spec 7.2, 7.3), and the KDF count it is written with, resolved from the fixtures or given.
+                Password = given["password"] is { } pw ? (string?)Resolve(pw) : null,
+                KdfIterations = given["kdfIterations"] is { } kdf ? (int)Resolve(kdf)! : new JazminWriteOptions().KdfIterations,
+                // Files stored in the document (spec 6.8): each given as text, base64 or a repeated unit, with its type, groups, actions and lock.
+                Files = given["files"] is JsonArray storedFiles ? storedFiles.Select(FileFrom).ToList() : null,
                 Access = given["access"] is { } access ? new JazminAccessOptions
                 {
                     PartitionBy = (string?)access["partitionBy"], Grants = access["grants"]!.AsArray().Select(g => GrantOf(g!)).ToList(),
@@ -804,6 +861,21 @@ public sealed class ConformanceTests
             foreach (var step in steps ?? [])
             {
                 var (kind, s) = step!.AsObject().Single();
+                if (kind == "hold")
+                {
+                    // The runner itself makes `<path>.lock`, failing if it is there, as another writer on another computer would.
+                    using (var fs = new FileStream(lockPath, FileMode.CreateNew)) fs.Write(System.Text.Encoding.UTF8.GetBytes((string)s!["text"]!));
+                    held = (string)s!["text"]!;
+                    continue;
+                }
+                if (kind == "release")
+                {
+                    // The runner takes its own lock file back; it must still be there with the bytes it wrote (no library touched it).
+                    Assert.Equal(held, File.ReadAllText(lockPath));
+                    File.Delete(lockPath);
+                    held = null;
+                    continue;
+                }
                 if (kind == "change")
                 {
                     // A change file made with a key, from the file as it is now. It is kept until a later step applies it.
@@ -813,25 +885,57 @@ public sealed class ConformanceTests
                 }
                 if (kind == "apply")
                 {
-                    // The owner applies one: what was done, or the refusal, is the step's expect, and the steps go on.
+                    // The owner applies one: what was done, or the refusal, is the step's expect, and the steps go on. A
+                    // lock another writer holds refuses it too (refused: another-writer); making the change file only reads.
+                    // The counts form of a successful apply also has a `refused` (a number): the another-writer refusal is the string one.
+                    var refusedAnother = s!["expect"]?["refused"] is JsonValue rv && rv.GetValueKind() == JsonValueKind.String;
+                    var before = refusedAnother ? File.ReadAllBytes(path) : null;
                     var got = Applied(path, changeFiles[(string)s!["change"]!], key, (bool?)s["overwrite"] ?? false);
-                    if (!JsonNode.DeepEquals(got, s["expect"])) throw new Xunit.Sdk.XunitException($"applying {s["change"]} gave {got.ToJsonString()}, not {s["expect"]!.ToJsonString()}");
+                    if (refusedAnother)
+                    {
+                        if (got["error"] is null) throw new Xunit.Sdk.XunitException($"applying {s["change"]} was not refused");
+                        RefusalKept(before!, $"applying {s["change"]}");
+                    }
+                    else if (!JsonNode.DeepEquals(got, s["expect"])) throw new Xunit.Sdk.XunitException($"applying {s["change"]} gave {got.ToJsonString()}, not {s["expect"]!.ToJsonString()}");
                     continue;
                 }
                 var columns = tables[0].Table.Columns;
                 var insert = s!["insert"]?.AsArray().Select(row => (IReadOnlyDictionary<string, object?>)columns.Where(c => row!.AsObject().ContainsKey(c.Name))
                     .ToDictionary(c => c.Name, c => Native(c, row![c.Name]))).ToList() ?? [];
                 var grants = s["grants"]?.AsArray().Select(g => GrantOf(g!)).ToList() ?? [];
-                if (kind == "append") JazminFile.Append(path, new JazminAppend { Key = key, Insert = insert, Grant = grants });
-                else
-                    JazminFile.Update(path, new JazminUpdate
+                // Stored files a step adds or replaces (spec 6.8), paths it removes, and locks it adds, changes or removes (6.8.1).
+                var addFiles = s["addFiles"]?.AsArray().Select(FileFrom).ToList() ?? [];
+                var removeFiles = s["removeFiles"]?.AsArray().Select(n => (string)n!).ToList() ?? [];
+                var locks = s["locks"]?.AsArray().ToDictionary(l => (string)l!["id"]!, l => l!["password"] is null && l["iterations"] is null ? null
+                    : (JazminLockOptions?)new JazminLockOptions { Password = (string?)l["password"], Iterations = (int?)l["iterations"] ?? new JazminLockOptions().Iterations });
+                var beforeStep = s["expect"] is not null ? File.ReadAllBytes(path) : null;
+                try
+                {
+                    if (kind == "append")
+                        JazminFile.Append(path, new JazminAppend { Key = key, Password = password, Insert = insert, Grant = grants, AddFiles = addFiles, RemoveFiles = removeFiles, Locks = locks });
+                    else
+                        JazminFile.Update(path, new JazminUpdate
+                        {
+                            Key = key, Password = password, Insert = insert, Grant = grants, AddFiles = addFiles, RemoveFiles = removeFiles, Locks = locks,
+                            Delete = s["delete"] is { } filter ? JazminFilter.Parse(filter.ToJsonString()) : null,
+                            Revoke = s["revoke"]?.AsArray().Select(k => JazminAccessKey.Parse((string)Resolve(k)!)).ToList() ?? [],
+                            Package = s.AsObject().ContainsKey("edit") ? Settings(s["edit"]) : null,
+                            Masks = s["masks"]?.AsObject().ToDictionary(m => m.Key, m => MaskFrom(m.Value)), // null takes a mask away
+                        });
+                }
+                catch (JazminException error) when (s["expect"] is not null)
+                {
+                    // A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, nothing of its own beside
+                    // it, a held lock kept. `refused: another-writer` passes on any error (decision 2); `error` names the kind.
+                    if ((string?)s["expect"]!["refused"] != "another-writer")
                     {
-                        Key = key, Insert = insert, Grant = grants,
-                        Delete = s["delete"] is { } filter ? JazminFilter.Parse(filter.ToJsonString()) : null,
-                        Revoke = s["revoke"]?.AsArray().Select(k => JazminAccessKey.Parse((string)Resolve(k)!)).ToList() ?? [],
-                        Package = s.AsObject().ContainsKey("edit") ? Settings(s["edit"]) : null,
-                        Masks = s["masks"]?.AsObject().ToDictionary(m => m.Key, m => MaskFrom(m.Value)), // null takes a mask away
-                    });
+                        var got = new JsonObject { ["error"] = ErrorKind(error) };
+                        if (!JsonNode.DeepEquals(got, s["expect"])) throw new Xunit.Sdk.XunitException($"{kind} refused with {got.ToJsonString()}, not {s["expect"]!.ToJsonString()}");
+                    }
+                    RefusalKept(beforeStep!, kind);
+                    continue;
+                }
+                if (s["expect"] is not null) throw new Xunit.Sdk.XunitException($"{kind} was not refused, expected {s["expect"]!.ToJsonString()}");
             }
             return null;
         }

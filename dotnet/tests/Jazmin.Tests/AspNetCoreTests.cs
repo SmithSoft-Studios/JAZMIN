@@ -22,10 +22,12 @@ public sealed class AspNetCoreTests : IAsyncLifetime
     private readonly string _dir = Directory.CreateTempSubdirectory("jazmin-aspnetcore-").FullName;
     private readonly JazminKey _key = JazminKey.Generate();
     private readonly byte[] _big = Enumerable.Range(0, 600_000).Select(i => (byte)((i * 31 + 7) & 255)).ToArray();
+    private readonly JazminKey _lockedOwner = JazminKey.Generate();
     private WebApplication? _app;
     private HttpClient _http = new();
 
     private string FilePath => Path.Combine(_dir, "docs.jzm");
+    private string LockedPath => Path.Combine(_dir, "locked.jzm");
 
     public async Task InitializeAsync()
     {
@@ -41,6 +43,24 @@ public sealed class AspNetCoreTests : IAsyncLifetime
                    Package = new JazminPackage { Entry = "index.html", AllowedOrigins = ["https://fonts.example.com"] },
                }))
             writer.WriteValues([1L]);
+
+        // An access-controlled file (spec 6.8.1): one open file, and one behind a password lock. Served with the
+        // access key below, which lists the locked file but cannot open it until the lock is unlocked.
+        var lockedKey = _lockedOwner.CreateAccessKey();
+        using (var writer = JazminWriter.Create(LockedPath, [new JazminColumn("id", JazminType.Int), new JazminColumn("group", JazminType.String)],
+                   new JazminWriteOptions
+                   {
+                       Key = _lockedOwner,
+                       Access = new JazminAccessOptions { PartitionBy = "group", Grants = [new JazminGrant(lockedKey) { Rows = ["A"] }] },
+                       Files =
+                       [
+                           new JazminFileInput("open.txt", Encoding.UTF8.GetBytes("open")) { Groups = ["A"] },
+                           new JazminFileInput("secret.html", Encoding.UTF8.GetBytes("<!doctype html><p>secret</p>")) { Groups = ["A"], Lock = "pw" },
+                       ],
+                       Locks = new Dictionary<string, JazminLockOptions?> { ["pw"] = new() { Password = "open sesame", Iterations = 1000 } },
+                       Package = new JazminPackage { Entry = "open.txt" },
+                   }))
+            writer.WriteValues([1L, "A"]);
 
         var keys = JsonNode.Parse(File.ReadAllText(Path.Combine(Fuzzing.Fixtures, "keys.json")))!;
         var bob = JazminAccessKey.Parse((string)keys["bob"]!);
@@ -59,6 +79,7 @@ public sealed class AspNetCoreTests : IAsyncLifetime
         }));
         _app.MapJazminFiles("/open/{id}", _ => ValueTask.FromResult<JazminFileSource?>(new JazminFileSource(FilePath, new JazminReadOptions { Key = _key })),
             new JazminFilesOptions { Sandbox = false, Origin = "https://files.example.com" });
+        _app.MapJazminFiles("/locked/{id}", _ => ValueTask.FromResult<JazminFileSource?>(new JazminFileSource(LockedPath, new JazminReadOptions { AccessKey = lockedKey })));
         await _app.StartAsync();
         var address = _app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
         _http = new HttpClient { BaseAddress = new Uri(address) };
@@ -144,37 +165,18 @@ public sealed class AspNetCoreTests : IAsyncLifetime
     }
 
     [Fact]
-    public void DocumentPolicy_IsTheViewers()
+    public async Task AFileBehindALockTheReaderHasNotUnlocked_Is403_WithNoBody()
     {
-        // The strings js/src/server.js documentPolicy() gives for these settings (server.test.js checks that against the
-        // viewer's own policy()).
-        Assert.Equal(
-            "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src blob: data:; font-src blob: data:; "
-            + "media-src blob: data:; object-src blob:; frame-src blob:; worker-src blob:; connect-src blob: data:",
-            DocumentPolicy.For(null));
-        Assert.Equal(
-            "default-src 'none'; script-src 'unsafe-inline' blob: 'wasm-unsafe-eval' https://api.example.com; style-src 'unsafe-inline' blob: https://api.example.com; "
-            + "img-src blob: data: https://api.example.com; font-src blob: data: https://api.example.com; media-src blob: data: https://api.example.com; "
-            + "object-src blob:; frame-src blob:; worker-src blob:; connect-src blob: data: https://api.example.com",
-            DocumentPolicy.For(new JazminPackage { AllowedOrigins = ["https://api.example.com"], AllowWasm = true }));
+        // 403 is decided before any header or byte (otherwise OpenFile throws mid-stream); HEAD is the same.
+        var get = await Get("/locked/x/secret.html");
+        Assert.Equal(HttpStatusCode.Forbidden, get.StatusCode);
+        Assert.False(get.Headers.Contains("ETag"));
+        Assert.Empty(await get.Content.ReadAsByteArrayAsync());
+        Assert.Equal(HttpStatusCode.Forbidden, (await Get("/locked/x/secret.html", method: HttpMethod.Head)).StatusCode);
+        // An open file beside it is served as usual.
+        var open = await Get("/locked/x/open.txt");
+        Assert.Equal(HttpStatusCode.OK, open.StatusCode);
+        Assert.Equal("open", await open.Content.ReadAsStringAsync());
     }
 
-    [Fact]
-    public void DocumentPolicy_KeepsOnlyCleanHttpsOrigins()
-    {
-        // Defence in depth: even if a package reached here with origins a conformant writer refuses, the policy keeps
-        // only clean https origins, so nothing widens it and no ';' injects a directive.
-        var policy = DocumentPolicy.For(
-            new JazminPackage
-            {
-                AllowedOrigins = ["https://api.example.com", "http://plain.example", "*", "evil", "https://a.example; script-src https://attacker.example *", "https://b.example"],
-            },
-            "'self'");
-        var scriptSrc = policy.Split("; ").Where(d => d.StartsWith("script-src")).ToList();
-        Assert.Single(scriptSrc);
-        Assert.Equal("script-src 'unsafe-inline' blob: 'self' https://api.example.com https://b.example", scriptSrc[0]);
-        Assert.DoesNotContain("http://plain.example", policy);
-        Assert.DoesNotContain("attacker", policy);
-        Assert.DoesNotContain(" *", policy);
-    }
 }

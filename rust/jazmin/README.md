@@ -25,7 +25,7 @@ implementation runs against the shared fixtures.
 | `shared` (the first part): access-controlled files, by their owner key and by access keys, online keys and keys that expire, masked columns, an owner's chunk map that is wrong | 160 | **passes all** |
 | `files` (the first part): embedded files, listed and read whole or in part; package settings, actions and saved shapes; an export shape run to JSON and to XML, with links; files behind locks | 227 | **passes all** |
 | `signed`: publisher signatures (spec 6.9), with the test PKI's roots, revocation lists and status answers | 83 | **passes all** |
-| `write`: files with no key written from each case's rows and options, read back, and read by the JavaScript and .NET libraries in CI | 15 | **passes all** |
+| `write`: files written from each case's rows and options — with no key, with a key or a password, and with stored files — read back, and read by the JavaScript and .NET libraries in CI | 29 | **passes all** |
 
 What this version does not handle is refused with an error that says so (`Error::Unsupported`), never answered
 wrongly.
@@ -281,7 +281,8 @@ or taken from another file does not open. Each file has a new id, a new salt and
 files written with one key share no section key. Without the key nothing of the file is read: not its rows, its
 column names, its metadata or its indexes. A password is turned into the key by PBKDF2-HMAC-SHA256 with the
 file's salt, in `kdf_iterations` rounds: 600,000 when not given, and from 1,000 to 10,000,000 (opening the file
-runs them again). A key and a password together, an empty password, and a key whose text is mistyped (its
+runs them again). `reader.password_iterations()` gives that count for a password file, and `None` for any other.
+A key and a password together, an empty password, and a key whose text is mistyped (its
 checksum shows it) are refused before anything is written. A key that is lost cannot be made again, and the file
 with it is lost; a password is as strong as it is hard to guess.
 

@@ -349,10 +349,17 @@ jazmin_writer_finish(writer, &done, &error);
 - **CSV has no mark for its end, so you say it:** a call with `data` NULL and `len` 0. While a text is open the
   file is not finished and no other rows are taken. Text with no header (text of no bytes, too) is refused.
 - **In, from JSON** (spec 10.1): `jazmin_json_columns` works the columns out from JSON — an array of objects, JSON
-  Lines, or a single object — and `jazmin_writer_json` takes the whole document in one call: the core reads JSON
-  whole, so there is no end mark and no cutting (unlike CSV). A member is a column by its name, read as the column's
-  type; a member that is no column is left out, a column an object leaves out is null. `{"detectDates": true}` to
-  `jazmin_json_columns` reads an ISO 8601 string as a datetime; a document whose bytes are not UTF-8 is refused.
+  Lines, or a single object — and `jazmin_writer_json` takes the rows, like `jazmin_writer_xml`: whole as `data` and
+  `len`, or **streamed from a file path** a block at a time (`from_path`, `data` NULL and `len` 0), so a file of any
+  size is read with bounded memory. A member is a column by its name, read as the column's type; a member that is no
+  column is left out, a column an object leaves out is null. `{"detectDates": true}` to `jazmin_json_columns` reads an
+  ISO 8601 string as a datetime; a document whose bytes are not UTF-8 is refused.
+- **In, from XML** (spec 10.3): `jazmin_xml_columns` works the columns out from the canonical tabular shape
+  (`<jazmin><row><name>Ann</name>…</row></jazmin>`), and `jazmin_writer_xml` takes the rows — whole as `data` and
+  `len`, or **streamed from a file path** a block at a time (`from_path`, `data` NULL and `len` 0), so a file of any
+  size is read with bounded memory. Each element names a column; `{"inferTypes": false}` keeps every column text; an
+  element that is no column is left out, a column no row has is null; a DOCTYPE, non-well-formed XML and non-UTF-8
+  bytes are refused. List and object columns are not read from XML.
 - `"upsert"` in place of `"insert"` upserts by the key columns, in an append and an update, as for Arrow rows.
   After an error from the text the writer takes nothing more: free it.
 
@@ -364,9 +371,9 @@ CI builds the library on Linux, Windows and macOS, and on each:
 
 - [tests/conformance.py](tests/conformance.py) runs every reading level of the
   [conformance suite](../../spec/conformance/README.md) through the built library (733 cases), and its `write` level
-  (15 cases): pyarrow reads the rows, and makes those to write, which are given in pieces cut at every byte in some
-  cases. On Linux the JavaScript and .NET libraries then read the files it wrote (CI job "Core writes, JavaScript and
-  .NET read").
+  (29 cases, files written with no key, with a key or a password, and with stored files): pyarrow reads the rows, and
+  makes those to write, which are given in pieces cut at every byte in some cases. On Linux the JavaScript and .NET
+  libraries then read the files it wrote (CI job "Core writes, JavaScript and .NET read").
 - [tests/every_function.c](tests/every_function.c) calls every function, compiled as C11 and as C++17 with warnings as
   errors. On Linux it also runs under valgrind, a writer that is given up half-way included.
 - `cargo test --package jazmin-c` gives each function what it must refuse (NULL, text that is not UTF-8, options that
@@ -375,10 +382,14 @@ CI builds the library on Linux, Windows and macOS, and on each:
   beside it), and options that hold what looks like a secret (no message repeats a value). Shared files are read
   back with each key: what its grant gives and no more, masks and locks before and after they are opened, an online
   grant with and without its token, a grant that had expired.
-- The suite's `sequences` level (53 cases) runs through the library whole: each shared file is written with its
+- The suite's `sequences` level (100 cases) runs through the library whole: each shared file is written with its
   grants and limits, then changed step by step (appends, updates, change files made with a key and applied by the
-  owner, each also as a dry run first), and every check is made, what a key may send back included. An append that
-  gives an object column a new field is checked there too.
+  owner, each also as a dry run first), and every check is made, what a key may send back included. Stored files are
+  carried through the changes and added, replaced and removed by appends and updates, with their file groups and
+  locks; a file with a key or a password gains its first file this way too. The runner itself makes a lock file
+  beside a file, as another writer would, and checks that an append, an update or an applied change is then refused
+  with nothing changed and the lock untouched (spec 11.2). An append that gives an object column a new field is checked
+  there too.
 - Appends in `cargo test`: the two streams (insert and upsert) cut every 5 bytes and given in turn; the file's lock
   held and given back; an append given up, or failed at each step, leaves the file the same byte for byte.
 - Updates in `cargo test`: every option, with what the file reads afterwards; values set in every column type, and in

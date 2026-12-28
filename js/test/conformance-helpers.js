@@ -81,6 +81,8 @@ function describe(reader) {
     readerFeatures: [...reader.readerFeatures].sort(),
     writerFeatures: [...reader.writerFeatures].sort(),
     encrypted: reader.encrypted,
+    // The PBKDF2 rounds of a password file (spec 7.2); left out for any other file.
+    ...(reader.kdfIterations == null ? {} : { kdfIterations: reader.kdfIterations }),
   };
 }
 
@@ -304,6 +306,23 @@ export function native(column, value) {
 /** The name of the file a `write` case is written to: its id, with each / as --. */
 export const writtenName = (id) => `${id.replaceAll('/', '--')}.jzm`;
 
+/** A stored file's bytes (spec 6.8): its text as UTF-8, its base64, or a unit repeated to `size` bytes. */
+function storedBytes(content) {
+  if ('text' in content) return Buffer.from(content.text, 'utf8');
+  if ('base64' in content) return Buffer.from(content.base64, 'base64');
+  const unit = Buffer.from(content.repeat, 'base64');
+  const out = Buffer.alloc(content.size);
+  for (let i = 0; i < out.length; i++) out[i] = unit[i % unit.length];
+  return out;
+}
+
+/** A stored file as the writer takes it: its path and bytes, with its type, groups, actions and lock as the case gives them. */
+const storedFile = ({ path, type, content, groups, actions, lock }) => ({
+  path, content: storedBytes(content),
+  ...(type === undefined ? {} : { type }), ...(groups === undefined ? {} : { groups }),
+  ...(actions === undefined ? {} : { actions }), ...(lock === undefined ? {} : { lock }),
+});
+
 /**
  * Writes a `write` case (spec/conformance/README.md, "Writing") to `target` with this library: `{}` when it was
  * written, or `{ error: kind }` when the writer refused it. What each `apply` step gave is added to `applied`, and is
@@ -317,18 +336,35 @@ export function writeCase(testCase, target, applied = []) {
   });
   // A shared file (README, "Sequences"): its owner key, its grants, and what its document lets keys send back.
   const key = given.key === undefined ? undefined : JazminKey.parse(resolve(given.key));
-  const grantOf = ({ key: accessKey, rows = '*', columns = '*', label, expires, edit }) => ({
-    key: JazminAccessKey.parse(resolve(accessKey)), rows, columns, ...(label === undefined ? {} : { label }), ...(expires === undefined ? {} : { expires }),
+  // The password a non-shared file was written with: a step opens and rewrites the file with it, keeping its KDF count.
+  const password = given.password === undefined ? undefined : resolve(given.password);
+  const grantOf = ({ key: accessKey, rows = '*', columns = '*', files, label, expires, edit }) => ({
+    key: JazminAccessKey.parse(resolve(accessKey)), rows, columns, ...(files === undefined ? {} : { files }), ...(label === undefined ? {} : { label }), ...(expires === undefined ? {} : { expires }),
     ...(edit === undefined ? {} : { edit: Object.keys(edit).length ? edit : null }), // {}: no limit
+  });
+  // The stored files a step adds or replaces (spec 6.8), the paths it removes, and the locks it adds, changes or removes
+  // (6.8.1), as append() and update() take them: a lock as a map of its id to { password, iterations } (null removes it).
+  const stepFiles = (s) => ({
+    ...(s.addFiles ? { addFiles: s.addFiles.map(storedFile) } : {}),
+    ...(s.removeFiles ? { removeFiles: s.removeFiles } : {}),
+    ...(s.locks ? { locks: Object.fromEntries(s.locks.map(({ id, ...lock }) => [id, Object.keys(lock).length ? lock : null])) } : {}),
   });
   const settings = (edit) => (edit ? { edit } : {});
   const access = given.access && { ...given.access, grants: given.access.grants.map(grantOf) };
   const options = Object.fromEntries(Object.entries({
     chunkRows: given.chunkRows, codec: given.codec, metadata: resolve(given.metadata), key, access, package: given.edit && settings(given.edit),
+    // A file written with a password, and the KDF count it is written with (spec 7.3): resolved from the fixtures or given.
+    password: given.password === undefined ? undefined : resolve(given.password),
+    kdfIterations: given.kdfIterations === undefined ? undefined : resolve(given.kdfIterations),
+    // Files stored in the document (spec 6.8): each given as text, base64 or a repeated unit, with its type, groups, actions and lock.
+    files: given.files && given.files.map(storedFile),
     // The locks of masked columns (README, "Sequences"); a column's own `mask` goes to the writer as the case gives it.
     locks: given.locks && Object.fromEntries(given.locks.map(({ id, ...lock }) => [id, lock])),
   }).filter(([, v]) => v !== undefined));
   const rowsOf = (columns, rows) => resolve(rows).map((row) => Object.fromEntries(columns.filter((c) => c.name in row).map((c) => [c.name, native(c, row[c.name])])));
+  // A stale lock from an earlier run of the same case (a `hold` with no `release`, e.g. readers-are-not-blocked): the
+  // runner owns the file, so it clears its own leftover before writing the file afresh.
+  fs.rmSync(`${target}.lock`, { force: true });
   try {
     if (given.tables) {
       const declared = tables.map(({ name, columns, sortedBy }) => ({ name, columns, ...(sortedBy ? { sortedBy } : {}) }));
@@ -339,8 +375,40 @@ export function writeCase(testCase, target, applied = []) {
     }
     // The steps of a `sequences` case, one after another, each by the file's owner.
     const changeFiles = new Map();
+    let held = null; // the UTF-8 a `hold` step wrote into `<target>.lock`, as another writer would; null when none
+    const lockPath = `${target}.lock`;
+    // A step the writer must refuse leaves the file as it was and nothing of its own beside it (spec 11, 11.2): the
+    // bytes unchanged, no half-written `.tmp`, and a lock file only if a `hold` made it, holding the bytes given it.
+    const refusalKept = (before, label) => {
+      assert.ok(before.equals(fs.readFileSync(target)), `${testCase.id}: ${label} changed the file`);
+      const base = path.basename(target);
+      const stray = fs.readdirSync(path.dirname(target)).filter((n) => n !== base && n !== `${base}.lock` && n.startsWith(base));
+      assert.deepEqual(stray, [], `${testCase.id}: ${label} left ${stray.join(', ')} beside the file`);
+      if (held === null) assert.ok(!fs.existsSync(lockPath), `${testCase.id}: ${label} left a lock file`);
+      else assert.equal(fs.readFileSync(lockPath, 'utf8'), held, `${testCase.id}: ${label} changed the lock file`);
+    };
+    // `{ refused: 'another-writer' }`: a `hold` is in force and any error passes (decision 2). `{ error: <kind> }`:
+    // that kind. Either way the file is kept, and a held lock with its bytes.
+    const judgeRefusal = (expect, error, before, label) => {
+      if (expect.refused === 'another-writer') assert.ok(error, `${testCase.id}: ${label} was not refused`);
+      else assert.deepEqual({ error: errorKind(error) }, expect, `${testCase.id}: ${label} refused`);
+      refusalKept(before, label);
+    };
     for (const step of testCase.steps ?? []) {
       const [[kind, s]] = Object.entries(step);
+      if (kind === 'hold') {
+        // The runner itself makes `<target>.lock`, failing if it is there, as another writer on another computer would.
+        fs.writeFileSync(lockPath, s.text, { flag: 'wx' });
+        held = s.text;
+        continue;
+      }
+      if (kind === 'release') {
+        // The runner takes its own lock file back; it must still be there with the bytes it wrote (no library touched it).
+        assert.equal(fs.readFileSync(lockPath, 'utf8'), held, `${testCase.id}: the lock file changed before release`);
+        fs.rmSync(lockPath);
+        held = null;
+        continue;
+      }
       if (kind === 'change') {
         // A change file made with a key, from the file as it is now. It is kept until a later step applies it.
         const reader = open(target, openOptions({ key: s.key }));
@@ -352,7 +420,10 @@ export function writeCase(testCase, target, applied = []) {
         continue;
       }
       if (kind === 'apply') {
-        // The owner applies a change file made earlier: what was done, or the refusal, and the steps go on.
+        // The owner applies a change file made earlier: what was done, or the refusal, and the steps go on. A lock
+        // another writer holds refuses it too (`refused: 'another-writer'`); making the change file only reads.
+        const refusedAnother = s.expect?.refused === 'another-writer';
+        const before = s.expect ? fs.readFileSync(target) : null;
         let got;
         try {
           const r = applyChanges(target, changeFiles.get(s.change), { key, ...(s.overwrite ? { overwrite: true } : {}) });
@@ -361,19 +432,35 @@ export function writeCase(testCase, target, applied = []) {
           got = { error: errorKind(error) };
         }
         applied.push(got);
-        if (s.expect) assert.deepEqual(got, s.expect, `${testCase.id}: applying ${s.change}`);
+        if (refusedAnother) {
+          assert.ok('error' in got, `${testCase.id}: applying ${s.change} was not refused`);
+          refusalKept(before, `applying ${s.change}`);
+        } else if (s.expect) assert.deepEqual(got, s.expect, `${testCase.id}: applying ${s.change}`);
         continue;
       }
       const changes = {
-        ...(key ? { key } : {}), ...(s.insert ? { insert: rowsOf(tables[0].columns, s.insert) } : {}), ...(s.grants ? { grant: s.grants.map(grantOf) } : {}),
+        ...(key ? { key } : {}), ...(password === undefined ? {} : { password }),
+        ...(s.insert ? { insert: rowsOf(tables[0].columns, s.insert) } : {}), ...(s.grants ? { grant: s.grants.map(grantOf) } : {}),
+        ...stepFiles(s),
       };
-      if (kind === 'append') append(target, changes);
-      else {
-        update(target, {
-          ...changes, ...(s.delete ? { delete: s.delete } : {}), ...(s.revoke ? { revoke: s.revoke.map((k) => JazminAccessKey.parse(resolve(k))) } : {}),
-          ...('edit' in s ? { package: settings(s.edit) } : {}), ...(s.masks ? { masks: s.masks } : {}),
-        });
+      const before = s.expect ? fs.readFileSync(target) : null;
+      try {
+        if (kind === 'append') append(target, changes);
+        else {
+          update(target, {
+            ...changes, ...(s.delete ? { delete: s.delete } : {}), ...(s.revoke ? { revoke: s.revoke.map((k) => JazminAccessKey.parse(resolve(k))) } : {}),
+            ...('edit' in s ? { package: settings(s.edit) } : {}), ...(s.masks ? { masks: s.masks } : {}),
+          });
+        }
+      } catch (error) {
+        // A step the writer must refuse (narrowing file groups by an append, a lock file another writer holds): the
+        // step gives its `expect`, and the file is left as it was (the library changes nothing on a refusal). An
+        // error with no `expect` is a fault that stops the case.
+        if (!s.expect) throw error;
+        judgeRefusal(s.expect, error, before, kind);
+        continue;
       }
+      if (s.expect) assert.fail(`${testCase.id}: ${kind} was not refused, expected ${JSON.stringify(s.expect)}`);
     }
     return {};
   } catch (error) {

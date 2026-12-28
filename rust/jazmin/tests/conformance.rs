@@ -5,9 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use jazmin::{
-    append, apply_changes, datetime_text, update, verify_publisher_trusting, write_changes, Access, AccessState, Append, ApplyOptions, Changes, Codec, Column,
-    ColumnGroup, EditLimit, EditSettings, Error, FileLock, FileSource, Grant, Granted, Json, Mask, MaskShow, OpenOptions, Package, PublisherIdentity,
-    PublisherOptions, Query, Reader, SortKey, StatusAnswer, Table, TableChanges, Type, Update, Value, WriteOptions, WriteTable, Writer,
+    append, apply_changes, datetime_text, update, verify_publisher_trusting, write_changes, Access, AccessState, AddFile, Append, ApplyOptions, Changes, Codec,
+    Column, ColumnGroup, EditLimit, EditSettings, Error, FileContent, FileLock, FileSource, Grant, Granted, Json, Mask, MaskShow, OpenOptions, Package,
+    PublisherIdentity, PublisherOptions, Query, Reader, SortKey, StatusAnswer, StoreFile, Table, TableChanges, Type, Update, Value, WriteOptions, WriteTable,
+    Writer,
 };
 
 /// The levels of the suite this library passes. `the_levels_this_library_passes` fails if any of their cases fails.
@@ -153,6 +154,10 @@ fn describe(reader: &Reader, table: &Table) -> Json {
             ])
         });
         members.insert(5, ("sort".into(), Json::Array(keys.collect())));
+    }
+    // The PBKDF2 rounds of a password file (spec 7.2); left out for any other file.
+    if let Some(iterations) = reader.password_iterations() {
+        members.push(("kdfIterations".into(), Json::Number(iterations.to_string())));
     }
     Json::Object(members)
 }
@@ -982,6 +987,8 @@ fn grant_from(given: &Json) -> Grant {
         key: resolve(given.get("key").expect("a grant has a key")).as_str().expect("a key").to_owned(),
         rows: granted("rows").map_or(Granted::All, Granted::Named),
         columns: granted("columns").map_or(Granted::All, Granted::Named),
+        // The file groups the key sees besides everyone's and its partitions'; `None` when not given: no others.
+        files: granted("files").map(Granted::Named),
         label: given.get("label").and_then(Json::as_str).map(str::to_owned),
         expires: given.get("expires").and_then(Json::as_str).map(instant),
         // {}: no limit.
@@ -1081,11 +1088,12 @@ fn applied(path: &Path, change: &[u8], key: Option<String>, overwrite: bool) -> 
 }
 
 /// One step of a `sequences` case, by the file's owner.
-fn step(kind: &str, given: &Json, key: Option<String>, path: &Path) -> Result<(), Error> {
+fn step(kind: &str, given: &Json, key: Option<String>, password: Option<String>, path: &Path) -> Result<(), Error> {
     // The table's columns as the file has them now: a mask may have given it a column of what it shows, or of the
     // values that are not masked. A row leaves those empty, and the writer fills them by the mask's rule.
     let options = OpenOptions {
         key: key.clone(),
+        password: password.clone(),
         access_state: AccessState::Off,
         ..OpenOptions::default()
     };
@@ -1094,15 +1102,52 @@ fn step(kind: &str, given: &Json, key: Option<String>, path: &Path) -> Result<()
     let row = |row: &Json| columns.iter().map(|c| native(c, row.get(&c.name).unwrap_or(&Json::Null))).collect();
     let insert: Vec<Vec<Value>> = rows.map(row).collect();
     let grants: Vec<Grant> = given.get("grants").and_then(Json::as_array).into_iter().flatten().map(grant_from).collect();
+    // Stored files a step adds or replaces (spec 6.8), and the paths it removes.
+    let add_files: Vec<AddFile> = given
+        .get("addFiles")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .map(|f| {
+            let (file, bytes) = stored_file(f);
+            AddFile {
+                file,
+                content: FileContent::Bytes(bytes),
+            }
+        })
+        .collect();
+    let remove_files: Vec<String> = given
+        .get("removeFiles")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .map(str::to_owned)
+        .collect();
     if kind == "append" {
         let changes = Append {
             key,
+            password,
             insert,
             grants,
+            add_files,
+            remove_files,
             ..Append::default()
         };
         return append(path, &changes).map(|_| ());
     }
+    // Locks a step adds or changes (spec 6.8.1): a new password for a lock the file has, keeping its KDF count.
+    let locks: Vec<FileLock> = given
+        .get("locks")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .map(|lock| FileLock {
+            password: lock.get("password").and_then(Json::as_str).map(str::to_owned),
+            iterations: lock.get("iterations").and_then(Json::as_f64).map_or(FileLock::new("").iterations, |n| n as u32),
+            ..FileLock::new(lock.get("id").and_then(Json::as_str).expect("a lock has an id"))
+        })
+        .collect();
     // A mask given or changed; `null` takes it away.
     let masks = members(given.get("masks"));
     let table = TableChanges {
@@ -1122,8 +1167,12 @@ fn step(kind: &str, given: &Json, key: Option<String>, path: &Path) -> Result<()
     };
     let changes = Update {
         key,
+        password,
         tables: vec![(String::new(), table)],
         grants,
+        add_files,
+        remove_files,
+        locks,
         revoke: given
             .get("revoke")
             .map(|keys| names(&Json::Array(keys.as_array().expect("keys").iter().map(resolve).collect())))
@@ -1134,9 +1183,69 @@ fn step(kind: &str, given: &Json, key: Option<String>, path: &Path) -> Result<()
     update(path, &changes).map(|_| ())
 }
 
+/// A stored file's bytes (spec 6.8): its text as UTF-8, its base64, or a unit repeated to a size.
+fn stored_bytes(content: &Json) -> Vec<u8> {
+    if let Some(text) = content.get("text").and_then(Json::as_str) {
+        return text.as_bytes().to_vec();
+    }
+    if let Some(b64) = content.get("base64").and_then(Json::as_str) {
+        return unbase64(b64);
+    }
+    let unit = unbase64(content.get("repeat").and_then(Json::as_str).expect("repeat is base64"));
+    let size = content.get("size").and_then(Json::as_f64).expect("a file has a size") as usize;
+    (0..size).map(|i| unit[i % unit.len()]).collect()
+}
+
+/// A stored file as the writer takes it (spec 6.8): its path and bytes, with its type, groups, actions and lock.
+fn stored_file(given: &Json) -> (StoreFile, Vec<u8>) {
+    let file = StoreFile {
+        path: given.get("path").and_then(Json::as_str).expect("a file has a path").to_owned(),
+        media_type: given.get("type").and_then(Json::as_str).map(str::to_owned),
+        groups: given
+            .get("groups")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Json::as_str)
+            .map(str::to_owned)
+            .collect(),
+        actions: members(given.get("actions"))
+            .iter()
+            .filter_map(|(name, value)| value.as_bool().map(|allowed| (name.clone(), allowed)))
+            .collect(),
+        lock: given.get("lock").and_then(Json::as_str).map(str::to_owned),
+        ..StoreFile::default()
+    };
+    (file, stored_bytes(given.get("content").expect("a file has content")))
+}
+
+/// A step the writer must refuse leaves the file as it was and nothing of its own beside it (spec 11, 11.2): the bytes
+/// unchanged, no half-written temp file, and a lock file only if a `hold` made it, holding the bytes it was given.
+fn refusal_kept(path: &Path, lock_path: &Path, before: &[u8], held: Option<&str>, label: &str) -> Result<(), Error> {
+    if fs::read(path)? != before {
+        return Err(Error::Validation(format!("{label} changed the file")));
+    }
+    let base = path.file_name().expect("a file name").to_string_lossy().into_owned();
+    let lock_name = format!("{base}.lock");
+    for entry in fs::read_dir(path.parent().expect("a parent"))? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if name != base && name != lock_name && name.starts_with(&base) {
+            return Err(Error::Validation(format!("{label} left {name} beside the file")));
+        }
+    }
+    match held {
+        None if lock_path.exists() => return Err(Error::Validation(format!("{label} left a lock file"))),
+        Some(text) if fs::read_to_string(lock_path)? != text => return Err(Error::Validation(format!("{label} changed the lock file"))),
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Writes a `write` case to `path`, and then does the steps of a `sequences` case; an error is the writer's refusal.
 fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Error> {
     let key = given.get("key").map(|key| resolve(key).as_str().expect("a key").to_owned());
+    // The password a non-shared file was written with: a step opens and rewrites the file with it, keeping its KDF count.
+    let password = given.get("password").map(|p| resolve(p).as_str().expect("a password is text").to_owned());
     // The masks of a shared file's columns, and the locks that open them.
     let masked = given.get("columns").map(resolve);
     let masked = masked.as_ref().and_then(Json::as_array).into_iter().flatten();
@@ -1166,6 +1275,13 @@ fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Err
             })
             .collect(),
         package: given.get("edit").map(settings_from),
+        // A file encrypted with a password (spec 7.2, 7.3), and the KDF count it is written with, resolved or given.
+        password: password.clone(),
+        kdf_iterations: given
+            .get("kdfIterations")
+            .map(resolve)
+            .and_then(|n| n.as_f64())
+            .map_or(WriteOptions::default().kdf_iterations, |n| n as u32),
         chunk_rows: given
             .get("chunkRows")
             .and_then(Json::as_f64)
@@ -1177,6 +1293,15 @@ fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Err
         metadata: given.get("metadata").map(resolve),
         ..WriteOptions::default()
     };
+    // The lock file another writer would make beside the file (spec 11.2), and the text a `hold` step put in it.
+    let lock_path = {
+        let mut p = path.as_os_str().to_owned();
+        p.push(".lock");
+        std::path::PathBuf::from(p)
+    };
+    let mut held: Option<String> = None;
+    // A stale lock from an earlier run of the same case (a `hold` with no `release`): clear this runner's own leftover.
+    let _ = fs::remove_file(&lock_path);
     let out = std::io::BufWriter::new(fs::File::create(path)?);
     let tables: Vec<(WriteTable, Vec<Vec<Value>>)> = match given.get("tables").and_then(Json::as_array) {
         Some(tables) => tables.iter().map(table_from).collect(),
@@ -1202,6 +1327,11 @@ fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Err
             writer.write_row(row.clone())?;
         }
     }
+    // Files stored in the document (spec 6.8): each given as text, base64 or a repeated unit.
+    for stored in given.get("files").and_then(Json::as_array).into_iter().flatten() {
+        let (file, bytes) = stored_file(stored);
+        writer.add_file(&file, &bytes)?;
+    }
     writer.finish()?;
     let columns = &tables[0].0.columns;
     let mut change_files: Vec<(String, Vec<u8>)> = Vec::new();
@@ -1210,6 +1340,21 @@ fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Err
         let (kind, given) = &members[0];
         let name = |member: &str| given.get(member).and_then(Json::as_str).expect("a name").to_owned();
         match kind.as_str() {
+            // The runner makes `<path>.lock`, failing if it is there, as another writer on another computer would.
+            "hold" => {
+                let text = name("text");
+                let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&lock_path)?;
+                std::io::Write::write_all(&mut file, text.as_bytes())?;
+                held = Some(text);
+            }
+            // The runner takes its own lock file back; it must still be there with the bytes it wrote (no library touched it).
+            "release" => {
+                if fs::read_to_string(&lock_path)? != held.as_deref().unwrap_or("") {
+                    return Err(Error::Validation("the lock file changed before release".into()));
+                }
+                fs::remove_file(&lock_path)?;
+                held = None;
+            }
             // A change file made with a key, from the file as it is now. It is kept until a later step applies it.
             "change" => {
                 let sender = resolve(given.get("key").expect("a change has a key"));
@@ -1223,15 +1368,43 @@ fn write_case(given: &Json, steps: Option<&Json>, path: &Path) -> Result<(), Err
             }
             // The owner applies one: what was done, or the refusal, is the step's `expect`, and the steps go on.
             "apply" => {
+                // The owner applies one; a lock another writer holds refuses it too (refused: another-writer). Making the change file only reads.
                 let id = name("change");
                 let (_, change) = change_files.iter().find(|(known, _)| *known == id).expect("a change file made earlier");
-                let got = applied(path, change, key.clone(), given.get("overwrite").is_some());
                 let expect = given.get("expect").expect("an apply step has 'expect'");
-                if !same(expect, &got) {
+                let refused_another = expect.get("refused").and_then(Json::as_str) == Some("another-writer");
+                let before = if refused_another { fs::read(path)? } else { Vec::new() };
+                let got = applied(path, change, key.clone(), given.get("overwrite").is_some());
+                if refused_another {
+                    if got.get("error").is_none() {
+                        return Err(Error::Validation(format!("applying {id} was not refused")));
+                    }
+                    refusal_kept(path, &lock_path, &before, held.as_deref(), &format!("applying {id}"))?;
+                } else if !same(expect, &got) {
                     return Err(Error::Validation(format!("applying {id} gave {got}, not {expect}")));
                 }
             }
-            _ => step(kind, given, key.clone(), path)?,
+            _ => {
+                let before = if given.get("expect").is_some() { fs::read(path)? } else { Vec::new() };
+                let result = step(kind, given, key.clone(), password.clone(), path);
+                match given.get("expect") {
+                    // A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, nothing of its own beside
+                    // it, a held lock kept. `refused: another-writer` passes on any error (decision 2); `error` names the kind.
+                    Some(expect) => match result {
+                        Ok(()) => return Err(Error::Validation(format!("{kind} was not refused, expected {expect}"))),
+                        Err(error) => {
+                            if expect.get("refused").and_then(Json::as_str) != Some("another-writer") {
+                                let got = Json::Object(vec![("error".into(), Json::String(error.kind().into()))]);
+                                if !same(expect, &got) {
+                                    return Err(Error::Validation(format!("{kind} refused with {got}, not {expect}")));
+                                }
+                            }
+                            refusal_kept(path, &lock_path, &before, held.as_deref(), kind)?;
+                        }
+                    },
+                    None => result?,
+                }
+            }
         }
     }
     Ok(())
@@ -1289,7 +1462,7 @@ fn the_write_level() {
     if std::env::var_os("JAZMIN_WRITTEN").is_none() {
         let _ = fs::remove_dir_all(&dir);
     }
-    assert!(cases >= 85, "{cases} cases");
+    assert!(cases >= 125, "{cases} cases");
     assert!(
         failures.is_empty(),
         "level write: {} failures in its {cases} cases:\n{}",

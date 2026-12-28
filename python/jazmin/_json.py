@@ -44,6 +44,7 @@ def from_json(json, file, *, columns=None, detect_dates=False, **options):
 def import_json_file(path, file, *, columns=None, detect_dates=False, **options):
     """Makes the file `file` from the JSON file at `path` (UTF-8), and gives the number of rows: as `from_json`.
 
-    Without `columns` the file is read twice: once to work out the columns, once to write the rows.
+    The JSON is read a block at a time, so a file of any size takes one block and the one object being read of memory.
+    Without `columns` it is read twice: once to work out the columns, once to write the rows.
     """
     return _make(os.fsdecode(os.fspath(path)), file, columns, detect_dates, options)

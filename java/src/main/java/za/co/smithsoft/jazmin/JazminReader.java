@@ -24,13 +24,22 @@ public final class JazminReader implements AutoCloseable {
     public static final long END = -1L;
 
     private final Handle handle;
+    // Null for a reader leased from a JazminReaderCache: the lease owns the file and frees it, not this view.
     private final Cleaner.Cleanable cleanable;
     // Calls share the reader; close() waits for those under way.
     private final ReentrantReadWriteLock use = new ReentrantReadWriteLock();
 
     JazminReader(MemorySegment reader) {
+        this(reader, true);
+    }
+
+    /**
+     * @param owned true for a reader this object frees when closed or collected; false for a borrowed view of a
+     *     reader a {@link JazminReaderLease} owns, which this view never frees and must not be used past the lease.
+     */
+    JazminReader(MemorySegment reader, boolean owned) {
         this.handle = new Handle(reader, Native.READER_FREE);
-        this.cleanable = handle.freedWith(this);
+        this.cleanable = owned ? handle.freedWith(this) : null;
     }
 
     private interface Call<T> {
@@ -363,13 +372,65 @@ public final class JazminReader implements AutoCloseable {
         });
     }
 
+    /**
+     * Whether the file this reader opened from a path is no longer the version it read: an append added a version, or
+     * {@code update()}, {@code compact()}, {@code rotateKey()} or {@code rotateOwnerKey()} replaced it, or a copy with
+     * another version was put in its place. A file that is gone counts as changed; bytes left by an unfinished append
+     * do not. The check is cheap: the file's id, size, last 44 bytes and header are compared with what was opened (see
+     * the user guide, section 20.10). Ask it, then {@link #refresh()} when it is true, to follow a file that others
+     * write.
+     *
+     * @throws JazminValidationException for a reader opened from bytes, which has no path
+     */
+    public boolean changed() throws IOException {
+        return call((arena, reader, error) -> {
+            MemorySegment out = arena.allocate(ValueLayout.JAVA_BYTE);
+            out.set(ValueLayout.JAVA_BYTE, 0, (byte) 0);
+            Native.check((int) Native.READER_CHANGED.invokeExact(reader, out, error), error);
+            return out.get(ValueLayout.JAVA_BYTE, 0) != 0;
+        });
+    }
+
+    /**
+     * A reader of the file's new version, when there is one (see {@link #changed()}), opened from the same path with
+     * the same options; this same reader when nothing changed. The new reader is a separate, open reader: close each
+     * when done. This reader goes on reading its own version until it is closed, so a stream or a request under way is
+     * never disturbed. A new version that cannot be opened (a revoked or expired key, a damaged file) throws as
+     * {@link Jazmin#open} would, and this reader is untouched.
+     *
+     * <pre>{@code
+     * JazminReader latest = board.refresh();   // board itself when nothing changed
+     * if (latest != board) {
+     *     board.close();
+     *     board = latest;
+     * }
+     * }</pre>
+     *
+     * @throws JazminValidationException for a reader opened from bytes, which has no path
+     */
+    public JazminReader refresh() throws IOException {
+        MemorySegment fresh = call((arena, reader, error) -> {
+            MemorySegment out = arena.allocate(ValueLayout.ADDRESS);
+            out.set(ValueLayout.ADDRESS, 0, MemorySegment.NULL);
+            Native.check((int) Native.READER_REFRESH.invokeExact(reader, out, error), error);
+            return out.get(ValueLayout.ADDRESS, 0);
+        });
+        return fresh.equals(MemorySegment.NULL) ? this : new JazminReader(fresh);
+    }
+
     public boolean isClosed() {
         return handle.isFreed();
     }
 
-    /** Closes the file, after calls that are under way. Closing it again does nothing. */
+    /**
+     * Closes the file, after calls that are under way. Closing it again does nothing. A reader leased from a
+     * {@link JazminReaderCache} is not closed here: its lease owns the file; release the lease instead.
+     */
     @Override
     public void close() {
+        if (cleanable == null) {
+            return; // a leased reader: the lease owns and frees the file
+        }
         use.writeLock().lock();
         try {
             cleanable.clean();

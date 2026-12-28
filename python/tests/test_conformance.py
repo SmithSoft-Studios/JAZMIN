@@ -124,6 +124,8 @@ def describe(reader):
         "readerFeatures": sorted(reader.reader_features),
         "writerFeatures": sorted(reader.writer_features),
         "encrypted": reader.encrypted,
+        # The PBKDF2 rounds of a password file (spec 7.2); left out for any other file.
+        **({"kdfIterations": reader.kdf_iterations} if reader.kdf_iterations is not None else {}),
     }
 
 
@@ -431,7 +433,8 @@ def grant_of(given):
     grant = {"key": resolve(given["key"]), "rows": given.get("rows", "*"), "columns": given.get("columns", "*")}
     if "expires" in given:
         grant["expires"] = datetime.strptime(given["expires"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
-    return {**grant, **{name: given[name] for name in ("label", "edit") if name in given}}
+    # `files` are the file groups the key sees besides everyone's and its partitions'; left out: no others.
+    return {**grant, **{name: given[name] for name in ("label", "edit", "files") if name in given}}
 
 
 def settings_of(edit):
@@ -452,19 +455,37 @@ def applied(path, change, key, overwrite):
         done = jazmin.apply_changes(path, change, key=key, overwrite=overwrite)
     except jazmin.JazminError as error:
         return {"error": next(kind for cls, kind in KINDS.items() if isinstance(error, cls))}
+    except OSError:
+        return {"error": "io"}  # a lock another writer holds (spec 11.2) surfaces as a file error, not a JazminError
     return {
         "updated": done["updated"], "added": done["added"], "deleted": done["deleted"],
         "conflicts": len(done["conflicts"]), "refused": len(done["refused"]),
     }
 
 
-def step(kind, given, columns, key, path):
+def file_dict(stored):
+    """A stored file as append() and update() take it in `add_files`: its path and bytes, with type, groups, actions, lock."""
+    out = {"path": stored["path"], "content": stored_bytes(stored["content"])}
+    return {**out, **{name: stored[name] for name in ("type", "groups", "actions", "lock") if name in stored}}
+
+
+def step(kind, given, columns, key, password, path):
     """One step of a sequences case, by the file's owner."""
-    changes = {"key": key}
+    changes = {}
+    if key:
+        changes["key"] = key
+    # A non-shared file's password: a step opens and rewrites the file with it, keeping its KDF count.
+    if password:
+        changes["password"] = password
     if "insert" in given:
         changes["insert"] = [{c["name"]: native(c, row[c["name"]]) for c in columns if c["name"] in row} for row in given["insert"]]
     if "grants" in given:
         changes["grants"] = [grant_of(grant) for grant in given["grants"]]
+    # Stored files a step adds or replaces (spec 6.8), and the paths it removes.
+    if "addFiles" in given:
+        changes["add_files"] = [file_dict(f) for f in given["addFiles"]]
+    if "removeFiles" in given:
+        changes["remove_files"] = given["removeFiles"]
     if kind == "append":
         jazmin.append(path, **changes)
         return
@@ -474,7 +495,20 @@ def step(kind, given, columns, key, path):
         changes["package"] = settings_of(given["edit"])
     if "masks" in given:
         changes["masks"] = {column: mask_of(mask) for column, mask in given["masks"].items()}
+    # Locks a step adds or changes (spec 6.8.1): a new password for a lock the file has, keeping its KDF count.
+    if "locks" in given:
+        changes["locks"] = given["locks"]
     jazmin.update(path, delete=given.get("delete"), **changes)
+
+
+def stored_bytes(content):
+    """A stored file's bytes (spec 6.8): its text as UTF-8, its base64, or a unit repeated to a size."""
+    if "text" in content:
+        return content["text"].encode("utf-8")
+    if "base64" in content:
+        return base64.b64decode(content["base64"])
+    unit, size = base64.b64decode(content["repeat"]), content["size"]
+    return (unit * (size // len(unit) + 1))[:size]
 
 
 def write_case(given, path, steps=()):
@@ -484,6 +518,12 @@ def write_case(given, path, steps=()):
     key = resolve(given.get("key"))
     if key:
         options["key"] = key
+    # A file encrypted with a password (spec 7.2, 7.3), and the KDF count it is written with, resolved or given.
+    password = resolve(given["password"]) if "password" in given else None
+    if password is not None:
+        options["password"] = password
+    if "kdfIterations" in given:
+        options["kdf_iterations"] = resolve(given["kdfIterations"])
     if "access" in given:
         options["access"] = {"partition_by": given["access"].get("partitionBy"), "grants": [grant_of(g) for g in given["access"]["grants"]]}
         if "columnGroups" in given["access"]:
@@ -494,6 +534,11 @@ def write_case(given, path, steps=()):
         options["package"] = settings_of(given["edit"])
     if "chunkRows" in given:
         options["chunk_rows"] = given["chunkRows"]
+    # The lock file another writer would make beside the file (spec 11.2). A stale one from an earlier run of the same
+    # case (a hold with no release) is this runner's own leftover, cleared before the file is written afresh.
+    lock_path = path.parent / (path.name + ".lock")
+    if lock_path.exists():
+        lock_path.unlink()
     try:
         if "tables" in given:
             tables = [table_of(table) for table in given["tables"]]
@@ -503,24 +548,79 @@ def write_case(given, path, steps=()):
             tables = [(name, table, rows)]
             writer = jazmin.Writer(path, table["columns"], indexes=table["indexes"], sorted_by=table["sorted_by"], **options)
         with writer:
+            # Files stored in the document (spec 6.8): each given as text, base64 or a repeated unit.
+            for stored in given.get("files", []):
+                writer.add_file(
+                    stored["path"], stored_bytes(stored["content"]),
+                    type=stored.get("type"), groups=stored.get("groups"), actions=stored.get("actions"), lock=stored.get("lock"),
+                )
             for n, (name, _, rows) in enumerate(tables):
                 if n:
                     writer.start_table(name)
                 writer.write_rows(rows)
         change_files = {}
+        held = None  # the text a hold step wrote into <path>.lock, as another writer would; None when none
+
+        def refusal_kept(before, label):
+            # The file byte for byte as before, nothing of a writer's own beside it, a held lock kept (spec 11, 11.2).
+            if path.read_bytes() != before:
+                raise AssertionError(f"{label} changed the file")
+            stray = [p.name for p in path.parent.iterdir() if p.name not in (path.name, path.name + ".lock") and p.name.startswith(path.name)]
+            if stray:
+                raise AssertionError(f"{label} left {stray} beside the file")
+            if held is None:
+                if lock_path.exists():
+                    raise AssertionError(f"{label} left a lock file")
+            elif lock_path.read_bytes() != held.encode("utf-8"):
+                raise AssertionError(f"{label} changed the lock file")
+
         for each in steps:
             ((kind, changes),) = each.items()
-            if kind == "change":
+            if kind == "hold":
+                # The runner makes <path>.lock, failing if it is there, as another writer on another computer would.
+                with open(lock_path, "xb") as handle:
+                    handle.write(changes["text"].encode("utf-8"))
+                held = changes["text"]
+            elif kind == "release":
+                # The runner takes its own lock file back; it must still be there with the bytes it wrote (no library touched it).
+                if lock_path.read_bytes() != (held or "").encode("utf-8"):
+                    raise AssertionError("the lock file changed before release")
+                lock_path.unlink()
+                held = None
+            elif kind == "change":
                 # A change file made with a key, from the file as it is now. It is kept until a later step applies it.
                 with jazmin.open(path, key=resolve(changes["key"]), access_state=False) as reader:
                     change_files[changes["id"]] = change_file(reader, changes)
             elif kind == "apply":
-                # The owner applies one: what was done, or the refusal, is the step's expect, and the steps go on.
+                # The owner applies one: what was done, or the refusal, is the step's expect, and the steps go on. A lock
+                # another writer holds refuses it too (refused: another-writer); making the change file only reads.
+                refused_another = changes["expect"].get("refused") == "another-writer"
+                before = path.read_bytes() if refused_another else None
                 got = applied(path, change_files[changes["change"]], key, changes.get("overwrite", False))
-                if got != changes["expect"]:
+                if refused_another:
+                    if "error" not in got:
+                        raise AssertionError(f"applying {changes['change']} was not refused")
+                    refusal_kept(before, f"applying {changes['change']}")
+                elif got != changes["expect"]:
                     raise AssertionError(f"applying {changes['change']} gave {got}, not {changes['expect']}")
             else:
-                step(kind, changes, tables[0][1]["columns"], key, path)
+                before = path.read_bytes() if "expect" in changes else None
+                try:
+                    step(kind, changes, tables[0][1]["columns"], key, password, path)
+                except (jazmin.JazminError, OSError) as error:
+                    # A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, nothing of its own beside
+                    # it, a held lock kept. refused: another-writer passes on any error (decision 2; a lock another writer
+                    # holds surfaces as a file error, not a JazminError); error names the kind.
+                    if "expect" not in changes:
+                        raise
+                    if changes["expect"].get("refused") != "another-writer":
+                        got = {"error": next(k for cls, k in KINDS.items() if isinstance(error, cls))}
+                        if got != changes["expect"]:
+                            raise AssertionError(f"{kind} refused with {got}, not {changes['expect']}")
+                    refusal_kept(before, kind)
+                    continue
+                if "expect" in changes:
+                    raise AssertionError(f"{kind} was not refused, expected {changes['expect']}")
         return None
     except jazmin.JazminError as error:
         if path.exists():
@@ -584,7 +684,7 @@ class Conformance(unittest.TestCase):
                 for file in folder.iterdir():
                     file.unlink()
                 folder.rmdir()
-        self.assertGreaterEqual(cases, 68)
+        self.assertGreaterEqual(cases, 125)
         self.assertEqual(failures, [], f"level write: {len(failures)} failures in its {cases} cases:\n" + "\n".join(failures))
         print(f"level write: {cases} cases pass")
 

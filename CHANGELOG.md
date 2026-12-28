@@ -7,32 +7,212 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **A reader can follow a file to its new versions, in the Rust core, Python, C and Java (J-11 parity).** `changed()` tells a
+  reader opened from a path whether its file is no longer the version it opened — an append added a version, or an
+  update, compaction or key rotation replaced it — and `refresh()` returns a reader of the new version, or the same
+  reader when nothing changed, leaving the old reader reading its own version until it is dropped. The check is cheap
+  (the file's id, size, last 44 bytes and header envelope) and does not count an unfinished append as a change; a reader
+  opened from bytes has no path and refuses both. JavaScript and .NET already had this; the Rust core
+  (`Reader::changed`, `Reader::refresh`), the Python reader (`reader.changed()`, `reader.refresh()`), the C library
+  (`jazmin_reader_changed`, `jazmin_reader_refresh`) and the Java reader (`JazminReader.changed()`,
+  `JazminReader.refresh()`) now follow; a reader cache follows in a later change. No file-format change.
+- **A reader cache across all six surfaces (`JazminReaderCache`, J-11 parity).** A server that keeps one file per
+  tenant can keep readers open across requests instead of opening a file each time: `JazminReaderCache::new(max)` and
+  `.open(path, &options)` lease a reader, following each file to its new versions with `changed()`/`refresh()` and
+  keeping at most `max` open (the least recently used dropped first). It mirrors the JavaScript and .NET caches —
+  entries keyed by the path and an HMAC-SHA256 of the opening key, password and unlock token under a per-cache secret
+  (no key is a map key); an expired or revoked key refused exactly as `open()` refuses it, never served; a reader whose
+  lease opened a lock not shared with the next request. The C library adds `jazmin_reader_cache_new`,
+  `jazmin_reader_cache_open` (a lease), `jazmin_reader_cache_lease_reader`, `jazmin_reader_cache_lease_free`,
+  `jazmin_reader_cache_clear` and `jazmin_reader_cache_free`. Python adds `jazmin.ReaderCache(max=100)` whose `open`
+  returns a lease used as a context manager (`with cache.open(path, key=...) as reader:`), plus `clear()`, `close()`,
+  `max` and `len()`. Java adds `JazminReaderCache` (`AutoCloseable`) whose `open` returns a `JazminReaderLease`
+  (`AutoCloseable`, `reader()`/`release()`), plus `clear()`. The Rust core, JavaScript and .NET already had it; now all
+  six agree. No file-format change and no new cryptographic dependency (the core's existing HMAC-SHA256 is reused).
+- **A reader reports a password file's KDF count (issue #574, decision 3a).** `describe` now carries `kdfIterations`
+  for a file encrypted with a password (spec 7.2) — the PBKDF2 rounds it was written with — and leaves it out for any
+  other file. JavaScript (`reader.kdfIterations`), .NET (`JazminReader.KdfIterations`) and the Rust core already
+  exposed the count; this adds it to the Python reader (`reader.kdf_iterations`), the C library's `jazmin_describe`
+  JSON, and the Java reader (`FileDescription.kdfIterations()`), so all six surfaces agree. A conformance case now
+  proves an update keeps the count. No file-format change (the count is already stored).
+- **Conformance suite: a writer that finds another at work (issue #574, `sequences/one-writer`).** New `sequences`
+  cases prove that one writer works on a file at a time, kept by a lock file beside it (`<file>.lock`, spec 11.2): with
+  another writer's lock in force, an append, an update or an applied change file is refused, the file is left byte for
+  byte as it was with nothing of a writer's own beside it, and the lock file is kept with the bytes it held (no library
+  touches a lock it did not make); once the lock is gone the same step is done, and readers are never blocked. A step
+  the writer must refuse for another reason leaves no lock behind. All six runners (JavaScript, .NET, the Rust core,
+  Python, C and Java) learned the runner-driven `hold` and `release` steps and a step's `refused: another-writer`
+  expectation (any error passes, with the file and lock checks). No change to any library or to the file format.
+- **Conformance suite: stored files through a shared file's changes (issue #574, `sequences/files` and
+  `sequences/files-with-a-key`).** New `sequences` cases prove that stored files (spec 6.8) are carried through the
+  owner's updates and appends and are added, replaced and removed by them, with their file groups and locks: each key
+  lists and reads the files it is granted and no others; a partition's file group opens for a `*` key only once the
+  partition has rows; a locked file reads only once its lock is opened, and a lock may be given a new password; a key
+  or password file gains its first file this way, which makes the keyring's file-encryption secret, and an update keeps
+  a password file openable with its password (its KDF count is kept); narrowing a key's file groups by an append is
+  refused and leaves the file as it was. All six runners (JavaScript, .NET, the Rust core, Python, C and Java) learned
+  the new step members (`addFiles`, `removeFiles`, `locks`, a grant's `files`, and a step's `expect`); each library
+  makes the files and reads them back, and the core's, C's and Java's are read by JavaScript and .NET too. No change to
+  any library or to the file format.
+- **Conformance suite: writing a file with a key or a password, and writing stored files (issue #574, `write/encrypted`
+  and `write/files`).** New cases prove that a writer encrypts every section with a master key or a password (opened
+  only by the right one, and with no Unicode normalization of a password — its own UTF-8 bytes), writes a password
+  file at the KDF count it is given and refuses a count below the floor (1,000) or above the reference limit
+  (10,000,000), and stores files read back whole, by range (across a block's end, to the end and past it) and with
+  their actions — plain, with a key and with a password. All six runners (JavaScript, .NET, the Rust core, Python, C
+  and Java) learned the new `write` members (`key`, `password`, `kdfIterations`, `files`) and a check's `open`; every
+  library writes each case and reads it back, and the core, C and Java files are read by JavaScript and .NET too (CI's
+  "Core writes" job). No change to any library or to the file format.
+- **Conformance suite: every case file is checked against `case.schema.json` on each build, and the schema brought up
+  to date (issue #574, groundwork).** `scripts/make-conformance.mjs` — and its `--check`, which `npm test` runs —
+  now validates each file under `spec/conformance/cases` against `spec/conformance/case.schema.json` with a JSON
+  Schema validator kept as a development dependency of `js/` (not the library), and fails if one does not match, so
+  the schema never lags the cases. The schema gained the members today's cases already use but it had drifted behind:
+  the `access` read and its result, a sequence file's `locks`, `access.columnGroups`, a grant's `expires`, a column's
+  `mask`, an `update` step's `masks`, and the full `open` (key, password, unlock) on a sequence check. No change to
+  any library or to the file format.
+- **.NET: render a document to PDF or an image (`Jazmin.Playwright`, a new package) — `JazminDocument.RenderPdfAsync`
+  / `RenderImageAsync` and `JazminDocument.CheckPageSettings` (parity with the JavaScript `renderPdf` / `renderImage`
+  / `checkPageSettings` and the Python `render_pdf` / `render_image`, issue #569).** Given a Microsoft.Playwright
+  browser (Chromium) you supply, `RenderPdfAsync(path, browser)` opens the file's document (its `package` entry page,
+  or `Entry`), gives it the viewer's `window.jazmin` API (`mode` 'print') answered from the file, and returns the PDF
+  bytes; `RenderImageAsync` returns an image (PNG by default). `Filter` limits the document to those rows (and each
+  other table it fits); `TableFilters` gives another table its own; `PdfDefaults`/`Pdf`, `WaitFor` (`Ready`/`Load`),
+  `TimeoutMs`, `OnReady` and `OnDownload` work as in JavaScript, and page settings follow the same precedence. Only
+  the package's files and its allowed origins are reachable; everything else is refused, in a browser context of its
+  own. The `window.jazmin` source is the one shared file (`js/src/document-api.js`), embedded straight into the
+  package and checked byte-for-byte against it, so a document renders the same in .NET, JavaScript, Python and the
+  viewer. Microsoft.Playwright is a dependency of the new `Jazmin.Playwright` package (you hand it the `IBrowser`), so
+  the core `Jazmin` package gains nothing; launched with `Channel = "chrome"` it drives the system's own browser, so
+  none is downloaded. Held by `dotnet/tests/Jazmin.Playwright.Tests` (the value bridge, the sort, the tables and
+  dispatch, page settings, the byte-for-byte bundled source, and an end-to-end render in a real browser). No change to
+  the file format.
+- **Python: render a document to PDF or an image (`jazmin.render_pdf` / `jazmin.render_image`), and
+  `jazmin.check_page_settings` (parity with the JavaScript `renderPdf` / `renderImage` / `checkPageSettings`, issue
+  #569).** Given a Playwright browser (Chromium) you supply, `render_pdf(file, browser=...)` opens the file's document
+  (its `package` entry page, or `entry=`), gives it the viewer's `window.jazmin` API (`mode` 'print') answered from
+  the file, and returns the PDF bytes; `render_image` returns an image (PNG by default). `filter=` limits the document
+  to those rows (and each other table it fits); `table_filters=` gives another table its own; `pdf_defaults=`/`pdf=`,
+  `wait_for=` ('ready'/'load'), `timeout=`, `on_ready=` and `on_download=` work as in JavaScript, and page settings
+  follow the same precedence. Only the package's files and its allowed origins are reachable; everything else is
+  refused. The `window.jazmin` source is the one shared file (`js/src/document-api.js`), bundled and checked
+  byte-for-byte against it, so a document renders the same in Python, JavaScript and the viewer. Playwright is a test
+  dependency only — the caller supplies the browser, so the package gains no runtime dependency. Held by
+  `python/tests/test_render.py` (the value bridge, the sort, the tables and dispatch, and an end-to-end render in a
+  real browser). No change to the file format.
+- **Python: progress on `append`, and the core `Appending::on_progress` behind it (parity, roadmap Tier 1 item 4).**
+  `jazmin.append(..., progress=fn)` now calls `fn` with a dict as the append writes — `stage` (`'write'` as each chunk
+  of rows is written, `'indexes'` as a table's indexes are built), `done`, and `total` (None: an append does not know
+  how many rows are to come) — as `write`, `update` and `compact` already do. An error the callback raises stops the
+  append, is raised in its place, and leaves the file exactly as it was (spec 11.2); Ctrl+C stops it too. The Rust
+  core gains `Appending::on_progress`, which forwards to the writer; the C and Java bindings can use it next. Held by
+  `python/tests/test_append.py` and a core test in `rust/jazmin/src/append.rs`. No change to the file format.
+- **.NET: a public `DocumentPolicy` in the core `Jazmin` package (spec 6.8, issue #569).** `DocumentPolicy.For(package,
+  self)` returns the Content-Security-Policy the viewer gives a document — the same text as the JavaScript
+  (`documentPolicy`) and Python (`document_policy`) libraries — and `DocumentPolicy.Sandbox` is the sandbox directive.
+  It was `internal` in `Jazmin.AspNetCore`, reachable only through `MapJazminFiles`; the single implementation now
+  lives in the core package, so any host (Blazor, a plain `HttpListener`, a web view that intercepts requests) can
+  set the same policy. `Jazmin.AspNetCore` calls the core one (no second copy to drift). Held to the viewer's strings
+  by `DocumentPolicyTests` in the core test project, which does not reference `Jazmin.AspNetCore`. Read-path only; no
+  change to the file format.
+- **Python: a `.jzm` as a portable script — `jazmin.portable_script` (spec 6.8, issue #569).** Writes a file as a
+  script a page opened from disk can load (`JazminBrowser.openScript()`), registering it as base64 in
+  `globalThis.JazminScripts`; the file inside stays encrypted, so the page still needs the key. `file` is a path or
+  bytes; anything under 64 bytes or without the `JZM1` magic is refused, and a file too large for a browser script
+  (about 380 MB) is refused with the shared message. The text is **byte-for-byte** the JavaScript
+  (`portableScript`) and .NET (`JazminFile.PortableScript`) output — proven by `python/tests/test_portable.py`
+  against the same `js-key.jzm` fixture and the name-quoting cases the JavaScript and .NET suites use (quotes,
+  backslashes, control characters, a lone surrogate, non-ASCII kept raw). Read-path only; no change to the file
+  format.
+- **Python: serve a file's embedded files — `jazmin.document_policy`, `jazmin.file_handler`, `jazmin.serve_files`
+  (WSGI) and `jazmin.serve_files_asgi` (ASGI) (spec 6.8, issue #569).** The same helpers the JavaScript library has,
+  ported to Python with no new dependency. `file_handler(reader)` answers a request for one of the reader's embedded
+  files by path with a `FileResponse` (`status`, `headers`, `body()`, `chunks()`): only files the key can see are
+  served (404 otherwise), a file behind a lock the reader has not unlocked is 403 before any header (spec 6.8.1), one
+  byte range per request (206), an ETag from each file's SHA-256 (304), and pages and SVG get the document's
+  Content-Security-Policy (and, by default, a sandbox). `serve_files(reader, prefix=…, fallback=…)` is a WSGI
+  application (Flask, Django, `wsgiref`) and `serve_files_asgi` an ASGI one (Starlette, FastAPI), each streaming the
+  body a 256 KiB block at a time so a large file is never held whole, and a whole file's SHA-256 checked at the end.
+  `document_policy(reader.package)` builds the viewer's policy string, byte-for-byte the JavaScript and .NET text.
+  Held to the JavaScript and .NET answers by `python/tests/test_server.py`. Read-path only; no change to the file
+  format.
+- **Java: import XML — `Jazmin.xmlColumns` and `JazminWriter.xml` / `upsertXml` (spec 10.3, issue #573).**
+  `Jazmin.xmlColumns(bytes|Path, XmlOptions)` works a table's columns out from the canonical tabular XML shape
+  (`<jazmin><row><id>1</id>…</row></jazmin>`), with `XmlOptions.inferTypes(false)` to keep every column text;
+  `JazminWriter.xml(...)` gives a table's rows, and `upsertXml` upserts by the key columns in an append or update.
+  `xmlColumns(Path)` and `xml(Path)` **stream the file a block at a time**, as CSV does, so a file of any size is read
+  with bounded memory (the whole-bytes and `InputStream` forms hold the document). Binds the C interface's
+  `jazmin_xml_columns` / `jazmin_writer_xml` (the core's streaming `xml_columns` / `XmlRows`), held to the shared
+  `xml.json` vectors by `XmlTest` as bytes, read whole from a stream, and streamed from a file (the JavaScript, .NET,
+  Rust-core, Python and C libraries run the same vectors).
+- **C interface: import XML — `jazmin_xml_columns` and `jazmin_writer_xml` (spec 10.3, issue #573).**
+  `jazmin_xml_columns` works a table's columns out from XML bytes or a file (as the JSON that `jazmin_create` takes),
+  with `{"inferTypes": false}` to keep every column text; `jazmin_writer_xml` gives a table's rows from the canonical
+  tabular shape (`<jazmin><row><name>Ann</name>…</row></jazmin>`), given whole as bytes **or streamed from a file path
+  a block at a time** (`from_path`, `data` NULL and `len` 0), so a file of any size is read with bounded memory — the
+  import's peak measured flat at ~21 MB for a 52 MB and a 419 MB file (8× larger). Each element names a column; an
+  element that is no column is left out, a column no row has is null; a DOCTYPE, non-well-formed XML and non-UTF-8
+  bytes are refused. Binds the core's streaming `jazmin::xml_columns` / `jazmin::XmlRows`, so the C++, Swift and Go
+  libraries that bind the C interface get it too. The header (`include/jazmin.h`) is regenerated, and
+  `rust/jazmin-c/tests/conformance.py` runs the shared `xml.json` vectors (487 texts and 98 files of bytes, each as
+  bytes and streamed from a file) through the built library.
+- **Python: import XML into a file — `jazmin.from_xml` and `jazmin.import_xml_file` (spec 10.3, issue #573).**
+  `from_xml(xml, file, *, columns=None, infer_types=True, **writer_options)` makes a file from XML text or bytes;
+  `import_xml_file(path, file, ...)` from a file, read a block at a time so a file of any size takes one block and the
+  row being built (not the whole file in memory). The XML is the canonical tabular shape (`<jazmin><row><name>Ann
+  </name>…</row>…</jazmin>`, spec 10.3): a field's element name is its column, or `<field name="…">` for a name that
+  is not an element name. Columns are worked out from the rows (the same inference as the other libraries) or given,
+  and every `Writer` option (`key`, `indexes`, `sorted_by`, `metadata` and the rest) applies. A DOCTYPE, a document
+  that is not well-formed XML 1.0, and bytes that are not UTF-8 (`XML is not UTF-8 text`) are refused, and no file is
+  left. The reading and writing are done by the core (`xml_columns`, `XmlRows`), a block at a time; nothing of the XML
+  is made into Python values. Held to the shared vectors (`python/tests/test_xml.py`, 487 `reads` and 98 `bytes`).
+  Measured (200,000 rows / 19.06 MB): `import_xml_file` grows the peak working set ~2.0 MB (~0.11× the file) against
+  `from_xml` holding the whole bytes at ~21 MB.
+- **Java: import JSON — `Jazmin.jsonColumns` and `JazminWriter.json` / `upsertJson` (spec 10.1, issue #573).**
+  `Jazmin.jsonColumns(bytes|Path, JsonOptions)` works a table's columns out from JSON (an array of objects, JSON
+  Lines, or a single object), with `JsonOptions.detectDates`; `JazminWriter.json(...)` gives the rows, the counterpart
+  of `JazminWriter.csv`, with `upsertJson` for an append or update. As for XML, `jsonColumns(Path)` and `json(Path)`
+  stream the file a block at a time (the C interface's `from_path`), so a file of any size is read with bounded memory;
+  the `byte[]` and `InputStream` forms give the document whole. Binds the C interface's `jazmin_json_columns` /
+  `jazmin_writer_json`, held to the shared `json.json` vectors by `JsonTest` (each entry as bytes, read whole from a
+  stream, and streamed from a file; the JavaScript, .NET, Rust-core, Python and C libraries run the same vectors).
 - **C interface: import JSON — `jazmin_json_columns` and `jazmin_writer_json` (spec 10.1, issue #573).**
-  `jazmin_json_columns` works the columns out from JSON bytes or a file (as the JSON that `jazmin_create` takes);
-  `jazmin_writer_json` gives a table's rows as a whole JSON document (an array of objects, JSON Lines, or a single
-  object), the counterpart of `jazmin_writer_csv` but in one call, since the core reads JSON whole. A member is a
-  column by its name, read as the column's type; a member that is no column is left out, a column an object leaves out
-  is null; a document whose bytes are not UTF-8 is refused. This is what Python's JSON import (below) uses, now from C,
-  so the C++, Swift and Go libraries that bind the C interface get it too. The header (`include/jazmin.h`) is
-  regenerated, and `rust/jazmin-c/tests/conformance.py` runs the shared `json.json` vectors through the built library.
+  `jazmin_json_columns` works the columns out from JSON (as the JSON that `jazmin_create` takes); `jazmin_writer_json`
+  gives a table's rows as a JSON document (an array of objects, JSON Lines, or a single object), the counterpart of
+  `jazmin_writer_csv`. Like `jazmin_writer_xml`, both take a `from_path`: the JSON is given whole as bytes (`data` and
+  `len`), or **streamed from a file path a block at a time** (`from_path`, `data` NULL, `len` 0), so a file of any size
+  is read without being held. A member is a column by its name, read as the column's type; a member that is no column
+  is left out, a column an object leaves out is null; a document whose bytes are not UTF-8 is refused. This is what
+  Python's JSON import (below) uses, now from C, so the C++, Swift and Go libraries that bind the C interface get it
+  too. Measured (200,000 rows / 12.39 MB array, release, median of 3): a from-path import's peak working set is ~6.6 MB
+  against ~19.0 MB passing the bytes whole — the ~12.4 MB file is no longer resident, so the peak stays flat as the
+  file grows. The header (`include/jazmin.h`) is regenerated, and `rust/jazmin-c/tests/conformance.py` runs the shared
+  `json.json` vectors through the built library (each as bytes and streamed from a file).
 - **Python: import JSON into a file — `jazmin.from_json` and `jazmin.import_json_file` (spec 10.1, issue #573).**
   `from_json(json, file, *, columns=None, detect_dates=False, **writer_options)` makes a file from JSON text or bytes;
-  `import_json_file(path, file, ...)` from a file. The JSON is an array of objects, JSON Lines, or a single object;
-  the columns are worked out from the objects (the same inference as the other libraries) or given, and every `Writer`
-  option (`key`, `indexes`, `sorted_by`, `metadata` and the rest) applies. A file whose bytes are not UTF-8 is refused
-  (`JSON is not UTF-8 text`) and none is left. The reading and writing are done by the core (`json_columns_bytes`,
-  `JsonRows`); nothing of the JSON is made into Python values. Held to the shared vectors (`python/tests/test_json.py`
-  over `spec/conformance/json.json`). The C and Java bindings, and the XML half of #573, are still to come.
+  `import_json_file(path, file, ...)` from a file, read a block at a time so a file of any size takes one block and
+  the one object being read (not the whole file in memory). The JSON is an array of objects, JSON Lines, or a single
+  object; the columns are worked out from the objects (the same inference as the other libraries) or given, and every
+  `Writer` option (`key`, `indexes`, `sorted_by`, `metadata` and the rest) applies. A file whose bytes are not UTF-8
+  is refused (`JSON is not UTF-8 text`) and none is left. The reading and writing are done by the core
+  (`json_columns`, `JsonRows`) a block at a time; nothing of the JSON is made into Python values. Held to the shared
+  vectors (`python/tests/test_json.py` over `spec/conformance/json.json`). Measured (200,000 rows / 12.39 MB):
+  `import_json_file` grows the peak working set ~2.2 MB (~0.18× the file) against `from_json` holding the whole bytes
+  at ~14.6 MB.
 - **Rust core: a table can be read from JSON (spec 10.1), the first core-backed library to do so (issue #573).**
   `json_columns` works the columns out from the objects — type inference (int, float, bool, string; nested arrays and
   objects as `json`), first-seen column order and nullability — exactly as `js/src/schema.js` does; `JsonRows` reads
   each object's values as the columns say; and `read_json_objects` takes a file as an array of objects, as JSON Lines,
   or as a single object. It is held to the shared `reads` baseline (`rust/jazmin/tests/json.rs`, the 17 vectors). This
   is internal plumbing for now: the Python, C and Java bindings that expose it, and the XML half of #573, are still to
-  come, so no published package changes yet. A 11.7 MiB array of 200,000 rows imports in ~0.35 s (release, median of
-  three); peak heap is ~6.4× the file because the objects are parsed whole before they are written. Streaming the
-  objects a block at a time, to bring peak memory below the file size as the JavaScript and .NET importers already do
-  (`docs/TASKS.md` C-1, C-2), is the recorded follow-up (C-3).
+  come, so no published package changes yet. The objects are read one at a time, a block of input at a time (as the
+  XML reader is), so the peak memory does not grow with the file: `json_columns` and `JsonRows` take any `Read` (a
+  file streams a block at a time; `&[u8]` reads whole bytes a block at a time). Measured on a 12.39 MB array of
+  200,000 rows (release, median of 5): the read path's peak falls from 61.1 MB whole-parsed to 0.19 MB streamed (one
+  64 KiB block and the one object being read), and the import is a touch faster (298 → 250 ms) with no `Vec` of every
+  object to build; read straight from a file the whole peak is 0.19 MB (0.015× the file) against 73.5 MB (5.9×)
+  before. The shipped bindings still pass the bytes whole for now (so the file is held once); a file-path form for
+  them that reads a file without holding it is the recorded follow-up (`docs/TASKS.md` C-3).
 - **Conformance: JSON that is read from a file now has `reads` vectors (spec 10.1).** `spec/conformance/json.json`
   gains a `reads` list beside `bytes`: 17 JSON texts, each read with the columns worked out or with them given, with
   the columns, rows and the rows as CSV (`written`) that every library must give. They hold only what the JavaScript
@@ -51,8 +231,20 @@ numbers: their releases are under "Python package" and "Java library" headings.
   `spec/conformance/xml.json` (487 texts and 98 files of bytes): the same columns, rows and CSV, the same refusals
   word for word where the rule is the spec's, and a refusal (each parser in its own words) where the text is not
   well-formed. A file whose bytes are not UTF-8 is refused (`XML is not UTF-8 text`). No change to the file format.
-  This is a step of #573 (JSON/XML import in the core → Python, C, Java). The parser reads the whole file into memory
-  (peak proportional to the file); a block-at-a-time reader like the JavaScript library's is a follow-up.
+  This is a step of #573 (JSON/XML import in the core → Python, C, Java). The parser reads a block at a time and gives
+  one `<row>` as its `</row>` closes, over a buffer that holds no more than one 64 KiB block and the row being built,
+  so the peak does not grow with the file (like the JavaScript library's importer). Measured on 200,000 rows / 18.86 MB
+  (release, median of 3), the import reader's peak heap falls from 51.2 MB to 0.19 MiB (2.72× → 0.011× the file), for
+  about 8% more time (0.50 → 0.54 s); the 585 `xml.json` vectors and the fuzz target stay green.
+
+### Changed
+- **The file handler answers 403 for a file behind a lock the reader has not unlocked (spec 6.8.1), decided before
+  any header is written** (issue #569). JavaScript's `serveFiles` / `createFileHandler` wrote 200 and the file's
+  headers and then failed mid-stream when the read hit the lock; .NET's `MapJazminFiles` threw after staging the
+  headers. Both now fail closed with 403 (HEAD the same) and send nothing of the file; Python's new `file_handler`
+  does the same. The caller can `unlock()` the reader first to serve it; the lock state is checked live, so an unlock
+  on the same reader is seen at once. New tests in `js/test/server.test.js`, `dotnet/tests/.../AspNetCoreTests.cs` and
+  `python/tests/test_server.py`.
 
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it

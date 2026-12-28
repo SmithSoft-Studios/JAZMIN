@@ -465,6 +465,8 @@ const reader = open('customers.jzm', { key: key.export() });   // reads only the
 reader.columns;     // [{ name: 'id', type: 'int', nullable: false, description: 'Customer number' }, ...]
 reader.metadata;    // { source: 'crm', exportedBy: 'nightly-job' }
 reader.rowCount;    // 3
+reader.kdfIterations;  // the PBKDF2 rounds of a password-protected file; undefined for any other file
+// (Python: reader.kdf_iterations; .NET: reader.KdfIterations; Java: reader.describe().kdfIterations(); C: "kdfIterations" in jazmin_describe)
 
 for (const row of reader.find({ country: 'ZA', name: { icontains: 'ndlovu' } })) {
   console.log(row);  // { id: 3, name: 'Thabo Ndlovu', country: 'ZA', balance: '0.00', joined: 2025-06-07T00:00:00.000Z }
@@ -3985,6 +3987,9 @@ http.createServer((req, res) => files(req, res, () => { res.writeHead(404); res.
 - **Caching:** each file's ETag is its SHA-256, so an unchanged file is
   answered with 304.
 - **Only what the key can see:** other files are 404, as if absent.
+- **A file behind a lock** the reader has not unlocked (section 19.6) is 403,
+  decided before any header, so nothing of it is sent. Unlock the reader first
+  (`unlock()`, section 24.2) to serve it.
 - **Pages and SVG are sandboxed:** they get the document's security policy
   (section 24.1) and a sandbox, so a file's page served from your site cannot
   act as your site (read its cookies, call its APIs). To show a document,
@@ -4090,14 +4095,37 @@ app.MapJazminFiles("/docs/{id}", async context =>
 
 - **Each request opens the file with the key** the resolver returns, so it
   is served only what that key can see (404 otherwise). A key that cannot
-  open the file (wrong, expired, revoked) answers 403.
+  open the file (wrong, expired, revoked) answers 403, as does a file behind
+  a lock the reader has not unlocked (decided before any header).
 - **Byte ranges, HEAD and 304s** come from ASP.NET's own file handling,
   over a stream that decodes one 256 KiB block at a time.
 - **Pages and SVG** get the same policy and sandbox as in JavaScript;
   `new JazminFilesOptions { Sandbox = false, Origin = "https://files.example.com" }`
   turns the sandbox off for files served from an origin of their own.
-- **PDFs from .NET:** not built in. Render them with `renderPdf` from
-  JavaScript (above).
+- **Another host** (Blazor, a plain `HttpListener`, request interception in a
+  web view): `DocumentPolicy.For(reader.Package, self)` in the core `Jazmin`
+  package returns the same Content-Security-Policy string, and
+  `DocumentPolicy.Sandbox` the sandbox directive, so you can set them yourself
+  without `MapJazminFiles`. (Python: `jazmin.document_policy`; JavaScript:
+  `documentPolicy`.)
+- **PDFs from .NET:** the `Jazmin.Playwright` package renders a document to
+  PDF or an image in a Playwright browser (Chromium) you supply, as `renderPdf`
+  does in JavaScript — the core `Jazmin` package stays dependency-free:
+
+```csharp
+using Jazmin.Playwright;
+using Microsoft.Playwright;
+
+using var playwright = await Playwright.CreateAsync();
+await using var browser = await playwright.Chromium.LaunchAsync(new() { Channel = "chrome" }); // the system's Chrome
+byte[] pdf = await JazminDocument.RenderPdfAsync("statements/42.jzm", browser, new JazminRenderOptions { Key = key });
+```
+
+  `RenderImageAsync` returns an image. `Filter`/`TableFilters`,
+  `PdfDefaults`/`Pdf`, `WaitFor` (`Ready`/`Load`), `TimeoutMs`, `OnReady` and
+  `OnDownload` work as in JavaScript, with the same page-settings precedence,
+  and `JazminDocument.CheckPageSettings` checks settings from a page. (Python:
+  `jazmin.render_pdf` / `render_image`.)
 
 ### 19.5 Editable documents: changes made in the document
 
@@ -4772,6 +4800,47 @@ if (latest != board)
 }
 ```
 
+```rust
+let mut board = Reader::open_path_with("sales.jzm", &OpenOptions::key(key))?;
+// ... later, before serving a page:
+board = board.refresh()?;                // the new version, or the same reader when nothing changed
+board.changed()?;                        // false: the cheap check on its own
+```
+
+```python
+board = jazmin.open("sales.jzm", key=key)
+# ... later, before serving a page:
+latest = board.refresh()                 # board itself when nothing changed
+if latest is not board:
+    board.close()                        # the old reader read its version until now
+    board = latest
+board.changed()                          # False: the cheap check on its own
+```
+
+```c
+/* C: changed() sets a flag; refresh() gives a new reader, or NULL when nothing changed. */
+uint8_t changed = 0;
+jazmin_reader_changed(board, &changed, &error);   /* the cheap check on its own */
+
+jazmin_reader *latest = NULL;
+jazmin_reader_refresh(board, &latest, &error);
+if (latest != NULL) {                              /* NULL: the file had not changed */
+    jazmin_reader_free(board);                     /* the old reader read its version until now */
+    board = latest;
+}
+```
+
+```java
+JazminReader board = Jazmin.open(Path.of("sales.jzm"), OpenOptions.key(key));
+// ... later, before serving a page:
+JazminReader latest = board.refresh();   // board itself when nothing changed
+if (latest != board) {
+    board.close();                       // the old reader read its version until now
+    board = latest;
+}
+board.changed();                         // false: the cheap check on its own
+```
+
 - **What counts as a change:** an append (a new version at the end of the
   same file), or a file that `update()`, `compact()`, `rotateKey()` or
   `rotateOwnerKey()` replaced (a new file id), or a file that is gone. So is
@@ -4795,13 +4864,15 @@ if (latest != board)
   close it. If the new version can't be opened (the key was revoked or has
   expired, the file is damaged), `refresh()` throws what `open()` would and
   the old reader is untouched. A password file that was appended to keeps
-  its salt, so the key already derived from the password is reused rather
-  than derived again.
+  its salt, so JavaScript and .NET reuse the key already derived from the
+  password rather than derive it again; the Rust core derives it again for
+  now.
 - A reader opened from a path keeps the key or password it was given until
-  you close it, to open the next version. A reader opened from bytes or a
-  stream has no path: `changed()` and `refresh()` throw
-  `JazminValidationError` (.NET `JazminValidationException`). `openAsync`
-  readers have their path.
+  it is closed or dropped, to open the next version. A reader opened from
+  bytes or a stream has no path: `changed()` and `refresh()` throw
+  `JazminValidationError` (.NET and Java `JazminValidationException`, Rust
+  `Error::Validation`, C `JAZMIN_VALIDATION`). `openAsync` readers have their
+  path.
 
 **One file per tenant: `JazminReaderCache`.** A server that keeps each
 customer's data in a file of its own, with a key of its own, would otherwise
@@ -4831,6 +4902,47 @@ List<JazminRow> Invoices(Tenant tenant, string customer)
     return lease.Reader.Find(JazminFilter.Eq("customer", customer)).ToList();
 }   // the lease is released (lease.Release() does the same); the reader stays open
 // on shutdown: readers.Dispose();
+```
+
+```rust
+let readers = JazminReaderCache::new(500)?;   // one per process; several threads may share it
+// per request:
+let lease = readers.open(&tenant_file, &OpenOptions::key(&tenant_key))?;
+let rows = lease.reader().table(None)?.rows(&Query::default())?;   // read through lease.reader()
+// the lease is dropped at the end of the request (lease.release() does the same); the reader stays open
+// on shutdown: readers.close();
+```
+
+```c
+/* C: a cache, a lease per request, and the lease's reader for the read functions. */
+jazmin_reader_cache *readers = NULL;
+jazmin_reader_cache_new(100, &readers, &error);   /* one per process */
+/* per request: */
+jazmin_reader_lease *lease = NULL;
+jazmin_reader_cache_open(readers, path, key, NULL, NULL, NULL, &lease, &error);
+const jazmin_reader *reader = jazmin_reader_cache_lease_reader(lease);
+/* ... use reader with jazmin_count, jazmin_query, ... ; do not free it ... */
+jazmin_reader_cache_lease_free(lease);            /* the reader stays open for the next request */
+/* on shutdown: jazmin_reader_cache_free(readers); */
+```
+
+```python
+# Python: a cache, and a lease per request used as a context manager.
+cache = jazmin.ReaderCache(100)                    # one per process
+# per request:
+with cache.open(path, key=key) as reader:          # the lease is released at the end of the block
+    rows = list(reader)                             # read through the leased reader
+# the reader stays open for the next request; cache.close() on shutdown
+```
+
+```java
+// Java: a cache, and a lease per request with try-with-resources.
+JazminReaderCache cache = new JazminReaderCache(100);   // one per process
+// per request:
+try (JazminReaderLease lease = cache.open(path, OpenOptions.key(key))) {
+    long rows = lease.reader().count();                 // read through the leased reader
+}   // the lease is released at the end of the block; the reader stays open for the next request
+// on shutdown: cache.close();
 ```
 
 - **Never a stale version:** each `open()` checks an idle cached reader with
@@ -6201,10 +6313,10 @@ choosing:
 jazmin script reports/statement.jzm      # writes reports/statement.jzm.js
 ```
 
-In code, `portableScript(file)` (Node) and `JazminFile.PortableScript(path)`
-(.NET) return the same text (quickstart step 18, .NET sample step 20). Your
-page, with the browser reader (the sample's `small-file.html` is a whole
-one):
+In code, `portableScript(file)` (Node), `JazminFile.PortableScript(path)`
+(.NET) and `jazmin.portable_script(file)` (Python) return the same text
+(quickstart step 18, .NET sample step 20). Your page, with the browser reader
+(the sample's `small-file.html` is a whole one):
 
 ```html
 <script src="jazmin-browser.js"></script>
@@ -7192,6 +7304,10 @@ done = jazmin.append("people.jzm",
 - A file with a key or a password needs it; the new rows are encrypted with the file's own keys. `<file>.lock`
   is held while it works, and by `jazmin.update` too (after version 0.5.0): a second writer gets an `OSError`. If
   anything fails, the file is as it was.
+- `progress=` takes a function told how far the append is, as `jazmin.update` and `jazmin.write` do: called with
+  `{"stage": "write", "done": 5000, "total": None}` as each chunk of rows is written (`"indexes"` as a table's
+  indexes are built); `total` is None, since an append does not know how many rows are to come. An exception it
+  raises stops the append and comes out of the call, leaving the file as it was; Ctrl+C stops it too.
 - A file shared with access keys (section 15) takes appends from its owner key: the new rows go to their
   partitions, each access key sees what its grant opens of them, and every grant, with its limits, stays as it
   was. An access key is refused with `JazminKeyError`.
@@ -7259,6 +7375,9 @@ jazmin.import_csv_file("za.csv", "za.jzm", columns=[{"name": "id", "type": "int"
 jazmin.from_json('[{"id":1,"name":"Thandi"},{"id":2}]', "people.jzm")   # an array, JSON Lines or one object: gives 2
 jazmin.import_json_file("events.jsonl", "events.jzm", key=key)          # a JSON file of any size
 jazmin.import_json_file("za.json", "za.jzm", columns=[{"name": "id", "type": "int"}, {"name": "name", "type": "string"}])
+
+jazmin.from_xml("<jazmin><row><id>1</id><name>Thandi</name></row></jazmin>", "people.jzm")  # tabular XML: gives 1
+jazmin.import_xml_file("export.xml", "export.jzm", key=key)            # an XML file of any size, read a block at a time
 ```
 
 - **Out:** a null is an empty field and the empty text is `""`. A datetime is ISO 8601 in UTC, binary is Base64,
@@ -7289,6 +7408,80 @@ jazmin.import_json_file("za.json", "za.jzm", columns=[{"name": "id", "type": "in
 - **Versions:** the Python package has its own version numbers (0.1.0 is the first), separate from the JavaScript
   and .NET libraries'. All of them read file format 1.0.
 - **Measured speed and memory** are in [python/README.md](../python/README.md), with how they were measured.
+
+### 27.13 Serving a file's embedded files
+
+The same helpers the JavaScript library has (section 19.4), for serving a file's embedded files — the invoices,
+photos or videos stored with the records — to browsers or apps. A WSGI application for Flask, Django or `wsgiref`,
+and an ASGI one for Starlette or FastAPI; standard library only.
+
+```python
+import jazmin
+from wsgiref.simple_server import make_server
+
+reader = jazmin.open("claims.jzm", key=access_key)   # what this key can see is what is served
+app = jazmin.serve_files(reader, prefix="/files/")    # a WSGI app; serve_files_asgi for ASGI
+make_server("", 8080, app).serve_forever()
+# GET /files/claims/CL-0015/photo-1.png
+```
+
+- **Byte ranges** (`Range: bytes=…`, one range per request) are served from the blocks they fall in, so a video can
+  be streamed and sought without reading the whole file. Whole files stream a 256 KiB block at a time, with the
+  file's SHA-256 checked at the end.
+- **Caching:** each file's ETag is its SHA-256, so an unchanged file is answered with 304.
+- **Only what the key can see:** other files are 404, as if absent.
+- **A file behind a lock** the reader has not unlocked (section 19.6) is 403, decided before any header, so nothing
+  of it is sent. Unlock the reader first (`reader.unlock(...)`) to serve it; the lock state is checked live.
+- **Pages and SVG are sandboxed:** they get the document's security policy (section 24.1) and, by default, a sandbox,
+  so a file's page served from your site cannot act as your site.
+- **A request outside the prefix, and a 404,** go to `fallback` (another WSGI/ASGI application) when you pass one.
+- **Your own server, interception or tests:** `jazmin.file_handler(reader)` gives
+  `handle(path, *, method="GET", range=None, if_none_match=None)` → an object with `status`, `headers`, `body()` and
+  `chunks()`, without a server. `jazmin.document_policy(reader.package)` builds the viewer's security-policy string
+  on its own.
+- **A page opened from disk:** `jazmin.portable_script(file, name=...)` writes the `.jzm` as a script a page can
+  load (section 24.4), byte-for-byte the text the Node and .NET libraries write. `file` is a path or bytes; the file
+  inside stays encrypted, so the page still needs the key.
+
+### 27.14 Rendering a document to PDF or an image
+
+The same rendering the JavaScript library has (section 19.4): a file's document, run in a real browser you supply and
+printed to PDF or captured as an image. The browser is yours to launch — the package depends on none — so install
+[Playwright](https://playwright.dev/python/) (or run your own Chromium) and pass a browser:
+
+```python
+import jazmin
+from playwright.sync_api import sync_playwright
+
+with sync_playwright() as p:
+    browser = p.chromium.launch(channel="chrome")       # your own Chrome/Chromium; nothing is downloaded here
+    pdf = jazmin.render_pdf("report.jzm", browser=browser, key=access_key)
+    with open("report.pdf", "wb") as f:
+        f.write(pdf)
+    png = jazmin.render_image("report.jzm", browser=browser)   # an image of the whole page (PNG by default)
+    browser.close()
+```
+
+- The page gets the viewer's **`window.jazmin` API** (section 24.1) with `jazmin.mode` `'print'`, answered from the
+  file here: `query`, `count`, `rows`, `file`, `download` and the rest give exactly what the viewer gives, from the
+  same shared source, so a document renders the same in Python, JavaScript and the viewer.
+- **`file`** is a path, bytes or an open `Reader`; `key`, `password`, `unlock_token` and `table` open it when it is
+  not already a `Reader`. **`entry`** names the page (the package's `entry` by default).
+- **`filter`** limits the document to those rows (`jazmin.filter`), and each other table it fits; **`table_filters`**
+  (`{table: filter or None}`) gives another table its own. A table the filter doesn't fit, and `table_filters` doesn't
+  name, can't be queried — so a document limited to one client's rows can't read anyone else's in another table.
+- **Only the package's files and its allowed origins** (section 24.1) are reachable; every other request is refused.
+  The document runs in a browser context of its own, closed afterwards.
+- **Waiting:** `render_pdf` resolves when the document calls `jazmin.ready()`; for a page that doesn't, pass
+  `wait_for="load"`. `timeout` (milliseconds, default 30000) bounds both. `on_ready(info)` is given what `ready()`
+  passed; `on_download({"filename", "type", "bytes"})` is called for each `jazmin.download(...)`.
+- **Page settings**, each over the ones before: A4 with backgrounds; `pdf_defaults`; the package's (`package.pdf`);
+  the page's file's (`actions.pdf`); the stored page's; the page's own (`jazmin.setActions({pdf})`); `pdf` (the
+  browser's own PDF options). `render_image` takes `viewport` ({`width`, `height`}; default 1200 x 800) and `image`
+  (the browser's screenshot options: `type`, `quality`, `full_page`, `scale`).
+- **`jazmin.check_page_settings(settings)`** checks page settings as a writer checks `package.pdf` — a clean copy with
+  only the settings a browser takes, or a `JazminValidationError` — for settings from an untrusted place before they
+  reach a browser.
 
 ## 28. Reading from C
 
@@ -7337,22 +7530,42 @@ jazmin_writer_csv(writer, NULL, "insert", NULL, 0, NULL, &error);        /* the 
 - CSV has no mark for its end, so the caller says it: a call with `data` NULL. A file is not finished while a text
   is open, and text with no header is refused.
 
-**JSON** (spec 10.1), the same table from JSON — an array of objects, JSON Lines, or a single object — given whole:
+**JSON** (spec 10.1), the same table from JSON — an array of objects, JSON Lines, or a single object — given whole as
+bytes or streamed from a file:
 
 ```c
-/* In: the columns the JSON makes (JSON, yours to change), a new file with them, then the whole JSON in one call. */
+/* In: the columns the JSON makes (JSON, yours to change), a new file with them, then the JSON. */
 jazmin_json_columns(NULL, 0, "rows.json", NULL, &columns, &error);       /* or bytes in memory: data and len */
-/* ... jazmin_create with {"columns": ...}, then the document, whole: */
-jazmin_writer_json(writer, NULL, "insert", data, length, &error);
+/* ... jazmin_create with {"columns": ...}, then the document whole as bytes: */
+jazmin_writer_json(writer, NULL, "insert", NULL, data, length, &error);
+/* ... or streamed from a file a block at a time (data NULL, len 0), for a file of any size: */
+jazmin_writer_json(writer, NULL, "insert", "rows.json", NULL, 0, &error);
 ```
 
-- The JSON is given whole in one call: the core reads it whole, so there is no end mark and no cutting (unlike CSV).
-  `{"detectDates": true}` to `jazmin_json_columns` reads an ISO 8601 string as a datetime. A member is a column by
-  its name; a member that is no column is left out, a column an object leaves out is null. A document whose bytes are
-  not UTF-8 is refused.
+- The JSON is an array of objects, JSON Lines, or a single object. From a file path (`from_path`) it is read a block at
+  a time, so the peak does not grow with the file; as `data` and `len` it is given whole in one call. `{"detectDates":
+  true}` to `jazmin_json_columns` reads an ISO 8601 string as a datetime. A member is a column by its name; a member
+  that is no column is left out, a column an object leaves out is null. A document whose bytes are not UTF-8 is refused.
 - `"upsert"` in place of `"insert"` upserts by the key columns, in an append and an update.
 - A masked column is one column, as viewers show it. `"reveal": false` (or a list of columns) keeps what the mask
   shows when the lock is open, and `"masked": "raw"` gives the columns as the file stores them.
+
+**XML** (spec 10.3), the same table from the canonical tabular shape, given whole as bytes or streamed from a file:
+
+```c
+/* In: the columns the XML makes (JSON, yours to change), a new file with them, then the XML. */
+jazmin_xml_columns(NULL, 0, "rows.xml", NULL, &columns, &error);         /* or bytes in memory: data and len */
+/* ... jazmin_create with {"columns": ...}, then the XML whole as bytes: */
+jazmin_writer_xml(writer, NULL, "insert", NULL, data, length, &error);
+/* ... or streamed from a file a block at a time (data NULL, len 0), for a file of any size: */
+jazmin_writer_xml(writer, NULL, "insert", "rows.xml", NULL, 0, &error);
+```
+
+- The XML is `<jazmin><row><name>Ann</name>…</row></jazmin>`: one `row` element for each row, and in it one element per
+  value, its name the column's name. From a file path (`from_path`) it is read a block at a time, so the peak does not
+  grow with the file; as `data` and `len` it is given whole in one call. `{"inferTypes": false}` to `jazmin_xml_columns`
+  keeps every column text. An element that is no column is left out, a column no row has is null; a DOCTYPE,
+  non-well-formed XML and non-UTF-8 bytes are refused. List and object columns are not read from XML.
 
 **New keys for a file** (section 14 says when, and what it does):
 
@@ -7489,6 +7702,18 @@ try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions(
   options)` upserts by the key columns, in an append and an update. Text that is refused (no header, a record with
   more fields than the header, a value that is not of its column's type) is a `JazminValidationException`, and
   the writer then takes nothing more.
+- `Jazmin.jsonColumns(bytes or path, new JsonOptions().detectDates(true))` works the columns out from JSON — an
+  array of objects, JSON Lines, or a single object (spec 10.1) — and `writer.json(bytes, stream or path)` gives the
+  rows; `writer.upsertJson(table, json)` upserts by the key columns. `jsonColumns(path)` and `json(path)` stream the
+  file a block at a time, as CSV and XML do, so a file of any size is read with bounded memory. A member is a column by
+  its name; a member that is no column is left out, a column an object leaves out is null. JSON whose bytes are not
+  UTF-8 is refused.
+- `Jazmin.xmlColumns(bytes or path, new XmlOptions().inferTypes(false))` works the columns out from the canonical
+  tabular XML shape (`<jazmin><row><id>1</id>…</row></jazmin>`, spec 10.3), and `writer.xml(bytes, stream or path)`
+  gives the rows; `writer.upsertXml(table, xml)` upserts by the key columns. `xmlColumns(path)` and `xml(path)` stream
+  the file a block at a time, as CSV does, so a file of any size is read with bounded memory. An element names a
+  column; an element that is no column is left out, a column a row leaves out is null. A DOCTYPE, non-well-formed XML,
+  and bytes that are not UTF-8 are refused.
 - `writer.upsert(InputStream)` is there too now: rows to upsert in the first table, from an Arrow stream.
 
 **New keys for a file** (since 0.2.0; section 14 says when, and what it does):

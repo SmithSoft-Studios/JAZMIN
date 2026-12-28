@@ -26,6 +26,8 @@ from ._core import (
     JazminUnsupportedError,
     JazminValidationError,
     Reader,
+    ReaderCache,
+    ReaderLease,
     Rows,
     Writer,
     __version__,
@@ -55,6 +57,10 @@ from ._core import (
 from ._compact import compact
 from ._csv import from_csv, import_csv_file
 from ._json import from_json, import_json_file
+from ._xml import from_xml, import_xml_file
+from ._server import document_policy, file_handler, serve_files, serve_files_asgi
+from ._portable import portable_script
+from ._render import check_page_settings, render_image, render_pdf
 
 __all__ = [
     "JazminAccessExpiredError",
@@ -66,6 +72,8 @@ __all__ = [
     "JazminUnsupportedError",
     "JazminValidationError",
     "Reader",
+    "ReaderCache",
+    "ReaderLease",
     "Rows",
     "Writer",
     "__version__",
@@ -75,6 +83,16 @@ __all__ = [
     "import_csv_file",
     "from_json",
     "import_json_file",
+    "from_xml",
+    "import_xml_file",
+    "document_policy",
+    "file_handler",
+    "serve_files",
+    "serve_files_asgi",
+    "portable_script",
+    "render_pdf",
+    "render_image",
+    "check_page_settings",
     "apply_changes",
     "generate_access_key",
     "generate_file_unlock_token",

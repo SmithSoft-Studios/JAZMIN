@@ -209,6 +209,122 @@ public final class Jazmin {
         }
     }
 
+    /** The columns of a table made for JSON (an array of objects, JSON Lines, or one object): see {@link #jsonColumns(byte[], JsonOptions)}. */
+    public static java.util.List<ColumnSpec> jsonColumns(byte[] json) {
+        return jsonColumns(json, null);
+    }
+
+    /**
+     * The columns of a table made for JSON (spec 10.1, UTF-8): an array of objects, JSON Lines (one object a line), or
+     * a single object. A member's name is a column; its type is an int, a float, a bool or a string when every value
+     * in it is one, a nested array or object is json, and a mix that no scalar type holds is json. The columns are in
+     * the order the objects first show them, and one is nullable when an object leaves it out or gives it null. With
+     * {@link JsonOptions#detectDates} true a string that is an ISO 8601 datetime is a datetime. Change the columns
+     * before giving them to {@link CreateOptions#columns}: a decimal, a datetime, an index. The rows are given with
+     * {@link JazminWriter#json}.
+     *
+     * @throws JazminValidationException for JSON that is not an object or an array of them, or that has no object
+     */
+    public static java.util.List<ColumnSpec> jsonColumns(byte[] json, JsonOptions options) {
+        java.util.Objects.requireNonNull(json, "json");
+        try {
+            return jsonColumns(json, null, options);
+        } catch (IOException failed) {
+            throw new JazminException(failed.getMessage());
+        }
+    }
+
+    /** The columns of a table made for a file of JSON on disk. */
+    public static java.util.List<ColumnSpec> jsonColumns(Path json) throws IOException {
+        return jsonColumns(json, null);
+    }
+
+    /**
+     * As {@link #jsonColumns(byte[], JsonOptions)}, for a file of JSON on disk, which is read a block at a time: a file
+     * of any size is never held, so the columns of a large file are found with bounded memory.
+     *
+     * @throws IOException when the file can't be read
+     */
+    public static java.util.List<ColumnSpec> jsonColumns(Path json, JsonOptions options) throws IOException {
+        java.util.Objects.requireNonNull(json, "json");
+        return jsonColumns(null, json, options);
+    }
+
+    private static java.util.List<ColumnSpec> jsonColumns(byte[] json, Path from, JsonOptions options) throws IOException {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment data = json == null || json.length == 0 ? MemorySegment.NULL : arena.allocateFrom(ValueLayout.JAVA_BYTE, json);
+            MemorySegment out = Native.bufferPlace(arena);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.Json.COLUMNS.invokeExact(data, json == null ? 0L : (long) json.length, Native.text(arena, from == null ? null : from.toString()),
+                        Native.text(arena, options == null ? null : options.columnsJson()), out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            }
+            Native.check(status, error);
+            return Json.list(Json.parse(Native.takenText(out))).stream().map(column -> ColumnSpec.from(Json.object(column))).toList();
+        }
+    }
+
+    /** The columns of a table made for XML (the canonical tabular shape): see {@link #xmlColumns(byte[], XmlOptions)}. */
+    public static java.util.List<ColumnSpec> xmlColumns(byte[] xml) {
+        return xmlColumns(xml, null);
+    }
+
+    /**
+     * The columns of a table made for XML: a root element whose children are rows, each row's child elements the fields
+     * of a row ({@code <jazmin><row><id>1</id><name>Ann</name></row></jazmin>}). An element's name is a column; its type
+     * is inferred from its values (a whole number is an int, a decimal a float, {@code true}/{@code false} a bool, the
+     * rest a string), unless {@link XmlOptions#inferTypes} is false, which keeps every column a string. The columns are
+     * in the order the rows first show them, and one is nullable when a row leaves it out or gives it empty. Change the
+     * columns before giving them to {@link CreateOptions#columns}: a decimal, a datetime, an index. The rows are given
+     * with {@link JazminWriter#xml}.
+     *
+     * @throws JazminValidationException for XML that is not well formed, has a DOCTYPE, or whose bytes are not UTF-8
+     */
+    public static java.util.List<ColumnSpec> xmlColumns(byte[] xml, XmlOptions options) {
+        java.util.Objects.requireNonNull(xml, "xml");
+        try {
+            return xmlColumns(xml, null, options);
+        } catch (IOException failed) {
+            throw new JazminException(failed.getMessage());
+        }
+    }
+
+    /** The columns of a table made for a file of XML on disk. */
+    public static java.util.List<ColumnSpec> xmlColumns(Path xml) throws IOException {
+        return xmlColumns(xml, null);
+    }
+
+    /**
+     * As {@link #xmlColumns(byte[], XmlOptions)}, for a file of XML on disk, which is read a block at a time: a file of
+     * any size is never held.
+     *
+     * @throws IOException when the file can't be read
+     */
+    public static java.util.List<ColumnSpec> xmlColumns(Path xml, XmlOptions options) throws IOException {
+        java.util.Objects.requireNonNull(xml, "xml");
+        return xmlColumns(null, xml, options);
+    }
+
+    private static java.util.List<ColumnSpec> xmlColumns(byte[] xml, Path from, XmlOptions options) throws IOException {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment data = xml == null || xml.length == 0 ? MemorySegment.NULL : arena.allocateFrom(ValueLayout.JAVA_BYTE, xml);
+            MemorySegment out = Native.bufferPlace(arena);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.Xml.COLUMNS.invokeExact(data, xml == null ? 0L : (long) xml.length, Native.text(arena, from == null ? null : from.toString()),
+                        Native.text(arena, options == null ? null : options.columnsJson()), out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            }
+            Native.check(status, error);
+            return Json.list(Json.parse(Native.takenText(out))).stream().map(column -> ColumnSpec.from(Json.object(column))).toList();
+        }
+    }
+
     /**
      * Starts a new file at a path. Nothing is at the path until {@link JazminWriter#finish}; a file that was there is
      * there, as it was, until then, and if the writer is given up.

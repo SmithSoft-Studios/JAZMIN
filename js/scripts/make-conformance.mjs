@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Ajv2020 from 'ajv/dist/2020.js';
 import { JazminKey, listFileUnlockTokens, listUnlockTokens } from '../src/index.js';
 import { FIXTURES, SUITE, resolve, run, writeCase, writtenName } from '../test/conformance-helpers.js';
 
@@ -19,6 +20,7 @@ const nestedFilters = read('nested-filters.json');
 
 const KEY = { $ref: 'fixtures/keys.json#/key' };
 const PASSWORD = { $ref: 'fixtures/keys.json#/password' };
+const KDF = { $ref: 'fixtures/keys.json#/kdfIterations' }; // 1,000: the count the fixtures' password files are written with
 const ACCESS_KEY = { $ref: 'fixtures/keys.json#/bob' };
 // A master key that opens none of these files: made up, and published with the signed fixtures.
 const OTHER_KEY = { $ref: 'fixtures/publisher/expected.json#/secrets/key' };
@@ -1163,11 +1165,91 @@ writeGroup('tables', 'Several tables in one file (spec 6.2), each with its own c
   ]);
 });
 
-writeGroup('refused', 'What a writer must refuse (spec 5.1, 6.1, 6.7): nothing is written.', (add) => {
+writeGroup('refused', 'What a writer must refuse (spec 5.1, 6.1, 6.7, 7.2): nothing is written.', (add) => {
   add('null-where-none-is-allowed', ['5.1'], { columns: [{ name: 'id', type: 'int', nullable: false }], rows: [{ id: '1' }, { id: null }] }, 'refused');
   add('a-column-twice', ['6.1'], { columns: [{ name: 'a', type: 'int' }, { name: 'a', type: 'string' }], rows: [] }, 'refused');
   add('an-order-of-no-column', ['6.7'], { columns: [{ name: 'a', type: 'int' }], rows: [], sortedBy: ['b'] }, 'refused');
   add('natural-on-an-int', ['6.7'], { columns: [{ name: 'a', type: 'int' }], rows: [], sortedBy: [{ column: 'a', natural: true }] }, 'refused');
+  // A password's KDF count below the floor (spec 7.2: at least 1,000) and above what the reference implementations write (10,000,000; decision 4).
+  add('kdf-iterations-below-1000', ['7.2'], { columns: [{ name: 'a', type: 'int' }], rows: [], password: 'a password', kdfIterations: 999 }, 'refused');
+  add('kdf-iterations-above-the-reference-limit', ['7.2'], { columns: [{ name: 'a', type: 'int' }], rows: [], password: 'a password', kdfIterations: 10_000_001 }, 'refused');
+  add('a-key-and-a-password', ['7.2'], { columns: [{ name: 'a', type: 'int' }], rows: [], key: KEY, password: PASSWORD }, 'refused');
+});
+
+// A check of a `write` case, opened as its `open` says (a key, a password, or nothing), with what it must give (`want`).
+const opens = (open, action, want) => ({ ...(open === undefined ? {} : { open }), do: action, ...(want === undefined ? {} : { want }) });
+const KEY_FAILS = (OPENED) => [ // keys and passwords that do not open an encrypted file (each `key`)
+  ...OPENED, opens(undefined, { op: 'describe' }, { error: 'key' }),
+];
+
+// Files stored in a document (spec 6.8): text, three 256 KiB blocks of a repeated unit, the same bytes by another path,
+// an empty file, and an SVG a viewer may not save. The same set is written plain, with a key and with a password.
+const REPEAT_UNIT = Buffer.from([1, 2, 3, 4, 5, 6, 7]).toString('base64'); // a 7-byte unit, not a block's multiple
+const STORED_FILES = [
+  { path: 'index.html', type: 'text/html', content: { text: '<!doctype html><h1>Stored</h1>\n' } },
+  { path: 'docs/za.bin', content: { repeat: REPEAT_UNIT, size: 600_000 } },
+  { path: 'docs/shared.bin', content: { repeat: REPEAT_UNIT, size: 600_000 } }, // the same bytes, stored once
+  { path: 'empty.txt', content: { text: '' } },
+  { path: 'img/logo.svg', type: 'image/svg+xml', content: { text: '<svg xmlns="http://www.w3.org/2000/svg"/>' }, actions: { save: false } },
+];
+const FILE_CHECKS = (open) => [
+  opens(open, { op: 'files' }),
+  ...STORED_FILES.map((f) => opens(open, { op: 'read-file', path: f.path })),
+  opens(open, { op: 'read-file-range', path: 'docs/za.bin', start: 262_136, end: 262_152 }), // across a block's end
+  opens(open, { op: 'read-file-range', path: 'docs/za.bin', start: 599_990, end: 600_000 }), // to the end
+  opens(open, { op: 'read-file-range', path: 'docs/za.bin', start: 599_990, end: 600_050 }), // past the end
+  opens(open, { op: 'actions', path: 'img/logo.svg' }),
+  opens(open, { op: 'actions', path: 'index.html' }),
+];
+
+writeGroup('encrypted', 'A file encrypted with a master key or a password (spec 7.2, 7.3): every section is encrypted, '
+  + 'and it opens only with the right key or password. The nonces and salts are random, so each library reads back what it wrote.', (add) => {
+  const KEY_CHECKS = (OPENED) => KEY_FAILS([...OPENED, opens({ key: OTHER_KEY }, { op: 'describe' }, { error: 'key' }),
+    opens({ password: PASSWORD }, { op: 'describe' }, { error: 'key' }), opens({ key: ACCESS_KEY }, { op: 'describe' }, { error: 'key' })]);
+  add('key-every-type', ['5.1', '7.3', '7.4', '7.5'], { ...DATASET, metadata: DATASET_META, key: KEY }, KEY_CHECKS([
+    opens({ key: KEY }, { op: 'describe' }, { describe: { encrypted: true } }), opens({ key: KEY }, { op: 'rows' }),
+    opens({ key: KEY }, { op: 'count' }), opens({ key: KEY }, { op: 'get', row: 499 }),
+    opens({ key: KEY }, ids({ country: 'ZA', score: { gte: 50 } })), opens({ key: KEY }, { op: 'verify' }, { verify: { checkedBy: 'encryption' } }),
+  ]));
+  add('key-small-chunks-no-compression', ['6.3', '7.3', '7.5'], { ...DATASET, chunkRows: 7, codec: 'none', key: KEY }, KEY_FAILS([
+    opens({ key: KEY }, { op: 'rows' }), opens({ key: KEY }, { op: 'get', row: 250 }), opens({ key: KEY }, { op: 'verify' }, { verify: { checkedBy: 'encryption' } }),
+  ]));
+  add('key-two-tables', ['6.2', '7.3'], { tables: [{ name: 'people', ...DATASET }, { name: 'countries', columns: COUNTRY_COLUMNS, rows: COUNTRY_ROWS, sortedBy: ['country'] }], metadata: DATASET_META, key: KEY }, KEY_FAILS([
+    { open: { key: KEY }, table: 'people', do: { op: 'describe' }, want: { describe: { encrypted: true } } },
+    { open: { key: KEY }, table: 'countries', do: { op: 'rows' } }, { open: { key: KEY }, table: 'people', do: { op: 'count' } },
+    opens({ key: KEY }, { op: 'verify' }, { verify: { checkedBy: 'encryption' } }),
+  ]));
+  add('key-nested', ['5.4', '7.3'], { columns: { $ref: 'fixtures/nested.json#/columns' }, rows: { $ref: 'conformance/rows/nested.json' }, chunkRows: 40, key: KEY }, KEY_FAILS([
+    opens({ key: KEY }, { op: 'rows' }), opens({ key: KEY }, { op: 'get', row: 37 }), opens({ key: KEY }, { op: 'verify' }, { verify: { checkedBy: 'encryption' } }),
+  ]));
+  add('key-no-rows', ['6.1', '7.3'], { columns: DATASET.columns, rows: [], key: KEY }, KEY_FAILS([
+    opens({ key: KEY }, { op: 'describe' }, { describe: { encrypted: true } }), opens({ key: KEY }, { op: 'count' }, { count: 0 }), opens({ key: KEY }, { op: 'verify' }, { verify: { checkedBy: 'encryption' } }),
+  ]));
+  add('password-every-type', ['7.2', '7.3', '7.5'], { ...DATASET, metadata: DATASET_META, password: PASSWORD, kdfIterations: KDF }, KEY_FAILS([
+    opens({ password: PASSWORD }, { op: 'describe' }, { describe: { encrypted: true } }), opens({ password: PASSWORD }, { op: 'rows' }),
+    opens({ password: PASSWORD }, { op: 'count' }), opens({ password: PASSWORD }, { op: 'verify' }, { verify: { checkedBy: 'encryption' } }),
+    opens({ password: 'not the password' }, { op: 'describe' }, { error: 'key' }), opens({ key: KEY }, { op: 'describe' }, { error: 'key' }),
+  ]));
+  // The password's own UTF-8 bytes open it (spec 7.2): the same letters with ä and ö as a letter and a combining mark (U+0308) do not.
+  const SCRIPTS = 'pässwörd Ζ 日本 👋';
+  const COMBINED = 'pa\u0308sswo\u0308rd Ζ 日本 👋';
+  add('password-of-several-scripts', ['7.2'], { columns: COUNTRY_COLUMNS, rows: COUNTRY_ROWS, sortedBy: ['country'], password: SCRIPTS, kdfIterations: KDF }, [
+    opens({ password: SCRIPTS }, { op: 'describe' }, { describe: { encrypted: true } }), opens({ password: SCRIPTS }, { op: 'rows' }),
+    opens({ password: COMBINED }, { op: 'describe' }, { error: 'key' }), opens(undefined, { op: 'describe' }, { error: 'key' }),
+  ]);
+  add('key-with-stored-files', ['6.8', '7.3'], { columns: COUNTRY_COLUMNS, rows: COUNTRY_ROWS, sortedBy: ['country'], key: KEY, files: STORED_FILES }, [
+    ...FILE_CHECKS({ key: KEY }), opens(undefined, { op: 'files' }, { error: 'key' }),
+  ]);
+  add('password-with-stored-files', ['6.8', '7.2', '7.3'], { columns: COUNTRY_COLUMNS, rows: COUNTRY_ROWS, sortedBy: ['country'], password: PASSWORD, kdfIterations: KDF, files: STORED_FILES }, [
+    ...FILE_CHECKS({ password: PASSWORD }), opens(undefined, { op: 'files' }, { error: 'key' }),
+  ]);
+  add('a-plain-file-with-a-key', ['7.5'], { columns: COUNTRY_COLUMNS, rows: COUNTRY_ROWS, sortedBy: ['country'] }, [
+    opens({ key: KEY }, { op: 'describe' }, { error: 'key' }), opens({ password: PASSWORD }, { op: 'describe' }, { error: 'key' }),
+  ]);
+});
+
+writeGroup('files', 'Files stored in a document (spec 6.8): read back by path, by range, and with their actions.', (add) => {
+  add('stored-files', ['6.8'], { columns: COUNTRY_COLUMNS, rows: COUNTRY_ROWS, sortedBy: ['country'], files: STORED_FILES }, FILE_CHECKS(undefined));
 });
 
 // ---- write the files ----
@@ -1443,6 +1525,142 @@ sequenceGroup('changes', 'Change files (spec 7.9) made with a key and applied by
   add('no-ward-a-row-moved-to-the-ward-named-null', ['7.6.2', '7.9'], WARDS, [change('c1', BOB, { update: [{ ack: 'A-1', ward: 'null' }] }), apply('c1', { updated: 0, refused: 1 })], [wards]);
 });
 
+sequenceGroup('files', 'Stored files (spec 6.8) in a shared file (spec 7.6), carried through the owner\'s changes (spec 11.1, 11.2). The '
+  + 'hospital\'s acknowledgements are partitioned by ward, with index.html and img/logo.svg for every key, staff/rota.txt and pay/slip.txt '
+  + '(behind the password lock "pay") in the file group "staff", and w1/notes.txt in the partition W1. Bob is granted ward W1 and the files '
+  + 'of staff, sally every ward, erin ward W2. A key lists and reads the files it is granted and no others, and appends and updates keep them.', (add) => {
+  const PAY = { id: 'pay', password: 'open-pay', iterations: 1000 };
+  const UNLOCK = [{ lock: 'pay', password: 'open-pay' }];
+  const file = (path, type, text, extra = {}) => ({ path, type, content: { text }, ...extra });
+  const FILES = [
+    file('index.html', 'text/html', '<!doctype html><h1>Ward board</h1>\n'),
+    file('img/logo.svg', 'image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg"/>', { actions: { save: false } }),
+    file('staff/rota.txt', 'text/plain', 'Mon Bob; Tue Sally\n', { groups: ['staff'] }),
+    file('w1/notes.txt', 'text/plain', 'W1: isolation in bay 3\n', { groups: ['W1'] }),
+    file('pay/slip.txt', 'text/plain', 'net 12345\n', { groups: ['staff'], lock: 'pay' }),
+  ];
+  const DOCTOR = { key: BOB, rows: ['W1'], files: ['staff'], label: 'Doctor' };
+  const MATRON = { key: SALLY, label: 'Matron' }; // every ward (no rows named)
+  const CLERK = { key: ERIN, rows: ['W2'], label: 'Clerk' };
+  const shared = (grants = [DOCTOR, MATRON, CLERK], files = FILES) => ({
+    columns: ACKS.columns, rows: ACKS.rows, key: KEY, locks: [PAY], access: { partitionBy: 'ward', grants }, files,
+  });
+  // What a key lists (`files`), reads (`read-file`, with a lock opened or not), is refused as not granted (`validation`),
+  // and the locks and actions it is told.
+  const sees = (key) => ({ open: { key }, do: { op: 'files' } });
+  const reads = (key, path, unlock) => ({ open: { key, ...(unlock ? { unlock } : {}) }, do: { op: 'read-file', path } });
+  const hidden = (key, path) => ({ open: { key }, do: { op: 'read-file', path }, want: { error: 'validation' } });
+  const locksOf = (key) => ({ open: { key }, do: { op: 'locks' } });
+  const actionsOf = (key, path) => ({ open: { key }, do: { op: 'actions', path } });
+  const AS_WRITTEN = [
+    sees(KEY), sees(BOB), sees(SALLY), sees(ERIN),
+    reads(BOB, 'index.html'), reads(BOB, 'staff/rota.txt'), reads(BOB, 'w1/notes.txt'),
+    reads(SALLY, 'index.html'), reads(SALLY, 'w1/notes.txt'), reads(ERIN, 'index.html'),
+    hidden(ERIN, 'staff/rota.txt'), hidden(ERIN, 'w1/notes.txt'), hidden(SALLY, 'staff/rota.txt'),
+  ];
+  const row = (ward) => ({ update: { insert: [ack('A-4', ward)] } });
+  add('as-written', ['6.8'], shared(), [], AS_WRITTEN);
+  add('carried-by-an-update', ['6.8', '11.1'], shared(), [row('W1')], AS_WRITTEN);
+  add('carried-by-an-append', ['6.8', '11.2'], shared(), [{ append: { insert: [ack('A-4', 'W1')] } }], AS_WRITTEN);
+  add('added-by-an-append', ['6.8', '11.2'], shared(), [{ append: { addFiles: [file('staff/new.txt', 'text/plain', 'new rota\n', { groups: ['staff'] })] } }],
+    [sees(BOB), reads(BOB, 'staff/new.txt'), hidden(ERIN, 'staff/new.txt')]);
+  add('replaced-by-an-append', ['6.8', '11.2'], shared(), [{ append: { addFiles: [file('staff/rota.txt', 'text/plain', 'Mon Sally; Tue Bob (revised)\n', { groups: ['staff'] })] } }],
+    [sees(BOB), reads(BOB, 'staff/rota.txt')]);
+  add('removed-by-an-append', ['6.8', '11.2'], shared(), [{ append: { removeFiles: ['staff/rota.txt'] } }], [sees(BOB), hidden(BOB, 'staff/rota.txt')]);
+  add('added-replaced-and-removed-by-an-update', ['6.8', '11.1'], shared(), [{ update: {
+    addFiles: [file('staff/new.txt', 'text/plain', 'added\n', { groups: ['staff'] }), file('staff/rota.txt', 'text/plain', 'replaced\n', { groups: ['staff'] })], removeFiles: ['w1/notes.txt'],
+  } }], [sees(BOB), reads(BOB, 'staff/new.txt'), reads(BOB, 'staff/rota.txt'), hidden(SALLY, 'w1/notes.txt')]);
+  add('the-first-file-of-a-group', ['6.8', '11.2'], shared([DOCTOR, MATRON, { ...CLERK, files: ['audit'] }]),
+    [{ append: { addFiles: [file('audit/log.txt', 'text/plain', 'admitted A-4\n', { groups: ['audit'] })] } }], [sees(ERIN), reads(ERIN, 'audit/log.txt')]);
+  add('a-partition-group-before-its-rows', ['6.8', '11.2'], shared(), [{ append: { addFiles: [file('w3/notes.txt', 'text/plain', 'W3 opening\n', { groups: ['W3'] })] } }],
+    [hidden(SALLY, 'w3/notes.txt'), reads(KEY, 'w3/notes.txt')]);
+  add('a-partition-group-once-it-has-rows', ['6.8', '11.2'], shared(),
+    [{ append: { addFiles: [file('w3/notes.txt', 'text/plain', 'W3 opening\n', { groups: ['W3'] })] } }, { append: { insert: [ack('A-4', 'W3')] } }], [reads(SALLY, 'w3/notes.txt')]);
+  add('file-groups-widened-by-an-append', ['6.8', '11.2'], shared(), [{ append: { grants: [{ ...CLERK, files: ['staff'] }] } }], [sees(ERIN), reads(ERIN, 'staff/rota.txt')]);
+  add('file-groups-narrowed-in-an-append', ['11.2'], shared(), [{ append: { grants: [{ key: ERIN, rows: ['W2'], files: ['staff'] }, { key: BOB, rows: ['W1'] }], expect: { error: 'validation' } } }],
+    [sees(BOB), reads(BOB, 'staff/rota.txt')]);
+  add('file-groups-narrowed-by-an-update', ['6.8', '11.1'], shared(), [{ update: { grants: [{ key: BOB, rows: ['W1'] }] } }], [sees(BOB), reads(BOB, 'w1/notes.txt'), hidden(BOB, 'staff/rota.txt')]);
+  add('actions-kept', ['6.8', '11.1'], shared(), [row('W1'), { append: { insert: [ack('A-5', 'W2')] } }], [actionsOf(BOB, 'img/logo.svg'), actionsOf(SALLY, 'img/logo.svg'), actionsOf(ERIN, 'img/logo.svg')]);
+  add('a-locked-file-carried-by-an-update', ['6.8.1', '11.1'], shared(), [row('W1')],
+    [locksOf(BOB), { open: { key: BOB }, do: { op: 'read-file', path: 'pay/slip.txt' }, want: { error: 'file-locked' } }, reads(BOB, 'pay/slip.txt', UNLOCK)]);
+  add('a-lock-given-a-new-password', ['6.8.1', '11.1'], shared(), [{ update: { locks: [{ id: 'pay', password: 'new-pay' }] } }], [
+    { open: { key: BOB, unlock: [{ lock: 'pay', password: 'open-pay' }] }, do: { op: 'read-file', path: 'pay/slip.txt' }, want: { error: 'key' } },
+    reads(BOB, 'pay/slip.txt', [{ lock: 'pay', password: 'new-pay' }]),
+  ]);
+  add('a-locked-file-added-by-an-append', ['6.8.1', '11.2'], shared(), [{ append: { addFiles: [file('pay/second.txt', 'text/plain', 'net 67890\n', { groups: ['staff'], lock: 'pay' })] } }],
+    [{ open: { key: BOB }, do: { op: 'read-file', path: 'pay/second.txt' }, want: { error: 'file-locked' } }, reads(BOB, 'pay/second.txt', UNLOCK)]);
+});
+
+sequenceGroup('files-with-a-key', 'Stored files (spec 6.8) in a file that is not shared: written with a master key (spec 7.3), a password (7.2) or '
+  + 'neither, and given files by an append or an update. The first file makes the keyring\'s file-encryption secret, which the key or '
+  + 'password reads; an update that inserts a row keeps the password\'s KDF count, so the password still opens the file (7.2).', (add) => {
+  const file = (path, text) => ({ path, type: 'text/plain', content: { text } });
+  const TINY = { columns: [{ name: 'id', type: 'int', nullable: false }, { name: 'note', type: 'string' }], rows: [{ id: '1', note: 'a' }, { id: '2', note: 'b' }] };
+  const A = file('docs/a.txt', 'first\n');
+  const B = file('docs/b.txt', 'second\n');
+  const read = (open, path) => ({ open, do: { op: 'read-file', path } });
+  add('a-key-file-gets-its-first-file-by-an-append', ['6.8', '7.3', '11.2'], { ...TINY, key: KEY }, [{ append: { addFiles: [A, B] } }],
+    [{ open: { key: KEY }, do: { op: 'files' } }, read({ key: KEY }, 'docs/a.txt'), read({ key: KEY }, 'docs/b.txt'), { do: { op: 'files' }, want: { error: 'key' } }]);
+  add('a-password-file-gets-its-first-file-by-an-append', ['6.8', '7.2', '7.3', '11.2'], { ...TINY, password: PASSWORD, kdfIterations: KDF }, [{ append: { addFiles: [A, B] } }],
+    [{ open: { password: PASSWORD }, do: { op: 'files' } }, read({ password: PASSWORD }, 'docs/a.txt'), read({ password: PASSWORD }, 'docs/b.txt')]);
+  add('a-key-file-files-replaced-and-removed', ['6.8', '11.1'], { ...TINY, key: KEY, files: [A, B] },
+    [{ update: { addFiles: [file('docs/a.txt', 'replaced\n'), file('docs/c.txt', 'third\n')], removeFiles: ['docs/b.txt'] } }],
+    [{ open: { key: KEY }, do: { op: 'files' } }, read({ key: KEY }, 'docs/a.txt'), read({ key: KEY }, 'docs/c.txt'), { open: { key: KEY }, do: { op: 'read-file', path: 'docs/b.txt' }, want: { error: 'validation' } }]);
+  add('a-plain-file-gets-files', ['6.8', '11.1', '11.2'], { ...TINY }, [{ append: { addFiles: [A] } }, { update: { addFiles: [B] } }],
+    [{ do: { op: 'files' } }, read(undefined, 'docs/a.txt'), read(undefined, 'docs/b.txt')]);
+  // `describe` reports the KDF count of a password file (spec 7.2): the update keeps the count it was written with, so
+  // the file still opens with its password and `describe` still gives `kdfIterations: 1000` (decision 3a).
+  add('a-password-file-updated-keeps-its-iterations', ['7.2', '11.1'], { ...TINY, password: PASSWORD, kdfIterations: KDF }, [{ update: { insert: [{ id: '3', note: 'c' }] } }], [
+    { open: { password: PASSWORD }, do: { op: 'describe' }, want: { describe: { encrypted: true, kdfIterations: 1000 } } },
+    { open: { password: PASSWORD }, do: { op: 'count' }, want: { count: 3 } },
+    { open: { password: 'not the password' }, do: { op: 'describe' }, want: { error: 'key' } },
+  ]);
+});
+
+sequenceGroup('one-writer', 'A writer that finds another at work (spec 11.2): one writer at a time, kept by a lock file "<file>.lock" beside '
+  + 'the file. The runner itself makes the lock file, as another writer on another computer would; then a step is refused, the file left as '
+  + 'it was, nothing of a writer\'s own beside it, and the lock file kept with the bytes it was given; once the runner takes the lock file '
+  + 'back, the same step is done. Readers are never blocked. The hospital file of the "files" group, and for the last case a file not shared.', (add) => {
+  const PAY = { id: 'pay', password: 'open-pay', iterations: 1000 };
+  const file = (path, type, text, extra = {}) => ({ path, type, content: { text }, ...extra });
+  const FILES = [
+    file('index.html', 'text/html', '<!doctype html><h1>Ward board</h1>\n'),
+    file('staff/rota.txt', 'text/plain', 'Mon Bob; Tue Sally\n', { groups: ['staff'] }),
+    file('w1/notes.txt', 'text/plain', 'W1: isolation in bay 3\n', { groups: ['W1'] }),
+  ];
+  const GRANTS = [{ key: BOB, rows: ['W1'], files: ['staff'] }, { key: SALLY }, { key: ERIN, rows: ['W2'] }];
+  const shared = () => ({
+    columns: ACKS.columns, rows: ACKS.rows, key: KEY, locks: [PAY], files: FILES,
+    access: { partitionBy: 'ward', grants: GRANTS }, edit: { key: ['ack'], columns: ['ackNote'] },
+  });
+  // A `hold` step: the runner makes `<file>.lock` with this text, as another writer would. `release`: it takes the lock
+  // file back (it must be there still, holding the bytes `hold` gave it). A step's `refused: another-writer` passes on
+  // any error, the file byte for byte as before and the lock file kept (decision 2).
+  const hold = (text = 'another writer is changing this file\n') => ({ hold: { text } });
+  const release = { release: {} };
+  const insert = { insert: [ack('A-4', 'W1')] };
+  const refused = { refused: 'another-writer' };
+
+  add('an-append-finds-another-writer', ['11.2'], shared(),
+    [hold(), { append: { ...insert, expect: refused } }, release, { append: insert }], [count(KEY, 4)]);
+  add('an-update-finds-another-writer', ['11.1', '11.2'], shared(),
+    [hold(), { update: { ...insert, expect: refused } }, release, { update: insert }], [count(KEY, 4)]);
+  add('applying-a-change-file-finds-another-writer', ['7.9', '11.2'], shared(), [
+    hold(), { change: { id: 'c1', key: BOB, update: [{ ack: 'A-1', ackNote: 'seen' }] } },
+    { apply: { change: 'c1', expect: refused } }, release, { apply: { change: 'c1', want: { updated: 1 } } },
+  ], [as(KEY, { op: 'rows', select: ['ack', 'ackNote'] }), count(KEY, 3)]);
+  add('readers-are-not-blocked', ['11.2'], shared(), [hold()],
+    [as(KEY, { op: 'rows' }), count(BOB, 2), as(SALLY, { op: 'access' }), { open: { key: BOB }, do: { op: 'files' } }]);
+  add('a-refused-append-leaves-no-lock', ['11.2'], shared(),
+    [{ append: { grants: [{ key: SALLY, rows: ['W1'] }], expect: { error: 'validation' } } }, { append: insert }], [count(KEY, 4)]);
+  add('a-refused-update-leaves-no-lock', ['11', '11.2'], shared(),
+    [{ update: { insert: [{ ward: 'W1', result: 'x' }], expect: { error: 'validation' } } }, { update: insert }], [count(KEY, 4)]);
+  add('a-lock-file-with-text-in-it', ['11.2'], shared(),
+    [hold('another writer, on another computer'), { append: { ...insert, expect: refused } }, release], [count(KEY, 3)]);
+  add('a-file-that-is-not-shared', ['11.2'], { columns: ACKS.columns, rows: ACKS.rows, key: KEY },
+    [hold(), { append: { ...insert, expect: refused } }, release, { append: insert }], [count(KEY, 4)]);
+});
+
 // A `write` case's checks are what this library reads from the file it wrote; a refused case, the error.
 const writeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jazmin-conformance-write-'));
 try {
@@ -1457,10 +1675,13 @@ try {
         assert.deepEqual(written, {}, `${id}: refused`);
         const done = steps.map((step) => {
           if (!step.apply) return step;
-          const { want, ...rest } = step.apply;
-          const expect = applied.shift();
-          assert.deepEqual(Object.fromEntries(Object.keys(want).map((name) => [name, expect[name]])), want, `${id}: applying ${rest.change} gave ${JSON.stringify(expect)}`);
-          return { apply: { ...rest, expect } };
+          const { want, expect: refusal, ...rest } = step.apply;
+          const got = applied.shift();
+          // A refusal kept verbatim (`refused: another-writer`, a lock another writer holds): the library's error is
+          // discarded and the case's own expect is baked. Otherwise the baked expect is what the library did, checked against `want`.
+          if (refusal !== undefined) return { apply: { ...rest, expect: refusal } };
+          assert.deepEqual(Object.fromEntries(Object.keys(want).map((name) => [name, got[name]])), want, `${id}: applying ${rest.change} gave ${JSON.stringify(got)}`);
+          return { apply: { ...rest, expect: got } };
         });
         return {
           id, spec, write: given, steps: done,
@@ -1480,14 +1701,20 @@ try {
       assert.deepEqual(written, {}, `${id}: refused`);
       return {
         id, spec, write: given,
-        checks: checks.map(({ table, do: action }) => {
-          const expect = run({ file, table, do: action });
-          assert.ok(!expect.error, `${id}: ${JSON.stringify(action)} gives ${expect.error}`);
-          // Rows read back whole that are the rows written: named as they were given.
-          const source = given.tables ? given.tables.find((t) => t.name === table) : given;
-          const plain = action.op === 'rows' && Object.keys(action).length === 1;
-          if (plain && source?.rows?.$ref && JSON.stringify(expect.rows) === JSON.stringify(resolve(source.rows))) expect.rows = source.rows;
-          return { ...(table === undefined ? {} : { table }), do: action, expect };
+        checks: checks.map(({ open, table, do: action, want }) => {
+          const expect = run({ file, open, table, do: action });
+          // A check that says what it must give (`want`): a key or password that opens, or one that does not (`{ error: 'key' }`).
+          if (want?.describe && expect.describe) expect.describe = Object.fromEntries(Object.keys(want.describe).map((name) => [name, expect.describe[name]]));
+          if (want !== undefined) {
+            assert.deepEqual(expect, want, `${id}: ${JSON.stringify(open)} ${JSON.stringify(action)}`);
+          } else {
+            assert.ok(!expect.error, `${id}: ${JSON.stringify(action)} gives ${expect.error}`);
+            // Rows read back whole that are the rows written: named as they were given.
+            const source = given.tables ? given.tables.find((t) => t.name === table) : given;
+            const plainRows = action.op === 'rows' && Object.keys(action).length === 1;
+            if (plainRows && source?.rows?.$ref && JSON.stringify(expect.rows) === JSON.stringify(resolve(source.rows))) expect.rows = source.rows;
+          }
+          return { ...(open ? { open } : {}), ...(table === undefined ? {} : { table }), do: action, expect };
         }),
       };
     });
@@ -1532,6 +1759,17 @@ for (const folder of ['cases', 'rows']) {
     else fs.rmSync(full);
   }
 }
+// Every case file must match case.schema.json, so the schema never lags the cases it describes (issue #574).
+const schema = JSON.parse(fs.readFileSync(path.join(SUITE, 'case.schema.json'), 'utf8'));
+const validateCase = new Ajv2020({ allErrors: true, strict: false }).compile(schema);
+let invalid = 0;
+for (const [name, value] of files) {
+  if (!name.startsWith('cases/') || validateCase(value)) continue;
+  invalid++;
+  console.error(`schema: spec/conformance/${name} does not match case.schema.json`);
+  for (const e of validateCase.errors) console.error(`  ${e.instancePath || '/'} ${e.message}`);
+}
+
 const total = [...groups, ...writeGroups].reduce((n, g) => n + g.cases.length, 0);
-console.log(`${total} cases in ${groups.length + writeGroups.length} files, ${sets.size} row sets; ${changed} file(s) ${check ? 'differ' : 'written or removed'}`);
-if (check && changed) process.exit(1);
+console.log(`${total} cases in ${groups.length + writeGroups.length} files, ${sets.size} row sets; ${changed} file(s) ${check ? 'differ' : 'written or removed'}${invalid ? `; ${invalid} not matching case.schema.json` : ''}`);
+if (invalid || (check && changed)) process.exit(1);

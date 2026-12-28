@@ -369,5 +369,33 @@ class Grants(Folder):
             jazmin.append(plain, grants=[{"key": KEYS["sally"]}])
 
 
+class Progress(Folder):
+    def test_progress_follows_an_append_and_can_stop_it(self):
+        path = self.people(range(10))
+        seen = []
+        done = jazmin.append(path, insert=[(i, f"p{i}", None) for i in range(10, 40)], chunk_rows=5, progress=seen.append)
+        self.assertEqual((done["inserted"], done["row_count"]), (30, 40))
+        self.assertTrue(seen and all(report["stage"] == "write" for report in seen), seen)  # no indexes on this table
+        writes = [report["done"] for report in seen]
+        self.assertEqual(writes, sorted(writes))  # done does not go back
+        self.assertEqual(writes[-1], 30)  # every appended row written
+        self.assertTrue(all(report["total"] is None for report in seen))  # an append does not know how many are to come
+
+        # A callback that raises stops the append; the file keeps its 40 rows and nothing of the stopped append is left.
+        self.assertEqual(len(rows_of(path)), 40)
+
+        def stop(at):
+            raise KeyboardInterrupt("enough")
+
+        with self.assertRaises(KeyboardInterrupt):
+            jazmin.append(path, insert=[(i, f"p{i}", None) for i in range(40, 80)], chunk_rows=5, progress=stop)
+        self.assertEqual(len(rows_of(path)), 40)
+
+    def test_progress_must_be_callable(self):
+        path = self.people(range(3))
+        with self.assertRaisesRegex(TypeError, "progress is a function"):
+            jazmin.append(path, insert=[(9, "nine", None)], progress="not callable")
+
+
 if __name__ == "__main__":
     unittest.main()

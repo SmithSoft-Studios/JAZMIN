@@ -26,7 +26,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use jazmin::{ArrowCursor, CsvCursor, Error, Json, Reader, Table};
+use jazmin::{ArrowCursor, CsvCursor, Error, JazminReaderCache, Json, Lease, Reader, Table};
 
 /// What a function gives: JAZMIN_OK, or the kind of error.
 pub type jazmin_status = i32;
@@ -60,6 +60,21 @@ pub struct jazmin_reader {
     reader: Reader,
     /// The tables asked for so far, by name: a table keeps what it read of itself.
     tables: Mutex<HashMap<String, Arc<Table>>>,
+}
+
+/// A cache of open readers (the Rust core's `JazminReaderCache`): one file per tenant, kept open across requests.
+pub struct jazmin_reader_cache {
+    cache: JazminReaderCache,
+}
+
+/// A reader leased from a jazmin_reader_cache. Its reader is got with jazmin_reader_cache_lease_reader; freeing it with
+/// jazmin_reader_cache_lease_free returns the reader to the cache for the next request.
+pub struct jazmin_reader_lease {
+    /// A handle over the leased reader, for the read functions. Dropped before `lease`, which then releases.
+    reader: jazmin_reader,
+    /// Held for its lifetime only: dropping it (when the lease is freed) returns the reader to the cache.
+    #[allow(dead_code)]
+    lease: Lease,
 }
 
 /// The rows of a query, as an Arrow IPC stream or as CSV text.
@@ -116,6 +131,8 @@ const _: () = {
     const fn shared<T: Send + Sync>() {}
     const fn sent<T: Send>() {}
     shared::<jazmin_reader>();
+    shared::<jazmin_reader_cache>();
+    sent::<jazmin_reader_lease>();
     sent::<jazmin_stream>();
     sent::<jazmin_secrets>();
     sent::<jazmin_writer>();
@@ -231,10 +248,14 @@ fn buffer(mut bytes: Vec<u8>) -> jazmin_buffer {
 
 impl jazmin_reader {
     fn new(reader: Reader) -> *mut jazmin_reader {
-        Box::into_raw(Box::new(jazmin_reader {
+        Box::into_raw(Box::new(jazmin_reader::of(reader)))
+    }
+
+    fn of(reader: Reader) -> jazmin_reader {
+        jazmin_reader {
             reader,
             tables: Mutex::default(),
-        }))
+        }
     }
 
     /// A table by name, or the first. It is kept for the next call, until a lock is opened.
@@ -371,10 +392,134 @@ pub unsafe extern "C" fn jazmin_reader_free(reader: *mut jazmin_reader) {
     }
 }
 
+/// Whether the file at this reader's path is no longer the version it opened (spec 11.2): an append added a version,
+/// or update, compaction or a key rotation replaced it, or a copy with another version was put in its place. A file
+/// that is gone counts as changed; an unfinished append does not. The check is cheap (the file's id, size, last 44
+/// bytes and header are compared). *out is set to 1 when the file changed and 0 when it did not. A reader opened from
+/// bytes has no path and gives JAZMIN_VALIDATION.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_changed(reader: *const jazmin_reader, out: *mut u8, error: *mut *mut jazmin_error) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, 0u8)?;
+            give(u8::from(open(reader)?.reader.changed()?));
+            Ok(())
+        })
+    }
+}
+
+/// Opens the new version of the file, if there is one (see jazmin_reader_changed). When nothing changed, *out is set
+/// to NULL and this reader goes on reading its version; otherwise *out is a new reader of the new version, opened from
+/// the same path with the same options, which the caller frees with jazmin_reader_free, and this reader still reads
+/// its own version until it is freed. A new version that cannot be opened (a revoked or expired key, a damaged file)
+/// gives what jazmin_open_path would, and this reader is untouched. A reader opened from bytes gives JAZMIN_VALIDATION.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_refresh(reader: *const jazmin_reader, out: *mut *mut jazmin_reader, error: *mut *mut jazmin_error) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, std::ptr::null_mut())?;
+            let reader = open(reader)?;
+            if reader.reader.changed()? {
+                give(jazmin_reader::new(reader.reader.refresh()?));
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Makes a cache of open readers (the Rust core's JazminReaderCache): a server that keeps one file per tenant keeps
+/// the readers open across requests instead of opening a file each time. *out is a new cache, freed with
+/// jazmin_reader_cache_free. max is the most readers kept open (a common default is 100); 0 is refused.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_cache_new(max: usize, out: *mut *mut jazmin_reader_cache, error: *mut *mut jazmin_error) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, std::ptr::null_mut())?;
+            give(Box::into_raw(Box::new(jazmin_reader_cache {
+                cache: JazminReaderCache::new(max)?,
+            })));
+            Ok(())
+        })
+    }
+}
+
+/// Leases a reader of the file at path, opened as jazmin_open_path opens it (key, password, unlock_token and
+/// options_json are the same). On a cache hit the reader is checked and refreshed if its file changed; on a miss the
+/// file is opened and cached. A key that cannot open the file is refused as jazmin_open_path would. *out is a lease,
+/// whose reader is read with jazmin_reader_cache_lease_reader and which is freed with jazmin_reader_cache_lease_free.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_cache_open(
+    cache: *const jazmin_reader_cache,
+    path: *const c_char,
+    key: *const c_char,
+    password: *const c_char,
+    unlock_token: *const c_char,
+    options_json: *const c_char,
+    out: *mut *mut jazmin_reader_lease,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, std::ptr::null_mut())?;
+            let cache = cache.as_ref().ok_or_else(|| invalid("cache is NULL"))?;
+            let path = text("path", path)?;
+            let options = request::open_options(
+                text_or_none("key", key)?,
+                text_or_none("password", password)?,
+                text_or_none("unlock_token", unlock_token)?,
+                text_or_none("options_json", options_json)?,
+            )?;
+            let lease = cache.cache.open(path, &options)?;
+            let reader = jazmin_reader::of(lease.reader().clone());
+            give(Box::into_raw(Box::new(jazmin_reader_lease { reader, lease })));
+            Ok(())
+        })
+    }
+}
+
+/// The lease's reader, for the read functions (jazmin_describe, jazmin_query, jazmin_count and the rest). It is valid
+/// until the lease is freed; do not free it with jazmin_reader_free. NULL for a NULL lease.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_cache_lease_reader(lease: *const jazmin_reader_lease) -> *const jazmin_reader {
+    match unsafe { lease.as_ref() } {
+        Some(lease) => &lease.reader,
+        None => std::ptr::null(),
+    }
+}
+
+/// Frees a lease and returns its reader to the cache for the next request. A reader whose lock was opened is not
+/// kept. Freeing NULL does nothing.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_cache_lease_free(lease: *mut jazmin_reader_lease) {
+    if !lease.is_null() {
+        // SAFETY: a lease the library gave, made by Box::into_raw, and not freed before.
+        drop(unsafe { Box::from_raw(lease) });
+    }
+}
+
+/// Drops every reader the cache holds; one a lease still holds is dropped when its lease is freed. The cache stays
+/// usable. Does nothing for a NULL cache.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_cache_clear(cache: *const jazmin_reader_cache) {
+    if let Some(cache) = unsafe { cache.as_ref() } {
+        cache.cache.clear();
+    }
+}
+
+/// Frees a cache and drops the readers it holds; a lease still open goes on working and is freed on its own. Freeing
+/// NULL does nothing.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_reader_cache_free(cache: *mut jazmin_reader_cache) {
+    if !cache.is_null() {
+        // SAFETY: a cache the library gave, made by Box::into_raw, and not freed before.
+        drop(unsafe { Box::from_raw(cache) });
+    }
+}
+
 /// What the file says, as JSON text. what is one of:
 ///
 /// "file": {"tables": [{"name", "columns", "rowCount", "sortedBy", "sort", "indexes"}], "metadata", "links",
-/// "encrypted", "readerFeatures", "writerFeatures", "created", "writtenAt"}, with what this key can see. A file's only
+/// "encrypted", "kdfIterations" (a password file only), "readerFeatures", "writerFeatures", "created", "writtenAt"}, with what this key can see. A file's only
 /// table may have no name: its name is then "". "writtenAt" is when the file was last appended to or, if it never was,
 /// when it was created; an update writes the file again, and so gives it a new "created".
 ///
@@ -926,8 +1071,49 @@ pub unsafe extern "C" fn jazmin_json_columns(
             let detect_dates = request::json_in(text_or_none("options_json", options_json)?)?;
             let columns = match text_or_none("from_path", from_path)? {
                 Some(_) if len > 0 => return Err(invalid("Give the JSON text (data and len) or from_path, not both")),
-                Some(from) => jazmin::json_columns_bytes(&std::fs::read(from)?, detect_dates)?,
-                None => jazmin::json_columns_bytes(bytes_of("data", data, len)?, detect_dates)?,
+                // Streamed a block at a time, so a file of any size is never held.
+                Some(from) => jazmin::json_columns(std::fs::File::open(from)?, detect_dates)?,
+                None => jazmin::json_columns(bytes_of("data", data, len)?, detect_dates)?,
+            };
+            let columns = Json::Array(columns.iter().map(describe::column).collect());
+            give(buffer(columns.to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// The columns of a table made for XML text (spec 10.3), as the JSON that jazmin_create takes for "columns": [{"name",
+/// "type", "nullable"}]. The text is data and len; or, when from_path is not NULL, that of the file on disk (data is
+/// then NULL and len 0). All of it is read, a block at a time: a column's type is that of every value in it. The file
+/// is never held in memory, so a file of any size is read.
+///
+/// The text has the canonical tabular shape: a root element with one element for each row (<jazmin><row>...</row>...),
+/// and in a row one element for each value, the element's name its column's name (<name>Ann</name>). The columns are in
+/// the order the rows first show them, and one is nullable when a row leaves it out or it is first seen after the first
+/// row. A column is an int, a float or a bool when every value in it is one (whole numbers among other numbers make a
+/// float), and else a string. The text is UTF-8; one whose bytes are not is refused, as is a DOCTYPE and text that is
+/// not well-formed XML.
+///
+/// options_json: {"inferTypes": true}, optional, or NULL. With "inferTypes": false every column is a string, which
+/// keeps a value such as 0042 as it is. The caller may change the columns before giving them: a decimal, a datetime, a
+/// description, an index.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_xml_columns(
+    data: *const u8,
+    len: usize,
+    from_path: *const c_char,
+    options_json: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let infer = request::xml_in(text_or_none("options_json", options_json)?)?;
+            let columns = match text_or_none("from_path", from_path)? {
+                Some(_) if len > 0 => return Err(invalid("Give the XML text (data and len) or from_path, not both")),
+                Some(from) => jazmin::xml_columns(std::fs::File::open(from)?, infer)?,
+                None => jazmin::xml_columns(bytes_of("data", data, len)?, infer)?,
             };
             let columns = Json::Array(columns.iter().map(describe::column).collect());
             give(buffer(columns.to_string().into_bytes()));
@@ -1175,9 +1361,11 @@ pub unsafe extern "C" fn jazmin_writer_csv(
     }
 }
 
-/// A whole JSON document (spec 10.1, UTF-8) with rows for a table: what jazmin_writer_csv is for CSV, but the JSON is
-/// given whole in one call (the core reads it whole), as data and len; table and how are as there. The JSON is an array
-/// of objects, JSON Lines, or a single object.
+/// JSON (spec 10.1, UTF-8) with rows for a table: what jazmin_writer_csv is for CSV, but, like jazmin_writer_xml, the
+/// JSON may be streamed from a file. Give it whole in one call as bytes (data and len, from_path NULL), or stream it
+/// from from_path a block at a time (data NULL, len 0), so that a file of any size is never held. table and how are as
+/// for jazmin_writer_csv. Giving both the bytes and from_path is refused. The JSON is an array of objects, JSON Lines,
+/// or a single object.
 ///
 /// Each object is a row; a member is a column by its name, read as the column's type; a member that is no column is
 /// left out, and a column an object leaves out is null. A value that is not of its column's type is JAZMIN_VALIDATION,
@@ -1185,12 +1373,13 @@ pub unsafe extern "C" fn jazmin_writer_csv(
 /// written (detectDates is for jazmin_json_columns).
 ///
 /// After an error from the JSON the writer takes nothing more: free it. An error in the call itself (a table that is
-/// not there) changes nothing, and the writer goes on.
+/// not there, a from_path that can't be opened) changes nothing, and the writer goes on.
 #[no_mangle]
 pub unsafe extern "C" fn jazmin_writer_json(
     writer: *mut jazmin_writer,
     table: *const c_char,
     how: *const c_char,
+    from_path: *const c_char,
     data: *const u8,
     len: usize,
     error: *mut *mut jazmin_error,
@@ -1199,7 +1388,61 @@ pub unsafe extern "C" fn jazmin_writer_json(
         call(error, || {
             let writer = writer.as_mut().ok_or_else(|| invalid("writer is NULL"))?;
             let (table, how) = (text_or_none("table", table)?, text("how", how)?);
-            let data = write::Piece::Json(bytes_of("data", data, len)?);
+            let from = text_or_none("from_path", from_path)?;
+            if from.is_some() && len > 0 {
+                return Err(invalid("Give the JSON (data and len) or from_path, not both"));
+            }
+            let source = match from {
+                Some(from) => write::Input::File(std::fs::File::open(from)?),
+                None => write::Input::Bytes(bytes_of("data", data, len)?),
+            };
+            let data = write::Piece::Json(source);
+            match &mut writer.to {
+                Target::New(file) => file.rows(table, how, data),
+                Target::Append(append) => append.rows(table, how, data),
+                Target::Update(update) => update.rows(table, how, data),
+            }
+        })
+    }
+}
+
+/// XML (spec 10.3) with rows for a table: what jazmin_writer_json is for JSON, but the XML may be streamed from a file.
+/// Give it whole in one call as bytes (data and len, from_path NULL), or stream it from from_path a block at a time
+/// (data NULL, len 0), so that a file of any size is never held. table and how are as for jazmin_writer_json. Giving
+/// both the bytes and from_path is refused.
+///
+/// The XML has the canonical tabular shape: a root element with one element for each row, and in a row one element for
+/// each value, the element's name the column it is of (<jazmin><row><name>Ann</name>...</row></jazmin>). An element that
+/// is no column is left out, and a column no row has is null. A value that is not of its column's type is
+/// JAZMIN_VALIDATION, with its row and its column; list and object columns are not read from XML. A DOCTYPE, text that
+/// is not well-formed XML, and text whose bytes are not UTF-8 are refused. No options are read when the rows are
+/// written (inferTypes is for jazmin_xml_columns).
+///
+/// After an error from the XML the writer takes nothing more: free it. An error in the call itself (a table that is
+/// not there, a from_path that can't be opened) changes nothing, and the writer goes on.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_writer_xml(
+    writer: *mut jazmin_writer,
+    table: *const c_char,
+    how: *const c_char,
+    from_path: *const c_char,
+    data: *const u8,
+    len: usize,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let writer = writer.as_mut().ok_or_else(|| invalid("writer is NULL"))?;
+            let (table, how) = (text_or_none("table", table)?, text("how", how)?);
+            let from = text_or_none("from_path", from_path)?;
+            if from.is_some() && len > 0 {
+                return Err(invalid("Give the XML (data and len) or from_path, not both"));
+            }
+            let source = match from {
+                Some(from) => write::Input::File(std::fs::File::open(from)?),
+                None => write::Input::Bytes(bytes_of("data", data, len)?),
+            };
+            let data = write::Piece::Xml(source);
             match &mut writer.to {
                 Target::New(file) => file.rows(table, how, data),
                 Target::Append(append) => append.rows(table, how, data),

@@ -70,6 +70,9 @@ public static partial class JazminEndpointRouteBuilderExtensions
         context.Response.RegisterForDispose(reader);
         var file = reader.Files.FirstOrDefault(f => f.Path == path);
         if (file is null) return Results.NotFound(); // absent, or not visible with this key: the same answer
+        // A file behind a lock this reader has not unlocked (spec 6.8.1): 403 before any header, so nothing of it is
+        // written and no byte sent. The caller can unlock the reader first. OpenFile would otherwise throw mid-stream.
+        if (file.Lock is { Unlocked: false }) return Results.StatusCode(StatusCodes.Status403Forbidden);
 
         var headers = context.Response.Headers;
         headers.XContentTypeOptions = "nosniff";
@@ -86,35 +89,4 @@ public static partial class JazminEndpointRouteBuilderExtensions
 
     [GeneratedRegex(@"^(text/html|application/xhtml\+xml|image/svg\+xml|text/xml|application/xml)\b", RegexOptions.IgnoreCase)]
     private static partial Regex ActiveType();
-}
-
-/// <summary>The security policy the JAZMIN viewer gives a package's document (js/viewer/viewer.js, policy()).</summary>
-internal static class DocumentPolicy
-{
-    public const string Sandbox = "sandbox allow-scripts allow-downloads allow-popups";
-
-    /// <summary>
-    /// The package's allowed origins (and <paramref name="self"/>, where its files are served from) are its only network
-    /// access: scripts, styles, images, fonts, audio and video, and requests.
-    /// </summary>
-    public static string For(JazminPackage? package, string? self = null)
-    {
-        // Keep only clean https origins (spec 6.8). The reader already drops anything else; the policy is built here
-        // too, so a stray entry (http, a bare word, '*', or a ';' that would inject a directive) never reaches it.
-        static bool IsHttpsOrigin(string o) =>
-            Uri.TryCreate(o, UriKind.Absolute, out var uri) && uri.Scheme == "https" && $"{uri.Scheme}://{uri.Authority}" == o;
-        var clean = (package?.AllowedOrigins ?? []).Where(IsHttpsOrigin);
-        var origins = string.Join(' ', (self is null ? [] : new[] { self }).Concat(clean));
-        var extra = origins.Length > 0 ? $" {origins}" : "";
-        var wasm = package?.AllowWasm == true ? " 'wasm-unsafe-eval'" : "";
-        return string.Join("; ",
-            "default-src 'none'",
-            $"script-src 'unsafe-inline' blob:{wasm}{extra}",
-            $"style-src 'unsafe-inline' blob:{extra}",
-            $"img-src blob: data:{extra}",
-            $"font-src blob: data:{extra}",
-            $"media-src blob: data:{extra}",
-            "object-src blob:", "frame-src blob:", "worker-src blob:",
-            $"connect-src blob: data:{extra}");
-    }
 }

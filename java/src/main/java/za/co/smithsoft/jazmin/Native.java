@@ -39,6 +39,14 @@ final class Native {
     static final MethodHandle OPEN_PATH = status("jazmin_open_path", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle OPEN_MEMORY = status("jazmin_open_memory", ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle READER_FREE = function("jazmin_reader_free", FunctionDescriptor.ofVoid(ADDRESS));
+    static final MethodHandle READER_CHANGED = status("jazmin_reader_changed", ADDRESS, ADDRESS);
+    static final MethodHandle READER_REFRESH = status("jazmin_reader_refresh", ADDRESS, ADDRESS);
+    static final MethodHandle READER_CACHE_NEW = status("jazmin_reader_cache_new", JAVA_LONG, ADDRESS);
+    static final MethodHandle READER_CACHE_OPEN = status("jazmin_reader_cache_open", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+    static final MethodHandle READER_CACHE_LEASE_READER = function("jazmin_reader_cache_lease_reader", FunctionDescriptor.of(ADDRESS, ADDRESS));
+    static final MethodHandle READER_CACHE_LEASE_FREE = function("jazmin_reader_cache_lease_free", FunctionDescriptor.ofVoid(ADDRESS));
+    static final MethodHandle READER_CACHE_CLEAR = function("jazmin_reader_cache_clear", FunctionDescriptor.ofVoid(ADDRESS));
+    static final MethodHandle READER_CACHE_FREE = function("jazmin_reader_cache_free", FunctionDescriptor.ofVoid(ADDRESS));
     static final MethodHandle DESCRIBE = status("jazmin_describe", ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle QUERY = status("jazmin_query", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle STREAM_NEXT = status("jazmin_stream_next", ADDRESS, ADDRESS);
@@ -76,6 +84,32 @@ final class Native {
         static final MethodHandle EXPORT = status("jazmin_export_csv", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
 
         private Csv() {
+        }
+    }
+
+    /**
+     * The functions for JSON, looked up when JSON is first asked for: a C library built before it had them (one named
+     * with jazmin.library) still loads, and does all else. The columns and the writer take a from_path: JSON, like CSV
+     * and XML, streams from a file a block at a time, so a file of any size is read with bounded memory.
+     */
+    static final class Json {
+        static final MethodHandle COLUMNS = status("jazmin_json_columns", ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle WRITER = status("jazmin_writer_json", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG);
+
+        private Json() {
+        }
+    }
+
+    /**
+     * The functions for XML, looked up when XML is first asked for: a C library built before it had them (one named
+     * with jazmin.library) still loads, and does all else. The writer takes a from_path: XML, like CSV, streams from a
+     * file a block at a time, so a file of any size is read with bounded memory.
+     */
+    static final class Xml {
+        static final MethodHandle COLUMNS = status("jazmin_xml_columns", ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle WRITER = status("jazmin_writer_xml", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG);
+
+        private Xml() {
         }
     }
 

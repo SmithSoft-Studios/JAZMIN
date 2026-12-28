@@ -57,6 +57,8 @@ pub fn describe(file: &jazmin_reader, what: &str) -> Result<Json, Error> {
                     }),
                 ),
                 ("encrypted", flag(reader.is_encrypted())),
+                // The PBKDF2 rounds of a password file (spec 7.2); left out for any other file.
+                ("kdfIterations", reader.password_iterations().map(|n| Json::Number(n.to_string()))),
                 ("readerFeatures", texts(reader.reader_features())),
                 ("writerFeatures", texts(reader.writer_features())),
                 ("created", time(Some(reader.created()))),

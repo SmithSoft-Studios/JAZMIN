@@ -17,9 +17,9 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, 
 
 use ::jazmin as core;
 use core::{
-    Access, AccessState, AddFile, Codec, Column, ColumnGroup, Cursor, EditLimit, EditSettings, FileContent, FileLock, Grant, Granted, Index, Json, Mask,
-    MaskSettings, MaskShow, MaskedView, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reveal, RevealMasked, SaveShape, ShapeOptions,
-    StoreFile, Table, Type, Value, WriteOptions, WriteTable,
+    Access, AccessState, AddFile, Codec, Column, ColumnGroup, Cursor, EditLimit, EditSettings, FileContent, FileLock, Grant, Granted, Index, JazminReaderCache,
+    Json, Mask, MaskSettings, MaskShow, MaskedView, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reveal, RevealMasked, SaveShape,
+    ShapeOptions, StoreFile, Table, Type, Value, WriteOptions, WriteTable,
 };
 
 pyo3::create_exception!(
@@ -658,6 +658,12 @@ impl Reader {
         Ok(self.shared.file()?.reader.is_encrypted())
     }
 
+    /// The PBKDF2 rounds of a file encrypted with a password (spec 7.2); None for any other file.
+    #[getter]
+    fn kdf_iterations(&self) -> PyResult<Option<u32>> {
+        Ok(self.shared.file()?.reader.password_iterations())
+    }
+
     /// The columns the table is sorted by; empty when it has none. With another text order, the keys before the
     /// first that compares text in another way.
     #[getter]
@@ -730,6 +736,44 @@ impl Reader {
             shared: self.shared.clone(),
             table: name,
         })
+    }
+
+    /// Whether the file at this reader's path is no longer the version it opened (spec 11.2): an append added a
+    /// version, or `update`, `compact` or a key rotation replaced it, or a copy with another version was put in its
+    /// place. A file that is gone counts as changed; an unfinished append does not. Cheap: the file's id, size, last
+    /// 44 bytes and header are compared with what the reader opened. A reader opened from bytes has no path and
+    /// raises `JazminValidationError`.
+    fn changed(&self, py: Python<'_>) -> PyResult<bool> {
+        let file = self.shared.file()?;
+        py.detach(|| file.reader.changed()).map_err(raise)
+    }
+
+    /// This reader when the file is unchanged (see `changed`); otherwise a new reader of the new version, opened from
+    /// the same path with the same options and reading the same table. This reader keeps its version until it is
+    /// closed. A refresh that cannot open the new version (a revoked or expired key, a damaged file) raises what
+    /// `open` would and leaves this reader working. A reader opened from bytes raises `JazminValidationError`.
+    fn refresh(slf: Bound<'_, Self>) -> PyResult<Py<Reader>> {
+        let py = slf.py();
+        let (file, table) = {
+            let this = slf.borrow();
+            (this.shared.file()?, this.table.clone())
+        };
+        if !py.detach(|| file.reader.changed()).map_err(raise)? {
+            return Ok(slf.unbind()); // the same reader object, as JavaScript and .NET return
+        }
+        let refreshed = py.detach(|| file.reader.refresh()).map_err(raise)?;
+        let new_file = Arc::new(File {
+            reader: refreshed,
+            tables: Mutex::new(HashMap::new()),
+        });
+        new_file.table(&table)?;
+        Py::new(
+            py,
+            Reader {
+                shared: Shared(Arc::new(Mutex::new(Some(new_file)))),
+                table,
+            },
+        )
     }
 
     /// Every row, as a dict by column name, in file order. `select` names the columns to give; `offset` and `limit`
@@ -1260,19 +1304,132 @@ impl Reader {
 /// file, so that a clock set back is noticed: `access_state` is the folder for it (by default one of the user's
 /// own, shared with the JavaScript and .NET libraries), or `False` to keep none. Use the reader in a `with`
 /// block, or call its `close()`.
-#[pyfunction]
-#[pyo3(signature = (file, *, key=None, password=None, table=None, unlock_token=None, now=None, access_state=None))]
-#[allow(clippy::too_many_arguments)]
-fn open(
-    py: Python<'_>,
-    file: &Bound<'_, PyAny>,
+/// A cache of open readers (the Rust core's `JazminReaderCache`): a server that keeps one file per tenant keeps the
+/// readers open across requests instead of opening a file each time. One per process; `open()` leases a reader.
+#[pyclass(module = "jazmin")]
+struct ReaderCache {
+    cache: JazminReaderCache,
+}
+
+#[pymethods]
+impl ReaderCache {
+    /// A cache keeping at most `max` readers open (the least recently used dropped first); `max` below 1 is refused.
+    #[new]
+    #[pyo3(signature = (max=100))]
+    fn new(max: usize) -> PyResult<ReaderCache> {
+        Ok(ReaderCache {
+            cache: JazminReaderCache::new(max).map_err(raise)?,
+        })
+    }
+
+    /// Leases a reader of the file at `path`, opened as `open` opens it (the same `key`, `password`, `table`,
+    /// `unlock_token`, `now` and `access_state`). On a cache hit the reader is checked and refreshed if its file
+    /// changed; on a miss the file is opened and cached. A key that cannot open the file raises what `open` would.
+    /// The lease is a context manager: `with cache.open(path, key=...) as reader:` reads through `reader` and returns
+    /// the reader to the cache at the end of the block. The cache opens files by path, not from bytes.
+    #[pyo3(signature = (path, *, key=None, password=None, table=None, unlock_token=None, now=None, access_state=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn open(
+        &self,
+        py: Python<'_>,
+        path: PathBuf,
+        key: Option<String>,
+        password: Option<String>,
+        table: Option<&str>,
+        unlock_token: Option<String>,
+        now: Option<&Bound<'_, PyAny>>,
+        access_state: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<ReaderLease> {
+        let options = open_options(key, password, unlock_token, now, access_state)?;
+        let lease = py.detach(|| self.cache.open(&path, &options)).map_err(raise)?;
+        // A handle over a clone of the leased reader, so every Reader method works; it shares the one open file with
+        // the lease, so an unlock through it is seen when the lease is released (the entry is then not kept).
+        let file = Arc::new(File {
+            reader: lease.reader().clone(),
+            tables: Mutex::new(HashMap::new()),
+        });
+        let name = match table {
+            Some(name) => name.to_owned(),
+            None => file.reader.tables().first().map(|n| (*n).to_owned()).unwrap_or_default(),
+        };
+        file.table(&name)?;
+        let reader = Py::new(
+            py,
+            Reader {
+                shared: Shared(Arc::new(Mutex::new(Some(file)))),
+                table: name,
+            },
+        )?;
+        Ok(ReaderLease { lease: Some(lease), reader })
+    }
+
+    /// Drops every reader the cache holds; one a lease still holds is dropped when its lease is released. The cache
+    /// stays usable.
+    fn clear(&self) {
+        self.cache.clear();
+    }
+
+    /// Drops every reader and refuses later `open()`s. A lease still open goes on working and is released on its own.
+    fn close(&self) {
+        self.cache.close();
+    }
+
+    /// The most readers the cache keeps open.
+    #[getter]
+    fn max(&self) -> usize {
+        self.cache.max()
+    }
+
+    /// The number of readers the cache holds now.
+    fn __len__(&self) -> usize {
+        self.cache.len()
+    }
+}
+
+/// A reader leased from a `ReaderCache`, used as a context manager (`with cache.open(...) as reader:`). Leaving the
+/// block, or calling `release()`, returns the reader to the cache for the next request.
+#[pyclass(module = "jazmin")]
+struct ReaderLease {
+    /// The core lease; taken (and so released) on `release()` or `__exit__`, and dropped with this object otherwise.
+    lease: Option<core::Lease>,
+    reader: Py<Reader>,
+}
+
+#[pymethods]
+impl ReaderLease {
+    /// The leased reader, for the read methods. Valid until the lease is released; do not use it afterwards.
+    #[getter]
+    fn reader(&self, py: Python<'_>) -> Py<Reader> {
+        self.reader.clone_ref(py)
+    }
+
+    /// Returns the reader to the cache for the next request. Called again, or after `__exit__`, does nothing.
+    fn release(&mut self, py: Python<'_>) {
+        if let Some(lease) = self.lease.take() {
+            py.detach(|| drop(lease));
+        }
+    }
+
+    fn __enter__(&self, py: Python<'_>) -> Py<Reader> {
+        self.reader.clone_ref(py)
+    }
+
+    #[pyo3(signature = (*_args))]
+    fn __exit__(&mut self, py: Python<'_>, _args: &Bound<'_, PyTuple>) -> bool {
+        self.release(py);
+        false
+    }
+}
+
+/// The open options for `open` and `ReaderCache.open`: `access_state` is a folder, `False` (keep no record) or the
+/// default; `now` is a moment or `None`.
+fn open_options(
     key: Option<String>,
     password: Option<String>,
-    table: Option<&str>,
     unlock_token: Option<String>,
     now: Option<&Bound<'_, PyAny>>,
     access_state: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Reader> {
+) -> PyResult<OpenOptions> {
     let access_state = match access_state {
         Some(state) if !state.is_none() => match state.cast::<PyBool>() {
             Ok(keep) if !keep.is_true() => AccessState::Off,
@@ -1293,13 +1450,29 @@ fn open(
         Some(now) if !now.is_none() => Some(moment_of(now, "now")?),
         _ => None,
     };
-    let options = OpenOptions {
+    Ok(OpenOptions {
         key,
         password,
         unlock_token,
         now,
         access_state,
-    };
+    })
+}
+
+#[pyfunction]
+#[pyo3(signature = (file, *, key=None, password=None, table=None, unlock_token=None, now=None, access_state=None))]
+#[allow(clippy::too_many_arguments)]
+fn open(
+    py: Python<'_>,
+    file: &Bound<'_, PyAny>,
+    key: Option<String>,
+    password: Option<String>,
+    table: Option<&str>,
+    unlock_token: Option<String>,
+    now: Option<&Bound<'_, PyAny>>,
+    access_state: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Reader> {
+    let options = open_options(key, password, unlock_token, now, access_state)?;
     // The file's id (spec 5.1), for the error an online key gets: from the bytes given, or read from the path.
     let id_in = |bytes: &[u8]| bytes.get(8..24).map(|id| id.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
     let (reader, file_id) = if let Ok(bytes) = file.cast::<PyBytes>() {
@@ -2927,9 +3100,26 @@ fn _csv_columns<'py>(py: Python<'py>, source: &Bound<'py, PyAny>, delimiter: &st
 
 /// JSON to read: bytes that Python holds, or the path of a file. A JSON file is read whole (spec 10.1), so there is
 /// one source for both the columns and the rows.
+/// JSON to read: bytes that Python holds, or the path of a file. Read a block at a time (spec 10.1), so a file of any
+/// size takes one block and the one object being read, never the whole file.
 enum JsonSource {
     Bytes(pyo3::pybacked::PyBackedBytes),
     Path(PathBuf),
+}
+
+/// JSON as it is read, a block at a time.
+enum JsonInput<'a> {
+    Bytes(&'a [u8]),
+    File(std::fs::File),
+}
+
+impl Read for JsonInput<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            JsonInput::Bytes(bytes) => bytes.read(out),
+            JsonInput::File(file) => file.read(out),
+        }
+    }
 }
 
 impl JsonSource {
@@ -2944,11 +3134,10 @@ impl JsonSource {
         ))
     }
 
-    /// The file's bytes, read whole. Held to UTF-8 by the core, which gives the one error every library gives.
-    fn bytes(&self) -> core::Result<std::borrow::Cow<'_, [u8]>> {
+    fn input(&self) -> core::Result<JsonInput<'_>> {
         Ok(match self {
-            JsonSource::Bytes(bytes) => std::borrow::Cow::Borrowed(bytes.as_ref()),
-            JsonSource::Path(path) => std::borrow::Cow::Owned(std::fs::read(path)?),
+            JsonSource::Bytes(bytes) => JsonInput::Bytes(bytes),
+            JsonSource::Path(path) => JsonInput::File(std::fs::File::open(path)?),
         })
     }
 }
@@ -2958,7 +3147,58 @@ impl JsonSource {
 #[pyo3(signature = (source, detect_dates))]
 fn _json_columns<'py>(py: Python<'py>, source: &Bound<'py, PyAny>, detect_dates: bool) -> PyResult<Vec<Bound<'py, PyDict>>> {
     let source = JsonSource::of(source)?;
-    let columns = py.detach(|| core::json_columns_bytes(&source.bytes()?, detect_dates)).map_err(raise)?;
+    let columns = py.detach(|| core::json_columns(source.input()?, detect_dates)).map_err(raise)?;
+    columns.iter().map(|column| column_dict(py, column)).collect()
+}
+
+/// XML to read: bytes that Python holds, or the path of a file. Read a block at a time (spec 10.3), so a file of any
+/// size takes one block and the row being built, never the whole file.
+enum XmlSource {
+    Bytes(pyo3::pybacked::PyBackedBytes),
+    Path(PathBuf),
+}
+
+/// XML as it is read, a block at a time.
+enum XmlInput<'a> {
+    Bytes(&'a [u8]),
+    File(std::fs::File),
+}
+
+impl Read for XmlInput<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            XmlInput::Bytes(bytes) => bytes.read(out),
+            XmlInput::File(file) => file.read(out),
+        }
+    }
+}
+
+impl XmlSource {
+    fn of(given: &Bound<'_, PyAny>) -> PyResult<XmlSource> {
+        if given.is_instance_of::<PyBytes>() {
+            return Ok(XmlSource::Bytes(given.extract()?));
+        }
+        Ok(XmlSource::Path(
+            given
+                .extract()
+                .map_err(|_| PyTypeError::new_err("XML is read from bytes, or from the path of a file"))?,
+        ))
+    }
+
+    fn input(&self) -> core::Result<XmlInput<'_>> {
+        Ok(match self {
+            XmlSource::Bytes(bytes) => XmlInput::Bytes(bytes),
+            XmlSource::Path(path) => XmlInput::File(std::fs::File::open(path)?),
+        })
+    }
+}
+
+/// The columns of XML (bytes, or the path of a file), worked out from its rows: see `jazmin.from_xml`.
+#[pyfunction]
+#[pyo3(signature = (source, infer_types))]
+fn _xml_columns<'py>(py: Python<'py>, source: &Bound<'py, PyAny>, infer_types: bool) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    let source = XmlSource::of(source)?;
+    let columns = py.detach(|| core::xml_columns(source.input()?, infer_types)).map_err(raise)?;
     columns.iter().map(|column| column_dict(py, column)).collect()
 }
 
@@ -3351,8 +3591,37 @@ impl Writer {
         let (written, result) = py.detach(|| {
             let mut written = 0;
             let all = || {
-                let bytes = source.bytes()?;
-                let mut rows = core::JsonRows::from_bytes(&bytes, columns)?;
+                let mut rows = core::JsonRows::new(source.input()?, columns)?;
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let Writing::Open(writer) = &mut *state else {
+                    return Err(core::Error::Validation("The writer is closed".into()));
+                };
+                while let Some(row) = rows.next_row()? {
+                    writer.write_row(row)?;
+                    written += 1;
+                }
+                Ok(())
+            };
+            let result = all();
+            (written, result)
+        });
+        self.rows.fetch_add(written, Ordering::Relaxed);
+        result.map_err(|error| self.failed(error))?;
+        Ok(written)
+    }
+
+    /// Writes the rows of XML (bytes, or the path of a file) as the table's columns, and gives the number written:
+    /// see `jazmin.from_xml`. `by_name`: each element names a column; otherwise the elements are the columns in their
+    /// order. The XML is read a block at a time and no Python value is made of it.
+    #[pyo3(signature = (source, by_name))]
+    fn _write_xml(&self, py: Python<'_>, source: &Bound<'_, PyAny>, by_name: bool) -> PyResult<u64> {
+        self.open()?;
+        let source = XmlSource::of(source)?;
+        let columns = self.tables[self.current.load(Ordering::Relaxed)].0.columns.clone();
+        let (written, result) = py.detach(|| {
+            let mut written = 0;
+            let all = || {
+                let mut rows = core::XmlRows::new(source.input()?, columns, by_name)?;
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                 let Writing::Open(writer) = &mut *state else {
                     return Err(core::Error::Validation("The writer is closed".into()));
@@ -4329,8 +4598,13 @@ fn files_to_change(add: Option<&Bound<'_, PyAny>>, remove: Option<&Bound<'_, PyA
 /// `access`, in place of the key's old grant; a key keeps its limit unless `edit` gives one, and an online key its
 /// unlock token. A grant that opens less than before, or with another token, is refused: the file keeps its secrets, so
 /// narrowing a grant, or revoking a key or a token, takes `update`.
+///
+/// `progress` is called with a dict as the append writes, as `update`'s is: `stage` is `'write'` (rows written) or
+/// `'indexes'` (a table's indexes built), `done` how many so far, `total` the rows expected or None (an append does
+/// not know how many rows are to come). An error it raises stops the append, is raised in its place, and the file is
+/// left as it was. Ctrl+C stops it too.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, columns=None, add_files=None, remove_files=None, grants=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, columns=None, add_files=None, remove_files=None, grants=None, progress=None))]
 #[allow(clippy::too_many_arguments)]
 fn append<'py>(
     py: Python<'py>,
@@ -4351,6 +4625,7 @@ fn append<'py>(
     add_files: Option<&Bound<'py, PyAny>>,
     remove_files: Option<&Bound<'py, PyAny>>,
     grants: Option<&Bound<'py, PyAny>>,
+    progress: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let path: PathBuf = file
         .extract()
@@ -4402,7 +4677,34 @@ fn append<'py>(
         chunk_bytes,
         ..core::Append::default()
     };
-    let done = py.detach(|| opened.apply(&given)).map_err(raise)?;
+    // `progress` follows the append as it does an update; Ctrl+C between two chunks stops it, leaving the file as it was.
+    let progress = progress.filter(|progress| !progress.is_none());
+    if progress.as_ref().is_some_and(|progress| !progress.is_callable()) {
+        return Err(PyTypeError::new_err("progress is a function that takes a dict: stage, done and total"));
+    }
+    let progress = progress.map(|progress| progress.clone().unbind());
+    let stopped = Arc::new(Mutex::new(None));
+    let heard = stopped.clone();
+    let opened = opened.on_progress(move |at| {
+        Python::attach(|py| {
+            py.check_signals()?; // Ctrl+C stops the append between two chunks
+            if let Some(progress) = &progress {
+                let report = PyDict::new(py);
+                report.set_item("stage", at.stage.name())?;
+                report.set_item("done", at.done)?;
+                report.set_item("total", at.total)?;
+                progress.call1(py, (report,))?;
+            }
+            Ok(())
+        })
+        .map_err(|error: PyErr| {
+            *heard.lock().unwrap_or_else(|held| held.into_inner()) = Some(error);
+            core::Error::Validation("The append was stopped".into())
+        })
+    });
+    let done = py.detach(|| opened.apply(&given));
+    let mut stopped = stopped.lock().unwrap_or_else(|held| held.into_inner());
+    let done = done.map_err(|error| stopped.take().unwrap_or_else(|| raise(error)))?;
     let out = PyDict::new(py);
     out.set_item("row_count", done.row_count)?;
     out.set_item("inserted", done.inserted)?;
@@ -4962,12 +5264,15 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("JazminAccessExpiredError", py.get_type::<JazminAccessExpiredError>())?;
     m.add("JazminFileLockedError", py.get_type::<JazminFileLockedError>())?;
     m.add_class::<Reader>()?;
+    m.add_class::<ReaderCache>()?;
+    m.add_class::<ReaderLease>()?;
     m.add_class::<Rows>()?;
     m.add_class::<Writer>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;
     m.add_function(wrap_pyfunction!(_csv_columns, m)?)?;
     m.add_function(wrap_pyfunction!(_json_columns, m)?)?;
+    m.add_function(wrap_pyfunction!(_xml_columns, m)?)?;
     m.add_function(wrap_pyfunction!(grant_access, m)?)?;
     m.add_function(wrap_pyfunction!(revoke_access, m)?)?;
     m.add_function(wrap_pyfunction!(rotate_key, m)?)?;

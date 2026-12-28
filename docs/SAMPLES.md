@@ -85,7 +85,7 @@ viewer.
 | Stored files, served by path (19, 19.4) | 14 | | |
 | What viewers may do with a file; `list: false`; actions by file group (19.3) | 16, 36 | 18, 37 | `documents.html` |
 | A print-ready document and its PDFs (19.3) | 16 | 18 | `documents.html` (report) |
-| Stored page PDF layout above attachment defaults in JS server rendering (19.4) | 16 | Not applicable: server PDF rendering is JS-only | |
+| Stored page PDF layout above attachment defaults in server rendering (19.4) | 16 | 18 (layout written); rendered by `Jazmin.Playwright` | |
 | An editable document and change files (19.5) | 17 | 19 | `documents.html` (tasks) |
 | A document that needs the internet (24.1) | 37 | 38 | `documents.html` (dashboard, the client file's Summary) |
 | Document pages as tabs, the document's own files (19.7) | 38 | 39 | `documents.html` (client file) |
@@ -128,6 +128,10 @@ viewer.
 - **Python (CSV):** step 21 of the same quickstart: a file to CSV text and to a CSV file (`reader.to_csv`), back
   with the file's own columns (`jazmin.import_csv_file`), and CSV text with the columns worked out from the data
   (`jazmin.from_csv`).
+- **Python (serving embedded files):** [`python/examples/serve_files.py`](../python/examples/serve_files.py):
+  `jazmin.serve_files` (WSGI; `serve_files_asgi` for ASGI) serving a file's pages and attachments over HTTP — a page
+  with the document's security policy, a whole file streamed with its SHA-256 ETag, a 304 on `If-None-Match`, a byte
+  range (206), and a file the key cannot see falling through to the fallback (404).
 - **Python (reading):** [`python/examples/quickstart.py`](../python/examples/quickstart.py): opening, rows, filters,
   a key and a password, several tables, nested values, a file shared with access keys (an online key with its unlock token; rows given mixed, regrouped), embedded files and files behind locks, masked columns, an export shape run to JSON and to XML, pandas, Arrow; and writing a file (step 16: lists and objects, several tables with a link between them, indexes and a sort order, an order of text that ignores case and reads numbers, a file with a key, a file shared with an access key, a stored file behind a lock and a masked column, both kept by an update, and the lock's password changed, a file that stores a page and an image, and a pandas DataFrame written as it is); updating a file in its place (step 17: indexes changed and made compact, progress reported, rows inserted, upserted and set, the metadata merged); and appending to it (step 18: a row added and one deleted, a row appended by its owner to the shared file, a stored file added and one removed, a new key granted, a shared file updated with one key granted and one revoked, a table's indexes and its sort order changed by an update, tables added and renamed by one, and so a document's stored files, settings and saved shapes); and changing a document's rows through a change file (step 19: made, then applied; and sent with an access key to a shared document, applied by its owner; and a key whose grant limits it to one column); and who published a file (step 20: its publisher signature checked).
 - **Rust (the core, reading):** [`rust/jazmin/examples/read_all.rs`](../rust/jazmin/examples/read_all.rs); an export

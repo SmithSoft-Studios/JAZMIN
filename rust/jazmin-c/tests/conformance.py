@@ -66,6 +66,10 @@ for name, arguments in {
     "jazmin_export": [POINTER, TEXT, TEXT, TEXT, OUT],
     "jazmin_read_file": [POINTER, TEXT, U64, U64, OUT],
     "jazmin_unlock": [POINTER, TEXT, TEXT, TEXT],
+    "jazmin_reader_changed": [POINTER, ctypes.POINTER(ctypes.c_uint8)],
+    "jazmin_reader_refresh": [POINTER, ERROR],
+    "jazmin_reader_cache_new": [ctypes.c_size_t, ERROR],
+    "jazmin_reader_cache_open": [POINTER, TEXT, TEXT, TEXT, TEXT, TEXT, ERROR],
     "jazmin_verify": [POINTER, OUT],
     "jazmin_test_verify_publisher": [TEXT, TEXT, TEXT, TEXT, OUT, ctypes.c_size_t, TEXT, ctypes.c_int64, OUT],
     "jazmin_create": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
@@ -81,7 +85,9 @@ for name, arguments in {
     "jazmin_csv_columns": [TEXT, ctypes.c_size_t, TEXT, TEXT, OUT],
     "jazmin_writer_csv": [POINTER, TEXT, TEXT, TEXT, ctypes.c_size_t, TEXT],
     "jazmin_json_columns": [TEXT, ctypes.c_size_t, TEXT, TEXT, OUT],
-    "jazmin_writer_json": [POINTER, TEXT, TEXT, TEXT, ctypes.c_size_t],
+    "jazmin_writer_json": [POINTER, TEXT, TEXT, TEXT, TEXT, ctypes.c_size_t],
+    "jazmin_xml_columns": [TEXT, ctypes.c_size_t, TEXT, TEXT, OUT],
+    "jazmin_writer_xml": [POINTER, TEXT, TEXT, TEXT, TEXT, ctypes.c_size_t],
     "jazmin_export_csv": [POINTER, TEXT, TEXT, TEXT, ERROR],
     "jazmin_secrets_get": [POINTER, TEXT, OUT],
     "jazmin_rotate_key": [TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, OUT],
@@ -91,7 +97,11 @@ for name, arguments in {
     function = getattr(lib, name)
     function.argtypes, function.restype = [*arguments, ERROR], ctypes.c_int32
 lib.jazmin_secrets_new.argtypes, lib.jazmin_secrets_new.restype = [ERROR, ERROR], ctypes.c_int32
-for name in ["jazmin_error_free", "jazmin_reader_free", "jazmin_stream_free", "jazmin_writer_free", "jazmin_secrets_free"]:
+lib.jazmin_reader_cache_lease_reader.argtypes, lib.jazmin_reader_cache_lease_reader.restype = [POINTER], POINTER
+for name in [
+    "jazmin_error_free", "jazmin_reader_free", "jazmin_stream_free", "jazmin_writer_free", "jazmin_secrets_free",
+    "jazmin_reader_cache_lease_free", "jazmin_reader_cache_clear", "jazmin_reader_cache_free",
+]:
     getattr(lib, name).argtypes, getattr(lib, name).restype = [POINTER], None
 lib.jazmin_buffer_free.argtypes, lib.jazmin_buffer_free.restype = [OUT], None
 lib.jazmin_error_message.argtypes, lib.jazmin_error_message.restype = [POINTER], TEXT
@@ -121,6 +131,16 @@ def text(value):
 
 def as_json(value):
     return None if value is None else json.dumps(value).encode("utf-8")
+
+
+def stored_bytes(content):
+    """A stored file's bytes (spec 6.8): its text as UTF-8, its base64, or a unit repeated to a size."""
+    if "text" in content:
+        return content["text"].encode("utf-8")
+    if "base64" in content:
+        return base64.b64decode(content["base64"])
+    unit, size = base64.b64decode(content["repeat"]), content["size"]
+    return (unit * (size // len(unit) + 1))[:size]
 
 
 def milliseconds(moment):
@@ -279,6 +299,8 @@ def describe(reader, name):
         "readerFeatures": sorted(file["readerFeatures"]),
         "writerFeatures": sorted(file["writerFeatures"]),
         "encrypted": file["encrypted"],
+        # The PBKDF2 rounds of a password file (spec 7.2); left out for any other file.
+        **({"kdfIterations": file["kdfIterations"]} if "kdfIterations" in file else {}),
     }
 
 
@@ -523,14 +545,14 @@ def write_case(given_case, path, cut):
     """Writes a write case to path through the library; Failed when it is refused. The stream of each table is given
     in pieces of `cut` bytes, wherever that falls."""
     tables = resolve(given_case.get("tables")) or [{"name": None, **{n: resolve(given_case[n]) for n in ("columns", "rows", "sortedBy") if n in given_case}}]
-    options = {name: resolve(given_case[name]) for name in ("metadata", "chunkRows", "codec") if name in given_case}
+    options = {name: resolve(given_case[name]) for name in ("metadata", "chunkRows", "codec", "kdfIterations") if name in given_case}
     if "tables" in given_case:
         options["tables"] = [{n: t[n] for n in ("name", "columns", "sortedBy") if n in t} for t in tables]
     else:
         options.update({n: tables[0][n] for n in ("columns", "sortedBy") if n in tables[0]})
     # A shared file (README, "Sequences"): its owner key, its grants, and what its document lets keys send back. The
     # access keys go in as secrets, and each grant names its own.
-    key, secrets = resolve(given_case.get("key")), ctypes.c_void_p()
+    key, password, secrets = resolve(given_case.get("key")), resolve(given_case.get("password")), ctypes.c_void_p()
     if "access" in given_case:
         access = resolve(given_case["access"])
         call(lib.jazmin_secrets_new, ctypes.byref(secrets))
@@ -547,7 +569,7 @@ def write_case(given_case, path, cut):
         options["package"] = {"edit": given_case["edit"]}
     writer = ctypes.c_void_p()
     try:
-        call(lib.jazmin_create, text(str(path)), text(key) if key else None, None, secrets, as_json(options), ctypes.byref(writer))
+        call(lib.jazmin_create, text(str(path)), text(key) if key else None, text(password) if password else None, secrets, as_json(options), ctypes.byref(writer))
     finally:
         lib.jazmin_secrets_free(secrets)
     try:
@@ -557,6 +579,11 @@ def write_case(given_case, path, cut):
             for start in range(0, len(stream), cut):
                 piece = stream[start : start + cut]
                 call(lib.jazmin_writer_rows, writer, text(table["name"]), b"insert", piece, len(piece))
+        # Files stored in the document (spec 6.8): each given as text, base64 or a repeated unit.
+        for stored in given_case.get("files", []):
+            data = stored_bytes(resolve(stored["content"]))
+            file_json = {name: stored[name] for name in ("path", "type", "groups", "actions", "lock") if name in stored}
+            call(lib.jazmin_writer_file, writer, as_json(file_json), data, len(data), None)
         done = json.loads(given(lib.jazmin_writer_finish, writer))
         assert [t["rowCount"] for t in done] == [len(t.get("rows", [])) for t in tables], done
     finally:
@@ -604,6 +631,14 @@ def timed(grant):
     return grant
 
 
+def add_files(writer, step):
+    """Stored files a step adds or replaces (spec 6.8), written through the open writer: each as text, base64 or a unit."""
+    for stored in step.get("addFiles", []):
+        data = stored_bytes(resolve(stored["content"]))
+        file_json = {name: stored[name] for name in ("path", "type", "groups", "actions", "lock") if name in stored}
+        call(lib.jazmin_writer_file, writer, as_json(file_json), data, len(data), None)
+
+
 def append_step(case, step, path):
     """An `append` step of a `sequences` case, by the file's owner: rows inserted, and keys granted access."""
     given_case = case["write"]
@@ -615,9 +650,13 @@ def append_step(case, step, path):
             call(lib.jazmin_secrets_set, secrets, text(f"grant {n}"), text(grant["key"]))
             grant["key"] = f"grant {n}"
             timed(grant)
+    if "removeFiles" in step:
+        options["removeFiles"] = step["removeFiles"]
+    # A non-shared file opens and rewrites with its key or password; the new sections keep the file's keys.
+    key, password = resolve(given_case.get("key")), resolve(given_case.get("password"))
     writer = ctypes.c_void_p()
     try:
-        call(lib.jazmin_append, text(str(path)), text(resolve(given_case["key"])), None, secrets, as_json(options), ctypes.byref(writer))
+        call(lib.jazmin_append, text(str(path)), text(key) if key else None, text(password) if password else None, secrets, as_json(options), ctypes.byref(writer))
     finally:
         lib.jazmin_secrets_free(secrets)
     try:
@@ -625,6 +664,7 @@ def append_step(case, step, path):
         for start in range(0, len(stream), 11):
             piece = stream[start : start + 11]
             call(lib.jazmin_writer_rows, writer, None, b"insert", piece, len(piece))
+        add_files(writer, step)
         done = json.loads(given(lib.jazmin_writer_finish, writer))
         assert done[0]["inserted"] == len(step.get("insert", [])), done
     finally:
@@ -657,9 +697,21 @@ def update_step(case, step, path):
         options["tables"] = {"": table}
     if "edit" in step:
         options["package"] = {"edit": step["edit"]} if step["edit"] else {}
+    if "removeFiles" in step:
+        options["removeFiles"] = step["removeFiles"]
+    # Locks a step adds or changes (spec 6.8.1): each new password goes in as a secret the lock names, keeping its count.
+    if "locks" in step:
+        options["locks"] = []
+        for lock in step["locks"]:
+            if "password" in lock:
+                call(lib.jazmin_secrets_set, secrets, text(f"lock {lock['id']}"), text(lock["password"]))
+                options["locks"].append({**lock, "password": f"lock {lock['id']}"})
+            else:
+                options["locks"].append(lock)
+    key, password = resolve(given_case.get("key")), resolve(given_case.get("password"))
     writer = ctypes.c_void_p()
     try:
-        call(lib.jazmin_update, text(str(path)), text(resolve(given_case["key"])), None, secrets, as_json(options), ctypes.byref(writer))
+        call(lib.jazmin_update, text(str(path)), text(key) if key else None, text(password) if password else None, secrets, as_json(options), ctypes.byref(writer))
     finally:
         lib.jazmin_secrets_free(secrets)
     try:
@@ -667,6 +719,7 @@ def update_step(case, step, path):
         for start in range(0, len(stream), 13):
             piece = stream[start : start + 13]
             call(lib.jazmin_writer_rows, writer, b"", b"insert", piece, len(piece))
+        add_files(writer, step)
         done = json.loads(given(lib.jazmin_writer_finish, writer))
         assert done[0]["inserted"] == len(step.get("insert", [])), done
     finally:
@@ -723,6 +776,23 @@ def grown_columns():
         assert rows == expected, rows
 
 
+def refusal_kept(path, lock_path, before, held, label):
+    """A refused step leaves the file as it was and nothing of a writer's own beside it (spec 11, 11.2): the bytes
+    unchanged, no half-written temp file, and a lock file only if a `hold` made it, holding the bytes it was given.
+    Returns a reason it did not, or None."""
+    if path.read_bytes() != before:
+        return f"{label} changed the file"
+    stray = [p.name for p in path.parent.iterdir() if p.name not in (path.name, path.name + ".lock") and p.name.startswith(path.name)]
+    if stray:
+        return f"{label} left {stray} beside the file"
+    if held is None:
+        if lock_path.exists():
+            return f"{label} left a lock file"
+    elif lock_path.read_bytes() != held.encode("utf-8"):
+        return f"{label} changed the lock file"
+    return None
+
+
 def sequences_as_written():
     """The files the `sequences` cases start from, each written through the library: shared files with their grants,
     limits and edit settings. The steps that follow are made through it too: appends, updates, change files made with a
@@ -739,19 +809,61 @@ def sequences_as_written():
                 continue
             steps = [step for each in case.get("steps", []) for step in each.items()]
             change_files, stopped = {}, None
+            lock_path = Path(str(path) + ".lock")
+            held = None  # the text a hold step wrote into <path>.lock, as another writer would; None when none
             try:
                 for kind, step in steps:
-                    if kind == "change":
+                    if kind == "hold":
+                        # The runner makes <path>.lock, failing if it is there, as another writer on another computer would.
+                        with open(lock_path, "xb") as handle:
+                            handle.write(step["text"].encode("utf-8"))
+                        held = step["text"]
+                    elif kind == "release":
+                        # The runner takes its own lock file back; it must still be there with the bytes it wrote (no library touched it).
+                        if lock_path.read_bytes() != (held or "").encode("utf-8"):
+                            stopped = "the lock file changed before release"
+                            break
+                        lock_path.unlink()
+                        held = None
+                    elif kind == "change":
                         # Made with a key, from the file as it is now, and kept until a later step applies it.
                         with Reader(path, {"key": resolve(step["key"])}, False) as reader:
                             change_files[step["id"]] = change_file(reader, resolve(step))
                     elif kind == "apply":
+                        # A lock another writer holds refuses it too (refused: another-writer); making the change file only reads.
+                        refused_another = step["expect"].get("refused") == "another-writer"
+                        before = path.read_bytes() if refused_another else None
                         got = apply_step(step, change_files[step["change"]], path, resolve(case["write"]["key"]))
-                        if got != step["expect"]:
+                        if refused_another:
+                            stopped = ("error" not in got and f"applying {step['change']} was not refused") \
+                                or refusal_kept(path, lock_path, before, held, f"applying {step['change']}")
+                            if stopped:
+                                break
+                        elif got != step["expect"]:
                             stopped = f"applying {step['change']} gave {got}, not {step['expect']}"
                             break
                     else:
-                        (append_step if kind == "append" else update_step)(case, step, path)
+                        refuse = step.get("expect")
+                        before = path.read_bytes() if refuse else None
+                        try:
+                            (append_step if kind == "append" else update_step)(case, step, path)
+                        except Failed as error:
+                            # A step the writer must refuse (spec 11.1, 11.2): the file is left as it was, nothing of its own
+                            # beside it, a held lock kept. refused: another-writer passes on any error (decision 2); else the kind.
+                            if not refuse:
+                                raise
+                            if refuse.get("refused") != "another-writer":
+                                got = {"error": error.kind}
+                                if got != refuse:
+                                    stopped = f"{kind} refused with {got}, not {refuse}"
+                                    break
+                            stopped = refusal_kept(path, lock_path, before, held, kind)
+                            if stopped:
+                                break
+                            continue
+                        if refuse:
+                            stopped = f"{kind} was not refused, expected {refuse}"
+                            break
             except Failed as error:
                 stopped = f"a step is refused with a {error.kind} error: {error}"
             if stopped:
@@ -873,6 +985,104 @@ def grants_of(path, owner):
         return reader.describe("access")["grants"]
 
 
+def reader_changed(reader):
+    flag = ctypes.c_uint8(0)
+    call(lib.jazmin_reader_changed, reader.handle, ctypes.byref(flag))
+    return flag.value != 0
+
+
+def reader_refresh(reader):
+    """The new reader's handle, or None when the file has not changed (see jazmin_reader_refresh)."""
+    handle = ctypes.c_void_p()
+    call(lib.jazmin_reader_refresh, reader.handle, ctypes.byref(handle))
+    return handle.value
+
+
+def reader_lifecycle():
+    """changed()/refresh() on the C reader (spec 11.2, J-11): a file that has not changed since it was opened, a
+    reader opened from bytes refused, and a file replaced by a new version that refresh() reads. Gives the wrong."""
+    wrong = []
+    folder = Path(tempfile.mkdtemp(prefix="jazmin-c-refresh-"))
+    try:
+        path = folder / "f.jzm"
+        shutil.copyfile(SPEC / "fixtures" / "js-plain.jzm", path)
+        with Reader(path, {}, from_memory=False) as reader:
+            if reader_changed(reader):
+                wrong.append("a file not touched reports changed")
+            if reader_refresh(reader) is not None:
+                wrong.append("refresh gave a new reader for an unchanged file")
+            # A new version, with a new file id, put in the file's place (as update/compact/rotation does).
+            shutil.copyfile(SPEC / "fixtures" / "js-appended.jzm", path)
+            if not reader_changed(reader):
+                wrong.append("a file replaced by a new version was not seen as changed")
+            fresh = reader_refresh(reader)
+            if fresh is None:
+                wrong.append("refresh gave no reader after the file changed")
+            else:
+                rows = ctypes.c_uint64(0)
+                call(lib.jazmin_count, fresh, None, None, ctypes.byref(rows))
+                if rows.value == 0:
+                    wrong.append("the refreshed reader read no rows")
+                lib.jazmin_reader_free(ctypes.c_void_p(fresh))
+        with Reader(path, {}, from_memory=True) as reader:
+            for name, run in (("changed", reader_changed), ("refresh", reader_refresh)):
+                try:
+                    run(reader)
+                    wrong.append(f"a reader opened from bytes allowed {name}")
+                except Failed as error:
+                    if error.kind != "validation":
+                        wrong.append(f"{name} on a bytes reader gave a {error.kind} error")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return wrong
+
+
+def cache_count(lease):
+    reader = lib.jazmin_reader_cache_lease_reader(lease)
+    rows = ctypes.c_uint64(0)
+    call(lib.jazmin_count, reader, None, None, ctypes.byref(rows))
+    return rows.value
+
+
+def reader_cache():
+    """JazminReaderCache through the C library (J-11): a reader kept open across opens, a change seen on the next
+    open, clear() leaving the cache usable, and a file opened fresh afterwards. Gives the wrong."""
+    wrong = []
+    folder = Path(tempfile.mkdtemp(prefix="jazmin-c-cache-"))
+    try:
+        path = folder / "f.jzm"
+        shutil.copyfile(SPEC / "fixtures" / "js-plain.jzm", path)
+        options = as_json({"accessState": False})
+        cache = ctypes.c_void_p()
+        call(lib.jazmin_reader_cache_new, 10, ctypes.byref(cache))
+        try:
+            for _ in range(2): # opened twice: the second is the cached reader
+                lease = ctypes.c_void_p()
+                call(lib.jazmin_reader_cache_open, cache, text(str(path)), None, None, None, options, ctypes.byref(lease))
+                if cache_count(lease) != 500:
+                    wrong.append("a cached reader read the wrong number of rows")
+                lib.jazmin_reader_cache_lease_free(lease)
+            # A new version in the file's place is seen on the next open.
+            shutil.copyfile(SPEC / "fixtures" / "js-appended.jzm", path)
+            lease = ctypes.c_void_p()
+            call(lib.jazmin_reader_cache_open, cache, text(str(path)), None, None, None, options, ctypes.byref(lease))
+            if cache_count(lease) == 500:
+                wrong.append("the cache did not see the file change on the next open")
+            lib.jazmin_reader_cache_lease_free(lease)
+            # clear() drops the cached readers but leaves the cache usable.
+            lib.jazmin_reader_cache_clear(cache)
+            lease = ctypes.c_void_p()
+            call(lib.jazmin_reader_cache_open, cache, text(str(path)), None, None, None, options, ctypes.byref(lease))
+            if cache_count(lease) == 0:
+                wrong.append("the cache was not usable after clear()")
+            lib.jazmin_reader_cache_lease_free(lease)
+        finally:
+            lib.jazmin_reader_cache_free(cache)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return wrong
+
+
 def new_keys():
     """New keys for copies of the fixtures (spec 11.1, 7.6.6): every file with a key or a password is written again
     under another key and under a password, and every shared file under a new owner key. What each key read before,
@@ -951,10 +1161,11 @@ def new_keys():
     return rekeyed, owners, followed, wrong
 
 
-def json_read(entry, path):
+def json_read(entry, path, source):
     """What the library makes of a `reads` entry of the JSON vectors, in the entry's own form: the columns and rows of
-    the file its JSON makes, and that file as CSV; or the error. The JSON is given whole in one call (the core reads it
-    whole). An entry of `bytes` holds the bytes of a file as hex, which need not be UTF-8."""
+    the file its JSON makes, and that file as CSV; or the error. `source`: the path of a file holding the entry's
+    bytes, so the JSON is streamed from disk (data NULL, len 0); None gives it as bytes (data and len). An entry of
+    `bytes` holds the bytes of a file as hex, which need not be UTF-8."""
     data = bytes.fromhex(entry["hex"]) if "hex" in entry else entry["json"].encode("utf-8")
     try:
         if entry["name"].startswith("columns given"):
@@ -962,11 +1173,17 @@ def json_read(entry, path):
             columns = entry["columns"]
         else:
             detect = {"detectDates": entry["detectDates"]} if "detectDates" in entry else None
-            columns = json.loads(given(lib.jazmin_json_columns, data, len(data), None, as_json(detect)))
+            if source is None:
+                columns = json.loads(given(lib.jazmin_json_columns, data, len(data), None, as_json(detect)))
+            else:
+                columns = json.loads(given(lib.jazmin_json_columns, None, 0, text(str(source)), as_json(detect)))
         writer = ctypes.c_void_p()
         call(lib.jazmin_create, text(str(path)), None, None, None, as_json({"columns": columns}), ctypes.byref(writer))
         try:
-            call(lib.jazmin_writer_json, writer, None, b"insert", data, len(data))
+            if source is None:
+                call(lib.jazmin_writer_json, writer, None, b"insert", None, data, len(data))
+            else:
+                call(lib.jazmin_writer_json, writer, None, b"insert", text(str(source)), None, 0)
             done = json.loads(given(lib.jazmin_writer_finish, writer))
         finally:
             lib.jazmin_writer_free(writer)
@@ -978,24 +1195,107 @@ def json_read(entry, path):
 
 
 def json_vectors():
-    """The JSON vectors (spec/conformance/json.json, spec 10.1): what JSON gives. Gives (reads, failures as text)."""
+    """The JSON vectors (spec/conformance/json.json, spec 10.1): what JSON gives. Each entry is read both as bytes
+    (data and len) and streamed from a file on disk (from_path), which must give the same answer. Gives (reads run,
+    failures as text)."""
     vectors = read_json(SPEC / "conformance" / "json.json")
-    wrong = []
+    wrong, run = [], 0
     reads = vectors["reads"] + vectors["bytes"]
     if sum(entry.get("error") == "JSON is not UTF-8 text" for entry in vectors["bytes"]) < 150:
         wrong.append("json: the files that are not UTF-8 are not in the vectors")
     with tempfile.TemporaryDirectory(prefix="jazmin-c-json-") as folder:
         for n, entry in enumerate(reads):
+            data = bytes.fromhex(entry["hex"]) if "hex" in entry else entry["json"].encode("utf-8")
+            on_disk = Path(folder) / f"source-{n}.json"
+            on_disk.write_bytes(data)
             expected = {name: entry[name] for name in ("columns", "rows", "written", "error") if name in entry}
             if "error" in expected:
                 expected = {"error": OWN_WORDS.get(expected["error"], expected["error"])}
-            path = Path(folder) / f"read-{n}.jzm"
-            answer = json_read(entry, path)
-            if answer != expected:
-                wrong.append(f"json read '{entry['name']}': {short(answer)}, expected {short(expected)}")
-            if "error" in answer and path.exists():
-                wrong.append(f"json read '{entry['name']}': a file is left of text that was refused")
-    return len(reads), wrong
+            # As bytes, then streamed from the file: the same answer either way.
+            for source in (None, on_disk):
+                run += 1
+                how = "bytes" if source is None else "from_path"
+                path = Path(folder) / f"read-{n}-{how}.jzm"
+                answer = json_read(entry, path, source)
+                if answer != expected:
+                    wrong.append(f"json read '{entry['name']}' ({how}): {short(answer)}, expected {short(expected)}")
+                if "error" in answer and path.exists():
+                    wrong.append(f"json read '{entry['name']}' ({how}): a file is left of text that was refused")
+    return run, wrong
+
+
+def xml_read(entry, path, source):
+    """The success answer for a `reads` entry of the XML vectors: the columns and rows of the file its XML makes, and
+    that file as CSV. `source`: the path of a file holding the entry's bytes, so the XML is streamed from disk (data
+    NULL, len 0); None gives it as bytes (data and len). Raises Failed when the text is refused."""
+    data = bytes.fromhex(entry["hex"]) if "hex" in entry else entry["xml"].encode("utf-8")
+    if entry["name"].startswith("columns given"):
+        # The XML vectors give the columns with their nullability, and those are the answer's too.
+        columns = entry["columns"]
+    else:
+        infer = {"inferTypes": entry["inferTypes"]} if "inferTypes" in entry else None
+        if source is None:
+            columns = json.loads(given(lib.jazmin_xml_columns, data, len(data), None, as_json(infer)))
+        else:
+            columns = json.loads(given(lib.jazmin_xml_columns, None, 0, text(str(source)), as_json(infer)))
+    writer = ctypes.c_void_p()
+    call(lib.jazmin_create, text(str(path)), None, None, None, as_json({"columns": columns}), ctypes.byref(writer))
+    try:
+        if source is None:
+            call(lib.jazmin_writer_xml, writer, None, b"insert", None, data, len(data))
+        else:
+            call(lib.jazmin_writer_xml, writer, None, b"insert", text(str(source)), None, 0)
+        done = json.loads(given(lib.jazmin_writer_finish, writer))
+    finally:
+        lib.jazmin_writer_free(writer)
+    with Reader(path, {}, from_memory=False) as reader:
+        columns = [{n: c[n] for n in ("name", "type", "nullable")} for c in reader.table(None)["columns"]]
+        return {"columns": columns, "rows": done[0]["rowCount"], "written": reader.csv()[0]}
+
+
+def xml_vectors():
+    """The XML vectors (spec/conformance/xml.json, spec 10.3): what XML text gives. Each entry is read both as bytes
+    (data and len) and streamed from a file on disk (from_path), which must give the same answer. An entry is one of
+    three kinds: `"refused": true` is refused with any validation error (the parser's words, not compared); `"error"`
+    gives the exact message; else the columns, rows and CSV text are compared. Gives (reads run, failures as text)."""
+    vectors = read_json(SPEC / "conformance" / "xml.json")
+    wrong, run = [], 0
+    reads = vectors["reads"] + vectors["bytes"]
+    if sum(entry.get("error") == "XML is not UTF-8 text" for entry in vectors["bytes"]) < 83:
+        wrong.append("xml: the files that are not UTF-8 are not in the vectors")
+    with tempfile.TemporaryDirectory(prefix="jazmin-c-xml-") as folder:
+        for n, entry in enumerate(reads):
+            data = bytes.fromhex(entry["hex"]) if "hex" in entry else entry["xml"].encode("utf-8")
+            on_disk = Path(folder) / f"source-{n}.xml"
+            on_disk.write_bytes(data)
+            # As bytes, then streamed from the file: the same answer either way.
+            for source in (None, on_disk):
+                run += 1
+                how = "bytes" if source is None else "from_path"
+                path = Path(folder) / f"read-{n}-{how}.jzm"
+                try:
+                    answer = xml_read(entry, path, source)
+                except Failed as error:
+                    if entry.get("refused"):
+                        if error.kind != "validation":
+                            wrong.append(f"xml read '{entry['name']}' ({how}): a {error.kind} error: {error}, expected a refusal")
+                    elif "error" in entry:
+                        got = str(error) if error.kind == "validation" else f"a {error.kind} error: {error}"
+                        want = OWN_WORDS.get(entry["error"], entry["error"])
+                        if got != want:
+                            wrong.append(f"xml read '{entry['name']}' ({how}): refused with '{got}', expected '{want}'")
+                    else:
+                        wrong.append(f"xml read '{entry['name']}' ({how}): a {error.kind} error: {error}")
+                    if path.exists():
+                        wrong.append(f"xml read '{entry['name']}' ({how}): a file is left of text that was refused")
+                    continue
+                if entry.get("refused") or "error" in entry:
+                    wrong.append(f"xml read '{entry['name']}' ({how}): {short(answer)}, expected a refusal")
+                    continue
+                expected = {"columns": entry["columns"], "rows": entry["rows"], "written": entry["written"]}
+                if answer != expected:
+                    wrong.append(f"xml read '{entry['name']}' ({how}): {short(answer)}, expected {short(expected)}")
+    return run, wrong
 
 
 def main():
@@ -1036,10 +1336,25 @@ def main():
     print(f"json: {reads} texts and files of bytes read, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
+    run, wrong = xml_vectors()
+    assert run >= 480, run
+    print(f"xml: {run} reads (each as bytes and streamed from a file), {len(wrong)} wrong")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
     rekeyed, owners, followed, wrong = new_keys()
     assert rekeyed >= 10 and owners >= 20 and followed >= 20, (rekeyed, owners, followed)
     print(f"new keys: {rekeyed} files under another key and a password, {owners} shared files under a new owner key "
           f"with {followed} grants followed to their new keys, {len(wrong)} wrong")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
+
+    wrong = reader_lifecycle()
+    print(f"reader lifecycle: changed()/refresh() over a written file, {len(wrong)} wrong")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
+
+    wrong = reader_cache()
+    print(f"reader cache: a reader kept open across opens, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     sys.exit(1 if failures else 0)

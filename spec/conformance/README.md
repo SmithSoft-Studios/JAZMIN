@@ -42,11 +42,10 @@ An implementation claims levels. It passes a level when it passes every case in 
 | `files` | Embedded files: the list a key sees, a file whole, a part of a file; in an access-controlled file, the files each key was granted. The package settings, what viewers may do with a file, the saved export shapes a key can use, and an export shape run to JSON and to XML, with its links to other tables. Files behind locks: opened by a password, by an unlock token, by both, and by the owner key | 6.8, 6.8.1, 10.1, 10.3, 10.4 |
 | `signed` | Publisher signatures: what a reader concludes about each file of `fixtures/publisher`, as its `expected.json` says, with no key and with each of the file's keys; keys that do not read the facts; a revocation list, an online status answer, or neither; other roots than the test root, and none | 6.9 |
 | `merged` | A masked column as one column, as viewers show it and exports give it: with its locks closed and opened, its values revealed or not, and a table with no masked column | 7.6.8 |
-| `write` | Writing a file with no key: every type, nested columns, chunks of any size, no rows, metadata, indexes, several tables, a declared order (text that ignores case, numbers by value), and what a writer must refuse. The case form is below, "Writing" | 5, 6.1-6.4, 6.6, 6.7, 8 |
-| `sequences` | A shared file after a series of the owner's changes: updates, appends, grants given, changed and revoked, and the document's settings changed. What each key reads afterwards, and what it may send back: a key's limit holds until the owner takes it away. Change files made with a key and applied by the owner, before and after such changes: what is applied, held and refused, and a row with no partition value. Columns masked, unmasked and masked another way, with their locks: what each key then reads with the lock closed and open, and that its grant keeps everything else. The case form is below, "Sequences" | 7.6, 7.6.8, 7.9, 7.9.1, 11.1, 11.2 |
+| `write` | Writing a file: every type, nested columns, chunks of any size, no rows, metadata, indexes, several tables, a declared order (text that ignores case, numbers by value), and what a writer must refuse. With a key or a password (every section encrypted, opened only by the right one; a KDF count below the floor or above the reference limit refused). Stored files (spec 6.8), read back by path and by range. The case form is below, "Writing" | 5, 6.1-6.4, 6.6, 6.7, 6.8, 7.2, 7.3, 8 |
+| `sequences` | A shared file after a series of the owner's changes: updates, appends, grants given, changed and revoked, and the document's settings changed. What each key reads afterwards, and what it may send back: a key's limit holds until the owner takes it away. Change files made with a key and applied by the owner, before and after such changes: what is applied, held and refused, and a row with no partition value. Columns masked, unmasked and masked another way, with their locks: what each key then reads with the lock closed and open, and that its grant keeps everything else. Stored files (spec 6.8) carried through the changes and added, replaced and removed by appends and updates, with their file groups and locks; a key or password file given its first file this way, which makes the keyring's file secret; a step the writer must refuse (narrowing a key's file groups by an append) leaves the file as it was. A writer that finds another at work: a lock file beside the file (spec 11.2) refuses an append, an update or an applied change file, which leaves the file and the lock as they were, while readers are not blocked. The case form is below, "Sequences" | 6.8, 6.8.1, 7.6, 7.6.8, 7.9, 7.9.1, 11.1, 11.2 |
 
-Levels to come: writing with a key or a password. The `sequences` level is to grow:
-stored files, and a writer that finds another at work (spec 11.2).
+The suite now covers every level it set out to. New cases are added as the spec or the libraries grow.
 
 ## A case file
 
@@ -388,10 +387,12 @@ member, and leaves one out, fails here.
 
 | Step | Members | Meaning |
 |---|---|---|
-| `update` | `insert` (rows), `delete` (a filter, spec 9), `grants`, `revoke` (access keys), `edit` (the document's settings anew; `null` for none), `masks` (by column: a mask to give it or to have in place of the one it has; `null` takes its mask away) | The file is written again (spec 11.1) |
-| `append` | `insert` (rows), `grants` | The file is appended to (spec 11.2) |
+| `update` | `insert` (rows), `delete` (a filter, spec 9), `grants`, `revoke` (access keys), `edit` (the document's settings anew; `null` for none), `masks` (by column: a mask to give it or to have in place of the one it has; `null` takes its mask away), `addFiles` (stored files to add or replace, spec 6.8), `removeFiles` (paths), `locks` (a new password for a lock, keeping its count, spec 6.8.1), `expect` | The file is written again (spec 11.1) |
+| `append` | `insert` (rows), `grants`, `addFiles`, `removeFiles`, `expect` | The file is appended to (spec 11.2) |
 | `change` | `id`, `key` (an access key), `update`, `add`, `delete` (rows, as the `send` operation takes them) | A change file (spec 7.9) is made with the key, from the file as it is at this step, and kept under `id`. The file is not changed |
 | `apply` | `change` (the `id` of a change file made earlier), `overwrite` (`true`: rows that changed since the sender's copy are changed too), `expect` | The owner applies the change file to the file as it is now |
+| `hold` | `text` | The runner itself makes `<file>.lock` beside the file, failing if it is there, and writes the UTF-8 of `text` into it: another writer is at work (spec 11.2). The library does not do this |
+| `release` | none (`{}`) | The runner removes `<file>.lock`; it must still be there, holding the bytes `hold` wrote (no library touched a lock it did not make). The library does not do this |
 
 An `apply` step's `expect` is what applying gave: `updated`, `added` and `deleted` (rows), `conflicts` (changes
 held: the row changed since the sender's copy, an added row's key is there, or the row is gone) and `refused`
@@ -400,7 +401,12 @@ change file was applied, the file is as it was, and the steps go on. A change fi
 it is applied, not as it was when the change file was made: that is why a case makes one, changes the file, and
 applies it afterwards.
 
-No `update`, `append` or `change` step is refused: a case whose step fails, fails. A check is `describe` (compared by the members it lists), `rows`,
+An `append` or `update` step's `expect`, when it has one, is a refusal: `{ "error": kind }` (the writer refuses it, e.g.
+an append that narrows a key's grant) or `{ "refused": "another-writer" }` (a `hold` is in force, spec 11.2; any error
+passes, so a runner need not agree on a kind). An `apply` step's `expect` may also be `{ "refused": "another-writer" }`.
+Either way the file is left byte for byte as it was, nothing of a writer's own is beside it (no half-written temp file),
+and a lock a `hold` made is kept with the bytes it was given. A `change` step is never refused, and a step with no
+`expect` must succeed: a case whose step fails unexpectedly, fails. A check is `describe` (compared by the members it lists), `rows`,
 `find`, `count`, `get`, `send`, `access`, `masked`, `locks` or `merged`; a key that no longer opens the file gives
 `{ "error": "key" }`. A check's `open` may have `unlock` (above, "Locks"): a lock that the key sees nothing of (it was
 granted no masked column of it, or the last mask of it was taken away) is not one it can open, a `validation` error.
@@ -532,6 +538,10 @@ Edit the list in `js/scripts/make-conformance.mjs`, then in `js/`:
 node scripts/make-conformance.mjs           # writes cases/ and rows/
 node scripts/make-conformance.mjs --check   # fails if a file would change (npm test runs this)
 ```
+
+Both commands also check every case file against `case.schema.json` (with a JSON Schema validator kept as a
+development dependency of `js/`, not of the library) and fail if one does not match, so the schema is held in step
+with the cases. Add a case's new member to the schema in the same change.
 
 Then run `npm test` and `dotnet test`. Do not edit the files under `cases/` and `rows/` by hand.
 

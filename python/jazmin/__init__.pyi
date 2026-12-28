@@ -95,6 +95,9 @@ class Reader:
     @property
     def encrypted(self) -> bool: ...
     @property
+    def kdf_iterations(self) -> Optional[int]:
+        """The PBKDF2 rounds of a file encrypted with a password (spec 7.2); `None` for any other file."""
+    @property
     def sorted_by(self) -> list[str]: ...
     @property
     def sort(self) -> list[dict[str, Any]]:
@@ -110,6 +113,15 @@ class Reader:
     @property
     def closed(self) -> bool: ...
     def table(self, name: Optional[str] = None) -> "Reader": ...
+    def changed(self) -> bool:
+        """Whether the file at this reader's path is no longer the version it opened (spec 11.2): an append, or an
+        `update`/`compact`/key rotation that replaced it, or a copy put in its place. A file that is gone counts as
+        changed; an unfinished append does not. A reader opened from bytes raises `JazminValidationError`."""
+    def refresh(self) -> "Reader":
+        """This reader when the file is unchanged (see `changed`); otherwise a new reader of the new version, opened
+        from the same path with the same options and reading the same table. The old reader keeps its version until it
+        is closed. A refresh that cannot open the new version raises what `open` would and leaves this reader working.
+        A reader opened from bytes raises `JazminValidationError`."""
     def rows(
         self,
         *,
@@ -236,6 +248,54 @@ class Reader:
     def __iter__(self) -> Rows: ...
     def __len__(self) -> int: ...
     def __enter__(self) -> "Reader": ...
+    def __exit__(self, *_error: object) -> None: ...
+
+@final
+class ReaderCache:
+    """A cache of open readers (the Rust core's reader cache): a server that keeps one file per tenant keeps the
+    readers open across requests instead of opening a file each time. One per process; `open` leases a reader."""
+
+    def __init__(self, max: int = 100) -> None:
+        """A cache keeping at most `max` readers open (the least recently used dropped first); `max` below 1 is
+        refused with `JazminValidationError`."""
+    def open(
+        self,
+        path: Union[str, "os.PathLike[str]"],
+        *,
+        key: Optional[str] = None,
+        password: Optional[str] = None,
+        table: Optional[str] = None,
+        unlock_token: Optional[str] = None,
+        now: Optional[datetime] = None,
+        access_state: Union[str, "os.PathLike[str]", Literal[False], None] = None,
+    ) -> "ReaderLease":
+        """Leases a reader of the file at `path`, opened as `open` opens it (the same arguments). On a cache hit the
+        reader is checked and refreshed if its file changed; on a miss the file is opened and cached. A key that
+        cannot open the file raises what `open` would. Use as a context manager: `with cache.open(path) as reader:`.
+        The cache opens files by path, not from bytes."""
+    def clear(self) -> None:
+        """Drops every reader the cache holds; one a lease still holds is dropped when its lease is released. The
+        cache stays usable."""
+    def close(self) -> None:
+        """Drops every reader and refuses later `open`s. A lease still open goes on working and is released on its
+        own."""
+    @property
+    def max(self) -> int:
+        """The most readers the cache keeps open."""
+    def __len__(self) -> int:
+        """The number of readers the cache holds now."""
+
+@final
+class ReaderLease:
+    """A reader leased from a `ReaderCache`, used as a context manager (`with cache.open(...) as reader:`). Leaving
+    the block, or calling `release`, returns the reader to the cache for the next request."""
+
+    @property
+    def reader(self) -> Reader:
+        """The leased reader, for the read methods. Valid until the lease is released; do not use it afterwards."""
+    def release(self) -> None:
+        """Returns the reader to the cache for the next request. Called again, or after `__exit__`, does nothing."""
+    def __enter__(self) -> Reader: ...
     def __exit__(self, *_error: object) -> None: ...
 
 @final
@@ -430,6 +490,7 @@ def append(
     add_files: Optional[Iterable[dict[str, Any]]] = None,
     remove_files: Optional[Iterable[str]] = None,
     grants: Optional[Iterable[dict[str, Any]]] = None,
+    progress: Optional[Callable[[dict[str, Any]], object]] = None,
 ) -> _Appended:
     """Appends to a table of a file without writing the file again (spec 11.2), and gives what was done:
     `row_count`, `inserted`, `updated`, `deleted`, `append_count`, `deleted_row_count` and `expired_grants_removed`.
@@ -809,3 +870,113 @@ def open(
     time a key that expires is checked against (a datetime with a time zone): the system clock when not given.
     A key that expires keeps a record of when it last opened the file; `access_state` is the folder for it (by
     default one of the user's own), or False to keep none."""
+
+class FileResponse:
+    status: int
+    headers: dict[str, str]
+    def body(self) -> bytes: ...
+    def chunks(self) -> Iterator[bytes]: ...
+
+class _FileHandler(Protocol):
+    def __call__(
+        self,
+        request_path: str,
+        *,
+        method: str = ...,
+        range: Optional[str] = ...,
+        if_none_match: Optional[str] = ...,
+    ) -> FileResponse: ...
+
+def document_policy(settings: Optional[dict[str, Any]] = None, *, self_origin: Optional[str] = None) -> str:
+    """The Content-Security-Policy the JAZMIN viewer gives a package's document (spec 24.1): the package's allowed
+    origins are its only network access. `settings` is the document's package (`reader.package`); `self_origin`
+    names where its own files are served from. The same text as the JavaScript and .NET libraries."""
+
+def file_handler(reader: Reader, *, origin: str = "'self'", sandbox: bool = True) -> _FileHandler:
+    """Answers requests for `reader`'s embedded files by path, with no server, for request interception or your own
+    server. Only files the key can see are served (404 otherwise); a file behind a lock the reader has not unlocked
+    is 403. Pages and SVG get the document policy (and a sandbox, by default). One byte range per request."""
+
+def serve_files(
+    reader: Reader,
+    *,
+    prefix: str = "/",
+    origin: Optional[str] = None,
+    fallback: Optional[Callable[..., Any]] = None,
+) -> Callable[..., Any]:
+    """A WSGI application serving `reader`'s embedded files under `prefix`. Requests outside `prefix`, and 404s, go
+    to `fallback` (another WSGI application) when given. The body is streamed a block at a time."""
+
+def serve_files_asgi(
+    reader: Reader,
+    *,
+    prefix: str = "/",
+    origin: Optional[str] = None,
+    fallback: Optional[Callable[..., Any]] = None,
+) -> Callable[..., Any]:
+    """An ASGI 3 application serving `reader`'s embedded files under `prefix`, each read run off the event loop.
+    Requests outside `prefix`, and 404s, go to `fallback` (another ASGI application) when given."""
+
+def portable_script(
+    file: Union[str, "os.PathLike[str]", bytes, bytearray, memoryview],
+    *,
+    name: Optional[str] = None,
+) -> str:
+    """The .jzm as a script for a page opened from disk: it registers the file (as base64) in
+    `globalThis.JazminScripts`, which the browser reader's `JazminBrowser.openScript()` opens. `file` is a path or
+    bytes; anything under 64 bytes or without the `JZM1` magic is refused. `name` names the file (default: the path's
+    file name, or `file.jzm`). The text is byte-for-byte the JavaScript and .NET libraries'."""
+
+def render_pdf(
+    file: Union[str, "os.PathLike[str]", bytes, bytearray, Reader],
+    *,
+    browser: Any,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    unlock_token: Optional[str] = None,
+    table: Optional[str] = None,
+    entry: Optional[str] = None,
+    filter: Optional[dict[str, Any]] = None,
+    table_filters: Optional[dict[str, Any]] = None,
+    pdf_defaults: Optional[dict[str, Any]] = None,
+    pdf: Optional[dict[str, Any]] = None,
+    wait_for: str = "ready",
+    timeout: int = 30000,
+    on_ready: Optional[Callable[[dict[str, Any]], Any]] = None,
+    on_download: Optional[Callable[[dict[str, Any]], Any]] = None,
+) -> bytes:
+    """Renders a file's document (its package entry page, or `entry`) to PDF in a Playwright browser (Chromium) you
+    supply, as JavaScript's `renderPdf` does, and returns the PDF bytes. The page gets the viewer's `window.jazmin`
+    API (`jazmin.mode` 'print'), answered from the file; only the package's files and its allowed origins are
+    reachable. Resolves when the document calls `jazmin.ready()`, or with `wait_for='load'` when it has loaded.
+    `file` is a path, bytes or an open `Reader`. `filter` limits the document to those rows; `table_filters`
+    ({table: filter or None}) gives another table its own. Page settings, each over the ones before: A4 with
+    backgrounds; `pdf_defaults`; the package's; the page's file's; the stored page's; the page's own; `pdf`."""
+
+def render_image(
+    file: Union[str, "os.PathLike[str]", bytes, bytearray, Reader],
+    *,
+    browser: Any,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    unlock_token: Optional[str] = None,
+    table: Optional[str] = None,
+    entry: Optional[str] = None,
+    filter: Optional[dict[str, Any]] = None,
+    table_filters: Optional[dict[str, Any]] = None,
+    viewport: Optional[dict[str, int]] = None,
+    image: Optional[dict[str, Any]] = None,
+    wait_for: str = "ready",
+    timeout: int = 30000,
+    on_ready: Optional[Callable[[dict[str, Any]], Any]] = None,
+    on_download: Optional[Callable[[dict[str, Any]], Any]] = None,
+) -> bytes:
+    """Renders a file's document to an image (PNG by default), as `render_pdf` renders it to PDF: the whole page at
+    `viewport` ({'width', 'height'}; default 1200 x 800). `image` is the browser's screenshot options (`type`,
+    `quality`, `full_page`, `scale`). Other arguments are `render_pdf`'s."""
+
+def check_page_settings(settings: Any) -> dict[str, Any]:
+    """Checks page settings as a writer checks `package.pdf` (`format`, `landscape`, `margin`, `scale`,
+    `print_background`, `prefer_css_page_size`): a clean copy with only the settings a browser takes, or a
+    `JazminValidationError`. For settings from an untrusted place (a page's `jazmin.savePdf`) before they reach a
+    browser. The same check as JavaScript's `checkPageSettings`."""

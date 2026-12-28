@@ -72,7 +72,7 @@ runs against the same files. This package runs it through its Python API (`tests
 | `shared`: files shared with access keys, by their owner key and by access keys | 160 | **passes all** |
 | `files`: embedded files, package settings and saved shapes, files behind locks | 227 | **passes all** |
 | `signed`: publisher signatures (spec 6.9) | 83 | **passes all** |
-| `write`: files with no key written from each case's rows and options, and read back | 15 | **passes all** |
+| `write`: files written from each case's rows and options — with no key, with a key or a password, and with stored files — and read back | 29 | **passes all** |
 
 ## Use
 
@@ -83,6 +83,7 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
     reader.columns          # [{'name': 'id', 'type': 'int', 'nullable': False}, ...]
     reader.row_count        # also len(reader)
     reader.metadata         # the file's own metadata, a dict
+    reader.kdf_iterations   # the PBKDF2 rounds of a password file (spec 7.2); None for any other file
 
     for row in reader:                              # every row, as a dict
         ...
@@ -707,6 +708,10 @@ done = jazmin.append(
 - A file with a key or a password needs it; the new rows are encrypted with the file's own keys.
 - `<file>.lock` is held while it works: an append that finds another writer's lock fails with `OSError`. If
   anything fails, the file is as it was. Python's lock is released while the file is read and written.
+- `progress=report` (since this version) calls `report` with `{"stage": "write", "done": 5000, "total": None}` as
+  each chunk is written (`"indexes"` as a table's indexes are built), as `update` does; `total` is None, since an
+  append does not know how many rows are to come. An exception it raises stops the append, comes out of the call,
+  and leaves the file as it was; Ctrl+C stops it too.
 - A file shared with access keys takes appends from its owner key (`key=` the owner's `jzk1-...`): the new rows go
   to their partitions, each access key sees what its grant opens of them, and every grant stays as it was. An
   access key is refused with `JazminKeyError`.
@@ -837,6 +842,67 @@ Measured (in Docker on one machine, a new process each, three runs): a CSV file 
 
 The CSV that comes out is byte for byte the CSV that went in, from both libraries. The core reads and writes it a
 block at a time, and no Python value is made of a cell.
+
+### Serving embedded files
+
+The same helpers the JavaScript library has, for serving a file's embedded files (spec 6.8) — invoices, photos or
+videos stored with the records. A WSGI application for Flask, Django or `wsgiref`, and an ASGI one for Starlette or
+FastAPI; standard library only, no new dependency.
+
+```python
+import jazmin
+from wsgiref.simple_server import make_server
+
+reader = jazmin.open("claims.jzm", key=access_key)      # what this key can see is what is served
+app = jazmin.serve_files(reader, prefix="/files/")       # a WSGI app; serve_files_asgi(reader, ...) for ASGI
+make_server("", 8080, app).serve_forever()               # GET /files/claims/CL-0015/photo-1.png
+```
+
+- **Byte ranges** (`Range: bytes=…`, one per request, 206) are served from the blocks they fall in, so a video
+  streams and seeks without reading the whole file. Whole files stream a 256 KiB block at a time, with the file's
+  SHA-256 checked at the end.
+- **Caching:** each file's ETag is its SHA-256, so an unchanged file is answered 304.
+- **Only what the key can see** is served; other files are 404, as if absent.
+- **A file behind a lock** the reader has not unlocked is 403, decided before any header, so nothing of it is sent.
+  `reader.unlock(...)` first to serve it; the lock state is checked live.
+- **Pages and SVG are sandboxed:** they get the document's security policy and, by default, a sandbox.
+- **A request outside the prefix, and a 404,** go to a `fallback` application when you pass one.
+- **Your own server, interception or tests:** `jazmin.file_handler(reader)` gives
+  `handle(path, *, method="GET", range=None, if_none_match=None)` → an object with `status`, `headers`, `body()`
+  and `chunks()`, with no server; `jazmin.document_policy(reader.package)` builds the policy string on its own. The
+  policy string is byte-for-byte the JavaScript and .NET libraries'.
+- **A page opened from disk:** `jazmin.portable_script(file, name=...)` writes the `.jzm` as a script a page can load
+  with `JazminBrowser.openScript()`, byte-for-byte the text the JavaScript (`portableScript`) and .NET
+  (`JazminFile.PortableScript`) libraries write. `file` is a path or bytes; the file inside stays encrypted, so the
+  page still needs the key.
+
+### Rendering a document
+
+`jazmin.render_pdf` / `jazmin.render_image` render a file's document in a browser you supply, as JavaScript's
+`renderPdf` / `renderImage` do. Install [Playwright](https://playwright.dev/python/) (a test-time dependency — the
+package itself depends on no browser) and pass a launched browser:
+
+```python
+import jazmin
+from playwright.sync_api import sync_playwright
+
+with sync_playwright() as p:
+    browser = p.chromium.launch(channel="chrome")    # your own Chrome/Chromium; nothing is downloaded
+    pdf = jazmin.render_pdf("report.jzm", browser=browser, key=access_key)
+    png = jazmin.render_image("report.jzm", browser=browser)
+    browser.close()
+```
+
+- The page gets the viewer's `window.jazmin` API (`jazmin.mode` 'print'), answered from the file, from the one shared
+  source — so a document renders the same in Python, JavaScript and the viewer.
+- `file` is a path, bytes or an open `Reader`; `entry` names the page (the package's `entry` by default). `filter`
+  limits the document to those rows; `table_filters` ({table: filter or None}) gives another table its own.
+- Only the package's files and its allowed origins are reachable. `render_pdf` resolves when the document calls
+  `jazmin.ready()` (or with `wait_for="load"`); `timeout`, `on_ready` and `on_download` work as in JavaScript. Page
+  settings follow the same precedence (A4 with backgrounds; `pdf_defaults`; package; file; stored page; the page's
+  own; `pdf`). `render_image` takes `viewport` and `image`.
+- `jazmin.check_page_settings(settings)` checks page settings (as JavaScript's `checkPageSettings`): a clean copy, or
+  a `JazminValidationError`.
 
 ### Publisher signatures
 

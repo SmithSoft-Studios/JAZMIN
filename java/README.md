@@ -139,6 +139,8 @@ try (JazminWriter writer = Jazmin.update(path, changes)) {
 | `Jazmin.rotateKey(path, RotateOptions)`, `Jazmin.rotateOwnerKey(path, ownerKey[, newOwnerKey])` | A file under another key or password, and a shared file under a new owner key: see "New keys for a file" below. Since 0.2.0 |
 | `Jazmin.arrowColumns(arrowBytes)` | The columns of a table made for Arrow data, from the start of its stream |
 | `Jazmin.csvColumns(bytes or path[, CsvOptions])`, `JazminWriter.csv`, `upsertCsv` | The columns of a table made for CSV text, and rows from CSV text: see "CSV" below. Since 0.2.0 |
+| `Jazmin.jsonColumns(bytes or path[, JsonOptions])`, `JazminWriter.json`, `upsertJson` | The columns of a table made for JSON, and rows from JSON (bytes, a stream, or a file streamed a block at a time): see "JSON" below |
+| `Jazmin.xmlColumns(bytes or path[, XmlOptions])`, `JazminWriter.xml`, `upsertXml` | The columns of a table made for the canonical tabular XML, and rows from it (a file streamed a block at a time): see "XML" below |
 
 A `Grant` must say what its key opens: `rows(...)` or `allRows()`, and `columns(...)` or `allColumns()`. One that
 does not is refused with `JazminValidationException` before anything is written, so that no key is given the whole
@@ -183,6 +185,53 @@ try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions(
 Text that is refused (no header, a record with more fields than the header, a header name the table does not have or
 one that is there twice, a value that is not of its column's type) is a `JazminValidationException`; the writer then
 takes nothing more, and a new file is not left behind. List and object columns are not read from CSV.
+
+## JSON
+
+Rows in from JSON — an array of objects, JSON Lines (one object a line), or a single object (user guide, section 10.1)
+— as every JAZMIN library reads it. Given whole as bytes or a stream, or streamed from a file path a block at a time
+(like CSV and XML), so a file of any size is read with bounded memory. No Arrow library is needed.
+
+```java
+List<ColumnSpec> columns = Jazmin.jsonColumns(Path.of("rows.json"));        // worked out from the objects
+try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions().columns(columns))) {
+    writer.json(Path.of("rows.json")).finish();                             // the file streamed a block at a time
+}
+```
+
+| Call | What it does |
+|---|---|
+| `Jazmin.jsonColumns(bytes)`, `jsonColumns(path)`, each also with `JsonOptions` | The columns JSON makes: an int, a float, a bool or a string per value, a nested array or object as `json`, nullable when an object leaves the member out or gives it null. A file on disk is read a block at a time |
+| `writer.json(bytes, InputStream or Path)`, `json(table, …)` | Rows for a table from JSON — bytes and a stream are given whole, a `Path` is streamed a block at a time. A member is a column by its name; a member that is no column is left out, and a column an object leaves out is null |
+| `writer.upsertJson(table, bytes, InputStream or Path)` | The same, upserted by the key columns, in an append and an update |
+| `JsonOptions.detectDates(boolean)` | Read a string that is an ISO 8601 datetime as a datetime column (for `jsonColumns`) |
+
+A value that is not of its column's type is a `JazminValidationException` with its row and column, and JSON whose bytes
+are not UTF-8 is refused; the writer then takes nothing more, and a new file is not left behind.
+
+## XML
+
+Rows in from the canonical tabular XML shape — a root element whose children are rows, each row's child elements the
+fields of a row (`<jazmin><row><id>1</id><name>Ann</name></row></jazmin>`, user guide section 10.3) — as every JAZMIN
+library reads it. A file on disk is read a block at a time, as CSV is, so a file of any size is read with bounded
+memory. No XML library is needed.
+
+```java
+List<ColumnSpec> columns = Jazmin.xmlColumns(Path.of("rows.xml"));          // worked out from the rows, file streamed
+try (JazminWriter writer = Jazmin.create(Path.of("rows.jzm"), new CreateOptions().columns(columns))) {
+    writer.xml(Path.of("rows.xml")).finish();                               // the file streamed a block at a time
+}
+```
+
+| Call | What it does |
+|---|---|
+| `Jazmin.xmlColumns(bytes)`, `xmlColumns(path)`, each also with `XmlOptions` | The columns XML makes: an int, a float, a bool or a string by a column's values, nullable when a row leaves the element out or gives it empty. A file on disk is read a block at a time |
+| `writer.xml(bytes or InputStream)`, `xml(path)`, `xml(table, …)` | Rows for a table from XML. An element is a column by its name; an element that is no column is left out, and a column a row leaves out is null. A file (`path`) is streamed a block at a time; bytes and a stream are held |
+| `writer.upsertXml(table, bytes, InputStream or path)` | The same, upserted by the key columns, in an append and an update |
+| `XmlOptions.inferTypes(boolean)` | false keeps every column a string, so a value like `0042` is kept as its text (for `xmlColumns`) |
+
+A value that is not of its column's type is a `JazminValidationException`, and XML that is not well formed, has a
+DOCTYPE, or whose bytes are not UTF-8 is refused; the writer then takes nothing more, and a new file is not left behind.
 
 ## New keys for a file
 
