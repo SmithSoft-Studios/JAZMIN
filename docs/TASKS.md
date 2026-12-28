@@ -21,7 +21,9 @@ Rust core, Python, C and Java; then C++/Swift/Go; then the root key.
 
 1. 🔜 **#573** JSON/XML import in the core → Python, C, Java (+ **#574** vectors). No format change. The one asymmetry:
    all export JSON/XML, none but JS/.NET import them.
-2. 🔜 **#568** key service for **C** (thin today) and **Java** (absent) — Python already has it. Crypto; owner merges.
+2. 🔶 **#568** key service for **C** (thin today) and **Java** (absent) — Python already has it. Crypto; owner merges.
+   **C key service done** (`jazmin_inspect`, `jazmin_access_key_id`, issue/list unlock tokens, `access_key_of`,
+   issue/list file unlock tokens). A dedicated `jazmin_compact`, then the Java methods on all of it, to come.
 3. ✅ **Reader lifecycle** (`refresh`/`changed`/cache, J-11 parity): `changed()`/`refresh()` and `JazminReaderCache`
    **done across all six surfaces** (Rust core, JS, .NET, Python, C, Java; design
    `docs/design/reader-cache-in-the-core.md`). (H-116, re-deriving a password key on `refresh` rather than reusing it,
