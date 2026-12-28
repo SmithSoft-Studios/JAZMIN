@@ -233,6 +233,9 @@ static void stored_files_and_locks(void) {
     reader = open_file("js-shapes-key.jzm", key);
     CHECK(GOOD(jazmin_describe(reader, "shapes", &buffer, &error)) && holds(&buffer, "\"name\":\"Countries\""));
     CHECK(GOOD(jazmin_export(reader, NULL, "\"Countries\"", "{\"pretty\": true}", &buffer, &error)) && holds(&buffer, "\"code\": "));
+    CHECK(GOOD(jazmin_shape_schema(reader, "{\"$rows\": {\"id\": \"id\"}}", &buffer, &error)) && holds(&buffer, "\"type\":\"array\""));
+    CHECK(GOOD(jazmin_saved_shape_schema(reader, "Countries", &buffer, &error)) &&
+          holds(&buffer, "\"$schema\":\"https://json-schema.org/draft/2020-12/schema\""));
     jazmin_reader_free(reader);
 
     key_of("bob", key, sizeof key);

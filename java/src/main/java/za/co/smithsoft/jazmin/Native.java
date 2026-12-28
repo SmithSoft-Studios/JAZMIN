@@ -55,6 +55,8 @@ final class Native {
     static final MethodHandle COUNT = status("jazmin_count", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle GET_ROW = status("jazmin_get_row", ADDRESS, ADDRESS, JAVA_LONG, ADDRESS);
     static final MethodHandle EXPORT = status("jazmin_export", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+    static final MethodHandle SHAPE_SCHEMA = status("jazmin_shape_schema", ADDRESS, ADDRESS, ADDRESS);
+    static final MethodHandle SAVED_SHAPE_SCHEMA = status("jazmin_saved_shape_schema", ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle READ_FILE = status("jazmin_read_file", ADDRESS, ADDRESS, JAVA_LONG, JAVA_LONG, ADDRESS);
     static final MethodHandle UNLOCK = status("jazmin_unlock", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle VERIFY = status("jazmin_verify", ADDRESS, ADDRESS);

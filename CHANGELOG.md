@@ -31,6 +31,15 @@ numbers: their releases are under "Python package" and "Java library" headings.
   file-format change (read-only). (A found parity gap: for a column whose own type is `list` or `object`, JavaScript
   describes it in full while .NET gives `{}`; the core and Python follow JavaScript, and the divergence is recorded as
   H-117 in docs/TASKS.md for the owner to settle.)
+- **`shapeSchema` in the C library and the Java binding (roadmap Tier-2 item, the last two surfaces).** C adds two
+  read-only functions on an open reader: `jazmin_shape_schema(reader, shape_json, out, error)` describes the JSON a
+  shape gives over the first table, and `jazmin_saved_shape_schema(reader, name, out, error)` does the same for a shape
+  saved in the file by its name; each returns the JSON Schema (draft 2020-12) as JSON text in a `jazmin_buffer`. Java
+  adds `JazminReader.shapeSchema(String shape)` and `JazminReader.savedShapeSchema(String name)`, each returning the
+  parsed schema as a `Map<String, Object>`. Both go through the Rust core's `Table::shape_schema` /
+  `Reader::saved_shape_schema`, so their output matches the core, Python, JavaScript and .NET for every tested shape
+  (and, like the core, follows JavaScript on the H-117 list/object-column case above). Additive C ABI (two new
+  functions only; no existing signature changed) and new Java methods only — no file-format change (read-only).
 - **Compaction ergonomics in the Rust core and Python (roadmap Tier-1 item 5, H-71 parity).** `compact` (and `update`)
   now take a `regroup` option in the Rust core (`Update::regroup`) and Python (`jazmin.compact(..., regroup=True)`,
   `jazmin.update(..., regroup=True)`): in a file shared with access keys, partitioned and with no sort order (or one
