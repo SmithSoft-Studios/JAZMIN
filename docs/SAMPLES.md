@@ -134,6 +134,9 @@ viewer.
 - **Python (compacting, progress):** step 22 of the same quickstart: a file written with `progress=`, grown by
   appends, and compacted (`jazmin.compact`); and a shared, partitioned file grown by syncs compacted with
   `regroup=True`, which stores each partition's rows together and reports `expired_grants_removed` (17.4).
+- **Python (a quick whole-file check):** step 6 of the same quickstart: `reader.verify(quick=True)`, a plain file's
+  sections by their CRC-32 and envelope without decompressing them, giving the same result as `reader.verify()` on a
+  good file (17.6).
 - **Python (CSV):** step 21 of the same quickstart: a file to CSV text and to a CSV file (`reader.to_csv`), back
   with the file's own columns (`jazmin.import_csv_file`), and CSV text with the columns worked out from the data
   (`jazmin.from_csv`).

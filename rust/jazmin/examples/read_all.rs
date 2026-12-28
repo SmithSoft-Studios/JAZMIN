@@ -15,7 +15,7 @@
 
 use std::time::Instant;
 
-use jazmin::{Error, Json, OpenOptions, Query, Reader};
+use jazmin::{CheckedBy, Error, Json, OpenOptions, Query, Reader};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args().nth(1).ok_or("usage: read_all <file.jzm> [filter]")?;
@@ -73,13 +73,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let read = started.elapsed();
     match reader.verify() {
-        Ok(verified) => println!(
-            "{} sections ({} bytes) checked by {} in {} ms",
-            verified.sections,
-            verified.bytes,
-            verified.checked_by.name(),
-            (started.elapsed() - read).as_millis()
-        ),
+        Ok(verified) => {
+            println!(
+                "{} sections ({} bytes) checked by {} in {} ms",
+                verified.sections,
+                verified.bytes,
+                verified.checked_by.name(),
+                (started.elapsed() - read).as_millis()
+            );
+            // The quick check of a plain file: each section's CRC-32 and envelope, without decompressing it.
+            if verified.checked_by == CheckedBy::Checksum {
+                let before = started.elapsed();
+                reader.verify_quick()?;
+                println!("quick check in {} ms", (started.elapsed() - before).as_millis());
+            }
+        }
         // An access key cannot open the sections of other keys.
         Err(Error::Validation(why)) => println!("not checked: {why}"),
         Err(other) => return Err(other.into()),

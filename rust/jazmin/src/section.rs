@@ -32,6 +32,19 @@ pub(crate) fn decode_section(section: &[u8], id: &str, seal: Option<Seal>) -> Re
     }
 }
 
+/// A plain file's quick whole-file check of one section (spec 4.3): its CRC-32 and envelope, without
+/// decompressing it. The codec must be known and, when the payload is stored as it is, its stored length must
+/// match the length the envelope gives; a compressed section's decompressed length is not in its CRC-32, so a
+/// change to it is left to the query that reads the section. Several times faster than [`decode_section`].
+pub(crate) fn check_quick(section: &[u8], id: &str) -> Result<()> {
+    let opened = open_section(section, id, None)?; // checks the CRC-32; does not decompress
+    match opened.codec {
+        0 if opened.raw_length != opened.body.len() => Err(bad(format!("Section '{id}' has the wrong decompressed length"))),
+        0..=2 => Ok(()),
+        other => Err(bad(format!("Section '{id}': unsupported codec id {other}"))),
+    }
+}
+
 /// A section's payload, opened but still compressed as it was stored.
 pub(crate) struct Opened<'a> {
     /// The envelope's codec: 0 for a payload that is not compressed.
@@ -157,6 +170,44 @@ mod tests {
             Err(Error::Format(message)) => message,
             other => panic!("not a format error: {:?}", other.map(|raw| raw.len())),
         }
+    }
+
+    fn said_quick(result: Result<()>) -> String {
+        match result {
+            Err(Error::Format(message)) => message,
+            other => panic!("not a format error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_quick_check_skips_decompression() {
+        // A good section, compressed or not: the quick check and the full decode both accept it.
+        for raw in payloads() {
+            let what = format!("{} bytes", raw.len());
+            assert!(check_quick(&section(1, raw.len(), &deflated(&raw)), "s").is_ok(), "{what}, deflate");
+            let plain = section(0, raw.len(), &raw);
+            assert!(check_quick(&plain, "s").is_ok() && decode_section(&plain, "s", None).is_ok(), "{what}, stored");
+        }
+        let raw = b"id,name\r\n1,Ann\r\n".repeat(5000);
+        let body = deflated(&raw);
+        // Caught by both the quick check and the full decode: a changed payload byte (its CRC-32)...
+        let mut crc = section(1, raw.len(), &body);
+        crc[ENVELOPE_SIZE + 20] ^= 1;
+        assert_eq!(said_quick(check_quick(&crc, "s")), "Section 's' failed its CRC-32 check");
+        assert_eq!(said(decode_section(&crc, "s", None)), "Section 's' failed its CRC-32 check");
+        // ...and an unknown codec (the codec byte is not in the CRC-32, so the payload still matches it).
+        let codec = section(7, raw.len(), &body);
+        assert_eq!(said_quick(check_quick(&codec, "s")), "Section 's': unsupported codec id 7");
+        assert_eq!(said(decode_section(&codec, "s", None)), "Section 's': unsupported codec id 7");
+        // Caught only by the full decode: a changed decompressed length in a compressed section's envelope, which no
+        // CRC-32 covers. The quick check leaves it to the query that reads the section.
+        let wrong = section(1, raw.len() + 1, &body);
+        assert!(check_quick(&wrong, "s").is_ok(), "quick leaves a compressed section's decompressed length");
+        assert_eq!(said(decode_section(&wrong, "s", None)), "Section 's' has the wrong decompressed length");
+        // An uncompressed section whose stored length is not its decompressed length: caught by both.
+        let plain_wrong = section(0, 6, b"plain");
+        assert_eq!(said_quick(check_quick(&plain_wrong, "s")), "Section 's' has the wrong decompressed length");
+        assert_eq!(said(decode_section(&plain_wrong, "s", None)), "Section 's' has the wrong decompressed length");
     }
 
     /// Payloads of many shapes: none, one byte, text, bytes that do not compress, and long runs, which compress to

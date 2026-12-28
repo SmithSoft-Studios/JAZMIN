@@ -578,6 +578,49 @@ class Opening(unittest.TestCase):
             with self.assertRaisesRegex(jazmin.JazminFormatError, "not a JSON object"):
                 reader.verify()
 
+    def test_a_quick_check_matches_the_full_check(self):
+        # A plain file: the quick check gives the same result as the full one. It is a keyword-only argument.
+        for name in ("js-plain.jzm", "dotnet-plain.jzm", "rust-plain.jzm"):
+            with jazmin.open(FIXTURES / name) as reader:
+                full = reader.verify()
+                self.assertEqual(reader.verify(quick=True), full, name)
+                self.assertEqual(full["checked_by"], "checksum", name)
+                with self.assertRaises(TypeError):
+                    reader.verify(True)
+        # A file with a key is checked the same either way: the tag covers the envelope, so the quick check decrypts too.
+        with jazmin.open(FIXTURES / "js-key.jzm", key=SECRETS["key"]) as reader:
+            self.assertEqual(reader.verify(quick=True), reader.verify())
+        # Damage in a section's payload: the quick check catches it (its CRC-32) as the full check does, and it checks
+        # a subset of what the full check does, so it never fails on a file the full check passes.
+        whole = PLAIN.read_bytes()
+        caught = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "damaged.jzm"
+            for at in range(64, len(whole) - 44, 499):
+                data = bytearray(whole)
+                data[at] ^= 0x55
+                bad.write_bytes(bytes(data))
+                try:
+                    reader = jazmin.open(bad)
+                except jazmin.JazminError:
+                    continue
+                with reader:
+                    full_bad = self._format_error(lambda: reader.verify())
+                    quick_bad = self._format_error(lambda: reader.verify(quick=True))
+                if quick_bad:
+                    self.assertTrue(full_bad, f"the quick check failed where the full check passed at {at}")
+                if full_bad and quick_bad:
+                    caught += 1
+        self.assertGreater(caught, 3)
+
+    @staticmethod
+    def _format_error(check):
+        try:
+            check()
+            return False
+        except jazmin.JazminFormatError:
+            return True
+
     def test_a_secret_is_not_in_an_error_or_a_repr(self):
         wrong = "jzk1-" + "A" * 47
         with self.assertRaises(jazmin.JazminKeyError) as raised:

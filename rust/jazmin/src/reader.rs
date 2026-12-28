@@ -21,7 +21,7 @@ use crate::index::{decode_postings, intersect, search_trigrams, SortedIndex};
 use crate::json::Json;
 use crate::keys::{self, AccessKeys, FileKeys, Group, Keys, Scope};
 use crate::locks::{self, LockInfo, MaskedColumn, MaskedGroup, Masks, OwnerDirectory};
-use crate::section::{decode_section, open_section, payload_length, Seal, ENVELOPE_SIZE};
+use crate::section::{check_quick, decode_section, open_section, payload_length, Seal, ENVELOPE_SIZE};
 use crate::shape::ShapeOptions;
 use crate::source::{FileSource, Source};
 use crate::value::{Column, Type, Value};
@@ -1241,6 +1241,18 @@ impl Reader {
     /// values no checksum covers, the package settings and file directories (that they can be read), and that a
     /// publisher signature block is whole. A file that fails gives [`Error::Format`], naming the first section.
     pub fn verify(&self) -> Result<Verified> {
+        self.verify_with(false)
+    }
+
+    /// The quick whole-file check of a plain file: each section's CRC-32 and envelope, without decompressing it,
+    /// several times faster. Everything else [`Reader::verify`] checks is checked the same. The decompressed length
+    /// a compressed section's envelope gives is not in its CRC-32, so a change to it is left to the query that reads
+    /// the section. A file with a key or password, and a shared file, are checked the same either way.
+    pub fn verify_quick(&self) -> Result<Verified> {
+        self.verify_with(true)
+    }
+
+    fn verify_with(&self, quick: bool) -> Result<Verified> {
         let inner = &self.inner;
         if inner.shared.is_some() && !inner.sees_everything() {
             return Err(Error::Validation("Only the owner key can check the whole of an access-controlled file".into()));
@@ -1360,11 +1372,16 @@ impl Reader {
             match file_keys {
                 None => {
                     // The CRC-32 covers the payload, not the envelope: its fixed bytes are checked here, and its
-                    // codec and lengths by decoding the section.
+                    // codec and lengths by decoding the section (quick: its codec and, stored as it is, its length;
+                    // the decompressed length is left to the query that reads the section).
                     if section[1] != 0 || section[2] != 0 || section[3] != 0 {
                         return Err(bad(format!("Section '{id}' has an invalid envelope")));
                     }
-                    decode_section(&section, id, None)?;
+                    if quick {
+                        check_quick(&section, id)?;
+                    } else {
+                        decode_section(&section, id, None)?;
+                    }
                 }
                 Some(keys) => {
                     // Opened with its key: the tag covers the payload and, as associated data, the envelope.

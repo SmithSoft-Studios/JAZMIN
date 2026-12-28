@@ -3581,7 +3581,7 @@ How each kind of file is checked:
 - **An append that didn't finish** (or a changed end of file) makes a reader
   open the version before it. `verify()` fails then.
 - **A quick check of a plain file:** `verify({ quick: true })` (.NET
-  `Verify(quick: true)`, `jazmin check --quick`) checks each section's
+  `Verify(quick: true)`, Python `reader.verify(quick=True)`, `jazmin check --quick`) checks each section's
   checksum and envelope without decompressing it: about 7 times faster in
   Node and 5 times in .NET (a plain 2.3 MB file of 200,000 rows: 27 → 3.6 ms
   and 22 → 4.5 ms, median of 5 runs). What it leaves out: the decompressed
@@ -6838,6 +6838,7 @@ with jazmin.open("people.jzm") as reader:           # a path, or the file's byte
         ...
     reader.get(250)                                 # one row by its number
     reader.verify()                                 # checks every part of the file
+    reader.verify(quick=True)                        # a plain file without decompressing: faster (17.6)
 ```
 
 Rows are read a part of the table at a time, so a loop over a large file holds one part in memory, not the file.

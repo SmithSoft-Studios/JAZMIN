@@ -44,7 +44,8 @@ Rust core, Python, C and Java; then C++/Swift/Go; then the root key.
 
 **Phase 2 — smaller parity + reports:** `shapeSchema` **(done on every surface**: core/Python `Table::shape_schema` /
 `Reader.shape_schema`, C `jazmin_shape_schema` / `jazmin_saved_shape_schema`, Java `shapeSchema` / `savedShapeSchema`),
-streamed single-file embeds, a quick-verify mode, Java ergonomics
+streamed single-file embeds, a quick-verify mode **(core and Python done**: `Reader::verify_quick` /
+`verify(quick=True)`; C and Java remain), Java ergonomics
 (`open(InputStream)`, Arrow cursor, `char[]` secrets); and **#569** page/report/PDF helpers for Python/.NET.
 
 **Phase 3 — more languages on a complete C interface:** **#570** Go → **#572** C++ → **#571** Swift (design-first).
