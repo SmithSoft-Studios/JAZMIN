@@ -883,6 +883,33 @@ impl Reader {
         self.run_shape(py, shape, filter, false, Some(root))
     }
 
+    /// A JSON Schema (draft 2020-12), as a dict, describing the JSON `to_json` gives for a shape (spec 5.4, 10.4):
+    /// the shape as a dict, or the name of a saved shape (see `shapes`). No row is read: the shape is checked as
+    /// `to_json` checks it (a mistake is a `JazminValidationError` that names its place), then its output is
+    /// described. Objects list every member as required and allow no others; a column's value has the column's JSON
+    /// type, plus null when the column is nullable, when it is a float (a value that is not finite is null), or when
+    /// it is read from a set that may be empty (the root). A link (`$from`) is described from the linked table.
+    fn shape_schema<'py>(&self, py: Python<'py>, shape: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+        let (file, table) = self.open_table()?;
+        if shape.is_instance_of::<PyString>() {
+            let name: String = shape.extract()?;
+            let schema = py.detach(|| file.reader.saved_shape_schema(&name)).map_err(raise)?;
+            return json_value(py, &schema);
+        }
+        if !shape.is_instance_of::<PyDict>() {
+            return Err(PyTypeError::new_err(
+                "A shape is a dict, for example {'$rows': {'id': 'id'}, '$limit': 10}, or the name of a saved shape",
+            ));
+        }
+        // The dict as JSON text, by Python's own json module: members stay in their order.
+        let arguments = PyDict::new(py);
+        arguments.set_item("allow_nan", false)?;
+        let text: String = py.import("json")?.call_method("dumps", (shape,), Some(&arguments))?.extract()?;
+        let shape = Json::parse(&text).ok_or_else(|| PyValueError::new_err("The shape could not be read as JSON"))?;
+        let schema = py.detach(|| table.shape_schema(&shape)).map_err(raise)?;
+        json_value(py, &schema)
+    }
+
     /// The rows as CSV (spec 10.2, RFC 4180): a header of the columns' names, then a record for each row. Given
     /// as text; with `path` it is written to that file as UTF-8, a block at a time whatever the number of rows, and
     /// the number of rows is given. `filter`, `select`, `offset`, `limit` and `reverse` choose the rows and columns

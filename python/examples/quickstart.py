@@ -101,6 +101,8 @@ with jazmin.open(FIXTURES / "js-shapes-key.jzm", key=SECRETS["key"]) as reader:
     print("  ", reader.to_json(shape))
     print("   saved shapes:", ", ".join(s["name"] for s in reader.shapes))
     print("   'People by country', for South Africa:", reader.to_json("People by country", filter={"country": "ZA"}))
+    # Describe a shape's JSON output as a standard JSON Schema (draft 2020-12), without reading a row.
+    print("   JSON Schema of 'People by country':", json.dumps(reader.shape_schema("People by country")))
     # A shape can link to the file's other tables: each country, with the people of the other table that name it.
     people = {"$from": "people", "$on": {"country": "country"}}
     linked = {"$rows": {"country": "country", "people": {**people, "$one": {"$count": True}}, "last": {**people, "$rows": "id", "$sort": ["-id"], "$limit": 2}}, "$limit": 2}

@@ -80,6 +80,8 @@ struct List {
 
 /// A member's or an item's name, in the forms it is written in. It is written for every row, so they are made once.
 struct Name {
+    /// The name as it was given: a member's key in a shape's JSON Schema (see [`schema`]).
+    name: String,
     /// As JSON text, with its quotes.
     json: String,
     /// As an XML element, its start and end tags. A name that is not an XML name, or that starts with `xml`, is
@@ -103,7 +105,13 @@ impl Name {
             open.push_str("\">");
             (open, String::from("</field>"), !fits)
         };
-        Rc::new(Name { json, open, close, not_xml })
+        Rc::new(Name {
+            name: name.to_owned(),
+            json,
+            open,
+            close,
+            not_xml,
+        })
     }
 
     /// The name of a list's items: `$xmlItem`, which was checked, or `item`.
@@ -1501,6 +1509,139 @@ pub(crate) fn has_link(shape: &Json) -> bool {
     }
 }
 
+// ---- JSON Schema -------------------------------------------------------------------------------------------
+
+/// The JSON Schema (draft 2020-12) of a column type's values (spec 5.4). A `json` value, and a list's or an object's
+/// nested parts, keep the empty schema that allows any JSON.
+fn json_type(column_type: Type) -> Json {
+    let text = |value: &str| Json::String(value.to_owned());
+    let members = match column_type {
+        Type::Bool => vec![("type".to_owned(), text("boolean"))],
+        Type::Int => vec![("type".to_owned(), text("integer"))],
+        Type::Float | Type::Decimal => vec![("type".to_owned(), text("number"))],
+        Type::String => vec![("type".to_owned(), text("string"))],
+        Type::DateTime => vec![("type".to_owned(), text("string")), ("format".to_owned(), text("date-time"))],
+        Type::Binary => vec![("type".to_owned(), text("string")), ("contentEncoding".to_owned(), text("base64"))],
+        Type::Json | Type::List | Type::Object => vec![],
+    };
+    Json::Object(members)
+}
+
+/// The JSON Schema of a column's values, a list's items and an object's fields included (spec 5.4). A nested part
+/// also allows null when it is nullable, or a float (a value that is not finite is null).
+fn column_schema(column: &Column) -> Json {
+    fn part(column: &Column) -> Json {
+        let schema = column_schema(column);
+        if column.nullable || column.column_type == Type::Float {
+            nullable_schema(schema)
+        } else {
+            schema
+        }
+    }
+    match column.column_type {
+        Type::List => {
+            let items = column.item.as_deref().map_or_else(|| Json::Object(Vec::new()), part);
+            Json::Object(vec![("type".to_owned(), Json::String("array".to_owned())), ("items".to_owned(), items)])
+        }
+        Type::Object => {
+            let properties = column.fields.iter().map(|field| (field.name.clone(), part(field))).collect();
+            let required = column.fields.iter().map(|field| Json::String(field.name.clone())).collect();
+            Json::Object(vec![
+                ("type".to_owned(), Json::String("object".to_owned())),
+                ("properties".to_owned(), Json::Object(properties)),
+                ("required".to_owned(), Json::Array(required)),
+                ("additionalProperties".to_owned(), Json::Bool(false)),
+            ])
+        }
+        other => json_type(other),
+    }
+}
+
+/// The same schema, with null allowed: the `type` becomes `[type, "null"]`. A schema with no `type` (any JSON value,
+/// a literal's `const`) already allows null and is left as it is.
+fn nullable_schema(schema: Json) -> Json {
+    match schema {
+        Json::Object(mut members) => {
+            if let Some((_, value)) = members.iter_mut().find(|(name, _)| name == "type") {
+                let current = std::mem::replace(value, Json::Null);
+                *value = Json::Array(vec![current, Json::String("null".to_owned())]);
+            }
+            Json::Object(members)
+        }
+        other => other,
+    }
+}
+
+/// The schema of one node. `columns` are the columns of the table the node reads (a link's item reads the linked
+/// table's). `may_be_empty`: the node's set may have no rows (the root, or an object nested in one), so a column's
+/// value may be null even when the column is not nullable.
+fn node_schema<'a>(node: &Node, columns: &'a [Column], columns_of: &'a dyn Fn(&str) -> Option<&'a [Column]>, may_be_empty: bool) -> Result<Json> {
+    Ok(match node {
+        Node::Column(position) => {
+            let column = &columns[*position];
+            let schema = column_schema(column);
+            if column.nullable || may_be_empty || column.column_type == Type::Float {
+                nullable_schema(schema)
+            } else {
+                schema
+            }
+        }
+        Node::Literal(value) => Json::Object(vec![("const".to_owned(), value.clone())]),
+        Node::Meta(_) => Json::Object(Vec::new()),
+        Node::Aggregate(Op::Count, _) => Json::Object(vec![
+            ("type".to_owned(), Json::String("integer".to_owned())),
+            ("minimum".to_owned(), Json::Number("0".to_owned())),
+        ]),
+        Node::Aggregate(_, column) => {
+            let column_type = column.map_or(Type::Json, |position| columns[position].column_type);
+            nullable_schema(json_type(column_type))
+        }
+        Node::Object(members) => {
+            let mut properties = Vec::with_capacity(members.len());
+            let mut required = Vec::with_capacity(members.len());
+            for (name, member) in members {
+                properties.push((name.name.clone(), node_schema(member, columns, columns_of, may_be_empty)?));
+                required.push(Json::String(name.name.clone()));
+            }
+            Json::Object(vec![
+                ("type".to_owned(), Json::String("object".to_owned())),
+                ("properties".to_owned(), Json::Object(properties)),
+                ("required".to_owned(), Json::Array(required)),
+                ("additionalProperties".to_owned(), Json::Bool(false)),
+            ])
+        }
+        Node::List(list) => Json::Object(vec![
+            ("type".to_owned(), Json::String("array".to_owned())),
+            ("items".to_owned(), node_schema(&list.item, columns, columns_of, false)?),
+        ]),
+        Node::Link(link) => {
+            let linked = columns_of(&link.table).ok_or_else(|| Error::Validation(format!("Shape: unknown table '{}'", link.table)))?;
+            let item = node_schema(&link.list.item, linked, columns_of, false)?;
+            if link.one {
+                // A `$one` link is the linked set's value, or null when no row links to the parent.
+                nullable_schema(item)
+            } else {
+                Json::Object(vec![("type".to_owned(), Json::String("array".to_owned())), ("items".to_owned(), item)])
+            }
+        }
+    })
+}
+
+/// A JSON Schema (draft 2020-12) describing the JSON an export shape gives for a table (spec 10.4). No row is read:
+/// the shape is checked against the columns the key sees, as [`check`] checks it, then its output is described.
+/// `columns` are the columns the key sees of the table the shape reads, and `columns_of` gives those of a table a
+/// link names (as it does for [`check`]).
+pub(crate) fn schema<'a>(columns: &'a [Column], shape: &Json, columns_of: &'a dyn Fn(&str) -> Option<&'a [Column]>) -> Result<Json> {
+    let node = compile(columns, shape, columns_of)?;
+    let mut members = vec![("$schema".to_owned(), Json::String("https://json-schema.org/draft/2020-12/schema".to_owned()))];
+    // The top of a shape is checked to be an object, so its node describes an object (or a list or value with `$`
+    // members); its schema's members follow `$schema`, as the JavaScript and .NET libraries write them.
+    if let Json::Object(body) = node_schema(&node, columns, columns_of, true)? {
+        members.extend(body);
+    }
+    Ok(Json::Object(members))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1836,5 +1977,113 @@ mod tests {
         assert_eq!(limit("0"), Some(0));
         assert_eq!(limit("1e30"), None); // too large to count: no limit
         assert_eq!(limit("18446744073709551615"), None);
+    }
+
+    /// Spec 5.4, 10.4: the JSON Schema (draft 2020-12) of a shape's output is the one the JavaScript library gives
+    /// (`test/shape.test.js`, "JSON Schema of a shape") — the same keys, in the same order, and the same types.
+    #[test]
+    fn the_json_schema_of_a_shape() {
+        let strict = |name: &str, column_type: Type| Column {
+            nullable: false,
+            ..column(name, column_type)
+        };
+        let columns = [
+            column("client", Type::String),
+            column("clientName", Type::String),
+            column("date", Type::DateTime),
+            column("amount", Type::Float),
+            column("fee", Type::Decimal),
+            column("units", Type::Int),
+        ];
+        let none = |_: &str| None;
+        let shape = r#"{
+            "statement": {"$meta": "title"},
+            "clients": {"$rows": {"id": "client", "name": "clientName", "balance": {"$sum": "amount"}, "fees": {"$sum": "fee"},
+                "transactions": {"$rows": {"date": "date", "amount": "amount"}, "$sort": ["date"]}}, "$groupBy": "client"},
+            "total": {"$sum": "amount"}, "count": {"$count": true}, "units": {"$sum": "units"},
+            "latest": {"$max": "date"}, "firstName": "clientName", "label": {"$value": "v1"}, "version": 2
+        }"#;
+        let result = schema(&columns, &Json::parse(shape).unwrap(), &none).unwrap();
+        assert_eq!(
+            result.get("$schema").and_then(Json::as_str),
+            Some("https://json-schema.org/draft/2020-12/schema")
+        );
+        assert_eq!(result.get("additionalProperties"), Some(&Json::Bool(false)));
+        // Every member is required, in the shape's order.
+        let required: Vec<&str> = result
+            .get("required")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            required,
+            ["statement", "clients", "total", "count", "units", "latest", "firstName", "label", "version"]
+        );
+        let properties = result.get("properties").unwrap();
+        let at = |node: &Json, name: &str| node.get("properties").unwrap().get(name).unwrap().to_string();
+        let client = properties.get("clients").unwrap().get("items").unwrap();
+        assert_eq!(at(client, "id"), r#"{"type":["string","null"]}"#);
+        assert_eq!(at(client, "balance"), r#"{"type":["number","null"]}"#);
+        let transactions = client.get("properties").unwrap().get("transactions").unwrap().get("items").unwrap();
+        assert_eq!(at(transactions, "date"), r#"{"type":["string","null"],"format":"date-time"}"#);
+        assert_eq!(properties.get("count").unwrap().to_string(), r#"{"type":"integer","minimum":0}"#);
+        assert_eq!(properties.get("units").unwrap().to_string(), r#"{"type":["integer","null"]}"#);
+        assert_eq!(
+            properties.get("latest").unwrap().to_string(),
+            r#"{"type":["string","null"],"format":"date-time"}"#
+        );
+        assert_eq!(properties.get("firstName").unwrap().to_string(), r#"{"type":["string","null"]}"#);
+        assert_eq!(properties.get("label").unwrap().to_string(), r#"{"const":"v1"}"#);
+        assert_eq!(properties.get("version").unwrap().to_string(), r#"{"const":2}"#);
+        assert_eq!(properties.get("statement").unwrap().to_string(), "{}"); // $meta allows any JSON
+
+        // A column that is not nullable keeps its type inside a list; the root set may be empty, so there it is null.
+        let strict_columns = [strict("id", Type::Int)];
+        let root = schema(&strict_columns, &Json::parse(r#"{"ids": {"$rows": "id"}, "first": "id"}"#).unwrap(), &none).unwrap();
+        assert_eq!(
+            root.get("properties").unwrap().to_string(),
+            r#"{"ids":{"type":"array","items":{"type":"integer"}},"first":{"type":["integer","null"]}}"#
+        );
+    }
+
+    /// Spec 5.4: a list or object column is described in full — its items, and an object's fields with their own
+    /// nullability — as the JavaScript library gives it.
+    #[test]
+    fn the_schema_of_a_list_and_object_column() {
+        let field = |name: &str, column_type: Type, nullable: bool| Column {
+            nullable,
+            ..column(name, column_type)
+        };
+        let columns = [
+            Column {
+                item: Some(Box::new(field("", Type::String, false))),
+                nullable: false,
+                ..column("tags", Type::List)
+            },
+            Column {
+                fields: vec![field("x", Type::Int, false), field("y", Type::Float, true)],
+                nullable: true,
+                ..column("point", Type::Object)
+            },
+        ];
+        let none = |_: &str| None;
+        // Inside a list, so a column's own nullability is all that wraps it.
+        let result = schema(
+            &columns,
+            &Json::parse(r#"{"rows": {"$rows": {"tags": "tags", "point": "point"}}}"#).unwrap(),
+            &none,
+        )
+        .unwrap();
+        let item = result.get("properties").unwrap().get("rows").unwrap().get("items").unwrap();
+        assert_eq!(
+            item.get("properties").unwrap().get("tags").unwrap().to_string(),
+            r#"{"type":"array","items":{"type":"string"}}"#
+        );
+        assert_eq!(
+            item.get("properties").unwrap().get("point").unwrap().to_string(),
+            r#"{"type":["object","null"],"properties":{"x":{"type":"integer"},"y":{"type":["number","null"]}},"required":["x","y"],"additionalProperties":false}"#
+        );
     }
 }

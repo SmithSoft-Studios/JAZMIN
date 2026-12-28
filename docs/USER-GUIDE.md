@@ -5298,6 +5298,13 @@ fs.writeFileSync('statement.schema.json', JSON.stringify(shapeSchema(reader, sha
 File.WriteAllText("statement.schema.json", shape.ToJsonSchema(reader).ToJsonString(new() { WriteIndented = true }));
 ```
 
+```python
+import json
+json.dump(reader.shape_schema(shape), open("statement.schema.json", "w"), indent=2)
+```
+
+The name of a shape saved in the file works in place of `shape`, as it does for the export itself. No row is read.
+
 ### 21.5 Keep large exports fast and small
 
 - **Sort the file by the column you group by** (`sortedBy: ['client']`).
