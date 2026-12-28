@@ -84,7 +84,8 @@ public final class JazminWriter implements AutoCloseable {
             if (thrown instanceof Error fault) {
                 throw fault;
             }
-            throw new JazminException("The progress listener failed", thrown);
+            // A ProgressListener throws only unchecked exceptions, so this is unreachable; keep the cause all the same.
+            throw new RuntimeException("The progress listener failed", thrown);
         }
         Native.check(status, error);
     }
