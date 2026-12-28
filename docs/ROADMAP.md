@@ -36,7 +36,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | Read / query (filter, count, select, lookup) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Write rows + indexes + regroup | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Import CSV | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Import JSON / XML** | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Import JSON / XML | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Export CSV / JSON / XML | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Export shapes (+ table links) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **shapeSchema (JSON Schema of a shape)** | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
@@ -69,14 +69,14 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 
 ### Tier 1 — cross-language capability gaps that block real apps
 
-1. **JSON / XML import in the core (#573)** → Python, C, Java, with the **#574** conformance levels. No format change.
-   The clearest asymmetry: all six export JSON/XML, none but JS/.NET import them. One effort with the suite.
+1. **✅ Done — JSON / XML import in the core (#573)** → Python, C, Java, with the **#574** conformance levels. No
+   format change. All six surfaces now import JSON/XML as well as export them, streamed below file size (PRs #582–591).
 2. **Key service for C and Java (#568).** Python already has all seven calls; C is thin (only static
    `jazmin_generate`), Java has none. Crypto / key-handling — the owner reviews and merges. Without it, C and Java
    cannot operate the online-unlock side of sharing.
-3. **Reader lifecycle (J-11 parity):** `refresh()` / `changed()` and a reader cache in the core → Python, C, Java.
-   Today these bindings must re-open a file to see appended rows — a real gap for long-lived and served readers
-   (dashboards, an MCP server). No format change.
+3. **✅ Done — Reader lifecycle (J-11 parity):** `refresh()` / `changed()` and a reader cache in the core → Python, C,
+   Java (and a `JazminReaderCache` on all six). No format change. (Follow-up H-116 — re-deriving a password key on
+   `refresh` rather than reusing it — stays deferred.)
 4. **Progress and cancel on long writes** (update, append, rotate): add append progress in Python; add progress and
    cancel to C and Java. No format change.
 5. **Compaction ergonomics:** a dedicated `compact` in C and Java; regroup-on-compact and the expired-grant count in

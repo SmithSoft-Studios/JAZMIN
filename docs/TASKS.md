@@ -19,8 +19,8 @@ Rust core, Python, C and Java; then C++/Swift/Go; then the root key.
 
 **Phase 1 — close cross-language parity (with the #574 conformance levels):**
 
-1. 🔜 **#573** JSON/XML import in the core → Python, C, Java (+ **#574** vectors). No format change. The one asymmetry:
-   all export JSON/XML, none but JS/.NET import them.
+1. ✅ **#573** JSON/XML import in the core → Python, C, Java (+ **#574** vectors), streamed below file size. No format
+   change. All six surfaces now import JSON and XML as well as export them (PRs #582–591).
 2. 🔶 **#568** key service for **C** (thin today) and **Java** (absent) — Python already has it. Crypto; owner merges.
    **C key service done** (`jazmin_inspect`, `jazmin_access_key_id`, issue/list unlock tokens, `access_key_of`,
    issue/list file unlock tokens). A dedicated `jazmin_compact`, then the Java methods on all of it, to come.
