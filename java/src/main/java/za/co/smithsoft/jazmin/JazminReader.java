@@ -24,13 +24,22 @@ public final class JazminReader implements AutoCloseable {
     public static final long END = -1L;
 
     private final Handle handle;
+    // Null for a reader leased from a JazminReaderCache: the lease owns the file and frees it, not this view.
     private final Cleaner.Cleanable cleanable;
     // Calls share the reader; close() waits for those under way.
     private final ReentrantReadWriteLock use = new ReentrantReadWriteLock();
 
     JazminReader(MemorySegment reader) {
+        this(reader, true);
+    }
+
+    /**
+     * @param owned true for a reader this object frees when closed or collected; false for a borrowed view of a
+     *     reader a {@link JazminReaderLease} owns, which this view never frees and must not be used past the lease.
+     */
+    JazminReader(MemorySegment reader, boolean owned) {
         this.handle = new Handle(reader, Native.READER_FREE);
-        this.cleanable = handle.freedWith(this);
+        this.cleanable = owned ? handle.freedWith(this) : null;
     }
 
     private interface Call<T> {
@@ -413,9 +422,15 @@ public final class JazminReader implements AutoCloseable {
         return handle.isFreed();
     }
 
-    /** Closes the file, after calls that are under way. Closing it again does nothing. */
+    /**
+     * Closes the file, after calls that are under way. Closing it again does nothing. A reader leased from a
+     * {@link JazminReaderCache} is not closed here: its lease owns the file; release the lease instead.
+     */
     @Override
     public void close() {
+        if (cleanable == null) {
+            return; // a leased reader: the lease owns and frees the file
+        }
         use.writeLock().lock();
         try {
             cleanable.clean();

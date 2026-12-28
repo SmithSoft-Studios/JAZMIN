@@ -4935,6 +4935,16 @@ with cache.open(path, key=key) as reader:          # the lease is released at th
 # the reader stays open for the next request; cache.close() on shutdown
 ```
 
+```java
+// Java: a cache, and a lease per request with try-with-resources.
+JazminReaderCache cache = new JazminReaderCache(100);   // one per process
+// per request:
+try (JazminReaderLease lease = cache.open(path, OpenOptions.key(key))) {
+    long rows = lease.reader().count();                 // read through the leased reader
+}   // the lease is released at the end of the block; the reader stays open for the next request
+// on shutdown: cache.close();
+```
+
 - **Never a stale version:** each `open()` checks an idle cached reader with
   `changed()`. When its file changed, the reader is replaced by `refresh()`
   and the old one closed.
