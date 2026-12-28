@@ -4031,7 +4031,11 @@ var groupPages = reader.Files.Where(f => f.Page is not null);    // the pages on
   file's header, which every key reads. In a shared file, a page whose name
   only some keys should know goes on the file itself (`JazminFileInput.Page`,
   without `Path`): only keys that see the file know of it. Viewers show those
-  tabs after `Pages`, by `Order`, then by path.
+  tabs after `Pages`, by `Order`, then by path. In the Rust core this is
+  `StoreFile::page` (a `GroupPage`: `title`, `online`, `table`, `pdf`,
+  `actions` and `order`, with no path of its own — the page is the file), read
+  back as `EmbeddedFile::page`; the core refuses it on a file that is not
+  access-controlled.
 - **Kept.** Append, update and compact keep the pages, `Files` and each
   file's page; new `Package` settings in an update replace them. A renamed
   table is renamed in the pages too; removing a table a page reads is
@@ -4078,6 +4082,13 @@ var groupPages = reader.Files.Where(f => f.Page is not null);    // the pages on
     { path: 'payslips.pdf', file: './payslips.pdf', groups: ['hr', 'staff'],
       groupActions: { hr: { save: true }, staff: { save: false } } }
     ```
+
+    In the Rust core these are `StoreFile::group_actions` (a `Vec<(String,
+    GroupFileActions)>`: a group's name with its actions, the same shape as
+    `actions`/`pdf`) when the file is added, and the owner reads them back as
+    `EmbeddedFile::group_actions` (a JSON object by group, present when the
+    groups' actions differ), beside `EmbeddedFile::groups`. The core refuses
+    `group_actions` on a file that is not access-controlled.
   - **Page settings** (`package.pdf` for the document, `actions.pdf` for one
     page): `format` (`A0`-`A6`, `Letter`, `Legal`, `Tabloid`, `Ledger`),
     `landscape`, `margin` (`{ top, right, bottom, left }`, such as `'12mm'`,

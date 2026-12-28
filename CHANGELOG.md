@@ -7,6 +7,16 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Rust core: a stored file's per-group actions and page in the public author/read API (spec 6.8).** The core's
+  public API now carries the format-1.7 per-file enrichment that the JavaScript and .NET libraries already write and
+  the core already round-trips. `StoreFile` gains `group_actions` (a `Vec<(String, GroupFileActions)>`: a file group's
+  name with its actions, the same shape as `actions`/`pdf`, in place of the file's actions for that group) and `page`
+  (a new `GroupPage`: the file is a page of the document only its groups' keys know of, shown after `Package::pages`
+  by `order`); both need an access-controlled (shared) file and are refused otherwise. On the read side,
+  `EmbeddedFile` gains `groups` (present for the owner and for files that are not shared), `group_actions` (the owner's
+  per-group actions, surfaced when they differ) and `page`. This is parity, not a format change: no new format member
+  and no spec text — the bytes the core writes go through the same per-group directory encoding it already round-trips,
+  so files stay byte-compatible with the other libraries. The Python, C and Java bindings follow (docs/TASKS.md).
 - **Java ergonomics: `open(InputStream)` and wipeable `char[]` secrets (roadmap Tier-2 item 9).** The Java binding
   adds `Jazmin.open(InputStream)` and `Jazmin.open(InputStream, OpenOptions)`, which read the stream fully into memory
   and open it as `open(byte[], options)` does (the stream is read to its end but not closed); prefer `open(Path, ...)`
