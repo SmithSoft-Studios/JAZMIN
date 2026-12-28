@@ -148,6 +148,7 @@ static void memory(void) {
     jazmin_reader_free(reader);
 }
 
+/* The owner-side key service: inspect, key ids, and the unlock tokens of a file's online keys and locks. */
 static void owner_side(void) {
     char owner[256];
     key_of("key", owner, sizeof owner);
