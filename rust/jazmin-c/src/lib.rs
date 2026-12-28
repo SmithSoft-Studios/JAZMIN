@@ -26,7 +26,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use jazmin::{datetime_text, ArrowCursor, CsvCursor, Error, JazminReaderCache, Json, Lease, Progress, Reader, Stage, Table};
+use jazmin::{datetime_text, ArrowCursor, CsvCursor, Error, FileBlocks, JazminReaderCache, Json, Lease, Progress, Reader, Stage, Table};
 
 /// What a function gives: JAZMIN_OK, or the kind of error.
 pub type jazmin_status = i32;
@@ -86,6 +86,11 @@ pub struct jazmin_stream {
 enum Rows {
     Arrow(ArrowCursor),
     Csv(CsvCursor),
+}
+
+/// A single embedded file streamed block by block (the core's `FileBlocks`): read it with jazmin_file_next.
+pub struct jazmin_file_stream {
+    blocks: FileBlocks,
 }
 
 /// Keys, passwords and tokens for writing, each under a name: the JSON of a writing function gives the name, never
@@ -179,6 +184,7 @@ const _: () = {
     shared::<jazmin_reader_cache>();
     sent::<jazmin_reader_lease>();
     sent::<jazmin_stream>();
+    sent::<jazmin_file_stream>();
     sent::<jazmin_secrets>();
     sent::<jazmin_writer>();
     sent::<jazmin_error>();
@@ -856,6 +862,57 @@ pub unsafe extern "C" fn jazmin_read_file(
             }));
             Ok(())
         })
+    }
+}
+
+/// Opens a stored file to stream block by block, holding about one block in memory rather than the whole file (which
+/// jazmin_read_file holds). *out is a jazmin_file_stream, read with jazmin_file_next and freed with jazmin_file_free.
+/// A path this key does not see (JAZMIN_VALIDATION) or a file behind a lock that is not open (JAZMIN_FILE_LOCKED) is
+/// refused here, before any block is read, as jazmin_read_file would be. One file stream is for one thread at a time;
+/// it goes on working after its reader is freed.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_open_file(
+    reader: *const jazmin_reader,
+    path: *const c_char,
+    out: *mut *mut jazmin_file_stream,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, std::ptr::null_mut())?;
+            let reader = &open(reader)?.reader;
+            let path = text("path", path)?;
+            let blocks = reader.open_file(path)?;
+            give(Box::into_raw(Box::new(jazmin_file_stream { blocks })));
+            Ok(())
+        })
+    }
+}
+
+/// The next block of a file stream, in out (its own jazmin_buffer, freed with jazmin_buffer_free): the blocks one
+/// after another are the whole stored file, the same bytes jazmin_read_file gives. At the end out is an empty buffer
+/// (len 0, data NULL) and the status is JAZMIN_OK, exactly as jazmin_stream_next ends. The file's SHA-256 is checked
+/// once the last block has been read: a file that does not match it gives JAZMIN_FORMAT here, on the final step. A
+/// stream that gave an error gives only the empty end after it.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_file_next(stream: *mut jazmin_file_stream, out: *mut jazmin_buffer, error: *mut *mut jazmin_error) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let stream = stream.as_mut().ok_or_else(|| invalid("stream is NULL"))?;
+            let block = stream.blocks.next().transpose()?;
+            give(block.map_or(EMPTY, buffer));
+            Ok(())
+        })
+    }
+}
+
+/// Frees a file stream, at its end or before.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_file_free(stream: *mut jazmin_file_stream) {
+    if !stream.is_null() {
+        // SAFETY: a file stream the library gave, made by Box::into_raw, and not freed before.
+        drop(unsafe { Box::from_raw(stream) });
     }
 }
 

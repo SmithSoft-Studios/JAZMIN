@@ -69,6 +69,8 @@ for name, arguments in {
     "jazmin_shape_schema": [POINTER, TEXT, OUT],
     "jazmin_saved_shape_schema": [POINTER, TEXT, OUT],
     "jazmin_read_file": [POINTER, TEXT, U64, U64, OUT],
+    "jazmin_open_file": [POINTER, TEXT, ERROR],
+    "jazmin_file_next": [POINTER, OUT],
     "jazmin_unlock": [POINTER, TEXT, TEXT, TEXT],
     "jazmin_reader_changed": [POINTER, ctypes.POINTER(ctypes.c_uint8)],
     "jazmin_reader_refresh": [POINTER, ERROR],
@@ -113,8 +115,8 @@ for name, arguments in {
 lib.jazmin_secrets_new.argtypes, lib.jazmin_secrets_new.restype = [ERROR, ERROR], ctypes.c_int32
 lib.jazmin_reader_cache_lease_reader.argtypes, lib.jazmin_reader_cache_lease_reader.restype = [POINTER], POINTER
 for name in [
-    "jazmin_error_free", "jazmin_reader_free", "jazmin_stream_free", "jazmin_writer_free", "jazmin_secrets_free",
-    "jazmin_reader_cache_lease_free", "jazmin_reader_cache_clear", "jazmin_reader_cache_free",
+    "jazmin_error_free", "jazmin_reader_free", "jazmin_stream_free", "jazmin_file_free", "jazmin_writer_free",
+    "jazmin_secrets_free", "jazmin_reader_cache_lease_free", "jazmin_reader_cache_clear", "jazmin_reader_cache_free",
 ]:
     getattr(lib, name).argtypes, getattr(lib, name).restype = [POINTER], None
 lib.jazmin_buffer_free.argtypes, lib.jazmin_buffer_free.restype = [OUT], None
@@ -1616,6 +1618,60 @@ def verify_quick():
     return wrong
 
 
+def open_file():
+    """jazmin_open_file / jazmin_file_next / jazmin_file_free (roadmap Tier-2 item 7): a single stored file streamed
+    block by block, holding about one block at a time. The blocks join back to exactly what jazmin_read_file gives,
+    and the end is an empty buffer. js-files-key.jzm holds docs/za.bin (600,000 bytes, more than one 256 KiB block).
+    Gives the wrong."""
+    wrong = []
+    key = read_json(SPEC / "fixtures" / "keys.json")["key"]
+
+    def blocks_of(reader, path):
+        """Every block of a stored file, read to the empty-buffer end, with the stream then freed."""
+        chunks = []
+        stream = ctypes.c_void_p()
+        call(lib.jazmin_open_file, reader.handle, text(path), ctypes.byref(stream))
+        try:
+            while True:
+                out = Buffer()
+                call(lib.jazmin_file_next, stream, ctypes.byref(out))
+                length = out.len
+                if length:
+                    chunks.append(ctypes.string_at(out.data, length))
+                lib.jazmin_buffer_free(ctypes.byref(out))
+                if length == 0:
+                    break  # the empty buffer that ends the stream
+        finally:
+            lib.jazmin_file_free(stream)
+        return chunks
+
+    with Reader(SPEC / "fixtures" / "js-files-key.jzm", {"key": key}, from_memory=False) as reader:
+        whole = given(lib.jazmin_read_file, reader.handle, text("docs/za.bin"), 0, END)
+        blocks = blocks_of(reader, "docs/za.bin")
+        if len(blocks) <= 1:
+            wrong.append(f"open file: docs/za.bin came in {len(blocks)} block(s), not more than one")
+        if any(len(block) > 256 * 1024 for block in blocks):
+            wrong.append("open file: a block was larger than 256 KiB")
+        if b"".join(blocks) != whole:
+            wrong.append("open file: the blocks joined do not equal jazmin_read_file")
+        # A short file is one block, and an empty file no block.
+        short_file = blocks_of(reader, "index.html")
+        if b"".join(short_file) != given(lib.jazmin_read_file, reader.handle, text("index.html"), 0, END):
+            wrong.append("open file: a short file streamed does not equal jazmin_read_file")
+        if blocks_of(reader, "empty.txt"):
+            wrong.append("open file: an empty file gave a block")
+        # A path this key does not see is refused up front, before any block, as jazmin_read_file is.
+        try:
+            stream = ctypes.c_void_p()
+            call(lib.jazmin_open_file, reader.handle, text("docs/none.bin"), ctypes.byref(stream))
+            lib.jazmin_file_free(stream)
+            wrong.append("open file: a path the key does not see was not refused")
+        except Failed as error:
+            if error.kind != "validation":
+                wrong.append(f"open file: a missing path gave a {error.kind} error")
+    return wrong
+
+
 def main():
     known = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
     assert known == sorted([*LEVELS, "write", "sequences"]), f"a level this does not know: {known}"
@@ -1698,6 +1754,11 @@ def main():
 
     wrong = verify_quick()
     print(f"verify quick: a quick whole-file check agrees with the full check, {len(wrong)} wrong")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
+
+    wrong = open_file()
+    print(f"open file: a stored file streamed block by block joins back to jazmin_read_file, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     sys.exit(1 if failures else 0)

@@ -323,6 +323,34 @@ public final class JazminReader implements AutoCloseable {
     }
 
     /**
+     * Opens a stored file as an {@link java.io.InputStream} that decodes one block at a time, so a large file is never
+     * whole in memory ({@link #readFile(String)} reads it all into one array). The blocks one after another are the
+     * same bytes {@code readFile} gives; the file's SHA-256 is checked once the last block has been read, and a file
+     * that does not match it fails with an {@link IOException} from {@code read(...)}. A path this key does not see,
+     * or a file behind a lock that is not open, fails here, before any block, as {@link #readFile(String)} would.
+     * Close the stream, at its end or before; it goes on working after its reader is closed.
+     *
+     * <pre>{@code
+     * try (InputStream file = reader.openFile("docs/report.pdf"); OutputStream out = Files.newOutputStream(path)) {
+     *     file.transferTo(out);
+     * }
+     * }</pre>
+     *
+     * @throws JazminValidationException for a path this key does not see
+     * @throws JazminFileLockedException when the file is behind a lock that is not open
+     */
+    public java.io.InputStream openFile(String path) throws IOException {
+        java.util.Objects.requireNonNull(path, "path");
+        return call((arena, reader, error) -> {
+            MemorySegment out = arena.allocate(ValueLayout.ADDRESS);
+            out.set(ValueLayout.ADDRESS, 0, MemorySegment.NULL);
+            int status = (int) Native.OPEN_FILE.invokeExact(reader, Native.text(arena, path), out, error);
+            Native.check(status, error);
+            return new EmbeddedFileStream(out.get(ValueLayout.ADDRESS, 0));
+        });
+    }
+
+    /**
      * Opens a lock, for as long as the reader is open: with a password, an unlock token ("jzf1-..."), or both, as its
      * kind asks; null for the one not needed. The stored files behind it can then be read, and its masked columns are
      * columns of their tables. Streams that were open keep the columns they started with.

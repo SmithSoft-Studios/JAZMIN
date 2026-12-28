@@ -7,6 +7,17 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Streamed single-file embeds in the C library and the Java binding, the last two surfaces (roadmap Tier-2 item 7).**
+  C adds a file-stream handle beside the query stream: `jazmin_open_file(reader, path, out, error)` opens a stored file
+  (failing up front on a missing path or a locked file, as `jazmin_read_file` does), `jazmin_file_next(stream, out,
+  error)` gives the next block in its own `jazmin_buffer` and an empty buffer at the end (exactly as
+  `jazmin_stream_next` ends), and `jazmin_file_free(stream)` frees it. Java adds `JazminReader.openFile(path)`, which
+  returns a `java.io.InputStream` over that handle (idiomatic Java for a byte stream, mirroring .NET's `OpenFile`),
+  pulling one block at a time and reporting an error from a block — including the end-of-stream SHA-256 mismatch — as an
+  `IOException` from `read(...)`. Peak memory stays at about one block (256 KiB), not the whole file. The blocks join
+  back to exactly what `jazmin_read_file` / `readFile` returns, and the SHA-256 is checked after the last block. The
+  streamed single-file embed is now on every surface. No file-format change (read-only); additive C ABI (a new opaque
+  handle and three functions) and a new Java method.
 - **Streamed single-file embeds in the Rust core and Python (roadmap Tier-2 item 7).** A single embedded (stored) file
   can now be read block by block with memory bounded to about one block, instead of being held whole. The core adds
   `Reader::open_file(path)`, which returns a `FileBlocks` iterator yielding each block's bytes (`Vec<u8>`) in order;

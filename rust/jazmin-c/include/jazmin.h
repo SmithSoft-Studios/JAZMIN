@@ -29,6 +29,11 @@
 typedef struct jazmin_error jazmin_error;
 
 /*
+ A single embedded file streamed block by block (the core's `FileBlocks`): read it with jazmin_file_next.
+ */
+typedef struct jazmin_file_stream jazmin_file_stream;
+
+/*
  An open file.
  */
 typedef struct jazmin_reader jazmin_reader;
@@ -429,6 +434,34 @@ jazmin_status jazmin_read_file(const struct jazmin_reader *reader,
                                uint64_t end,
                                struct jazmin_buffer *out,
                                struct jazmin_error **error);
+
+/*
+ Opens a stored file to stream block by block, holding about one block in memory rather than the whole file (which
+ jazmin_read_file holds). *out is a jazmin_file_stream, read with jazmin_file_next and freed with jazmin_file_free.
+ A path this key does not see (JAZMIN_VALIDATION) or a file behind a lock that is not open (JAZMIN_FILE_LOCKED) is
+ refused here, before any block is read, as jazmin_read_file would be. One file stream is for one thread at a time;
+ it goes on working after its reader is freed.
+ */
+jazmin_status jazmin_open_file(const struct jazmin_reader *reader,
+                               const char *path,
+                               struct jazmin_file_stream **out,
+                               struct jazmin_error **error);
+
+/*
+ The next block of a file stream, in out (its own jazmin_buffer, freed with jazmin_buffer_free): the blocks one
+ after another are the whole stored file, the same bytes jazmin_read_file gives. At the end out is an empty buffer
+ (len 0, data NULL) and the status is JAZMIN_OK, exactly as jazmin_stream_next ends. The file's SHA-256 is checked
+ once the last block has been read: a file that does not match it gives JAZMIN_FORMAT here, on the final step. A
+ stream that gave an error gives only the empty end after it.
+ */
+jazmin_status jazmin_file_next(struct jazmin_file_stream *stream,
+                               struct jazmin_buffer *out,
+                               struct jazmin_error **error);
+
+/*
+ Frees a file stream, at its end or before.
+ */
+void jazmin_file_free(struct jazmin_file_stream *stream);
 
 /*
  Opens a lock, for as long as the reader is open: with a password, an unlock token ("jzf1-..."), or both, as its kind

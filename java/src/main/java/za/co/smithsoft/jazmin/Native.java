@@ -52,6 +52,9 @@ final class Native {
     static final MethodHandle QUERY = status("jazmin_query", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle STREAM_NEXT = status("jazmin_stream_next", ADDRESS, ADDRESS);
     static final MethodHandle STREAM_FREE = function("jazmin_stream_free", FunctionDescriptor.ofVoid(ADDRESS));
+    static final MethodHandle OPEN_FILE = status("jazmin_open_file", ADDRESS, ADDRESS, ADDRESS);
+    static final MethodHandle FILE_NEXT = status("jazmin_file_next", ADDRESS, ADDRESS);
+    static final MethodHandle FILE_FREE = function("jazmin_file_free", FunctionDescriptor.ofVoid(ADDRESS));
     static final MethodHandle COUNT = status("jazmin_count", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle GET_ROW = status("jazmin_get_row", ADDRESS, ADDRESS, JAVA_LONG, ADDRESS);
     static final MethodHandle EXPORT = status("jazmin_export", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
