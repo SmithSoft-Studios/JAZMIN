@@ -173,6 +173,48 @@ fn options(text: Option<&str>, secrets: Secrets) -> Result<(Update, Vec<Sets>), 
     Ok((out, sets))
 }
 
+/// What an update or a compaction did to each table, as jazmin_writer_finish and jazmin_compact give it: one object
+/// per table, in the file's order of tables.
+pub(crate) fn updated_json(done: Vec<(String, jazmin::Updated)>) -> Json {
+    let number = |n: u64| Json::Number(n.to_string());
+    let tables = done.into_iter().map(|(name, table)| {
+        Json::Object(vec![
+            ("table".to_owned(), Json::String(name)),
+            ("rowCount".to_owned(), number(table.row_count)),
+            ("inserted".to_owned(), number(table.inserted)),
+            ("updated".to_owned(), number(table.updated)),
+            ("deleted".to_owned(), number(table.deleted)),
+        ])
+    });
+    Json::Array(tables.collect())
+}
+
+/// The options for jazmin_compact: the file-wide options to write the new version with (a codec, a level, chunk
+/// sizes, and whether to make each index one piece), with the key or password that opens the file. A compaction makes
+/// no row or share changes, so those options (which an update takes) are not accepted here.
+pub(crate) fn compact_options(key: Option<&str>, password: Option<&str>, text: Option<&str>) -> Result<Update, Error> {
+    const KNOWN: [&str; 5] = ["codec", "level", "chunkRows", "chunkBytes", "compactIndexes"];
+    let mut out = Update {
+        key: key.map(str::to_owned),
+        password: password.map(str::to_owned),
+        ..Update::default()
+    };
+    if let Some(text) = text {
+        for (member, value) in object(NAME, json(NAME, text)?, &KNOWN)? {
+            match member.as_str() {
+                "compactIndexes" => out.compact_indexes = Some(flag(NAME, "compactIndexes", &value)?),
+                _ => written(
+                    NAME,
+                    &member,
+                    &value,
+                    (&mut out.codec, &mut out.level, &mut out.chunk_rows, &mut out.chunk_bytes),
+                )?,
+            }
+        }
+    }
+    Ok(out)
+}
+
 impl Updater {
     /// Takes the file's lock and opens it. The options are read first: what is wrong with them is said before the
     /// lock is asked for, but for what only the file's tables can tell.
@@ -320,16 +362,6 @@ impl Updater {
         self.update = Update::default();
         let done = done?;
         self.finished = true;
-        let number = |n: u64| Json::Number(n.to_string());
-        let tables = done.into_iter().map(|(name, table)| {
-            Json::Object(vec![
-                ("table".to_owned(), Json::String(name)),
-                ("rowCount".to_owned(), number(table.row_count)),
-                ("inserted".to_owned(), number(table.inserted)),
-                ("updated".to_owned(), number(table.updated)),
-                ("deleted".to_owned(), number(table.deleted)),
-            ])
-        });
-        Ok(Json::Array(tables.collect()))
+        Ok(updated_json(done))
     }
 }

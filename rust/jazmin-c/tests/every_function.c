@@ -396,6 +396,14 @@ static void writing(void) {
     CHECK(GOOD(jazmin_open_path(out, key, NULL, NULL, NULL, &reader, &error)));
     CHECK(GOOD(jazmin_count(reader, NULL, "{\"score\": 7.5}", &count, &error)) && count == 1);
     jazmin_reader_free(reader);
+
+    /* A compaction: the shared file written again in full with its owner key, with the sizes and what it did. One
+     * holds() frees the buffer, so the several things to find are checked at once, on the live buffer. */
+    CHECK(GOOD(jazmin_compact(out, key, NULL, "{\"compactIndexes\": true}", &buffer, &error)));
+    CHECK(buffer.data != NULL && strstr((const char *)buffer.data, "\"bytesBefore\":") != NULL &&
+          strstr((const char *)buffer.data, "\"bytesAfter\":") != NULL &&
+          strstr((const char *)buffer.data, "\"inserted\":0,\"updated\":0,\"deleted\":0") != NULL);
+    jazmin_buffer_free(&buffer);
     remove(out);
 
     /* A writer that is freed before it is finished leaves nothing. */

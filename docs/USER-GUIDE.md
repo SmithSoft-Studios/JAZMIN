@@ -3086,6 +3086,17 @@ Rules:
 The same rewrite changes an existing file's indexes and sort order; `compact()` takes the same options. Everything
 else is kept: the rows, keys and grants, embedded files, saved shapes, the document and metadata.
 
+In the C library a rewrite that changes nothing is `jazmin_compact`, a single call that needs no writer: it gives the
+size of the file before and after, read while the file's lock is held, with what it did to each table.
+
+```c
+jazmin_buffer out = {0};
+/* path, key, password (both NULL for a file with neither; a shared file takes its owner key as key), options. */
+jazmin_compact("orders.jzm", key, NULL, "{\"compactIndexes\": true}", &out, &error);
+/* out is {"tables": [{"table", "rowCount", ...}], "bytesBefore", "bytesAfter"}. */
+jazmin_buffer_free(&out);
+```
+
 ```js
 update('orders.jzm', { key, indexes: {
   customer: ['sorted', 'trigram'],   // add a text-search index beside the sorted one
