@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
 import java.lang.ref.Cleaner;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -346,9 +347,21 @@ public final class JazminReader implements AutoCloseable {
      * @throws JazminFormatException when any of it was changed or damaged
      */
     public Verification verify() throws IOException {
+        return verify(false);
+    }
+
+    /**
+     * Reads and checks the file, whole or quick.
+     *
+     * @param quick a quick whole-file check: each section's CRC-32, envelope and codec without decompressing it (a plain
+     *              file; an encrypted or signed file is checked the same way either way). The same result as {@link #verify()}.
+     * @throws JazminFormatException when any of it was changed or damaged
+     */
+    public Verification verify(boolean quick) throws IOException {
         return call((arena, reader, error) -> {
             MemorySegment out = Native.bufferPlace(arena);
-            Native.check((int) Native.VERIFY.invokeExact(reader, out, error), error);
+            MethodHandle handle = quick ? Native.VERIFY_QUICK : Native.VERIFY;
+            Native.check((int) handle.invokeExact(reader, out, error), error);
             return Verification.from(Json.parse(Native.takenText(out)));
         });
     }

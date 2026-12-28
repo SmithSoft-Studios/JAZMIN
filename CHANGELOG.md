@@ -17,6 +17,11 @@ numbers: their releases are under "Python package" and "Java library" headings.
   of 256 KiB): `read_file` peaks at 64.0 MiB (the whole file) while `open_file` peaks at about 512 KiB — 0.78% of the
   file size, roughly 128x less — over five runs each. `read_file` and `read_file_range` are unchanged. No file-format
   change (read-only). C and Java follow in a later change.
+- **The quick whole-file check in the C library and the Java binding, the last two surfaces (roadmap Tier-2 item 8).**
+  C adds `jazmin_verify_quick(reader, out, error)` beside `jazmin_verify`, and Java a `verify(boolean quick)` overload
+  beside `verify()` (matching .NET's `Verify(quick: true)`). Both call the core's `Reader::verify_quick` and give the
+  same result in the same shape as the full check. The quick mode is now on every surface. No file-format change
+  (read-only diagnostic).
 - **A quick whole-file check in the Rust core and Python (roadmap Tier-2 item 8).** The core adds `Reader::verify_quick`
   and Python a `quick` option on `reader.verify` (`verify(quick=True)`), matching JavaScript's `verify({ quick })` and
   .NET's `Verify(quick: true)`. On a plain file it checks each section's CRC-32 and envelope without decompressing it,

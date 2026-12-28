@@ -64,6 +64,8 @@ public final class Quickstart {
             }
             System.out.println("5. 100 rows of two columns are an Arrow stream of " + bytes + " bytes");
             System.out.println("6. The whole file checks out: " + reader.verify().checkedBy());
+            // A quick check of a plain file: each section's checksum and envelope, without decompressing it.
+            System.out.println("   quick check agrees: " + reader.verify(true).equals(reader.verify()));
         }
 
         // An encrypted file needs its key. The test keys of the repository are made up and published on purpose.

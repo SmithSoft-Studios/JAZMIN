@@ -93,6 +93,20 @@ class ReaderTest {
     }
 
     @Test
+    void aQuickVerifyAgreesWithTheFullCheck() throws IOException {
+        // A quick whole-file check reads each section's CRC-32, envelope and codec without decompressing it. On a
+        // clean file it gives the very same result as the full verify (#626, roadmap item 8), for a plain file and
+        // for a compressed one.
+        for (String file : List.of("js-plain.jzm", "js-brotli.jzm")) {
+            try (JazminReader reader = Jazmin.open(FIXTURES.resolve(file))) {
+                Verification full = reader.verify();
+                Verification quick = reader.verify(true);
+                assertEquals(full, quick, file);
+            }
+        }
+    }
+
+    @Test
     void aSecondTableLinksAndSavedShapes() throws IOException {
         try (JazminReader reader = Jazmin.open(FIXTURES.resolve("js-shapes-key.jzm"), with("key"))) {
             FileDescription file = reader.describe();
