@@ -114,6 +114,12 @@ static void rows(void) {
           holds(&buffer, "</people>"));
     CHECK(GOOD(jazmin_verify(reader, &buffer, &error)) && holds(&buffer, "\"checkedBy\":\"checksum\""));
 
+    /* The file has not changed since it was opened, so refresh() gives no new reader. */
+    uint8_t changed_flag = 1;
+    jazmin_reader *fresh = NULL;
+    CHECK(GOOD(jazmin_reader_changed(reader, &changed_flag, &error)) && changed_flag == 0);
+    CHECK(GOOD(jazmin_reader_refresh(reader, &fresh, &error)) && fresh == NULL);
+
     /* A stream works on after its reader is freed, and may be freed before its end. */
     if (GOOD(jazmin_query(reader, NULL, NULL, &stream, &error))) {
         jazmin_stream *left = NULL;
@@ -140,6 +146,20 @@ static void memory(void) {
     free(bytes); /* the reader has a copy */
     CHECK(GOOD(jazmin_count(reader, NULL, NULL, &count, &error)) && count > 0);
     jazmin_reader_free(reader);
+}
+
+static void cache(void) {
+    jazmin_reader_cache *readers = NULL;
+    jazmin_reader_lease *lease = NULL;
+    jazmin_error *error = NULL;
+    uint64_t count = 0;
+    CHECK(GOOD(jazmin_reader_cache_new(16, &readers, &error)));
+    CHECK(GOOD(jazmin_reader_cache_open(readers, fixture("js-plain.jzm"), NULL, NULL, NULL, "{\"accessState\": false}", &lease, &error)));
+    const jazmin_reader *reader = jazmin_reader_cache_lease_reader(lease);
+    CHECK(reader != NULL && GOOD(jazmin_count(reader, NULL, NULL, &count, &error)) && count == 500);
+    jazmin_reader_cache_lease_free(lease); /* the reader goes back to the cache */
+    jazmin_reader_cache_clear(readers);
+    jazmin_reader_cache_free(readers);
 }
 
 static void stored_files_and_locks(void) {
@@ -601,6 +621,7 @@ int main(int count, char **arguments) {
     CHECK(strlen(jazmin_version()) >= 5);
     rows();
     memory();
+    cache();
     stored_files_and_locks();
     links_and_publisher();
     writing();

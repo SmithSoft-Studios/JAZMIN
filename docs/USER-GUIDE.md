@@ -4800,6 +4800,47 @@ if (latest != board)
 }
 ```
 
+```rust
+let mut board = Reader::open_path_with("sales.jzm", &OpenOptions::key(key))?;
+// ... later, before serving a page:
+board = board.refresh()?;                // the new version, or the same reader when nothing changed
+board.changed()?;                        // false: the cheap check on its own
+```
+
+```python
+board = jazmin.open("sales.jzm", key=key)
+# ... later, before serving a page:
+latest = board.refresh()                 # board itself when nothing changed
+if latest is not board:
+    board.close()                        # the old reader read its version until now
+    board = latest
+board.changed()                          # False: the cheap check on its own
+```
+
+```c
+/* C: changed() sets a flag; refresh() gives a new reader, or NULL when nothing changed. */
+uint8_t changed = 0;
+jazmin_reader_changed(board, &changed, &error);   /* the cheap check on its own */
+
+jazmin_reader *latest = NULL;
+jazmin_reader_refresh(board, &latest, &error);
+if (latest != NULL) {                              /* NULL: the file had not changed */
+    jazmin_reader_free(board);                     /* the old reader read its version until now */
+    board = latest;
+}
+```
+
+```java
+JazminReader board = Jazmin.open(Path.of("sales.jzm"), OpenOptions.key(key));
+// ... later, before serving a page:
+JazminReader latest = board.refresh();   // board itself when nothing changed
+if (latest != board) {
+    board.close();                       // the old reader read its version until now
+    board = latest;
+}
+board.changed();                         // false: the cheap check on its own
+```
+
 - **What counts as a change:** an append (a new version at the end of the
   same file), or a file that `update()`, `compact()`, `rotateKey()` or
   `rotateOwnerKey()` replaced (a new file id), or a file that is gone. So is
@@ -4823,13 +4864,15 @@ if (latest != board)
   close it. If the new version can't be opened (the key was revoked or has
   expired, the file is damaged), `refresh()` throws what `open()` would and
   the old reader is untouched. A password file that was appended to keeps
-  its salt, so the key already derived from the password is reused rather
-  than derived again.
+  its salt, so JavaScript and .NET reuse the key already derived from the
+  password rather than derive it again; the Rust core derives it again for
+  now.
 - A reader opened from a path keeps the key or password it was given until
-  you close it, to open the next version. A reader opened from bytes or a
-  stream has no path: `changed()` and `refresh()` throw
-  `JazminValidationError` (.NET `JazminValidationException`). `openAsync`
-  readers have their path.
+  it is closed or dropped, to open the next version. A reader opened from
+  bytes or a stream has no path: `changed()` and `refresh()` throw
+  `JazminValidationError` (.NET and Java `JazminValidationException`, Rust
+  `Error::Validation`, C `JAZMIN_VALIDATION`). `openAsync` readers have their
+  path.
 
 **One file per tenant: `JazminReaderCache`.** A server that keeps each
 customer's data in a file of its own, with a key of its own, would otherwise
@@ -4859,6 +4902,47 @@ List<JazminRow> Invoices(Tenant tenant, string customer)
     return lease.Reader.Find(JazminFilter.Eq("customer", customer)).ToList();
 }   // the lease is released (lease.Release() does the same); the reader stays open
 // on shutdown: readers.Dispose();
+```
+
+```rust
+let readers = JazminReaderCache::new(500)?;   // one per process; several threads may share it
+// per request:
+let lease = readers.open(&tenant_file, &OpenOptions::key(&tenant_key))?;
+let rows = lease.reader().table(None)?.rows(&Query::default())?;   // read through lease.reader()
+// the lease is dropped at the end of the request (lease.release() does the same); the reader stays open
+// on shutdown: readers.close();
+```
+
+```c
+/* C: a cache, a lease per request, and the lease's reader for the read functions. */
+jazmin_reader_cache *readers = NULL;
+jazmin_reader_cache_new(100, &readers, &error);   /* one per process */
+/* per request: */
+jazmin_reader_lease *lease = NULL;
+jazmin_reader_cache_open(readers, path, key, NULL, NULL, NULL, &lease, &error);
+const jazmin_reader *reader = jazmin_reader_cache_lease_reader(lease);
+/* ... use reader with jazmin_count, jazmin_query, ... ; do not free it ... */
+jazmin_reader_cache_lease_free(lease);            /* the reader stays open for the next request */
+/* on shutdown: jazmin_reader_cache_free(readers); */
+```
+
+```python
+# Python: a cache, and a lease per request used as a context manager.
+cache = jazmin.ReaderCache(100)                    # one per process
+# per request:
+with cache.open(path, key=key) as reader:          # the lease is released at the end of the block
+    rows = list(reader)                             # read through the leased reader
+# the reader stays open for the next request; cache.close() on shutdown
+```
+
+```java
+// Java: a cache, and a lease per request with try-with-resources.
+JazminReaderCache cache = new JazminReaderCache(100);   // one per process
+// per request:
+try (JazminReaderLease lease = cache.open(path, OpenOptions.key(key))) {
+    long rows = lease.reader().count();                 // read through the leased reader
+}   // the lease is released at the end of the block; the reader stays open for the next request
+// on shutdown: cache.close();
 ```
 
 - **Never a stale version:** each `open()` checks an idle cached reader with

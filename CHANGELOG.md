@@ -7,6 +7,28 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **A reader can follow a file to its new versions, in the Rust core, Python, C and Java (J-11 parity).** `changed()` tells a
+  reader opened from a path whether its file is no longer the version it opened — an append added a version, or an
+  update, compaction or key rotation replaced it — and `refresh()` returns a reader of the new version, or the same
+  reader when nothing changed, leaving the old reader reading its own version until it is dropped. The check is cheap
+  (the file's id, size, last 44 bytes and header envelope) and does not count an unfinished append as a change; a reader
+  opened from bytes has no path and refuses both. JavaScript and .NET already had this; the Rust core
+  (`Reader::changed`, `Reader::refresh`), the Python reader (`reader.changed()`, `reader.refresh()`), the C library
+  (`jazmin_reader_changed`, `jazmin_reader_refresh`) and the Java reader (`JazminReader.changed()`,
+  `JazminReader.refresh()`) now follow; a reader cache follows in a later change. No file-format change.
+- **A reader cache across all six surfaces (`JazminReaderCache`, J-11 parity).** A server that keeps one file per
+  tenant can keep readers open across requests instead of opening a file each time: `JazminReaderCache::new(max)` and
+  `.open(path, &options)` lease a reader, following each file to its new versions with `changed()`/`refresh()` and
+  keeping at most `max` open (the least recently used dropped first). It mirrors the JavaScript and .NET caches —
+  entries keyed by the path and an HMAC-SHA256 of the opening key, password and unlock token under a per-cache secret
+  (no key is a map key); an expired or revoked key refused exactly as `open()` refuses it, never served; a reader whose
+  lease opened a lock not shared with the next request. The C library adds `jazmin_reader_cache_new`,
+  `jazmin_reader_cache_open` (a lease), `jazmin_reader_cache_lease_reader`, `jazmin_reader_cache_lease_free`,
+  `jazmin_reader_cache_clear` and `jazmin_reader_cache_free`. Python adds `jazmin.ReaderCache(max=100)` whose `open`
+  returns a lease used as a context manager (`with cache.open(path, key=...) as reader:`), plus `clear()`, `close()`,
+  `max` and `len()`. Java adds `JazminReaderCache` (`AutoCloseable`) whose `open` returns a `JazminReaderLease`
+  (`AutoCloseable`, `reader()`/`release()`), plus `clear()`. The Rust core, JavaScript and .NET already had it; now all
+  six agree. No file-format change and no new cryptographic dependency (the core's existing HMAC-SHA256 is reused).
 - **A reader reports a password file's KDF count (issue #574, decision 3a).** `describe` now carries `kdfIterations`
   for a file encrypted with a password (spec 7.2) — the PBKDF2 rounds it was written with — and leaves it out for any
   other file. JavaScript (`reader.kdfIterations`), .NET (`JazminReader.KdfIterations`) and the Rust core already
