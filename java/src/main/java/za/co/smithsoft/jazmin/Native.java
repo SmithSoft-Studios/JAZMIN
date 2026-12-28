@@ -60,6 +60,7 @@ final class Native {
     static final MethodHandle READ_FILE = status("jazmin_read_file", ADDRESS, ADDRESS, JAVA_LONG, JAVA_LONG, ADDRESS);
     static final MethodHandle UNLOCK = status("jazmin_unlock", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle VERIFY = status("jazmin_verify", ADDRESS, ADDRESS);
+    static final MethodHandle VERIFY_QUICK = status("jazmin_verify_quick", ADDRESS, ADDRESS);
     static final MethodHandle CHECK_LINKS = status("jazmin_check_links", ADDRESS, JAVA_LONG, ADDRESS);
     static final MethodHandle VERIFY_PUBLISHER = status("jazmin_verify_publisher", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle GENERATE = status("jazmin_generate", ADDRESS, ADDRESS, ADDRESS);

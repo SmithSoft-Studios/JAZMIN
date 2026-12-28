@@ -3581,7 +3581,8 @@ How each kind of file is checked:
 - **An append that didn't finish** (or a changed end of file) makes a reader
   open the version before it. `verify()` fails then.
 - **A quick check of a plain file:** `verify({ quick: true })` (.NET
-  `Verify(quick: true)`, Python `reader.verify(quick=True)`, `jazmin check --quick`) checks each section's
+  `Verify(quick: true)`, Python `reader.verify(quick=True)`, C `jazmin_verify_quick`, Java `reader.verify(true)`,
+  `jazmin check --quick`) checks each section's
   checksum and envelope without decompressing it: about 7 times faster in
   Node and 5 times in .NET (a plain 2.3 MB file of 200,000 rows: 27 → 3.6 ms
   and 22 → 4.5 ms, median of 5 runs). What it leaves out: the decompressed
@@ -7632,7 +7633,8 @@ access keys, with masked columns, stored files, locks, document settings and sav
 updates them; and it makes and applies change files (its README shows how). `jazmin_describe(reader, "access", ...)`
 says how a shared file is shared: for the owner the list of grants, by key id. `jazmin_shape_schema(reader,
 shape_json, ...)` and `jazmin_saved_shape_schema(reader, name, ...)` describe a shape's JSON output as a JSON Schema
-without reading a row (section 21.4). It reads and writes CSV text, a piece at a time (below), and gives a file new
+without reading a row (section 21.4). `jazmin_verify(reader, ...)` checks the whole file and `jazmin_verify_quick(reader,
+...)` checks a plain file's sections without decompressing them (section 17.6). It reads and writes CSV text, a piece at a time (below), and gives a file new
 keys (below). It is not published yet: you build the library from the
 repository, as its README says.
 
@@ -7768,6 +7770,8 @@ try (JazminReader reader = Jazmin.open(Path.of("people.jzm"), OpenOptions.key("j
   to fit in memory. For rows without an Arrow library, `export` gives them as JSON or XML text in the shape you ask
   for (section 21), and `shapeSchema(shape)` / `savedShapeSchema(name)` describe that output as a JSON Schema without
   reading a row (section 21.4).
+- `verify()` checks the whole file; `verify(true)` is the quick check of a plain file, its sections by their checksum
+  and envelope without decompressing them, with the same result on a good file (section 17.6).
 - Filters and shapes are JSON text, the filters of section 8. Text that is not JSON is refused with
   `JazminValidationException`.
 - A key, a password or an unlock token goes in `OpenOptions` (or in `unlock`), never in JSON. No message repeats
