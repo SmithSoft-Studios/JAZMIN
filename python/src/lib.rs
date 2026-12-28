@@ -4546,6 +4546,10 @@ fn file_settings(
         },
         actions: listed,
         pdf,
+        // Per-group actions and a page (spec 6.8) are not yet wired through the Python binding (a follow-up); the
+        // core defaults keep behaviour unchanged.
+        group_actions: Vec::new(),
+        page: None,
         lock,
     })
 }
