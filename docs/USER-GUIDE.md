@@ -7699,6 +7699,22 @@ jazmin_file_free(file);   /* at its end or before */
   behind a lock that is not open, fails at `jazmin_open_file`, before any block. One file stream is for one thread at
   a time, and goes on working after its reader is freed.
 
+**Per-group actions and a page** (1.7, section 19.3), on a shared (access-controlled) file. `jazmin_writer_file`'s
+`file_json` takes two more keys beside `path`, `type`, `groups`, `actions`, `pdf` and `lock`: `groupActions`, each
+file group's actions by name in place of the file's `actions` for that group (the same shape as `actions`, with `pdf`
+a flag or page settings), and `page`, that the file is a page of the document (`{title, online, table, pdf, actions,
+order}`). Both are refused with `JAZMIN_VALIDATION` on a file that is not shared.
+
+```c
+jazmin_writer_file(writer, "{\"path\": \"payslips.pdf\", \"groups\": [\"hr\", \"staff\"],"
+    " \"groupActions\": {\"hr\": {\"save\": true}, \"staff\": {\"save\": false}},"
+    " \"page\": {\"title\": \"Payslips\", \"order\": 1}}", bytes, len, NULL, &error);
+```
+
+`jazmin_describe(reader, "files", ...)` then gives each file, beside `path`/`type`/`size`/`sha256`/`lock`/`actions`,
+its `groups` (the owner and single-key files), `groupActions` (the owner's per-group actions, when they differ) and
+`page`, each left out when the reader has none, like `lock`.
+
 **CSV**, for a program with no Arrow library, and for CSV files of any size (the rules are those of section 11):
 
 ```c

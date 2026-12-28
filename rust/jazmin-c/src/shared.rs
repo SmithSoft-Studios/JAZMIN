@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use jazmin::{
-    Access, ColumnGroup, EditLimit, EditSettings, Error, FileLock, Grant, Granted, Json, Mask, MaskSettings, MaskShow, Online, Package, Page, PdfMargin,
-    PdfSettings, Reveal, SaveShape, StoreFile,
+    Access, ColumnGroup, EditLimit, EditSettings, Error, FileLock, Grant, Granted, GroupFileActions, GroupPage, Json, Mask, MaskSettings, MaskShow, Online,
+    Package, Page, PdfMargin, PdfSettings, Reveal, SaveShape, StoreFile,
 };
 
 use crate::invalid;
@@ -436,13 +436,60 @@ pub fn shapes(option: &str, value: Json) -> Result<Vec<SaveShape>, Error> {
     Ok(shapes)
 }
 
+/// A file group's actions for a stored file (spec 6.8): the same shape as a file's `actions`, where `pdf` may be its
+/// page settings (then an allowed `pdf` action) in place of a flag. These go in place of the file's actions for the
+/// group's directory.
+fn group_file_actions(place: &str, value: Json) -> Result<GroupFileActions, Error> {
+    let mut group = GroupFileActions::default();
+    for (action, value) in named(place, value, "actions, each true or false")? {
+        if action == "pdf" && matches!(value, Json::Object(_)) {
+            group.pdf = Some(pdf(&format!("{place}.pdf"), value)?);
+        } else {
+            group.actions.push((action.clone(), flag(place, &action, &value)?));
+        }
+    }
+    Ok(group)
+}
+
+/// Per-group actions (spec 6.8), for a shared file: each file group's actions by its name. A group named here must be
+/// one of the file's groups (the core checks it); its actions are read back by the owner when the groups differ.
+fn group_actions(place: &str, value: Json) -> Result<Vec<(String, GroupFileActions)>, Error> {
+    let mut all = Vec::new();
+    for (name, value) in named(place, value, "each file group's actions by its name")? {
+        let group = group_file_actions(&format!("{place}['{name}']"), value)?;
+        all.push((name, group));
+    }
+    Ok(all)
+}
+
+/// A page of the document in a file group's directory (spec 6.8), for a shared file: `{title, online, table, pdf,
+/// actions, order}`, the same shape as a package page but with `order` in place of `path` (the page is the file
+/// itself).
+fn group_page(value: Json) -> Result<GroupPage, Error> {
+    const PLACE: &str = "file_json.page";
+    let mut page = GroupPage::default();
+    for (member, value) in object(PLACE, value, &["title", "online", "table", "pdf", "actions", "order"])? {
+        match member.as_str() {
+            "title" => page.title = string(PLACE, "title", value)?,
+            "online" => page.online = Some(online(PLACE, value)?),
+            "table" => page.table = Some(string(PLACE, "table", value)?),
+            "pdf" => page.pdf = Some(pdf("file_json.page.pdf", value)?),
+            "actions" => page.actions = actions("file_json.page.actions", value)?,
+            // What does not fit a u32 is given as one the core refuses as out of range.
+            _ => page.order = Some(u32::try_from(whole(PLACE, "order", &value)?).unwrap_or(u32::MAX)),
+        }
+    }
+    Ok(page)
+}
+
 /// A file to store (spec 6.8), as `jazmin_writer_file` is told of it: its `path`, and when wanted `type`, `groups`,
-/// `actions`, `pdf` and `lock`.
+/// `actions`, `pdf`, `lock`, and for a shared file `groupActions` and `page`.
 pub fn store_file(text: &str) -> Result<StoreFile, Error> {
     const PLACE: &str = "file_json";
     let mut file = StoreFile::default();
     let mut has_path = false;
-    for (member, value) in object(PLACE, json(PLACE, text)?, &["path", "type", "groups", "actions", "pdf", "lock"])? {
+    let known = &["path", "type", "groups", "actions", "pdf", "lock", "groupActions", "page"];
+    for (member, value) in object(PLACE, json(PLACE, text)?, known)? {
         match member.as_str() {
             "path" => {
                 file.path = string(PLACE, "path", value)?;
@@ -452,7 +499,9 @@ pub fn store_file(text: &str) -> Result<StoreFile, Error> {
             "groups" => file.groups = groups(PLACE, value)?,
             "actions" => file.actions = actions("file_json.actions", value)?,
             "pdf" => file.pdf = Some(pdf("file_json.pdf", value)?),
-            _ => file.lock = Some(string(PLACE, "lock", value)?),
+            "lock" => file.lock = Some(string(PLACE, "lock", value)?),
+            "groupActions" => file.group_actions = group_actions("file_json.groupActions", value)?,
+            _ => file.page = Some(group_page(value)?),
         }
     }
     if !has_path {
