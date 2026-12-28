@@ -478,6 +478,26 @@ impl Rows {
     }
 }
 
+/// A single embedded file streamed block by block, as `Reader.open_file` gives it: an iterator whose items are
+/// the file's blocks as `bytes`, in order. Only about one block is held in memory at a time. The file's SHA-256 is
+/// checked after the last block, so a damaged file raises `JazminFormatError` at the end of the stream.
+#[pyclass(module = "jazmin")]
+struct FileBlocks(Mutex<core::FileBlocks>);
+
+#[pymethods]
+impl FileBlocks {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        let next = py
+            .detach(|| self.0.lock().unwrap_or_else(PoisonError::into_inner).next().transpose())
+            .map_err(raise)?;
+        Ok(next.map(|bytes| PyBytes::new(py, &bytes)))
+    }
+}
+
 /// A lock as `Reader.locks` gives it.
 fn lock_dict<'py>(py: Python<'py>, lock: &core::LockInfo) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
@@ -1160,6 +1180,17 @@ impl Reader {
         let file = self.shared.file()?;
         let bytes = py.detach(|| file.reader.read_file_range(path, start, end)).map_err(raise)?;
         Ok(PyBytes::new(py, &bytes))
+    }
+
+    /// Streams a single embedded file block by block, holding only about one block in memory at a time rather than
+    /// the whole file (which `read_file` does). Returns an iterator of `bytes`: iterating it yields each block in
+    /// order, and the blocks join back to `read_file(path)`. The file's SHA-256 is checked once the last block has
+    /// been read, so a file that does not match it raises `JazminFormatError` at the end of the stream. A path this
+    /// key does not see, or a file behind a lock that is not open, raises here, before the first block.
+    fn open_file(&self, py: Python<'_>, path: &str) -> PyResult<FileBlocks> {
+        let file = self.shared.file()?;
+        let blocks = py.detach(|| file.reader.open_file(path)).map_err(raise)?;
+        Ok(FileBlocks(Mutex::new(blocks)))
     }
 
     /// Reads and checks every part of the file. Raises `JazminFormatError` if any of it was changed or damaged.
@@ -5307,6 +5338,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ReaderCache>()?;
     m.add_class::<ReaderLease>()?;
     m.add_class::<Rows>()?;
+    m.add_class::<FileBlocks>()?;
     m.add_class::<Writer>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;

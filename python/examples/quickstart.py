@@ -92,6 +92,11 @@ with jazmin.open(FIXTURES / "js-files-key.jzm", key=SECRETS["key"]) as reader:
         print(f"   {f['path']}: {f['type']}, {f['size']} bytes")
     print("   index.html:", reader.read_file("index.html").decode("utf-8"))
     print("   bytes 262140 to 262150 of docs/za.bin:", reader.read_file_range("docs/za.bin", 262_140, 262_150).hex())
+    # Stream a whole file block by block (about one block in memory at a time) instead of reading it whole; the
+    # blocks join back to read_file(path), and the SHA-256 is checked once the last block has been read.
+    blocks = list(reader.open_file("docs/za.bin"))
+    print(f"   docs/za.bin streamed: {len(blocks)} blocks, {sum(len(b) for b in blocks)} bytes, joins back to read_file:",
+          b"".join(blocks) == reader.read_file("docs/za.bin"))
 
 print("12. An export shape: rows as nested JSON, with groups and totals; and a shape saved in the file, by name")
 with jazmin.open(FIXTURES / "js-shapes-key.jzm", key=SECRETS["key"]) as reader:

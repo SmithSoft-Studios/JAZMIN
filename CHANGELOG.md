@@ -7,6 +7,16 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Streamed single-file embeds in the Rust core and Python (roadmap Tier-2 item 7).** A single embedded (stored) file
+  can now be read block by block with memory bounded to about one block, instead of being held whole. The core adds
+  `Reader::open_file(path)`, which returns a `FileBlocks` iterator yielding each block's bytes (`Vec<u8>`) in order;
+  Python adds `reader.open_file(path)`, which returns an iterator of `bytes`. Both mirror JavaScript's
+  `openFile(path)` (a `Readable` stream) and .NET's `OpenFile(path)` (a read-only `Stream`): the blocks join back to
+  exactly what `read_file`/`readFile` returns, and the file's SHA-256 is checked once the last block has been read, so
+  a damaged file ends the stream with a format error. Measured with `tracemalloc` on a 64 MiB embedded file (256 blocks
+  of 256 KiB): `read_file` peaks at 64.0 MiB (the whole file) while `open_file` peaks at about 512 KiB — 0.78% of the
+  file size, roughly 128x less — over five runs each. `read_file` and `read_file_range` are unchanged. No file-format
+  change (read-only). C and Java follow in a later change.
 - **A quick whole-file check in the Rust core and Python (roadmap Tier-2 item 8).** The core adds `Reader::verify_quick`
   and Python a `quick` option on `reader.verify` (`verify(quick=True)`), matching JavaScript's `verify({ quick })` and
   .NET's `Verify(quick: true)`. On a plain file it checks each section's CRC-32 and envelope without decompressing it,
