@@ -7,6 +7,22 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Rust core: transactions and a batched-append engine (several calls as one append).** The core gains
+  `jazmin::begin_append(path, options) -> Transaction` (`insert`/`upsert`/`delete`/`commit`/`rollback`), which
+  collects calls in memory and writes them as one append on `commit` — all of them or none, one pair of flushes to
+  disk — taking no lock until then; a committed, failed, rolled-back or dropped transaction refuses further calls.
+  Under it, `Appending::apply_calls(&options, &[AppendCall], ClashMode)` writes the calls in call order, each call's
+  delete and upsert seeing the file as the earlier calls leave it, and detects clashes (a delete matching a row an
+  earlier call adds, an upsert whose key an earlier call added, rows sorting before added rows in a sorted file, and
+  — in a table with masked columns — any delete after a call that adds rows): `ClashMode::Throw` aborts the whole
+  batch and writes nothing; `ClashMode::Split` stops before the clashing call and returns how many calls were
+  `taken` (the foundation a future concurrent group writer binds). A plain `append` now goes through this engine as
+  a one-call batch. `Append` also gains a `now: Option<i64>` option (the version's `modified` time and the moment
+  grants are measured for expiry), matching the JavaScript and .NET `now` option, so two appends of the same rows at
+  the same `now` write the same bytes. This is parity, not a format change: a committed batch is **byte-for-byte**
+  the file one `append` with the merged rows writes (held against a byte-equality test), so every reader of appended
+  files reads it; no new format member, no spec text, and `docs/design/transactions.md` records "No change to the
+  file format." The Python, C and Java bindings and the concurrent group writer follow (docs/TASKS.md).
 - **Python package: a stored file's per-group actions and page in the public API (spec 6.8).** The Python binding
   now carries the format-1.7 per-file enrichment the JavaScript and .NET libraries already write and the Rust core
   round-trips. `jazmin.write(..., files=[...])`, `Writer.add_file` and `append(..., add_files=[...])` accept a file's

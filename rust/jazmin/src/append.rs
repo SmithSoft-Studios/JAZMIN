@@ -3,6 +3,7 @@
 //! but the preamble's flags. A reader that opened the file earlier keeps reading the version it opened. The rows are
 //! chosen as the JavaScript and .NET libraries choose them, so the three leave the same rows.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Seek, SeekFrom, Write};
@@ -58,11 +59,43 @@ pub struct Append {
     /// The file's key, or its password: the new sections are encrypted with the file's keys.
     pub key: Option<String>,
     pub password: Option<String>,
+    /// When the append happened, in milliseconds since 1970-01-01T00:00Z, used for the version's `modified` time and
+    /// as the moment grants are measured against for expiry (spec 7.9.1). `None`: now. Set it to write a reproducible
+    /// file (two appends of the same rows at the same `now` write the same bytes), as the JavaScript and .NET
+    /// libraries' `now` option does.
+    pub now: Option<i64>,
     /// How the new chunks are compressed and cut: as for a new file when not given.
     pub codec: Option<Codec>,
     pub level: Option<u8>,
     pub chunk_rows: Option<usize>,
     pub chunk_bytes: Option<usize>,
+}
+
+/// One call in a batch written as a single append ([`Appending::apply_calls`]): the rows it inserts, the rows it
+/// upserts (by the batch's [`Append::key_columns`]), and the filter it deletes by. A plain [`append`] is one call.
+/// The options that apply to the whole append — the key, key columns, metadata, grants, codec, files and the rest —
+/// stay in the [`Append`] passed alongside the calls; `AppendCall` carries only what differs call to call.
+#[derive(Debug, Clone, Default)]
+pub struct AppendCall {
+    /// Rows added after the table's rows, in the order of its columns.
+    pub insert: Vec<Vec<Value>>,
+    /// Rows that replace the rows with the same [`Append::key_columns`], or are added when there are none. Of several
+    /// with one key in one call, the last is kept.
+    pub upsert: Vec<Vec<Value>>,
+    /// The rows to delete: a filter (spec 9).
+    pub delete: Option<Json>,
+}
+
+/// What [`Appending::apply_calls`] does when a call in a batch would see a row an earlier call adds (a clash: a
+/// delete matching an added row, an upsert whose key an earlier call added, rows sorting before added rows, or —
+/// in a table with masked columns — any delete after a call that adds rows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClashMode {
+    /// A clash aborts the whole batch and writes nothing (for transactions).
+    Throw,
+    /// A clash stops the batch before the clashing call: the calls before it are written, and the returned `taken`
+    /// count says how many (for a group writer, which writes the rest as a new append).
+    Split,
 }
 
 /// A file to store, and where its bytes are.
@@ -203,9 +236,31 @@ impl Appending {
         self
     }
 
-    /// Appends (the key and password of `append` are not used: the file is open), and gives the lock back.
+    /// Appends (the key and password of `append` are not used: the file is open), and gives the lock back. The
+    /// append's `insert`, `upsert` and `delete` are written as one call, so a plain append is the one-call batch
+    /// [`Appending::apply_calls`] writes: its bytes are unchanged by the batch engine.
     pub fn apply(self, append: &Append) -> Result<Appended> {
-        appended(&self.path, &self.reader, self.master.as_ref(), append, self.on_progress)
+        let call = AppendCall {
+            insert: append.insert.clone(),
+            upsert: append.upsert.clone(),
+            delete: append.delete.clone(),
+        };
+        let (done, _) = self.apply_calls(append, std::slice::from_ref(&call), ClashMode::Throw)?;
+        Ok(done)
+    }
+
+    /// Writes several calls as one append (one pair of flushes to disk): their rows go in call order, and each call's
+    /// delete and upsert see the file as the earlier calls leave it, so the file ends as running the calls one at a
+    /// time — each its own [`append`] — would. A committed batch is byte-for-byte the file one `append` with the
+    /// merged rows writes (no new kind of file: transactions and group commit are a runtime layer, spec unchanged).
+    ///
+    /// A call that would need to see a row an earlier call adds is a clash: with [`ClashMode::Throw`] the whole batch
+    /// is refused and nothing is written (for a transaction); with [`ClashMode::Split`] the calls before the clash
+    /// are written and the returned count says how many were `taken` (for a group writer). The `insert`, `upsert`
+    /// and `delete` of `append` are ignored — the rows come from `calls` — while its other members (key columns,
+    /// metadata, grants, codec, files, …) apply to the whole append.
+    pub fn apply_calls(self, append: &Append, calls: &[AppendCall], mode: ClashMode) -> Result<(Appended, usize)> {
+        appended(&self.path, &self.reader, self.master.as_ref(), append, calls, mode, self.on_progress)
     }
 }
 
@@ -234,13 +289,21 @@ fn opened(path: &Path, key: Option<&str>, password: Option<&str>) -> Result<Read
     Ok(reader)
 }
 
-fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>, append: &Append, on_progress: Option<OnProgress>) -> Result<Appended> {
+fn appended(
+    path: &Path,
+    reader: &Reader,
+    master: Option<&crate::crypto::Secret>,
+    append: &Append,
+    calls: &[AppendCall],
+    mode: ClashMode,
+    on_progress: Option<OnProgress>,
+) -> Result<(Appended, usize)> {
     let table = reader.table(append.table.as_deref())?;
     let columns = grown_columns(table.columns(), &append.columns).map_err(|error| match error {
         Error::Validation(message) => Error::Validation(format!("{}: {message}", place(&table))),
         other => other,
     })?;
-    let plan = Plan::new(&table, &columns, append)?;
+    let plan = Plan::new(&table, &columns, append, calls)?;
     let metadata = match &append.metadata {
         Some(_) => Some(merged_metadata(reader.metadata(), append.metadata.as_ref())?.map_or_else(|| "{}".to_owned(), |json| json.to_string())),
         None => None,
@@ -248,32 +311,69 @@ fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>
 
     check_files(reader, append)?;
 
-    // Which rows go: those the delete filter matches, and those an upserted row replaces.
+    // The calls' rows in call order (each call's rows put in the table's order); how many calls a clash lets through.
+    let (incoming, taken) = plan.ordered_rows(&columns, mode)?;
+    let calls = &plan.calls[..taken];
+
+    // Which rows go: the deletes' matches — each to the first call that deletes it — and those an upsert replaces.
     let mut removed: HashSet<u64> = HashSet::new();
-    if let Some(filter) = &append.delete {
+    let mut deleted_at: HashMap<u64, usize> = HashMap::new();
+    let deletes: Vec<(usize, &Json)> = calls.iter().enumerate().filter_map(|(i, c)| c.delete.as_ref().map(|f| (i, f))).collect();
+    if deletes.len() == 1 {
+        let (at, filter) = deletes[0];
         let query = Query {
             filter: Some(filter.clone()),
-            select: Some(vec![table.columns()[0].name.clone()]),
+            select: Some(vec![columns[0].name.clone()]),
             ..Query::default()
         };
         table.for_each_row_with_id(&query, |id, _| {
-            removed.insert(id);
+            deleted_at.insert(id, at);
+        })?;
+    } else if deletes.len() > 1 {
+        // One scan for all the deletes; each row it finds goes to the first call whose filter matches it.
+        let compiled: Vec<(usize, crate::filter::Filter)> = deletes
+            .iter()
+            .map(|(at, filter)| Ok((*at, crate::filter::Filter::compile(filter, &columns)?)))
+            .collect::<Result<_>>()?;
+        let any = Json::Object(vec![("or".to_owned(), Json::Array(deletes.iter().map(|(_, f)| (*f).clone()).collect()))]);
+        let query = Query {
+            filter: Some(any),
+            ..Query::default()
+        };
+        table.for_each_row_with_id(&query, |id, row| {
+            if let Some((at, _)) = compiled.iter().find(|(_, filter)| filter.matches(|c| &row[c])) {
+                deleted_at.insert(id, *at);
+            }
         })?;
     }
+    removed.extend(deleted_at.keys().copied());
+
     let mut updated = 0;
-    if !plan.upsert_keys.is_empty() {
+    let upsert_calls: Vec<(usize, &CallPlan)> = calls.iter().enumerate().filter(|(_, c)| !c.upsert.is_empty()).collect();
+    if !upsert_calls.is_empty() {
+        // Each key goes to the first call that upserts it (a later call with the same key would have been a clash).
+        let mut pending: HashMap<&Vec<KeyPart>, usize> = HashMap::new();
+        for (at, call) in &upsert_calls {
+            for key in &call.upsert_keys {
+                pending.entry(key).or_insert(*at);
+            }
+        }
+        let all_upsert: Vec<Vec<Value>> = upsert_calls.iter().flat_map(|(_, c)| c.upsert.iter().cloned()).collect();
         // The rows the filter finds are checked by their whole key; without a filter every row's key is.
         let query = Query {
             select: Some(plan.key_names.clone()),
-            filter: plan.candidates.clone(),
+            filter: candidates(&columns, &plan.keys, &all_upsert),
             ..Query::default()
         };
-        let mut matched: HashSet<&Vec<KeyPart>> = HashSet::new();
+        let mut matched: HashSet<Vec<KeyPart>> = HashSet::new();
         table.for_each_row_with_id(&query, |id, row| {
             let key: Vec<KeyPart> = row.iter().map(KeyPart::of).collect();
-            if let Some((known, _)) = plan.upsert_keys.get_key_value(&key) {
-                removed.insert(id);
-                matched.insert(known);
+            if let Some(&at) = pending.get(&key) {
+                // An earlier call deleted it: this upsert adds its row anew (an insert), so it is not an update here.
+                if deleted_at.get(&id).is_none_or(|deleted| *deleted >= at) {
+                    removed.insert(id);
+                    matched.insert(key);
+                }
             }
         })?;
         updated = matched.len() as u64;
@@ -288,7 +388,6 @@ fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>
         all.dedup();
         Some(all)
     };
-    let incoming = plan.rows();
     let mut done = Appended {
         row_count: table.row_count() - removed.len() as u64 + incoming.len() as u64,
         inserted: incoming.len() as u64 - updated,
@@ -351,7 +450,9 @@ fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>
         header: reader.header_message()?,
         deleted,
         metadata,
-        modified: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64),
+        modified: append
+            .now
+            .unwrap_or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)),
     };
 
     // The file is changed from here: the flag first, then the new sections after its version, then the trailer.
@@ -403,7 +504,7 @@ fn appended(path: &Path, reader: &Reader, master: Option<&crate::crypto::Secret>
             return Err(error);
         }
     }
-    Ok(done)
+    Ok((done, taken))
 }
 
 fn write_flags(file: &mut File, flags: u16) -> Result<()> {
@@ -547,28 +648,47 @@ pub(crate) fn missing<'a>(settings: &'a Json, stored: &HashSet<&str>) -> Option<
     })
 }
 
-/// The rows to add, checked before the file is touched.
-struct Plan {
+/// One call's rows to add, checked and deduped before the file is touched.
+struct CallPlan {
     insert: Vec<Vec<Value>>,
-    /// The upserted rows kept (the last of each key), in the order of those last rows.
+    /// The upserted rows kept (the last of each key in this call), in the order of those last rows.
     upsert: Vec<Vec<Value>>,
-    /// Their keys.
-    upsert_keys: HashMap<Vec<KeyPart>, usize>,
+    /// Their keys, in step with `upsert`.
+    upsert_keys: Vec<Vec<KeyPart>>,
+    delete: Option<Json>,
+}
+
+/// The kind of a call, for a clash message: a call made through a transaction or group writer is one of the three.
+fn kind_of(call: &CallPlan) -> &'static str {
+    if call.delete.is_some() {
+        "delete"
+    } else if !call.upsert.is_empty() {
+        "upsert"
+    } else {
+        "insert"
+    }
+}
+
+/// The batch to add, checked before the file is touched: every call's rows validated and its upsert deduped.
+struct Plan {
+    calls: Vec<CallPlan>,
+    /// The positions of the key columns, in `key_names` order.
+    keys: Vec<usize>,
     key_names: Vec<String>,
-    /// A filter that finds every row an upserted key may replace, and perhaps a few more (each key column in the
-    /// values it has among the keys), so that an index or the chunks' statistics narrow what is read; `None` when a
-    /// key cannot be written as a filter's value (a null, a float), and every row's key is read.
-    candidates: Option<Json>,
     /// The columns of the sort order, each with how it compares.
     sort: Vec<(usize, Comparison)>,
+    /// The table has masked columns (spec 7.6.8): the writer changes rows as it stores them, so any delete after a
+    /// call that adds rows is a clash.
+    masked: bool,
 }
 
 impl Plan {
-    /// `columns`: the table's, with the fields the append gives them.
-    fn new(table: &Table, columns: &[Column], append: &Append) -> Result<Plan> {
+    /// `columns`: the table's, with the fields the append gives them. The rows come from `calls`; `append` carries
+    /// the options (key columns and the rest) that apply to the whole batch.
+    fn new(table: &Table, columns: &[Column], append: &Append, calls: &[AppendCall]) -> Result<Plan> {
         let place = place(table);
         let invalid = |message: String| Error::Validation(format!("{place}: {message}"));
-        if !append.upsert.is_empty() && append.key_columns.is_empty() {
+        if calls.iter().any(|call| !call.upsert.is_empty()) && append.key_columns.is_empty() {
             return Err(invalid("upsert needs key_columns, the columns that identify a row".into()));
         }
         let mut keys = Vec::with_capacity(append.key_columns.len());
@@ -589,59 +709,155 @@ impl Plan {
             Error::Validation(message) => invalid(message),
             other => other,
         })?;
-        for row in append.insert.iter().chain(&append.upsert) {
-            if row.len() != columns.len() {
-                return Err(invalid(format!("a row has {} values and the table {} columns", row.len(), columns.len())));
-            }
-            for (column, value) in columns.iter().zip(row) {
-                check(column, value).map_err(|error| match error {
-                    Error::Validation(message) => invalid(message),
-                    other => other,
-                })?;
+        for call in calls {
+            for row in call.insert.iter().chain(&call.upsert) {
+                if row.len() != columns.len() {
+                    return Err(invalid(format!("a row has {} values and the table {} columns", row.len(), columns.len())));
+                }
+                for (column, value) in columns.iter().zip(row) {
+                    check(column, value).map_err(|error| match error {
+                        Error::Validation(message) => invalid(message),
+                        other => other,
+                    })?;
+                }
             }
         }
-        // Of several upserted rows with one key, the last is kept, at the place of that last row.
         let key_of = |row: &[Value]| keys.iter().map(|at| KeyPart::of(&row[*at])).collect::<Vec<KeyPart>>();
-        let mut last: HashMap<Vec<KeyPart>, usize> = HashMap::new();
-        for (i, row) in append.upsert.iter().enumerate() {
-            last.insert(key_of(row), i);
-        }
-        let mut upsert = Vec::with_capacity(last.len());
-        let mut upsert_keys = HashMap::with_capacity(last.len());
-        for (i, row) in append.upsert.iter().enumerate() {
-            let key = key_of(row);
-            if last.get(&key) == Some(&i) {
-                upsert_keys.insert(key, upsert.len());
-                upsert.push(row.clone());
-            }
-        }
-        let sort = table.order_columns()?;
-        let candidates = candidates(columns, &keys, &upsert);
+        // Of several upserted rows with one key in one call, the last is kept, at the place of that last row.
+        let plans = calls
+            .iter()
+            .map(|call| {
+                let (upsert, upsert_keys) = last_row_per_key(&call.upsert, &key_of);
+                CallPlan {
+                    insert: call.insert.clone(),
+                    upsert,
+                    upsert_keys,
+                    delete: call.delete.clone(),
+                }
+            })
+            .collect();
         Ok(Plan {
-            insert: append.insert.clone(),
-            upsert,
-            upsert_keys,
+            calls: plans,
+            keys,
             key_names: append.key_columns.clone(),
-            candidates,
-            sort,
+            sort: table.order_columns()?,
+            masked: !table.masked()?.is_empty(),
         })
     }
 
-    /// The rows in the order they are written: the inserted rows, then the upserted; in a sorted table, put in its
-    /// order (a stable sort: rows equal in it keep the order they were given in).
-    fn rows(&self) -> Vec<Vec<Value>> {
-        let mut rows: Vec<Vec<Value>> = self.insert.iter().chain(&self.upsert).cloned().collect();
-        if !self.sort.is_empty() {
-            rows.sort_by(|a, b| {
-                self.sort
-                    .iter()
-                    .map(|(at, comparison)| comparison.compare(&a[*at], &b[*at]))
-                    .find(|order| order.is_ne())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        }
-        rows
+    fn key_of(&self, row: &[Value]) -> Vec<KeyPart> {
+        self.keys.iter().map(|at| KeyPart::of(&row[*at])).collect()
     }
+
+    /// The order of two rows in the table's sort (nulls first), used to put a call's rows in order and to find a call
+    /// whose rows sort before an earlier call's.
+    fn compare_rows(&self, a: &[Value], b: &[Value]) -> Ordering {
+        self.sort
+            .iter()
+            .map(|(at, comparison)| comparison.compare(&a[*at], &b[*at]))
+            .find(|order| order.is_ne())
+            .unwrap_or(Ordering::Equal)
+    }
+
+    /// The calls' rows in the order they are written: call order, each call's rows put in the table's order when it
+    /// has one (a stable sort, as a single [`append`] does). One append then leaves the file as the calls run one
+    /// after another would, unless a call would see a row an earlier call adds — a clash (see [`ClashMode`]). Returns
+    /// the rows and how many calls were taken (all of them unless `Split` stopped at a clash).
+    fn ordered_rows(&self, columns: &[Column], mode: ClashMode) -> Result<(Vec<Vec<Value>>, usize)> {
+        let last_delete = self.calls.iter().rposition(|call| call.delete.is_some());
+        let last_upsert = self.calls.iter().rposition(|call| !call.upsert.is_empty());
+        // The key of a row an earlier call adds -> that call (kept only while a later call upserts).
+        let mut added_keys: HashMap<Vec<KeyPart>, usize> = HashMap::new();
+        // The rows earlier calls add, with their call (kept only while a later call deletes).
+        let mut added_values: Vec<(Vec<Value>, usize)> = Vec::new();
+        // In a sorted table, the largest-ordered row so far, and its call.
+        let mut last: Option<(Vec<Value>, usize)> = None;
+        let mut rows: Vec<Vec<Value>> = Vec::new();
+        for (i, call) in self.calls.iter().enumerate() {
+            if let Some(delete) = &call.delete {
+                if !added_values.is_empty() {
+                    // In a table with masked columns the writer changes rows as it stores them (spec 7.6.8): a delete
+                    // may match a stored row where it does not match the row the call gave, so any added row may match.
+                    if self.masked {
+                        return self.clash(mode, rows, i, added_values[0].1, "may match a row that");
+                    }
+                    let filter = crate::filter::Filter::compile(delete, columns)?;
+                    if let Some(hit) = added_values.iter().find(|(values, _)| filter.matches(|c| &values[c])) {
+                        return self.clash(mode, rows, i, hit.1, "matches a row that");
+                    }
+                }
+            }
+            // An upsert with the key of a row an earlier call adds, by insert or by upsert (an empty key included).
+            if !call.upsert.is_empty() && !added_keys.is_empty() {
+                for key in &call.upsert_keys {
+                    if let Some(&earlier) = added_keys.get(key) {
+                        return self.clash(mode, rows, i, earlier, "has the key of a row that");
+                    }
+                }
+            }
+            let mut added: Vec<Vec<Value>> = call.insert.iter().chain(&call.upsert).cloned().collect();
+            if !self.sort.is_empty() && !added.is_empty() {
+                added.sort_by(|a, b| self.compare_rows(a, b));
+                if let Some((row, at)) = &last {
+                    if self.compare_rows(&added[0], row) == Ordering::Less {
+                        return self.clash(mode, rows, i, *at, "has rows that sort before those");
+                    }
+                }
+                last = Some((added.last().unwrap().clone(), i));
+            }
+            rows.extend(added.iter().cloned());
+            if last_upsert.is_some_and(|lu| i < lu) {
+                for row in &added {
+                    added_keys.insert(self.key_of(row), i);
+                }
+            }
+            if last_delete.is_some_and(|ld| i < ld) {
+                for row in added {
+                    added_values.push((row, i));
+                }
+            }
+        }
+        Ok((rows, self.calls.len()))
+    }
+
+    /// A clash at call `at`, which would see a row call `earlier` adds: refused with [`ClashMode::Throw`], or the
+    /// calls taken so far (before `at`) with [`ClashMode::Split`].
+    fn clash(&self, mode: ClashMode, rows: Vec<Vec<Value>>, at: usize, earlier: usize, what: &str) -> Result<(Vec<Vec<Value>>, usize)> {
+        match mode {
+            ClashMode::Split => Ok((rows, at)),
+            ClashMode::Throw => Err(Error::Validation(format!(
+                "In this transaction, call {} ({}) {what} call {} ({}) adds: one append would not see those rows \
+                 as the calls run one after another do. Commit the calls separately",
+                at + 1,
+                kind_of(&self.calls[at]),
+                earlier + 1,
+                kind_of(&self.calls[earlier]),
+            ))),
+        }
+    }
+}
+
+/// In one call the last row for a key wins, as if the rows were upserted one after another: a key's earlier rows are
+/// left out, and the rows kept are in the order of their last rows. Returns the rows kept and their keys, each key
+/// worked out once.
+fn last_row_per_key(rows: &[Vec<Value>], key_of: &impl Fn(&[Value]) -> Vec<KeyPart>) -> (Vec<Vec<Value>>, Vec<Vec<KeyPart>>) {
+    let keys: Vec<Vec<KeyPart>> = rows.iter().map(|row| key_of(row)).collect();
+    let mut last: HashMap<&Vec<KeyPart>, usize> = HashMap::with_capacity(keys.len());
+    for (i, key) in keys.iter().enumerate() {
+        last.insert(key, i);
+    }
+    if last.len() == rows.len() {
+        return (rows.to_vec(), keys);
+    }
+    let mut kept_rows = Vec::with_capacity(last.len());
+    let mut kept_keys = Vec::with_capacity(last.len());
+    for (i, key) in keys.iter().enumerate() {
+        if last.get(key) == Some(&i) {
+            kept_rows.push(rows[i].clone());
+            kept_keys.push(key.clone());
+        }
+    }
+    (kept_rows, kept_keys)
 }
 
 /// The file `<path>.lock`, held while one writer changes the file (spec 11.2): another finds it there and stops.
@@ -680,6 +896,76 @@ impl Drop for WriterLock {
 mod tests {
     use super::*;
     use crate::proto::raw_fields;
+
+    fn test_column(name: &str, column_type: Type) -> Column {
+        Column {
+            name: name.into(),
+            column_type,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        }
+    }
+
+    /// Builds a [`Plan`] from raw calls (no file), to test [`Plan::ordered_rows`] clash detection directly.
+    fn plan_of(calls: Vec<CallPlan>, masked: bool) -> Plan {
+        Plan {
+            calls,
+            keys: vec![0],
+            key_names: vec!["id".into()],
+            sort: Vec::new(),
+            masked,
+        }
+    }
+
+    fn insert_only(rows: Vec<Vec<Value>>) -> CallPlan {
+        CallPlan {
+            insert: rows,
+            upsert: Vec::new(),
+            upsert_keys: Vec::new(),
+            delete: None,
+        }
+    }
+
+    fn delete_only(filter: &str) -> CallPlan {
+        CallPlan {
+            insert: Vec::new(),
+            upsert: Vec::new(),
+            upsert_keys: Vec::new(),
+            delete: Some(Json::parse(filter).unwrap()),
+        }
+    }
+
+    /// In a table with masked columns the writer changes rows as it stores them (spec 7.6.8), so any delete after a
+    /// call that adds rows is a clash — refused with [`ClashMode::Throw`], split (taken = 1) with [`ClashMode::Split`].
+    /// This mirrors the JavaScript and .NET "masked columns" transaction test; it is a unit test because a masked
+    /// file's positional rows carry the generated unmasked column.
+    #[test]
+    fn a_delete_after_an_adding_call_in_a_masked_table_is_a_clash() {
+        let columns = vec![test_column("id", Type::Int), test_column("v", Type::String)];
+        let calls = || vec![insert_only(vec![vec![Value::Int(10), Value::String("x".into())]]), delete_only(r#"{"id": 0}"#)];
+        // Masked: a clash whatever the delete's filter (it may match a stored row it does not match as given).
+        let throw = plan_of(calls(), true).ordered_rows(&columns, ClashMode::Throw);
+        match throw {
+            Err(Error::Validation(message)) => assert!(message.contains("call 2 (delete) may match a row that call 1 (insert) adds"), "got: {message}"),
+            other => panic!("expected a masked clash, got {other:?}"),
+        }
+        let (rows, taken) = plan_of(calls(), true).ordered_rows(&columns, ClashMode::Split).unwrap();
+        assert_eq!(taken, 1, "split stops before the delete");
+        assert_eq!(rows, vec![vec![Value::Int(10), Value::String("x".into())]]);
+
+        // Not masked: the same filter does not match the added row (id 10, not 0), so it is not a clash.
+        let (_, taken) = plan_of(calls(), false).ordered_rows(&columns, ClashMode::Split).unwrap();
+        assert_eq!(taken, 2, "a delete that matches no added row is not a clash");
+        // Not masked, but the filter now matches the added row: a clash, reported as a match.
+        let matching = vec![insert_only(vec![vec![Value::Int(10), Value::String("x".into())]]), delete_only(r#"{"id": 10}"#)];
+        match plan_of(matching, false).ordered_rows(&columns, ClashMode::Throw) {
+            Err(Error::Validation(message)) => assert!(message.contains("call 2 (delete) matches a row that call 1 (insert) adds"), "got: {message}"),
+            other => panic!("expected a delete-match clash, got {other:?}"),
+        }
+    }
 
     /// The header lists the partitions an append adds, up to 64 of them and in the order of their ids; those that would
     /// go above that are in a delta, with the whole append's segments (spec 6.3, 11.2).
