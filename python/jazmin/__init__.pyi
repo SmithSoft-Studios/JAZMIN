@@ -251,6 +251,54 @@ class Reader:
     def __exit__(self, *_error: object) -> None: ...
 
 @final
+class ReaderCache:
+    """A cache of open readers (the Rust core's reader cache): a server that keeps one file per tenant keeps the
+    readers open across requests instead of opening a file each time. One per process; `open` leases a reader."""
+
+    def __init__(self, max: int = 100) -> None:
+        """A cache keeping at most `max` readers open (the least recently used dropped first); `max` below 1 is
+        refused with `JazminValidationError`."""
+    def open(
+        self,
+        path: Union[str, "os.PathLike[str]"],
+        *,
+        key: Optional[str] = None,
+        password: Optional[str] = None,
+        table: Optional[str] = None,
+        unlock_token: Optional[str] = None,
+        now: Optional[datetime] = None,
+        access_state: Union[str, "os.PathLike[str]", Literal[False], None] = None,
+    ) -> "ReaderLease":
+        """Leases a reader of the file at `path`, opened as `open` opens it (the same arguments). On a cache hit the
+        reader is checked and refreshed if its file changed; on a miss the file is opened and cached. A key that
+        cannot open the file raises what `open` would. Use as a context manager: `with cache.open(path) as reader:`.
+        The cache opens files by path, not from bytes."""
+    def clear(self) -> None:
+        """Drops every reader the cache holds; one a lease still holds is dropped when its lease is released. The
+        cache stays usable."""
+    def close(self) -> None:
+        """Drops every reader and refuses later `open`s. A lease still open goes on working and is released on its
+        own."""
+    @property
+    def max(self) -> int:
+        """The most readers the cache keeps open."""
+    def __len__(self) -> int:
+        """The number of readers the cache holds now."""
+
+@final
+class ReaderLease:
+    """A reader leased from a `ReaderCache`, used as a context manager (`with cache.open(...) as reader:`). Leaving
+    the block, or calling `release`, returns the reader to the cache for the next request."""
+
+    @property
+    def reader(self) -> Reader:
+        """The leased reader, for the read methods. Valid until the lease is released; do not use it afterwards."""
+    def release(self) -> None:
+        """Returns the reader to the cache for the next request. Called again, or after `__exit__`, does nothing."""
+    def __enter__(self) -> Reader: ...
+    def __exit__(self, *_error: object) -> None: ...
+
+@final
 class Writer:
     """Writes a file of one table, a row at a time, with one chunk of rows in memory.
 

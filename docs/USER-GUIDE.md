@@ -4926,6 +4926,15 @@ jazmin_reader_cache_lease_free(lease);            /* the reader stays open for t
 /* on shutdown: jazmin_reader_cache_free(readers); */
 ```
 
+```python
+# Python: a cache, and a lease per request used as a context manager.
+cache = jazmin.ReaderCache(100)                    # one per process
+# per request:
+with cache.open(path, key=key) as reader:          # the lease is released at the end of the block
+    rows = list(reader)                             # read through the leased reader
+# the reader stays open for the next request; cache.close() on shutdown
+```
+
 - **Never a stale version:** each `open()` checks an idle cached reader with
   `changed()`. When its file changed, the reader is replaced by `refresh()`
   and the old one closed.
