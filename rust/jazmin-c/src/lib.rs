@@ -788,6 +788,52 @@ pub unsafe extern "C" fn jazmin_export(
     }
 }
 
+/// A JSON Schema (draft 2020-12) describing the JSON that jazmin_export gives for a shape over the first table's rows
+/// (spec 5.4, 10.4), as JSON text. shape_json is the shape, an object. No row is read: the shape is checked as
+/// jazmin_export checks it (the first mistake is JAZMIN_VALIDATION naming its place), then its output is described.
+/// Objects list every member as required and allow no others; a column's value has the column's JSON type, plus null
+/// when the column is nullable, when it is a float (a value that is not finite is null), or when it is read from a set
+/// that may be empty (the root). A link ($from) is described from the linked table, read with the same key. It is the
+/// same schema in every JAZMIN library. Freed by jazmin_buffer_free.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_shape_schema(
+    reader: *const jazmin_reader,
+    shape_json: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let file = open(reader)?;
+            let shape = request::json("shape_json", text("shape_json", shape_json)?)?;
+            let schema = file.table(None)?.shape_schema(&shape)?;
+            give(buffer(schema.to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// The JSON Schema (draft 2020-12) of a shape saved in the file, by its name (spec 6.8): see jazmin_shape_schema. The
+/// shape reads the table it was saved for. A name that is not among the shapes this key can see (jazmin_describe's
+/// "shapes") is JAZMIN_VALIDATION. Freed by jazmin_buffer_free.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_saved_shape_schema(
+    reader: *const jazmin_reader,
+    name: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let schema = open(reader)?.reader.saved_shape_schema(text("name", name)?)?;
+            give(buffer(schema.to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
 /// The bytes of a stored file from start up to, not including, end; UINT64_MAX is its end. A whole file (start 0, end
 /// UINT64_MAX) is checked against its SHA-256. A path this key does not see is JAZMIN_VALIDATION.
 #[no_mangle]

@@ -47,8 +47,12 @@ public final class Quickstart {
             System.out.println("3. " + reader.count(southAfrica) + " rows have country ZA");
 
             // Rows as JSON text, in the shape you ask for: no other library is needed.
-            String json = reader.export("{\"$rows\": {\"id\": \"id\", \"name\": \"name\"}, \"$limit\": 3}", new ExportOptions().filter(southAfrica));
+            String shape = "{\"$rows\": {\"id\": \"id\", \"name\": \"name\"}, \"$limit\": 3}";
+            String json = reader.export(shape, new ExportOptions().filter(southAfrica));
             System.out.println("4. The first three: " + json);
+
+            // Describe a shape's JSON output as a standard JSON Schema (draft 2020-12), without reading a row.
+            System.out.println("   JSON Schema of that shape: " + reader.shapeSchema(shape));
 
             // Rows as an Arrow stream, a piece at a time: give the stream to Apache Arrow's ArrowStreamReader.
             long bytes = 0;

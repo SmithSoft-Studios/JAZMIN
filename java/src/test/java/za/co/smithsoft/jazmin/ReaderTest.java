@@ -118,6 +118,34 @@ class ReaderTest {
     }
 
     @Test
+    void theJsonSchemaOfAShape() throws IOException {
+        String draft = "https://json-schema.org/draft/2020-12/schema";
+        try (JazminReader reader = Jazmin.open(FIXTURES.resolve("js-shapes-key.jzm"), with("key"))) {
+            // A shape with a $one link over the first table: an array whose items hold a nullable object for the link.
+            String linked = "{\"$rows\": {\"id\": \"id\", \"country\": {\"$from\": \"countries\", \"$on\": {\"country\": \"country\"}, \"$one\": {\"people\": \"people\"}}}}";
+            Map<String, Object> schema = reader.shapeSchema(linked);
+            assertEquals(draft, schema.get("$schema"));
+            assertEquals("array", schema.get("type"));
+            Map<String, Object> items = Json.object(schema.get("items"));
+            Map<String, Object> country = Json.object(Json.object(items.get("properties")).get("country"));
+            assertEquals(List.of("object", "null"), country.get("type")); // a $one link is the linked object, or null
+
+            // A saved shape by its name carries the draft $schema; the default shape reads the first table, so it says
+            // the same as the shape given directly (as JavaScript's shapeSchema(reader, name) does).
+            SavedShape byCountry = reader.shapes().stream().filter(SavedShape::isDefault).findFirst().orElseThrow();
+            assertEquals("People by country", byCountry.name());
+            assertNull(byCountry.table());
+            assertEquals(draft, reader.savedShapeSchema(byCountry.name()).get("$schema"));
+            assertEquals(reader.savedShapeSchema(byCountry.name()), reader.shapeSchema(byCountry.shape()));
+
+            // A saved shape that is not there is refused, naming it; a shape that is not an object is refused too.
+            assertTrue(assertThrows(JazminValidationException.class, () -> reader.savedShapeSchema("Nope")).getMessage().contains("Nope"));
+            assertThrows(NullPointerException.class, () -> reader.savedShapeSchema(null));
+            assertThrows(JazminValidationException.class, () -> reader.shapeSchema("[\"id\"]"));
+        }
+    }
+
+    @Test
     void storedFilesAndTheirParts() throws IOException {
         try (JazminReader reader = Jazmin.open(FIXTURES.resolve("js-files-key.jzm"), with("key"))) {
             StoredFile page = reader.files().stream().filter(file -> file.path().equals("index.html")).findFirst().orElseThrow();

@@ -270,6 +270,34 @@ public final class JazminReader implements AutoCloseable {
         });
     }
 
+    /**
+     * A JSON Schema (draft 2020-12) describing the JSON that {@link #export} gives for a shape over the first table's
+     * rows (spec 5.4, 10.4), as JSON values. The shape is JSON text, an object: {@code {"$rows": {"id": "id"}}}. No
+     * row is read: the shape is checked as {@link #export} checks it (a mistake is a {@link JazminValidationException}
+     * that names its place), then its output is described. Objects list every member as required and allow no others;
+     * a column's value has the column's JSON type, plus null when the column is nullable, when it is a float (a value
+     * that is not finite is null), or when it is read from a set that may be empty (the root). A link ({@code $from})
+     * is described from the linked table. It is the same schema in every JAZMIN library.
+     */
+    public Map<String, Object> shapeSchema(String shape) throws IOException {
+        String checked = Json.checked(shape, "The shape", '{');
+        return call((arena, reader, error) -> {
+            MemorySegment out = Native.bufferPlace(arena);
+            Native.check((int) Native.SHAPE_SCHEMA.invokeExact(reader, Native.text(arena, checked), out, error), error);
+            return Json.object(Json.parse(Native.takenText(out)));
+        });
+    }
+
+    /** The JSON Schema (draft 2020-12) of a shape saved in the file, by its name (see {@link #shapes()} and {@link #shapeSchema}). */
+    public Map<String, Object> savedShapeSchema(String name) throws IOException {
+        java.util.Objects.requireNonNull(name, "name");
+        return call((arena, reader, error) -> {
+            MemorySegment out = Native.bufferPlace(arena);
+            Native.check((int) Native.SAVED_SHAPE_SCHEMA.invokeExact(reader, Native.text(arena, name), out, error), error);
+            return Json.object(Json.parse(Native.takenText(out)));
+        });
+    }
+
     /** A stored file, whole, checked against its SHA-256. */
     public byte[] readFile(String path) throws IOException {
         return readFile(path, 0, END);

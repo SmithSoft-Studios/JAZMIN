@@ -103,8 +103,9 @@ viewer.
 
 - **TypeScript:** [`js/examples/typescript`](../js/examples/typescript).
 - **Java (reading):** [`java/examples/Quickstart.java`](../java/examples/Quickstart.java): a file described,
-  counted, exported as JSON and read as an Arrow stream; an encrypted file with stored files; who published a file;
-  masked columns as stored and each as one column (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
+  counted, exported as JSON (and that shape's output described as a JSON Schema, `reader.shapeSchema`) and read as an
+  Arrow stream; an encrypted file with stored files; who published a file; masked columns as stored and each as one
+  column (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
 - **Java (writing):** [`java/examples/Write.java`](../java/examples/Write.java): a shared file written from the rows
   of another, appended to, updated (its step 3 reports the rewrite's progress through `JazminWriter.onProgress`, which
   also stops the write when its listener throws, USER-GUIDE 16), changed by a change file that a key sends and the owner applies, and asked who it is shared with; its last

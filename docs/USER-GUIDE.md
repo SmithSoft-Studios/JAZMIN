@@ -5327,7 +5327,19 @@ import json
 json.dump(reader.shape_schema(shape), open("statement.schema.json", "w"), indent=2)
 ```
 
-The name of a shape saved in the file works in place of `shape`, as it does for the export itself. No row is read.
+```c
+/* C: the schema as JSON text in a buffer; free it with jazmin_buffer_free. */
+jazmin_shape_schema(reader, shape_json, &buffer, &error);
+```
+
+```java
+// Java: the schema as parsed JSON (a Map).
+Map<String, Object> schema = reader.shapeSchema(shape);
+```
+
+The name of a shape saved in the file works in place of `shape`, as it does for the export itself: JavaScript and
+.NET take it where `shape` goes, Python's `shape_schema` and C's `jazmin_saved_shape_schema(reader, name, …)` and
+Java's `savedShapeSchema(name)` take the name. No row is read.
 
 ### 21.5 Keep large exports fast and small
 
@@ -7617,8 +7629,10 @@ For C, and for languages that can call a C library, the repository has a C heade
 columns, links and publisher signatures. It also writes new files: with no key, a key or a password, or shared with
 access keys, with masked columns, stored files, locks, document settings and saved shapes; it appends to files and
 updates them; and it makes and applies change files (its README shows how). `jazmin_describe(reader, "access", ...)`
-says how a shared file is shared: for the owner the list of grants, by key id. It reads and writes CSV text, a piece
-at a time (below), and gives a file new keys (below). It is not published yet: you build the library from the
+says how a shared file is shared: for the owner the list of grants, by key id. `jazmin_shape_schema(reader,
+shape_json, ...)` and `jazmin_saved_shape_schema(reader, name, ...)` describe a shape's JSON output as a JSON Schema
+without reading a row (section 21.4). It reads and writes CSV text, a piece at a time (below), and gives a file new
+keys (below). It is not published yet: you build the library from the
 repository, as its README says.
 
 ```c
@@ -7751,7 +7765,8 @@ try (JazminReader reader = Jazmin.open(Path.of("people.jzm"), OpenOptions.key("j
   name it with the system property `jazmin.library`.
 - Rows come as an Arrow stream (`RowStream`, an `InputStream`), a piece at a time, so a large table does not have
   to fit in memory. For rows without an Arrow library, `export` gives them as JSON or XML text in the shape you ask
-  for (section 21).
+  for (section 21), and `shapeSchema(shape)` / `savedShapeSchema(name)` describe that output as a JSON Schema without
+  reading a row (section 21.4).
 - Filters and shapes are JSON text, the filters of section 8. Text that is not JSON is refused with
   `JazminValidationException`.
 - A key, a password or an unlock token goes in `OpenOptions` (or in `unlock`), never in JSON. No message repeats

@@ -396,6 +396,30 @@ jazmin_status jazmin_export(const struct jazmin_reader *reader,
                             struct jazmin_error **error);
 
 /*
+ A JSON Schema (draft 2020-12) describing the JSON that jazmin_export gives for a shape over the first table's rows
+ (spec 5.4, 10.4), as JSON text. shape_json is the shape, an object. No row is read: the shape is checked as
+ jazmin_export checks it (the first mistake is JAZMIN_VALIDATION naming its place), then its output is described.
+ Objects list every member as required and allow no others; a column's value has the column's JSON type, plus null
+ when the column is nullable, when it is a float (a value that is not finite is null), or when it is read from a set
+ that may be empty (the root). A link ($from) is described from the linked table, read with the same key. It is the
+ same schema in every JAZMIN library. Freed by jazmin_buffer_free.
+ */
+jazmin_status jazmin_shape_schema(const struct jazmin_reader *reader,
+                                  const char *shape_json,
+                                  struct jazmin_buffer *out,
+                                  struct jazmin_error **error);
+
+/*
+ The JSON Schema (draft 2020-12) of a shape saved in the file, by its name (spec 6.8): see jazmin_shape_schema. The
+ shape reads the table it was saved for. A name that is not among the shapes this key can see (jazmin_describe's
+ "shapes") is JAZMIN_VALIDATION. Freed by jazmin_buffer_free.
+ */
+jazmin_status jazmin_saved_shape_schema(const struct jazmin_reader *reader,
+                                        const char *name,
+                                        struct jazmin_buffer *out,
+                                        struct jazmin_error **error);
+
+/*
  The bytes of a stored file from start up to, not including, end; UINT64_MAX is its end. A whole file (start 0, end
  UINT64_MAX) is checked against its SHA-256. A path this key does not see is JAZMIN_VALIDATION.
  */

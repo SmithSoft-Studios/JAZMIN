@@ -42,8 +42,9 @@ Rust core, Python, C and Java; then C++/Swift/Go; then the root key.
    **regroup-on-compact and the expired-grant count in core/Python done** (H-71: `Update::regroup` / `regroup=True`, and
    `Compacted::expired_grants_removed` / `compact`'s `expired_grants_removed`).
 
-**Phase 2 — smaller parity + reports:** `shapeSchema` **(core and Python done**: `Table::shape_schema` /
-`Reader.shape_schema`; C and Java remain), streamed single-file embeds, a quick-verify mode, Java ergonomics
+**Phase 2 — smaller parity + reports:** `shapeSchema` **(done on every surface**: core/Python `Table::shape_schema` /
+`Reader.shape_schema`, C `jazmin_shape_schema` / `jazmin_saved_shape_schema`, Java `shapeSchema` / `savedShapeSchema`),
+streamed single-file embeds, a quick-verify mode, Java ergonomics
 (`open(InputStream)`, Arrow cursor, `char[]` secrets); and **#569** page/report/PDF helpers for Python/.NET.
 
 **Phase 3 — more languages on a complete C interface:** **#570** Go → **#572** C++ → **#571** Swift (design-first).
