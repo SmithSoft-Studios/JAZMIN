@@ -114,7 +114,9 @@ viewer.
   of another, appended to, updated (its step 3 reports the rewrite's progress through `JazminWriter.onProgress`, which
   also stops the write when its listener throws, USER-GUIDE 16), changed by a change file that a key sends and the owner applies, and asked who it is shared with; its last
   step but one writes the owner's rows as CSV text and makes a new file from that text, and its last gives the file a new
-  owner key and Bob a new access key (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
+  owner key and Bob a new access key (USER-GUIDE 29); its last step stores a file with per-group actions and a page in a
+  shared file and reads the groups, per-group actions and page back (`FileSpec.groupActions`/`page`, `GroupPage`, spec 6.8).
+  CI runs it on Linux, Windows and macOS.
 - **Java (key service):** [`java/examples/KeyService.java`](../java/examples/KeyService.java): the owner's side of a
   shared file — what a file says of itself with no key (`inspect`), an access key's id (`accessKeyId`), the unlock
   tokens of online keys (`listUnlockTokens` / `issueUnlockToken`) and locks (`listFileUnlockTokens` /

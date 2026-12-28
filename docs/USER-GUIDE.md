@@ -7865,8 +7865,14 @@ try (JazminWriter writer = Jazmin.update(path, new UpdateOptions().key(ownerKey)
 - A `Grant` says which rows and which columns its key opens (`rows(...)` or `allRows()`, `columns(...)` or
   `allColumns()`): one that does not is refused, so no key gets the whole file by a call left out.
 - Options are Java classes: `ColumnSpec`, `TableSpec`, `Grant`, `LockSpec`, `Mask`, `ShapeSpec`, `FileSpec`,
-  `TableChange`. Keys, passwords and tokens are given to them as text; none is put in JSON or in a message.
-- `writer.file(FileSpec.path("docs/a.pdf").lock("board"), bytes)` stores a file (section 19).
+  `GroupPage`, `TableChange`. Keys, passwords and tokens are given to them as text; none is put in JSON or in a message.
+- `writer.file(FileSpec.path("docs/a.pdf").lock("board"), bytes)` stores a file (section 19). In a shared
+  (access-controlled) file, `FileSpec.groupActions(Map.of("staff", Map.of("save", false)))` gives some of the file's
+  groups their own actions in place of the file's, and `FileSpec.page(GroupPage.title("Report").order(2))` makes the
+  file a page of the document that only its groups' keys know of (spec 6.8, format 1.7); both are refused on a file
+  that is not shared. On the read side `StoredFile.groups()` lists the groups that may see the file (for the owner and
+  for files that are not shared; null for an access key, which is not told them), `groupActions()` gives the owner
+  each group's actions when they differ, and `page()` gives the page's settings.
 - `reader.access()` says how a shared file is shared (section 15): for the owner the grants, each by its key's id
   and never by its key (`AccessGrant`: rows, columns, label, expiry, limit), so a grant or a revocation can be
   checked; for an access key what it is. It is null for a file that is not shared.

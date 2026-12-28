@@ -63,6 +63,8 @@ class OptionsJsonTest {
                 .lock(LockSpec.id("l").password("w")).removeLocks("gone").compactIndexes(false).metadata(Map.of("m", 2)).level(3).members(new SecretSet())));
         same("FILE", FileSpec.path("docs/a.pdf").type("application/pdf").groups("docs", "board").actions(Map.of("save", false)).pdf(Map.of("format", "A4")).lock("board").json());
         same("FILE2", FileSpec.path("a").allGroups().json());
+        same("FILE3", FileSpec.path("report.html").type("text/html").groups("ZA", "template").groupActions(Map.of("ZA", Map.of("print", false)))
+                .page(GroupPage.title("Report").online("optional").table("t").pdf(Map.of("format", "A4")).actions(Map.of("print", true)).order(2)).json());
         same("APPLY", new ApplyOptions().overwrite(true).dryRun(true).keyId("0123456789abcdef").receivedAt(Instant.ofEpochMilli(5)).json());
         same("CHANGES", new Changes().update(Map.of("id", 1)).add(Map.of("id", 2)).delete(Map.of("id", 3)).json() + " " + new Changes().json());
     }
