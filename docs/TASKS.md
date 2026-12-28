@@ -21,15 +21,18 @@ Rust core, Python, C and Java; then C++/Swift/Go; then the root key.
 
 1. ✅ **#573** JSON/XML import in the core → Python, C, Java (+ **#574** vectors), streamed below file size. No format
    change. All six surfaces now import JSON and XML as well as export them (PRs #582–591).
-2. 🔜 **#568** key service for **C** (thin today) and **Java** (absent) — Python already has it. Crypto; owner merges.
+2. 🔶 **#568** key service for **C** (thin today) and **Java** (absent) — Python already has it. Crypto; owner merges.
+   **C key service done** (`jazmin_inspect`, `jazmin_access_key_id`, issue/list unlock tokens, `access_key_of`,
+   issue/list file unlock tokens). A dedicated `jazmin_compact`, then the Java methods on all of it, to come.
 3. ✅ **Reader lifecycle** (`refresh`/`changed`/cache, J-11 parity): `changed()`/`refresh()` and `JazminReaderCache`
    **done across all six surfaces** (Rust core, JS, .NET, Python, C, Java; design
    `docs/design/reader-cache-in-the-core.md`). (H-116, re-deriving a password key on `refresh` rather than reusing it,
    stays a deferred follow-up under "Keeping the libraries in step".)
 4. 🔜 **Progress/cancel** on long writes: append progress in Python; progress and cancel in C and Java.
-5. 🔜 **Compaction**: regroup-on-compact and the expired-grant count in core/Python **done** (H-71: `Update::regroup`
-   / `regroup=True`, and `Compacted::expired_grants_removed` / `compact`'s `expired_grants_removed`); a dedicated
-   `compact` in C and Java still open.
+5. 🔶 **Compaction**: **C `jazmin_compact` done** (#619, the file-wide write options); **regroup-on-compact and the
+   expired-grant count in core/Python done** (H-71: `Update::regroup` / `regroup=True`, and
+   `Compacted::expired_grants_removed` / `compact`'s `expired_grants_removed`). Still open: a dedicated `compact` in
+   Java, and `regroup` in C and Java (the core now has it).
 
 **Phase 2 — smaller parity + reports:** `shapeSchema`, streamed single-file embeds, a quick-verify mode, Java
 ergonomics (`open(InputStream)`, Arrow cursor, `char[]` secrets); and **#569** page/report/PDF helpers for Python/.NET.

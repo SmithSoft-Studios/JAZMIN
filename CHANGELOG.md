@@ -18,6 +18,17 @@ numbers: their releases are under "Python package" and "Java library" headings.
   JavaScript's and .NET's `expiredGrantsRemoved`/`ExpiredGrantsRemoved` on their compact result, and the core's
   existing `Appended::expired_grants_removed` for an append. No file-format change (regroup only reorders rows
   physically; the count is only reporting).
+- **C: the owner-side key service (#568).** The C library can now run a key service for a shared file, which only
+  JavaScript, .NET, the Rust core and Python could before: `jazmin_inspect` (what a file says of itself with no key —
+  JSON `{"fileId", "version", "encrypted", "passwordProtected", "accessControlled", "appended"}` from the first 64
+  bytes), `jazmin_access_key_id` (an access key's id, 16 hexadecimal digits — not a secret), `jazmin_issue_unlock_token`
+  and `jazmin_list_unlock_tokens` (the unlock tokens of a file's online keys, `jzu1-...`), `jazmin_access_key_of` (the
+  access key a file grants, by the key's id), and `jazmin_issue_file_unlock_token` and `jazmin_list_file_unlock_tokens`
+  (the unlock tokens of online locks, `jzf1-...`). A token or key is never put in JSON: the single functions return it
+  in the out buffer, and the list functions put each in a caller-owned `jazmin_secrets` set and name it in their JSON
+  (`"token": "unlockToken.0"`), to be read back with `jazmin_secrets_get`. All need no reader and are safe from any
+  thread. The Java methods on these, and a dedicated `jazmin_compact`, follow in later changes. No file-format change
+  and no new cryptographic dependency (the core's owner-side functions are reused).
 - **A reader can follow a file to its new versions, in the Rust core, Python, C and Java (J-11 parity).** `changed()` tells a
   reader opened from a path whether its file is no longer the version it opened — an append added a version, or an
   update, compaction or key rotation replaced it — and `refresh()` returns a reader of the new version, or the same
@@ -40,6 +51,15 @@ numbers: their releases are under "Python package" and "Java library" headings.
   `max` and `len()`. Java adds `JazminReaderCache` (`AutoCloseable`) whose `open` returns a `JazminReaderLease`
   (`AutoCloseable`, `reader()`/`release()`), plus `clear()`. The Rust core, JavaScript and .NET already had it; now all
   six agree. No file-format change and no new cryptographic dependency (the core's existing HMAC-SHA256 is reused).
+- **C: a dedicated `jazmin_compact` (#568).** The C library can now rewrite a file in full (spec 11.1) in one call,
+  which before took a whole no-change update through the writer: `jazmin_compact(path, key, password, options_json,
+  out, error)` leaves out the rows that appends deleted or replaced, drops the versions before the last, makes each
+  index one piece again, and gives JSON `{"tables": [...], "bytesBefore", "bytesAfter"}` — the two sizes read while the
+  file's lock is held, so they are of the version read and the version written, and `tables` as `jazmin_writer_finish`
+  gives it. `options_json` is NULL or the file-wide options to write with (`codec`, `level`, `chunkRows`, `chunkBytes`,
+  `compactIndexes`); the row and share options an update takes are refused. A shared file compacts with its owner key,
+  as JavaScript and .NET already allowed. JavaScript, .NET and the Rust core already had `compact`. No file-format
+  change. (Regroup-on-compact and the dedicated `compact` in Java are still to come.)
 - **A reader reports a password file's KDF count (issue #574, decision 3a).** `describe` now carries `kdfIterations`
   for a file encrypted with a password (spec 7.2) — the PBKDF2 rounds it was written with — and leaves it out for any
   other file. JavaScript (`reader.kdfIterations`), .NET (`JazminReader.KdfIterations`) and the Rust core already
