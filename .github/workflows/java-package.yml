@@ -270,7 +270,7 @@ jobs:
         with:
           name: jazmin-java-jar
           path: jar
-      - name: Both examples, with the jar alone
+      - name: The examples, with the jar alone
         run: |
           mkdir "$RUNNER_TEMP/copies"
           for example in Quickstart Write; do
@@ -280,6 +280,10 @@ jobs:
           grep -q '^6. The owner reads 252 rows; renamed: 1' out.txt
           grep -q '^8. CSV: a file of 252 rows made from ' out.txt
           grep -q '^9. New keys: Bob.s new key reads 72 rows, the new owner key 252; the old owner key opens the file: false' out.txt
+          # The key service and compaction example (its own out.txt, so the greps above keep Write's output).
+          java --enable-native-access=ALL-UNNAMED "-Djava.io.tmpdir=$RUNNER_TEMP/copies" -cp jar/jazmin.jar java/examples/KeyService.java spec/fixtures > keyservice.txt
+          tail -3 keyservice.txt
+          grep -q '^7. compact(js-plain copy): 500 rows, ' keyservice.txt
           ls "$RUNNER_TEMP/copies"
       # Linux and macOS: the copy of the C library is gone as soon as it is loaded. Windows keeps a loaded library's
       # file; a later program removes it once it is ten minutes old.

@@ -21,9 +21,10 @@ Rust core, Python, C and Java; then C++/Swift/Go; then the root key.
 
 1. ✅ **#573** JSON/XML import in the core → Python, C, Java (+ **#574** vectors), streamed below file size. No format
    change. All six surfaces now import JSON and XML as well as export them (PRs #582–591).
-2. 🔶 **#568** key service for **C** (thin today) and **Java** (absent) — Python already has it. Crypto; owner merges.
-   **C key service done** (`jazmin_inspect`, `jazmin_access_key_id`, issue/list unlock tokens, `access_key_of`,
-   issue/list file unlock tokens). A dedicated `jazmin_compact`, then the Java methods on all of it, to come.
+2. ✅ **#568** key service — **done across all six surfaces.** C landed first (`jazmin_inspect`, `jazmin_access_key_id`,
+   issue/list unlock tokens, `access_key_of`, issue/list file unlock tokens; PRs #618–#619); Java now has the methods on
+   all of it (`Jazmin.inspect`/`accessKeyId`/`issueUnlockToken`/`listUnlockTokens`/`accessKeyOf`/`issueFileUnlockToken`/
+   `listFileUnlockTokens`, over the C ABI through Panama). Crypto; owner merges. No format change.
 3. ✅ **Reader lifecycle** (`refresh`/`changed`/cache, J-11 parity): `changed()`/`refresh()` and `JazminReaderCache`
    **done across all six surfaces** (Rust core, JS, .NET, Python, C, Java; design
    `docs/design/reader-cache-in-the-core.md`). (H-116, re-deriving a password key on `refresh` rather than reusing it,
@@ -34,11 +35,12 @@ Rust core, Python, C and Java; then C++/Swift/Go; then the root key.
    stop) and Java (`JazminWriter.onProgress` taking a `ProgressListener` of `Progress(stage, done, total)`, throwing to
    stop). **Deferred (narrow):** C's one-shot `jazmin_compact` (#619) takes a path, not a writer handle, so it carries
    no callback and reports no progress; add compact-progress to C when a handle-based compaction exists (it would reuse
-   the core's `Updating::on_progress` path), together with item 5's dedicated Java `compact`.
-5. 🔶 **Compaction**: **C `jazmin_compact` done** (#619, the file-wide write options); **regroup-on-compact and the
-   expired-grant count in core/Python done** (H-71: `Update::regroup` / `regroup=True`, and
-   `Compacted::expired_grants_removed` / `compact`'s `expired_grants_removed`). Still open: a dedicated `compact` in
-   Java, and `regroup` in C and Java (the core now has it).
+   the core's `Updating::on_progress` path).
+5. ✅ **Compaction**: a dedicated `compact` **done in C** (`jazmin_compact`, #619) **and Java** (`Jazmin.compact` with
+   `CompactOptions`/`CompactResult`), both taking the file-wide write options including `regroup` (now wired through the
+   C `jazmin_compact` options to the core's `Update::regroup`, and exposed as `CompactOptions.regroup` in Java);
+   **regroup-on-compact and the expired-grant count in core/Python done** (H-71: `Update::regroup` / `regroup=True`, and
+   `Compacted::expired_grants_removed` / `compact`'s `expired_grants_removed`).
 
 **Phase 2 — smaller parity + reports:** `shapeSchema` **(done on every surface**: core/Python `Table::shape_schema` /
 `Reader.shape_schema`, C `jazmin_shape_schema` / `jazmin_saved_shape_schema`, Java `shapeSchema` / `savedShapeSchema`),

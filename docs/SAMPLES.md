@@ -111,6 +111,11 @@ viewer.
   also stops the write when its listener throws, USER-GUIDE 16), changed by a change file that a key sends and the owner applies, and asked who it is shared with; its last
   step but one writes the owner's rows as CSV text and makes a new file from that text, and its last gives the file a new
   owner key and Bob a new access key (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
+- **Java (key service):** [`java/examples/KeyService.java`](../java/examples/KeyService.java): the owner's side of a
+  shared file — what a file says of itself with no key (`inspect`), an access key's id (`accessKeyId`), the unlock
+  tokens of online keys (`listUnlockTokens` / `issueUnlockToken`) and locks (`listFileUnlockTokens` /
+  `issueFileUnlockToken`), the access key behind an id (`accessKeyOf`), and a compaction (`compact`); over the shared
+  interop fixtures (USER-GUIDE 18, 29). CI runs it on Linux, Windows and macOS.
 - **C (new keys):** [`rust/jazmin-c/examples/rotate.c`](../rust/jazmin-c/examples/rotate.c): a shared file under a new
   owner key, with the new keys read from the set of secrets by name (USER-GUIDE 28). CI runs it on Linux and macOS, on
   the file that `share.c` wrote, and builds it on Windows.

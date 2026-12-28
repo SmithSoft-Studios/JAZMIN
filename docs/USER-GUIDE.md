@@ -3097,6 +3097,15 @@ jazmin_compact("orders.jzm", key, NULL, "{\"compactIndexes\": true}", &out, &err
 jazmin_buffer_free(&out);
 ```
 
+The Java library (section 29) has the same single call, `Jazmin.compact`, with the file-wide write options on a
+`CompactOptions` and a typed `CompactResult` (the tables, and the size before and after):
+
+```java
+// A file with no key; a shared file takes its owner key as the key.
+CompactResult done = Jazmin.compact(Path.of("orders.jzm"), new CompactOptions().compactIndexes(true));
+System.out.println(done.rowCount() + " rows, " + done.bytesBefore() + " -> " + done.bytesAfter() + " bytes");
+```
+
 ```js
 update('orders.jzm', { key, indexes: {
   customer: ['sorted', 'trigram'],   // add a text-search index beside the sorted one
@@ -3797,6 +3806,21 @@ jazmin_secrets_free(made);
 
 `jazmin_access_key_id` gives a key's id (16 hex digits), `jazmin_access_key_of` the key a file grants by that id, and
 `jazmin_list_file_unlock_tokens` / `jazmin_issue_file_unlock_token` the `jzf1-...` tokens of online locks.
+
+The Java library (section 29) runs the same key service, with the same names, over the C library. A key or token is
+never put in JSON: the list methods hand each token back as the token itself, in a typed entry.
+
+```java
+FileInfo info = Jazmin.inspect(Path.of("statement.jzm"));        // readable with no key: fileId, version, flags
+String keyId = Jazmin.accessKeyId(accessKey);                    // 16 hex digits; not a secret
+
+// Key service (holds the owner key):
+String token = Jazmin.issueUnlockToken(path, ownerKey, keyId);   // JazminAccessExpiredException after expiry
+List<UnlockTokenInfo> all = Jazmin.listUnlockTokens(path, ownerKey);          // keyId, label, expires, token
+String granted = Jazmin.accessKeyOf(path, ownerKey, keyId);                   // the access key behind an id
+List<FileUnlockTokenInfo> locks = Jazmin.listFileUnlockTokens(path, ownerKey); // online locks' jzf1-... tokens
+String lockToken = Jazmin.issueFileUnlockToken(path, ownerKey, "payroll");
+```
 
 ### 18.4 How winding the clock back is caught (offline keys)
 
@@ -7856,3 +7880,31 @@ for (RotatedAccessKey key : rotated.accessKeys()) {
   token.
 
 A runnable tour of writing is [java/examples/Write.java](../java/examples/Write.java).
+
+**The owner's key service, and compaction** (section 18 says what a key service is for):
+
+```java
+FileInfo info = Jazmin.inspect(path);                             // readable with no key: fileId, version, flags
+
+// With the owner key (hold it off web pages: it reads and changes everything):
+String keyId = Jazmin.accessKeyId(accessKey);                     // 16 hex digits; names a key to the service
+String token = Jazmin.issueUnlockToken(path, ownerKey, keyId);    // an online key's token, checked against expiry
+for (UnlockTokenInfo t : Jazmin.listUnlockTokens(path, ownerKey)) send(t.keyId(), t.token());
+String granted = Jazmin.accessKeyOf(path, ownerKey, keyId);       // the access key behind an id (spec 7.8)
+for (FileUnlockTokenInfo l : Jazmin.listFileUnlockTokens(path, ownerKey)) store(l.lockId(), l.token());
+String lockToken = Jazmin.issueFileUnlockToken(path, ownerKey, "payroll"); // for reader.unlock(id, ...)
+
+CompactResult done = Jazmin.compact(path, new CompactOptions().key(ownerKey).compactIndexes(true));
+```
+
+- `inspect` reads the first 64 bytes and needs no key: a service can see what a file is before it is asked for
+  anything. `accessKeyId` is derived from the key alone, so it is stable and is not a secret.
+- `issueUnlockToken` / `listUnlockTokens` give the `jzu1-...` tokens of a file's online keys, and `issueFileUnlockToken`
+  / `listFileUnlockTokens` the `jzf1-...` tokens of online locks (a password lock has none). A key or token is never in
+  JSON: each list entry carries the token itself.
+- `compact` writes a file again in full (spec 11.1): it drops rows that appends deleted or replaced and merges each
+  index, and gives the size before and after. A file shared with access keys takes its owner key as `key`;
+  `CompactOptions` has the file-wide write options (`codec`, `level`, `chunkRows`, `chunkBytes`, `compactIndexes`,
+  `regroup`).
+
+A runnable tour of the key service is [java/examples/KeyService.java](../java/examples/KeyService.java).

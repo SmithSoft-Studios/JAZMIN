@@ -7,6 +7,22 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Java: the owner-side key service and a dedicated compaction (roadmap Tier-1 items #568 and 5; the last of #568).**
+  The Java library now runs a key service for a shared file, matching JavaScript, .NET, the Rust core, Python and C:
+  `Jazmin.inspect` (what a file says of itself with no key — a `FileInfo` of `fileId`, `version`, `encrypted`,
+  `passwordProtected`, `accessControlled`, `appended`, read from the first 64 bytes), `Jazmin.accessKeyId` (an access
+  key's id, 16 hexadecimal digits — not a secret), `Jazmin.issueUnlockToken` and `Jazmin.listUnlockTokens` (the unlock
+  tokens of a file's online keys, `jzu1-...`, as `UnlockTokenInfo`), `Jazmin.accessKeyOf` (the access key a file
+  grants, by the key's id), and `Jazmin.issueFileUnlockToken` and `Jazmin.listFileUnlockTokens` (the unlock tokens of
+  online locks, `jzf1-...`, as `FileUnlockTokenInfo`). A dedicated `Jazmin.compact` (with `CompactOptions` and a
+  `CompactResult`) writes a file again in full, with the size before and after. The method names and result shapes
+  mirror the reference libraries. A key or token is never put in JSON: the list methods take each token back through a
+  `jazmin_secrets` set and hand the caller the token itself. No file-format change and no new cryptographic dependency
+  (the C library's owner-side functions, `jazmin_inspect`/`jazmin_access_key_id`/`jazmin_issue_unlock_token`/
+  `jazmin_list_unlock_tokens`/`jazmin_access_key_of`/`jazmin_issue_file_unlock_token`/`jazmin_list_file_unlock_tokens`/
+  `jazmin_compact`, are reused through Panama). As a companion change, the C `jazmin_compact` now accepts `regroup` in
+  its options (wired to the core's `Update::regroup`), so the Java `CompactOptions.regroup` works end to end; the C
+  library already had the other file-wide write options. No format change (regroup only reorders rows physically).
 - **Progress and cancel on long writes in C and Java (roadmap Tier-1 item 4).** The C library and the Java binding were
   the last two surfaces without the progress/cancel the Rust core, JavaScript, .NET and Python already had. C adds one
   function and one callback type: `jazmin_writer_on_progress(writer, callback, ctx, error)` sets a
@@ -92,7 +108,7 @@ numbers: their releases are under "Python package" and "Java library" headings.
   gives it. `options_json` is NULL or the file-wide options to write with (`codec`, `level`, `chunkRows`, `chunkBytes`,
   `compactIndexes`); the row and share options an update takes are refused. A shared file compacts with its owner key,
   as JavaScript and .NET already allowed. JavaScript, .NET and the Rust core already had `compact`. No file-format
-  change. (Regroup-on-compact and the dedicated `compact` in Java are still to come.)
+  change. (`regroup` and the dedicated `compact` in Java are added above.)
 - **A reader reports a password file's KDF count (issue #574, decision 3a).** `describe` now carries `kdfIterations`
   for a file encrypted with a password (spec 7.2) — the PBKDF2 rounds it was written with — and leaves it out for any
   other file. JavaScript (`reader.kdfIterations`), .NET (`JazminReader.KdfIterations`) and the Rust core already

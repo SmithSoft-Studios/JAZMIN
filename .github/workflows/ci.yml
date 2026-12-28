@@ -534,6 +534,7 @@ jobs:
         run: |
           java --enable-native-access=ALL-UNNAMED "-Djazmin.library=$GITHUB_WORKSPACE/rust/target/release/${{ matrix.library }}" -cp target/classes examples/Quickstart.java
           java --enable-native-access=ALL-UNNAMED "-Djazmin.library=$GITHUB_WORKSPACE/rust/target/release/${{ matrix.library }}" -cp target/classes examples/Write.java
+          java --enable-native-access=ALL-UNNAMED "-Djazmin.library=$GITHUB_WORKSPACE/rust/target/release/${{ matrix.library }}" -cp target/classes examples/KeyService.java
 
   # The next .NET release, while it is a preview: the .NET 10 build runs on the newer runtime, so problems show up
   # before it ships. It does not block pull requests.
