@@ -1173,7 +1173,9 @@ impl Reader {
     #[pyo3(signature = (*, quick=false))]
     fn verify<'py>(&self, py: Python<'py>, quick: bool) -> PyResult<Bound<'py, PyDict>> {
         let file = self.shared.file()?;
-        let verified = py.detach(|| if quick { file.reader.verify_quick() } else { file.reader.verify() }).map_err(raise)?;
+        let verified = py
+            .detach(|| if quick { file.reader.verify_quick() } else { file.reader.verify() })
+            .map_err(raise)?;
         let out = PyDict::new(py);
         out.set_item("checked_by", verified.checked_by.name())?;
         out.set_item("sections", verified.sections)?;
