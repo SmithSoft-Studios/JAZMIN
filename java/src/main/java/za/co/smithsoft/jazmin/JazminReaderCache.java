@@ -90,9 +90,9 @@ public final class JazminReaderCache implements AutoCloseable {
             if (handle.isFreed()) {
                 throw new IllegalStateException("The reader cache is closed");
             }
-            MemorySegment key = Native.secret(arena, o.key);
-            MemorySegment password = Native.secret(arena, o.password);
-            MemorySegment token = Native.secret(arena, o.unlockToken);
+            MemorySegment key = o.key.toNative(arena);
+            MemorySegment password = o.password.toNative(arena);
+            MemorySegment token = o.unlockToken.toNative(arena);
             MemorySegment out = arena.allocate(ValueLayout.ADDRESS);
             out.set(ValueLayout.ADDRESS, 0, MemorySegment.NULL);
             MemorySegment error = Native.errorPlace(arena);
@@ -104,6 +104,9 @@ public final class JazminReaderCache implements AutoCloseable {
                 throw Native.unexpected(failed);
             } finally {
                 Native.wipe(key, password, token);
+                o.key.wipe();
+                o.password.wipe();
+                o.unlockToken.wipe();
             }
             Native.check(status, error);
             return new JazminReaderLease(out.get(ValueLayout.ADDRESS, 0));

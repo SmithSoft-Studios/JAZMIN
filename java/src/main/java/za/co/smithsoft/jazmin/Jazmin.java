@@ -1,6 +1,7 @@
 package za.co.smithsoft.jazmin;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -60,6 +61,25 @@ public final class Jazmin {
         });
     }
 
+    /** Opens a file from a stream, which is read fully into memory, with no key. See {@link #open(InputStream, OpenOptions)}. */
+    public static JazminReader open(InputStream stream) throws IOException {
+        return open(stream, null);
+    }
+
+    /**
+     * Opens a file from a stream, which is read fully into memory and then opened as {@link #open(byte[], OpenOptions)}
+     * opens those bytes: the whole file is held, so prefer {@link #open(Path, OpenOptions)} for a file on disk, which
+     * reads it as it goes. The stream is read to its end but not closed: close it yourself.
+     *
+     * @throws IOException when the stream cannot be read
+     * @throws JazminFormatException when it is not a JAZMIN file, or is damaged
+     * @throws JazminKeyException when the key or password does not open it (also its three kinds)
+     */
+    public static JazminReader open(InputStream stream, OpenOptions options) throws IOException {
+        java.util.Objects.requireNonNull(stream, "stream");
+        return open(stream.readAllBytes(), options);
+    }
+
     private interface Opening {
         int open(Arena arena, MemorySegment key, MemorySegment password, MemorySegment token, MemorySegment json, MemorySegment out,
                 MemorySegment error) throws Throwable;
@@ -68,9 +88,9 @@ public final class Jazmin {
     private static JazminReader opened(OpenOptions given, Opening opening) throws IOException {
         OpenOptions options = given == null ? new OpenOptions() : given;
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment key = Native.secret(arena, options.key);
-            MemorySegment password = Native.secret(arena, options.password);
-            MemorySegment token = Native.secret(arena, options.unlockToken);
+            MemorySegment key = options.key.toNative(arena);
+            MemorySegment password = options.password.toNative(arena);
+            MemorySegment token = options.unlockToken.toNative(arena);
             MemorySegment out = arena.allocate(ValueLayout.ADDRESS);
             out.set(ValueLayout.ADDRESS, 0, MemorySegment.NULL);
             MemorySegment error = Native.errorPlace(arena);
@@ -81,6 +101,9 @@ public final class Jazmin {
                 throw Native.unexpected(failed);
             } finally {
                 Native.wipe(key, password, token);
+                options.key.wipe();
+                options.password.wipe();
+                options.unlockToken.wipe();
             }
             Native.check(status, error);
             return new JazminReader(out.get(ValueLayout.ADDRESS, 0));
@@ -355,8 +378,8 @@ public final class Jazmin {
         String json = members.isEmpty() && !always ? null : Json.write(members);
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment secrets = named.make(arena);
-            MemorySegment key = Native.secret(arena, options.key);
-            MemorySegment password = Native.secret(arena, options.password);
+            MemorySegment key = options.key.toNative(arena);
+            MemorySegment password = options.password.toNative(arena);
             MemorySegment out = arena.allocate(ValueLayout.ADDRESS);
             out.set(ValueLayout.ADDRESS, 0, MemorySegment.NULL);
             MemorySegment error = Native.errorPlace(arena);
@@ -367,6 +390,8 @@ public final class Jazmin {
                 throw Native.unexpected(failed);
             } finally {
                 Native.wipe(key, password);
+                options.key.wipe();
+                options.password.wipe();
                 SecretSet.free(secrets);
             }
             Native.check(status, error);
@@ -384,8 +409,8 @@ public final class Jazmin {
         ApplyOptions options = given == null ? new ApplyOptions() : given;
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment change = changeFile.length == 0 ? arena.allocate(1) : arena.allocateFrom(ValueLayout.JAVA_BYTE, changeFile);
-            MemorySegment key = Native.secret(arena, options.key);
-            MemorySegment password = Native.secret(arena, options.password);
+            MemorySegment key = options.key.toNative(arena);
+            MemorySegment password = options.password.toNative(arena);
             MemorySegment out = Native.bufferPlace(arena);
             MemorySegment error = Native.errorPlace(arena);
             int status;
@@ -396,6 +421,8 @@ public final class Jazmin {
                 throw Native.unexpected(failed);
             } finally {
                 Native.wipe(key, password);
+                options.key.wipe();
+                options.password.wipe();
             }
             Native.check(status, error);
             return Applied.from(Json.parse(Native.takenText(out)));
@@ -419,10 +446,10 @@ public final class Jazmin {
         java.util.Objects.requireNonNull(path, "path");
         RotateOptions options = given == null ? new RotateOptions() : given;
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment key = Native.secret(arena, options.key);
-            MemorySegment password = Native.secret(arena, options.password);
-            MemorySegment newKey = Native.secret(arena, options.newKey);
-            MemorySegment newPassword = Native.secret(arena, options.newPassword);
+            MemorySegment key = options.key.toNative(arena);
+            MemorySegment password = options.password.toNative(arena);
+            MemorySegment newKey = options.newKey.toNative(arena);
+            MemorySegment newPassword = options.newPassword.toNative(arena);
             MemorySegment out = Native.bufferPlace(arena);
             MemorySegment error = Native.errorPlace(arena);
             int status;
@@ -433,6 +460,10 @@ public final class Jazmin {
                 throw Native.unexpected(failed);
             } finally {
                 Native.wipe(key, password, newKey, newPassword);
+                options.key.wipe();
+                options.password.wipe();
+                options.newKey.wipe();
+                options.newPassword.wipe();
             }
             checkNewKey(status, error);
             return Json.whole(Json.object(Json.parse(Native.takenText(out))).get("bytes"));
@@ -518,8 +549,8 @@ public final class Jazmin {
         java.util.Objects.requireNonNull(path, "path");
         PublisherOptions options = given == null ? new PublisherOptions() : given;
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment key = Native.secret(arena, options.key);
-            MemorySegment password = Native.secret(arena, options.password);
+            MemorySegment key = options.key.toNative(arena);
+            MemorySegment password = options.password.toNative(arena);
             MemorySegment out = Native.bufferPlace(arena);
             MemorySegment error = Native.errorPlace(arena);
             int status;
@@ -530,6 +561,8 @@ public final class Jazmin {
                 throw Native.unexpected(failed);
             } finally {
                 Native.wipe(key, password);
+                options.key.wipe();
+                options.password.wipe();
             }
             Native.check(status, error);
             return PublisherResult.from(Json.parse(Native.takenText(out)));
@@ -776,8 +809,8 @@ public final class Jazmin {
         java.util.Objects.requireNonNull(path, "path");
         CompactOptions options = given == null ? new CompactOptions() : given;
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment key = Native.secret(arena, options.key);
-            MemorySegment password = Native.secret(arena, options.password);
+            MemorySegment key = options.key.toNative(arena);
+            MemorySegment password = options.password.toNative(arena);
             MemorySegment out = Native.bufferPlace(arena);
             MemorySegment error = Native.errorPlace(arena);
             int status;
@@ -788,6 +821,8 @@ public final class Jazmin {
                 throw Native.unexpected(failed);
             } finally {
                 Native.wipe(key, password);
+                options.key.wipe();
+                options.password.wipe();
             }
             Native.check(status, error);
             return CompactResult.from(Native.takenText(out));

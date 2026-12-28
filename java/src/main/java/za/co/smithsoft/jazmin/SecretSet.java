@@ -13,11 +13,18 @@ import java.util.Objects;
  * making, the options' JSON has the name, and the C library is given the secret under it. So no secret is in JSON.
  */
 final class SecretSet {
-    private final List<String> values = new ArrayList<>();
+    private final List<Secret> values = new ArrayList<>();
 
-    /** The name the secret goes under. */
+    /** The name a text secret goes under. */
     String name(String secret) {
-        Objects.requireNonNull(secret, "a key, a password or a token");
+        return name(Secret.of(Objects.requireNonNull(secret, "a key, a password or a token")));
+    }
+
+    /** The name a secret goes under; a {@code char[]} secret is consumed and zeroed by {@link #make}. */
+    String name(Secret secret) {
+        if (!secret.given()) {
+            throw new NullPointerException("a key, a password or a token");
+        }
         values.add(secret);
         return "secret " + values.size();
     }
@@ -31,12 +38,14 @@ final class SecretSet {
         MemorySegment set = empty(arena);
         try {
             for (int i = 0; i < values.size(); i++) {
-                MemorySegment value = Native.secret(arena, values.get(i));
+                Secret secret = values.get(i);
+                MemorySegment value = secret.toNative(arena);
                 int status;
                 try {
                     status = (int) Native.SECRETS_SET.invokeExact(set, Native.text(arena, "secret " + (i + 1)), value, error);
                 } finally {
                     Native.wipe(value);
+                    secret.wipe();
                 }
                 Native.check(status, error);
             }

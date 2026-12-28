@@ -6,8 +6,8 @@ import java.util.Map;
 
 /** What a change file is applied with ({@link Jazmin#applyChanges}): the file's key or password, and how. */
 public final class ApplyOptions {
-    String key;
-    String password;
+    Secret key = Secret.NONE;
+    Secret password = Secret.NONE;
     private boolean overwrite;
     private boolean dryRun;
     private String keyId;
@@ -18,12 +18,27 @@ public final class ApplyOptions {
 
     /** The file's key: of a file shared with access keys, its owner key. */
     public ApplyOptions key(String key) {
-        this.key = key;
+        this.key = Secret.of(key);
+        return this;
+    }
+
+    /**
+     * The file's key as a {@code char[]}, which can be wiped. The array is consumed: its contents are zeroed once the
+     * change file is applied (whether that succeeds or fails), so do not reuse it or these options afterwards.
+     */
+    public ApplyOptions key(char[] key) {
+        this.key = Secret.of(key);
         return this;
     }
 
     public ApplyOptions password(String password) {
-        this.password = password;
+        this.password = Secret.of(password);
+        return this;
+    }
+
+    /** The file's password as a {@code char[]}, which can be wiped. The array is consumed and zeroed once the change file is applied (see {@link #key(char[])}). */
+    public ApplyOptions password(char[] password) {
+        this.password = Secret.of(password);
         return this;
     }
 
@@ -71,7 +86,6 @@ public final class ApplyOptions {
     /** Says which secrets were given, and never what they are. */
     @Override
     public String toString() {
-        return "ApplyOptions[key=" + (key == null ? "none" : "given") + ", password=" + (password == null ? "none" : "given") + ", overwrite=" + overwrite
-                + ", dryRun=" + dryRun + "]";
+        return "ApplyOptions[key=" + key + ", password=" + password + ", overwrite=" + overwrite + ", dryRun=" + dryRun + "]";
     }
 }

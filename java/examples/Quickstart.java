@@ -99,6 +99,14 @@ public final class Quickstart {
                 System.out.println("9b. docs/za.bin streamed: " + total + " bytes in " + blocks + " read(s), block by block");
             }
         }
+        // A file can be opened from an InputStream (read fully into memory) instead of a Path, and a key or password
+        // can be a wipeable char[] instead of a String: the overload zeroes the array once the file is opened.
+        char[] keyChars = key.group(1).toCharArray();
+        try (InputStream stream = Files.newInputStream(encrypted);
+                JazminReader reader = Jazmin.open(stream, OpenOptions.key(keyChars))) {
+            System.out.println("9c. Opened from a stream with a char[] key: " + reader.count() + " rows; key array wiped afterwards: " + (keyChars[0] == '\0'));
+        }
+
         System.out.println("10. Who published js-plain.jzm: " + Jazmin.verifyPublisher(fixtures.resolve("js-plain.jzm")).status());
 
         // A masked column is stored as two or three columns: what it shows, what is not masked, and the column itself

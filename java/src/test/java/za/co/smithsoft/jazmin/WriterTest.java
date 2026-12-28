@@ -203,7 +203,7 @@ class WriterTest {
                 .packageSettings(Map.of("entry", "index.html", "title", "People"))
                 .shape(ShapeSpec.of("By country", "{\"$rows\": {\"name\": \"name\", \"country\": \"country\"}}").description("Names by country").makeDefault())
                 .shape(ShapeSpec.of("Ids", "{\"$rows\": \"id\"}"));
-        String key = options.key;
+        String key = owner;
         try (JazminWriter writer = Jazmin.create(path, options)) {
             writer.rows(ArrowData.stream(PEOPLE, people(1, 4)));
             writer.file(FileSpec.path("index.html").type("text/html").actions(Map.of("save", false)), "<h1>People</h1>".getBytes(StandardCharsets.UTF_8));

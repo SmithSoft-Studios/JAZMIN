@@ -7808,8 +7808,17 @@ try (JazminReader reader = Jazmin.open(Path.of("people.jzm"), OpenOptions.key("j
   and envelope without decompressing them, with the same result on a good file (section 17.6).
 - Filters and shapes are JSON text, the filters of section 8. Text that is not JSON is refused with
   `JazminValidationException`.
+- A file is opened from a `Path`, from a `byte[]`, or from an `InputStream` (`Jazmin.open(stream)` /
+  `Jazmin.open(stream, options)`): the stream is read fully into memory and then opened from those bytes, and it is
+  read to its end but not closed (close it yourself). Prefer `open(Path, ...)` for a file on disk, which reads it as it
+  goes rather than holding the whole file.
 - A key, a password or an unlock token goes in `OpenOptions` (or in `unlock`), never in JSON. No message repeats
-  one.
+  one. Each can be given as a `String` or as a wipeable `char[]` (`OpenOptions.key(char[])`, `.password(char[])`,
+  `.unlockToken(char[])`, and the same on the write, compact, apply, rotate and publisher options, on `Grant` and
+  `LockSpec`, and on `unlock(lock, char[], char[])`). The `char[]` is encoded to UTF-8 without becoming a `String`, so
+  the secret does not linger on the heap; the overload **consumes** the array, zeroing its contents once the native
+  call returns (whether it succeeds or fails), so do not reuse the array afterwards. Use `char[]` where you can clear
+  the secret from memory; the `String` forms stay for convenience.
 - Close a reader when you are done (try-with-resources). One reader can be used by several threads.
 - Errors are `JazminException` and its kinds, named as in .NET: `JazminFormatException`, `JazminKeyException`
   (with `JazminUnlockRequiredException`, `JazminAccessExpiredException`, `JazminFileLockedException`),

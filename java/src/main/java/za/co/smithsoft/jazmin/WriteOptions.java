@@ -9,8 +9,8 @@ import java.util.Map;
  * @param <T> the options class itself, so that calls chain
  */
 public abstract class WriteOptions<T extends WriteOptions<T>> {
-    String key;
-    String password;
+    Secret key = Secret.NONE;
+    Secret password = Secret.NONE;
     private String codec;
     private Integer level;
     private Long chunkRows;
@@ -30,13 +30,28 @@ public abstract class WriteOptions<T extends WriteOptions<T>> {
      * file shared with access keys takes its owner key.
      */
     public T key(String key) {
-        this.key = key;
+        this.key = Secret.of(key);
+        return self();
+    }
+
+    /**
+     * The file's key as a {@code char[]}, which can be wiped. The array is consumed: its contents are zeroed once the
+     * write is attempted (whether it succeeds or fails), so do not reuse it or these options afterwards.
+     */
+    public T key(char[] key) {
+        this.key = Secret.of(key);
         return self();
     }
 
     /** The file's password, in place of a key. */
     public T password(String password) {
-        this.password = password;
+        this.password = Secret.of(password);
+        return self();
+    }
+
+    /** The file's password as a {@code char[]}, which can be wiped. The array is consumed and zeroed once the write is attempted (see {@link #key(char[])}). */
+    public T password(char[] password) {
+        this.password = Secret.of(password);
         return self();
     }
 
@@ -98,6 +113,6 @@ public abstract class WriteOptions<T extends WriteOptions<T>> {
     /** Says which secrets were given, and never what they are. */
     @Override
     public String toString() {
-        return getClass().getSimpleName() + "[key=" + (key == null ? "none" : "given") + ", password=" + (password == null ? "none" : "given") + "]";
+        return getClass().getSimpleName() + "[key=" + key + ", password=" + password + "]";
     }
 }

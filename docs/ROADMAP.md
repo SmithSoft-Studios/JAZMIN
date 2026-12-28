@@ -106,7 +106,14 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
    (`verify(quick=True)`), C (`jazmin_verify_quick`) and Java (`verify(boolean quick)`), beside JavaScript's
    `verify({ quick })` and .NET's `Verify(quick: true)`. Each section's CRC-32 and envelope without decompressing it, a
    plain file only.
-9. **Java ergonomics:** `open(InputStream)`, a random-access Arrow cursor, and `char[]` (wipeable) passwords and keys.
+9. **Java ergonomics:** `open(InputStream)` and `char[]` (wipeable) passwords and keys are **done** — `Jazmin.open(InputStream[, OpenOptions])`
+   (reads the stream into memory, then opens from bytes), and a `char[]` overload beside every `String` key/password/token
+   (on `OpenOptions`, the write/compact/apply/rotate/publisher options, `Grant`, `LockSpec` and `JazminReader.unlock`):
+   encoded to UTF-8 without going through a `String` and zeroed in a `finally` once the native call returns. Additive
+   Java API only; no format or crypto change. **The random-access Arrow cursor is deferred:** Java already has single-row
+   random access (`getRow(table, row)`) and a forward Arrow stream (`query()`), so a genuine seekable/windowed Arrow
+   cursor needs a new C ABI function (a positioned batch read) — a separate C + Java task (see docs/TASKS.md), not built
+   speculatively here.
 
 ### Tier 3 — host-specific helpers (the Scout "reports" item)
 

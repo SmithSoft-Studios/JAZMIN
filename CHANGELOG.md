@@ -7,6 +7,21 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Java ergonomics: `open(InputStream)` and wipeable `char[]` secrets (roadmap Tier-2 item 9).** The Java binding
+  adds `Jazmin.open(InputStream)` and `Jazmin.open(InputStream, OpenOptions)`, which read the stream fully into memory
+  and open it as `open(byte[], options)` does (the stream is read to its end but not closed); prefer `open(Path, ...)`
+  for a file on disk, which reads it as it goes rather than holding the whole file. Every place a key, password or
+  unlock token is accepted now has a `char[]` overload beside the existing `String` one — on `OpenOptions`,
+  `CreateOptions`/`AppendOptions`/`UpdateOptions`, `CompactOptions`, `ApplyOptions`, `RotateOptions`,
+  `PublisherOptions`, `Grant`, `LockSpec` and `JazminReader.unlock` — so a secret can be held in a wipeable array
+  instead of an immutable `String`. The `char[]` is encoded to UTF-8 for the C call through a `CharBuffer` (it never
+  becomes a `String`), the intermediate bytes are zeroed at once, and the caller's `char[]` is zeroed in a `finally`
+  once the native call returns (success or failure): each overload consumes the array it is given, so it is not reused.
+  The `String` overloads are unchanged and still work. No file-format change (additive Java API only); crypto and key
+  handling are untouched — the bytes that reach the C ABI are the same. The third item 9 idea, a random-access Arrow
+  cursor, is deferred: Java already has single-row random access (`getRow(table, row)`, an Arrow IPC stream of one row)
+  and forward Arrow streaming (`query()`), and a true seekable/windowed Arrow cursor needs a new C ABI function (a
+  separate C + Java task, noted in docs/TASKS.md).
 - **Streamed single-file embeds in the C library and the Java binding, the last two surfaces (roadmap Tier-2 item 7).**
   C adds a file-stream handle beside the query stream: `jazmin_open_file(reader, path, out, error)` opens a stored file
   (failing up front on a missing path or a locked file, as `jazmin_read_file` does), `jazmin_file_next(stream, out,
