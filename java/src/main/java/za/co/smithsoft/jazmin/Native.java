@@ -41,6 +41,12 @@ final class Native {
     static final MethodHandle READER_FREE = function("jazmin_reader_free", FunctionDescriptor.ofVoid(ADDRESS));
     static final MethodHandle READER_CHANGED = status("jazmin_reader_changed", ADDRESS, ADDRESS);
     static final MethodHandle READER_REFRESH = status("jazmin_reader_refresh", ADDRESS, ADDRESS);
+    static final MethodHandle READER_CACHE_NEW = status("jazmin_reader_cache_new", JAVA_LONG, ADDRESS);
+    static final MethodHandle READER_CACHE_OPEN = status("jazmin_reader_cache_open", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+    static final MethodHandle READER_CACHE_LEASE_READER = function("jazmin_reader_cache_lease_reader", FunctionDescriptor.of(ADDRESS, ADDRESS));
+    static final MethodHandle READER_CACHE_LEASE_FREE = function("jazmin_reader_cache_lease_free", FunctionDescriptor.ofVoid(ADDRESS));
+    static final MethodHandle READER_CACHE_CLEAR = function("jazmin_reader_cache_clear", FunctionDescriptor.ofVoid(ADDRESS));
+    static final MethodHandle READER_CACHE_FREE = function("jazmin_reader_cache_free", FunctionDescriptor.ofVoid(ADDRESS));
     static final MethodHandle DESCRIBE = status("jazmin_describe", ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle QUERY = status("jazmin_query", ADDRESS, ADDRESS, ADDRESS, ADDRESS);
     static final MethodHandle STREAM_NEXT = status("jazmin_stream_next", ADDRESS, ADDRESS);
