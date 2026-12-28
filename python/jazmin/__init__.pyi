@@ -411,13 +411,19 @@ class Writer:
         type: Optional[str] = None,
         groups: Optional[Iterable[str]] = None,
         actions: Optional[dict[str, Union[bool, dict[str, Any]]]] = None,
+        group_actions: Optional[dict[str, dict[str, Union[bool, dict[str, Any]]]]] = None,
+        page: Optional[dict[str, Any]] = None,
         lock: Optional[str] = None,
     ) -> None:
         """Stores a file in the file being written (an embedded file) under `path`, a relative path with `/`
         between its parts. Its bytes are `content` (text is stored as UTF-8), or those of `file`, the path of a
         file on disk, which is read a block at a time. `type` is its media type (else from the path's extension)
         and `actions` what viewers may do with it, for example `{"save": False}`; its `"pdf"` may be page settings
-        for the file's PDFs, such as `{"format": "A4", "landscape": True}`. The same bytes under several
+        for the file's PDFs, such as `{"format": "A4", "landscape": True}`. For a shared (access-controlled) file,
+        `group_actions` gives some of the file's groups their own actions in place of `actions`, a dict of each
+        group's actions by its name (for example `{"hr": {"save": True}, "staff": {"save": False}}`), and `page`
+        makes the file a page of the document only its groups' keys know of, a dict `{"title", "online", "table",
+        "pdf", "actions", "order"}`; both are refused on a file that is not shared. The same bytes under several
         paths are stored once. `lock` is the id of one of the writer's `locks`: a key reads the file once it has
         opened that lock. What is refused (JazminValidationError) is not stored."""
     def finish(self) -> None:
@@ -455,7 +461,7 @@ def write(
 ) -> int:
     """Writes a file from an iterable of rows, and gives their number. The arguments are those of `Writer`, and
     `files`: the files to store in it, each a dict with its `path`, its `content` or `file`, and when wanted its
-    `type`, `groups`, `actions` and `lock`, as `Writer.add_file` takes them. `shapes` are export shapes
+    `type`, `groups`, `actions`, `group_actions`, `page` and `lock`, as `Writer.add_file` takes them. `shapes` are export shapes
     the file keeps by name, each a dict as `Reader.shapes` gives it (`name`, `shape`, and when wanted `description`,
     `default`, `table`, `groups`), checked against the tables before anything is written. `links` declares links
     between the tables (spec 6.6), each `{"name", "from": {"table", "columns"}, "to": {"table", "columns"}}`,
