@@ -90,10 +90,14 @@ jazmin_reader_free(reader);
   is not known is an error, so that a mistake in a name shows. A message names an option as you gave it. A file's
   `writtenAt` is its last append or, if it was never appended to, when it was written (an update writes it again).
 - **Keys, passwords and unlock tokens have parameters of their own.** Never put one in JSON. No error repeats one.
+- **A stored file, block by block:** `jazmin_read_file` gives a whole stored file (checked against its SHA-256);
+  `jazmin_open_file` opens one as a stream, read with `jazmin_file_next` a block at a time (an empty buffer ends it,
+  as `jazmin_stream_next` does) and freed with `jazmin_file_free`, so about one block is held rather than the whole
+  file. The blocks join back to exactly what `jazmin_read_file` gives, and the SHA-256 is checked after the last.
 - **Free what you are given** with the matching function: `jazmin_buffer_free`, `jazmin_error_free`,
-  `jazmin_stream_free`, `jazmin_reader_free`. A stream may outlive its reader.
-- **Threads:** one reader for several threads at once; one stream, one writer or one set of secrets for one thread at
-  a time.
+  `jazmin_stream_free`, `jazmin_file_free`, `jazmin_reader_free`. A stream may outlive its reader.
+- **Threads:** one reader for several threads at once; one stream, one file stream, one writer or one set of secrets
+  for one thread at a time.
 
 ## Write a file
 

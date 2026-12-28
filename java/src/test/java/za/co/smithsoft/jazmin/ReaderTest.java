@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -177,6 +178,32 @@ class ReaderTest {
                     assertThrows(JazminValidationException.class, () -> reader.readFile("index.html", -2, 3)).getMessage());
             assertThrows(JazminValidationException.class, () -> reader.readFile("index.html", 0, -2));
             assertThrows(NullPointerException.class, () -> reader.readFile(null));
+        }
+    }
+
+    @Test
+    void anEmbeddedFileStreamsBlockByBlock() throws IOException {
+        try (JazminReader reader = Jazmin.open(FIXTURES.resolve("js-files-key.jzm"), with("key"))) {
+            byte[] whole = reader.readFile("docs/za.bin");
+            assertEquals(600_000, whole.length); // 600,000 bytes: more than one 256 KiB block
+            // The blocks join back to exactly what readFile gives, with about one block held at a time.
+            try (InputStream file = reader.openFile("docs/za.bin")) {
+                assertArrayEquals(whole, file.readAllBytes());
+            }
+            // A short file is read the same way, and an empty file gives no bytes.
+            try (InputStream page = reader.openFile("index.html")) {
+                assertArrayEquals(reader.readFile("index.html"), page.readAllBytes());
+            }
+            try (InputStream empty = reader.openFile("empty.txt")) {
+                assertEquals(0, empty.readAllBytes().length);
+            }
+            // A path this key does not see is refused up front, before any block, as readFile is.
+            assertThrows(JazminValidationException.class, () -> reader.openFile("nobody.txt"));
+            assertThrows(NullPointerException.class, () -> reader.openFile(null));
+            // close() releases the stream: reading it after is refused.
+            InputStream closed = reader.openFile("index.html");
+            closed.close();
+            assertThrows(IOException.class, () -> closed.read());
         }
     }
 

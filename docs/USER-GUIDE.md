@@ -7664,6 +7664,26 @@ while (jazmin_stream_next(stream, &piece, &error) == JAZMIN_OK && piece.len > 0)
   stored.
 - A key, a password or an unlock token has a parameter of its own. Never put one in the JSON.
 
+**A stored file, block by block.** `jazmin_read_file` gives a whole stored file at once (checked against its
+SHA-256); `jazmin_open_file` streams one, about one block in memory at a time, with a handle like the query stream:
+
+```c
+jazmin_open_file(reader, "docs/terms.pdf", &file, &error);
+for (;;) {
+    jazmin_buffer block;
+    if (jazmin_file_next(file, &block, &error) != JAZMIN_OK || block.len == 0) { jazmin_buffer_free(&block); break; }
+    /* the next block of the file, in order: write it, then free it */
+    jazmin_buffer_free(&block);
+}
+jazmin_file_free(file);   /* at its end or before */
+```
+
+- The blocks join back to exactly what `jazmin_read_file` gives. `jazmin_file_next` sets an empty buffer (`len` 0,
+  `data` NULL) at the end, as `jazmin_stream_next` does. The file's SHA-256 is checked once the last block has been
+  read: a file that does not match it is `JAZMIN_FORMAT` on the final step. A path this key does not see, or a file
+  behind a lock that is not open, fails at `jazmin_open_file`, before any block. One file stream is for one thread at
+  a time, and goes on working after its reader is freed.
+
 **CSV**, for a program with no Arrow library, and for CSV files of any size (the rules are those of section 11):
 
 ```c
@@ -7778,6 +7798,12 @@ try (JazminReader reader = Jazmin.open(Path.of("people.jzm"), OpenOptions.key("j
   to fit in memory. For rows without an Arrow library, `export` gives them as JSON or XML text in the shape you ask
   for (section 21), and `shapeSchema(shape)` / `savedShapeSchema(name)` describe that output as a JSON Schema without
   reading a row (section 21.4).
+- `readFile(path)` gives a whole stored file at once; `openFile(path)` returns a `java.io.InputStream` that decodes
+  one block at a time, so a large file is never whole in memory (`try (InputStream f = reader.openFile("docs/terms.pdf"))
+  { f.transferTo(out); }`). The blocks join back to exactly what `readFile` gives, and the file's SHA-256 is checked
+  after the last block: a damaged file ends the stream with an `IOException` from `read(...)`. It mirrors .NET's
+  `OpenFile` (a `Stream`) and JavaScript's `openFile` (a `Readable`). A path this key does not see, or a locked file,
+  fails at `openFile`, before any block.
 - `verify()` checks the whole file; `verify(true)` is the quick check of a plain file, its sections by their checksum
   and envelope without decompressing them, with the same result on a good file (section 17.6).
 - Filters and shapes are JSON text, the filters of section 8. Text that is not JSON is refused with

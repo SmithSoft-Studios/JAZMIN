@@ -44,9 +44,10 @@ Rust core, Python, C and Java; then C++/Swift/Go; then the root key.
 
 **Phase 2 — smaller parity + reports:** `shapeSchema` **(done on every surface**: core/Python `Table::shape_schema` /
 `Reader.shape_schema`, C `jazmin_shape_schema` / `jazmin_saved_shape_schema`, Java `shapeSchema` / `savedShapeSchema`),
-streamed single-file embeds **(core and Python done**: `Reader::open_file` (a `FileBlocks` iterator) /
-`reader.open_file` (an iterator of `bytes`), mirroring JS `openFile` / .NET `OpenFile`, peak memory about one block;
-C and Java remain), a quick-verify mode **(done on every surface**: `Reader::verify_quick` /
+streamed single-file embeds **(done on every surface**: `Reader::open_file` (a `FileBlocks` iterator) /
+`reader.open_file` (an iterator of `bytes`) / C `jazmin_open_file`/`jazmin_file_next`/`jazmin_file_free` (a file-stream
+handle) / Java `openFile` (a `java.io.InputStream`), mirroring JS `openFile` / .NET `OpenFile`, peak memory about one
+block), a quick-verify mode **(done on every surface**: `Reader::verify_quick` /
 `verify(quick=True)` / `jazmin_verify_quick` / Java `verify(boolean quick)`), Java ergonomics
 (`open(InputStream)`, Arrow cursor, `char[]` secrets); and **#569** page/report/PDF helpers for Python/.NET.
 

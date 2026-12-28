@@ -230,6 +230,48 @@ static void stored_files_and_locks(void) {
     jazmin_buffer_free(&buffer);
     CHECK(GOOD(jazmin_read_file(reader, "index.html", 1, 4, &buffer, &error)) && buffer.len == 3);
     jazmin_buffer_free(&buffer);
+
+    /* The same file streamed block by block (jazmin_open_file): more than one block for docs/za.bin (600,000 bytes),
+       no block over 256 KiB, the blocks joined equal jazmin_read_file, and the end is an empty buffer. */
+    {
+        jazmin_file_stream *stream = NULL;
+        jazmin_buffer whole;
+        size_t joined = 0, blocks = 0, over = 0;
+        int ok = 1;
+        CHECK(GOOD(jazmin_read_file(reader, "docs/za.bin", 0, UINT64_MAX, &whole, &error)));
+        if (GOOD(jazmin_open_file(reader, "docs/za.bin", &stream, &error))) {
+            for (;;) {
+                jazmin_buffer block;
+                if (!GOOD(jazmin_file_next(stream, &block, &error))) {
+                    ok = 0;
+                    break;
+                }
+                if (block.len == 0) {
+                    jazmin_buffer_free(&block);
+                    break; /* the empty buffer that ends the stream */
+                }
+                if (block.len > 256 * 1024) {
+                    over++;
+                }
+                if (whole.data != NULL && (block.len > whole.len - joined || memcmp(block.data, whole.data + joined, block.len) != 0)) {
+                    ok = 0;
+                }
+                joined += block.len;
+                blocks++;
+                jazmin_buffer_free(&block);
+            }
+            jazmin_file_free(stream);
+        }
+        CHECK(ok && over == 0 && blocks > 1 && joined == whole.len);
+        jazmin_buffer_free(&whole);
+    }
+    /* A path this key does not see is refused up front, before any block. */
+    {
+        jazmin_file_stream *stream = NULL;
+        CHECK(jazmin_open_file(reader, "docs/none.bin", &stream, &error) == JAZMIN_VALIDATION);
+        jazmin_error_free(error);
+        error = NULL;
+    }
     jazmin_reader_free(reader);
 
     reader = open_file("js-shapes-key.jzm", key);

@@ -1,4 +1,5 @@
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -84,6 +85,19 @@ public final class Quickstart {
                 System.out.println("8. Stored file " + stored.path() + " (" + stored.type() + ", " + stored.size() + " bytes)");
             }
             System.out.println("9. index.html starts: " + new String(reader.readFile("index.html", 0, 15), StandardCharsets.UTF_8));
+            // A large stored file can be streamed block by block, about one block in memory at a time, rather than
+            // read whole with readFile. The blocks join back to exactly what readFile gives.
+            try (InputStream file = reader.openFile("docs/za.bin")) {
+                long total = 0;
+                int blocks = 0;
+                byte[] buffer = new byte[64 * 1024];
+                for (int read; (read = file.read(buffer)) >= 0; total += read) {
+                    if (read > 0) {
+                        blocks++;
+                    }
+                }
+                System.out.println("9b. docs/za.bin streamed: " + total + " bytes in " + blocks + " read(s), block by block");
+            }
         }
         System.out.println("10. Who published js-plain.jzm: " + Jazmin.verifyPublisher(fixtures.resolve("js-plain.jzm")).status());
 
