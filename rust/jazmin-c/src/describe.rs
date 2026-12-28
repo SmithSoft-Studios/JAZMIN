@@ -78,6 +78,12 @@ pub fn describe(file: &jazmin_reader, what: &str) -> Result<Json, Error> {
                     ("sha256", text(&f.sha256)),
                     ("lock", maybe(&f.lock)),
                     ("actions", Some(f.actions)),
+                    // Per-file enrichment (spec 6.8, format 1.7), each left out when the reader has none, like lock:
+                    // the file's groups (owner and single-key files), each group's actions when they differ (owner
+                    // only), and the file's page.
+                    ("groups", f.groups.as_deref().and_then(texts)),
+                    ("groupActions", f.group_actions),
+                    ("page", f.page),
                 ])
             });
             Json::Array(files.collect())

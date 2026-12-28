@@ -51,7 +51,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | Rotation (rotateKey / rotateOwnerKey) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Compact (dedicated + regroup + after-append)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Masks (read / merged view / reveal) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Embedded files (add/read/range/pkg/locks/tokens) | ✅ | ✅ | ✅ | 🔶 | 🔶 | 🔶 |
+| Embedded files (add/read/range/pkg/locks/tokens) | ✅ | ✅ | ✅ | 🔶 | ✅ | 🔶 |
 | &nbsp;&nbsp;↳ per-file group_actions + page in the public API (spec 6.8) | ✅ | ✅ | ✅ | 🔶 | 🔶 | 🔶 |
 | &nbsp;&nbsp;↳ streamed single-file embed (block by block) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Whole-file verify (full) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
