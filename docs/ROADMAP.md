@@ -39,10 +39,10 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | Import JSON / XML | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Export CSV / JSON / XML | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Export shapes (+ table links) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **shapeSchema (JSON Schema of a shape)** | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| **shapeSchema (JSON Schema of a shape)** | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ |
 | Update (full editing surface) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Append (insert/upsert/delete/grow/files/grant) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Progress / cancel on long writes** | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ |
+| **Progress / cancel on long writes** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Transactions / group-commit** | ✅ | ✅ | ❌ | ❌ | 🔶 | 🔶 |
 | Change files (+limits, read-back, dry run) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Shared write (grants/expiry/online/masks/files/shapes) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -78,11 +78,14 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 3. **✅ Done — Reader lifecycle (J-11 parity):** `refresh()` / `changed()` and a reader cache in the core → Python, C,
    Java (and a `JazminReaderCache` on all six). No format change. (Follow-up H-116 — re-deriving a password key on
    `refresh` rather than reusing it — stays deferred.)
-4. **✅ Done in core + Python — Progress and cancel on long writes** (`write`, `update`, `compact`, `append`): the
-   Rust core (`Updating::on_progress`, `Writer::on_progress`, `Appending::on_progress`) and Python (`progress=` on
-   `write`, `update`, `compact`, `append`) report `{stage, done, total}` and stop when the callback raises, leaving
-   the file as it was with no temporary file left behind. Still to do: add progress and cancel to **C** and **Java**.
-   No format change.
+4. **✅ Done — Progress and cancel on long writes** (`write`, `update`, `compact`, `append`): the Rust core
+   (`Updating::on_progress`, `Writer::on_progress`, `Appending::on_progress`) and Python (`progress=` on `write`,
+   `update`, `compact`, `append`) report `{stage, done, total}` and stop when the callback raises, leaving the file as
+   it was with no temporary file left behind. C now has `jazmin_writer_on_progress` (a `jazmin_progress` callback set on
+   the create/append/update writer handle; returning non-zero stops the write) and Java `JazminWriter.onProgress`
+   (a `ProgressListener` of `Progress(stage, done, total)`; throwing stops the write, as Python's raising callback does).
+   No format change. **Deferred (narrow):** C's one-shot `jazmin_compact` (#619) takes a path, not a writer handle, so
+   it reports no progress yet; tracked in `docs/TASKS.md` item 4.
 5. **Compaction ergonomics:** a dedicated `compact` in C (`jazmin_compact`, PR #619) and Java (`Jazmin.compact`) —
    done; regroup-on-compact and the expired-grant count in the core and Python — done (H-71):
    `Update::regroup`/`regroup=True` and `Compacted::expired_grants_removed`/`compact`'s `expired_grants_removed`. No
@@ -90,9 +93,11 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 
 ### Tier 2 — smaller parity gaps
 
-6. **`shapeSchema`** in Python, C, Java. 7. **Streaming a single embedded file** (file-like / chunked): Python, C,
-   Java. 8. **A quick verify** mode on an open reader: Python, C, Java. 9. **Java ergonomics:** `open(InputStream)`,
-   a random-access Arrow cursor, and `char[]` (wipeable) passwords and keys.
+6. **`shapeSchema`** in the core and Python — done (`Table::shape_schema`/`Reader::saved_shape_schema`,
+   `Reader.shape_schema`). C and Java remain.
+7. **Streaming a single embedded file** (file-like / chunked): Python, C, Java.
+8. **A quick verify** mode on an open reader: Python, C, Java.
+9. **Java ergonomics:** `open(InputStream)`, a random-access Arrow cursor, and `char[]` (wipeable) passwords and keys.
 
 ### Tier 3 — host-specific helpers (the Scout "reports" item)
 

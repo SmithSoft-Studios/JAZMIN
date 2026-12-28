@@ -78,6 +78,15 @@ typedef struct jazmin_buffer {
 typedef int32_t jazmin_status;
 
 /*
+ Called as a long write goes (jazmin_writer_on_progress): `stage` is "sort", "write" or "indexes"; `done` is the rows
+ done, or the table's indexes done; `total` points to the rows, or the table's indexes, that the stage will reach, or
+ is NULL when that is not known (a new file, and an append, do not know how many rows are to come). Returning non-zero
+ stops the write, which leaves nothing of a new file and the file being appended to or updated as it was; returning 0
+ goes on. The pointers are the library's and last only for the call: copy what is to be kept.
+ */
+typedef int32_t (*jazmin_progress)(void *ctx, const char *stage, uint64_t done, const uint64_t *total);
+
+/*
  All went well.
  */
 #define JAZMIN_OK 0
@@ -728,6 +737,18 @@ jazmin_status jazmin_update(const char *path,
                             const char *options_json,
                             struct jazmin_writer **out,
                             struct jazmin_error **error);
+
+/*
+ Sets a progress callback on a writer, for a long write: see jazmin_progress for what it hears and how it stops the
+ write. Set it after jazmin_create (before the first rows, so the whole write is reported), jazmin_append or
+ jazmin_update, and before jazmin_writer_finish. callback may be NULL to report nothing (for an append or an update;
+ a new file keeps the callback it was last given). ctx is passed back to the callback unchanged, or may be NULL. A
+ write stopped by the callback gives JAZMIN_VALIDATION from the call that was writing, and leaves the file as it was.
+ */
+jazmin_status jazmin_writer_on_progress(struct jazmin_writer *writer,
+                                        jazmin_progress callback,
+                                        void *ctx,
+                                        struct jazmin_error **error);
 
 /*
  A piece of an Arrow IPC stream with rows for a table; table may be NULL for the first, or the only one. The pieces

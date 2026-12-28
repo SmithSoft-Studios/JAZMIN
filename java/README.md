@@ -134,6 +134,7 @@ try (JazminWriter writer = Jazmin.update(path, changes)) {
 | `Jazmin.append(path, AppendOptions)` | Rows added after the file's last version, without writing it again: inserts, upserts by key columns, deletes, new grants, new fields in list and object columns |
 | `Jazmin.update(path, UpdateOptions)` | The file written again with changes: per table (`TableChange`: delete, set where, upsert, order, indexes, masks), tables added, removed and renamed, files, settings, shapes, grants given and revoked, locks |
 | `JazminWriter.rows`, `upsert`, `file(FileSpec, bytes or path)`, `finish()` | Rows for a table, stored files, and the work itself; `finish()` gives `Written`: the rows each table has, and those inserted, updated and deleted |
+| `JazminWriter.onProgress(ProgressListener)` | How far a long write has got, as `Progress(stage, done, total)` after each step; throw from the listener to stop the write and leave the file as it was |
 | `reader.writeChanges(Changes)`, `Jazmin.applyChanges(path, changeFile, ApplyOptions)` | A change file made by the holder of a key, and applied by the file's owner: `Applied` has the rows changed, the changes held and those refused |
 | `Jazmin.newKey()`, `newAccessKey(ownerKey)`, `newUnlockToken()`, `newFileUnlockToken()` | New secrets |
 | `Jazmin.rotateKey(path, RotateOptions)`, `Jazmin.rotateOwnerKey(path, ownerKey[, newOwnerKey])` | A file under another key or password, and a shared file under a new owner key: see "New keys for a file" below. Since 0.2.0 |

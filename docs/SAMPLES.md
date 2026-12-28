@@ -60,6 +60,7 @@ viewer.
 | Export shapes: nested JSON and XML (21.1) | 9 | 8 | `shapes.html` |
 | Shapes across tables (21.6) | | 15 | `tables.html` |
 | Shapes saved in the file (21.7) | 19 | 21 | `shapes.html`, `shared.html` |
+| Describe a shape's output as JSON Schema (21.4) | | | `shapes.html` (the shape panel's JSON Schema) |
 
 ## Access, keys and locks
 
@@ -105,7 +106,8 @@ viewer.
   counted, exported as JSON and read as an Arrow stream; an encrypted file with stored files; who published a file;
   masked columns as stored and each as one column (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
 - **Java (writing):** [`java/examples/Write.java`](../java/examples/Write.java): a shared file written from the rows
-  of another, appended to, updated, changed by a change file that a key sends and the owner applies, and asked who it is shared with; its last
+  of another, appended to, updated (its step 3 reports the rewrite's progress through `JazminWriter.onProgress`, which
+  also stops the write when its listener throws, USER-GUIDE 16), changed by a change file that a key sends and the owner applies, and asked who it is shared with; its last
   step but one writes the owner's rows as CSV text and makes a new file from that text, and its last gives the file a new
   owner key and Bob a new access key (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
 - **Java (key service):** [`java/examples/KeyService.java`](../java/examples/KeyService.java): the owner's side of a
@@ -139,9 +141,10 @@ viewer.
   with the document's security policy, a whole file streamed with its SHA-256 ETag, a 304 on `If-None-Match`, a byte
   range (206), and a file the key cannot see falling through to the fallback (404).
 - **Python (reading):** [`python/examples/quickstart.py`](../python/examples/quickstart.py): opening, rows, filters,
-  a key and a password, several tables, nested values, a file shared with access keys (an online key with its unlock token; rows given mixed, regrouped), embedded files and files behind locks, masked columns, an export shape run to JSON and to XML, pandas, Arrow; and writing a file (step 16: lists and objects, several tables with a link between them, indexes and a sort order, an order of text that ignores case and reads numbers, a file with a key, a file shared with an access key, a stored file behind a lock and a masked column, both kept by an update, and the lock's password changed, a file that stores a page and an image, and a pandas DataFrame written as it is); updating a file in its place (step 17: indexes changed and made compact, progress reported, rows inserted, upserted and set, the metadata merged); and appending to it (step 18: a row added and one deleted, a row appended by its owner to the shared file, a stored file added and one removed, a new key granted, a shared file updated with one key granted and one revoked, a table's indexes and its sort order changed by an update, tables added and renamed by one, and so a document's stored files, settings and saved shapes); and changing a document's rows through a change file (step 19: made, then applied; and sent with an access key to a shared document, applied by its owner; and a key whose grant limits it to one column); and who published a file (step 20: its publisher signature checked).
+  a key and a password, several tables, nested values, a file shared with access keys (an online key with its unlock token; rows given mixed, regrouped), embedded files and files behind locks, masked columns, an export shape run to JSON and to XML and described as a JSON Schema (`reader.shape_schema`), pandas, Arrow; and writing a file (step 16: lists and objects, several tables with a link between them, indexes and a sort order, an order of text that ignores case and reads numbers, a file with a key, a file shared with an access key, a stored file behind a lock and a masked column, both kept by an update, and the lock's password changed, a file that stores a page and an image, and a pandas DataFrame written as it is); updating a file in its place (step 17: indexes changed and made compact, progress reported, rows inserted, upserted and set, the metadata merged); and appending to it (step 18: a row added and one deleted, a row appended by its owner to the shared file, a stored file added and one removed, a new key granted, a shared file updated with one key granted and one revoked, a table's indexes and its sort order changed by an update, tables added and renamed by one, and so a document's stored files, settings and saved shapes); and changing a document's rows through a change file (step 19: made, then applied; and sent with an access key to a shared document, applied by its owner; and a key whose grant limits it to one column); and who published a file (step 20: its publisher signature checked).
 - **Rust (the core, reading):** [`rust/jazmin/examples/read_all.rs`](../rust/jazmin/examples/read_all.rs); an export
-  shape run to JSON or XML: [`rust/jazmin/examples/shape_json.rs`](../rust/jazmin/examples/shape_json.rs). Writing a
+  shape run to JSON or XML, or (`JAZMIN_SCHEMA=1`) described as a JSON Schema:
+[`rust/jazmin/examples/shape_json.rs`](../rust/jazmin/examples/shape_json.rs). Writing a
   file of rows (with `indexed`, indexes and a sort order; with a key or a password in the environment, encrypted;
   with `shared`, shared with two access keys, one of them an online key that expires; with `files`, a document with a saved export shape: a
   page and an image stored in it, its pages and page settings for its PDFs),
@@ -161,8 +164,10 @@ viewer.
   in the file. The keys are given as named secrets, never in the options.
 - **C (appending):** [`rust/jazmin-c/examples/append.c`](../rust/jazmin-c/examples/append.c): the rows of an Arrow
   stream added to a file without writing it again; with a key column they are upserted.
-- **C (updating):** [`rust/jazmin-c/examples/update.c`](../rust/jazmin-c/examples/update.c): a file written again
-  with the changes its options give (rows deleted or set, tables renamed, and so on), or as it is.
+- **C (updating, progress):** [`rust/jazmin-c/examples/update.c`](../rust/jazmin-c/examples/update.c): a file written
+  again with the changes its options give (rows deleted or set, tables renamed, and so on), or as it is, with each step
+  of the rewrite printed to stderr through `jazmin_writer_on_progress` (stage, how far, the total when known; returning
+  non-zero would stop it and leave the file as it was) (USER-GUIDE 16).
 - **C (change files):** [`rust/jazmin-c/examples/changes.c`](../rust/jazmin-c/examples/changes.c): a change file made
   with a key, of rows to update, add and delete, and applied by the file's owner.
 - **C (CSV):** [`rust/jazmin-c/examples/csv.c`](../rust/jazmin-c/examples/csv.c): a JAZMIN file from a CSV file, and

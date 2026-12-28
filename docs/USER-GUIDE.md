@@ -3232,6 +3232,37 @@ In the Rust core it is `Updating::on_progress` (and `Writer::on_progress` for a 
 `total` always `None` since an append does not know how many rows are to come, and no `sort` stage as an append does
 not sort. There too a callback that raises stops the work and leaves the file as it was.
 
+In the C library, set a callback on a writer handle (from `jazmin_create`, `jazmin_append` or `jazmin_update`) before
+it is finished: `jazmin_writer_on_progress(writer, callback, ctx, &error)`, where the callback is
+`int (*)(void *ctx, const char *stage, uint64_t done, const uint64_t *total)`. `stage` is `"sort"`, `"write"` or
+`"indexes"`; `total` is `NULL` when the rows to come are not known (a new file, and an append). Set it after
+`jazmin_create` but before the first rows, so the whole write is reported. Return non-zero to stop the write: the call
+that was writing gives `JAZMIN_VALIDATION`, a new file is not left at its path, and an appended or updated file is as it
+was. The one-shot `jazmin_compact` takes a path, not a handle, so it reports no progress.
+
+```c
+static int32_t report(void *ctx, const char *stage, uint64_t done, const uint64_t *total) {
+    (void)ctx;
+    if (total) fprintf(stderr, "%s: %llu of %llu\n", stage, (unsigned long long)done, (unsigned long long)*total);
+    else       fprintf(stderr, "%s: %llu\n", stage, (unsigned long long)done);
+    return 0; /* non-zero stops the write */
+}
+/* after jazmin_update(...), before jazmin_writer_finish(...) */
+jazmin_writer_on_progress(writer, report, NULL, &error);
+```
+
+In Java, set a listener on the writer with `JazminWriter.onProgress`, which hands it a
+`Progress(String stage, long done, OptionalLong total)` after each step; throw from the listener to stop the write (as
+Python's callback raises), and the exception comes back out of the writing call (`rows`/`csv`/… while a new file is
+written, `finish` for an append or an update), leaving the file as it was.
+
+```java
+try (JazminWriter writer = Jazmin.update(path, new UpdateOptions().key(key))) {
+    writer.onProgress(at -> showStep(at.stage(), at.total().isPresent() ? (double) at.done() / at.total().getAsLong() : -1));
+    writer.finish();
+}
+```
+
 In JavaScript a rewrite holds its thread until it finishes, so stop it from `onProgress`, or from another thread that
 sets a flag `onProgress` reads (as JAZMIN Scout does). In .NET, cancel the token from any thread. A .NET writer
 stopped part-way deletes the file it created; on a stream, it leaves the output incomplete.
@@ -5290,6 +5321,13 @@ fs.writeFileSync('statement.schema.json', JSON.stringify(shapeSchema(reader, sha
 ```csharp
 File.WriteAllText("statement.schema.json", shape.ToJsonSchema(reader).ToJsonString(new() { WriteIndented = true }));
 ```
+
+```python
+import json
+json.dump(reader.shape_schema(shape), open("statement.schema.json", "w"), indent=2)
+```
+
+The name of a shape saved in the file works in place of `shape`, as it does for the export itself. No row is read.
 
 ### 21.5 Keep large exports fast and small
 

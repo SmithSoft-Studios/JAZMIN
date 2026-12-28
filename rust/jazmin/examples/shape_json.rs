@@ -12,6 +12,8 @@
 //! (`JAZMIN_KEY`, `JAZMIN_PASSWORD`), so that it is not left in the shell's history. `JAZMIN_PRETTY=1` indents the
 //! output. `JAZMIN_TABLE` names the table a shape reads, in a file of several: the first one without it. A shape
 //! can link to the file's other tables (`$from`). `JAZMIN_XML=export` writes XML, under a root element of that name.
+//! `JAZMIN_SCHEMA=1` writes, instead of running the shape, a JSON Schema (draft 2020-12) of the shape's JSON output,
+//! without reading a row.
 //!
 //! Prints, to standard error, the bytes written, the time taken and, on Linux, the most memory the process held.
 
@@ -60,6 +62,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out: std::io::BufWriter::new(std::io::stdout().lock()),
         bytes: 0,
     };
+    // JAZMIN_SCHEMA describes the shape's JSON output as a JSON Schema (draft 2020-12), without reading a row.
+    if std::env::var_os("JAZMIN_SCHEMA").is_some() {
+        let schema = match Json::parse(&shape) {
+            Some(shape) => reader.table(std::env::var("JAZMIN_TABLE").ok().as_deref())?.shape_schema(&shape)?,
+            None => reader.saved_shape_schema(&shape)?,
+        };
+        writeln!(out, "{schema}")?;
+        out.flush()?;
+        eprintln!("schema described in {} ms", started.elapsed().as_millis());
+        return Ok(());
+    }
     let xml = std::env::var("JAZMIN_XML").ok();
     match (Json::parse(&shape), &xml) {
         // The shape itself: it reads the table named, or the file's first, and is written as its rows are read.

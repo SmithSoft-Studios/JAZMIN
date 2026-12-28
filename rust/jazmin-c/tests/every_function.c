@@ -47,6 +47,18 @@ static int holds(jazmin_buffer *buffer, const char *text) {
     return found;
 }
 
+/* Progress (jazmin_writer_on_progress): counts the reports through ctx, and checks each stage is one of the names.
+ * The return type and arguments match the jazmin_progress typedef exactly, so its address fits it in C and C++. */
+static int32_t on_progress_count(void *ctx, const char *stage, uint64_t done, const uint64_t *total) {
+    (void)done;
+    (void)total;
+    CHECK(strcmp(stage, "sort") == 0 || strcmp(stage, "write") == 0 || strcmp(stage, "indexes") == 0);
+    if (ctx != NULL) {
+        *(int *)ctx += 1;
+    }
+    return 0;
+}
+
 /* A test key of keys.json, by name. */
 static void key_of(const char *name, char *key, size_t size) {
     char text[4096], wanted[64];
@@ -256,6 +268,7 @@ static void writing(void) {
     char key[256], access[256];
     size_t held_len = 0;
     uint64_t count = 0;
+    int reports = 0;
     FILE *left;
 
     key[0] = 0;
@@ -283,6 +296,8 @@ static void writing(void) {
             CHECK(snprintf(options, sizeof options, "{\"columns\": %s, \"metadata\": {\"from\": \"C\"}, \"access\": {\"partitionBy\": \"country\", \"grants\": [{\"key\": \"doctor\", \"rows\": [\"ZA\"]}]}, \"regroup\": true}", (const char *)columns.data) < (int)sizeof options);
             jazmin_buffer_free(&columns);
             CHECK(GOOD(jazmin_create(out, key, NULL, secrets, options, &writer, &error)));
+            /* Progress, set before the rows so the whole write is reported; checked after finish. */
+            CHECK(GOOD(jazmin_writer_on_progress(writer, on_progress_count, &reports, &error)));
             CHECK(GOOD(jazmin_writer_file(writer, "{\"path\": \"notes.txt\"}", (const uint8_t *)"From C", 6, NULL, &error)));
             /* A file that is refused is not stored, and the writer goes on. */
             CHECK(jazmin_writer_file(writer, "{\"path\": \"notes.txt\"}", NULL, 0, NULL, NULL) == JAZMIN_VALIDATION);
@@ -294,6 +309,7 @@ static void writing(void) {
     jazmin_reader_free(reader);
     jazmin_secrets_free(secrets);
     CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)) && holds(&buffer, "\"rowCount\":500"));
+    CHECK(reports > 0); /* the write reported its progress */
     CHECK(jazmin_writer_rows(writer, NULL, "insert", NULL, 0, NULL) == JAZMIN_VALIDATION);
     jazmin_writer_free(writer);
 
