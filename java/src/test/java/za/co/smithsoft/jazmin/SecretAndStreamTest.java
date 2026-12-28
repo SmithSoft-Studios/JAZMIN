@@ -149,12 +149,11 @@ class SecretAndStreamTest {
         assertTrue(allZero(grantKey), "the access key array given to the grant is zeroed once the write is done");
         assertTrue(allZero(lockPassword), "the lock password array is zeroed once the write is done");
         char[] openKey = aliceText.toCharArray();
-        char[] unlockPassword = "open sesame".toCharArray();
         try (JazminReader reader = Jazmin.open(path, OpenOptions.key(openKey).withoutAccessState())) {
             assertTrue(allZero(openKey), "the access key array given to open is zeroed once the file is opened");
             assertArrayEquals("id,card\r\n1,\u2022\u2022\u2022\u20221111\r\n".getBytes(StandardCharsets.UTF_8), exportCsv(reader));
-            reader.unlock("cards", unlockPassword, null);
-            assertTrue(allZero(unlockPassword), "the unlock password array is zeroed once the call is done");
+            // unlock stays String-only (a char[] overload would make the existing unlock(id, null, null) call ambiguous).
+            reader.unlock("cards", "open sesame", null);
             assertArrayEquals("id,card\r\n1,4111111111111111\r\n".getBytes(StandardCharsets.UTF_8), exportCsv(reader));
         }
     }

@@ -108,7 +108,8 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
    plain file only.
 9. **Java ergonomics:** `open(InputStream)` and `char[]` (wipeable) passwords and keys are **done** — `Jazmin.open(InputStream[, OpenOptions])`
    (reads the stream into memory, then opens from bytes), and a `char[]` overload beside every `String` key/password/token
-   (on `OpenOptions`, the write/compact/apply/rotate/publisher options, `Grant`, `LockSpec` and `JazminReader.unlock`):
+   (on `OpenOptions`, the write/compact/apply/rotate/publisher options, `Grant` and `LockSpec`; `JazminReader.unlock`
+   stays `String`-only, a `char[]` overload there would make the existing `unlock(id, null, null)` call ambiguous):
    encoded to UTF-8 without going through a `String` and zeroed in a `finally` once the native call returns. Additive
    Java API only; no format or crypto change. **The random-access Arrow cursor is deferred:** Java already has single-row
    random access (`getRow(table, row)`) and a forward Arrow stream (`query()`), so a genuine seekable/windowed Arrow

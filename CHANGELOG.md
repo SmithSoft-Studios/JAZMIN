@@ -13,8 +13,10 @@ numbers: their releases are under "Python package" and "Java library" headings.
   for a file on disk, which reads it as it goes rather than holding the whole file. Every place a key, password or
   unlock token is accepted now has a `char[]` overload beside the existing `String` one — on `OpenOptions`,
   `CreateOptions`/`AppendOptions`/`UpdateOptions`, `CompactOptions`, `ApplyOptions`, `RotateOptions`,
-  `PublisherOptions`, `Grant`, `LockSpec` and `JazminReader.unlock` — so a secret can be held in a wipeable array
-  instead of an immutable `String`. The `char[]` is encoded to UTF-8 for the C call through a `CharBuffer` (it never
+  `PublisherOptions`, `Grant` and `LockSpec` — so a secret can be held in a wipeable array instead of an immutable
+  `String`. (`JazminReader.unlock` stays `String`-only: a `char[]` overload beside `unlock(String, String, String)`
+  would make the existing `unlock(lock, null, null)` call ambiguous, a source-compat break, so it is left as a
+  follow-up — see docs/TASKS.md.) The `char[]` is encoded to UTF-8 for the C call through a `CharBuffer` (it never
   becomes a `String`), the intermediate bytes are zeroed at once, and the caller's `char[]` is zeroed in a `finally`
   once the native call returns (success or failure): each overload consumes the array it is given, so it is not reused.
   The `String` overloads are unchanged and still work. No file-format change (additive Java API only); crypto and key

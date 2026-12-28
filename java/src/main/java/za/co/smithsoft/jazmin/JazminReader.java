@@ -356,29 +356,14 @@ public final class JazminReader implements AutoCloseable {
      * columns of their tables. Streams that were open keep the columns they started with.
      */
     public void unlock(String lock, String password, String unlockToken) throws IOException {
-        unlock(lock, Secret.of(password), Secret.of(unlockToken));
-    }
-
-    /**
-     * As {@link #unlock(String, String, String)}, with the password and the unlock token as {@code char[]}s that can be
-     * wiped; null for the one not needed. Both arrays are consumed: their contents are zeroed once the native call
-     * returns, so do not reuse them.
-     */
-    public void unlock(String lock, char[] password, char[] unlockToken) throws IOException {
-        unlock(lock, Secret.of(password), Secret.of(unlockToken));
-    }
-
-    private void unlock(String lock, Secret password, Secret unlockToken) throws IOException {
         java.util.Objects.requireNonNull(lock, "lock");
         this.<Void>call((arena, reader, error) -> {
-            MemorySegment word = password.toNative(arena);
-            MemorySegment token = unlockToken.toNative(arena);
+            MemorySegment word = Native.secret(arena, password);
+            MemorySegment token = Native.secret(arena, unlockToken);
             try {
                 Native.check((int) Native.UNLOCK.invokeExact(reader, Native.text(arena, lock), word, token, error), error);
             } finally {
                 Native.wipe(word, token);
-                password.wipe();
-                unlockToken.wipe();
             }
             return null;
         });
