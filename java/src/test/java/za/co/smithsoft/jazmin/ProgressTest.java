@@ -38,6 +38,8 @@ class ProgressTest {
 
     /** A listener that throws to stop a write. */
     static final class Stop extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
         Stop() {
             super("stop");
         }
