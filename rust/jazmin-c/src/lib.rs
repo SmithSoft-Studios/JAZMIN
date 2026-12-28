@@ -26,7 +26,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use jazmin::{ArrowCursor, CsvCursor, Error, JazminReaderCache, Json, Lease, Reader, Table};
+use jazmin::{datetime_text, ArrowCursor, CsvCursor, Error, JazminReaderCache, Json, Lease, Reader, Table};
 
 /// What a function gives: JAZMIN_OK, or the kind of error.
 pub type jazmin_status = i32;
@@ -912,6 +912,200 @@ pub unsafe extern "C" fn jazmin_generate(
                 _ => return Err(invalid("what is \"key\", \"accessKey\", \"unlockToken\" or \"fileUnlockToken\"")),
             };
             give(buffer(made.into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// What a file says of itself with no key (spec 5.1): its id and what it uses. Reads the first 64 bytes and needs no
+/// key, so a key service can see what a file is before it is asked for anything. out is JSON:
+/// {"fileId", "version", "encrypted", "passwordProtected", "accessControlled", "appended"}, where fileId is 32
+/// hexadecimal digits. Freed with jazmin_buffer_free. Safe from any thread.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_inspect(path: *const c_char, out: *mut jazmin_buffer, error: *mut *mut jazmin_error) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let info = jazmin::inspect(text("path", path)?)?;
+            let json = Json::Object(vec![
+                ("fileId".to_owned(), Json::String(info.file_id)),
+                ("version".to_owned(), Json::String(info.version.to_owned())),
+                ("encrypted".to_owned(), Json::Bool(info.encrypted)),
+                ("passwordProtected".to_owned(), Json::Bool(info.password_protected)),
+                ("accessControlled".to_owned(), Json::Bool(info.access_controlled)),
+                ("appended".to_owned(), Json::Bool(info.appended)),
+            ]);
+            give(buffer(json.to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// The id of an access key (jza1-...), as 16 hexadecimal digits: what names the key in a request to a key service,
+/// where the key itself is not given. An id is not a secret. access_key is the key. out is the id as text, freed with
+/// jazmin_buffer_free. Safe from any thread.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_access_key_id(access_key: *const c_char, out: *mut jazmin_buffer, error: *mut *mut jazmin_error) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let id = jazmin::access_key_id(text("access_key", access_key)?)?;
+            give(buffer(id.into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// The "now" of an options_json for jazmin_issue_unlock_token: milliseconds since 1970, or None for the clock.
+fn issue_now(options: Option<&str>) -> Result<Option<i64>, Error> {
+    const NAME: &str = "options_json";
+    let mut now = None;
+    for (member, value) in request::members(NAME, options, &["now"])? {
+        match (member.as_str(), value) {
+            ("now", Json::Number(text)) => {
+                now = Some(
+                    text.parse::<i64>()
+                        .map_err(|_| request::wrong(NAME, "now", "a whole number of milliseconds since 1970"))?,
+                );
+            }
+            _ => return Err(request::wrong(NAME, "now", "a whole number of milliseconds since 1970")),
+        }
+    }
+    Ok(now)
+}
+
+/// The unlock token of an online key, for a key service to hand to the person who holds the key (spec 7.7), when the
+/// file grants the key and the grant's time has not passed. owner_key is the file's key; access_key is the key
+/// (jza1-...) or its id. options_json is NULL or {"now": <milliseconds since 1970>}, the time to check the grant's
+/// expiry at. out is the token as text (jzu1-...) and nothing else, freed with jazmin_buffer_free. An offline key, or
+/// one with no grant here, is JAZMIN_VALIDATION; a grant whose time has passed is JAZMIN_ACCESS_EXPIRED.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_issue_unlock_token(
+    path: *const c_char,
+    owner_key: *const c_char,
+    access_key: *const c_char,
+    options_json: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let now = issue_now(text_or_none("options_json", options_json)?)?;
+            let token = jazmin::issue_unlock_token(text("path", path)?, text("owner_key", owner_key)?, text("access_key", access_key)?, now)?;
+            give(buffer(token.into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// The unlock tokens of a file's online keys, for a key service to store (spec 7.7), in the file's order of grants.
+/// owner_key is the file's key. The tokens (secrets) are put in `made` under the names "unlockToken.0",
+/// "unlockToken.1", ... (get each with jazmin_secrets_get); out is JSON [{"keyId", "label", "expires", "token"},
+/// ...], where "token" is the name in `made` and "expires" is a datetime as jazmin_describe gives, or null. Freed
+/// with jazmin_buffer_free. Safe from any thread.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_list_unlock_tokens(
+    path: *const c_char,
+    owner_key: *const c_char,
+    made: *mut jazmin_secrets,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let made = made.as_mut().ok_or_else(|| invalid("made is NULL"))?;
+            let tokens = jazmin::list_unlock_tokens(text("path", path)?, text("owner_key", owner_key)?)?;
+            let mut list = Vec::with_capacity(tokens.len());
+            for (i, info) in tokens.into_iter().enumerate() {
+                let name = format!("unlockToken.{i}");
+                made.values.insert(name.clone(), info.token);
+                list.push(Json::Object(vec![
+                    ("keyId".to_owned(), Json::String(info.key_id)),
+                    ("label".to_owned(), info.label.map_or(Json::Null, Json::String)),
+                    ("expires".to_owned(), info.expires.map_or(Json::Null, |ms| Json::String(datetime_text(ms)))),
+                    ("token".to_owned(), Json::String(name)),
+                ]));
+            }
+            give(buffer(Json::Array(list).to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// The access key a shared file grants, found by the key's id (or the key itself) among the owner directory's grants
+/// (spec 7.8): for example to see whose grant sent a change file back. owner_key is the file's key; access_key is the
+/// key (jza1-...) or its id. out is the access key as text (jza1-...) and nothing else, freed with jazmin_buffer_free.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_access_key_of(
+    path: *const c_char,
+    owner_key: *const c_char,
+    access_key: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let key = jazmin::access_key_of(text("path", path)?, text("owner_key", owner_key)?, text("access_key", access_key)?)?;
+            give(buffer(key.into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// The unlock tokens of the online locks on a file's stored files (spec 6.8.1), for a key service to store, by lock
+/// id. owner_key is the file's key. The tokens (secrets) are put in `made` under the names "fileUnlockToken.0",
+/// "fileUnlockToken.1", ... (get each with jazmin_secrets_get); out is JSON [{"lockId", "kind", "keyService",
+/// "token"}, ...], where "kind" is "online" or "both", "keyService" is the address the lock names or null, and
+/// "token" is the name in `made`. A password lock has none. Freed with jazmin_buffer_free. Safe from any thread.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_list_file_unlock_tokens(
+    path: *const c_char,
+    owner_key: *const c_char,
+    made: *mut jazmin_secrets,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let made = made.as_mut().ok_or_else(|| invalid("made is NULL"))?;
+            let tokens = jazmin::list_file_unlock_tokens(text("path", path)?, text("owner_key", owner_key)?)?;
+            let mut list = Vec::with_capacity(tokens.len());
+            for (i, info) in tokens.into_iter().enumerate() {
+                let name = format!("fileUnlockToken.{i}");
+                made.values.insert(name.clone(), info.token);
+                list.push(Json::Object(vec![
+                    ("lockId".to_owned(), Json::String(info.lock_id)),
+                    ("kind".to_owned(), Json::String(info.kind.name().to_owned())),
+                    ("keyService".to_owned(), info.key_service.map_or(Json::Null, Json::String)),
+                    ("token".to_owned(), Json::String(name)),
+                ]));
+            }
+            give(buffer(Json::Array(list).to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
+/// The unlock token (jzf1-...) of one online lock, which a key service hands to a person who passed its checks;
+/// jazmin_unlock opens the lock with it. owner_key is the file's key. out is the token as text and nothing else,
+/// freed with jazmin_buffer_free. A password lock, or a lock that is not there, is JAZMIN_VALIDATION.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_issue_file_unlock_token(
+    path: *const c_char,
+    owner_key: *const c_char,
+    lock_id: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let token = jazmin::issue_file_unlock_token(text("path", path)?, text("owner_key", owner_key)?, text("lock_id", lock_id)?)?;
+            give(buffer(token.into_bytes()));
             Ok(())
         })
     }

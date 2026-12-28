@@ -3713,7 +3713,39 @@ var all = JazminFile.ListUnlockTokens(path, ownerKey);            // KeyId, Labe
 var fileId = JazminFile.Inspect(path).FileId;
 ```
 
-### 18.3 How winding the clock back is caught (offline keys)
+### 18.3 C
+
+The C library runs the same key service. A key or token is never put in JSON: the single functions return it in the
+`out` buffer, and the list functions put each token in a `jazmin_secrets` set you own and name it in their JSON
+(`"token": "unlockToken.0"`), which you read back with `jazmin_secrets_get`.
+
+```c
+/* Readable with no key: the file's id and what it uses. */
+jazmin_buffer info = {0};
+jazmin_inspect("statement.jzm", &info, &error);     /* {"fileId", "version", "encrypted", ...} */
+jazmin_buffer_free(&info);
+
+/* Key service (holds the owner key). Issue one token, or list them all into a secrets set. */
+jazmin_buffer token = {0};
+jazmin_issue_unlock_token("statement.jzm", owner, keyId, NULL, &token, &error);  /* jzu1-... in token.data */
+jazmin_buffer_free(&token);
+
+jazmin_secrets *made = NULL;
+jazmin_secrets_new(&made, &error);
+jazmin_buffer list = {0};
+jazmin_list_unlock_tokens("statement.jzm", owner, made, &list, &error);
+/* list is [{"keyId", "label", "expires", "token": "unlockToken.0"}, ...]; read each token by its name: */
+jazmin_buffer one = {0};
+jazmin_secrets_get(made, "unlockToken.0", &one, &error);
+jazmin_buffer_free(&one);
+jazmin_buffer_free(&list);
+jazmin_secrets_free(made);
+```
+
+`jazmin_access_key_id` gives a key's id (16 hex digits), `jazmin_access_key_of` the key a file grants by that id, and
+`jazmin_list_file_unlock_tokens` / `jazmin_issue_file_unlock_token` the `jzf1-...` tokens of online locks.
+
+### 18.4 How winding the clock back is caught (offline keys)
 
 1. **The file's signed date.** If the clock reads earlier than when the file
    was written, the file is refused. That date is covered by the owner's
@@ -3738,7 +3770,7 @@ var fileId = JazminFile.Inspect(path).FileId;
 
 Kept with the user, the record survives swapping copies of the file.
 
-### 18.4 What it does and doesn't guarantee
+### 18.5 What it does and doesn't guarantee
 
 - **Expired keys are cut off from new versions.**
   - A full update or compaction removes expired grants and re-locks the file
@@ -3759,7 +3791,7 @@ Kept with the user, the record survives swapping copies of the file.
   expired grants and re-locks the file.
 - **The owner key is never time-limited.**
 
-### 18.5 Adding 2FA to online access
+### 18.6 Adding 2FA to online access
 
 Online grants already need an unlock token from your key service. You can make
 that service require a code from an authenticator app before it issues a token,
