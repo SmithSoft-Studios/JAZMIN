@@ -27,8 +27,9 @@ Rust core, Python, C and Java; then C++/Swift/Go; then the root key.
    `docs/design/reader-cache-in-the-core.md`). (H-116, re-deriving a password key on `refresh` rather than reusing it,
    stays a deferred follow-up under "Keeping the libraries in step".)
 4. 🔜 **Progress/cancel** on long writes: append progress in Python; progress and cancel in C and Java.
-5. 🔜 **Compaction**: dedicated `compact` in C and Java; regroup-on-compact and the expired-grant count in core/Python
-   (H-71).
+5. 🔜 **Compaction**: regroup-on-compact and the expired-grant count in core/Python **done** (H-71: `Update::regroup`
+   / `regroup=True`, and `Compacted::expired_grants_removed` / `compact`'s `expired_grants_removed`); a dedicated
+   `compact` in C and Java still open.
 
 **Phase 2 — smaller parity + reports:** `shapeSchema`, streamed single-file embeds, a quick-verify mode, Java
 ergonomics (`open(InputStream)`, Arrow cursor, `char[]` secrets); and **#569** page/report/PDF helpers for Python/.NET.
