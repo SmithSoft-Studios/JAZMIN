@@ -17,9 +17,9 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, 
 
 use ::jazmin as core;
 use core::{
-    Access, AccessState, AddFile, Codec, Column, ColumnGroup, Cursor, EditLimit, EditSettings, FileContent, FileLock, Grant, Granted, Index, JazminReaderCache,
-    Json, Mask, MaskSettings, MaskShow, MaskedView, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query, Reveal, RevealMasked, SaveShape,
-    ShapeOptions, StoreFile, Table, Type, Value, WriteOptions, WriteTable,
+    Access, AccessState, AddFile, Codec, Column, ColumnGroup, Cursor, EditLimit, EditSettings, FileContent, FileLock, Grant, Granted, GroupFileActions,
+    GroupPage, Index, JazminReaderCache, Json, Mask, MaskSettings, MaskShow, MaskedView, Online, OpenOptions, Package, Page, PdfMargin, PdfSettings, Query,
+    Reveal, RevealMasked, SaveShape, ShapeOptions, StoreFile, Table, Type, Value, WriteOptions, WriteTable,
 };
 
 pyo3::create_exception!(
@@ -1019,7 +1019,11 @@ impl Reader {
     /// media type), `size` in bytes, `sha256` (hex) and `actions`: what viewers may do with the file, a dict of
     /// `open`, `save`, `print`, `image`, `list` (each `True` or `False`) and `pdf` (`True`, `False` or page
     /// settings). An action that is not there is allowed. `lock` is the id of the lock the file is behind, or
-    /// `None`: a locked file is read once `unlock` has opened its lock. Empty when the file has none.
+    /// `None`: a locked file is read once `unlock` has opened its lock. For a shared file the owner also reads
+    /// `groups` (the file's groups; present too for files that are not shared, where `*` means everyone) and, when
+    /// the groups' actions differ, `group_actions` (a dict of each group's actions by its name); any key that sees
+    /// a page file reads its `page` (spec 6.8). These keys are left out when they are not set. Empty when the file
+    /// has none.
     #[getter]
     fn files<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
         let file = self.shared.file()?;
@@ -1034,6 +1038,15 @@ impl Reader {
                 out.set_item("sha256", &f.sha256)?;
                 out.set_item("actions", json_value(py, &f.actions)?)?;
                 out.set_item("lock", &f.lock)?;
+                if let Some(groups) = &f.groups {
+                    out.set_item("groups", groups)?;
+                }
+                if let Some(group_actions) = &f.group_actions {
+                    out.set_item("group_actions", json_value(py, group_actions)?)?;
+                }
+                if let Some(page) = &f.page {
+                    out.set_item("page", json_value(py, page)?)?;
+                }
                 Ok(out)
             })
             .collect()
@@ -1914,6 +1927,60 @@ fn actions_of(given: &Bound<'_, PyAny>) -> PyResult<FileActions> {
         actions.push((action, allowed.cast::<PyBool>().map_err(|_| unfit())?.is_true()));
     }
     Ok((actions, pdf))
+}
+
+/// Per-group actions for a shared file (spec 6.8): a dict of each file group's actions by its name, in place of the
+/// file's `actions` for that group. Each group's actions are the same shape as `actions` (a dict, `pdf` may be page
+/// settings). The file must be access-controlled, and each group named must be one of the file's `groups`; the core
+/// checks both when the file is added.
+fn group_actions_of(given: &Bound<'_, PyAny>) -> PyResult<Vec<(String, GroupFileActions)>> {
+    let unfit =
+        || PyTypeError::new_err("group_actions is a dict of each group's actions by its name, for example {'hr': {'save': True}, 'staff': {'save': False}}");
+    let mut groups = Vec::new();
+    for (name, value) in given.cast::<PyDict>().map_err(|_| unfit())?.iter() {
+        let name = name.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
+        let (actions, pdf) = actions_of(&value)?;
+        groups.push((name, GroupFileActions { actions, pdf }));
+    }
+    Ok(groups)
+}
+
+/// A page of the document in a file group's directory (spec 6.8): a dict `{title, online, table, pdf, actions,
+/// order}`, as [`GroupPage`]. The file is the page itself (there is no `path`); `order` is where its tab goes, after
+/// the document's pages. Only for a shared file; the core refuses it otherwise.
+fn group_page_of(given: &Bound<'_, PyAny>) -> PyResult<GroupPage> {
+    let mut page = GroupPage::default();
+    let mut has_title = false;
+    for (name, value) in setting_members(given, "page", "{'title': 'Report', 'order': 2}")? {
+        let place = format!("page.{name}");
+        match name.as_str() {
+            "title" => {
+                page.title = setting_text(&value, &place)?;
+                has_title = true;
+            }
+            "online" => page.online = Some(online_of(&value, &place)?),
+            "table" => page.table = Some(setting_text(&value, &place)?),
+            "pdf" => page.pdf = Some(pdf_of(&value, &place)?),
+            "actions" => {
+                for (action, allowed) in setting_members(&value, &place, "{'print': False}")? {
+                    page.actions.push((action.clone(), setting_bool(&allowed, &format!("{place}.{action}"))?));
+                }
+            }
+            "order" => {
+                // True is a number to Python: it is not an order.
+                let number = || PyTypeError::new_err(format!("{place} is a whole number from 0"));
+                if value.is_instance_of::<PyBool>() || !value.is_instance_of::<PyInt>() {
+                    return Err(number());
+                }
+                page.order = Some(value.extract::<u32>().map_err(|_| number())?);
+            }
+            _ => return Err(invalid(format!("{place}: unknown setting (title, online, table, pdf, actions, order)"))),
+        }
+    }
+    if !has_title {
+        return Err(invalid("page: a page has a title".to_owned()));
+    }
+    Ok(page)
 }
 
 /// Export shapes for the file to keep by name (spec 6.8): a list of dicts as `Reader.shapes` gives them, each with
@@ -3528,10 +3595,14 @@ impl Writer {
     /// its parts. Its bytes are `content` (bytes, a bytearray, or text, stored as UTF-8), or those of `file`, the
     /// path of a file on disk, which is read a block at a time. `type` is its media type (else from the path's
     /// extension), `groups` the file groups that see it, and `actions` what viewers may do with it: a dict such as
-    /// `{"save": False}`. `lock` is the id of one of the writer's `locks`, that must be opened before the file is
-    /// read. May be called at any time before the file is finished. What is refused is not stored, and the writer
-    /// can go on.
-    #[pyo3(signature = (path, content=None, *, file=None, r#type=None, groups=None, actions=None, lock=None))]
+    /// `{"save": False}`. For a shared (access-controlled) file, `group_actions` gives some of the file's groups
+    /// their own actions in place of `actions`, a dict of each group's actions by its name (for example
+    /// `{"hr": {"save": True}, "staff": {"save": False}}`), and `page` makes the file a page of the document that
+    /// only its groups' keys know of, a dict `{"title", "online", "table", "pdf", "actions", "order"}`; the core
+    /// refuses either on a file that is not shared. `lock` is the id of one of the writer's `locks`, that must be
+    /// opened before the file is read. May be called at any time before the file is finished. What is refused is not
+    /// stored, and the writer can go on.
+    #[pyo3(signature = (path, content=None, *, file=None, r#type=None, groups=None, actions=None, group_actions=None, page=None, lock=None))]
     #[allow(clippy::too_many_arguments)]
     fn add_file(
         &self,
@@ -3541,9 +3612,11 @@ impl Writer {
         r#type: Option<String>,
         groups: Option<&Bound<'_, PyAny>>,
         actions: Option<&Bound<'_, PyAny>>,
+        group_actions: Option<&Bound<'_, PyAny>>,
+        page: Option<&Bound<'_, PyAny>>,
         lock: Option<String>,
     ) -> PyResult<()> {
-        let stored = file_settings(path, r#type, groups, actions, lock)?;
+        let stored = file_settings(path, r#type, groups, actions, group_actions, page, lock)?;
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let Writing::Open(writer) = &mut *state else {
             return Err(PyValueError::new_err("The writer is closed"));
@@ -4526,11 +4599,14 @@ fn one_content(path: &str) -> PyErr {
 }
 
 /// What `Writer.add_file` takes of a file besides its bytes.
+#[allow(clippy::too_many_arguments)]
 fn file_settings(
     path: &str,
     media_type: Option<String>,
     groups: Option<&Bound<'_, PyAny>>,
     actions: Option<&Bound<'_, PyAny>>,
+    group_actions: Option<&Bound<'_, PyAny>>,
+    page: Option<&Bound<'_, PyAny>>,
     lock: Option<String>,
 ) -> PyResult<StoreFile> {
     let (listed, pdf) = match actions.filter(|given| !given.is_none()) {
@@ -4546,10 +4622,15 @@ fn file_settings(
         },
         actions: listed,
         pdf,
-        // Per-group actions and a page (spec 6.8) are not yet wired through the Python binding (a follow-up); the
-        // core defaults keep behaviour unchanged.
-        group_actions: Vec::new(),
-        page: None,
+        // Per-group actions and a page (spec 6.8): for shared files only, which the core enforces.
+        group_actions: match group_actions.filter(|given| !given.is_none()) {
+            Some(given) => group_actions_of(given)?,
+            None => Vec::new(),
+        },
+        page: match page.filter(|given| !given.is_none()) {
+            Some(given) => Some(group_page_of(given)?),
+            None => None,
+        },
         lock,
     })
 }
@@ -4585,6 +4666,8 @@ fn each_file(
         Option<String>,
         Option<&Bound<'_, PyAny>>,
         Option<&Bound<'_, PyAny>>,
+        Option<&Bound<'_, PyAny>>,
+        Option<&Bound<'_, PyAny>>,
         Option<String>,
     ) -> PyResult<()>,
 ) -> PyResult<()> {
@@ -4603,12 +4686,13 @@ fn each_file(
     for file in files.try_iter().map_err(|_| unfit())? {
         let file = file?;
         let file = file.cast::<PyDict>().map_err(|_| unfit())?;
-        let (mut path, mut content, mut on_disk, mut media_type, mut groups, mut actions, mut lock) = (None, None, None, None, None, None, None);
+        let (mut path, mut content, mut on_disk, mut media_type, mut groups, mut actions, mut group_actions, mut page, mut lock) =
+            (None, None, None, None, None, None, None, None, None);
         for (member, value) in file.iter() {
             let name = member.cast::<PyString>().map_err(|_| unfit())?.to_cow()?.into_owned();
             match name.as_str() {
                 "path" => path = Some(text(&value, "path is text")?),
-                "content" | "file" | "type" | "groups" | "actions" | "lock" if value.is_none() => {}
+                "content" | "file" | "type" | "groups" | "actions" | "group_actions" | "page" | "lock" if value.is_none() => {}
                 "content" => content = Some(value),
                 "file" => {
                     let given = value.extract::<PathBuf>();
@@ -4617,16 +4701,28 @@ fn each_file(
                 "type" => media_type = Some(text(&value, "type is text")?),
                 "groups" => groups = Some(value),
                 "actions" => actions = Some(value),
+                "group_actions" => group_actions = Some(value),
+                "page" => page = Some(value),
                 "lock" => lock = Some(text(&value, "lock is the id of one of locks")?),
                 other => {
                     return Err(invalid(format!(
-                        "{option}: '{other}' is not known: path, content, file, type, groups, actions, lock"
+                        "{option}: '{other}' is not known: path, content, file, type, groups, actions, group_actions, page, lock"
                     )))
                 }
             }
         }
         let path = path.ok_or_else(|| invalid(format!("{option}: a file has a path")))?;
-        store(&path, content.as_ref(), on_disk, media_type, groups.as_ref(), actions.as_ref(), lock)?;
+        store(
+            &path,
+            content.as_ref(),
+            on_disk,
+            media_type,
+            groups.as_ref(),
+            actions.as_ref(),
+            group_actions.as_ref(),
+            page.as_ref(),
+            lock,
+        )?;
     }
     Ok(())
 }
@@ -4635,13 +4731,17 @@ fn each_file(
 fn files_to_change(add: Option<&Bound<'_, PyAny>>, remove: Option<&Bound<'_, PyAny>>) -> PyResult<(Vec<AddFile>, Vec<String>)> {
     let mut files = Vec::new();
     if let Some(given) = add.filter(|given| !given.is_none()) {
-        each_file(given, "add_files", |path, content, on_disk, media_type, groups, actions, lock| {
-            files.push(AddFile {
-                file: file_settings(path, media_type, groups, actions, lock)?,
-                content: content_to_store(path, content, on_disk)?,
-            });
-            Ok(())
-        })?;
+        each_file(
+            given,
+            "add_files",
+            |path, content, on_disk, media_type, groups, actions, group_actions, page, lock| {
+                files.push(AddFile {
+                    file: file_settings(path, media_type, groups, actions, group_actions, page, lock)?,
+                    content: content_to_store(path, content, on_disk)?,
+                });
+                Ok(())
+            },
+        )?;
     }
     let remove = match remove.filter(|given| !given.is_none()) {
         Some(given) => names_of(given, &|| PyTypeError::new_err("remove_files is a list of the paths of stored files"))?,
@@ -5095,9 +5195,13 @@ fn write(
     let all = || -> PyResult<u64> {
         let mut written = 0;
         if let Some(files) = files.filter(|files| !files.is_none()) {
-            each_file(files, "files", |path, content, on_disk, media_type, groups, actions, lock| {
-                writer.add_file(path, content, on_disk, media_type, groups, actions, lock)
-            })?;
+            each_file(
+                files,
+                "files",
+                |path, content, on_disk, media_type, groups, actions, group_actions, page, lock| {
+                    writer.add_file(path, content, on_disk, media_type, groups, actions, group_actions, page, lock)
+                },
+            )?;
         }
         match (by_table, rows) {
             (Some(by_table), _) => {

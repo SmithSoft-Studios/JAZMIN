@@ -1202,7 +1202,10 @@ class Files(Folder):
     def test_the_files_of_the_fixture_read_as_the_file_javascript_wrote(self):
         keys = Shared.KEYS
         with jazmin.open(FIXTURES / "js-files-key.jzm", key=keys["key"]) as theirs:
-            files = [{"path": f["path"], "content": theirs.read_file(f["path"]), "type": f["type"]} for f in theirs.files]
+            files = [
+                {"path": f["path"], "content": theirs.read_file(f["path"]), "type": f["type"], "groups": f["groups"]}
+                for f in theirs.files
+            ]
             jazmin.write(self.path, theirs.columns, list(theirs), key=keys["key"], files=files, package=theirs.package, metadata=theirs.metadata)
             with jazmin.open(self.path, key=keys["key"]) as mine:
                 self.assertEqual(mine.files, theirs.files)

@@ -7,6 +7,16 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Python package: a stored file's per-group actions and page in the public API (spec 6.8).** The Python binding
+  now carries the format-1.7 per-file enrichment the JavaScript and .NET libraries already write and the Rust core
+  round-trips. `jazmin.write(..., files=[...])`, `Writer.add_file` and `append(..., add_files=[...])` accept a file's
+  `group_actions` (a dict of each file group's actions by its name, in place of `actions` for that group, the same
+  shape as `actions`) and `page` (a dict `{title, online, table, pdf, actions, order}`: the file is a page of the
+  document only its groups' keys know of); both need a shared (access-controlled) file and are refused otherwise. On
+  the read side `reader.files` now also carries `groups` (the file's groups, for the owner and for files that are not
+  shared), `group_actions` (the owner's per-group actions, when they differ) and `page`, each left out when not set.
+  Parity, not a format change: the bytes go through the per-group directory encoding the core already writes, so files
+  stay byte-compatible with the other libraries (held against `rust-files-enriched.jzm` and `js-files-enriched.jzm`).
 - **Rust core: a stored file's per-group actions and page in the public author/read API (spec 6.8).** The core's
   public API now carries the format-1.7 per-file enrichment that the JavaScript and .NET libraries already write and
   the core already round-trips. `StoreFile` gains `group_actions` (a `Vec<(String, GroupFileActions)>`: a file group's
