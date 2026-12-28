@@ -124,7 +124,8 @@ viewer.
   `jazmin.grant_access`, keeping the rest of its grant, and its access taken away with `jazmin.revoke_access`.
   Every grant of the quickstart says its `"rows"` and its `"columns"`, `"*"` for all of them (USER-GUIDE 15.5).
 - **Python (compacting, progress):** step 22 of the same quickstart: a file written with `progress=`, grown by
-  appends, and compacted (`jazmin.compact`).
+  appends, and compacted (`jazmin.compact`); and a shared, partitioned file grown by syncs compacted with
+  `regroup=True`, which stores each partition's rows together and reports `expired_grants_removed` (17.4).
 - **Python (CSV):** step 21 of the same quickstart: a file to CSV text and to a CSV file (`reader.to_csv`), back
   with the file's own columns (`jazmin.import_csv_file`), and CSV text with the columns worked out from the data
   (`jazmin.from_csv`).
@@ -143,7 +144,7 @@ viewer.
   [`rust/jazmin/examples/write_rows.rs`](../rust/jazmin/examples/write_rows.rs). Updating that file in its place (rows
   deleted, set, upserted and inserted): [`rust/jazmin/examples/update_rows.rs`](../rust/jazmin/examples/update_rows.rs). Appending to
   it (rows inserted, upserted by id and deleted, after the file's last trailer):
-  [`rust/jazmin/examples/append_rows.rs`](../rust/jazmin/examples/append_rows.rs) (a file shared with access keys too, appended to by its owner). The file written again in full afterwards (`compact`: the rows that appends deleted left out, each index one piece again), with its size before and after: [`rust/jazmin/examples/compact_file.rs`](../rust/jazmin/examples/compact_file.rs). A document whose rows change, with a change file made and applied (1,000 rows updated, 100 added, 100 deleted): [`rust/jazmin/examples/change_rows.rs`](../rust/jazmin/examples/change_rows.rs).
+  [`rust/jazmin/examples/append_rows.rs`](../rust/jazmin/examples/append_rows.rs) (a file shared with access keys too, appended to by its owner). The file written again in full afterwards (`compact`: the rows that appends deleted left out, each index one piece again), with its size before and after, how many grants were dropped for expiry, and `JAZMIN_REGROUP=1` to store each partition's rows together (17.4): [`rust/jazmin/examples/compact_file.rs`](../rust/jazmin/examples/compact_file.rs). A document whose rows change, with a change file made and applied (1,000 rows updated, 100 added, 100 deleted): [`rust/jazmin/examples/change_rows.rs`](../rust/jazmin/examples/change_rows.rs).
 - **C (reading, on the Rust core):** [`rust/jazmin-c/examples/read.c`](../rust/jazmin-c/examples/read.c): what is in a
   file, as JSON, and its rows as an Arrow stream in a file; with a query as its third argument, such as
   `'{"masked": "merge"}'` for each masked column as one column. How to build it:

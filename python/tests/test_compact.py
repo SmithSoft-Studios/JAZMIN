@@ -5,7 +5,9 @@
 
 import os
 import tempfile
+import time
 import unittest
+from datetime import datetime, timedelta, timezone
 
 import jazmin
 
@@ -36,7 +38,7 @@ class Compact(unittest.TestCase):
             before = list(reader)
         size = os.path.getsize(self.path)
         done = jazmin.compact(self.path)
-        self.assertEqual(done, {"row_count": 1505, "bytes_before": size, "bytes_after": os.path.getsize(self.path)})
+        self.assertEqual(done, {"row_count": 1505, "bytes_before": size, "bytes_after": os.path.getsize(self.path), "expired_grants_removed": 0})
         self.assertLess(done["bytes_after"], done["bytes_before"])
         with jazmin.open(self.path) as reader:
             self.assertEqual(list(reader), before)
@@ -89,6 +91,65 @@ class Compact(unittest.TestCase):
     def test_an_update_does_not_give_sizes(self):
         self.appended()
         self.assertEqual(jazmin.update(self.path), {"row_count": 1505, "inserted": 0, "updated": 0, "deleted": 0})
+
+
+class CompactShared(unittest.TestCase):
+    """Regrouping a partition's rows, and the count of grants dropped because their time had passed."""
+
+    SHARED = [{"name": "person", "type": "string", "nullable": False}, {"name": "visit", "type": "int"}]
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.path = os.path.join(self.folder.name, "syncs.jzm")
+        self.owner = jazmin.generate_key()
+
+    def persons(self):
+        with jazmin.open(self.path, key=self.owner) as reader:
+            return [row["person"] for row in reader]
+
+    def test_regroup_writes_each_partitions_rows_together(self):
+        # A shared file where each append adds a row for ann and one for ben: the rows are stored interleaved, a chunk
+        # per person per sync (USER-GUIDE 17.4). Mirrors the .NET sample 42 and the core test.
+        grants = [{"key": jazmin.generate_access_key(self.owner), "rows": [who], "columns": ["*"]} for who in ("ann", "ben")]
+        jazmin.write(self.path, self.SHARED, [{"person": "ann", "visit": 0}, {"person": "ben", "visit": 0}],
+                     key=self.owner, access={"partition_by": "person", "grants": grants})
+        for day in range(1, 6):
+            jazmin.append(self.path, key=self.owner,
+                          insert=[{"person": "ann", "visit": day}, {"person": "ben", "visit": day}])
+        self.assertEqual(self.persons(), ["ann", "ben"] * 6, "stored interleaved, a chunk per person per sync")
+        # A plain compact rewrites the rows as they are: still interleaved.
+        plain = jazmin.compact(self.path, key=self.owner)
+        self.assertEqual(plain["expired_grants_removed"], 0)
+        self.assertEqual(self.persons(), ["ann", "ben"] * 6, "a plain compact does not regroup")
+        # Regroup gathers each partition's rows together: ann's six, then ben's six.
+        done = jazmin.compact(self.path, key=self.owner, regroup=True)
+        self.assertEqual(done["row_count"], 12)
+        self.assertEqual(self.persons(), ["ann"] * 6 + ["ben"] * 6, "each partition's rows together")
+
+    def test_regroup_needs_a_partitioned_file(self):
+        jazmin.write(self.path, self.SHARED, [{"person": "ann", "visit": 0}], key=self.owner)
+        with self.assertRaises(jazmin.JazminValidationError):
+            jazmin.compact(self.path, key=self.owner, regroup=True)
+
+    def test_compact_reports_the_grants_it_drops_for_expiry(self):
+        # One grant lives, one ends in a moment: written now it is kept (its time is still to come), and after it passes
+        # a compaction drops it and reports the one it dropped.
+        soon = datetime.now(timezone.utc) + timedelta(seconds=1)
+        grants = [
+            {"key": jazmin.generate_access_key(self.owner), "rows": ["ann"], "columns": ["*"]},
+            {"key": jazmin.generate_access_key(self.owner), "rows": ["ben"], "columns": ["*"], "expires": soon},
+        ]
+        jazmin.write(self.path, self.SHARED, [{"person": "ann", "visit": 0}, {"person": "ben", "visit": 0}],
+                     key=self.owner, access={"partition_by": "person", "grants": grants})
+        time.sleep(1.3)
+        done = jazmin.compact(self.path, key=self.owner)
+        self.assertEqual(done["expired_grants_removed"], 1)
+        # It is written again with fresh secrets and the one grant that remains: nothing more to drop now.
+        with jazmin.open(self.path, key=self.owner) as reader:
+            self.assertEqual(len(reader.access["grants"]), 1)
+        again = jazmin.compact(self.path, key=self.owner)
+        self.assertEqual(again["expired_grants_removed"], 0)
 
 
 class WriteProgress(unittest.TestCase):

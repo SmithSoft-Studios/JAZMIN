@@ -410,6 +410,17 @@ with tempfile.TemporaryDirectory() as folder:
         jazmin.append(grown, insert=[{"id": 20_000 + step, "name": "new"}], delete={"id": {"lt": (step + 1) * 1_000}})
     done = jazmin.compact(grown)
     print("   compacted:", done["row_count"], "rows,", done["bytes_before"], "bytes before and", done["bytes_after"], "after")
+    # A shared file grown by syncs: each append leaves a chunk per person. regroup=True stores each person's rows
+    # together, and the result also says how many grants were dropped because their time had passed (0 here).
+    syncs = Path(folder) / "syncs.jzm"
+    jazmin.write(syncs, [{"name": "person", "type": "string", "nullable": False}, {"name": "visit", "type": "int"}],
+                 [{"person": "ann", "visit": 0}, {"person": "ben", "visit": 0}], key=owner,
+                 access={"partition_by": "person",
+                         "grants": [{"key": jazmin.generate_access_key(owner), "rows": [who], "columns": ["*"]} for who in ("ann", "ben")]})
+    for day in range(1, 6):
+        jazmin.append(syncs, key=owner, insert=[{"person": "ann", "visit": day}, {"person": "ben", "visit": day}])
+    regrouped = jazmin.compact(syncs, key=owner, regroup=True)
+    print("   regrouped:", regrouped["row_count"], "rows,", regrouped["expired_grants_removed"], "expired grants dropped")
 
     print("23. Giving a key more access, keeping what it has, and taking access away (the owner key does both)")
     with jazmin.open(ward_claims, key=thandi) as hers:

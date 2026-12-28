@@ -146,6 +146,11 @@ pub struct Update {
     pub remove_locks: Vec<String>,
     /// Whether the sorted indexes are compact ([`WriteOptions::compact_indexes`]): as the file's when not given.
     pub compact_indexes: Option<bool>,
+    /// Whether to regroup the rows ([`WriteOptions::regroup`]): a file shared with access keys, one partition's rows at a
+    /// time, in their file order, so that appends from many keys (each a chunk of its own) are merged into as few chunks
+    /// per partition as the rows need. `false` keeps the rows in the order they are. It needs a file partitioned by a
+    /// column, with no sort order or one that starts with that column (then the rows are already grouped).
+    pub regroup: bool,
 }
 
 /// Keys, passwords and unlock tokens are not printed.
@@ -175,6 +180,7 @@ impl std::fmt::Debug for Update {
             .field("locks", &self.locks)
             .field("remove_locks", &self.remove_locks)
             .field("compact_indexes", &self.compact_indexes)
+            .field("regroup", &self.regroup)
             .finish()
     }
 }
@@ -287,7 +293,7 @@ pub fn rotate_key(
         rounds: kdf_iterations,
     });
     // The lock is held until the new version's size is read.
-    let (_, _lock) = opened.apply_holding(&Update::default(), &mut |_, _| Ok(()))?;
+    let (_, _, _lock) = opened.apply_holding(&Update::default(), &mut |_, _| Ok(()))?;
     Ok(fs::metadata(path.as_ref())?.len())
 }
 
@@ -405,6 +411,10 @@ pub struct Compacted {
     /// version that was read and of the one written, whatever other writers are waiting to do.
     pub bytes_before: u64,
     pub bytes_after: u64,
+    /// In a file shared with access keys, how many grants had expired and were left out (spec 7.7): the new version has
+    /// no key slot for their keys. The file gets fresh secrets, so those keys open nothing of it. 0 in a file that is
+    /// not shared. As [`crate::Appended::expired_grants_removed`] reports for an append.
+    pub expired_grants_removed: u64,
 }
 
 /// Writes the file at `path` again in full (spec 11.1): the rows that appends deleted or replaced are left out, the
@@ -593,16 +603,18 @@ impl Updating {
         let path = self.path.clone();
         let bytes_before = fs::metadata(&path)?.len();
         // The lock is held until the new version's size is read.
-        let (tables, _lock) = self.apply_holding(update, rows)?;
+        let (tables, expired_grants_removed, _lock) = self.apply_holding(update, rows)?;
         Ok(Compacted {
             tables,
             bytes_before,
             bytes_after: fs::metadata(&path)?.len(),
+            expired_grants_removed,
         })
     }
 
-    /// Makes the changes, and gives the lock back with the result: the caller holds it for as long as it needs.
-    fn apply_holding(self, update: &Update, rows: &mut RowsOf) -> Result<(Tables, Option<WriterLock>)> {
+    /// Makes the changes, and gives back the lock and the number of expired grants dropped with the result: the caller
+    /// holds the lock for as long as it needs.
+    fn apply_holding(self, update: &Update, rows: &mut RowsOf) -> Result<(Tables, u64, Option<WriterLock>)> {
         let Updating {
             path,
             file,
@@ -656,6 +668,12 @@ impl Updating {
             Some((grants, limits)) => (Some(grants), limits),
             None => (None, HashSet::new()),
         };
+        // The grants of a shared file the writer leaves out because their time has passed (spec 7.7): counted here, from
+        // the same rule the writer drops them by (a grant is kept while its time is after the moment it is written).
+        let now = crate::reader::now_ms();
+        let expired_grants_removed = grants.as_ref().map_or(0, |grants| {
+            grants.iter().filter(|grant| grant.expires.is_some_and(|expires| expires <= now)).count() as u64
+        });
         let mut carried = Carried {
             limits,
             locks,
@@ -683,7 +701,7 @@ impl Updating {
             rows,
             on_progress,
         )?;
-        Ok((done, lock))
+        Ok((done, expired_grants_removed, lock))
     }
 }
 
@@ -767,6 +785,10 @@ fn apply(
         kdf_iterations: rounds.or(reader.password_iterations()).unwrap_or(600_000),
         compact_indexes: update.compact_indexes.unwrap_or_else(|| reader.has_compact_indexes()),
         access: grants.map(|grants| Access { grants, ..Access::default() }),
+        // Rows kept one partition at a time (the writer holds them back), as compact({ regroup: true }) in the other
+        // libraries. The writer refuses it for a file that is not partitioned, or whose order does not start with the
+        // partition column.
+        regroup: update.regroup,
         ..WriteOptions::default()
     };
     if let Some(codec) = update.codec {
@@ -1987,5 +2009,160 @@ mod tests {
         ] {
             assert!(columns(damaged).is_err(), "{damaged}");
         }
+    }
+
+    fn scalar(name: &str, column_type: Type) -> Column {
+        Column {
+            name: name.into(),
+            column_type,
+            nullable: false,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        }
+    }
+
+    /// compact with `regroup` writes each partition's rows together: in a file shared with access keys every append
+    /// starts a chunk per partition, so small syncs leave each partition in many chunks (USER-GUIDE 17.4); a plain
+    /// compact keeps them, and regroup merges each partition into as few chunks as its rows need, as the JavaScript and
+    /// .NET libraries do with `compact({ regroup: true })`.
+    #[test]
+    fn compact_regroups_a_partitions_rows() {
+        let owner = crate::generate_key().unwrap();
+        let grant = |rows: &str| Grant {
+            key: crate::generate_access_key(&owner).unwrap(),
+            rows: Granted::Named(vec![rows.to_owned()]),
+            columns: Granted::All,
+            ..Grant::default()
+        };
+        let options = WriteOptions {
+            key: Some(owner.clone()),
+            access: Some(Access {
+                partition_by: Some("person".into()),
+                grants: vec![grant("ann"), grant("ben")],
+                ..Access::default()
+            }),
+            ..WriteOptions::default()
+        };
+        let path = std::env::temp_dir().join(format!("jazmin-regroup-{}.jzm", std::process::id()));
+        let row = |person: &str, visit: i64| vec![Value::String(person.into()), Value::Int(visit)];
+        let mut writer = Writer::new(Vec::new(), vec![scalar("person", Type::String), scalar("visit", Type::Int)], &options).unwrap();
+        writer.write_row(row("ann", 0)).unwrap();
+        writer.write_row(row("ben", 0)).unwrap();
+        fs::write(&path, writer.finish().unwrap()).unwrap();
+        for day in 1..=5 {
+            let given = crate::append::Append {
+                insert: vec![row("ann", day), row("ben", day)],
+                key: Some(owner.clone()),
+                ..crate::append::Append::default()
+            };
+            crate::append::append(&path, &given).unwrap();
+        }
+        let read = || Reader::open_path_with(&path, &OpenOptions::key(&owner)).unwrap();
+        let chunks = || read().table(None).unwrap().definition().chunk_count;
+        let persons = || {
+            let reader = read();
+            let table = reader.table(None).unwrap();
+            let mut out = Vec::new();
+            each_row(&table, &Query::default(), |row| {
+                out.push(row[0].clone());
+                Ok(())
+            })
+            .unwrap();
+            out
+        };
+        assert_eq!(chunks(), 12, "two partitions, a chunk each in the write and in each of five appends");
+        let before = persons();
+        // A plain compact rewrites the rows as they are: still a chunk per partition per sync, the rows interleaved.
+        compact(
+            &path,
+            &Update {
+                key: Some(owner.clone()),
+                ..Update::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(chunks(), 12, "a plain compact does not regroup");
+        assert_eq!(persons(), before, "a plain compact keeps the rows in the order they are");
+        // Regroup writes each partition's rows together: one chunk for ann, one for ben, ann's rows then ben's.
+        let done = compact(
+            &path,
+            &Update {
+                key: Some(owner.clone()),
+                regroup: true,
+                ..Update::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(chunks(), 2, "each partition's rows gathered into a chunk of its own");
+        assert_eq!(done.tables[0].1.row_count, 12);
+        let grouped = persons();
+        let ann = vec![Value::String("ann".into()); 6];
+        let ben = vec![Value::String("ben".into()); 6];
+        assert_eq!(grouped, [ann, ben].concat(), "each partition's rows together");
+        fs::remove_file(&path).unwrap();
+    }
+
+    /// A grant whose time has passed is left out when a file shared with access keys is rewritten (spec 7.7), and the
+    /// count is reported, as the JavaScript and .NET libraries report `expiredGrantsRemoved`.
+    #[test]
+    fn compact_reports_the_grants_it_drops_for_expiry() {
+        let owner = crate::generate_key().unwrap();
+        let grant = |expires: Option<i64>| Grant {
+            key: crate::generate_access_key(&owner).unwrap(),
+            rows: Granted::All,
+            columns: Granted::All,
+            expires,
+            ..Grant::default()
+        };
+        let options = WriteOptions {
+            key: Some(owner.clone()),
+            // Written as of 2001, so the two grants that end in 2008 and 2014 are kept now (their time was still to come
+            // then); by the time it is compacted their time has passed, and they are dropped.
+            created: Some(1_000_000_000_000),
+            access: Some(Access {
+                grants: vec![grant(None), grant(Some(1_200_000_000_000)), grant(Some(1_400_000_000_000))],
+                ..Access::default()
+            }),
+            ..WriteOptions::default()
+        };
+        let path = std::env::temp_dir().join(format!("jazmin-expired-{}.jzm", std::process::id()));
+        let mut writer = Writer::new(Vec::new(), vec![scalar("id", Type::Int)], &options).unwrap();
+        writer.write_row(vec![Value::Int(1)]).unwrap();
+        fs::write(&path, writer.finish().unwrap()).unwrap();
+        let done = compact(
+            &path,
+            &Update {
+                key: Some(owner.clone()),
+                ..Update::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(done.expired_grants_removed, 2, "the two grants whose time had passed");
+        // A file that is not shared has no grants: none are dropped.
+        let plain = std::env::temp_dir().join(format!("jazmin-expired-plain-{}.jzm", std::process::id()));
+        let mut writer = Writer::new(
+            Vec::new(),
+            vec![scalar("id", Type::Int)],
+            &WriteOptions {
+                key: Some(owner.clone()),
+                ..WriteOptions::default()
+            },
+        )
+        .unwrap();
+        writer.write_row(vec![Value::Int(1)]).unwrap();
+        fs::write(&plain, writer.finish().unwrap()).unwrap();
+        let done = compact(
+            &plain,
+            &Update {
+                key: Some(owner.clone()),
+                ..Update::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(done.expired_grants_removed, 0, "a file that is not shared drops no grants");
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(&plain).unwrap();
     }
 }
