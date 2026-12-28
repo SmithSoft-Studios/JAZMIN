@@ -359,7 +359,8 @@ static void writing(void) {
 
     /* A compaction: the shared file written again in full with its owner key, with the sizes and what it did. */
     CHECK(GOOD(jazmin_compact(out, key, NULL, "{\"compactIndexes\": true}", &buffer, &error)) &&
-          holds(&buffer, "\"bytesBefore\":") && holds(&buffer, "\"bytesAfter\":") && holds(&buffer, "\"rowCount\":506"));
+          holds(&buffer, "\"bytesBefore\":") && holds(&buffer, "\"bytesAfter\":") &&
+          holds(&buffer, "\"inserted\":0,\"updated\":0,\"deleted\":0"));
     jazmin_buffer_free(&buffer);
     remove(out);
 
