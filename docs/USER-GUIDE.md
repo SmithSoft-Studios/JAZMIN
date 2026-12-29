@@ -7756,12 +7756,19 @@ make_server("", 8080, app).serve_forever()
 - **A page opened from disk:** `jazmin.portable_script(file, name=...)` writes the `.jzm` as a script a page can
   load (section 24.4), byte-for-byte the text the Node and .NET libraries write. `file` is a path or bytes; the file
   inside stays encrypted, so the page still needs the key.
+- **The whole viewer as one file:** `jazmin.portable_html(file, name=...)` writes the web viewer as one HTML file
+  with the `.jzm` inside, as the viewer's "Save as HTML" and JavaScript's `portableHtml` make it (section 24.4): the
+  viewer's styles and scripts inline, the file embedded as base64. Opened from disk, offline, it shows the file as
+  the viewer does and asks for its key. `file` is a path or bytes; `name` names it in the viewer. The output is
+  byte-for-byte the JavaScript library's, so a copy made by any library opens the same way. The file inside stays
+  encrypted. Best under about 50 MB, because the browser holds the whole file.
 
 ### 27.14 Rendering a document to PDF or an image
 
 The same rendering the JavaScript library has (section 19.4): a file's document, run in a real browser you supply and
 printed to PDF or captured as an image. The browser is yours to launch — the package depends on none — so install
-[Playwright](https://playwright.dev/python/) (or run your own Chromium) and pass a browser:
+[Playwright](https://playwright.dev/python/) (`pip install jazmin[render]` pulls it in; or run your own Chromium) and
+pass a browser:
 
 ```python
 import jazmin

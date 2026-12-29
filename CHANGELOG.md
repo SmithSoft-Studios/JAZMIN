@@ -7,6 +7,20 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Python package: a portable copy of a file (`jazmin.portable_html`), the viewer's "Save as HTML" as one offline
+  page.** `portable_html(file, *, name=...)` returns the whole web viewer as one HTML file with the `.jzm` inside, as
+  the viewer's "Save as HTML" and JavaScript's `portableHtml` make it: the viewer's styles and scripts go inline (the
+  reader core and its shapes/writer/publisher add-ons, the sandbox and the viewer), and the file is embedded as
+  base64, which the viewer opens when the page loads. Opened from disk, offline, it shows the file as the viewer does
+  and asks for its key; the file inside is the encrypted file as it is. `file` is a path or bytes; `name` names it in
+  the viewer. The output is **byte-for-byte** the JavaScript library's `portableHtml` for the same input and name
+  (a test diffs the two through node). The viewer assets are bundled in the wheel from the canonical `js/viewer/` and
+  built `js/browser/jazmin-browser-*.js` files, guarded by a byte-parity test so they cannot drift. This completes
+  the #569 page/server/PDF helpers for Python (the viewer `portable_html` was the last deferred piece, decision D5,
+  now un-deferred). Presentation/IO only — no format or crypto change.
+- **Python package: a discoverable `render` extra (`pip install jazmin[render]`).** `render_pdf`/`render_image`
+  import Playwright lazily only when a browser is used; the new optional dependency makes that requirement
+  discoverable. No change to behaviour — the import is still lazy.
 - **Rust core and C: a positioned window of rows (`arrow_rows` / `jazmin_get_rows`), a convenience over query
   offset/limit.** The core gains `Table::arrow_rows(start, count) -> Vec<u8>`: the `count` **live** rows beginning at
   the `start`-th live row, as one Arrow IPC stream, for a virtualized/data-grid read of a page of rows by position.

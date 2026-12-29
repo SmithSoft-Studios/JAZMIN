@@ -62,7 +62,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | Arrow interop | — | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Reader refresh / changed / cache** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | — Host-specific — | | | | | | |
-| Page / server / PDF-render helpers (#569) | ✅ | ✅ | — | ❌ | — | — |
+| Page / server / PDF-render helpers (#569) | ✅ | ✅ | — | ✅ | — | — |
 | Viewer / browser reader | ✅ | — | — | — | — | — |
 | — Net-new, missing everywhere — | | | | | | |
 | Schema as JSON Schema + codegen (J-8) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |

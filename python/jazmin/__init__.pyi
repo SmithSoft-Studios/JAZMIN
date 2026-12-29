@@ -1053,6 +1053,18 @@ def serve_files_asgi(
     """An ASGI 3 application serving `reader`'s embedded files under `prefix`, each read run off the event loop.
     Requests outside `prefix`, and 404s, go to `fallback` (another ASGI application) when given."""
 
+def portable_html(
+    file: Union[str, "os.PathLike[str]", bytes, bytearray, memoryview],
+    *,
+    name: Optional[str] = None,
+) -> str:
+    """The web viewer as one HTML file with `file` inside, as the viewer's "Save as HTML" makes it: its styles and
+    scripts inline (the bundled viewer assets) and the .jzm embedded as base64, which the viewer opens when the page
+    loads. Opened from disk, offline, it shows the file as the viewer does and asks for its key; the file inside is
+    the encrypted file as it is. `file` is a path or bytes; anything under 64 bytes or without the `JZM1` magic is
+    refused. `name` names the file in the viewer (default: the path's file name, or `file.jzm`). The text is
+    byte-for-byte the JavaScript library's `portableHtml` and the .NET library's `JazminFile.PortableHtml`."""
+
 def portable_script(
     file: Union[str, "os.PathLike[str]", bytes, bytearray, memoryview],
     *,

@@ -483,3 +483,13 @@ with tempfile.TemporaryDirectory() as folder:
     except jazmin.JazminUnlockRequiredError as needed:
         token = jazmin.issue_unlock_token(online, owner, needed.key_id)  # what the key service does, with the owner key
         print("   file", needed.file_id[:8] + "...", "key", needed.key_id[:8] + "...", "-> token", token[:9] + "...")
+
+    print("28. Portable copies for a page opened from disk: the file as a script, and the whole viewer as one page")
+    statement = FIXTURES / "js-files-access.jzm"
+    script = jazmin.portable_script(statement)  # byte-for-byte the Node and .NET libraries' portableScript
+    print("   portable_script:", len(script), "chars; the browser reader's openScript() opens it (still encrypted)")
+    page = jazmin.portable_html(statement, name="statement.jzm")  # the viewer's "Save as HTML", byte-for-byte portableHtml
+    saved = Path(folder) / "statement.html"
+    with open(saved, "w", encoding="utf-8", newline="") as handle:  # newline="" keeps the page's bytes as they are
+        handle.write(page)
+    print("   portable_html:", len(page), "chars ->", saved.name, "- open it in a browser, offline, and enter the key")
