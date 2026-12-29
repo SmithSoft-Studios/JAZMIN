@@ -50,7 +50,13 @@ handle) / Java `openFile` (a `java.io.InputStream`), mirroring JS `openFile` / .
 block), a quick-verify mode **(done on every surface**: `Reader::verify_quick` /
 `verify(quick=True)` / `jazmin_verify_quick` / Java `verify(boolean quick)`), Java ergonomics
 (`open(InputStream)` and wipeable `char[]` secrets **done**; the random-access Arrow cursor **deferred**, see J-12
-below); and **#569** page/report/PDF helpers for Python/.NET. **.NET Arrow interop done** (was 🔶): the main `Jazmin`
+below); and **#569** page/report/PDF helpers for Python/.NET. **Python's #569 is complete** (ROADMAP row ✅): render,
+server, document policy, `portable_script` and now `portable_html` — the viewer's "Save as HTML" as one offline
+page, byte-for-byte the JavaScript library's `portableHtml` (the viewer assets bundled from the canonical
+`js/viewer/`/`js/browser/` files, guarded by a byte-parity test). `portable_html` was the last deferred piece
+(decision D5), now un-deferred (owner, 2026-12-29); a declared `render` extra (`pip install jazmin[render]`) makes
+the lazy Playwright dependency discoverable. .NET still has `renderPdf`/`portableHtml` to add (its sibling PR).
+**.NET Arrow interop done** (was 🔶): the main `Jazmin`
 package now reads and writes Apache Arrow IPC itself (`ToArrowIpc`, `GetRow`, `GetRows`, `ArrowColumns`, `ReadRows`,
 `WriteArrow`), hand-rolling the format to stay dependency-free, with an optional `Jazmin.Arrow` package for
 Apache.Arrow object conversions (mirrors Python's `pyarrow` extra). `GetRows(start, count)` is a **live-row window** —

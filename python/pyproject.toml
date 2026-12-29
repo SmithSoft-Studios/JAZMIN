@@ -24,6 +24,9 @@ classifiers = [
 [project.optional-dependencies]
 pandas = ["pandas"]
 arrow = ["pyarrow>=14"]
+# Rendering a document to PDF or an image (jazmin.render_pdf / render_image) drives a real browser through Playwright,
+# imported lazily only when a browser is used: `pip install jazmin[render]` makes that dependency discoverable.
+render = ["playwright>=1.40"]
 
 [project.urls]
 Homepage = "https://jazmin.smithsoft.co.za/"

@@ -154,6 +154,9 @@ viewer.
 - **Python (CSV):** step 21 of the same quickstart: a file to CSV text and to a CSV file (`reader.to_csv`), back
   with the file's own columns (`jazmin.import_csv_file`), and CSV text with the columns worked out from the data
   (`jazmin.from_csv`).
+- **Python (portable copies for a page opened from disk):** step 28 of the same quickstart: the file as a script
+  (`jazmin.portable_script`) and the whole viewer as one offline HTML page (`jazmin.portable_html`), each byte-for-byte
+  the JavaScript library's `portableScript` / `portableHtml` (24.4).
 - **Python (serving embedded files):** [`python/examples/serve_files.py`](../python/examples/serve_files.py):
   `jazmin.serve_files` (WSGI; `serve_files_asgi` for ASGI) serving a file's pages and attachments over HTTP — a page
   with the document's security policy, a whole file streamed with its SHA-256 ETag, a 304 on `If-None-Match`, a byte
