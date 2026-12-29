@@ -3658,7 +3658,10 @@ var appended = await writer.InsertAsync([row]);  // safe from many threads; Disp
 ```
 
 In **Python** the transaction is `jazmin.begin_append`; it is a context manager, and leaving the `with` block without
-`commit()` (or on an exception) rolls back. The group writer is not in Python yet.
+`commit()` (or on an exception) rolls back. The group writer is `jazmin.open_writer`: `insert`, `upsert` and `delete`
+each return a `concurrent.futures.Future` of the result of the append that wrote them, a background thread merges
+callers' changes into few appends, and it is a context manager that closes (flushing) at the end of the block. Its
+`max_delay` is in **seconds** (the Python idiom), where the JavaScript and .NET writers take milliseconds.
 
 ```python
 import jazmin
@@ -3669,6 +3672,12 @@ with jazmin.begin_append("orders.jzm", key=key, key_columns=["id"]) as tx:  # ap
     tx.insert([{"id": 3, "status": "new"}])
     tx.delete({"id": 2})
     result = tx.commit()  # the append's result, as append() returns it; commit is explicit
+
+# The group writer: safe from many threads; each call resolves with the result of the append that wrote it.
+with jazmin.open_writer("orders.jzm", key=key, max_delay=0.0, max_rows=10_000) as writer:
+    future = writer.insert([{"id": 4, "status": "new"}])  # queued; on disk once the Future resolves
+    appended = future.result()                            # the append's result, as append() returns it
+    writer.flush()                                        # write what is waiting now; close() flushes then refuses more
 ```
 
 In the **Rust core** the transaction is `begin_append`; calls are collected in memory and written as one append by
@@ -3713,12 +3722,14 @@ mode)` — for building a group writer on top: `ClashMode::Throw` is what a tran
 rest as the next append. The concurrent group writer (`openWriter` above) is provided by each language binding over
 this engine, in the host's own concurrency model, rather than by the synchronous core.
 
-**The group writer.** A batch starts on the next turn of the event loop (in .NET, at once, on one background task), or
-`maxDelay` ms after its first call, and takes calls up to `maxRows` rows. Calls made while a batch is being written
-make the next batch. In JavaScript it waits for the disk without blocking the event loop, so a server keeps answering
-other requests meanwhile. Options that change the file as a whole (`metadata`, `grant`, `addFiles`, `removeFiles`,
-`package`, `addShapes`, `removeShapes`, `locks`, `columns`) are refused, because every batch would write them again:
-use `append()` or a transaction for those.
+**The group writer.** A batch starts on the next turn of the event loop (in .NET and Python, at once, on one
+background task or thread), or `maxDelay` after its first call, and takes calls up to `maxRows` rows. Calls made while
+a batch is being written make the next batch. In JavaScript it waits for the disk without blocking the event loop, so
+a server keeps answering other requests meanwhile; in Python the thread holds the GIL only to build each append, not
+while it writes. `maxDelay` is milliseconds in JavaScript and .NET and a `TimeSpan` in .NET; in Python `max_delay` is
+**seconds**. Options that change the file as a whole (`metadata`, `grant`/`grants`, `addFiles`/`add_files`,
+`removeFiles`/`remove_files`, `package`, `addShapes`, `removeShapes`, `locks`, `columns`) are refused, because every
+batch would write them again: use `append()` or a transaction for those.
 
 **When calls can't be one append.** One append looks up the rows to delete or replace in the file as it was, so it
 can't see a row an earlier call in the same batch adds. A transaction refuses such a call at commit, and writes
